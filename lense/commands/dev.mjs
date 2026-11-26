@@ -307,6 +307,17 @@ export function servedVersionLine(snapshot) {
   return `${what}: no branch or tag${scope} holds what the portal serves`;
 }
 
+/** Which Mirage serves the target (cfg.mirageIdentity), and a note when it reports another site. */
+export function logServedBy(cfg, log = console.log) {
+  if (!cfg.mirageIdentity) return;
+  log(`served by   ${cfg.siteName} @ ${cfg.envName}: ${describeMirage(cfg.mirageIdentity)}`);
+  const servedSite = cfg.mirageIdentity.runtime.site;
+  if (servedSite && cfg.siteName && servedSite !== cfg.siteName)
+    log(
+      `  note: the Mirage at ${cfg.origin} reports site ${printable(servedSite)}; this session's site is ${cfg.siteName}.`,
+    );
+}
+
 export function printSummary(session, log = console.log) {
   const { cfg, model, rewriter } = session;
   log(`site        ${cfg.siteName} @ ${cfg.envName}  ${cfg.origin}`);
@@ -315,14 +326,6 @@ export function printSummary(session, log = console.log) {
       `            (site from ${cfg.chosen.site}, environment from ${cfg.chosen.env}; "${paqviloCommand(['lense', 'list'], { script: 'list', config: cfg.configFile })}" shows the choices)`,
     );
   for (const note of cfg.notes ?? []) log(`  note: ${note}`);
-  if (cfg.mirageIdentity) {
-    log(`served by   ${describeMirage(cfg.mirageIdentity)}`);
-    const servedSite = cfg.mirageIdentity.runtime.site;
-    if (servedSite && cfg.siteName && servedSite !== cfg.siteName)
-      log(
-        `  note: the Mirage at ${cfg.origin} reports site ${printable(servedSite)}; this session's site is ${cfg.siteName}.`,
-      );
-  }
   if (cfg.caution)
     log(
       `  CAUTION: ${cfg.envName} holds real data. Nothing is uploaded, but what you do in the browser there is real.`,

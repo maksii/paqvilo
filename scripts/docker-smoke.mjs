@@ -96,7 +96,11 @@ export async function smoke(options) {
   check('tini is PID 1', config.Entrypoint?.[0] === 'tini', config.Entrypoint?.join(' '));
   check('declares a healthcheck', config.Healthcheck?.Test?.join(' ').includes('healthcheck.mjs'));
   check('documents port 8787', Object.keys(config.ExposedPorts ?? {}).includes('8787/tcp'));
-  check('carries the source label', config.Labels?.['org.opencontainers.image.source']?.includes('github.com/'));
+  check(
+    'carries the source label',
+    config.Labels?.['org.opencontainers.image.source']?.startsWith('https://github.com/'),
+    config.Labels?.['org.opencontainers.image.source'],
+  );
   const browserVariable = config.Env?.find((entry) => entry.startsWith('PAQVILO_BROWSER='));
   check(
     'selects the bundled browser only where one is installed',

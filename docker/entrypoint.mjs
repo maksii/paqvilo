@@ -273,7 +273,8 @@ async function main(argv) {
     }
     const code = await run(step.command, step.args);
     if (step.kind !== 'start' || code !== 0) return code;
-    fs.writeFileSync(READY_FILE, `${new Date().toISOString()}\n`);
+    // Created exclusively and private: in the shared temporary folder an existing file or link is never written through.
+    fs.writeFileSync(READY_FILE, `${new Date().toISOString()}\n`, { flag: 'wx', mode: 0o600 });
     return await supervise(relay, step.args);
   } finally {
     await relay.close();

@@ -5,7 +5,7 @@ import { interceptOrigins } from './intercept.mjs';
 import { createInspectionProvenanceTransport } from './inspection-provenance-transport.mjs';
 import { enablePanel } from './panel.mjs';
 import { startAgentServer } from './agent-server.mjs';
-import { watchSources, trackOnlineState, logHits, printSummary } from './commands/dev.mjs';
+import { watchSources, trackOnlineState, logHits, logServedBy, printSummary } from './commands/dev.mjs';
 import { isExtract } from './config.mjs';
 import { GitBaseline } from './git.mjs';
 import { compareWebFile } from './online.mjs';
@@ -41,9 +41,6 @@ function developmentTargetConfig(configs, origin, devTargets) {
 async function initializeDevelopmentTarget(origin, context) {
   const cfg = developmentTargetConfig(context.configs, origin, context.devTargets);
   const log = context.log;
-  // Which Mirage serves a loopback target, if one does (lense/mirage-identity.mjs); a live portal is not asked.
-  const served = await context.identify(cfg.origin);
-  if (served.state === 'mirage') cfg.mirageIdentity = served.identity;
   const session = await OverlaySession.create(cfg);
   session.provenanceSlot = context.provenance.slot;
   session.domProvenanceSlot = context.provenance.domSlot;
@@ -201,7 +198,6 @@ export async function startDevSessions(
         mode,
         dispose,
         combine,
-        identify,
       });
       pending.set(origin, initializing);
       initializing.catch((error) => {
@@ -210,6 +206,21 @@ export async function startDevSessions(
       });
     }
     return pending.get(origin);
+  };
+
+  // Which Mirage serves a loopback target, if one does (mirage-identity.mjs), asked once the browser has visited it: a
+  // registered portal is never contacted before its first visit, and a live portal is never asked. The visit does not
+  // wait for the answer.
+  const identifying = new Set();
+  const identifyOnVisit = (session) => {
+    const { cfg } = session;
+    if (identifying.has(cfg.origin)) return;
+    identifying.add(cfg.origin);
+    void identify(cfg.origin).then((served) => {
+      if (closed || served.state !== 'mirage') return;
+      cfg.mirageIdentity = served.identity;
+      logServedBy(cfg, log);
+    });
   };
 
   const close = () =>
@@ -241,6 +252,7 @@ export async function startDevSessions(
       async (route) => {
         try {
           const { session, panel } = await ensure(new URL(route.request().url()).origin);
+          identifyOnVisit(session);
           try {
             await panel?.readyFor(route.request().frame().page());
           } catch {

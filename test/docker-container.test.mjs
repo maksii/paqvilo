@@ -107,7 +107,10 @@ async function until(condition, what) {
 }
 
 test('the relay mirrors a listener while it is listed, keeps the Host header and closes with open connections', async (t) => {
-  const target = http.createServer((req, res) => res.end(`${req.headers.host} ${req.url}`));
+  const target = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end(`${req.headers.host} ${req.url}`);
+  });
   target.listen(0, '127.0.0.1');
   await once(target, 'listening');
   t.after(() => target.close());
