@@ -489,6 +489,7 @@ import {
   portalVerdict,
   sameToken,
 } from './lib/admin-origin.mjs';
+import { answerIdentity, createRuntimeIdentity, identityRequest } from './lib/runtime-identity.mjs';
 
 // Organization.BlockedAttachments default ("Block files by extension":
 // https://learn.microsoft.com/power-apps/developer/data-platform/files-images-overview).
@@ -1043,6 +1044,14 @@ export async function createSimulator(options) {
   };
   startupPhase('configuration');
   const simulation = simulationSettings(simulationOption ?? project?.simulation);
+  // Which Mirage this is (GET /.well-known/paqvilo, lib/runtime-identity.mjs); an invalid instance name refuses the start.
+  const runtimeIdentity = createRuntimeIdentity({
+    kind: 'power-pages',
+    site: setup?.site ?? project?.portal ?? null,
+    sourceDir,
+    projectRoot,
+    configFile: setup?.config ?? setup?.project ?? project?.configFile ?? null,
+  });
   // Dry run starts from source and pack DATA in memory. No state, asset, source
   // cache, evidence or certificate file is created by the runtime.
   if (simulation?.level === 'dry-run') stateFile = null;
@@ -3350,6 +3359,7 @@ export async function createSimulator(options) {
   const recordCapabilitiesSummary = createRecordCapabilitiesSummary(store);
   const runtimeState = ({ reuseCapabilities = false } = {}) => ({
     runtime: runtimeOption,
+    instance: runtimeIdentity.instance(),
     // capabilities: the registry's legacy summary; capabilityReport: its records, missing prerequisites and gaps.
     ...organizationHost.capabilityStatus({ reuse: reuseCapabilities }),
     inventory: inventorySummary(solutionInventory),
@@ -9669,6 +9679,30 @@ export async function createSimulator(options) {
     );
     return { ...Object.fromEntries(cookies), ...form, ...Object.fromEntries(url.searchParams) };
   };
+  // The identity document of the listener that received the request (lib/runtime-identity.mjs).
+  const identityDocument = (listener) =>
+    runtimeIdentity.document({
+      listener,
+      origins: {
+        portal: localOrigin,
+        administration: adminOrigin,
+        apps: appsOrigin,
+        identityProvider: externalSignIn?.status()?.origin ?? null,
+        dataverseApi: dataverse?.origin ?? null,
+      },
+      runtime: {
+        website: portal.website?.name ?? portal.website?.adx_name ?? null,
+        pages: portal.pages.length,
+        simulation: simulation?.level ?? null,
+        preset: startupPreset.name,
+        features: {
+          powerPages: true,
+          modelDriven: modelDrivenSettingsValue.enabled !== false,
+          canvas: Boolean(organizationHost.canvas.enabled && organizationHost.canvasApps().length),
+          dataverseApi: Boolean(dataverse),
+        },
+      },
+    });
   /* NOSONAR */ const onRequest = (req, res) => {
     if (closing)
       return json(
@@ -9677,6 +9711,15 @@ export async function createSimulator(options) {
         { error: { code: 'SIMULATOR_CLOSING', message: 'The local runtime is shutting down.' } },
         { connection: 'close' },
       );
+    // Which Mirage this is, on every listener of its own address: answered before any route, and never traced.
+    if (identityRequest(req)) {
+      if (req.headers.host !== new URL(ownListenerOrigin(req)).host) return answerVerdict(res, hostRefusal());
+      let listener = 'portal';
+      if (onAdmin(req)) listener = 'administration';
+      else if (onApps(req)) listener = 'apps';
+      answerIdentity(req, res, () => identityDocument(listener)).catch((error_) => res.destroy(error_));
+      return;
+    }
     // The listener's gate (admin-origin.mjs) answers before any route, /_setup included.
     const verdict = listenerVerdictOf(req);
     if (verdict) return answerVerdict(res, verdict);
@@ -10361,6 +10404,9 @@ export async function createSimulator(options) {
       return portal;
     },
     url: localOrigin,
+    // This runtime's instance (id, name, start, host, container) and its identity document (GET /.well-known/paqvilo).
+    instance: runtimeIdentity.instance(),
+    identity: () => identityDocument('portal'),
     adminOrigin,
     adminUrl: `${adminOrigin}/__sim/`,
     setupUrl: `${adminOrigin}/_setup/`,

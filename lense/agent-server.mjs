@@ -7,6 +7,7 @@ import { refreshUrl } from './navigation.mjs';
 import { consoleLocation } from './console-location.mjs';
 import { discoveryOwner, sweepStaleDiscovery, writeOwnedDiscovery } from './agent-discovery.mjs';
 import { piercedSnapshot, SNAPSHOT_ATTRIBUTES, SNAPSHOT_PANEL_IDS, SNAPSHOT_TEXT_BLOCKED } from './dom-pierce.mjs';
+import { identitySummary } from './mirage-identity.mjs';
 
 const MAX_EVENTS = 500;
 const MAX_BODY = 32 * 1024;
@@ -628,6 +629,8 @@ export async function startAgentServer({
       ),
     },
     access: tabAccess(),
+    // The Mirage that served this target when the session started (mirage-identity.mjs), or null.
+    mirage: cfg.mirageIdentity ? identitySummary(cfg.mirageIdentity) : null,
     baseline: {
       spec: session.baseline.spec,
       requested: cfg.site.markup?.requestedBaseline ?? session.baseline.spec,

@@ -1685,7 +1685,7 @@ test('the repository admin plan takes the description, homepage and Pages domain
 
 test('the new hosted runner label remains linted and Windows npm script arguments use bash', () => {
   const config = YAML.parse(fs.readFileSync(new URL('../.github/actionlint.yaml', import.meta.url), 'utf8'));
-  assert.deepEqual(config, { 'self-hosted-runner': { labels: ['ubuntu-26.04'] } });
+  assert.deepEqual(config, { 'self-hosted-runner': { labels: ['ubuntu-26.04', 'ubuntu-26.04-arm'] } });
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   assert.equal(ci.defaults.run.shell, 'bash');
   const port = ci.jobs.windows.steps.find((step) => step.name === 'Release port 80 for the ServiceClient gate');

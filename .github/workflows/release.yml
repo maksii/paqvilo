@@ -150,3 +150,22 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" dist/*.tgz --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag "${prerelease[@]}"
+  image:
+    name: Docker image
+    needs:
+      - plan
+      - ci
+      - publish
+    # Images follow the npm dist-tag: a stable release moves latest, a dry run builds and tests without pushing.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      dist_tag: ${{ needs.plan.outputs.distTag }}
+      package_version: ${{ needs.plan.outputs.preview == 'true' && needs.plan.outputs.version || '' }}
+      publish: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true') }}

@@ -7,6 +7,17 @@ Each version lists what changed for users of the package and what to do when upg
 
 ### New
 
+- **Docker image.** `ghcr.io/maksii/paqvilo` (amd64 and arm64) holds the toolkit, Node, Git and a headless
+  Chromium; `-slim` has no browser and `-msedge` adds Edge. It serves the demo, or your project mounted with its
+  exports, to your own browser through published `127.0.0.1` ports, while Mirage still binds and answers loopback
+  only. Start from `docker/compose.example.yml`. Each release publishes matching tags with an SBOM and provenance. See
+  [Docker](docker.md).
+- **Which Mirage is this?** Every Mirage listener answers `GET /.well-known/paqvilo` with the toolkit version, the
+  instance id and its `PAQVILO_MIRAGE_NAME`, the site, the sources' Git branch and commit, and the host or container
+  (with the image variant and commit), and never a token or path. `paqvilo mirage whoami` prints it, `mirage status`
+  names the instance, and `lense dev` says which Mirage serves each loopback target, also in `agent status`. Run one
+  container per branch side by side, or reach one on another machine through a port forward. See
+  [runtime identity](../mirage/docs/runtime-identity.md).
 - **Classic workflows run their designer steps.** A classic workflow whose exported XAML stays within the supported
   steps (conditions, field reads, create, update, set state and stop workflow) runs in Mirage, real-time or in the
   background, as its run-as user, with one log row per step, as a hosted environment runs them. A failing step refuses

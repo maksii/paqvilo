@@ -9,6 +9,7 @@ import { urlKey } from '../portal-model.mjs';
 import { compareWebFile } from '../online.mjs';
 import { gitDirectories } from '../git.mjs';
 import { panelVisibilityNotice, servedByLocalMirage } from '../panel.mjs';
+import { describeMirage, printable } from '../mirage-identity.mjs';
 import { guardShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 
@@ -314,6 +315,14 @@ export function printSummary(session, log = console.log) {
       `            (site from ${cfg.chosen.site}, environment from ${cfg.chosen.env}; "${paqviloCommand(['lense', 'list'], { script: 'list', config: cfg.configFile })}" shows the choices)`,
     );
   for (const note of cfg.notes ?? []) log(`  note: ${note}`);
+  if (cfg.mirageIdentity) {
+    log(`served by   ${describeMirage(cfg.mirageIdentity)}`);
+    const servedSite = cfg.mirageIdentity.runtime.site;
+    if (servedSite && cfg.siteName && servedSite !== cfg.siteName)
+      log(
+        `  note: the Mirage at ${cfg.origin} reports site ${printable(servedSite)}; this session's site is ${cfg.siteName}.`,
+      );
+  }
   if (cfg.caution)
     log(
       `  CAUTION: ${cfg.envName} holds real data. Nothing is uploaded, but what you do in the browser there is real.`,
