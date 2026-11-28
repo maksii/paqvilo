@@ -184,9 +184,20 @@ function readCapture(file, cwd) {
   };
 }
 
+// Invisible format characters (bidirectional controls, joiners), variation selectors and line or paragraph separators
+// are written as \u escapes, so a recorded value never hides or reorders the text around it in an editor or a review.
+const INVISIBLE = /[\p{Cf}\p{Variation_Selector}\p{Zl}\p{Zp}]/gu;
+const escapeInvisible = (text) =>
+  text.replace(INVISIBLE, (character) =>
+    Array.from(
+      { length: character.length },
+      (_, i) => String.raw`\u` + character.charCodeAt(i).toString(16).padStart(4, '0'),
+    ).join(''),
+  );
+
 // Prettier is the repository formatter; plain JSON is written when it cannot be imported.
 async function formatJson(value, filepath) {
-  const text = `${JSON.stringify(value, null, 2)}\n`;
+  const text = `${escapeInvisible(JSON.stringify(value, null, 2))}\n`;
   let prettier;
   try {
     prettier = await import('prettier');

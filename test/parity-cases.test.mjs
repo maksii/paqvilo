@@ -746,6 +746,22 @@ test('cli: build writes a case file that check accepts', async (t) => {
   assert.equal(checked.code, 0, checked.err);
 });
 
+test('cli: build writes invisible format characters and variation selectors as escapes', async (t) => {
+  const root = tempDir(t);
+  // A right-to-left override, a zero-width joiner, a line separator and two variation selectors (one supplementary).
+  const text = 'a' + String.fromCodePoint(0x202e, 0x200d, 0x2028) + 'b' + String.fromCodePoint(0xfe0f, 0xe0100) + 'c';
+  const results = [{ id: 'text', input: { value: text }, output: { value: text } }];
+  const capture = (id) => ({ capture: { id, capturedAt: '2026-11-08' }, results });
+  const files = [writeRawCapture(root, 'a.json', capture('run-1')), writeRawCapture(root, 'b.json', capture('run-2'))];
+  const built = await runCli(['build', ...BUILD_FLAGS, ...captureFlags(files)], root);
+  assert.equal(built.code, 0, built.err);
+  const file = path.join(root, 'mirage/test/parity/cases', SURFACE, `${SUITE}.json`);
+  const written = fs.readFileSync(file, 'utf8');
+  assert.equal(/[\p{Cf}\p{Variation_Selector}\p{Zl}\p{Zp}]/u.test(written), false, 'no raw invisible character');
+  assert.match(written, /a\\u202e\\u200d\\u2028b\\ufe0f\\udb40\\udd00c/);
+  assert.equal(loadParityCases(file).cases[0].output.value, text, 'the value reads back unchanged');
+});
+
 test('cli: build records a declared capture sha256, or the file hash when none is declared', async (t) => {
   const root = tempDir(t);
   const declared = 'a'.repeat(64);
