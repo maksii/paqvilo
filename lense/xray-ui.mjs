@@ -61,8 +61,9 @@ function xrayBrowserImpl(data) {
     .scan-wash{position:fixed;inset:0;pointer-events:none;background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--primary) 7%,transparent),transparent);height:45vh;bottom:auto;animation:xray-scan 2.8s ease-in-out infinite}.scan-state{position:fixed;left:50%;bottom:55px;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);padding:14px 18px;display:flex;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);pointer-events:auto}.scan-state strong{display:block;font-weight:600}.scan-state p{margin:2px 0 0;color:var(--muted);font-size:12px}.scan-state .btn{margin-left:8px}.scan-orbit{display:inline-block;width:24px;height:24px;flex:none;border:2px solid var(--line);border-top-color:var(--primary);border-radius:50%;animation:xray-orbit .9s linear infinite}.scan-state.error .scan-orbit{animation:none;border-color:var(--muted);border-radius:4px}.scan-state[hidden],.scan-wash[hidden]{display:none}.ui.loading .tip{display:none}.ui.loading .legend{opacity:.7}@keyframes xray-scan{from{transform:translateY(-100%)}to{transform:translateY(100vh)}}@keyframes xray-orbit{to{transform:rotate(360deg)}}
     @media(max-width:850px){.bar{top:8px;gap:3px;padding:5px}.bar .hint:not([data-using=true]),.brand span{display:none}.brand{padding-right:3px}.bar select{max-width:118px}.card{top:auto;bottom:44px;max-height:46dvh;width:380px;right:8px}.scan-state{bottom:55px}.ui:has(.card:not([hidden])) .scan-state{bottom:auto;top:55px}.legend{bottom:8px;font-size:10px}.legend .hint{display:none}}
     @media(max-width:600px){
-      .ui.interact .bar{width:380px;flex-wrap:wrap}
-      .ui.interact .bar select{flex:1 1 0}
+      .bar{flex-wrap:wrap}
+      .bar select{flex:none;max-width:100%}
+      .ui.interact .bar{width:380px}
       .bar .mode-state[data-using=true]{order:1;flex-basis:100%;text-align:center;white-space:normal}
     }
     @media(max-width:360px){.bar .brand{display:none}}

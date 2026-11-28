@@ -236,38 +236,50 @@ test('every X-ray control has a tooltip, and the Inspect tooltip follows the mod
 });
 
 // @test-kind contract: the toolbar keeps its controls usable and its mode visible on narrow viewports
-test('the X-ray toolbar fits a narrow window when using the page', async (t) => {
+test('the X-ray toolbar fits a narrow window in both modes', async (t) => {
   const { page } = await fixture(t, { width: 320, height: 844 });
-  const xray = page.locator('#paqvilo-xray');
-  const toolbar = xray.locator('.bar');
-  await toolbar.locator('[data-action=mode]').click();
+  const toolbar = page.locator('#paqvilo-xray .bar');
+  const selector = toolbar.locator('select');
   const status = toolbar.locator('.mode-state');
-  assert.equal(await status.isVisible(), true);
-  assert.match(await status.textContent(), /Using the page/);
-  const toolbarLayout = await toolbar.evaluate((node) => {
-    const bounds = node.getBoundingClientRect();
-    const selector = node.querySelector('select');
-    const canvas = document.createElement('canvas').getContext('2d');
-    const style = getComputedStyle(selector);
-    canvas.font = style.fontSize + ' ' + style.fontFamily;
-    const labelWidth = canvas.measureText(selector.selectedOptions[0].textContent).width;
-    return {
-      visible: bounds.left >= 0 && bounds.right <= innerWidth,
-      outside: [...node.querySelectorAll('button,select,.mode-state')]
-        .filter((control) => {
-          const rect = control.getBoundingClientRect();
-          return (
-            rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom
-          );
-        })
-        .map((control) => control.dataset.action ?? control.localName),
-      selectorWidth: selector.getBoundingClientRect().width,
-      labelWidth,
-    };
-  });
-  assert.ok(toolbarLayout.visible, 'the toolbar fits the viewport');
-  assert.deepEqual(toolbarLayout.outside, []);
-  assert.ok(toolbarLayout.selectorWidth >= toolbarLayout.labelWidth + 24, 'the selector fits its label and arrow');
+  await selector.selectOption('data');
+  assert.match(await selector.locator('option:checked').textContent(), /Forms, lists & fields/);
+
+  for (const mode of ['Inspect', 'Using the page']) {
+    if (mode === 'Using the page') {
+      await toolbar.locator('[data-action=mode]').click();
+      assert.equal(await status.isVisible(), true);
+      assert.match(await status.textContent(), /Using the page/);
+    }
+    const toolbarLayout = await toolbar.evaluate((node) => {
+      const bounds = node.getBoundingClientRect();
+      const select = node.querySelector('select');
+      const canvas = document.createElement('canvas').getContext('2d');
+      canvas.font = getComputedStyle(select).font;
+      const labelWidth = canvas.measureText(select.selectedOptions[0].textContent).width;
+      return {
+        visible: bounds.left >= 0 && bounds.right <= innerWidth,
+        outside: [...node.querySelectorAll('button,select,.mode-state[data-using=true]')]
+          .filter((control) => {
+            const rect = control.getBoundingClientRect();
+            return (
+              rect.left < bounds.left ||
+              rect.right > bounds.right ||
+              rect.top < bounds.top ||
+              rect.bottom > bounds.bottom
+            );
+          })
+          .map((control) => control.dataset.action ?? control.localName),
+        selectorWidth: select.getBoundingClientRect().width,
+        labelWidth,
+      };
+    });
+    assert.ok(toolbarLayout.visible, `${mode}: the toolbar fits the viewport`);
+    assert.deepEqual(toolbarLayout.outside, [], `${mode}: the controls fit the toolbar`);
+    assert.ok(
+      toolbarLayout.selectorWidth >= toolbarLayout.labelWidth + 24,
+      `${mode}: the selector fits its label and arrow (${toolbarLayout.selectorWidth}px, label ${toolbarLayout.labelWidth}px)`,
+    );
+  }
   await toolbar.locator('[data-action=exit]').click();
   assert.equal(await toolbar.isVisible(), false);
 });
