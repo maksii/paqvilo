@@ -2369,6 +2369,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/clr-toolchain.mjs:dotnetToolchain",
+      "file": "mirage/lib/clr-toolchain.mjs",
+      "type": "exports",
+      "name": "dotnetToolchain",
+      "reason": "The plug-in host keeps the .NET Framework on Windows; the netfx-json replay adapter and toolchain tests use this export to find the .NET SDK there too, so the compatible System.Web.Extensions is checked on every lane."
+    },
+    {
       "key": "runtime:exports:mirage/lib/plugin-clr.mjs:canonicalClrDirectory",
       "file": "mirage/lib/plugin-clr.mjs",
       "type": "exports",

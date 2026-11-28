@@ -28,7 +28,13 @@ import { standardFieldDefinition } from './dataverse-standard.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
 import { clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
-import { dotnetBuildInputs, dotnetCompile, writeDotnetRuntimeConfig } from './clr-dotnet.mjs';
+import {
+  dotnetBuildInputs,
+  dotnetCompile,
+  writeDotnetDependencyManifest,
+  writeDotnetRuntimeConfig,
+} from './clr-dotnet.mjs';
+import { buildClrCompatAssemblies, CLR_COMPAT_ASSEMBLIES } from './clr-compat.mjs';
 import { systemLink } from './system-link.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
 import { localOrganizationService, validateServiceProfile, sdkValueToRecord } from './local-organization-service.mjs';
@@ -77,6 +83,7 @@ const canon = (id) =>
     .replace(/[{}]/g, '')
     .toLowerCase();
 const hostSource = fileURLToPath(new URL('./plugin-clr-host.cs', import.meta.url));
+const sandboxCulturesSource = fileURLToPath(new URL('./clr-sandbox-cultures.json', import.meta.url));
 let executionDepth = 0;
 // The nested plug-in Depth cap. Native depth39 and asyncLoop (two captures each): synchronous and asynchronous Create
 // chains run to Depth 12, and the operation that would start Depth 13 fails with 0x80044182 (the whole synchronous
@@ -622,7 +629,10 @@ function refuseClrDebugOffWindows(descriptor, toolchain) {
  * than the plug-in's. The write is exclusive: a plug-in dependency of the same name is never replaced.
  */
 function copyClrToolchainAssemblies(directory, inputs, files) {
+  // A package assembly that a compatible assembly replaces (ProtectedData) is not copied.
+  const replaced = new Set(CLR_COMPAT_ASSEMBLIES.map((name) => name.toLowerCase() + '.dll'));
   for (const file of inputs?.runtime ?? []) {
+    if (replaced.has(path.basename(file).toLowerCase())) continue;
     const destination = path.join(directory, path.basename(file)),
       bytes = readClrFileSync(file);
     try {
@@ -633,6 +643,58 @@ function copyClrToolchainAssemblies(directory, inputs, files) {
     }
     files.push({ path: destination, sourcePath: file, sha256: sha(bytes), toolchain: true });
   }
+}
+/**
+ * The sandbox's culture data (clr-sandbox-cultures.json, recorded by a sandbox probe) beside the host, which applies it at
+ * startup on either runtime (plugin-clr-host.cs SandboxCultures).
+ */
+function copyClrSandboxCultures(directory, files) {
+  const destination = path.join(directory, 'paqvilo-sandbox-cultures.json'),
+    bytes = readClrFileSync(sandboxCulturesSource);
+  try {
+    syncFs.writeFileSync(destination, bytes, { flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') fail('CLR dependency filenames must be unique.');
+    throw error;
+  }
+  files.push({ path: destination, sourcePath: sandboxCulturesSource, sha256: sha(bytes), toolchain: true });
+}
+/**
+ * .NET (macOS, Linux): compiles the compatible .NET Framework assemblies modern .NET lacks (clr-compat.mjs) beside the
+ * host, registered by their bytes and marked as the toolchain's. A plug-in dependency of the same name is never replaced.
+ * They are real builds whatever compiler a caller injects for the host, so they use the toolkit's compile cache.
+ */
+function buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs }) {
+  if (!inputs) return;
+  const names = new Set(syncFs.readdirSync(directory).map((name) => name.toLowerCase()));
+  if (CLR_COMPAT_ASSEMBLIES.some((name) => names.has(name.toLowerCase() + '.dll')))
+    fail('CLR dependency filenames must be unique.');
+  const built = buildClrCompatAssemblies(toolchain, inputs, {
+    into: directory,
+    run: spawnSync,
+    timeout: compileGuardMs,
+  });
+  for (const file of built) files.push({ path: file.path, sha256: sha(readClrFileSync(file.path)), toolchain: true });
+}
+/**
+ * The assemblies of a runtime directory for its dependency manifest: the host and every DLL but the plug-in itself
+ * (files[0]), with their versions. The host loads the plug-in by path; Dataverse loads it from bytes, so a lookup by its
+ * name (a BinaryFormatter type of the plug-in, Assembly.Load) fails there as here (recorded by a sandbox probe).
+ */
+function clrManifestAssemblies(files, hostName) {
+  const assemblies = [{ file: hostName, version: null }];
+  for (const file of files.slice(1)) {
+    const name = path.basename(file.path);
+    if (!/\.dll$/i.test(name)) continue;
+    let version = null;
+    try {
+      version = inspectAssembly(readClrFileSync(file.path)).version;
+    } catch {
+      // Not a managed assembly the reader understands: listed without a version, as the folder probe would load it.
+    }
+    assemblies.push({ file: name, version });
+  }
+  return assemblies;
 }
 /** The host compiler run for `defines` into `folder`: the SDK's csc under .NET, else the .NET Framework compiler. */
 function clrHostCompiler({ toolchain, inputs, compilerFile, run, timeout, sourceFile, sdkFile, hostName }) {
@@ -745,6 +807,8 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     // An injected compiler or run replaces the host compilation only; the .NET build inputs are always resolved.
     const inputs = dotnet ? dotnetBuildInputs(toolchain) : null;
     copyClrToolchainAssemblies(directory, inputs, files);
+    copyClrSandboxCultures(directory, files);
+    buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs });
     const compile = clrHostCompiler({
       toolchain,
       inputs,
@@ -765,9 +829,11 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       build: buildClrHostVersion(compile, services, { compilerFile, compileGuardMs, hostName }),
     });
     if (dotnet) {
-      // dotnet starts the host with .NET 10 or any later runtime.
+      // dotnet starts the host with .NET 10 or any later runtime, binding the assemblies its manifest lists.
       const config = writeDotnetRuntimeConfig(executable);
       files.push({ path: config, sha256: sha(readClrFileSync(config)), toolchain: true });
+      const manifest = writeDotnetDependencyManifest(executable, clrManifestAssemblies(files, hostName));
+      files.push({ path: manifest, sha256: sha(readClrFileSync(manifest)), toolchain: true });
     }
     // The compiled host is always the last runtime file.
     files.push({ path: executable, sha256: sha(readClrFileSync(executable)) });

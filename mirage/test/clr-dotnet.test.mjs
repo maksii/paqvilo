@@ -6,7 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { dotnetBuildInputs, dotnetCompile, writeDotnetRuntimeConfig } from '../lib/clr-dotnet.mjs';
+import {
+  dotnetBuildInputs,
+  dotnetCompile,
+  writeDotnetDependencyManifest,
+  writeDotnetRuntimeConfig,
+} from '../lib/clr-dotnet.mjs';
 import { clrToolchain } from '../lib/clr-toolchain.mjs';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
 
@@ -16,7 +21,7 @@ function folder(t) {
   return root;
 }
 
-test('the probe builds in its private folder pinned to the chosen SDK and keeps only portable package assemblies', (t) => {
+test('the probe builds in its private folder pinned to the chosen SDK and keeps the package assemblies of this platform', (t) => {
   const root = folder(t);
   const file = (name) => {
     const full = path.join(root, name);
@@ -31,6 +36,9 @@ test('the probe builds in its private folder pinned to the chosen SDK and keeps 
   const windowsOnly = file(
     'nuget/system.security.cryptography.pkcs/runtimes/win/lib/net10.0/System.Security.Cryptography.Pkcs.dll',
   );
+  const sqlPortable = file('nuget/system.data.sqlclient/lib/net8.0/System.Data.SqlClient.dll');
+  const sqlUnix = file('nuget/system.data.sqlclient/runtimes/unix/lib/net8.0/System.Data.SqlClient.dll');
+  const sqlWindows = file('nuget/system.data.sqlclient/runtimes/win/lib/net8.0/System.Data.SqlClient.dll');
   const calls = [];
   // The caller's folder may hold a global.json pinning another SDK: the probe runs in its own folder, pinned.
   const run = (command, args, options) => {
@@ -40,24 +48,49 @@ test('the probe builds in its private folder pinned to the chosen SDK and keeps 
       args,
       cwd: options.cwd,
       globalJson: JSON.parse(fs.readFileSync(path.join(options.cwd, 'global.json'), 'utf8')),
+      project: fs.readFileSync(args[1], 'utf8'),
     });
     fs.writeFileSync(path.join(out, 'roslyn.txt'), roslyn + '\n');
     fs.writeFileSync(path.join(out, 'compile.txt'), reference + '\n');
-    fs.writeFileSync(path.join(out, 'runtime.txt'), [portable, windowsOnly].join('\n') + '\n');
+    fs.writeFileSync(
+      path.join(out, 'runtime.txt'),
+      [portable, windowsOnly, sqlPortable, sqlUnix, sqlWindows].join('\n') + '\n',
+    );
     return { status: 0, stdout: '', stderr: '' };
   };
   const toolchain = { dotnet: '/usr/share/dotnet/dotnet', sdkVersion: '10.0.404' };
-  const inputs = dotnetBuildInputs(toolchain, { run, cacheRoot: false });
+  const inputs = dotnetBuildInputs(toolchain, { run, cacheRoot: false, platform: 'linux' });
   assert.equal(calls.length, 1);
   assert.notEqual(calls[0].cwd, process.cwd(), 'not the caller folder');
   assert.ok(calls[0].cwd.startsWith(os.tmpdir()), 'a private folder');
   assert.deepEqual(calls[0].globalJson, { sdk: { version: '10.0.404', rollForward: 'disable' } });
   assert.deepEqual(calls[0].args.slice(0, 3), ['msbuild', calls[0].args[1], '-restore']);
+  // The WCF client and HTTP bindings, and the packaged .NET Framework assemblies plug-ins use, at exact versions.
+  assert.deepEqual(
+    [...calls[0].project.matchAll(/<PackageReference Include="([^"]+)" Version="([^"]+)" \/>/g)].map((m) => [
+      m[1],
+      m[2],
+    ]),
+    [
+      ['System.ServiceModel.Http', '[10.1.0]'],
+      ['System.Configuration.ConfigurationManager', '[10.0.15]'],
+      ['System.Runtime.Caching', '[10.0.15]'],
+      ['System.Runtime.Serialization.Formatters', '[10.0.15]'],
+      ['System.CodeDom', '[10.0.15]'],
+      ['System.Data.SqlClient', '[4.9.1]'],
+      ['System.ServiceModel.Primitives', '[10.1.0]'],
+    ],
+  );
   for (const argument of ['-nodeReuse:false', '-p:UseSharedCompilation=false'])
     assert.ok(calls[0].args.includes(argument), argument + ': no build process outlives the probe');
   assert.equal(inputs.csc, path.join(roslyn, 'bincore', 'csc.dll'));
   assert.deepEqual(inputs.compile, [reference]);
-  assert.deepEqual(inputs.runtime, [portable], 'a runtimes/<rid>/ variant is for another platform');
+  // A runtimes/win/ variant is for another platform; SqlClient's portable assembly only throws, its Unix variant runs.
+  assert.deepEqual(inputs.runtime, [portable, sqlUnix]);
+  assert.deepEqual(dotnetBuildInputs(toolchain, { run, cacheRoot: false, platform: 'win32' }).runtime, [
+    windowsOnly,
+    sqlWindows,
+  ]);
   assert.equal(fs.existsSync(calls[0].cwd), false, 'the probe folder is removed');
   const [command, compile] = dotnetCompile(toolchain, inputs, {
     out: 'Host.exe',
@@ -98,6 +131,33 @@ test('a failed restore names the packages it needs and the last lines of the bui
   const config = JSON.parse(fs.readFileSync(writeDotnetRuntimeConfig(host), 'utf8'));
   assert.deepEqual(config.runtimeOptions.framework, { name: 'Microsoft.NETCore.App', version: '10.0.0' });
   assert.equal(config.runtimeOptions.rollForward, 'Major', 'any later .NET runs the host');
+  assert.deepEqual(
+    config.runtimeOptions.configProperties,
+    {
+      'System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization': true,
+      'System.Text.Encoding.EnableUnsafeUTF7Encoding': true,
+    },
+    'BinaryFormatter and UTF-7 are available, as in the sandbox',
+  );
+  const manifest = JSON.parse(
+    fs.readFileSync(
+      writeDotnetDependencyManifest(host, [
+        { file: 'paqvilo-plugin-host.exe', version: null },
+        { file: 'System.Web.dll', version: '4.0.0.1' },
+      ]),
+      'utf8',
+    ),
+  );
+  assert.deepEqual(manifest.runtimeTarget, { name: '.NETCoreApp,Version=v10.0', signature: '' });
+  assert.deepEqual(manifest.targets['.NETCoreApp,Version=v10.0']['paqvilo-plugin-host/1.0.0'].runtime, {
+    'paqvilo-plugin-host.exe': {},
+    'System.Web.dll': { assemblyVersion: '4.0.0.1' },
+  });
+  assert.deepEqual(manifest.libraries['paqvilo-plugin-host/1.0.0'], {
+    type: 'project',
+    serviceable: false,
+    sha512: '',
+  });
   assert.throws(
     () => writeDotnetRuntimeConfig(host),
     { code: 'EEXIST' },

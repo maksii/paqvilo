@@ -9,6 +9,7 @@ import {
   clrHostEnvironment,
   clrToolchain,
   DOTNET_MIN_MAJOR,
+  dotnetToolchain,
   removeClrHostLeftovers,
 } from '../lib/clr-toolchain.mjs';
 
@@ -126,3 +127,31 @@ test(
     assert.equal(clrToolchain({ platform: 'linux', env: {}, folders: [current] }), null);
   },
 );
+
+test('a .NET SDK is also found on Windows, beside the .NET Framework host toolchain', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paq-clr-toolchain-win-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const installed = path.join(root, 'Program Files', 'dotnet');
+  fs.mkdirSync(path.join(installed, 'sdk', '9.0.300', 'Roslyn', 'bincore'), { recursive: true });
+  fs.mkdirSync(path.join(installed, 'sdk', '11.0.100', 'Roslyn', 'bincore'), { recursive: true });
+  for (const version of ['9.0.300', '11.0.100'])
+    fs.writeFileSync(path.join(installed, 'sdk', version, 'Roslyn', 'bincore', 'csc.dll'), '');
+  // An installation without dotnet.exe is not a toolchain; the installer's folder is searched by default.
+  const env = { ProgramFiles: path.join(root, 'Program Files'), PATH: '' };
+  assert.equal(dotnetToolchain({ platform: 'win32', env }), null);
+  fs.writeFileSync(path.join(installed, 'dotnet.exe'), '', { mode: 0o755 });
+  const found = dotnetToolchain({ platform: 'win32', env });
+  assert.equal(found.kind, 'dotnet');
+  assert.equal(found.dotnet, path.join(installed, 'dotnet.exe'));
+  assert.equal(found.sdkVersion, '11.0.100', 'the newest SDK of a supported major version');
+  // PATH entries are separated by semicolons on Windows.
+  assert.equal(
+    dotnetToolchain({ platform: 'win32', env: { PATH: ['C:\\absent', installed].join(';') }, folders: [] }).dotnet,
+    path.join(installed, 'dotnet.exe'),
+  );
+  assert.equal(
+    clrToolchain({ platform: 'win32', env }).kind,
+    'netfx',
+    'the Windows plug-in host keeps the .NET Framework',
+  );
+});

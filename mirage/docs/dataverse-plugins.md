@@ -477,14 +477,64 @@ distributed with the toolkit.
 The host is a small C# program. On Windows the .NET Framework 4 compiler builds it and it runs on the .NET Framework, as
 Dataverse runs plug-ins. On macOS and Linux a [.NET SDK](https://dot.net) 10 or later builds it and it runs on .NET 10
 or any later runtime: the original .NET Framework assembly and `Microsoft.Xrm.Sdk.dll` load unchanged. The SDK is found
-through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack and
-the WCF client (`System.ServiceModel.Primitives`) from NuGet, and later builds run offline. Every host runs in UTC with
-the sandbox's en-US culture.
+through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack,
+the WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`), `System.Configuration.ConfigurationManager`
+and `System.Runtime.Caching` from NuGet, and later builds run offline. Every host runs in UTC with the sandbox's en-US
+culture.
 
-On modern .NET a plug-in that calls a .NET Framework-only API (`System.Web` serializers, `ConfigurationManager`,
-`AppDomain` or remoting) fails with the missing type or method, and text formatted with a culture the plug-in creates
-itself uses ICU data (for example a narrow no-break space before AM/PM). Run such plug-ins, and
-[debugging](#debug-original-c-in-vs-code), on Windows.
+A capability probe registered in a Dataverse environment showed that the sandbox runs plug-ins in full trust on the .NET
+Framework: `System.Web`, `BinaryFormatter`, code pages, `System.Drawing`, the file system, the registry and secondary
+`AppDomain`s all work there. On modern .NET the host supplies what modern .NET does not ship by itself, and answers as
+the sandbox does:
+
+| API                                                                                                    | On macOS and Linux                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `System.Web.Script.Serialization` (`JavaScriptSerializer`, converters, type resolvers, `ScriptIgnore`) | Paqvilo's `System.Web.Extensions`, built from source beside the host                                                                 |
+| `HttpRuntime.Cache` (`System.Web.Caching.Cache`), `HttpContext.Current`, `HttpRuntime.AppDomainAppId`  | Paqvilo's `System.Web`: an in-memory cache with expirations, priorities, dependencies and callbacks; the context and the id are null |
+| `System.Web.HttpUtility`                                                                               | .NET itself, forwarded by Paqvilo's `System.Web`                                                                                     |
+| `ConfigurationManager` (`System.Configuration`)                                                        | Microsoft's `System.Configuration.ConfigurationManager` package; `AppSettings` is empty, as in the sandbox                           |
+| `MemoryCache` (`System.Runtime.Caching`)                                                               | Microsoft's `System.Runtime.Caching` package                                                                                         |
+| `BinaryFormatter`                                                                                      | Microsoft's `System.Runtime.Serialization.Formatters` package, switched on                                                           |
+| `BasicHttpBinding`, `WSHttpBinding` and the other WCF HTTP bindings of a generated service client      | Microsoft's `System.ServiceModel.Http` package                                                                                       |
+| `SignedXml`, `EncryptedXml` and the CMS classes of `System.Security`                                   | Microsoft's packages, which the WCF client already brings                                                                            |
+| `ProtectedData` (`System.Security`)                                                                    | Paqvilo's `ProtectedData`: AES with a key kept per user in the temporary folder; its ciphertext is not DPAPI's                       |
+| Windows code pages (`Encoding.GetEncoding(1252)`, `"shift_jis"`) and UTF-7                             | The code pages provider of .NET, registered by the host; UTF-7 switched on                                                           |
+| `SqlConnection`, `SqlConnectionStringBuilder`, `SqlException` (`System.Data.SqlClient`)                | Microsoft's `System.Data.SqlClient` package                                                                                          |
+| `CodeDomProvider` (`System.CodeDom`)                                                                   | Microsoft's `System.CodeDom` package; compiling code is not supported on modern .NET                                                 |
+
+Paqvilo's `JavaScriptSerializer` reproduces the .NET Framework 4.8 serializer: the JSON it writes and reads (`\/Date(…)\/`
+dates, `"R"` numbers, the characters it escapes, single-quoted strings and unquoted names), member order, conversions to
+the requested type, and the exception types and messages. It is compared with recorded .NET Framework runs (the
+`netfx-json` replay surface).
+
+Both hosts also answer the sandbox's culture data. A probe recorded every culture's number and date formats in the
+sandbox (858 cultures); modern .NET's ICU data differs in most of them (`N` writes three decimal digits there, two in the
+sandbox) and current Windows releases in about half. The current culture (en-US) and every culture from
+`CultureInfo.GetCultureInfo` (by name or LCID) take the sandbox's values. On macOS and Linux `new CultureInfo(...)` and
+`CultureInfo.CreateSpecificCulture` also take its date and time patterns, day and month names; on Windows the .NET
+Framework reads those from Windows for every new instance. A culture the local data lacks stays unknown, and a name the
+local data maps to another culture keeps the local answer.
+
+What a plug-in still sees differently on modern .NET:
+
+- **Not available:** `System.Drawing` images (GDI+ is Windows-only), secondary `AppDomain`s,
+  `NetDataContractSerializer`, the Windows registry and compiling code with `CodeDomProvider`.
+- **Number formatting of `double` and `float`:** modern .NET writes the shortest text that reads back
+  (`0.3333333333333333`, where the sandbox writes `0.333333333333333`), rounds the exact binary value (`(-0.125).ToString("N2")`
+  is `-0.12`, `-0.13` in the sandbox) and keeps the sign of negative zero (`-0`). `decimal` formats as in the sandbox.
+- **Number formats of a new culture instance:** `new CultureInfo("fr-FR")` (and `CreateSpecificCulture`) takes its
+  number formats from ICU every time (three decimal digits for `N`, other separators); `CultureInfo.GetCultureInfo`
+  answers the sandbox's. String comparison and sorting under a culture follow ICU collation (hyphens and apostrophes
+  count, `ß` sorts after `ss`).
+- **Text of .NET's own exceptions:** for example `"The input string 'abc' was not in a correct format."` where the
+  sandbox says `"Input string was not in a correct format."`, and `(Parameter 'value')` instead of a
+  `Parameter name:` line. A plug-in that shows `exception.Message` shows the modern text.
+- **Environment:** `Encoding.Default` (and `WebClient.Encoding`) is UTF-8, not Windows-1252; time zones use IANA data
+  (`FindSystemTimeZoneById` also accepts IANA ids, and display names differ); the Unicode tables are newer;
+  `ProtectedData` output cannot be read in the sandbox or the reverse.
+
+Run such plug-ins, and [debugging](#debug-original-c-in-vs-code), on Windows. The Windows host targets .NET Framework 4.7.2,
+as the sandbox worker does: HTTPS calls use the operating system's TLS versions (`SecurityProtocol` is `SystemDefault`).
 
 When the assembly cannot run (no SDK, neither .NET Framework nor a .NET 10 SDK, host compilation failure, a type that
 cannot load or construct) the step fails with 400 `0x80040224` naming the type and assembly (local wording), its

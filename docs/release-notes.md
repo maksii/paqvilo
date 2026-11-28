@@ -66,6 +66,20 @@ Each version lists what changed for users of the package and what to do when upg
   main operations of an assembly with uploaded content run it (`clr`, the default) or start as placeholders; a choice
   in `/_sim/` still overrides it, and preflight says where a step's mode came from. See
   [configuration](configuration.md).
+- **.NET Framework APIs for original plug-ins on macOS and Linux.** A capability probe in a Dataverse environment showed
+  that the sandbox runs plug-ins in full trust. The .NET plug-in host now supplies what .NET Framework plug-ins use there
+  and modern .NET lacks: `JavaScriptSerializer` from Paqvilo's own `System.Web.Extensions`, which reproduces the .NET
+  Framework 4.8 serializer and is compared with 477 recorded .NET Framework cases; `HttpRuntime.Cache` and
+  `HttpContext.Current` from Paqvilo's own `System.Web`; `ProtectedData`; `ConfigurationManager`, `MemoryCache`,
+  `BinaryFormatter`, the WCF HTTP bindings, `System.Data.SqlClient` and `CodeDomProvider` from Microsoft's packages;
+  and the Windows code pages and UTF-7. The plug-in assembly is no longer found by name, as in Dataverse, which loads it
+  from bytes.
+- **The sandbox's culture data for original plug-ins.** Both plug-in hosts answer the number and date formats a probe
+  recorded in the Dataverse sandbox for each of its 858 cultures: the current culture (en-US) and every culture from
+  `CultureInfo.GetCultureInfo`, and on macOS and Linux the date formats and names of `new CultureInfo`. Before, a
+  plug-in saw ICU's data on macOS and Linux (`N` with three decimal digits, for example) and the local Windows release's
+  data on Windows, which differs from the sandbox's in about half of the cultures. The remaining differences are listed in
+  [plug-ins](../mirage/docs/dataverse-plugins.md).
 - **Sessions that follow the site's sign-in settings.** A local browser session follows
   `Authentication/ApplicationCookie/ExpireTimeSpan` and `SlidingExpiration` (24 hours, sliding, by default) and
   renews after more than half its window.
@@ -414,6 +428,10 @@ Each version lists what changed for users of the package and what to do when upg
 
 ### Fixed
 
+- **HTTPS from original plug-ins on Windows.** The .NET Framework plug-in host targets .NET Framework 4.7.2, as the
+  sandbox worker does, so `ServicePointManager.SecurityProtocol` is `SystemDefault` and HTTPS calls use the operating
+  system's TLS versions. Before, the host ran in the .NET Framework's legacy mode (`Ssl3, Tls`), and calls to services
+  that require TLS 1.2 failed.
 - With source maps on (the default), an authored inline script in a page copy rendered by `{% editable page 'adx_copy' %}`
   now keeps the nonce of a nonce policy; the editable tag read the copy without its source-debugging offsets and
   withheld the nonce. Decisions for data-written scripts are unchanged.

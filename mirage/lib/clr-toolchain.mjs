@@ -10,17 +10,20 @@ import path from 'node:path';
 export const DOTNET_MIN_MAJOR = 10;
 
 // Where installers put the dotnet command when PATH does not name it: the dotnet-install script, the macOS installer,
-// Homebrew (Apple silicon, Intel), and Linux distribution and Microsoft packages.
-const dotnetFolders = (env) => [
-  ...(env.HOME && path.isAbsolute(env.HOME) ? [path.join(env.HOME, '.dotnet')] : []),
-  '/usr/local/share/dotnet',
-  '/opt/homebrew/opt/dotnet/libexec',
-  '/usr/local/opt/dotnet/libexec',
-  '/usr/share/dotnet',
-  '/usr/lib/dotnet',
-  '/usr/lib64/dotnet',
-  '/opt/dotnet',
-];
+// Homebrew (Apple silicon, Intel), and Linux distribution and Microsoft packages; on Windows the installer's folder.
+const dotnetFolders = (env, platform) =>
+  platform === 'win32'
+    ? [path.join(env.ProgramFiles ?? 'C:/Program Files', 'dotnet')]
+    : [
+        ...(env.HOME && path.isAbsolute(env.HOME) ? [path.join(env.HOME, '.dotnet')] : []),
+        '/usr/local/share/dotnet',
+        '/opt/homebrew/opt/dotnet/libexec',
+        '/usr/local/opt/dotnet/libexec',
+        '/usr/share/dotnet',
+        '/usr/lib/dotnet',
+        '/usr/lib64/dotnet',
+        '/opt/dotnet',
+      ];
 
 function executableFile(file) {
   try {
@@ -64,16 +67,16 @@ function newestSdk(root) {
 }
 
 /** The dotnet command (DOTNET_ROOT, PATH, then the standard install folders) whose root holds a usable SDK, or null. */
-function findDotnet(env, folders) {
+function findDotnet(env, folders, platform) {
   const candidates = [
     ...(env.DOTNET_ROOT && path.isAbsolute(env.DOTNET_ROOT) ? [env.DOTNET_ROOT] : []),
     ...String(env.PATH ?? '')
-      .split(path.delimiter)
+      .split(platform === 'win32' ? ';' : ':')
       .filter((folder) => path.isAbsolute(folder)),
     ...folders,
   ];
   for (const folder of candidates) {
-    const file = path.join(folder, 'dotnet');
+    const file = path.join(folder, platform === 'win32' ? 'dotnet.exe' : 'dotnet');
     if (!executableFile(file)) continue;
     let command;
     try {
@@ -103,7 +106,15 @@ export function clrToolchain({ platform = process.platform, env = process.env, f
       compilerArguments: [],
       launcher: null,
     };
-  const found = findDotnet(env, folders ?? dotnetFolders(env));
+  return dotnetToolchain({ platform, env, folders });
+}
+
+/**
+ * A .NET SDK toolchain of major version DOTNET_MIN_MAJOR or later on any platform, Windows included (where the plug-in
+ * host itself keeps the .NET Framework): `{ kind: 'dotnet', ... }` as clrToolchain returns it elsewhere, or null.
+ */
+export function dotnetToolchain({ platform = process.platform, env = process.env, folders } = {}) {
+  const found = findDotnet(env, folders ?? dotnetFolders(env, platform), platform);
   if (!found) return null;
   return {
     kind: 'dotnet',

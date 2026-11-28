@@ -18,6 +18,12 @@ using System.Web.Script.Serialization;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
 
+#if !PAQVILO_CORECLR
+// The sandbox worker targets .NET Framework 4.7 or later: ServicePointManager.SecurityProtocol is SystemDefault there
+// (recorded by a sandbox probe). An executable without this attribute runs in the .NET Framework's legacy mode, where it
+// is Ssl3 | Tls and HTTPS calls to current services fail.
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
+#endif
 public static class PaqviloPluginHost {
  // One serializer per thread: plug-in threads, the protocol reader and each Execute thread encode concurrently.
  [ThreadStatic] static JavaScriptSerializer json;
@@ -432,6 +438,11 @@ public static class PaqviloPluginHost {
   if((args.Length!=offset+2&&!named)||args[offset]!="--parent")return 73;
   int parentId;long parentStart=0;if(!Int32.TryParse(args[offset+1],out parentId)||parentId<=0||(named&&(!Int64.TryParse(args[offset+3],out parentStart)||parentStart<=0)))return 73;
   try{using(var owner=Process.GetProcessById(parentId)){if(named?owner.StartTime.ToUniversalTime().Ticks!=parentStart:CreatorId()!=parentId)return 74;if(owner.HasExited)return 74;}}catch{return 74;}
+#if PAQVILO_CORECLR
+  // The .NET Framework reads every Windows code page (Encoding.GetEncoding(1252), "iso-8859-1" and the rest); modern .NET
+  // only after its code pages provider is registered.
+  System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+#endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
   SandboxCulture();
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
@@ -441,20 +452,97 @@ public static class PaqviloPluginHost {
  }
  // The online sandbox runs plug-ins in en-US and UTC (native sandbox body.sandbox, both captures: culture and uiCulture en-US,
  // timeZone UTC, utcOffsetMinutes 0). Threads the plug-in starts inherit the default cultures.
- #if PAQVILO_CORECLR
- static readonly CultureInfo SandboxEnUs=SandboxCultureInfo();
- static void SandboxCulture(){var culture=SandboxEnUs;CultureInfo.DefaultThreadCurrentCulture=culture;CultureInfo.DefaultThreadCurrentUICulture=culture;Thread.CurrentThread.CurrentCulture=culture;Thread.CurrentThread.CurrentUICulture=culture;PinUtc();}
-#else
- static void SandboxCulture(){var culture=CultureInfo.GetCultureInfo("en-US");CultureInfo.DefaultThreadCurrentCulture=culture;CultureInfo.DefaultThreadCurrentUICulture=culture;Thread.CurrentThread.CurrentCulture=culture;Thread.CurrentThread.CurrentUICulture=culture;PinUtc();}
+ // Applied once, when Main starts serving (not by the type initializer, which tools that call the host's helpers run too).
+ static CultureInfo SandboxEnUs;
+ static void SandboxCulture(){var culture=SandboxEnUs??(SandboxEnUs=SandboxCultures());CultureInfo.DefaultThreadCurrentCulture=culture;CultureInfo.DefaultThreadCurrentUICulture=culture;Thread.CurrentThread.CurrentCulture=culture;Thread.CurrentThread.CurrentUICulture=culture;PinUtc();}
+ // The cultures of the Dataverse sandbox: every culture's number and date formats as a sandbox probe recorded them
+ // (mirage/lib/clr-sandbox-cultures.json, written beside the host). ICU (modern .NET on macOS and Linux) and newer Windows
+ // releases differ in most cultures (en-US: two decimal digits, not three; a negative amount of money in parentheses; the
+ // pattern lists). CultureInfo.GetCultureInfo (by name or LCID) and the current culture answer the sandbox's number and
+ // date formats; on macOS and Linux new CultureInfo(...) and CreateSpecificCulture also answer its date formats and names.
+ // The number formats of a new instance come from ICU or Windows every time, which the host cannot change. A culture the
+ // local data lacks stays unknown; one whose default calendar differs keeps its local date formats.
+ static CultureInfo SandboxCultures(){
+  var table=Map(Json.DeserializeObject(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"paqvilo-sandbox-cultures.json"),System.Text.Encoding.UTF8)));
+  var properties=((IEnumerable)table["properties"]).Cast<object>().Select(p=>(string)p).ToArray();var values=((IEnumerable)table["values"]).Cast<object>().Select(v=>(string)v).ToArray();
+  // Every culture is looked up before any is replaced: a lookup also caches the culture under its own name, and a name the
+  // local data maps to another culture (prs to fa on current Windows) would replace that culture again. Such a name stays
+  // as the local data answers it.
+  var locals=new Dictionary<string,CultureInfo>();
+  foreach(var name in Map(table["cultures"]).Keys){try{var found=CultureInfo.GetCultureInfo(name);if(String.Equals(found.Name,name,StringComparison.OrdinalIgnoreCase))locals[name]=found;}catch(CultureNotFoundException){}}
+  var byName=CultureCache(true);var byLcid=CultureCache(false);CultureInfo enUs=null;
+  foreach(var entry in Map(table["cultures"])){
+   CultureInfo local;if(!locals.TryGetValue(entry.Key,out local))continue;
+   var row=((IEnumerable)entry.Value).Cast<object>().Select(Convert.ToInt32).ToArray();var data=new Dictionary<string,string>();for(int i=0;i<properties.Length;i++)data[properties[i]]=values[row[i+2]];
+   try{
+    bool dates=local.Calendar.GetType().Name==values[row[1]];
+#if PAQVILO_CORECLR
+    if(dates){PatchCultureData(new CultureInfo(entry.Key,true),data);PatchCultureData(new CultureInfo(entry.Key,false),data);}
 #endif
+    var culture=(CultureInfo)local.Clone();SetFormat(culture.NumberFormat,data,"nf.");
+    if(dates){foreach(var c in "dDtTy")culture.DateTimeFormat.SetAllDateTimePatterns(Patterns(data["all."+c]),c);SetFormat(culture.DateTimeFormat,data,"df.");}
+    var sandbox=CultureInfo.ReadOnly(culture);
+    lock(byName)byName[entry.Key.ToLowerInvariant()]=sandbox;
+    if(row[0]==local.LCID&&row[0]!=4096)lock(byLcid)byLcid[row[0]]=sandbox;
+    if(entry.Key=="en-US")enUs=sandbox;
+   }catch(Exception cause){throw new InvalidOperationException("The CLR host cannot apply the sandbox culture "+entry.Key+": "+cause.Message,cause);}
+  }
+  if(enUs==null)throw new InvalidOperationException("The CLR host has no sandbox en-US culture.");
+  return enUs;
+ }
+ static string[] Patterns(string joined){return joined.Split((char)0x1F);}
+ // CultureInfo.GetCultureInfo answers from these caches (by lower-case name, by LCID) before it builds a culture.
+ static IDictionary CultureCache(bool byName){
+  const BindingFlags S=BindingFlags.NonPublic|BindingFlags.Static;
+#if PAQVILO_CORECLR
+  var property=typeof(CultureInfo).GetProperty(byName?"CachedCulturesByName":"CachedCulturesByLcid",S);var cache=property==null?null:property.GetValue(null) as IDictionary;
+#else
+  var field=typeof(CultureInfo).GetField(byName?"s_NameCachedCultures":"s_LcidCachedCultures",S);var cache=field==null?null:field.GetValue(null) as IDictionary;
+  if(cache!=null)cache=Hashtable.Synchronized((Hashtable)cache);
+#endif
+  if(cache==null)throw new InvalidOperationException("The CLR host cannot find the culture cache of this .NET runtime.");
+  return cache;
+ }
+ // Sets every writable public format property the table records, by its type.
+ static void SetFormat(object format,Dictionary<string,string> data,string prefix){
+  foreach(var property in format.GetType().GetProperties()){
+   string text;if(!property.CanWrite||property.GetIndexParameters().Length>0||!data.TryGetValue(prefix+property.Name,out text))continue;var type=property.PropertyType;object value;
+   if(type==typeof(string))value=text;else if(type==typeof(int))value=Int32.Parse(text,CultureInfo.InvariantCulture);else if(type==typeof(string[]))value=Patterns(text);else if(type==typeof(int[]))value=Patterns(text).Select(n=>Int32.Parse(n,CultureInfo.InvariantCulture)).ToArray();else if(type.IsEnum)value=Enum.Parse(type,text);else throw new InvalidOperationException("Unexpected culture property "+property.Name);
+   // The sandbox's native digits of some cultures (zh-Hans-HK: 〇一二…) are not Unicode decimal digits, which the
+   // setter refuses; formatting never uses them.
+   if(property.Name=="NativeDigits")Field(typeof(NumberFormatInfo),NativeDigitsField).SetValue(format,value);else property.SetValue(format,value,null);
+  }
+ }
+#if PAQVILO_CORECLR
+ const string NativeDigitsField="_nativeDigits";
+ // A new CultureInfo builds its date formats from the culture data modern .NET caches per name: its times, designators,
+ // week rules and the default calendar's patterns and names are replaced by the sandbox's. (The .NET Framework reads
+ // them from Windows again for every new CultureInfo, which takes the user's overrides: there it keeps Windows' data.)
+ static void PatchCultureData(CultureInfo culture,Dictionary<string,string> data){
+  const BindingFlags I=BindingFlags.NonPublic|BindingFlags.Instance;
+  // Every value is read once first, so the runtime has loaded what it would otherwise load over the sandbox's.
+  var format=culture.DateTimeFormat;foreach(var c in "dDtTy")format.GetAllDateTimePatterns(c);var touched=format.AMDesignator+format.PMDesignator+format.TimeSeparator+format.DateSeparator+format.MonthDayPattern+format.FirstDayOfWeek+format.CalendarWeekRule+format.DayNames.Length+format.AbbreviatedDayNames.Length+format.ShortestDayNames.Length+format.MonthNames.Length+format.AbbreviatedMonthNames.Length+format.MonthGenitiveNames.Length+format.AbbreviatedMonthGenitiveNames.Length;
+  var cultureData=Field(typeof(CultureInfo),"_cultureData").GetValue(culture);
+  Action<object,string,object> set=(target,name,value)=>Field(target.GetType(),name).SetValue(target,value);
+  set(cultureData,"_sAM1159",data["df.AMDesignator"]);set(cultureData,"_sPM2359",data["df.PMDesignator"]);set(cultureData,"_sTimeSeparator",data["df.TimeSeparator"]);
+  set(cultureData,"_saLongTimes",Patterns(data["all.T"]));set(cultureData,"_saShortTimes",Patterns(data["all.t"]));
+  set(cultureData,"_iFirstDayOfWeek",(int)(DayOfWeek)Enum.Parse(typeof(DayOfWeek),data["df.FirstDayOfWeek"]));set(cultureData,"_iFirstWeekOfYear",(int)(CalendarWeekRule)Enum.Parse(typeof(CalendarWeekRule),data["df.CalendarWeekRule"]));
+  var calendars=(Array)Field(cultureData.GetType(),"_calendars").GetValue(cultureData);var id=Convert.ToInt32(typeof(Calendar).GetProperty("ID",I).GetValue(culture.Calendar,null));var calendar=calendars.GetValue(id-1);
+  if(calendar==null)throw new InvalidOperationException("the default calendar's data is not loaded");
+  set(calendar,"saShortDates",Patterns(data["all.d"]));set(calendar,"saLongDates",Patterns(data["all.D"]));set(calendar,"saYearMonths",Patterns(data["all.y"]));set(calendar,"sMonthDay",data["df.MonthDayPattern"]);
+  set(calendar,"saDayNames",Patterns(data["df.DayNames"]));set(calendar,"saAbbrevDayNames",Patterns(data["df.AbbreviatedDayNames"]));set(calendar,"saSuperShortDayNames",Patterns(data["df.ShortestDayNames"]));
+  set(calendar,"saMonthNames",Patterns(data["df.MonthNames"]));set(calendar,"saAbbrevMonthNames",Patterns(data["df.AbbreviatedMonthNames"]));set(calendar,"saMonthGenitiveNames",Patterns(data["df.MonthGenitiveNames"]));set(calendar,"saAbbrevMonthGenitiveNames",Patterns(data["df.AbbreviatedMonthGenitiveNames"]));
+  GC.KeepAlive(touched);
+ }
+#else
+ const string NativeDigitsField="nativeDigits";
+#endif
+ static FieldInfo Field(Type type,string name){var field=type.GetField(name,BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Instance);if(field==null)throw new InvalidOperationException("this .NET runtime has no "+type.Name+"."+name);return field;}
 #if PAQVILO_CORECLR
  // Modern .NET reads the zone from TZ (the launcher already sets TZ=UTC): the host sets it again and clears the cached
  // zone before each invocation, since a plug-in may change either; the legacy TimeZone.CurrentTimeZone keeps its own
  // cache and is replaced as on .NET Framework.
  static void PinUtc(){if(Environment.GetEnvironmentVariable("TZ")!="UTC")Environment.SetEnvironmentVariable("TZ","UTC");if(TimeZoneInfo.Local.Id!="UTC")TimeZoneInfo.ClearCachedData();var zone=typeof(TimeZone).GetField("currentTimeZone",BindingFlags.NonPublic|BindingFlags.Static);if(zone!=null)zone.SetValue(null,new UtcZone());if(TimeZoneInfo.Local.Id!="UTC"||TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow)!=TimeSpan.Zero||(DateTime.Now-DateTime.UtcNow).Duration()>TimeSpan.FromMinutes(1)||TimeZone.CurrentTimeZone.GetUtcOffset(DateTime.Now)!=TimeSpan.Zero)throw new InvalidOperationException("The CLR host time zone is not UTC.");}
- // ICU (modern .NET on macOS and Linux) separates a time from AM/PM with a narrow no-break space; the .NET Framework en-US
- // culture of the Dataverse sandbox uses a plain space, which formatted values and traces then show.
- static CultureInfo SandboxCultureInfo(){var culture=(CultureInfo)CultureInfo.GetCultureInfo("en-US").Clone();var format=culture.DateTimeFormat;Func<string,string> plain=pattern=>pattern.Replace('\u202F',' ').Replace('\u00A0',' ');foreach(var kind in new[]{'t','T'})format.SetAllDateTimePatterns(format.GetAllDateTimePatterns(kind).Select(plain).Distinct().ToArray(),kind);format.FullDateTimePattern=plain(format.FullDateTimePattern);return CultureInfo.ReadOnly(culture);}
 #else
  // .NET Framework has no public setter for the local zone: TimeZoneInfo.Local, the DateTime.Now offset cache and
  // TimeZone.CurrentTimeZone are replaced by UTC, again before each invocation (a plug-in may call ClearCachedData).
