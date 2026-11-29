@@ -4,6 +4,7 @@
 // and fetchxml/select-columns).
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
+import { pickLabel } from './solution-xml.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -40,7 +41,36 @@ export const multiChoiceText = (value) => value.join(',');
  */
 export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {} }) {
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
-  const definition = (logical, attribute) => store.fieldDefinition(logical, attribute, metadata);
+  // A choice column created through the metadata API or a Solution import keeps its labels in its option set facts, or
+  // names a global set; its formatted value reads them there when the column has no options list of its own.
+  const choiceOptionsOf = (field) => {
+    const set = field.columnMetadata?.optionSet;
+    const globalName = field.globalOptionSet ?? (set?.isGlobal ? set.name : null);
+    const wanted = String(globalName ?? '').toLowerCase();
+    const options = globalName
+      ? Object.values(store.state?.dataverse?.globalOptionSets ?? {}).find(
+          (item) => String(item.name).toLowerCase() === wanted,
+        )?.options
+      : set?.options;
+    // Options parsed from a Solution file keep their labels per language; the formatted value uses the 1033 one.
+    return Array.isArray(options)
+      ? options.map(({ value, label, labels }) => ({ value, label: label ?? pickLabel(labels) }))
+      : null;
+  };
+  const choiceDefinitions = new Map();
+  const definition = (logical, attribute) => {
+    const field = store.fieldDefinition(logical, attribute, metadata);
+    if (!field || Array.isArray(field.options)) return field;
+    const type = String(field.dataverseType ?? field.type ?? '').toLowerCase();
+    if (type !== 'picklist' && type !== 'multiselectpicklist') return field;
+    // One request formats many rows of the same column; resolve its options once.
+    const key = `${logical}\u0000${attribute}`;
+    if (!choiceDefinitions.has(key)) {
+      const options = choiceOptionsOf(field);
+      choiceDefinitions.set(key, options ? { ...field, options } : field);
+    }
+    return choiceDefinitions.get(key);
+  };
   const storedRows = new Map();
   const storedRow = (mapping, id) => {
     const key = rowKey(id);

@@ -29,6 +29,8 @@ const METADATA_SEGMENTS = new Set([
   'OneToManyRelationships',
   'ManyToOneRelationships',
   'ManyToManyRelationships',
+  // A structural collection (SecurityPrivilegeMetadata), addressed as a property path: it takes no key or further segment.
+  'Privileges',
 ]);
 const GUID = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/i;
 const HEAD_ANNOTATIONS = ['@odata.context', '@odata.count', '@odata.etag', '@odata.type'];
@@ -185,6 +187,7 @@ function keyProblem(text) {
   };
   if (parts.length === 1) return result;
   if (!METADATA_SEGMENTS.has(second.name)) return unknown;
+  if (second.name === 'Privileges' && (second.args !== undefined || parts.length > 2)) return unknown;
   const segmentProblem = second.args === undefined ? null : keyProblem(second.args);
   if (segmentProblem) return invalid(segmentProblem);
   result.segment = second.name;

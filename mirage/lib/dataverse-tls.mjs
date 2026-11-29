@@ -202,15 +202,41 @@ async function readUsable(file, clock, hosts) {
   }
 }
 
-// A null file keeps the CA in memory only: nothing is written where another local user could plant a key.
+/** The public trust file beside a CA file: its certificate only, for clients that take a CA bundle path. */
+const trustCertificateFileOf = (file) => `${String(file).replace(/\.pem$/i, '')}.crt`;
+
+// The certificate alone, without the key: a client trusts this file and never holds the CA's private key.
+async function writeTrustCertificate(file, cert) {
+  const trust = trustCertificateFileOf(file);
+  const current = await readFile(trust, 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (current !== cert) await writeFile(trust, cert, { mode: 0o644 });
+  return trust;
+}
+
+// A reused CA may sit in a folder Mirage cannot write (a read-only mount): the listener still starts, with no trust
+// file reported, rather than naming a stale one.
+async function writeTrustCertificateIfAllowed(file, cert) {
+  try {
+    return await writeTrustCertificate(file, cert);
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+// A null file keeps the CA in memory only: nothing is written where another local user could plant a key or a
+// certificate to trust. A file also gets its public trust file (trustCertificateFileOf), rewritten when the CA changes.
 export async function ensureCertificate(file, options = {}) {
   const clock = options.clock ?? (() => Date.now());
-  if (!file) return { ...createSelfSignedCertificate(options), file: null };
+  if (!file) return { ...createSelfSignedCertificate(options), file: null, trustFile: null };
   const reused = await readUsable(file, clock, options.hosts ?? DEFAULT_HOSTS);
-  if (reused) return { ...reused, file };
+  if (reused) return { ...reused, file, trustFile: await writeTrustCertificateIfAllowed(file, reused.cert) };
   const generated = createSelfSignedCertificate(options);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, `${generated.cert}${generated.key}`, { mode: 0o600 });
   await chmod(file, 0o600).catch(() => {}); // best effort: Windows ignores POSIX modes
-  return { ...generated, file };
+  return { ...generated, file, trustFile: await writeTrustCertificate(file, generated.cert) };
 }
