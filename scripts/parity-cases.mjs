@@ -188,11 +188,12 @@ function readCapture(file, cwd) {
 // are written as \u escapes, so a recorded value never hides or reorders the text around it in an editor or a review.
 const INVISIBLE = /[\p{Cf}\p{Variation_Selector}\p{Zl}\p{Zp}]/gu;
 const escapeInvisible = (text) =>
+  // One escape per UTF-16 code unit (a supplementary character is its two surrogates, as JSON writes it).
   text.replace(INVISIBLE, (character) =>
-    Array.from(
-      { length: character.length },
-      (_, i) => String.raw`\u` + character.charCodeAt(i).toString(16).padStart(4, '0'),
-    ).join(''),
+    character
+      .split('')
+      .map((unit) => String.raw`\u` + unit.codePointAt(0).toString(16).padStart(4, '0'))
+      .join(''),
   );
 
 // Prettier is the repository formatter; plain JSON is written when it cannot be imported.
