@@ -9,6 +9,7 @@ import { urlKey } from '../portal-model.mjs';
 import { compareWebFile } from '../online.mjs';
 import { gitDirectories } from '../git.mjs';
 import { panelVisibilityNotice, servedByLocalMirage } from '../panel.mjs';
+import { describeMirage, printable } from '../mirage-identity.mjs';
 import { guardShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 
@@ -304,6 +305,17 @@ export function servedVersionLine(snapshot) {
   }
   const scope = snapshot.search.limited ? ' among the newest versions and refs compared' : ' of this repository';
   return `${what}: no branch or tag${scope} holds what the portal serves`;
+}
+
+/** Which Mirage serves the target (cfg.mirageIdentity), and a note when it reports another site. */
+export function logServedBy(cfg, log = console.log) {
+  if (!cfg.mirageIdentity) return;
+  log(`served by   ${cfg.siteName} @ ${cfg.envName}: ${describeMirage(cfg.mirageIdentity)}`);
+  const servedSite = cfg.mirageIdentity.runtime.site;
+  if (servedSite && cfg.siteName && servedSite !== cfg.siteName)
+    log(
+      `  note: the Mirage at ${cfg.origin} reports site ${printable(servedSite)}; this session's site is ${cfg.siteName}.`,
+    );
 }
 
 export function printSummary(session, log = console.log) {

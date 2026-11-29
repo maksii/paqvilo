@@ -69,6 +69,7 @@ async function rewriteFixture(t) {
     page,
     context,
     file,
+    chapterUrl: `${origin}/chapter/`,
     seen,
     configure,
     rewrite: () => rewriter.rewrite(html, '/chapter/'),
@@ -119,16 +120,18 @@ test('rewritten HTML recovery, source-map scripts and dynamic imports retain the
 
 if (renderingBrowserName === 'chromium')
   test('Chromium debugger retains the existing source-map directive', async (t) => {
-    const { page, context, file, navigate } = await rewriteFixture(t);
+    const { page, context, file, chapterUrl, navigate } = await rewriteFixture(t);
     const cdp = await context.newCDPSession(page);
-    await cdp.send('Debugger.enable');
-    const maps = [];
-    cdp.on('Debugger.scriptParsed', (event) => {
-      if (event.sourceMapURL) maps.push(event.sourceMapURL);
+    // Page load and Debugger.scriptParsed arrive on separate sessions. Wait for the fixture script's report.
+    const parsed = new Promise((resolve) => {
+      cdp.on('Debugger.scriptParsed', (script) => {
+        if (script.url === chapterUrl) resolve(script);
+      });
     });
+    await cdp.send('Debugger.enable');
     const mapped = withFileSourceMap(Buffer.from('window.probe = 3; //# sourceMappingURL=original.map\n'), file);
     await navigate(`<script>${mapped}</script>`);
-    assert.ok(maps.includes('original.map'));
-    assert.ok(!maps.some((map) => map.startsWith('data:')));
+    const { sourceMapURL } = await parsed;
+    assert.equal(sourceMapURL, 'original.map');
     await cdp.detach();
   });

@@ -1,0 +1,230 @@
+name: Docker image
+# Builds every image variant natively on amd64 and arm64 runners and runs scripts/docker-smoke.mjs on each.
+# Pull requests and main only build and test. A release (release.yml) publishes ghcr.io/<owner>/paqvilo with the npm
+# dist-tag's tags; a manual run publishes branch-<name> and sha-<commit> tags for the selected branch.
+# Only GitHub-owned actions: the runner's Docker CLI and Buildx build, push and merge the images.
+on:
+  pull_request:
+    branches:
+      - main
+      - 0.9.9
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - scripts/docker-image.mjs
+      - scripts/docker-smoke.mjs
+      - package.json
+      - package-lock.json
+      - paqvilo-lock.json
+      - .npmrc
+      - .github/workflows/docker.yml
+  push:
+    branches:
+      - main
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - scripts/docker-image.mjs
+      - scripts/docker-smoke.mjs
+      - package.json
+      - package-lock.json
+      - paqvilo-lock.json
+      - .npmrc
+      - .github/workflows/docker.yml
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push branch-<name> and sha-<commit> images of the selected branch to GHCR
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        type: string
+        required: true
+      version:
+        description: Release version; tags follow dist_tag
+        type: string
+        required: true
+      dist_tag:
+        description: npm dist-tag of the release (latest, next or preview-…)
+        type: string
+        required: true
+      package_version:
+        description: Runner-only version stamped into a preview build
+        type: string
+        default: ''
+      publish:
+        description: Push the images (false builds and tests only, as a dry run)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: docker-${{ inputs.version || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  PUBLISH: ${{ inputs.publish == true }}
+jobs:
+  build:
+    name: Build and test (${{ matrix.variant }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: browser, arch: amd64, runner: ubuntu-26.04 }
+          - { variant: browser, arch: arm64, runner: ubuntu-26.04-arm }
+          - { variant: slim, arch: amd64, runner: ubuntu-26.04 }
+          - { variant: slim, arch: arm64, runner: ubuntu-26.04-arm }
+          - { variant: msedge, arch: amd64, runner: ubuntu-26.04 }
+    env:
+      VARIANT: ${{ matrix.variant }}
+      ARCH: ${{ matrix.arch }}
+      PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Stamp preview package metadata
+        if: inputs.package_version != ''
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+        run: node scripts/release-version.mjs stamp
+      - name: Plan tags and labels
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ inputs.dist_tag }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          SHA="$SHA" node scripts/docker-image.mjs tags
+          {
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "revision=$SHA"
+          } >> "$GITHUB_OUTPUT"
+      - name: Create the Buildx builder
+        run: docker buildx create --name paqvilo --driver docker-container --use --bootstrap
+      - name: Build the image for the smoke test
+        env:
+          LABELS: ${{ steps.plan.outputs.labels }}
+          REVISION: ${{ steps.plan.outputs.revision }}
+        run: |
+          read -r -a labels <<< "$LABELS"
+          docker buildx build --platform "$PLATFORM" --build-arg "VARIANT=$VARIANT" --build-arg "REVISION=$REVISION" \
+            "${labels[@]/#/--label=}" --load --tag paqvilo:smoke .
+      - name: Smoke test the image
+        env:
+          REVISION: ${{ steps.plan.outputs.revision }}
+        run: node scripts/docker-smoke.mjs --image paqvilo:smoke --variant "$VARIANT" --revision "$REVISION"
+      - name: Sign in to GHCR
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # The same build, from the builder's cache, pushed by digest with SBOM and provenance attestations; the merge job
+      # names the multi-platform image.
+      - name: Push the image by digest
+        id: push
+        if: env.PUBLISH == 'true'
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          LABELS: ${{ steps.plan.outputs.labels }}
+          REVISION: ${{ steps.plan.outputs.revision }}
+        run: |
+          read -r -a labels <<< "$LABELS"
+          docker buildx build --platform "$PLATFORM" --build-arg "VARIANT=$VARIANT" --build-arg "REVISION=$REVISION" \
+            "${labels[@]/#/--label=}" --provenance mode=max --sbom true \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" .
+          mkdir -p "$RUNNER_TEMP/digests"
+          node -e "process.stdout.write(require(process.argv[1])['containerimage.digest'])" "$RUNNER_TEMP/metadata.json" \
+            > "$RUNNER_TEMP/digests/$ARCH"
+      - name: Record the variant's tags
+        if: env.PUBLISH == 'true'
+        env:
+          TAGS: ${{ steps.plan.outputs.tags }}
+        run: printf '%s\n' "$TAGS" > "$RUNNER_TEMP/digests/tags.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PUBLISH == 'true'
+        with:
+          name: digests-${{ matrix.variant }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    name: Publish (${{ matrix.variant }})
+    needs: build
+    if: inputs.publish == true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - browser
+          - slim
+          - msedge
+    env:
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: digests-${{ matrix.variant }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: Sign in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Name the multi-platform image
+        id: merge
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          read -r -a names < tags.txt
+          sources=()
+          for arch in amd64 arm64; do
+            if [ -f "$arch" ]; then sources+=("$image@$(cat "$arch")"); fi
+          done
+          docker buildx imagetools create "${names[@]/#/--tag=$image:}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=Local Power Pages and Dataverse development: Mirage and Lense in one container" \
+            --annotation "index:org.opencontainers.image.licenses=AGPL-3.0-only" \
+            "${sources[@]}"
+          digest="$(docker buildx imagetools inspect "$image:${names[0]}" --format '{{json .Manifest}}' | node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(0,'utf8')).digest)")"
+          {
+            echo "image=$image"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### $VARIANT"
+            for tag in "${names[@]}"; do echo "- \`$image:$tag\`"; done
+            echo "- digest \`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ steps.merge.outputs.image }}
+          subject-digest: ${{ steps.merge.outputs.digest }}
+          push-to-registry: true

@@ -181,6 +181,8 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_GIT_EXECUTABLE',
   'PAQVILO_TOOL_CACHE',
   'PAQVILO_MIRAGE_URL',
+  // The instance name a Mirage runtime reports (mirage/lib/runtime-identity.mjs).
+  'PAQVILO_MIRAGE_NAME',
   'PAQVILO_CODE_APP',
   'PAQVILO_ACTIVITY_SCREENSHOTS',
   'PAQVILO_EVIDENCE_DIR',
@@ -188,6 +190,12 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_MIRAGE_EVIDENCE_DIR',
   'PAQVILO_REVIEW_SCOPE',
   'PAQVILO_UI_SCREENSHOTS',
+  // The Docker image's entrypoint and the compose file (docs/docker.md); compose reads them from the same .env.
+  'PAQVILO_CONTAINER_IMAGE',
+  'PAQVILO_CONTAINER_PORT_FIRST',
+  'PAQVILO_CONTAINER_PORT_LAST',
+  'PAQVILO_CONTAINER_RELAY_PORTS',
+  'PAQVILO_CONTAINER_RELAY_LOG',
 ]);
 
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */

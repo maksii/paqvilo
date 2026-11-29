@@ -164,7 +164,7 @@ exit status.
 | `verify`               | Edit a disposable copy and check the browser applies supported changes                                                         |
 | `agent`                | Inspect and control a running owned browser ([reference](#agent-api-reference))                                                |
 | `model-driven`         | `inspect` or `dev` (default) of exported Solution web resources and mapped PCF bundles                                         |
-| `mirage`               | `init`, `start`, `dev`, `status`, `inspect`, `stop` of local [Mirage](../mirage/README.md)                                     |
+| `mirage`               | `init`, `start`, `dev`, `status`, `whoami`, `inspect`, `stop` of local [Mirage](../mirage/README.md)                           |
 
 Use repeated `verify --verify-path /en/ --verify-path /fr/` to exercise multiple pages on one site and environment.
 Each page gets a separate disposable source copy and evidence report. The JSON result includes the requested pages,
@@ -337,7 +337,12 @@ local Mirage (a loopback origin on the port in `sites.<id>.mirage.port`, or on M
 sets none; `mirage dev`; or a model-driven `--local-simulation`), the panel has no **Local**/**Online** switch and
 Alt+Shift+O does nothing: Mirage already serves your local sources. Started with `--no-overrides` there, the banner's
 **Back to local** still turns the overrides on. X-ray turned on from the open panel takes its place; turning X-ray off
-brings the panel back on the same tab. **Inspect** works for live and Mirage sessions; **Tweaks** changes local Mirage
+brings the panel back on the same tab. Lense asks each loopback environment which Mirage serves it
+([runtime identity](../mirage/docs/runtime-identity.md)) when it opens it: the terminal prints a `served by` line
+(version, instance name, site, sources' branch, container) and a note when that Mirage runs another site, and
+`agent status` carries the same under `mirage`. Another Mirage, such as a container of another branch on its own port,
+keeps the **Local**/**Online** switch: Lense lays your sources over what that Mirage serves, and rows compare with the
+**served version**. A live portal is never asked. **Inspect** works for live and Mirage sessions; **Tweaks** changes local Mirage
 identity and scenarios; **Mirage** (under `mirage dev`) shows the runtime, its diagnostics and content policy, and opens
 the Mirage admin pages for the current page. Targets stay isolated by origin, environment and source selection.
 

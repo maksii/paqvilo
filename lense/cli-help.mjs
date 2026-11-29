@@ -42,12 +42,14 @@ const commands = {
   },
   mirage: {
     summary: 'manage a local simulation runtime',
-    actions: ['init', 'start', 'dev', 'status', 'inspect', 'stop'],
+    actions: ['init', 'start', 'dev', 'status', 'whoami', 'inspect', 'stop'],
     actionSummary: {
       init: 'write the Mirage project file for a catalogue site',
       start: 'start a local Mirage runtime in the background and print its address',
       dev: 'start a local Mirage runtime and open it with the paqvilo panel; it stops when the browser closes',
       status: 'list the local Mirage runtimes and whether they are ready',
+      whoami:
+        "ask a loopback address which Mirage serves it: version, instance, site, sources and container (--url, else the site's Mirage port or --env)",
       inspect: 'inspect the sources a Mirage runtime would load, offline',
       stop: 'stop the Mirage runtimes this toolkit started',
     },
@@ -82,6 +84,7 @@ const sharedOptionHelp = {
     'mirage dev': '  --path <urlpath>  optional first tab only',
     mirage: '  --path <urlpath>  dev: optional first tab only',
   },
+  url: { 'mirage whoami': '  --url <url>       the address to ask, such as http://127.0.0.1:8787' },
   headless: { '*': '  --headless        no browser window' },
   headed: { '*': '  --headed          show the browser window' },
   'no-reload': { '*': '  --no-reload       do not reload tabs when sources change' },
@@ -90,7 +93,7 @@ const sharedOptionHelp = {
   },
   json: {
     ...Object.fromEntries(
-      ['start', 'status', 'inspect', 'stop'].map((action) => [
+      ['start', 'status', 'whoami', 'inspect', 'stop'].map((action) => [
         `mirage ${action}`,
         '  --json            machine readable output',
       ]),

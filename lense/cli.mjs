@@ -39,10 +39,11 @@ Commands
   model-driven inspect|dev --project FILE [--env REFERENCE | --url ORIGIN]
            inspect or overlay exported Solution webresources and mapped PCF bundles;
            dev provides X-ray, agent/debugger access and reloads its own app tab on save
-  mirage init|start|dev|status|inspect|stop
+  mirage init|start|dev|status|whoami|inspect|stop
            local Mirage runtime: init writes a project file from the catalogue site; dev opens
            the runtime with the paqvilo panel and stops it again when the browser closes; with
-           portals=all, one Mirage per catalogue site, switched in the panel with live targets
+           portals=all, one Mirage per catalogue site, switched in the panel with live targets;
+           whoami asks an address which Mirage serves it (another container, branch or machine)
   setup    alias of paqvilo setup: the local configuration workspace at /_setup/
 
 Which site and environment (default: .env, then paqvilo.config.yml)
@@ -272,7 +273,7 @@ try {
   if (command === 'use' && positionals.length > 3) throw new Error('use accepts only a site and an environment');
   if (command === 'agent' && positionals.length > 2) throw new Error('agent accepts only one action');
   if (command === 'mirage' && positionals.length > 2)
-    throw new Error('mirage accepts one action: init, start, dev, status, inspect or stop');
+    throw new Error('mirage accepts one action: init, start, dev, status, whoami, inspect or stop');
   for (const option of Object.keys(values))
     if (!allowed[command].includes(option))
       throw Object.assign(new Error(`--${option} is not supported by ${command}`), { code: 'unsupported_option' });

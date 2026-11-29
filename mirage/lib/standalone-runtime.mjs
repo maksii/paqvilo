@@ -96,6 +96,7 @@ import {
 import { docsLinks } from './docs-links.mjs';
 import { writeJsonChunks } from './json-response.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
+import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import {
   STANDALONE_ROUTES,
   adminServes,
@@ -244,6 +245,14 @@ function profileDefaultLocation({ setup, project }) {
   if (!['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('The simulator binds only to loopback.');
   const projectRoot = options.projectRoot ?? process.cwd(),
     solutionRoots = options.solutionRoots ?? [];
+  // Which Mirage this is (GET /.well-known/paqvilo, runtime-identity.mjs): its sources are the Solution roots.
+  const runtimeIdentity = createRuntimeIdentity({
+    kind: runtime.kind,
+    site: options.setup?.site ?? options.project?.portal ?? null,
+    sourceDir: solutionRoots[0] ?? null,
+    projectRoot,
+    configFile: options.setup?.config ?? options.setup?.project ?? options.project?.configFile ?? null,
+  });
   const watchedRoots = [...new Set([...solutionRoots, ...(modelDriven.clientSources ?? [])])];
   // The configured canvas.sources folders are watched too: their edits reload the Canvas apps (organization-host.mjs loadCanvas).
   const canvasWatch = canvasSourceWatch(options.canvas?.sources, projectRoot);
@@ -494,6 +503,7 @@ function profileDefaultLocation({ setup, project }) {
   const status = ({ reuseCapabilities = false } = {}) => ({
     csrf: adminToken,
     runtime,
+    instance: runtimeIdentity.instance(),
     ...organizationHost.capabilityStatus({ reuse: reuseCapabilities }),
     links: links(),
     adminUrl: `${adminOrigin}/_sim/`,
@@ -1055,7 +1065,46 @@ function profileDefaultLocation({ setup, project }) {
       standaloneAdminAssetHeaders(res, file, index);
       res.end(req.method === 'HEAD' ? undefined : await fs.readFile(source));
     };
+    const identityDocument = (listener) =>
+      runtimeIdentity.document({
+        listener,
+        origins: {
+          portal: null,
+          administration: adminOrigin,
+          apps: localOrigin,
+          identityProvider: null,
+          dataverseApi: dataverse?.origin ?? null,
+        },
+        runtime: {
+          website: null,
+          pages: 0,
+          simulation: simulation?.level ?? null,
+          preset: startupPreset.name,
+          features: {
+            powerPages: false,
+            modelDriven: Boolean(caps.modelDriven),
+            canvas: Boolean(organizationHost.canvas.enabled && organizationHost.canvasApps().length),
+            dataverseApi: Boolean(dataverse),
+          },
+        },
+      });
+    // Which Mirage this is, on both listeners of its own address: answered before any route, and never traced.
+    const answeredIdentity = (req, res) => {
+      if (!identityRequest(req)) return false;
+      const onAdminListener = onAdmin(req);
+      try {
+        validateStandaloneRequest(req, res, closing, onAdminListener ? adminOrigin : localOrigin);
+      } catch (error) {
+        void json(res, error.status, { error: { code: error.code, message: error.message } });
+        return true;
+      }
+      answerIdentity(req, res, () => identityDocument(onAdminListener ? 'administration' : 'apps')).catch((error) =>
+        res.destroy(error),
+      );
+      return true;
+    };
     const onRequest = (req, res) => {
+      if (answeredIdentity(req, res)) return;
       const handle = async () => {
         const onAdminListener = onAdmin(req),
           origin = onAdminListener ? adminOrigin : localOrigin;
@@ -1337,6 +1386,9 @@ function profileDefaultLocation({ setup, project }) {
     return {
       url: localOrigin,
       origin: localOrigin,
+      // This runtime's instance and its identity document (GET /.well-known/paqvilo).
+      instance: runtimeIdentity.instance(),
+      identity: () => identityDocument('apps'),
       adminUrl: `${adminOrigin}/_sim/`,
       setupUrl: `${adminOrigin}/_setup/`,
       adminOrigin,

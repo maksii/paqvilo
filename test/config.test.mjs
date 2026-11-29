@@ -264,7 +264,13 @@ test('tool variables read by scripts, Mirage and Code Apps are not settings, and
     PAQVILO_GIT_EXECUTABLE: 'git',
     PAQVILO_TOOL_CACHE: 'cache',
     PAQVILO_MIRAGE_URL: 'http://127.0.0.1:8787',
+    PAQVILO_MIRAGE_NAME: 'regression feature/login',
     PAQVILO_CODE_APP: 'alpha-app',
+    PAQVILO_CONTAINER_IMAGE: 'paqvilo:latest',
+    PAQVILO_CONTAINER_PORT_FIRST: '8800',
+    PAQVILO_CONTAINER_PORT_LAST: '8899',
+    PAQVILO_CONTAINER_RELAY_PORTS: '8787,8800-8899',
+    PAQVILO_CONTAINER_RELAY_LOG: '0',
   };
   assert.equal((await load({}, toolVariables)).siteName, 'alpha');
   await assert.rejects(load({}, { PAQVILO_SCOPEE: 'all' }), /Unknown setting PAQVILO_SCOPEE/);

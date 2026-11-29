@@ -9,6 +9,8 @@ separate project, with evidence under ignored `.paqvilo/`.
 
 - [Toolkit integration](toolkit-integration.md): Mirage in the Lense browser, the panel,
   [several portals](toolkit-integration.md#several-portals).
+- [Runtime identity](runtime-identity.md): which Mirage serves an address (`/.well-known/paqvilo`, `mirage whoami`),
+  instance names, runtimes on other machines.
 - [Simulation administration](sim-administration.md): `/_sim/` routes and views, sign-in, administration origins,
   [health feed](sim-administration.md#health-feed), [Monitor](sim-administration.md#monitor),
   [views](sim-administration.md#views-and-host-awareness).

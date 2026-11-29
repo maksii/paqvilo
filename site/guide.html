@@ -83,6 +83,7 @@
                 <ol>
                   <li><a href="#install">Install</a></li>
                   <li><a href="#demo">Run the demo</a></li>
+                  <li><a href="#docker">Run in Docker</a></li>
                   <li><a href="#project">Set up a project</a></li>
                   <li><a href="#sources">Point at your sources</a></li>
                   <li><a href="#scaffold">Generate a full project</a></li>
@@ -197,6 +198,30 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                 Rerunning keeps your source edits and restores the sample data. <code>--scaffold</code> prepares the
                 folder as a VS Code workspace without starting it.
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/demo.md">Demo walkthrough ↗</a>
+              </p>
+            </article>
+
+            <article class="task" id="docker">
+              <h3>Run in Docker</h3>
+              <p class="what">
+                One image with Node, Git, the toolkit and a headless Chromium, for amd64 and arm64. Your own browser
+                opens the portal through ports published on <code>127.0.0.1</code>; nothing else is installed.
+              </p>
+              <div class="cmd">
+                <pre><code>docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
+  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo</code></pre>
+              </div>
+              <p class="result">
+                <b>Result</b> The demo runs at <code>http://127.0.0.1:8787/</code>, with the administration address in
+                the terminal. Use <code>127.0.0.1</code>, not <code>localhost</code>.
+              </p>
+              <p class="more">
+                For your own project, copy <code>docker/compose.example.yml</code> beside your catalogue as
+                <code>compose.yaml</code>, mount your exports and run <code>docker compose up</code>. Pick the image tag
+                your <code>package.json</code> pins; <code>-slim</code> has no browser, <code>-msedge</code> adds Edge.
+                Running several, one per branch or test run? Name each with <code>PAQVILO_MIRAGE_NAME</code> and ask any
+                address which one it is with <code>paqvilo mirage whoami --url http://127.0.0.1:8787</code>.
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/docker.md">Docker guide ↗</a>
               </p>
             </article>
 

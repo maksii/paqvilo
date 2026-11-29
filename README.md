@@ -62,6 +62,15 @@ follows. Press **Alt+Shift+P** (**Option+Shift+P** on macOS) for Inspect and per
 [demo walkthrough](https://github.com/maksii/paqvilo/blob/main/docs/demo.md) covers what to try and the VS Code
 (`--scaffold`) workflow.
 
+With Docker only, run the same demo from the published image (amd64 and arm64) and open <http://127.0.0.1:8787/>.
+[Docker](https://github.com/maksii/paqvilo/blob/main/docs/docker.md) covers your own project with a compose file, the
+`-slim` and `-msedge` variants and building the image yourself:
+
+```sh
+docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
+  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo
+```
+
 ## Use your own site
 
 ```sh
