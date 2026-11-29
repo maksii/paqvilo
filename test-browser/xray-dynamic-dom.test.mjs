@@ -646,10 +646,13 @@ for (const [mode, mirage] of MODES)
 
 // @test-kind security: a page script cannot make X-ray name a file of the export for code that file did not run, and a change made past the recorder is never credited to a script
 test('a forged sourceURL, a bypassed recorder and a page stack formatter never credit a script', async (t) => {
-  const victim =
-    "document.getElementById('victim-host').append(Object.assign(document.createElement('i'), { id: 'real' }));\n";
+  const victim = [
+    "window.makeReal = () => document.getElementById('victim-host').append(Object.assign(document.createElement('i'), { id: 'real' }));",
+    "document.getElementById('victim-host').append(Object.assign(document.createElement('i'), { id: 'victim-ready' }));",
+    '',
+  ].join('\n');
   const attack = [
-    "eval(\"document.getElementById('victim-host').append(Object.assign(document.createElement('i'), { id: 'forged' }))\\n//# sourceURL=\" + location.origin + '/scripts/victim.js');",
+    "window.makeForged = () => eval(\"document.getElementById('victim-host').append(Object.assign(document.createElement('i'), { id: 'forged' }))\\n//# sourceURL=\" + location.origin + '/scripts/victim.js');",
     "const frame = document.createElement('iframe'); document.body.append(frame);",
     "frame.contentWindow.Element.prototype.setAttribute.call(document.getElementById('bypassed'), 'data-x', '1');",
     "Error.prepareStackTrace = () => 'PRIVATE_STACK_SENTINEL'; document.getElementById('formatted').setAttribute('data-y', '1'); delete Error.prepareStackTrace;",
@@ -666,6 +669,16 @@ test('a forged sourceURL, a bypassed recorder and a page stack formatter never c
     webFiles: { 'victim.js': victim, 'attack.js': attack },
   });
   await fx.page.goto(fx.origin + '/', { waitUntil: 'load' });
+  // The victim script's proof must be available before asking whether a second version at its address overlaps it.
+  const { ready } = await settled(fx, { ready: '#victim-ready' });
+  assert.deepEqual(
+    [ready.source?.file, ready.source?.line, ready.source?.how],
+    ['web-files/victim.js', 2, 'Created by this script'],
+  );
+  await fx.page.evaluate(() => {
+    window.makeForged();
+    window.makeReal();
+  });
   const got = await settled(fx, { real: '#real', forged: '#forged', bypassed: '#bypassed', formatted: '#formatted' });
   // The forged code reports the victim's address; the browser parsed two scripts there, so that frame names neither.
   // The element is the attacker's: its eval call is the innermost frame in the export's code.
