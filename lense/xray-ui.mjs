@@ -3664,6 +3664,9 @@ function xrayBrowserImpl(data) {
       updateMark(selectedMark, selected, 'var(--primary)', rect);
       hoverMark.remove();
     }
+    // The open card describes the element under the pointer at once: the hover summary does not stay over it until
+    // the next frame paints.
+    if (!card.hidden) tip.hidden = true;
     schedule();
     const once = oneShot;
     notifySelection(false);
