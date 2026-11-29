@@ -1045,7 +1045,7 @@ export function metadataRead(c, metadata, route) {
   if (set === 'GlobalOptionSetDefinitions') return globalOptionSetMetadata(c, contextState);
   if (set === 'RelationshipDefinitions') return relationshipMetadata(contextState);
   if (key == null) {
-    let entities = metadata.entities();
+    let entities = metadata.entities({ http: true });
     if (expand.length)
       entities = entities.map((entity) =>
         expandedEntity(metadata, metadata.entity(entity.LogicalName, { expand, http: true }), parsedExpand),
@@ -1198,6 +1198,11 @@ function entityMetadataSegment({
         keyedContext(set, key) + `/Keys${selectContext(select)}`,
       );
     }
+    case 'Privileges':
+      return collection(
+        filterItems(metadata, metadata.privileges(key) ?? missing('Privileges'), filter).map(projected),
+        keyedContext(set, key) + `/Privileges${selectContext(select)}`,
+      );
     case 'OneToManyRelationships':
       return relationshipSegment(metadata.oneToMany(logical), segmentArgs);
     case 'ManyToOneRelationships':

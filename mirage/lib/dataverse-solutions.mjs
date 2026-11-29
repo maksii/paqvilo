@@ -56,6 +56,8 @@ import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { securityDefinitions, mergeInventory } from './solution-inventory.mjs';
 import { importSolutionSecurity, ownerColumns } from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
+import { organizationRecord } from './organization-context.mjs';
 import {
   createOneToMany,
   createManyToMany,
@@ -102,6 +104,7 @@ const SEEDS = {
       friendlyname: TEXT,
       version: TEXT,
       ismanaged: BIT,
+      isvisible: BIT,
       publisherid: { dataverseType: 'lookup', targets: ['publisher'] },
       parentsolutionid: { dataverseType: 'lookup', targets: ['solution'] },
       description: TEXT,
@@ -1164,6 +1167,7 @@ function recordSolution(api, archive, members) {
     friendlyname: info.friendlyName ?? info.uniqueName,
     version: info.version,
     ismanaged: info.managed,
+    isvisible: row.isvisible ?? true,
     publisherid: publisher?.publisherid ?? null,
     description: info.description ?? null,
     modifiedon: stamp(api),
@@ -1200,23 +1204,26 @@ function importLogXml(solution, log, error) {
   return `${XML_HEAD}<ImportLog solution="${esc(solution)}"${error ? ' result="failed"' : ' result="succeeded"'}>${rows}${errorXml(error)}</ImportLog>`;
 }
 
-// The importjob row: created when the import starts (startedon), completed with its log and progress.
+// The importjob row: created when the import starts (startedon, createdon), completed with its log and progress; every
+// write stamps modifiedon, as the platform's audit columns do.
 function writeJob(api, { jobId, archive, log, error, progress }) {
   const rows = api.store.state.tables.importjob;
   const solutionName = archive.solution.uniqueName;
   const solution = api.store.state.tables.solution.find((s) => lower(s.uniquename) === lower(solutionName));
+  const now = stamp(api);
   let row = rows.find((r) => sameGuid(r.importjobid, jobId));
   if (!row) {
-    row = { importjobid: jobId, startedon: stamp(api) };
+    row = { importjobid: jobId, startedon: now, createdon: now };
     rows.push(row);
   }
   Object.assign(row, {
+    modifiedon: now,
     name: `Import ${solutionName}`,
     data: importLogXml(solutionName, log, error),
     progress,
     solutionname: solutionName,
     solutionid: solution?.solutionid ?? null,
-    completedon: error || progress === 100 ? stamp(api) : null,
+    completedon: error || progress === 100 ? now : null,
   });
   return row;
 }
@@ -1329,9 +1336,62 @@ function stagedArchive(api, archive, body) {
   return holdingArchive(archive);
 }
 
+// Each Solution source with a manifest is listed as its solution row, with its publisher and its root tables as
+// solutioncomponent rows, as an import of the same archive records them. Rows that already exist (an import, a persisted
+// state) are kept as they are. Solution and publisher ids derive from the organization and the unique names, so a restart
+// lists the same solutions; a component row gets a new solutioncomponentid each time it is written (each dry-run start).
+// ponytail: only root tables (component type 1) become component rows; other root component types are not listed yet.
+function seedSourceSolutions(api) {
+  const source = typeof api.schema === 'function' ? api.schema() : api.schema;
+  const layers = (source?.layers ?? []).filter((layer) => layer.manifest);
+  if (!layers.length) return;
+  const { store } = api;
+  // api.settings.organizationId is set after the extensions install; the seeded organization row carries it already.
+  const org = api.settings.organizationId ?? organizationRecord(store)?.organizationid;
+  if (!org) return;
+  const componentApi = { ...api, settings: { ...api.settings, organizationId: org } };
+  for (const layer of layers) {
+    const solutions = rowsOf(store, 'solution');
+    if (solutions.some((row) => lower(row.uniquename) === lower(layer.solution))) continue;
+    let publisherid = null;
+    if (layer.publisherUniqueName) {
+      const publishers = rowsOf(store, 'publisher');
+      let publisher = publishers.find((row) => lower(row.uniquename) === lower(layer.publisherUniqueName));
+      if (!publisher) {
+        publisher = {
+          publisherid: uuidV5(org, `publisher:${lower(layer.publisherUniqueName)}`),
+          uniquename: layer.publisherUniqueName,
+          friendlyname: pickLabel(layer.publisherNames, DEFAULT_LCID) ?? layer.publisherUniqueName,
+          customizationprefix: layer.publisherPrefix ?? null,
+          customizationoptionvalueprefix: layer.publisherOptionValuePrefix ?? null,
+        };
+        publishers.push(publisher);
+      }
+      publisherid = publisher.publisherid;
+    }
+    solutions.push({
+      solutionid: uuidV5(org, `solution:${lower(layer.solution)}`),
+      uniquename: layer.solution,
+      friendlyname: pickLabel(layer.names, DEFAULT_LCID) ?? layer.solution,
+      version: layer.version ?? null,
+      ismanaged: ['1', 'true'].includes(lower(layer.managed)),
+      isvisible: true,
+      publisherid,
+      installedon: null,
+    });
+    const tables = (layer.rootComponents ?? [])
+      .filter((component) => component.type === 1 && component.schemaName)
+      .map((component) => lower(component.schemaName))
+      .filter((logical) => store.state.mappings[logical])
+      .map((logical) => ({ kind: 'entity', logical, name: null }));
+    if (tables.length) addSolutionComponents(componentApi, layer.solution, tables);
+  }
+}
+
 export function install(api) {
   seedMappings(api.store);
   markStagedUpgrades(api.store.state);
+  seedSourceSolutions(api);
   const { store } = api;
   // A solution row deleted through the record pipeline (a Web API delete or a bulk delete) takes the holding markers that name
   // it. Inside a transaction the drop waits for the commit, so a rolled-back delete keeps its markers.
@@ -1525,6 +1585,7 @@ export function reset(api) {
   api.store.transact(() => {
     seedMappings(api.store);
     markStagedUpgrades(api.store.state);
+    seedSourceSolutions(api);
   });
 }
 

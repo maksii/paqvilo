@@ -4662,6 +4662,7 @@ export async function createSimulator(options) {
     managedIdentitySummary,
     managedIdentityList,
     environmentValue,
+    trustCertificate: () => dataverseCertificate?.cert ?? null,
     json,
     jsonObjectBody,
     change,

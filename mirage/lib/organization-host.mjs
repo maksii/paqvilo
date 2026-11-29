@@ -758,6 +758,29 @@ async function runCloseSteps(c) {
   if (failures.length) throw new AggregateError(failures, 'Organization host cleanup failed.');
 }
 
+// The details the Dataverse API logs with a message (request path and status, the refused client id and its hint), as
+// diagnostic fields; the error text becomes `reason` so the message stays the logged one. The path is reported as
+// `requestPath`, because `path` names a portal page in the administration UI, and carries no query string. `reason` is
+// the error's own message, which may quote a query's filter text. Nothing logged here carries a token or secret.
+const DATAVERSE_LOG_FIELDS = {
+  requestId: 'requestId',
+  path: 'requestPath',
+  status: 'status',
+  clientId: 'clientId',
+  grant: 'grant',
+  hint: 'hint',
+};
+function dataverseLogDetail(detail) {
+  if (detail instanceof Error) return { reason: detail.message };
+  if (!detail || typeof detail !== 'object') return {};
+  const fields = Object.fromEntries(
+    Object.entries(DATAVERSE_LOG_FIELDS)
+      .filter(([key]) => detail[key] != null)
+      .map(([key, field]) => [field, detail[key]]),
+  );
+  return detail.message == null ? fields : { ...fields, reason: String(detail.message) };
+}
+
 /** Descriptors of a providers object for status payloads: what is configured and its level, never a value or secret. */
 export function providerDescriptors(providers) {
   if (!providers) return {};
@@ -1655,7 +1678,12 @@ function hostLifecycle(c) {
       metadataFields,
       metadataSnapshot,
       // The Dataverse API log (refused tokens, listener errors) becomes a DATAVERSE_API finding of this host on both hosts.
-      log = (...args) => diagnostic({ code: 'DATAVERSE_API', message: String(args[0]?.message ?? args[0]) }),
+      log = (...args) =>
+        diagnostic({
+          code: 'DATAVERSE_API',
+          ...dataverseLogDetail(args[1]),
+          message: String(args[0]?.message ?? args[0]),
+        }),
       initializing = false,
     }) {
       await lifecycle.loadExtensions();

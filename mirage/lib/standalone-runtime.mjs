@@ -815,6 +815,7 @@ function profileDefaultLocation({ setup, project }) {
       dataverseSummary: dvSummary,
       managedIdentitySummary,
       managedIdentityList,
+      trustCertificate: () => dataverseCertificate?.cert ?? null,
       json,
       jsonObjectBody: readBody,
       change,

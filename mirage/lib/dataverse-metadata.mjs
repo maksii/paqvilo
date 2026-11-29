@@ -1439,6 +1439,17 @@ export function createMetadataService({
     return [...records.values()];
   }
 
+  // One expanded navigation collection of a table. These relationship collections declare their exact metadata type:
+  // OData JSON omits the redundant discriminator; internal/SDK metadata keeps it.
+  function expansionOf(src, nav, http) {
+    const values =
+      nav === 'OneToManyRelationships' && http
+        ? oneToManyOf(src.logical, httpRelationshipRecords())
+        : EXPANSIONS[nav](src);
+    if (nav === 'Attributes' && http) values.sort(compareLogicalNames);
+    return nav.endsWith('Relationships') ? values.map(({ '@odata.type': _type, ...value }) => value) : values;
+  }
+
   // HTTP relationship collections put platform reference templates before source
   // relationships, and the file/duplicate templates after them. SDK registration
   // order remains unchanged; every rank comes from the source-derived catalogue.
@@ -1930,6 +1941,13 @@ export function createMetadataService({
     });
   }
 
+  // The Web API writes the PrivilegeType enum by member name, as it writes OwnershipType; the SDK shapes keep the number.
+  const httpPrivilegesOf = (src) =>
+    privilegesOf(src).map((privilege) => ({
+      ...privilege,
+      PrivilegeType: Object.keys(PRIVILEGE_TYPE).find((right) => PRIVILEGE_TYPE[right] === privilege.PrivilegeType),
+    }));
+
   // Change log -> RetrieveMetadataChanges. The server stamp is the last seq with the UTC time of its entry (seq 0 = the seeded state, dated at creation).
   const logOf = () => read(changeLog) ?? [];
   const latestOf = () => logOf().reduce((top, e) => (e.seq > top.seq ? e : top), { seq: 0, at: baseAt });
@@ -2113,25 +2131,27 @@ export function createMetadataService({
       return `"${BigInt('0x' + digest.slice(0, 13)).toString()}"`;
     },
 
-    entities() {
-      return logicalNames().map((name) => entityOf(source(name)));
+    // http: the Web API's EntityDefinitions shape, which carries the structural Privileges collection; the SDK shapes
+    // (RetrieveEntity, RetrieveAllEntities) add Privileges only when their EntityFilters ask for it.
+    entities({ http = false } = {}) {
+      return logicalNames().map((name) => {
+        const src = source(name);
+        return http ? { ...entityOf(src), Privileges: httpPrivilegesOf(src) } : entityOf(src);
+      });
+    },
+
+    // The EntityDefinitions(key)/Privileges property path.
+    privileges(key) {
+      const src = sourceFor(key);
+      return src ? httpPrivilegesOf(src) : null;
     },
 
     entity(key, { expand, labelLanguages, http = false } = {}) {
       const src = sourceFor(key);
       if (!src) return null;
       const out = entityOf(src);
-      for (const nav of listOf(expand))
-        if (EXPANSIONS[nav]) {
-          const values =
-            nav === 'OneToManyRelationships' && http
-              ? oneToManyOf(src.logical, httpRelationshipRecords())
-              : EXPANSIONS[nav](src);
-          if (nav === 'Attributes' && http) values.sort(compareLogicalNames);
-          // These navigation collections declare their exact relationship metadata type.
-          // OData JSON omits the redundant discriminator; internal/SDK metadata keeps it.
-          out[nav] = nav.endsWith('Relationships') ? values.map(({ '@odata.type': _type, ...value }) => value) : values;
-        }
+      if (http) out.Privileges = httpPrivilegesOf(src);
+      for (const nav of listOf(expand)) if (EXPANSIONS[nav]) out[nav] = expansionOf(src, nav, http);
       return limitLabels(out, labelLanguages);
     },
 
@@ -2234,10 +2254,16 @@ export function createMetadataService({
     oneToMany: (name) => oneToManyOf(String(name).toLowerCase()),
     manyToMany: (name) => manyToManyOf(String(name).toLowerCase()),
 
-    // RelationshipDefinitions(SchemaName=...): uncast, the RelationshipMetadataBase properties (as the list does); with a cast, the derived shape.
-    relationship(schemaName, { cast } = {}) {
-      const wanted = (keyName(schemaName) ?? String(schemaName)).toLowerCase();
-      const hit = relationshipRecords().find((r) => r.schemaName.toLowerCase() === wanted);
+    // RelationshipDefinitions(<MetadataId>) or (SchemaName=...): uncast, the RelationshipMetadataBase properties (as the
+    // list does); with a cast, the derived shape.
+    relationship(key, { cast } = {}) {
+      const text = String(key ?? '').trim();
+      const byId = !keyName(text) && GUID.test(text);
+      const wanted = (keyName(text) ?? text).toLowerCase();
+      const records = relationshipRecords();
+      const hit = byId
+        ? records.find((r) => metadataIdOf('relationship', r.schemaName).toLowerCase() === wanted)
+        : records.find((r) => r.schemaName.toLowerCase() === wanted);
       if (!hit) return null;
       const shape = relationshipShape(hit);
       if (cast) return shape['@odata.type'] === `#Microsoft.Dynamics.CRM.${castName(cast)}` ? shape : null;
