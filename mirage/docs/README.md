@@ -52,6 +52,8 @@ separate project, with evidence under ignored `.paqvilo/`.
 
 - [Dataverse API](dataverse-api.md): Web API, `$batch`, SOAP, TDS, messages, tokens and application users;
   [record and compare Web API responses](dataverse-api.md#record-and-compare-web-api-responses).
+- [Power Platform ToolBox](power-platform-toolbox.md): running PPTB tools against a Mirage organization, and the
+  [PPTB changes](../../docs/design/power-platform-toolbox-findings.md) that requires.
 - [Dataverse parity](dataverse-parity.md): queries, Web API and permissions,
   [grant comparison](dataverse-parity.md#compare-compiled-portal-grants).
 - [Dataverse plug-ins](dataverse-plugins.md): registered steps, local write models,

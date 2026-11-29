@@ -47,7 +47,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@26';
+export const SCHEMA_PARSER_ID = 'schema@27';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -842,11 +842,21 @@ function relationshipFacts(node) {
 
 function solutionFacts(root) {
   const manifest = child(root, 'SolutionManifest') ?? root;
+  const publisher = child(manifest, 'Publisher');
+  // Display names by language code: the solution's own LocalizedNames, not the publisher's nested ones.
+  const names = (node) => {
+    const list = child(node, 'LocalizedNames');
+    return list ? labelsOf(list) : undefined;
+  };
   return compact({
     uniqueName: childText(manifest, 'UniqueName'),
+    names: names(manifest),
     version: childText(manifest, 'Version'),
     managed: childText(manifest, 'Managed'),
-    publisherPrefix: childText(child(manifest, 'Publisher'), 'CustomizationPrefix'),
+    publisherUniqueName: childText(publisher, 'UniqueName'),
+    publisherNames: names(publisher),
+    publisherPrefix: childText(publisher, 'CustomizationPrefix'),
+    publisherOptionValuePrefix: num(childText(publisher, 'CustomizationOptionValuePrefix')),
     rootComponents: descendants(manifest, 'RootComponent').map((c) =>
       compact({
         type: num(c.attrs.type),
@@ -1893,9 +1903,16 @@ function compileSolutionSchema(scan, { lcid }) {
         dir: layer.dir,
         type: layer.type,
         solution: layer.name,
+        // The manifest's identity, for the solution and publisher rows a loaded organization lists.
+        manifest: Boolean(layer.solution?.uniqueName),
+        names: layer.solution?.names,
         version: layer.solution?.version,
         managed: layer.solution?.managed,
+        publisherUniqueName: layer.solution?.publisherUniqueName,
+        publisherNames: layer.solution?.publisherNames,
         publisherPrefix: layer.solution?.publisherPrefix,
+        publisherOptionValuePrefix: layer.solution?.publisherOptionValuePrefix,
+        rootComponents: layer.solution?.rootComponents,
         files: layer.files.length,
         documents: layer.documents.length,
       }),

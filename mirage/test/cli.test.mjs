@@ -739,6 +739,38 @@ test("CLI: catalogue serve without --port listens on the site's mirage.port", as
   assert.equal(code, 0, output.stderr);
 });
 
+// @test-kind contract: a Power Pages serve report names the organization API as a standalone one does, so a client (Power Platform ToolBox) can read its origin and authority from the startup JSON
+test('CLI: a Power Pages serve report carries the Dataverse API origin and authority', async (t) => {
+  const directory = await fixture(t, {
+    'portal/web-pages/home/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\n',
+    'paqvilo.config.yml':
+      'sourceRoot: .\nsites:\n  local:\n    source: portal\n    environments: { local: http://127.0.0.1:8787 }\n    mirage:\n      port: 0\n      dataverse: { enabled: true, port: 0, tls: false, tds: { enabled: false } }\n',
+  });
+  const { child, completion, output, started } = await startServe(t, directory, [
+    '--config',
+    path.join(directory, 'paqvilo.config.yml'),
+    '--site',
+    'local',
+    '--state',
+    'state.json',
+    '--no-watch',
+    '--json',
+  ]);
+  assert.match(started.dataverse.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(started.dataverse.authority, `${started.dataverse.origin}/${started.dataverse.tenantId}`);
+  assert.equal(started.dataverse.managedIdentity.header, null, 'the once-shown identity header stays hidden');
+  const discovery = await fetch(`${started.dataverse.authority}/v2.0/.well-known/openid-configuration`);
+  assert.equal(discovery.status, 200);
+  child.stdin.end('stop\n');
+  const { code, error } = await within(
+    completion,
+    HANG_GUARD_MS,
+    () => `CLI did not stop. stdout: ${output.stdout}\nstderr: ${output.stderr}`,
+  );
+  if (error) throw error;
+  assert.equal(code, 0, output.stderr);
+});
+
 // @test-kind contract: docs/configuration.md path rules: a relative --state names a file from the working directory, while discovery of a standalone --project lives under that project's own directory
 test('CLI: serve --project resolves --state from the working directory and discovery from the project directory', async (t) => {
   const directory = await fixture(t, {
