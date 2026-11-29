@@ -165,7 +165,7 @@ export function linkToolkit(cwd, toolkitDir) {
 
 function ephemeralRange() {
   try {
-    return fs.readFileSync('/proc/sys/net/ipv4/ip_local_port_range', 'utf8').trim().split(/\s+/).join(' ');
+    return fs.readFileSync('/proc/sys/net/ipv4/ip_local_port_range', 'utf8').trim().replaceAll(/\s+/g, ' ');
   } catch {
     return null;
   }
