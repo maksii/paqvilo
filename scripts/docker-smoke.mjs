@@ -185,6 +185,16 @@ export async function smoke(options) {
       administration.status === 200,
       `HTTP ${administration.status}`,
     );
+    const manifest = JSON.parse(docker(['exec', name, 'cat', '/workspace/node_modules/paqvilo/package.json']).stdout);
+    if (manifest.files.includes('prism/')) {
+      const help = docker(['run', '--rm', image, 'prism', '--help']).stdout;
+      check('the image runs the packaged Prism CLI', help.includes('Usage: paqvilo prism'));
+      const dev = docker(['exec', name, 'paqvilo', 'prism', 'dev', '--json'], { allowFailure: true });
+      check(
+        'Prism keeps Refract private when the container relay is active',
+        dev.status === 1 && JSON.parse(dev.stdout).error?.code === 'prism_container_not_supported',
+      );
+    }
     if (options.variant !== 'slim') {
       const chromium = docker(['exec', name, 'node', '--input-type=module', '-e', BROWSER_PROBE(options.port)], {
         allowFailure: true,

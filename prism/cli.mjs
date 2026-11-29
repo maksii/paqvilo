@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { parseOptions } from '../lense/cli-options.mjs';
 import { failureDocument } from '../lense/cli-envelope.mjs';
 import { isAlive, processIdentity } from '../lense/process-identity.mjs';
+import { detectContainer } from '../mirage/lib/runtime-identity.mjs';
 
 const PRISM_HELP = `Usage: paqvilo prism <command> [options]
 
@@ -91,6 +92,11 @@ async function stopOrphanedDaemon(paths) {
 }
 
 async function dev(values, paths) {
+  if (detectContainer()?.image)
+    throw fail(
+      'Run Prism on the host to keep Refract private. The Paqvilo Docker image relays loopback listeners.',
+      'prism_container_not_supported',
+    );
   const [{ resolveRefract }, { startPrism }, { openSetupUrl }] = await Promise.all([
     import('./refract-runtime.mjs'),
     import('./server.mjs'),

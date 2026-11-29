@@ -26,6 +26,9 @@ another staged host folder.
 
 ## Start
 
+Run the workbench on the host when using the Paqvilo Docker image for Mirage. Refract relies on its loopback
+listener staying private, and the image relays loopback listeners to the container network.
+
 ```sh
 paqvilo prism dev --refract ../paqvilo-refract --open
 ```
@@ -131,5 +134,5 @@ Not yet usable in PPTB Desktop as is:
 | `paqvilo prism pptb`        | Write a PPTB tool package for one featured tool (`--tool`, `--out`)     |
 
 Every command accepts `--json`. Failures print `{ ok: false, error: { code, message } }` and exit 1; codes include
-`refract_not_configured`, `refract_not_built`, `refract_start_failed`, `prism_running`, `unknown_command`,
-`unsupported_option` and `invalid_argument`.
+`refract_not_configured`, `refract_not_built`, `refract_start_failed`, `prism_running`, `prism_container_not_supported`,
+`unknown_command`, `unsupported_option` and `invalid_argument`.

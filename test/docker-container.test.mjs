@@ -262,6 +262,11 @@ test('container arguments choose the demo, a Paqvilo command, a supervised start
     command: 'paqvilo',
     args: ['mirage', 'serve', '--site', 'a'],
   });
+  for (const argv of [
+    ['prism', '--help'],
+    ['paqvilo', 'prism', '--help'],
+  ])
+    assert.deepEqual(plan(argv), { kind: 'paqvilo', command: 'paqvilo', args: ['prism', '--help'] });
   assert.equal(plan(['mirage', 'start']).kind, 'start');
   assert.equal(plan(['--version']).kind, 'paqvilo');
   assert.deepEqual(plan(['npm', 'test']), { kind: 'program', command: 'npm', args: ['test'] });
@@ -356,6 +361,8 @@ test('the healthcheck probes only the containers that serve runtimes', () => {
     ['node', 'x.mjs', 'serve'],
     ['mirage', 'preflight'],
     ['mirage', 'status', '--site', 'dev'],
+    ['prism', 'status'],
+    ['paqvilo', 'prism', 'dev'],
     ['--version'],
     ['help'],
     null,
