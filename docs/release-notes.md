@@ -5,8 +5,17 @@ Each version lists what changed for users of the package and what to do when upg
 
 ## 0.9.9
 
+Paqvilo runs on macOS and adds Docker images for Mirage. Lense gives developers more evidence about what a live page
+loads, renders and runs. Mirage expands Power Pages compatibility and improves Dataverse interoperability with original
+plug-ins and requests from Power Platform ToolBox tools.
+
 ### New
 
+- **macOS support.** Mirage, Lense and the toolkit scripts now work on macOS. Scaffolding accepts system paths such
+  as `/tmp`, Mirage uses socket paths that fit macOS limits, and Lense can find the CLI inside an installed Visual
+  Studio Code app. Mirage runs original .NET Framework plug-in assemblies on macOS and Linux with the .NET SDK 10
+  or later and a compatible runtime. Debugging original C# plug-ins in VS Code uses the Windows host.
+  [Getting started](getting-started.md), [Dataverse plug-ins](../mirage/docs/dataverse-plugins.md).
 - **Docker image.** `ghcr.io/maksii/paqvilo` (amd64 and arm64) holds the toolkit, Node, Git and a headless
   Chromium; `-slim` has no browser and `-msedge` adds Edge. It serves the demo, or your project mounted with its
   exports, to your own browser through published `127.0.0.1` ports, while Mirage still binds and answers loopback
@@ -42,6 +51,9 @@ Each version lists what changed for users of the package and what to do when upg
 - **Page requests.** Overrides lists every request of the page by where its answer came from (your sources, the
   page, portal data, portal runtime files, other sites, not identified) and says why a file of your sources was not
   laid over. `agent state` carries the same under `requests`.
+- **Attach to a running browser profile.** Use `--cdp-url msedge` or `--cdp-url chrome` with
+  `--profile-directory` to open the Lense tab in the named profile of a running browser with remote debugging
+  enabled. `lense list` reports an unusable profile selection. [Browser profiles](lense.md#which-browser-profile).
 - **A checkout ahead of the portal, or behind it.** Lense tells when the portal serves another version of a
   template, snippet or page copy than your baseline holds, lists the places, asks Git which branch or tag holds the
   served version and offers **Compare with \<ref\>**. A file the portal already serves from your working copy is not
@@ -274,6 +286,22 @@ Each version lists what changed for users of the package and what to do when upg
 
 ### Improved
 
+- **Browser rendering coverage.** Lense's rendering suite runs on Firefox and Playwright WebKit in macOS CI.
+  Loopback probes document native Safari and Firefox transport capabilities. Live Lense overlays use Chromium
+  over CDP. Setup preserves a press through a refresh, and X-ray's selector and Exit control stay usable at narrow
+  widths. [Browser compatibility](design/lense-safari.md).
+- **Power Pages runtime compatibility.** Quick-view diagnostics recognize a verified replacement request in the same
+  frame and retain the original network evidence. Lense reconciles browser-generated unload warnings against the
+  matching asset, browser build and frame policy and retains the browser's raw output. Mirage preserves admitted Liquid
+  reads during ordinary record writes, invalidates stale reads on source publication, and checks source contents before
+  reusing recent Solution parses. Liquid and portal Web API FetchXML resolve current lookup names and handle explicit
+  null text in the qualified inequality filters. Selective filters run ahead of permission joins, with endpoint
+  authorization and paging continuation validation. Narrow forms keep rich-text keyboard formatting, inline Bootstrap 3
+  wizard spacing and display-only lookup layout under restrictive style policies.
+  [Diagnostics](public-api.md), [Dataverse parity](../mirage/docs/dataverse-parity.md).
+- **Project website.** The project site moved to `paqvilo.dev`. The capability reference and task-based developer
+  guide now cover the wider Power Platform toolset, including tracing, plug-in debugging, Canvas and code apps.
+  [Capabilities](https://paqvilo.dev/coverage.html), [Developer guide](https://paqvilo.dev/guide.html).
 - Lense previews a local page title change (`adx_title`) in the page's `<title>`, HTML-encoded as the document
   shell writes it; a title that holds markup is no longer reported as deployment-only.
 - With `observed.nativeNumberCultures: locale-data`, Basic Form and multistep form number boxes in a page language
@@ -820,6 +848,17 @@ Each version lists what changed for users of the package and what to do when upg
   table, hides the action with a `FORM_ACTION_FILTER_UNRESOLVED` diagnostic naming the reason, and its request answers
   403 instead of 501.
 
+### Pull requests
+
+- Project website on `paqvilo.dev`. [#63](https://github.com/maksii/paqvilo/pull/63)
+- macOS support and original plug-in execution on modern .NET. [#64](https://github.com/maksii/paqvilo/pull/64)
+- Rebuilt capabilities reference and developer guide. [#65](https://github.com/maksii/paqvilo/pull/65)
+- Power Pages runtime and Lense diagnostic compatibility. [#69](https://github.com/maksii/paqvilo/pull/69)
+- Firefox and Safari compatibility coverage and Lense panel fixes. [#70](https://github.com/maksii/paqvilo/pull/70)
+- .NET Framework APIs and Dataverse sandbox culture data for original plug-ins. [#71](https://github.com/maksii/paqvilo/pull/71)
+- Docker images and Mirage runtime identity. [#72](https://github.com/maksii/paqvilo/pull/72)
+- Dataverse API compatibility for Power Platform ToolBox requests. [#73](https://github.com/maksii/paqvilo/pull/73)
+
 ### Upgrade notes
 
 - A test that read a header or footer value from the request, the page or the time outside `{% substitution %}` on a
@@ -833,7 +872,6 @@ Each version lists what changed for users of the package and what to do when upg
   page-query rejection text is no longer shown on the page, and an exported `Portal Generic Error` snippet sits in the
   same dialog instead of the `Error ID: [<id>]`, date and portal ID lines. A visitor whose only website access right
   is Preview Unpublished Entities no longer gets `page.editable`, `snippets.editable` or the editor attributes.
-  page-query rejection text is no longer shown on the page.
 - Web pages in search results and search summary sources no longer need an `adx_webpage` table permission, as on a
   hosted site: the page's web page access control rules decide, so a Restrict Read page is found only by its roles.
 - Search results leave out web pages in a non-visible publishing state for a visitor who cannot preview them, and
