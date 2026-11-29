@@ -7,24 +7,26 @@ import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const usage = `Usage: node scripts/docker-smoke.mjs --image <reference> [--variant browser|slim|msedge] [--version <x.y.z>]
-                                     [--revision <commit>] [--range 8800-8899]
-Runs the image's demo with the compose file's hardening (no capabilities, no new privileges) on 127.0.0.1:8787 and
-the range, and checks what docs/docker.md promises. --version defaults to package.json's; --revision is the commit the
+                                     [--revision <commit>] [--port 8787] [--range 8800-8899]
+Runs the image's demo with the compose file's hardening (no capabilities, no new privileges) on 127.0.0.1:<port> and
+the range (pick free ones when other runtimes hold the defaults), and checks what docs/docker.md promises. --version defaults to package.json's; --revision is the commit the
 image was built from (its identity names it). Uses the docker CLI and removes its container.`;
 
 export function parseArguments(argv) {
-  const options = { variant: 'browser', range: '8800-8899' };
+  const options = { variant: 'browser', port: '8787', range: '8800-8899' };
   for (let index = 0; index < argv.length; index++) {
     const name = argv[index];
     if (name === '--help' || name === '-h') return { help: true };
     const value = argv[++index];
-    if (!['--image', '--variant', '--version', '--revision', '--range'].includes(name) || value === undefined)
+    if (!['--image', '--variant', '--version', '--revision', '--port', '--range'].includes(name) || value === undefined)
       throw new Error(`Unknown or incomplete option ${name}; see --help.`);
     options[name.slice(2)] = value;
   }
   if (!options.image) throw new Error('--image is required; see --help.');
   if (!['browser', 'slim', 'msedge'].includes(options.variant)) throw new Error(`Unknown variant ${options.variant}.`);
   if (!/^\d+-\d+$/.test(options.range)) throw new Error('--range must look like 8800-8899.');
+  if (!/^\d{1,5}$/.test(options.port) || Number(options.port) < 1 || Number(options.port) > 65535)
+    throw new Error('--port must be a port from 1 to 65535.');
   if (options.revision !== undefined && !/^[0-9a-f]{7,64}$/.test(options.revision))
     throw new Error('--revision must be a hexadecimal commit.');
   return options;
@@ -79,11 +81,11 @@ function inspectImage(image) {
   return JSON.parse(docker(['image', 'inspect', image]).stdout)[0];
 }
 
-const BROWSER_PROBE = (channel) => `
+const BROWSER_PROBE = (port, channel) => `
 import { chromium } from '/workspace/node_modules/playwright-core/index.mjs';
 const browser = await chromium.launch(${channel ? `{ channel: '${channel}' }` : '{}'});
 const page = await browser.newPage();
-const response = await page.goto('http://127.0.0.1:8787/');
+const response = await page.goto('http://127.0.0.1:${port}/');
 console.log(response.status(), await page.title());
 await browser.close();`;
 
@@ -140,12 +142,15 @@ export async function smoke(options) {
     '--sysctl',
     `net.ipv4.ip_local_port_range=${first} ${last}`,
     '-p',
-    '127.0.0.1:8787:8787',
+    `127.0.0.1:${options.port}:${options.port}`,
     '-p',
     `127.0.0.1:${options.range}:${options.range}`,
     '-e',
     'PAQVILO_MIRAGE_NAME=smoke test',
     image,
+    'demo',
+    '--port',
+    options.port,
   ]);
   try {
     const status = await waitFor('a healthy demo', () => {
@@ -154,11 +159,12 @@ export async function smoke(options) {
       return state === 'running healthy' && state;
     });
     check('the healthcheck reports the demo healthy', status === 'running healthy');
-    const page = await get('http://127.0.0.1:8787/');
+    const origin = `http://127.0.0.1:${options.port}`;
+    const page = await get(`${origin}/`);
     check('the demo answers through the published port', page.status === 200, `HTTP ${page.status}`);
-    const refused = await get('http://127.0.0.1:8787/', 'localhost:8787');
+    const refused = await get(`${origin}/`, `localhost:${options.port}`);
     check('Mirage still refuses a non-loopback Host header', refused.status === 403, `HTTP ${refused.status}`);
-    const identity = JSON.parse((await get('http://127.0.0.1:8787/.well-known/paqvilo')).body);
+    const identity = JSON.parse((await get(`${origin}/.well-known/paqvilo`)).body);
     check(
       'the identity names the instance, its version and this image',
       identity.service === 'mirage' &&
@@ -180,7 +186,7 @@ export async function smoke(options) {
       `HTTP ${administration.status}`,
     );
     if (options.variant !== 'slim') {
-      const chromium = docker(['exec', name, 'node', '--input-type=module', '-e', BROWSER_PROBE()], {
+      const chromium = docker(['exec', name, 'node', '--input-type=module', '-e', BROWSER_PROBE(options.port)], {
         allowFailure: true,
       });
       check(
@@ -190,7 +196,7 @@ export async function smoke(options) {
       );
     }
     if (options.variant === 'msedge') {
-      const edge = docker(['exec', name, 'node', '--input-type=module', '-e', BROWSER_PROBE('msedge')], {
+      const edge = docker(['exec', name, 'node', '--input-type=module', '-e', BROWSER_PROBE(options.port, 'msedge')], {
         allowFailure: true,
       });
       check('the bundled Edge opens the demo', edge.stdout.startsWith('200 '), edge.stdout.trim() || edge.stderr);
