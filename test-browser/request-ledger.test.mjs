@@ -83,11 +83,13 @@ test('real browser: the ledger lists local, platform, external and worker reques
   owner.add(session.observeRequests(context));
   owner.add(await interceptOrigin(context, origin, session.route));
 
-  // Each request the assertions read has finished (its response reached the ledger first) before they run.
+  // Each request the assertions read has been answered before they run. The ledger records an answer from the page's
+  // response or requestfailed event, and its listeners were added before these, so it has the answer once they fire.
+  // (Under load a worker script's requestfinished can arrive before its response.)
   const settled = (suffix) =>
     Promise.race(
-      ['requestfinished', 'requestfailed'].map((event) =>
-        page.waitForEvent(event, { predicate: (request) => request.url().includes(suffix) }),
+      ['response', 'requestfailed'].map((event) =>
+        page.waitForEvent(event, { predicate: (answered) => answered.url().includes(suffix) }),
       ),
     );
   const loaded = ['/scripts/app.js', '/pixel.png', '/worker.js', '/worker-data.json', '/_api/contacts'].map(settled);
