@@ -7,12 +7,13 @@ acceptance tests, in its own repository.
 
 | Path                                                       | Responsibility                                                                                                                           |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `bin/paqvilo.mjs`                                          | Top-level dispatch: `lense`, `mirage`, `dataverse`, `analyze`, `init`, `setup`, `doctor`                                                 |
+| `bin/paqvilo.mjs`                                          | Top-level dispatch: `lense`, `mirage`, `dataverse`, `prism`, `analyze`, `init`, `setup`, `doctor`                                        |
 | `lense/`                                                   | Catalogue and settings, export model, URL→file resolution, interception, HTML rewriting, browser sessions, panel and agent API           |
 | `lense/commands/`                                          | One module per CLI command, including the Mirage lifecycle (`mirage init/dev/start/status/stop`) and `mirage demo`                       |
 | `lense/setup/`                                             | The `/_setup/` configuration workspace                                                                                                   |
 | `lense/analysis/`                                          | Offline static analysis (`analyze`, Doctor advice)                                                                                       |
 | `lense/dataverse/`                                         | Explicit Dataverse provisioning, comparison, export and Power Pages site management (`paqvilo/dataverse`)                                |
+| `prism/`                                                   | Prism: Refract daemon owner, connections, token broker, original-tool workbench and portable PPTB tool views                             |
 | `lense/project-scaffold.mjs`, `templates/project/`         | `paqvilo init`: the empty consumer project                                                                                               |
 | `mirage/server.mjs`, `mirage/lib/`                         | Import, Liquid, FetchXML/Web API, forms/lists, permissions, the organization runtime, app hosts, connectors and providers (flat modules) |
 | `mirage/cli.mjs`, `mirage/<tool>.mjs`                      | `mirage serve/inspect/data/preflight/...` and the public Mirage tools                                                                    |
@@ -67,6 +68,14 @@ capability registry. Runtime status, `paqvilo mirage preflight` and `GET /_sim/a
 what blocks a scenario; a placeholder never reports success. See
 [capabilities and preflight](../mirage/docs/capabilities-and-preflight.md) and
 [platform stack coverage](../mirage/docs/platform-stack.md) for each area's module and level.
+
+## Prism: original tools through Refract
+
+Prism owns a [Refract](https://github.com/maksii/paqvilo-refract) daemon on loopback and renders the original
+XrmToolBox tools it hosts with Refract's renderer kit. Connections (Mirage or online) are Prism records; Refract gets a
+profile per connection whose credentials come from Prism's loopback token broker or Refract's own sign-in. Tool views
+speak Refract's worker method names through a small host contract, so the same view runs in Prism and in a PPTB tool
+package. See [Prism](prism.md) and [Prism design](design/prism.md).
 
 Lense and Mirage share the catalogue, source model and browser integration: `paqvilo mirage dev` opens Mirage in the
 Lense browser with the same panel, and Lense's lifecycle wrapper starts and stops only processes it owns.

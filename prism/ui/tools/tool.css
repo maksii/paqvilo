@@ -1,0 +1,103 @@
+/* Standalone tokens and base controls for a tool page outside Prism's shell (a PPTB package). Prism's workbench gets
+   the same names from Paqvilo's workspace kit (ui-kit.css, shell.css). The host sets data-theme from its own theme. */
+:root {
+  color-scheme: light;
+  --ui-accent: #4254dc;
+  --ui-line: #e4e8f1;
+  --ui-muted: #67758a;
+  --ui-ok: #1f7a4d;
+  --ui-warn: #b26b00;
+  --ui-bad: #a92a38;
+  --ui-surface: #ffffff;
+  --ui-ink: #213047;
+  --ui-focus: #8ca3ff;
+  --ui-info-bg: #eef2ff;
+  --ui-neutral-bg: #eef1f8;
+  --ui-mono: Consolas, 'Courier New', monospace;
+  --line: var(--ui-line);
+  --muted: var(--ui-muted);
+  font:
+    14px/1.5 Inter,
+    'Segoe UI',
+    Arial,
+    sans-serif;
+  color: var(--ui-ink);
+  background: var(--ui-surface);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --ui-accent: #8792e9;
+  --ui-line: #2b3753;
+  --ui-muted: #9aa4b4;
+  --ui-ok: #8de2b8;
+  --ui-warn: #f1c37e;
+  --ui-bad: #e38d96;
+  --ui-surface: #1d212a;
+  --ui-ink: #dbe3ee;
+  --ui-focus: #7e95f1;
+  --ui-info-bg: #171d2f;
+  --ui-neutral-bg: #1a1e27;
+  --live-surface-bg: #1d212a;
+  --live-header-bg: #242a36;
+  --live-muted-bg: #20252f;
+  --live-hover-bg: #26304a;
+  --live-option-hover-bg: #26304a;
+  --live-selected-bg: #2b3a5c;
+  --live-selected-strong-bg: #324672;
+  --live-selection-bg: #324672;
+  --live-toolbar-bg: #222838;
+  --live-hover-border: #3a4664;
+  --live-selected-border: #4a5f8f;
+  --live-border-strong: #3a4664;
+  --live-selected-text: #dbe3ee;
+  --live-backdrop: #000a;
+}
+body {
+  margin: 0;
+  padding: 12px 16px;
+}
+.button,
+.prism-confirm button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 11px;
+  border: 1px solid var(--ui-line);
+  border-radius: 6px;
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.prism-confirm button.primary {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent);
+  color: var(--ui-surface);
+}
+.prism-confirm button.danger {
+  border-color: var(--ui-bad);
+  color: var(--ui-bad);
+}
+.prism-confirm {
+  max-width: min(620px, calc(100vw - 32px));
+  padding: 18px 20px;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+}
+.prism-confirm h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+.prism-confirm dt {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.prism-confirm dd {
+  margin: 0 0 6px;
+}
+.prism-confirm button + button {
+  margin-inline-start: 8px;
+}

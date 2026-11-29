@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en" data-ui-theme="auto">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Prism</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/ui-kit/ui-kit.css" />
+    <link rel="stylesheet" href="/ui-kit/shell.css" />
+    <link rel="stylesheet" href="/kit/live-controls.css" />
+    <link rel="stylesheet" href="/app/prism.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="shell prism-shell">
+      <aside class="sidebar" aria-label="Prism">
+        <a class="brand" href="#home"
+          ><span class="brand-symbol" aria-hidden="true">P</span
+          ><span class="prism-brand-text">Paqvilo<small>PRISM</small></span></a
+        >
+        <nav class="nav-group" id="navigation" aria-label="Pages">
+          <a class="nav-item" href="#home" data-view="home" data-icon="home"
+            ><span class="prism-nav-label">Home</span></a
+          >
+          <a class="nav-item" href="#tools" data-view="tools" data-icon="tools"
+            ><span class="prism-nav-label">Tools</span></a
+          >
+          <a class="nav-item" href="#connections" data-view="connections" data-icon="plug"
+            ><span class="prism-nav-label">Connections</span><span id="connections-count"></span
+          ></a>
+          <a class="nav-item" href="#workbench" data-view="workbench" data-icon="window"
+            ><span class="prism-nav-label">Workbench</span><span id="workbench-count"></span
+          ></a>
+          <a class="nav-item" href="#settings" data-view="settings" data-icon="gear"
+            ><span class="prism-nav-label">Settings</span></a
+          >
+        </nav>
+        <div class="sidebar-bottom prism-runtime" role="status">
+          <span class="status-dot" id="runtime-dot"></span
+          ><span class="prism-nav-label"
+            ><span id="runtime-label">Starting…</span><small id="runtime-detail"></small
+          ></span>
+        </div>
+      </aside>
+      <div class="workspace">
+        <header class="topbar prism-topbar">
+          <h1 class="prism-topbar-title" id="page-title">Home</h1>
+          <button
+            type="button"
+            class="prism-connection-chip"
+            id="connection-chip"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+          >
+            Default connection
+          </button>
+        </header>
+        <main id="main" tabindex="-1">
+          <div id="feedback" class="prism-feedback" role="status" aria-live="polite" hidden></div>
+          <div id="content"><p class="prism-muted" role="status">Starting Prism…</p></div>
+          <section id="workbench" class="prism-workbench" aria-label="Open tools" hidden>
+            <div class="prism-tabs" role="tablist" id="workbench-tabs" aria-label="Open tools"></div>
+            <div id="workbench-panels" class="prism-tab-panels"></div>
+            <div id="workbench-empty" class="prism-empty prism-workbench-empty" hidden></div>
+          </section>
+        </main>
+      </div>
+    </div>
+    <div id="stopped" class="prism-stopped" role="alertdialog" aria-labelledby="stopped-title" hidden>
+      <div>
+        <h2 id="stopped-title">Prism stopped</h2>
+        <p>
+          This page lost its connection to Prism. Start it again with <code>paqvilo prism dev</code>; this page reloads
+          when Prism is back.
+        </p>
+      </div>
+    </div>
+    <dialog id="confirm" class="prism-dialog" aria-labelledby="confirm-title">
+      <form method="dialog">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-body"></p>
+        <dl id="confirm-details" class="prism-kv"></dl>
+        <div class="prism-form-actions">
+          <button type="submit" class="prism-button prism-button-secondary prism-button-md" value="cancel">
+            Cancel</button
+          ><button
+            type="submit"
+            class="prism-button prism-button-primary prism-button-md"
+            id="confirm-accept"
+            value="accept"
+          >
+            Continue
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="editor" class="prism-dialog" aria-labelledby="editor-title">
+      <div class="prism-dialog-head">
+        <h2 id="editor-title"></h2>
+        <button
+          type="button"
+          class="prism-button prism-button-quiet prism-button-sm prism-button-icon"
+          id="editor-close"
+          aria-label="Close"
+        >
+          ×
+        </button>
+      </div>
+      <div id="editor-body"></div>
+    </dialog>
+    <script type="module" src="/app/app.mjs"></script>
+  </body>
+</html>

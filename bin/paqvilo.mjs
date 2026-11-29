@@ -20,6 +20,7 @@ Usage: paqvilo lense <command> [options]
        paqvilo init [dir] [options]
        paqvilo setup [--config FILE | --project FILE] [--open]
        paqvilo dataverse <command> [options]
+       paqvilo prism <command> [options]
        paqvilo analyze --source DIR | --project FILE | --config FILE [options]
        paqvilo doctor --setup [--json] [--config FILE] [--browser CHANNEL]
        paqvilo --version | -v   Print the toolkit version (also paqvilo lense --version, paqvilo mirage --version).
@@ -35,8 +36,10 @@ Usage: paqvilo lense <command> [options]
   init    Scaffold a consumer project; --check, --ready and --refresh-editor maintain it.
   setup   Local configuration workspace at /_setup/, including incomplete projects.
   dataverse  Register a provisioning app, plan/apply metadata, publish and export.
+  prism   Run original XrmToolBox tools through Paqvilo Refract against Mirage and online organizations.
+          dev, status, stop, doctor, connections
 
-Run paqvilo lense --help, paqvilo mirage --help or paqvilo dataverse --help for options.
+Run paqvilo lense --help, paqvilo mirage --help, paqvilo dataverse --help or paqvilo prism --help for options.
 `;
 const DOCTOR_HELP =
   'Usage: paqvilo doctor --setup [--json] [--config FILE] [--browser CHANNEL]\n\n  --setup    Check installed dependencies and browser readiness.\n  --json     Print the readiness report as JSON.\n  --config   Catalogue whose browser is checked (default: ./paqvilo.config.yml when present), read without importing portal sources.\n  --browser  Explicit browser channel, overriding the catalogue.\nWithout a catalogue or --browser the browser is not checked, and the report says so.';
@@ -222,8 +225,8 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
     // With --help as without it, a refused argument exits with the tool's own argument-error code.
     process.exitCode = MIRAGE_TOOL_USAGE_EXIT[args[0]] ?? 1;
   }
-} else if (!['lense', 'mirage', 'dataverse', 'analyze'].includes(product)) {
-  const message = `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.`;
+} else if (!['lense', 'mirage', 'dataverse', 'prism', 'analyze'].includes(product)) {
+  const message = `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, prism, analyze, init, setup or doctor. Run paqvilo --help for options.`;
   failure(new Error(message), 'unknown_command', 'paqvilo', argv);
 } else {
   const lifecycle = new Set(MIRAGE_LIFECYCLE);
@@ -231,6 +234,9 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
   let program, forwarded, helpSupplement;
   if (product === 'dataverse') {
     program = '../lense/dataverse/cli.mjs';
+    forwarded = args;
+  } else if (product === 'prism') {
+    program = '../prism/cli.mjs';
     forwarded = args;
   } else if (product === 'analyze') {
     program = LENSE_CLI;

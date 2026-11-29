@@ -26,6 +26,7 @@ In a toolkit checkout, use `node bin/paqvilo.mjs`. Avoid `npm run` when parsing 
 | `paqvilo doctor --setup`                        | Check installed dependencies, Node and Git, and that the browser named by `--browser`, `--config` or `./paqvilo.config.yml` is installed; with none of these, or with an unreadable `./paqvilo.config.yml`, it reports the browser as not checked and why. An explicit `--config` that cannot be read fails. `doctor` without `--setup` fails | [Getting started](getting-started.md)                      |
 | `paqvilo analyze`                               | Offline source review (same as `lense analyze`)                                                                                                                                                                                                                                                                                               | [Static analysis](static-analysis.md)                      |
 | `paqvilo dataverse <command>`                   | Register a provisioning app, plan/apply/publish metadata and data, export Solutions                                                                                                                                                                                                                                                           | [Dataverse provisioning](dataverse-provisioning.md)        |
+| `paqvilo prism <command>`                       | `dev`, `status`, `stop`, `doctor`, `connections`, `pptb`: original XrmToolBox tools through Refract against Mirage and online organizations                                                                                                                                                                                                   | [Prism](prism.md)                                          |
 
 ## Paths and quoting
 
@@ -102,10 +103,10 @@ An unknown command or subcommand is one stderr line naming it and the valid choi
 `mirage baseline-suite`, `dataverse`):
 
 ```text
-paqvilo: Unknown command "bogus". Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.
+paqvilo: Unknown command "bogus". Choose lense, mirage, dataverse, prism, analyze, init, setup or doctor. Run paqvilo --help for options.
 ```
 
-With `--json`, an unknown command of `paqvilo`, `lense`, `mirage` or `dataverse` has the code `unknown_command`. An
+With `--json`, an unknown command of `paqvilo`, `lense`, `mirage`, `dataverse` or `prism` has the code `unknown_command`. An
 unknown action of a command is an argument error with its family's code from the table below: `lense model-driven bogus`
 is `invalid_argument`, `mirage data bogus` is `MIRAGE_FAILED` and `mirage trace bogus` is `InvalidArguments`.
 `lense agent` answers an unknown action in JSON on stdout, like its other errors (`invalid_argument`, exit 1).

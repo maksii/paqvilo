@@ -53,6 +53,7 @@ const sources = [
   'bin/**/*.{mjs,js}',
   'lense/**/*.{mjs,js}',
   'mirage/**/*.{mjs,js}',
+  'prism/*.mjs',
   'scripts/**/*.{mjs,js}',
   '.github/scripts/**/*.{mjs,js}',
   'test/**/*.{mjs,js}',
@@ -65,6 +66,7 @@ const browsers = [
   'site/**/*.js',
   'lense/setup/{app,quick}.mjs',
   'mirage/admin/**/*.mjs',
+  'prism/{ui,pptb}/**/*.mjs',
   'mirage/lib/**/*.js',
   'mirage/lib/model-driven/{app,client-runtime,pcf-runtime,controls,choice-control,date-control,duration-control,lookup-control,lookup-dialog}.mjs',
 ];

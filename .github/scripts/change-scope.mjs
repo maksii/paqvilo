@@ -8,6 +8,7 @@ const sourceRoots = [
   'bin',
   'lense',
   'mirage',
+  'prism',
   'test',
   'test-browser',
   'examples/project',

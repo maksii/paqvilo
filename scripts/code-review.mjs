@@ -418,7 +418,9 @@ export function reviewInventory(directory = root) {
   return {
     runtime: files.filter(
       (file) =>
-        /^(?:bin|lense|mirage)\//.test(file) && !/^mirage\/test[^/]*[/.]/.test(file) && /\.(?:mjs|js|css)$/.test(file),
+        /^(?:bin|lense|mirage|prism)\//.test(file) &&
+        !/^mirage\/test[^/]*[/.]/.test(file) &&
+        /\.(?:mjs|js|css)$/.test(file),
     ),
     tests: files.filter(
       (file) =>

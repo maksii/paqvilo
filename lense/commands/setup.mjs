@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { parseOptions } from '../cli-options.mjs';
 import { startSetupServer } from '../setup/server.mjs';
 
-function openSetupUrl(url) {
+export function openSetupUrl(url) {
   let command;
   if (process.platform === 'win32')
     command = [

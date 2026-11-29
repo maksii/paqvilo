@@ -7,6 +7,11 @@ Each version lists what changed for users of the package and what to do when upg
 
 ### New
 
+- **Prism (preview): original XrmToolBox tools on macOS and Linux.** `paqvilo prism dev` runs published
+  XrmToolBox tools through [Paqvilo Refract](https://github.com/maksii/paqvilo-refract) against local Mirage
+  organizations and online environments, with one connection list, consent to each package version and a workbench of
+  tool tabs. The ten most downloaded tools are featured at the versions Refract qualified. `paqvilo prism pptb` packages
+  a tool view for Power Platform ToolBox. See [Prism](prism.md).
 - **Classic workflows run their designer steps.** A classic workflow whose exported XAML stays within the supported
   steps (conditions, field reads, create, update, set state and stop workflow) runs in Mirage, real-time or in the
   background, as its run-as user, with one log row per step, as a hosted environment runs them. A failing step refuses
