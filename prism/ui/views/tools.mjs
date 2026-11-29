@@ -305,7 +305,14 @@ function catalogue(ctx) {
     { text: 'Every tool published for XrmToolBox. Tools outside the featured ten have not been tested with Refract.' },
     h(
       'form',
-      { class: 'prism-search', role: 'search', onsubmit: (event) => (event.preventDefault(), void search()) },
+      {
+        class: 'prism-search',
+        role: 'search',
+        onsubmit: (event) => {
+          event.preventDefault();
+          void search();
+        },
+      },
       h('label', { for: 'catalogue-query', class: 'prism-sr-only', text: 'Search the catalogue' }),
       icon('search'),
       query,

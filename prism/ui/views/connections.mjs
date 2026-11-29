@@ -568,10 +568,14 @@ function targetAction(ctx, target, dialog) {
       }),
     );
   if (!target.dataverse) return badge('API off', 'warn');
-  return button('Connect', async () => (dialog.close(), connectTarget(ctx, target)), {
-    variant: 'primary',
-    onError: ctx.failed,
-  });
+  return button(
+    'Connect',
+    () => {
+      dialog.close();
+      return connectTarget(ctx, target);
+    },
+    { variant: 'primary', onError: ctx.failed },
+  );
 }
 
 function stringSource(ctx) {
@@ -691,7 +695,7 @@ const nameFromUrl = (value) => {
 };
 
 async function connectionForm(ctx, { mode, draft = {}, existing = null, notice = null }) {
-  const auth = { ...(existing?.auth ?? {}), ...(draft.auth ?? {}) };
+  const auth = { ...existing?.auth, ...draft.auth };
   const kind = existing?.kind ?? draft.kind ?? 'dataverse';
   const managed = existing?.auth.type === 'mirage-application';
   const url = h('input', {
@@ -814,7 +818,10 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
       const actions = h(
         'div',
         { class: 'prism-form-actions' },
-        button('Close and fix later', () => (dialog.close(), ctx.render()), {}),
+        button('Close and fix later', () => {
+          dialog.close();
+          return ctx.render();
+        }),
       );
       progress.after(actions);
     }

@@ -347,7 +347,10 @@ const theme = (() => {
   return {
     current,
     changed,
-    onChange: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
   };
 })();
 
@@ -575,7 +578,10 @@ function openToolButton() {
                   {},
                   button(
                     featuredTool(item.packageId)?.name ?? item.packageId,
-                    () => (closePopover(), openTool(item.packageId)),
+                    () => {
+                      closePopover();
+                      return openTool(item.packageId);
+                    },
                     {
                       variant: 'quiet',
                       iconName: 'window',

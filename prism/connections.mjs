@@ -247,7 +247,6 @@ export function refractProfile(connection, { brokerOrigin }) {
 export class ConnectionStore {
   constructor(file) {
     this.file = file;
-    this.queue = Promise.resolve();
   }
 
   async list() {
@@ -264,7 +263,7 @@ export class ConnectionStore {
   }
 
   change(operation) {
-    const next = this.queue.then(async () => {
+    const next = Promise.resolve(this.queue).then(async () => {
       const connections = await this.list();
       const result = await operation(connections);
       await writeJson(this.file, { schemaVersion: 1, connections });

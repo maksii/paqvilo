@@ -25,7 +25,6 @@ const identityKey = ({ packageId, version, sha256 }) =>
 export class ApprovalStore {
   constructor(file) {
     this.file = file;
-    this.queue = Promise.resolve();
   }
   async list() {
     const document = await readJson(this.file, { schemaVersion: 1, approvals: [] });
@@ -35,7 +34,7 @@ export class ApprovalStore {
     return (await this.list()).some((item) => identityKey(item) === identityKey(identity));
   }
   change(operation) {
-    const next = this.queue.then(async () => {
+    const next = Promise.resolve(this.queue).then(async () => {
       const approvals = await this.list();
       const result = operation(approvals);
       await writeJson(this.file, { schemaVersion: 1, approvals });

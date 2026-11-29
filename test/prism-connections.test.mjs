@@ -224,3 +224,13 @@ test('the store writes atomically, refuses duplicate names and keeps Prism facts
   await connections.remove(created.id);
   await assert.rejects(connections.get(created.id), { code: 'connection_not_found' });
 });
+
+test('overlapping changes commit in order even after one fails', async (t) => {
+  const { store: connections } = await store(t);
+  const first = connections.create(mirage());
+  const duplicate = connections.create(mirage({ name: 'LOCAL ORG' }));
+  const second = connections.create(mirage({ name: 'Another org' }));
+
+  await Promise.all([first, assert.rejects(duplicate, { code: 'connection_exists' }), second]);
+  assert.deepEqual(await connections.list(), [await first, await second]);
+});

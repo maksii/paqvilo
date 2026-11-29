@@ -163,7 +163,6 @@ body {
 }
 .prism-link {
   color: var(--p-accent);
-  font-weight: 600;
   text-decoration: none;
   display: inline-flex;
   align-items: center;

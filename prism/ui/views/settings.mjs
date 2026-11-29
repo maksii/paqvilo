@@ -66,11 +66,11 @@ export async function settingsView(ctx) {
       'How Prism runs on this computer.',
       button(
         'Copy diagnostics',
-        () => (
-          navigator.clipboard.writeText(diagnostics),
-          ctx.notify({ title: 'Diagnostics copied.', type: 'success' })
-        ),
-        { iconName: 'file' },
+        async () => {
+          await navigator.clipboard.writeText(diagnostics);
+          ctx.notify({ title: 'Diagnostics copied.', type: 'success' });
+        },
+        { iconName: 'file', onError: ctx.failed },
       ),
     ),
     section(
@@ -108,10 +108,10 @@ export async function settingsView(ctx) {
               h('span', { class: 'prism-mono', text: item }),
               button(
                 '',
-                async () => (
-                  await ctx.api('POST', '/api/prism/mirage/folders', { folder: item, remove: true }),
-                  ctx.render()
-                ),
+                async () => {
+                  await ctx.api('POST', '/api/prism/mirage/folders', { folder: item, remove: true });
+                  return ctx.render();
+                },
                 {
                   variant: 'quiet',
                   iconName: 'x',
