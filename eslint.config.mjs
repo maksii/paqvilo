@@ -51,6 +51,7 @@ const browserResolver = {
 const sources = [
   '*.{mjs,js}',
   'bin/**/*.{mjs,js}',
+  'docker/**/*.{mjs,js}',
   'lense/**/*.{mjs,js}',
   'mirage/**/*.{mjs,js}',
   'prism/*.mjs',
@@ -146,7 +147,7 @@ export default [
     },
   },
   {
-    files: ['bin/**/*.mjs', 'scripts/**/*.mjs', '.github/scripts/**/*.mjs'],
+    files: ['bin/**/*.mjs', 'docker/**/*.mjs', 'scripts/**/*.mjs', '.github/scripts/**/*.mjs'],
     rules: {
       'n/no-unsupported-features/node-builtins': ['error', { version: '^26.13.1' }],
       'n/no-unsupported-features/es-syntax': ['error', { version: '^26.13.1' }],

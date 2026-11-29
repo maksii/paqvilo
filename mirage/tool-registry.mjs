@@ -53,7 +53,7 @@ export function assertToolOptions(name, values, urlOptions = [], { paths = true 
   // Then every input file or directory the options name must exist (paths: false: the tool checks them later itself).
   if (paths) assertToolPaths(name, values);
 }
-export const MIRAGE_LIFECYCLE = Object.freeze(['init', 'dev', 'start', 'status', 'stop']);
+export const MIRAGE_LIFECYCLE = Object.freeze(['init', 'dev', 'start', 'status', 'whoami', 'stop']);
 export const MIRAGE_CORE_COMMANDS = Object.freeze([
   'serve',
   'inspect',

@@ -12,6 +12,17 @@ Each version lists what changed for users of the package and what to do when upg
   organizations and online environments, with one connection list, consent to each package version and a workbench of
   tool tabs. The ten most downloaded tools are featured at the versions Refract qualified. `paqvilo prism pptb` packages
   a tool view for Power Platform ToolBox. See [Prism](prism.md).
+- **Docker image.** `ghcr.io/maksii/paqvilo` (amd64 and arm64) holds the toolkit, Node, Git and a headless
+  Chromium; `-slim` has no browser and `-msedge` adds Edge. It serves the demo, or your project mounted with its
+  exports, to your own browser through published `127.0.0.1` ports, while Mirage still binds and answers loopback
+  only. Start from `docker/compose.example.yml`. Each release publishes matching tags with an SBOM and provenance. See
+  [Docker](docker.md).
+- **Which Mirage is this?** Every Mirage listener answers `GET /.well-known/paqvilo` with the toolkit version, the
+  instance id and its `PAQVILO_MIRAGE_NAME`, the site, the sources' Git branch and commit, and the host or container
+  (with the image variant and commit), and never a token or path. `paqvilo mirage whoami` prints it, `mirage status`
+  names the instance, and `lense dev` says which Mirage serves each loopback target, also in `agent status`. Run one
+  container per branch side by side, or reach one on another machine through a port forward. See
+  [runtime identity](../mirage/docs/runtime-identity.md).
 - **Classic workflows run their designer steps.** A classic workflow whose exported XAML stays within the supported
   steps (conditions, field reads, create, update, set state and stop workflow) runs in Mirage, real-time or in the
   background, as its run-as user, with one log row per step, as a hosted environment runs them. A failing step refuses
@@ -256,6 +267,15 @@ Each version lists what changed for users of the package and what to do when upg
   site's allow list with the hosted 403 page, and `observed.firewall` evaluates the site's WAF custom rules and rate
   limits before the site, as `readPowerPagesEdge` reads them; a rule Mirage cannot decide locally fails closed and is
   logged. The managed rule set is not emulated. See [edge controls](../mirage/docs/http-headers.md#edge-controls).
+- **A CA certificate to trust, without its key.** With `dataverse.tls`, Mirage writes the https listener's certificate
+  alone as `dataverse-ca.crt` beside `dataverse-ca.pem` and reports it as `trustCertificateFile`; give that file to
+  `NODE_EXTRA_CA_CERTS` or a client's CA bundle setting instead of the key file. `GET /_sim/api/dataverse/certificate`
+  serves the certificate at every level, so a dry run, which writes no file, can be trusted too. See
+  [Dataverse API](../mirage/docs/dataverse-api.md#enable-it).
+- **Power Platform ToolBox.** The requests Power Platform ToolBox sends for its tools were replayed against Mirage with
+  the app's own request code; [Power Platform ToolBox](../mirage/docs/power-platform-toolbox.md) describes the setup,
+  and the [findings](design/power-platform-toolbox-findings.md) list the changes the app still needs before it accepts
+  a Mirage organization URL.
 
 ### Improved
 
@@ -433,6 +453,26 @@ Each version lists what changed for users of the package and what to do when upg
 
 ### Fixed
 
+- **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
+  `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
+  rows. Before, `$select=Privileges` returned nothing and the path answered 404.
+- An `importjob` row written by `ImportSolution` carries `createdon` and `modifiedon`.
+- **Relationship keys.** `RelationshipDefinitions(<MetadataId>)` reads a relationship, with or without a type cast;
+  it answered 404. `PUT` and `DELETE` accept the `SchemaName='…'` key; they answered that the relationship did not
+  exist.
+- **Choice labels of new columns.** A choice column created through the Web API or `ImportSolution` writes its
+  formatted value in record reads and FetchXML, from its own options or its global option set. It wrote `null`.
+- **Many-to-many relationships made through the Web API.** The relationship grants its intersect table's privileges,
+  as a Solution-defined one gets them, so System Administrator can read through it in FetchXML; deleting it revokes
+  them.
+- **Solutions of the source folders.** Each Solution source with a manifest is listed as a `solution` row with its
+  `publisher` and its root tables as `solutioncomponent` rows, so a `solutions` query no longer answers an empty list
+  for an organization loaded from Solution folders. See [Dataverse API](../mirage/docs/dataverse-api.md#solutions).
+- **Dataverse API diagnostics name the failure.** Each `DATAVERSE_API` entry of `GET /_sim/api/diagnostics` carries
+  the failed request's path, status and reason, or the refused client id with its hint; before, it read only
+  "dataverse request failed".
+- **The Power Pages host's `serve --json` report names the Dataverse API.** It carries the `dataverse` block (origin,
+  authority, tenant) that a standalone runtime's report already had.
 - **HTTPS from original plug-ins on Windows.** The .NET Framework plug-in host targets .NET Framework 4.7.2, as the
   sandbox worker does, so `ServicePointManager.SecurityProtocol` is `SystemDefault` and HTTPS calls use the operating
   system's TLS versions. Before, the host ran in the .NET Framework's legacy mode (`Ssl3, Tls`), and calls to services

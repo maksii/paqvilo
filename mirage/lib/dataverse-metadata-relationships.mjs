@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
-import { privilegeDeniedError } from './dataverse-security.mjs';
+import { grantTablePrivileges, privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
 import { relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
@@ -632,6 +632,8 @@ export function createManyToMany(api, body) {
     relationships: {},
   };
   api.store.state.tables[intersect] ??= [];
+  // The intersect table's privileges, as a Solution-defined N:N gets them when the security tables are seeded.
+  grantTablePrivileges(api.store, orgId(api), intersect);
   let relationships1 = e1.relationships;
   if (relationships1 == null) {
     relationships1 = {};
@@ -669,13 +671,14 @@ export function createManyToMany(api, body) {
   return schemaName;
 }
 
-// Key of a PUT or DELETE: the MetadataId the create response named.
+// Key of a PUT or DELETE: the MetadataId the create response named, or the SchemaName alternate key (SchemaName='x').
 function schemaByKey(api, key) {
-  const wanted = lower(key);
+  const named = /^SchemaName=['"]?([^'"]+)['"]?$/i.exec(String(key ?? ''))?.[1];
+  const wanted = lower(named ?? key);
   for (const [logical, table] of Object.entries(mappings(api))) {
     for (const [nav, rel] of Object.entries(table.relationships ?? {})) {
       const schema = schemaOf(logical, nav, rel);
-      if (lower(relationshipId(api, schema)) === wanted) return schema;
+      if (lower(named ? schema : relationshipId(api, schema)) === wanted) return schema;
     }
   }
   throw missing(`Relationship ${key}`);
@@ -707,6 +710,7 @@ export function dropRelationship(api, schema) {
   for (const { logical, nav } of hits) delete mappings(api)[logical].relationships[nav];
   logMetadataChange(api, 'delete', 'relationship', primaryHit(hits).logical, schema);
   if (intersect) {
+    revokeTablePrivileges(api.store, orgId(api), intersect);
     delete mappings(api)[intersect];
     delete api.store.state.tables?.[intersect];
     logMetadataChange(api, 'delete', 'entity', intersect);

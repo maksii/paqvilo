@@ -1,0 +1,49 @@
+# Paqvilo for a consumer project in Docker (docs/docker.md).
+# Copy this file next to your paqvilo.config.yml as compose.yaml, adjust the command, mounts and ports, then:
+#   docker compose up          (Ctrl+C or docker compose down stops the runtimes and saves their state)
+# Open the addresses the log prints, such as http://127.0.0.1:8787; Mirage answers 127.0.0.1, not localhost.
+# Variables come from the shell or the project's .env: PAQVILO_CONTAINER_IMAGE pins the image (use the version your
+# package.json pins, such as ghcr.io/maksii/paqvilo:0.9.9), PAQVILO_CONTAINER_PORT_FIRST/LAST move the port range.
+# Compose names the project after this folder, so copies in other folders (one per branch, say) run side by side; give
+# each its own fixed ports and port range.
+services:
+  mirage:
+    image: ${PAQVILO_CONTAINER_IMAGE:-ghcr.io/maksii/paqvilo:latest}
+    # Every site of the catalogue in one container; `mirage serve --config paqvilo.config.yml --site <id>` runs one
+    # site in the foreground, `--project mirage.project.yml` a standalone organization.
+    command: [mirage, start, --config, paqvilo.config.yml, --portals, all]
+    environment:
+      # A name for this instance, such as the branch it serves: GET /.well-known/paqvilo and mirage status show it.
+      PAQVILO_MIRAGE_NAME: ${PAQVILO_MIRAGE_NAME:-}
+      # A portal checkout outside the project (mounted below). Shell variables override the project's .env.
+      # PAQVILO_REPO: /workspace/sources/my-portals
+    # On a Linux host whose uid is not 1000, run as yourself (`id -u`:`id -g`) so project files stay yours:
+    # user: '1001:1001'
+    volumes:
+      - .:/workspace/project
+      # Source checkouts outside the project, read-only:
+      # - ../my-portals:/workspace/sources/my-portals:ro
+      # - ../my-solutions:/workspace/sources/my-solutions:ro
+    # An empty in-memory node_modules: data packs import the container's toolkit, not a host install, and nothing is left
+    # behind when the container is removed.
+    tmpfs:
+      - /workspace/project/node_modules:mode=1777
+    ports:
+      # One line per fixed port of your configuration: each site's mirage.port and any dataverse.port.
+      - 127.0.0.1:8787:8787
+      # The administration, apps and sign-in listeners take ports from this range: publish all of it.
+      - 127.0.0.1:${PAQVILO_CONTAINER_PORT_FIRST:-8800}-${PAQVILO_CONTAINER_PORT_LAST:-8899}:${PAQVILO_CONTAINER_PORT_FIRST:-8800}-${PAQVILO_CONTAINER_PORT_LAST:-8899}
+    sysctls:
+      net.ipv4.ip_local_port_range: ${PAQVILO_CONTAINER_PORT_FIRST:-8800} ${PAQVILO_CONTAINER_PORT_LAST:-8899}
+    # The runtimes need no Linux capabilities and never gain privileges.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # A crashed runtime comes back with its saved state; a broken configuration stops after three attempts.
+    restart: on-failure:3
+    # Time for `mirage stop` to save the runtimes' state when the container stops.
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'

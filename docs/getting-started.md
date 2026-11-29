@@ -2,7 +2,8 @@
 
 Install Paqvilo into a project folder, try the demo, then connect your own Power Pages export. You do not need to clone
 the toolkit repository. For model-driven apps or the Dataverse Web API without a portal, follow the
-[standalone organization guide](../mirage/docs/standalone-organization.md) instead.
+[standalone organization guide](../mirage/docs/standalone-organization.md) instead. To run Mirage and your tests with
+Docker alone, without installing Node, follow [Docker](docker.md).
 
 ## 1. Install
 

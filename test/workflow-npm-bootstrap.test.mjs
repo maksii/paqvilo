@@ -87,7 +87,7 @@ test('every hosted Node bootstrap installs strict npm before restoring all exist
       if (result.caches) visited.push(label);
     }
   }
-  assert.equal(initial, 13, 'every Node-installing job is covered, including the built-in-only changes job');
+  assert.equal(initial, 14, 'every Node-installing job is covered, including the built-in-only changes and image jobs');
   assert.equal(caches, 12, 'eight explicit and four formerly automatic npm caches remain active');
   assert.deepEqual(visited.sort(), Object.keys(cachedJobs).sort());
 });

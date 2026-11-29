@@ -201,12 +201,12 @@ never starts or stops a runtime. When something other than a Mirage runtime answ
 a portal), it fails with `code` `RuntimeNotMirage`, naming what answered. Writes send CSRF automatically. `timeoutMs`
 (default 30000; 0 = none) bounds each admin call and is inherited by `createSession` when it is 0–300000.
 
-| Group         | Methods                                                                                                                                                                                                                                                                                                                                |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime       | `status()`, `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness))                                       |
-| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                               |
-| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `transportDiagnostics()` |
-| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                  |
+| Group         | Methods                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime       | `status()`, `identity()` ([which Mirage](../mirage/docs/runtime-identity.md): instance, name, version, sources' branch), `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness)) |
+| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                                                                                                      |
+| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `transportDiagnostics()`                                                                        |
+| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                                                                                         |
 
 Configuration values follow [configuration experiments](../mirage/docs/configuration-experiments.md);
 site and snippet values are strings, `null` removes the effective entry and a reset restores the source.
@@ -250,15 +250,16 @@ Evidence reads return sanitized data without headers or row bodies:
 
 The `createSimulator` handle exposes fields fixed for the runtime's life:
 
-| Field                     | Power Pages host                                                                                      | Standalone host                   |
-| ------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `url`                     | Portal origin                                                                                         | Origin (also `origin`, `port`)    |
-| `adminOrigin`, `adminUrl` | Administration origin on its own ephemeral port; `adminUrl` ends in `/__sim/` (same page as `/_sim/`) | Same; `adminUrl` ends in `/_sim/` |
-| `setupUrl`                | `/_setup/` on the administration origin                                                               | Same                              |
-| `appsOrigin`, `appsUrl`   | Apps origin on its own ephemeral port, and its root                                                   | Absent                            |
-| `csrf`                    | Administration token, sent as `x-sim-csrf`; also in `state()` and status                              | Same                              |
-| `portalToken`             | The `__RequestVerificationToken` value for programmatic portal requests                               | Absent                            |
-| `appsToken`               | Token the apps pages send                                                                             | Equals the main page token        |
+| Field                     | Power Pages host                                                                                            | Standalone host                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `url`                     | Portal origin                                                                                               | Origin (also `origin`, `port`)    |
+| `adminOrigin`, `adminUrl` | Administration origin on its own ephemeral port; `adminUrl` ends in `/__sim/` (same page as `/_sim/`)       | Same; `adminUrl` ends in `/_sim/` |
+| `setupUrl`                | `/_setup/` on the administration origin                                                                     | Same                              |
+| `appsOrigin`, `appsUrl`   | Apps origin on its own ephemeral port, and its root                                                         | Absent                            |
+| `csrf`                    | Administration token, sent as `x-sim-csrf`; also in `state()` and status                                    | Same                              |
+| `portalToken`             | The `__RequestVerificationToken` value for programmatic portal requests                                     | Absent                            |
+| `appsToken`               | Token the apps pages send                                                                                   | Equals the main page token        |
+| `instance`, `identity()`  | This run's id, name, start, host and container; the [identity document](../mirage/docs/runtime-identity.md) | Same                              |
 
 A client that sends neither `Sec-Fetch-Site` nor `Origin` (Node `fetch`, `connectRuntime`) uses `/_sim/api`
 on the portal origin with `csrf`; browsers use the separate origins

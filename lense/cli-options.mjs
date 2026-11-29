@@ -338,6 +338,7 @@ export const MIRAGE_ACTION_OPTIONS = {
   ]),
   dev: mirageOptions(['out', 'force', 'json']),
   status: ['config', 'site', 'project', 'repo', 'json'],
+  whoami: ['url', 'config', 'site', 'env', 'json'],
   inspect: [
     'config',
     'repo',

@@ -186,6 +186,7 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 | [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes to `main` and `0.9.9`; PRs to them            | none            |
 | [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes; deploys only from `main`               | none            |
 | [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch           | none            |
+| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes in pushes and PRs; release; dispatch   | none            |
 
 - PR runs select Lense, Mirage and example suites from the complete base-to-head diff and literal import consumers.
   Pushes to `main`, manual runs and release calls run every suite and the package smoke.
@@ -203,6 +204,16 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   head to equal your checked-out `HEAD`, both gates successful, no pending or failed checks, and merge state `CLEAN`;
   `BLOCKED` or `UNKNOWN` is not ready. A matrix job cancelled by an edit right after a push counts as replaced once a
   newer run of that workflow reports on the head.
+
+### Docker image
+
+The Docker image workflow builds the `browser`, `slim` and `msedge` variants natively on amd64 and arm64 runners and
+runs `node scripts/docker-smoke.mjs` on each ([Docker](docs/docker.md)); run the same script locally after
+`docker build`. Pull requests and pushes that change the image only build and test. The Release workflow calls it after
+npm publishing: `ghcr.io/maksii/paqvilo` then gets the dist-tag's tags (`0.9.9`, `0.9`, `latest`; `next`; or the
+branch's `preview-…`) with SBOM, provenance and a GitHub attestation, and a dry run builds and tests without pushing.
+For an image of any branch, run the workflow on that branch (`gh workflow run docker.yml --ref <branch>`): it pushes
+`branch-<name>` and `sha-<12>` tags. Tags are planned by `scripts/docker-image.mjs`.
 
 Repository settings, CodeQL triage and publishing: [repository maintenance](docs/repository-admin.md). Pre-merge
 packages: [branch packages](docs/branch-packages.md). Toolchain pins: [toolchain versions](docs/dependency-upgrades.md).

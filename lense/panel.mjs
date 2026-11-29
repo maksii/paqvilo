@@ -477,7 +477,9 @@ function storeMiragePageSummary(page, pathname, session, summaryResponse, answer
   runtimeFilesByPage.set(page, files);
 }
 /** What the environment's copy is called: what a local Mirage serves, or what is deployed. */
-const servedWord = (cfg) => (cfg.mirage === true || servedByLocalMirage(cfg) ? 'served' : 'deployed');
+// In front of any Mirage (this site's own, or another one that identified itself) the other version is the served one.
+const servedWord = (cfg) =>
+  cfg.mirage === true || cfg.mirageIdentity || servedByLocalMirage(cfg) ? 'served' : 'deployed';
 function inlineComparisonBase(page, rel, file, src, session, cfg) {
   const printed = (session.pageHits.get(page) ?? [])
     .flatMap((hit) => hit.matched ?? [])

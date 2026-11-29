@@ -479,6 +479,7 @@ export function validateReleaseFiles(files) {
     'docs/design/dataverse-plugin-observation.md',
     'docs/design/dataverse-api.md',
     'docs/design/lense-safari.md',
+    'docs/design/power-platform-toolbox-findings.md',
     'docs/design/tracing.md',
     'docs/design/prism.md',
   ]);

@@ -3580,6 +3580,7 @@ const ACCESS_MODES = {
     ['Tenant id', result.tenantId],
     ['Organization id', result.organizationId],
     ['Certificate file', result.certificateFile],
+    ['Trust certificate file', result.trustCertificateFile],
     ['Certificate fingerprint', result.certificateFingerprint],
   ]
     .map(
