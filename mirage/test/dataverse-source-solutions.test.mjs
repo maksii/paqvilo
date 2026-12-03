@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { zipOf } from '../lib/zip-writer.mjs';
+import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const MANIFEST = `<ImportExportXml><SolutionManifest><UniqueName>InventedTools</UniqueName>
@@ -46,12 +47,17 @@ async function start(t, { root, roots, portal }, { persist = false } = {}) {
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
   });
   ownedFixture(t).add(() => sim.close());
+  return { sim, ...(await clientOf(sim, ['System Administrator'])) };
+}
+
+// The requests of an application user with the given roles.
+async function clientOf(sim, roles) {
   const status = await (await fetch(`${sim.url}/_sim/api/status`)).json();
   const registered = await (
     await fetch(`${sim.url}/_sim/api/dataverse/applications`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-sim-csrf': status.csrf },
-      body: JSON.stringify({ displayName: 'Invented client', roles: ['System Administrator'] }),
+      body: JSON.stringify({ displayName: 'Invented client', roles }),
     })
   ).json();
   const { origin, tenantId } = status.dataverse;
@@ -86,7 +92,7 @@ async function start(t, { root, roots, portal }, { persist = false } = {}) {
     assert.equal(response.status, 200, response.text);
     return response.json;
   };
-  return { sim, get, call };
+  return { get, call };
 }
 
 test('a Solution source is listed with its publisher and root tables, under stable ids', async (t) => {
@@ -1411,4 +1417,67 @@ test('an imported solution is exported again with everything it came with', asyn
   }
   const { 'customizations.xml': after } = partsOf(await exportOf(target));
   assert.ok(after.includes('description="Low"') && !/description="(?:High|Red)"/.test(after));
+});
+
+test('the field security profiles of an unpacked solution decide who reads a secured column', async (t) => {
+  const ids = {
+    'Invented readers': '11111111-1111-4111-8111-1111111111b1',
+    'Invented others': '11111111-1111-4111-8111-1111111111b2',
+  };
+  const profile = (name, read) =>
+    `<FieldSecurityProfile name="${name}" fieldsecurityprofileid="{${ids[name]}}"><FieldPermissions><FieldPermission><EntityName>xx_item</EntityName><AttributeName>xx_secret</AttributeName><CanRead>${read}</CanRead><CanUpdate>0</CanUpdate><CanCreate>0</CanCreate><CanReadUnmasked>0</CanReadUnmasked></FieldPermission></FieldPermissions></FieldSecurityProfile>`;
+  const solution = {
+    'Other/Solution.xml': manifest({ roots: ['xx_item'] }).replace(
+      '</RootComponents>',
+      `${Object.values(ids)
+        .map((id) => `<RootComponent type="70" id="{${id}}" behavior="0" />`)
+        .join('')}</RootComponents>`,
+    ),
+    'Entities/xx_item/Entity.xml': entity('xx_item', text('xx_Secret', '<IsSecured>1</IsSecured>')),
+    'Roles/Invented clerk.xml':
+      '<Role id="{11111111-1111-4111-8111-1111111111b3}" name="Invented clerk"><RolePrivileges><RolePrivilege name="prvReadxx_item" level="Global" /></RolePrivileges></Role>',
+    'Other/FieldSecurityProfiles.xml': `<FieldSecurityProfiles>${profile('Invented readers', 4)}${profile('Invented others', 0)}</FieldSecurityProfiles>`,
+    // The same profile in a file of its own is the same component.
+    'FieldSecurityProfiles/Invented readers.xml': profile('Invented readers', 4),
+  };
+  const fixture = await sources(t, { solution });
+  const { inventory, diagnostics } = await scanSolutionSources(fixture.roots);
+  const profiles = inventory.filter((record) => record.component === 'fieldsecurityprofile');
+  assert.deepEqual(profiles.map((record) => record.name).sort(), Object.keys(ids).sort());
+  assert.deepEqual(diagnostics, []);
+  const org = await start(t, fixture, { persist: true });
+  const { value } = await org.get(
+    "fieldsecurityprofiles?$select=name,fieldsecurityprofileid&$filter=startswith(name,'Invented')&$orderby=name",
+  );
+  assert.deepEqual(
+    value.map((row) => [row.name, row.fieldsecurityprofileid]),
+    Object.entries(ids).sort(),
+  );
+  const created = await org.call(
+    'POST',
+    'xx_items',
+    { xx_name: 'One', xx_secret: 'hidden' },
+    { prefer: 'return=representation' },
+  );
+  assert.equal(created.json.xx_secret, 'hidden', created.text);
+  const clerk = await clientOf(org.sim, ['Invented clerk']);
+  const { UserId } = await clerk.get('WhoAmI');
+  const secret = async () => (await clerk.get('xx_items?$select=xx_name,xx_secret')).value[0].xx_secret;
+  const join = async (name) => {
+    const joined = await org.call('POST', `fieldsecurityprofiles(${ids[name]})/systemuserprofiles_association/$ref`, {
+      '@odata.id': `systemusers(${UserId})`,
+    });
+    assert.equal(joined.status, 204, joined.text);
+  };
+  assert.equal(await secret(), null);
+  await join('Invented others');
+  assert.equal(await secret(), null);
+  await join('Invented readers');
+  assert.equal(await secret(), 'hidden');
+
+  const parts = partsOf(await exportOf(org));
+  for (const [name, id] of Object.entries(ids)) {
+    assert.equal(parts['customizations.xml'].split(`name="${name}"`).length, 2, `${name} is exported once`);
+    assert.equal(parts['solution.xml'].split(id).length, 2);
+  }
 });

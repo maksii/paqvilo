@@ -47,7 +47,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@28';
+export const SCHEMA_PARSER_ID = 'schema@29';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -204,7 +204,9 @@ function classifyOtherMetadataPath(parts, file, parent, xml) {
   if (parent === 'optionsets' && xml && file.length > 4) return { kind: 'optionset' };
   if ((parent === 'relationships' && xml && file.length > 4) || file === 'relationships.xml')
     return { kind: 'relationships' };
-  if (file === 'customizations.xml') return { kind: 'customizations' };
+  // SolutionPackager keeps this one part of customizations.xml, every profile included, in a file of its own.
+  if (file === 'customizations.xml' || (parent === 'other' && file === 'fieldsecurityprofiles.xml'))
+    return { kind: 'customizations' };
   if ((parent === 'other' || parts.length === 1) && file === 'solution.xml') return { kind: 'solution' };
 }
 

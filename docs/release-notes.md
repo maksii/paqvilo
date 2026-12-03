@@ -524,6 +524,8 @@ plug-ins and requests from Power Platform ToolBox tools.
   platform's error code and text.
 - **Removing a solution loaded from a source.** It stays removed after a restart. Uninstalling a managed one removes its
   tables; deleting an unmanaged one leaves them.
+- **Column security of an exported Solution.** The profiles in `Other/FieldSecurityProfiles.xml`, where `pac solution unpack`
+  writes them, are loaded with their permissions.
 - **YAML repositories.** Global choices, forms, views, alternate keys and environment variables in the folder layout
   that Dataverse Git integration writes are read.
 - **The local CA's private key on Windows.** `dataverse-ca.pem` is readable by the current user only; it took the

@@ -80,10 +80,17 @@ function tableNode({ entity, parts }) {
 // Puts a component's element where customizations.xml has it; false for a component that keeps a file of its own.
 function place(root, node) {
   const container = CONTAINERS[node.name];
-  if (container) ensure(root, container).children.push(node);
+  // A profile may be in Other/FieldSecurityProfiles.xml and in a file of its own.
+  const profileId = (item) => lower(item.attrs.fieldsecurityprofileid).replace(/[{}]/g, '');
+  const isNew = (item) =>
+    !profileId(item) ||
+    !child(root, 'FieldSecurityProfiles')?.children.some((one) => profileId(one) === profileId(item));
+  if (container) ensure(root, container).children.push(...[node].filter(isNew));
   else if (COLLECTIONS.has(node.name)) {
     // Other/Relationships.xml lists each relationship by name; Other/Relationships/<table>.xml holds the definitions.
-    const items = node.children.filter((item) => item.name !== 'EntityRelationship' || item.children.length);
+    const items = node.children.filter(
+      (item) => (item.name !== 'EntityRelationship' || item.children.length) && isNew(item),
+    );
     ensure(root, node.name).children.push(...items);
   } else return false;
   return true;
