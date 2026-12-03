@@ -405,6 +405,15 @@ const nodeKey = (node) => {
     savedquery: ['savedqueryid'],
     Workflow: ['WorkflowId'],
     AppModule: ['AppModuleId', 'UniqueName'],
+    forms: ['type'],
+    WebResource: ['WebResourceId', 'Name'],
+    CanvasApp: ['Name'],
+    CustomControl: ['Name'],
+    AppModuleSiteMap: ['SiteMapUniqueName'],
+    EntityMap: ['EntitySource'],
+    PluginAssembly: ['PluginAssemblyId'],
+    SdkMessageProcessingStep: ['SdkMessageProcessingStepId'],
+    connectionreference: ['connectionreferencelogicalname'],
   };
   const id =
     (node.name === 'Entity' ? child(child(node, 'EntityInfo'), 'entity')?.attrs.Name : undefined) ??
@@ -417,17 +426,33 @@ const nodeKey = (node) => {
     node.attrs.value;
   return `${node.name}|${lower(id)}`;
 };
-export function mergeSolutionXml(earlier, later) {
-  const out = structuredClone(earlier);
+export const mergeSolutionXml = (earlier, later) => mergeXmlInto(structuredClone(earlier), later);
+const OPTION_LISTS = new Set(['options', 'statuses', 'states']);
+function repeatedKeys(children, keyOf) {
+  const seen = new Set();
+  return children.map(keyOf).filter((key) => seen.has(key) || !seen.add(key));
+}
+// current: later has the live definitions, so its option lists are complete.
+function mergeXmlInto(out, later, current = false) {
   Object.assign(out.attrs, later.attrs);
   if (later.text.trim()) out.text = later.text;
   if (!later.children.length && later.text.trim()) out.children = [];
+  const keyOf = out.name === 'attribute' ? (node) => node.name : nodeKey; // a column has one option set, named or not
+  const known = new Map(out.children.map((node) => [keyOf(node), node]));
+  // Elements without an identity of their own (the roles of a relationship, the filters of a view) are replaced together.
+  const lists = new Set([out, later].flatMap(({ children }) => repeatedKeys(children, keyOf)));
+  const replaced = new Set(later.children.map(keyOf).filter((key) => lists.has(key)));
+  if (replaced.size) out.children = out.children.filter((node) => !replaced.has(keyOf(node)));
   for (const node of later.children) {
-    const key = nodeKey(node),
-      index = out.children.findIndex((old) => nodeKey(old) === key);
-    if (index < 0) out.children.push(structuredClone(node));
-    else out.children[index] = mergeSolutionXml(out.children[index], node);
+    const key = keyOf(node);
+    if (replaced.has(key)) out.children.push(structuredClone(node));
+    else if (known.has(key)) mergeXmlInto(known.get(key), node, current);
+    else {
+      known.set(key, structuredClone(node));
+      out.children.push(known.get(key));
+    }
   }
+  if (current && OPTION_LISTS.has(out.name)) out.children = later.children.map((node) => known.get(keyOf(node)));
   return out;
 }
 
@@ -604,7 +629,9 @@ function filterCustomizationEntities(root, state) {
     const attributes = child(header, 'attributes');
     if (attributes)
       attributes.children = attributes.children.filter(
-        (attribute) => mapping.fields?.[lower(value(attribute, 'LogicalName', 'Name'))],
+        (attribute) =>
+          value(attribute, 'IsCustomField') === '0' || // a system column is not deleted, and not on the mapping
+          mapping.fields?.[lower(value(attribute, 'LogicalName', 'Name'))],
       );
     const keys = child(header, 'EntityKeys');
     if (keys)
@@ -652,7 +679,7 @@ export function mergeSolutionCustomizationEntries(entries, generatedXml, state, 
       };
     root = mergeSolutionXml(root, doc);
   }
-  root = mergeSolutionXml(root, parseSolutionXml(generatedXml));
+  mergeXmlInto(root, parseSolutionXml(generatedXml), true);
   filterCustomizationEntities(root, state);
   if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
   return [

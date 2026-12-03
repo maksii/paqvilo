@@ -7,7 +7,7 @@
 // (dataverse-metadata-relationships.mjs withSolutionMembership). A solution loaded from a source starts from the source's own
 // files (solution-source-archive.mjs). Import reads the zip with the Solution reader
 // (solution-schema.mjs readSolutionZip, parseSchemaDocument) and creates each component through the metadata create
-// functions (createTable, createColumn, createOneToMany, createManyToMany, createGlobalSet), so the rows, mappings and
+// functions (createTable, replaceColumn, createOneToMany, createManyToMany, createGlobalSet), so the rows, mappings and
 // metadata log match an API-created component. An import runs in one isolated store transaction: a throw discards it.
 //
 // Patches, staging, upgrades, async export and the preferred solution are in dataverse-solution-messages.mjs.
@@ -26,7 +26,7 @@ import { whenJobSettled } from './dataverse-async.mjs';
 import { readSolutionZip, parseSchemaDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
-import { createTable, createColumn, createKey, updateTable, activateKey } from './dataverse-metadata-tables.mjs';
+import { createTable, replaceColumn, createKey, updateTable, activateKey } from './dataverse-metadata-tables.mjs';
 import {
   readSolutionAssetEntries,
   appendSolutionAssetLayer,
@@ -69,6 +69,7 @@ import {
   createOneToMany,
   createManyToMany,
   addImportedOptions,
+  inSource,
   createGlobalSet,
   declaredSets,
   localOptions,
@@ -474,7 +475,7 @@ async function readExportSource(api, row) {
   const layers = schema?.layers ?? [];
   const { state } = api.store;
   const org = organizationRecord(api.store)?.organizationid;
-  const own = layers.find(
+  const own = layers.filter(
     (layer) =>
       layer.manifest &&
       lower(layer.solution) === lower(row.uniquename) &&
@@ -485,21 +486,29 @@ async function readExportSource(api, row) {
       .filter((entry) => entry.kind === 'entity')
       .map((entry) => lower(entry.logical)),
   );
-  const defined = own ? await readSolutionSource(own) : null;
-  const files = defined?.files ?? [];
-  const root = defined?.customizations ?? { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
+  // A Solution may be in several sources; a later one goes on top, as when they are loaded.
+  const parts = [];
+  for (const layer of own) parts.push(await readSolutionSource(layer));
+  const files = new Map(parts.flatMap((part) => part.files).map((file) => [lower(file.name), file]));
+  let root = parts.length
+    ? parts.map((part) => part.customizations).reduce(mergeSolutionXml)
+    : { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
+  const stated = entityNodes(root);
+  const missing = new Set([...members].filter((logical) => schema?.tables?.[logical] && !stated.has(logical)));
+  if (missing.size) {
+    const others = [];
+    for (const layer of layersOfTables(schema, missing))
+      if (!own.includes(layer)) others.push(await readSolutionSource(layer));
+    const brought = others.map((other) => sourceTables(other.customizations, root, schema, missing));
+    root = brought.length ? mergeSolutionXml(root, brought.reduce(mergeSolutionXml)) : root;
+    const tables = entityNodes(root);
+    for (const other of others)
+      for (const item of formulaFiles(other.files, tables, missing)) files.set(lower(item.name), item);
+  }
   const tables = entityNodes(root);
-  const missing = new Set([...members].filter((logical) => schema?.tables?.[logical] && !tables.has(logical)));
-  if (missing.size)
-    for (const layer of layers)
-      if (layer !== own) {
-        const other = await readSolutionSource(layer);
-        addSourceTables(root, tables, other.customizations, missing);
-        files.push(...formulaFiles(other.files, tables, missing));
-      }
-  if (!own && !tables.size) return null;
+  if (!own.length && !tables.size) return null;
   const listed = state.dataverse?.sourceSolutions?.[`tables/${lower(row.solutionid)}`] ?? [];
-  dropTables(root, tables, new Set(own ? listed.filter((logical) => !members.has(logical)) : []));
+  dropTables(root, tables, new Set(own.length ? listed.filter((logical) => !members.has(logical)) : []));
   for (const [logical, node] of tables) applyEditedOptions(node, state.dataverse?.editedOptions?.[logical]);
   const deleted = new Set(state.dataverse?.deletedChoices);
   const declared = child(root, 'optionsets');
@@ -512,14 +521,16 @@ async function readExportSource(api, row) {
   return {
     root,
     tables,
-    files,
+    files: [...files.values()],
     relationships: new Set((child(root, 'EntityRelationships')?.children ?? []).map((rel) => lower(rel.attrs.Name))),
     choices: new Set(choices.map((set) => lower(set.attrs.Name))),
-    roots: (own?.rootComponents ?? []).filter(
-      (item) =>
-        (item.type !== 1 || !listed.includes(lower(item.schemaName)) || members.has(lower(item.schemaName))) &&
-        (item.type !== 9 || !deleted.has(lower(item.schemaName))),
-    ),
+    roots: own
+      .flatMap((layer) => layer.rootComponents ?? [])
+      .filter(
+        (item) =>
+          (item.type !== 1 || !listed.includes(lower(item.schemaName)) || members.has(lower(item.schemaName))) &&
+          (item.type !== 9 || !deleted.has(lower(item.schemaName))),
+      ),
   };
 }
 
@@ -534,31 +545,46 @@ const relationshipTables = (rel) =>
     .map((name) => lower(childText(rel, name)))
     .filter(Boolean);
 
-function addSourceTables(root, tables, other, wanted) {
-  const entities = containerOf(root, 'Entities'),
-    relationships = containerOf(root, 'EntityRelationships');
-  for (const [logical, node] of entityNodes(other)) {
-    if (!wanted.has(logical)) continue;
-    const merged = tables.has(logical) ? mergeSolutionXml(tables.get(logical), node) : node;
-    entities.children = [...entities.children.filter((entity) => entity !== tables.get(logical)), merged];
-    tables.set(logical, merged);
-  }
-  const adds = (container, node) =>
-    !container.children.some((item) => lower(item.attrs.Name) === lower(node.attrs.Name));
-  for (const rel of child(other, 'EntityRelationships')?.children ?? [])
-    if (adds(relationships, rel) && relationshipTables(rel).some((logical) => wanted.has(logical)))
-      relationships.children.push(rel);
-  // The global choices the columns use come along.
-  const optionSets = containerOf(root, 'optionsets');
-  const used = new Set(
-    [...wanted].flatMap((logical) =>
-      (child(headerOf(tables.get(logical)), 'attributes')?.children ?? []).map((item) =>
-        lower(childText(item, 'OptionSetName')),
-      ),
+const sourcesOf = (item) => item.sources ?? [item.source];
+const choicesOf = (schema, tables) =>
+  new Set(
+    [...tables].flatMap((logical) =>
+      Object.values(schema.tables[logical].attributes).map((attribute) => lower(attribute.optionSetName)),
     ),
   );
-  for (const set of child(other, 'optionsets')?.children ?? [])
-    if (adds(optionSets, set) && used.has(lower(set.attrs.Name))) optionSets.children.push(set);
+
+// The source layers with files that define the tables, their relationships or the global choices their columns use.
+function layersOfTables(schema, tables) {
+  const choices = choicesOf(schema, tables);
+  const sides = ['referencingEntity', 'referencedEntity', 'entity1', 'entity2'];
+  const files = new Set(
+    [
+      ...[...tables].map((logical) => schema.tables[logical]),
+      ...Object.values(schema.relationships ?? {}).filter((rel) => sides.some((side) => tables.has(lower(rel[side])))),
+      ...Object.values(schema.optionSets ?? {}).filter((set) => choices.has(lower(set.name))),
+    ].flatMap(sourcesOf),
+  );
+  return schema.layers.filter((layer) => [...files].some((file) => inSource(file, layer)));
+}
+
+// What another source adds to an export (root): the wanted tables, with the relationships and global choices root lacks.
+function sourceTables(other, root, schema, wanted) {
+  const choices = choicesOf(schema, wanted);
+  const pick = (name, keep) => {
+    const held = new Set((child(root, name)?.children ?? []).map((node) => lower(node.attrs.Name)));
+    const children = (child(other, name)?.children ?? []).filter(
+      (node) => keep(node) && (name === 'Entities' || !held.has(lower(node.attrs.Name))),
+    );
+    return { name, attrs: {}, children, text: '' };
+  };
+  return {
+    ...other,
+    children: [
+      pick('Entities', (node) => wanted.has(logicalOf(node))),
+      pick('EntityRelationships', (node) => relationshipTables(node).some((logical) => wanted.has(logical))),
+      pick('optionsets', (node) => choices.has(lower(node.attrs.Name))),
+    ],
+  };
 }
 
 // The formula files that the columns of the wanted tables name.
@@ -626,32 +652,54 @@ function sourceTableChangesXml(state, mapping, logical, entity) {
       lower(childText(attribute, 'LogicalName') ?? attribute.attrs.PhysicalName),
     ),
   );
+  const isFileName = (name) => mapping.fields[/^(.+)_name$/.exec(name)?.[1]]?.dataverseType === 'file'; // comes with its file
   const added = Object.keys(state.dataverse?.customColumns?.[logical] ?? {}).filter(
-    (name) => !stated.has(name) && ATTRIBUTE_ODATA[mapping.fields?.[name]?.dataverseType] !== undefined,
+    (name) =>
+      !stated.has(name) && !isFileName(name) && ATTRIBUTE_ODATA[mapping.fields?.[name]?.dataverseType] !== undefined,
   );
   return `<Entity><EntityInfo><entity Name="${esc(headerOf(entity)?.attrs.Name ?? logical)}"><attributes>${added
     .map((name) => attributeXml(name, mapping.fields[name], false))
     .join('')}</attributes></entity></EntityInfo></Entity>`;
 }
 
-// The source's root components, then the ones added since.
-function withSourceRoots(source, roots) {
-  if (!source) return roots;
-  const keyOf = (type, name) => `${type}|${lower(name).replace(/[{}]/g, '')}`;
-  const stated = new Set(
-    source.roots.flatMap((item) => [keyOf(item.type, item.schemaName), keyOf(item.type, item.id)]),
-  );
-  const added = roots.filter((root) => {
-    const { attrs } = parseSolutionXml(root);
-    return !stated.has(keyOf(attrs.type, attrs.schemaName ?? attrs.id));
-  });
+// The root components a source or an imported solution.xml states (with their behaviour), then the ones added since.
+function withStatedRoots(stated, roots) {
+  const keysOf = (item) =>
+    [item.schemaName, item.id].filter(Boolean).map((name) => `${item.type}|${lower(name).replace(/[{}]/g, '')}`);
+  const seen = new Set();
+  const first = (item) => {
+    const keys = keysOf(item);
+    const known = keys.some((key) => seen.has(key));
+    for (const key of keys) seen.add(key);
+    return !known;
+  };
   return [
-    ...source.roots.map(
-      (item) =>
-        `<RootComponent type="${item.type}"${item.id ? ` id="${esc(item.id)}"` : ''}${item.schemaName ? ` schemaName="${esc(item.schemaName)}"` : ''} behavior="${item.behavior ?? 0}" />`,
-    ),
-    ...added,
+    ...stated
+      .filter(first)
+      .map(
+        (item) =>
+          `<RootComponent type="${item.type}"${item.id ? ` id="${esc(item.id)}"` : ''}${item.schemaName ? ` schemaName="${esc(item.schemaName)}"` : ''} behavior="${item.behavior ?? 0}" />`,
+      ),
+    ...roots.filter((root) => first(parseSolutionXml(root).attrs)),
   ];
+}
+
+// The root components of the imports a solution came with. The types a solution's membership has are listed from it; what an
+// import stated of them is used for the ones that are still members.
+function importedRoots(entries, roots) {
+  const members = roots.map((root) => parseSolutionXml(root).attrs);
+  const isMember = ({ type, schemaName, id }) =>
+    members.some(
+      (item) =>
+        Number(item.type) === type &&
+        (schemaName ? lower(item.schemaName) === lower(schemaName) : lower(item.id) === lower(id)),
+    );
+  return entries
+    .filter(({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name))
+    .flatMap(
+      ({ data }) => parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents,
+    )
+    .filter((item) => item && (!MEMBER_ROOT_TYPES.has(item.type) || isMember(item)));
 }
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
@@ -694,9 +742,11 @@ function addSolutionArchiveComponent(
   }
 }
 
+const ROW_ROOT_TYPES = new Set([26, 29, 60, 61, 62, 80]);
+const MEMBER_ROOT_TYPES = new Set([1, 9, 10, ...ROW_ROOT_TYPES]);
 function addSolutionMemberRoots(state, solutionId, roots) {
   for (const member of state.tables.solutioncomponent ?? []) {
-    if (!sameGuid(member.solutionid, solutionId) || ![26, 29, 60, 61, 62, 80].includes(member.componenttype)) continue;
+    if (!sameGuid(member.solutionid, solutionId) || !ROW_ROOT_TYPES.has(member.componenttype)) continue;
     roots.push(`<RootComponent type="${member.componenttype}" id="{${esc(member.objectid)}}" behavior="0" />`);
   }
 }
@@ -744,6 +794,14 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
       declared,
     });
   addSolutionMemberRoots(state, row.solutionid, roots);
+  latestSolutionAssetEntries(state, row.solutionid); // verify every persisted entry before exporting
+  const retained = solutionAssetLayers(state, { solutionIds: [row.solutionid] }).flatMap((layer) =>
+    layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
+  );
+  const payload = retained.filter(
+    (entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name),
+  );
+  const stated = [...(source?.roots ?? []), ...importedRoots(retained, roots)];
   // The root attributes, the SolutionManifest members (Publisher members too) and MissingDependencies are as a Dataverse export
   // writes them. MissingDependencies stays empty: no dependency is computed at export (RetrieveMissingDependencies does that).
   const manifest = `${XML_HEAD}<ImportExportXml version="9.2.0.0" SolutionPackageVersion="9.2" languagecode="${DEFAULT_LCID}" generatedBy="Mirage" xmlns:xsi="${XSI}" OrganizationVersion="${ORG_VERSION}" OrganizationSchemaType="Standard" CRMServerServiceabilityVersion="${ORG_VERSION}"><SolutionManifest>${[
@@ -765,7 +823,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
       el('CustomizationPrefix', publisher?.customizationprefix ?? 'new'),
       el('CustomizationOptionValuePrefix', publisher?.customizationoptionvalueprefix ?? 10000),
     ].join('')}</Publisher>`,
-    `<RootComponents>${withSourceRoots(source, roots).join('')}</RootComponents>`,
+    `<RootComponents>${withStatedRoots(stated, roots).join('')}</RootComponents>`,
     '<MissingDependencies />',
   ].join('')}</SolutionManifest></ImportExportXml>`;
   // customizations.xml members in a Dataverse export's order. The ones the simulator does not model are written empty.
@@ -785,12 +843,6 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     `<Languages><Language>${DEFAULT_LCID}</Language></Languages>`,
   ].join('')}</ImportExportXml>`;
   const types = `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml" /></Types>`;
-  latestSolutionAssetEntries(state, row.solutionid); // verify every persisted entry before exporting
-  const payload = solutionAssetLayers(state, { solutionIds: [row.solutionid] })
-    .flatMap((layer) =>
-      layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
-    )
-    .filter((entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name));
   const files = [
     ...(source?.files ?? []).filter(({ name }) => !payload.some((entry) => lower(entry.name) === lower(name))),
     ...mergeSolutionCustomizationEntries(payload, customizations, state, source?.root),
@@ -1089,7 +1141,7 @@ function applyEntityTable({ c, state, entity, attributes, replaces, managed, log
   if (tableReplaced) updateTable(c, key, entityLayerBody(entity));
   log.push({ kind: 'entity', name: logical, action: tableReplaced ? 'overwritten' : 'kept' });
   const mapping = state.mappings[logical];
-  const previous = new Map(attributes.map((a) => [a.name, localOptions(mapping, a.name)]));
+  const previous = new Map(attributes.map((a) => [a.name, localOptions(c.api, logical, a.name)]));
   for (const a of attributes) {
     const exists = Object.hasOwn(mapping.fields ?? {}, a.name);
     if (exists && !replaces('attribute', logical, a.name)) {
@@ -1098,28 +1150,34 @@ function applyEntityTable({ c, state, entity, attributes, replaces, managed, log
       continue;
     }
     const primary = mapping.fields?.[a.name]?.columnMetadata?.isPrimaryName === true;
-    if (exists) delete mapping.fields[a.name];
-    createColumn(c, key, attributeBody(a, primary), { primary });
+    replaceColumn(c, key, a.name, attributeBody(a, primary));
     outcome.set(a.name, exists ? 'overwritten' : 'created');
     log.push({ kind: 'attribute', name: `${logical}.${a.name}`, action: exists ? 'overwritten' : 'created' });
   }
   return { existed, outcome, tableReplaced, key, previous };
 }
 
-// The options of the import's choice columns, by column, as their managed layers keep them. A column that existed keeps the
-// options the import does not have.
-function applyColumnOptions({ api, logical, attributes, table, managed }) {
+// The options of the import's choice, status and status reason columns, by column, as their managed layers keep them. A column
+// that existed keeps the options the import does not have. The import creates no system column, but brings its options too.
+function applyColumnOptions({ api, entity, table, managed, replaces, unmanagedOnTop }) {
+  const logical = entity.logicalName;
   const choices = new Map();
-  for (const { name, optionSet, type } of attributes) {
-    if (!optionSet || OPTION_LIST[type] !== 'options' || type === 'bit') continue;
-    const before = table.previous?.get(name);
-    const replace = table.outcome.get(name) !== 'kept';
+  for (const { name, optionSet, type } of entity.attributes) {
+    const options = optionSet?.[OPTION_LIST[type]];
+    if (!options?.length || type === 'bit') continue;
+    const system = !table.outcome.has(name);
+    const before = system && table.existed ? localOptions(api, logical, name) : table.previous?.get(name);
+    if (system && table.existed && !before) continue;
+    const replace = system ? replaces('attribute', logical, name) : table.outcome.get(name) !== 'kept';
+    // Read before the options change: that change is no customization.
+    const kept = !replace && unmanagedOnTop('attribute', logical, name);
     if (before && (managed || replace))
-      choices.set(
-        name,
-        addImportedOptions(api, { kind: 'attribute', logical, name }, optionSet.options, { before, replace }),
-      );
-    else if (!before) choices.set(name, { base: [], options: structuredClone(optionSet.options) });
+      choices.set(name, {
+        ...addImportedOptions(api, { kind: 'attribute', logical, name }, options, { before, replace }),
+        kept,
+        system,
+      });
+    else if (!before) choices.set(name, { base: [], options: structuredClone(options), kept: false, system });
   }
   return choices;
 }
@@ -1212,6 +1270,7 @@ function applyEntityLayers({ entity, logical, attributes, choices, table, unmana
   // Every column of the table takes its layer, the primary name column included (its body keeps IsPrimaryName).
   for (const attribute of attributes) {
     const kept = outcome.get(attribute.name) === 'kept';
+    const choice = choices.get(attribute.name);
     layers.push({
       kind: 'attribute',
       logical,
@@ -1219,10 +1278,14 @@ function applyEntityLayers({ entity, logical, attributes, choices, table, unmana
       body: attributeBody(attribute, primary(attribute)),
       customizable: attribute.isCustomizable !== false,
       applied: !kept,
-      kept: kept && unmanagedOnTop('attribute', logical, attribute.name),
-      choice: choices.get(attribute.name),
+      kept: choice?.kept ?? (kept && unmanagedOnTop('attribute', logical, attribute.name)),
+      choice,
     });
   }
+  // A system column has a layer of its options only.
+  for (const [name, choice] of choices)
+    if (choice.system)
+      layers.push({ kind: 'attribute', logical, name, body: null, applied: !choice.kept, kept: choice.kept, choice });
   for (const sourceKey of entity.keys ?? [])
     layers.push({ kind: 'key', logical, name: lower(sourceKey.name), body: null, applied: true, kept: false });
 }
@@ -1234,7 +1297,7 @@ function applyEntity({ c, state, entity, managed, overwrite, replaces, unmanaged
   members.push({ kind: 'entity', logical, name: null, created: !table.existed });
   const mapping = state.mappings[logical];
   applyEntityMetadata(state, entity, attributes, table.outcome, table.existed, overwrite);
-  const choices = applyColumnOptions({ api: c.api, logical, attributes, table, managed });
+  const choices = applyColumnOptions({ api: c.api, entity, table, managed, replaces, unmanagedOnTop });
   applyEntityKeys(c, table.key, mapping, entity, logical, members);
   for (const attribute of attributes)
     members.push({
@@ -1309,6 +1372,7 @@ function applyRelationships(api, state, archive, managed, log, members, layers) 
 }
 
 function applyLookupFacts(field, attribute) {
+  field.dataverseType = attribute.type; // a customer column is one by its definition, not by its number of targets
   const label = pickLabel(attribute.labels, DEFAULT_LCID);
   if (label) field.label = label;
   field.columnMetadata = structuredClone(attribute);
@@ -1533,6 +1597,8 @@ export function stampImportedRow(store, caller, row, mapping, { existing }) {
 // Runs one import in one isolated transaction. A throw discards the components and rewinds the change log; the import job
 // row records the failure in its own transaction, so the log of a failed run stays readable.
 async function importArchive(api, archive, { overwrite, jobId, origin, version, caller }) {
+  // The option protects customizations from a managed solution; an unmanaged one always overwrites what is there.
+  overwrite ||= archive.solution.managed !== true;
   const log = [];
   const revision = api.changes?.current();
   let created = [];
@@ -1619,16 +1685,15 @@ function stagedArchive(api, archive, body) {
 }
 
 // Writes a row that a Solution source defines. A value the source changes replaces the one listed before; a value that was
-// changed since (an update through the API) is kept. state.dataverse.sourceSolutions remembers what was listed.
+// changed since (an update through the API) is kept. state.dataverse.sourceSolutions remembers what was listed: a row that an
+// earlier version listed has no record of it, so only the columns it lacks are written.
 function listSourceRow(store, table, idColumn, id, values) {
   const listed = store.state.dataverse.sourceSolutions;
   const rows = rowsOf(store, table);
   const key = `${table}/${id}`;
   const row = rows.find((item) => lower(item[idColumn]) === id);
   if (!row) rows.push({ [idColumn]: id, ...values });
-  else
-    for (const [name, value] of Object.entries(values))
-      if (!listed[key] || row[name] === listed[key][name]) row[name] = value;
+  else for (const [name, value] of Object.entries(values)) if (row[name] === listed[key]?.[name]) row[name] = value;
   listed[key] = { ...values };
 }
 
@@ -1666,7 +1731,7 @@ function seedSourceSolutions(api) {
   if (!org) return;
   const componentApi = { ...api, settings: { ...api.settings, organizationId: org } };
   const imported = new Set((store.state.dataverse?.solutionAssets?.layers ?? []).map((layer) => layer.ownerSolutionId));
-  // A Solution in several sources is listed as the first one states it.
+  // A Solution in several sources is listed as the first one states it, with the root tables of all.
   const listed = new Map(layers.toReversed().map((layer) => [lower(layer.solution), layer]));
   for (const layer of listed.values()) {
     const solutionid = sourceSolutionId(org, layer.solution);
@@ -1701,12 +1766,15 @@ function seedSourceSolutions(api) {
       publisherid,
       installedon: null,
     });
-    const tables = (layer.rootComponents ?? [])
-      .filter((component) => component.type === 1 && component.schemaName)
-      .map((component) => lower(component.schemaName))
-      .filter((logical) => store.state.mappings[logical]);
+    const roots = layers
+      .filter((item) => lower(item.solution) === lower(layer.solution))
+      .flatMap((item) => item.rootComponents ?? [])
+      .filter((component) => component.type === 1 && component.schemaName);
+    const tables = [...new Set(roots.map((component) => lower(component.schemaName)))].filter(
+      (logical) => store.state.mappings[logical],
+    );
     // A root table listed before is in the solution, unless it was removed from it since.
-    const members = known[`tables/${solutionid}`] ?? [];
+    const members = known[`tables/${solutionid}`] ?? (existing ? tables : []);
     const added = tables.filter((logical) => !members.includes(logical));
     if (added.length)
       addSolutionComponents(
@@ -1718,17 +1786,16 @@ function seedSourceSolutions(api) {
   }
 }
 
-// A Default solution row written before it carried isvisible.
-function showDefaultSolution(store) {
-  const row = rowsOf(store, 'solution').find((item) => item.uniquename === DEFAULT_SOLUTION);
-  if (row && row.isvisible == null) row.isvisible = true;
+// Solution rows that an earlier version wrote carry no isvisible.
+function showEarlierSolutions(store) {
+  for (const row of rowsOf(store, 'solution')) row.isvisible ??= true;
 }
 
 export function install(api) {
   seedMappings(api.store);
   markStagedUpgrades(api.store.state);
   seedSourceSolutions(api);
-  showDefaultSolution(api.store);
+  showEarlierSolutions(api.store);
   const { store } = api;
   // A solution row deleted through the record pipeline (a Web API delete or a bulk delete) takes the holding markers that name
   // it. Inside a transaction the drop waits for the commit, so a rolled-back delete keeps its markers.

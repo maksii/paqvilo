@@ -42,7 +42,7 @@ import {
   projectManagedFlags,
   takeBackOptions,
 } from './dataverse-metadata-relationships.mjs';
-import { createColumn, dropColumn, dropTable, updateTable } from './dataverse-metadata-tables.mjs';
+import { dropColumn, dropTable, replaceColumn, updateTable } from './dataverse-metadata-tables.mjs';
 import { removeSolutionAssetLayers, reassignSolutionAssetLayers } from './dataverse-solution-assets.mjs';
 import { releaseCustomApiMessages } from './dataverse-plugin-registration.mjs';
 import { isStateColumn } from './column-options.mjs';
@@ -600,10 +600,11 @@ function popLayers(api, removing, removed = []) {
   }
   projectManagedFlags(api);
 }
-// The live definition a restore replaces exists: the column, or a table the metadata API owns (updateTable's guard).
+// The live definition a restore replaces exists: the column, or a table the metadata API owns (updateTable's guard). A system
+// column has no definition to restore, only options (takeBackOptions).
 function restorable(api, layer) {
   const mapping = api.store.state.mappings[layer.logical];
-  if (!mapping) return false;
+  if (!mapping || !layerStack(layer).at(-1).body) return false;
   return layer.kind === 'attribute'
     ? Object.hasOwn(mapping.fields ?? {}, layer.name)
     : mapping.dataverseMetadata?.createdByMetadataApi === true;
@@ -719,8 +720,8 @@ async function rereadSources(api) {
   else await read({ settle: false });
 }
 
-// Staged upgrade (StageAndUpgrade): the zip imports as the holding solution, and the base solution stays until
-// DeleteAndPromote applies the upgrade. The holding solution carries the zip's own version.
+// Staged upgrade (an import with HoldingSolution): the zip imports as the holding solution, and the base solution stays until
+// DeleteAndPromote applies the upgrade; StageAndUpgrade does both. The holding solution carries the zip's own version.
 // The id of an import's importjob row: a missing id gets a new one, and a given id must be a GUID that no import job has yet
 // and that no request in flight holds. The duplicate-id message is Mirage's own; the native text is not documented.
 const GUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -811,6 +812,21 @@ const asyncResponse = (ctx, fragment, body) => ({
 function lifecycleOperations(api, tools) {
   const { store } = api;
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
+  // An upgrade that cannot be applied stays staged (Learn "Upgrade or update a solution").
+  const stageAndUpgrade = async (archive, ctx, jobId) => {
+    await tools.importArchive(holdingArchive(archive), {
+      overwrite: ctx.body.OverwriteUnmanagedCustomizations === true,
+      jobId,
+      origin: ctx.origin,
+      version: ctx.version,
+      caller: ctx.caller,
+    });
+    let id;
+    await write(() => {
+      id = promote(api, archive.solution.uniqueName);
+    });
+    return id;
+  };
   const all = () => everyComponent(api);
   const edges = () => dependenciesOf(store.state, all());
   const ops = [];
@@ -941,20 +957,13 @@ function lifecycleOperations(api, tools) {
         const archive = tools.readArchive(body.CustomizationFile);
         assertStageable(store, archive);
         const jobId = reserveImportJobId(store, body.ImportJobId);
+        let SolutionId;
         try {
-          await tools.importArchive(holdingArchive(archive), {
-            overwrite: body.OverwriteUnmanagedCustomizations === true,
-            jobId,
-            origin: ctx.origin,
-            version: ctx.version,
-            caller: ctx.caller,
-          });
+          SolutionId = await stageAndUpgrade(archive, ctx, jobId);
         } finally {
           releaseImportJobId(store, jobId);
         }
-        return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.StageAndUpgradeResponse', {
-          SolutionId: holdingOf(store, archive.solution.uniqueName).solutionid,
-        });
+        return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.StageAndUpgradeResponse', { SolutionId });
       },
     },
     {
@@ -989,14 +998,7 @@ function lifecycleOperations(api, tools) {
               operationtype: OPERATION_TYPE.stageAndUpgrade,
               callerId: ctx.caller.systemuserid,
             },
-            () =>
-              tools.importArchive(holdingArchive(archive), {
-                overwrite: body.OverwriteUnmanagedCustomizations === true,
-                jobId,
-                origin: ctx.origin,
-                version: ctx.version,
-                caller: ctx.caller,
-              }),
+            () => stageAndUpgrade(archive, ctx, jobId),
           );
         } catch (error) {
           releaseImportJobId(store, jobId);
@@ -1415,7 +1417,7 @@ function layerOf(api, kind, id) {
       'InvalidRequest',
       { innerCode: '0x8004F059' },
     ); // status is a guess
-  if (!layer || layer.kind !== kind || !layerStack(layer).length)
+  if (layer?.kind !== kind || !layerStack(layer).at(-1)?.body)
     throw new DataError(
       `RemoveActiveCustomization is not supported for solution layer {'${id}'} because it is not Active layer.`,
       400,
@@ -1430,12 +1432,8 @@ function restoreLayer(api, ctx, layer) {
   const c = { api, origin: ctx?.origin ?? '', version: ctx?.version ?? 'v9.2', headers: {}, caller: ctx?.caller };
   const key = `LogicalName='${layer.logical}'`;
   const body = layerStack(layer).at(-1).body;
-  if (layer.kind === 'attribute') {
-    const fields = api.store.state.mappings[layer.logical].fields;
-    const primary = fields[layer.name]?.columnMetadata?.isPrimaryName === true;
-    delete fields[layer.name];
-    createColumn(c, key, structuredClone(body), { primary });
-  } else updateTable(c, key, structuredClone(body));
+  if (layer.kind === 'attribute') replaceColumn(c, key, layer.name, structuredClone(body));
+  else updateTable(c, key, structuredClone(body));
   layer.activeOnTop = false;
   layer.seq = lastMetadataSeq(api);
 }

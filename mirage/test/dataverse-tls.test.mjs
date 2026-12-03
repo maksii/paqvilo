@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync, execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import https from 'node:https';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
@@ -171,6 +172,25 @@ test(
     assert.ok(entries().length > 1);
     assert.equal((await ensureCertificate(file, { clock: () => ISSUED })).fingerprint256, first.fingerprint256);
     restricted();
+    // The same permissions as entries of the file itself are no more private.
+    icacls(file, '/reset');
+    icacls(file, '/inheritance:d');
+    assert.ok(entries().length > 1 && !icacls(file).includes('(I)'));
+    await ensureCertificate(file, { clock: () => ISSUED });
+    restricted();
+    // Permissions that cannot be changed are reported.
+    icacls(file, '/reset');
+    const { SystemRoot } = process.env;
+    const warned = once(process, 'warning', { signal: t.signal });
+    process.env.SystemRoot = join(dir, 'no-such-folder');
+    try {
+      await ensureCertificate(file, { clock: () => ISSUED });
+    } finally {
+      process.env.SystemRoot = SystemRoot;
+    }
+    const [warning] = await warned;
+    assert.equal(warning.code, 'PAQVILO_KEY_FILE_PERMISSIONS');
+    assert.match(warning.message, /may be able to read .*mirage\.pem/);
   },
 );
 

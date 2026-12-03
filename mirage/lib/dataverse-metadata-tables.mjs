@@ -554,7 +554,7 @@ export function dropTable(api, logical) {
 
 // Columns may be added to any table, Solution and seeded tables included (Dataverse allows custom columns there).
 // options.primary: the column replaces the table's primary name column (an import or layer restore of it).
-export function createColumn(c, key, body, options = {}) {
+function createColumn(c, key, body, options = {}) {
   const { logical, mapping } = anyTable(c.api, key);
   mapping.fields ??= {};
   if (isElastic(mapping)) assertElasticColumn(body);
@@ -570,6 +570,15 @@ export function createColumn(c, key, body, options = {}) {
       ...(mapping.fields[name].columnMetadata.type === 'file' ? { Location: url } : {}),
     },
   }; // Location on a File column is a guess
+}
+
+/** Writes a column over the one of its name, if there is one; the stored values stay. */
+export function replaceColumn(c, key, name, body) {
+  const { mapping } = anyTable(c.api, key);
+  const field = mapping.fields?.[name];
+  delete mapping.fields?.[name];
+  if (field?.dataverseType === 'file') delete mapping.fields[`${name}_name`]; // created with the file column
+  return createColumn(c, key, body, { primary: field?.columnMetadata?.isPrimaryName === true });
 }
 
 // PUT replaces the writable properties; the ones the body omits keep their stored value.

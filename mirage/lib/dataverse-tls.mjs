@@ -2,6 +2,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, X
 import { spawnSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { restrictToCurrentUser } from './flow-vault.mjs';
 
@@ -231,18 +232,33 @@ async function writeTrustCertificateIfAllowed(file, cert) {
 
 // The CA's private key is for the current user only. Windows ignores POSIX modes and gives a new file its folder's
 // permissions, so the file gets an access list of its own there. A folder without permissions (FAT, some shares) or a
-// read-only one keeps what it has, as chmod does.
+// read-only one keeps what it has, with a warning.
 async function restrictKeyFile(file) {
-  if (process.platform !== 'win32') return void (await chmod(file, 0o600).catch(() => {}));
-  // (I) marks an entry the file inherits from its folder: a file restricted before has none.
-  const icacls = join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'icacls.exe');
-  const current = spawnSync(icacls, [file], { encoding: 'utf8', windowsHide: true });
-  if (current.status === 0 && !current.stdout.includes('(I)')) return;
   try {
-    restrictToCurrentUser(file);
+    if (process.platform !== 'win32') await chmod(file, 0o600);
+    else if (!isRestricted(file)) restrictToCurrentUser(file);
   } catch (error) {
-    if (error.code !== 'VaultKeyAclFailed') throw error;
+    process.emitWarning(
+      `Other users of this computer may be able to read ${file}: its permissions cannot be changed.`,
+      {
+        code: 'PAQVILO_KEY_FILE_PERMISSIONS',
+        detail: error.message,
+      },
+    );
   }
+}
+
+// Whether the one entry of a Windows file's access list is the current user's, set on the file: <computer>\<user>:(F).
+function isRestricted(file) {
+  const icacls = join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'icacls.exe');
+  const { status, stdout } = spawnSync(icacls, [file], { encoding: 'utf8', windowsHide: true });
+  if (status !== 0) return false;
+  const entries = stdout
+    .replace(file, '')
+    .trim()
+    .split(/\r?\n\s*\r?\n/)[0]
+    .split('\n');
+  return entries.length === 1 && entries[0].trim().toLowerCase().endsWith(`\\${userInfo().username.toLowerCase()}:(f)`);
 }
 
 // A null file keeps the CA in memory only: nothing is written where another local user could plant a key or a

@@ -292,12 +292,13 @@ test('managed upgrade and uninstall target owned assets and transfer retained co
     data: entry.name === 'customizations.xml' ? Buffer.from('<ImportExportXml />') : entry.data,
   }));
   await importInto(host, zipOf(unrelatedEntries));
-  const upgrade = await host.request('POST', '/StageAndUpgrade', {
+  const upgrade = await host.request('POST', '/ImportSolution', {
+    HoldingSolution: true,
     CustomizationFile: archive({ version: '2.0.0.0', formName: 'Upgraded form' }).toString('base64'),
     ImportJobId: randomUUID(),
     OverwriteUnmanagedCustomizations: true,
   });
-  assert.equal(upgrade.status, 200, JSON.stringify(upgrade.json));
+  assert.equal(upgrade.status, 204, JSON.stringify(upgrade.json));
   assert.equal(host.store.state.tables.systemform.find((row) => row.formid === formId)?.name, 'Upgraded form');
   const promoted = await host.request('POST', '/DeleteAndPromote', { UniqueName: 'new_assetfixture' });
   assert.equal(promoted.status, 200, JSON.stringify(promoted.json));

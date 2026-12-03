@@ -4581,7 +4581,7 @@ export class DataStore {
     }
     const external = typeof metadata === 'function' ? metadata(mapping?.logicalName ?? logical) : null;
     const field = find(external) ?? find(mapping?.fields) ?? find(mapping?.fieldMetadata);
-    return withEditedOptions(mapping, name.toLowerCase(), field, editedChoices(this.state));
+    return withEditedOptions(mapping, name.toLowerCase(), field, () => editedChoices(this.state));
   }
   /** Solution sources can omit lookup display columns or identify them through AttributeOf. */
   fetchLookupDisplayField(mapping, attribute, metadata) {

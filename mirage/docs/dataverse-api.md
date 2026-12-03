@@ -464,9 +464,10 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   table depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
   new state, brings it back.
 - `ExportSolution` (`prvExportCustomization`) returns the zip as `ExportSolutionFile`, including metadata written with
-  `MSCRM.SolutionUniqueName`. A solution listed from a source exports what the source holds (tables with their forms
-  and views, choices, relationships, workflows, plug-ins, web resources, apps and its other components) with the changes
-  made through the API since. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
+  `MSCRM.SolutionUniqueName`. A solution listed from a source exports what the source holds (tables with their forms and
+  views, choices, relationships, workflows, plug-ins, web resources, apps and its other components) with the changes
+  made through the API since; one that several sources hold exports the files of all. A YAML file that is no component
+  is exported as it is. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
   `ExportSolutionAsync`. A base solution with child patches cannot be exported until they are removed or rolled up.
   `ExportSolutionAsync` and `DownloadSolutionExportData` expose the job and download.
 - `ImportSolution` (`prvImportCustomization`) reads `CustomizationFile` (base64 zip): tables, supported columns, global
@@ -476,24 +477,25 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   `ImportSolutionAsync` answers `AsyncOperationId` and `ImportJobKey` and imports on a later tick.
 - Layers: each managed import adds a layer to the component's stack. The incoming definition becomes active when its
   layer is the top managed layer and no unmanaged customization is on top; `OverwriteUnmanagedCustomizations` only
-  decides whether such a customization is replaced. Managed tables, keys, relationships and global choices report
-  `IsManaged: true`, and so does every column of a managed table, its primary name and system columns included. A
-  metadata `DELETE` of one answers `0x8004F013` ("Deletion cannot be performed when … is managed (solution …)"; the
-  400 status is a local choice), and a `PUT` is accepted (as an unmanaged layer on top) only while the top managed
-  layer is customizable, else 400 `0x80047008` ("The specified attribute <table>.<column> is not customizable", or
-  "The specified entity <table> is not customizable" for a table). The archive's `IsCustomizable` on a table
-  (`<entity>`) and on a column decides it. `RemoveActiveCustomization`, `RemoveActiveCustomizations` (a function:
+  decides whether such a customization is replaced. An unmanaged import always overwrites the definitions it brings.
+  Managed tables, keys, relationships and global choices report `IsManaged: true`, and so does every column of a managed
+  table, its primary name and system columns included. A metadata `DELETE` of one answers `0x8004F013` ("Deletion cannot
+  be performed when … is managed (solution …)"; the 400 status is a local choice), and a `PUT` is accepted (as an
+  unmanaged layer on top) only while the top managed layer is customizable, else 400 `0x80047008` ("The specified
+  attribute <table>.<column> is not customizable", or "The specified entity <table> is not customizable" for a table).
+  The archive's `IsCustomizable` on a table (`<entity>`) and on a column decides it. `RemoveActiveCustomization`,
+  `RemoveActiveCustomizations` (a function:
   `RemoveActiveCustomizations(SolutionComponentName='attribute',ComponentId=…)`) and
   `BulkRemoveActiveCustomizationsAsync` restore the top managed definition.
   `RetrieveComponentLayers(ComponentId=…,SolutionComponentName='attribute')` lists the layers bottom first as
-  `msdyn_componentlayer`-style rows (empty for a component no managed solution carries); this function is Mirage's
-  own.
-- `CloneAsPatch`, `CloneAsSolution`, `StageSolution` (checks without importing), `StageAndUpgrade` (and async),
-  `DeleteAndPromote` and `UninstallSolutionAsync` (removes a managed solution's components after a dependency check and
-  restores the layer below). Failed imports and blocked removals keep the prior state.
-- Choice options: an import adds and updates options and deletes none. Applying an upgrade (`DeleteAndPromote`) removes
-  the options the new version no longer has, and an uninstall takes back the ones the solution brought, unless another
-  layer or the choice itself has them.
+  `msdyn_componentlayer`-style rows (empty for a component no managed solution carries); this function is Mirage's own.
+- `CloneAsPatch`, `CloneAsSolution`, `StageSolution` (checks without importing), `StageAndUpgrade` (and async; imports
+  the new version and applies the upgrade), an import with `HoldingSolution` (leaves the upgrade pending),
+  `DeleteAndPromote` (applies it) and `UninstallSolutionAsync` (removes a managed solution's components after a
+  dependency check and restores the layer below). Failed imports and blocked removals keep the prior state.
+- Choice options: an import adds and updates options, those of status reasons and standard columns included, and deletes
+  none. Applying an upgrade removes the options the new version no longer has, and an uninstall takes back the ones the
+  solution brought, unless another layer or the choice itself has them.
 - `AddSolutionComponent`, `RemoveSolutionComponent`, `UpdateSolutionComponent` (stores its setting strings
   uninterpreted), dependency queries and async component additions share one membership model. A metadata component's
   id is its `MetadataId`, the one the metadata endpoints return; a relationship's derives from its lower-cased schema
@@ -501,8 +503,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 - Model-driven apps come from selected Solution sources or imported archives and share the API store: app, form and view
   edits, sitemap association, membership and deletion tombstones survive restart and export/re-import.
 - Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; persisted import layers to
-  256 and 256 MiB. Imported scripts, assemblies, controls and workflow XAML are retained but never executed by the
-  import; `PublishWorkflows` does not activate imported workflows; export-settings flags are not modelled.
+  256 and 256 MiB. Imported scripts, assemblies, controls and workflow XAML are retained and exported again but never
+  executed by the import, and an imported assembly or step adds no `pluginassembly` or `sdkmessageprocessingstep` row;
+  `PublishWorkflows` does not activate imported workflows; export-settings flags are not modelled.
 
 ### Custom APIs
 

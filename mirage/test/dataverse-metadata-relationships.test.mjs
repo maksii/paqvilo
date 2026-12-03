@@ -662,6 +662,7 @@ test('CreatePolymorphicLookupAttribute creates one lookup with a target per rela
     `${ORIGIN}/api/data/${VERSION}/$metadata#Microsoft.Dynamics.CRM.CreatePolymorphicLookupAttributeResponse`,
   );
   assert.equal(res.body.RelationshipIds.length, 3);
+  assert.equal(t.store.state.mappings.sample_bank.fields.sample_recordref.dataverseType, 'lookup');
   assert.deepEqual(t.store.state.mappings.sample_bank.fields.sample_recordref.targets, [
     'sample_parent',
     'sample_other',
@@ -981,7 +982,7 @@ test("InsertStatusValue needs a StateCode; UpdateStateValue changes a state opti
   });
   assert.equal(updated.status, 204);
   assert.equal(t.store.state.mappings.sample_bank.fields.statecode.states[1].label, 'Archived');
-  assert.equal(t.store.state.mappings.sample_bank.fields.statecode.states[1].defaultStatusCode, 2);
+  assert.equal(t.store.state.mappings.sample_bank.fields.statecode.states[1].defaultStatus, 2);
 });
 
 // @test-kind security: a basic user cannot change relationships or choices

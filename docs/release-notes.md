@@ -497,7 +497,11 @@ plug-ins and requests from Power Platform ToolBox tools.
   lookups with several tables and the platform's own relationships.
 - **Managed solutions.** Exporting an installed managed solution answers 400 `0x80048036`, as Dataverse does. An update
   import adds its options to an existing choice and deletes none, an upgrade removes the ones the new version dropped, and
-  an uninstall takes back the ones the solution brought.
+  an uninstall takes back the ones the solution brought. `StageAndUpgrade` applies the upgrade it stages; it left it
+  pending.
+- **Unmanaged imports over existing tables.** They overwrite the definitions they bring, also without
+  `OverwriteUnmanagedCustomizations`, and bring the options of status reasons and standard columns.
+- **`UpdateStateValue`.** The default status reason it sets applies to records that get the state.
 - **Deleting a global choice.** One that an unmanaged Solution source defines can be deleted. A refusal carries the
   platform's error code and text.
 - **Removing a solution loaded from a source.** It stays removed after a restart. Uninstalling a managed one removes its
@@ -505,7 +509,7 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **YAML repositories.** Global choices, forms, views, alternate keys and environment variables in the folder layout
   that Dataverse Git integration writes are read.
 - **The local CA's private key on Windows.** `dataverse-ca.pem` is readable by the current user only; it took the
-  permissions of its folder.
+  permissions of its folder. Mirage warns when it cannot change the permissions.
 - Malformed metadata requests and damaged Solution files answer 400; they answered 500.
 - **Many-to-many relationships made through the Web API.** The relationship grants its intersect table's privileges,
   as a Solution-defined one gets them, so System Administrator can read through it in FetchXML; deleting it revokes

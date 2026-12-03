@@ -1,3 +1,5 @@
+import { applyStateDefaults } from './column-options.mjs';
+
 /** API-authored column definitions remain authoritative above reloaded source
  * defaults. This pure state projection is shared by source composition and
  * metadata writes, without importing the organization or HTTP host. The option
@@ -9,7 +11,11 @@ export function applyCustomColumns(state) {
     mapping.fields ??= {};
     for (const [name, field] of Object.entries(bucket)) mapping.fields[name] = structuredClone(field);
   }
-  for (const [logical, edits] of Object.entries(state.dataverse?.editedOptions ?? {}))
-    if (state.mappings?.[logical]) state.mappings[logical].editedOptions = structuredClone(edits);
+  for (const [logical, edits] of Object.entries(state.dataverse?.editedOptions ?? {})) {
+    const mapping = state.mappings?.[logical];
+    if (!mapping) continue;
+    mapping.editedOptions = structuredClone(edits);
+    if (edits.statecode) applyStateDefaults(mapping, edits.statecode.states);
+  }
   return state;
 }

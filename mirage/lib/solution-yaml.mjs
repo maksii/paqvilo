@@ -91,10 +91,22 @@ function element(name, value) {
 // A value is XML text: a version 1.0 or a False stays as written. Only null has a meaning of its own (an empty element).
 const parseYaml = (text) => YAML.parse(String(text), { maxAliasCount: 100, schema: 'failsafe', customTags: ['null'] });
 
-/** The XML node of a component file named after its element (role.yml holds a Role), else null: the file is content. */
+/** What read returns, or null for text that is not valid YAML or no mapping. */
+export function readYaml(read) {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The XML node of a component file named after its element (role.yml holds a Role), else null: the file is content. So is one
+ * that is no plain YAML, such as Power Fx formulas.
+ */
 export function yamlComponentFile(name, text) {
   const stem = /([^/]+)\.ya?ml$/i.exec(name)?.[1].toLowerCase();
-  const document = stem ? parseYaml(text) : null;
+  const document = stem ? readYaml(() => parseYaml(text)) : null;
   const [root, ...others] = document && typeof document === 'object' ? Object.keys(document) : [];
   return root?.toLowerCase().startsWith(stem) && !others.length ? element(root, document[root]) : null;
 }

@@ -577,15 +577,22 @@ test('malformed metadata input answers 400', async (t) => {
   assert.equal(relationship.status, 404, relationship.text);
 });
 
-test('the Default solution is visible', async (t) => {
+test('the Default solution and an imported one are visible', async (t) => {
   const first = await start(t, emptyState());
   await createItemTable(first.call, [], { 'MSCRM.SolutionUniqueName': 'Default' });
   const visible = async ({ call }) =>
-    (await call('GET', "/solutions?$select=uniquename&$filter=isvisible eq true and uniquename eq 'Default'")).json
-      .value.length;
-  assert.equal(await visible(first), 1);
-  // A state stored before the row carried isvisible.
+    (await call('GET', '/solutions?$select=uniquename&$filter=isvisible eq true')).json.value.map(
+      (row) => row.uniquename,
+    );
+  assert.ok((await visible(first)).includes('Default'));
+  // A state stored before the rows carried isvisible.
   const stored = JSON.parse(JSON.stringify(first.store.state));
+  stored.tables.solution.push({
+    ...stored.tables.solution.find((row) => row.uniquename === 'Default'),
+    solutionid: '11111111-1111-4111-8111-1111111111a1',
+    uniquename: 'InventedImport',
+  });
   for (const row of stored.tables.solution) delete row.isvisible;
-  assert.equal(await visible(await start(t, stored)), 1);
+  const names = await visible(await start(t, stored));
+  assert.ok(names.includes('Default') && names.includes('InventedImport'), String(names));
 });

@@ -7,6 +7,7 @@ import { parseSolutionXml, child, childText, serializeXml } from './solution-xml
 import { yamlMembership } from './solution-schema.mjs';
 import {
   classifyYamlPath,
+  readYaml,
   yamlComponentFile,
   yamlComponentNode,
   yamlEntityNode,
@@ -144,8 +145,9 @@ async function packYamlRepository(layer) {
       continue;
     }
     const part = classifyYamlPath(name);
-    if (part && !part.envDir) {
-      const node = yamlNode(data.toString('utf8'), YAML_ROOTS[part.part]);
+    // A component file that cannot be read was reported when the source was loaded; it is exported as it is.
+    const node = part && !part.envDir && readYaml(() => yamlNode(data.toString('utf8'), YAML_ROOTS[part.part]));
+    if (node) {
       if (part.entityDir) tableOf(part.entityDir).parts.push({ ...part, node });
       else {
         const component = yamlComponentNode(part.part, node);
@@ -154,12 +156,12 @@ async function packYamlRepository(layer) {
       }
       continue;
     }
-    const node = yamlComponentFile(name, data.toString('utf8'));
+    const component = yamlComponentFile(name, data.toString('utf8'));
     const [, table] = /^entities\/([^/]+)\//i.exec(name) ?? [];
-    if (node && table) tableOf(table).more.push(node);
-    else if (!node) files.push({ name: name.replace(/^entities\/[^/]+\/Formulas\//i, 'Formulas/'), data });
-    else if (!place(root, node))
-      files.push({ name: name.replace(/\.ya?ml$/i, '.xml'), data: Buffer.from(serializeXml(node)) });
+    if (component && table) tableOf(table).more.push(component);
+    else if (!component) files.push({ name: name.replace(/^entities\/[^/]+\/Formulas\//i, 'Formulas/'), data });
+    else if (!place(root, component))
+      files.push({ name: name.replace(/\.ya?ml$/i, '.xml'), data: Buffer.from(serializeXml(component)) });
   }
   for (const { dir, parts, more } of tables.values()) {
     const { node } = yamlEntityNode(dir, parts);

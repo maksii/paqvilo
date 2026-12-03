@@ -20,7 +20,7 @@ import { relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
 import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
-import { OPTION_LIST, copyOptions, withEditedOptions } from './column-options.mjs';
+import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
 import { SCHEMA_NAME, schemaNameError } from './dataverse-metadata-tables.mjs';
 
@@ -561,14 +561,13 @@ export function createOneToMany(api, body, { extend = false } = {}) {
   writeOneToMany(api, plan, extend ? null : lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
   if (extend) {
     const field = mappings(api)[plan.referencingLogical].fields[lookupName];
-    field.dataverseType = 'customer';
     if (!field.targets.includes(plan.referencedLogical)) field.targets.push(plan.referencedLogical);
   }
   return plan.schemaName;
 }
 
 // A lookup whose targets are the referenced tables of one-to-many relationships; the first relationship creates the column.
-function createPolymorphic(api, body) {
+function createPolymorphic(api, body, type = 'lookup') {
   const pairs = body.OneToManyRelationships ?? [];
   if (!Array.isArray(pairs) || !pairs.length)
     throw bad('A multi-table lookup needs at least one OneToManyRelationships entry.');
@@ -592,7 +591,7 @@ function createPolymorphic(api, body) {
     throw bad('The relationships must have distinct schema names.');
   if (new Set(plans.map((p) => p.referencingNav)).size !== plans.length)
     throw bad('The relationships must have distinct navigation names.');
-  writeOneToMany(api, first, lookupField(body.Lookup, targets, 'customer'));
+  writeOneToMany(api, first, lookupField(body.Lookup, targets, type));
   for (const plan of plans.slice(1)) writeOneToMany(api, plan, null);
   return {
     RelationshipIds: plans.map((plan) => relationshipId(api, plan.schemaName)),
@@ -603,7 +602,7 @@ function createPolymorphic(api, body) {
 function createCustomerRelationships(api, body) {
   if ((body.OneToManyRelationships ?? []).length !== 2)
     throw bad('CreateCustomerRelationships needs exactly two OneToManyRelationships.');
-  return createPolymorphic(api, body);
+  return createPolymorphic(api, body, 'customer');
 }
 
 export function createManyToMany(api, body) {
@@ -962,9 +961,7 @@ function choiceHolder(api, body, types) {
   const table = tableOf(api, logical);
   const attr = lower(requiredText(body.AttributeLogicalName, 'AttributeLogicalName'));
   const own = Object.hasOwn(table.fields ?? {}, attr) ? table.fields[attr] : undefined;
-  // The definition the organization serves: a Solution or standard column keeps its options there, not on the mapping.
-  const served = api.store.platformFields?.(logical);
-  const field = served && Object.hasOwn(served, attr) ? served[attr] : own;
+  const field = servedField(api, logical, attr);
   if (!field) throw missing(`Attribute ${logical}.${attr}`);
   const type = lower(field.dataverseType);
   if (!types.includes(type)) throw bad(`${attr} is not a ${types.join(' or ')} column.`);
@@ -974,6 +971,13 @@ function choiceHolder(api, body, types) {
   if (isCreatedColumn(own) && own.columnMetadata.optionSet)
     return { holder: own.columnMetadata.optionSet, key: 'options', users };
   return { holder: editedOptionsOf(api, logical, attr, field, OPTION_LIST[type]), key: OPTION_LIST[type], users };
+}
+
+// The definition the organization serves: a Solution or standard column keeps its options there, not on the mapping.
+function servedField(api, logical, attr) {
+  const own = mappings(api)[logical]?.fields ?? {};
+  const served = api.store.platformFields?.(logical) ?? {};
+  return [served, own].find((fields) => Object.hasOwn(fields, attr))?.[attr];
 }
 
 // A column the metadata API created carries this origin pair; its definition is the API's to change.
@@ -1004,6 +1008,7 @@ function applyChoice(api, logical, attr) {
   table.editedOptions = { ...table.editedOptions, [attr]: structuredClone(edit) };
   for (const [key, list] of Object.entries(edit))
     if (Array.isArray(field?.[key])) table.fields[attr] = { ...field, [key]: structuredClone(list) };
+  if (attr === 'statecode') applyStateDefaults(table, edit.states);
 }
 
 // The change log entry for an option action: the global set, or the local column the action edits.
@@ -1019,16 +1024,18 @@ function logChoice(api, body) {
 
 // ---- Options a solution import brings to a choice that exists. The managed layer keeps its options, and the layer record the
 // list the choice had before its first layer (base): removing a layer takes back what nothing below it has.
-const LIST_TYPES = ['picklist', 'multiselectpicklist'];
+const LIST_TYPES = ['picklist', 'multiselectpicklist', 'status', 'state'];
 const choiceBody = ({ kind, logical, name }) =>
   kind === 'optionset' ? { OptionSetName: logical } : { EntityLogicalName: logical, AttributeLogicalName: name };
 
-/** The options of a choice column with a list of its own, else null. */
-export function localOptions(mapping, name) {
-  const field = Object.hasOwn(mapping?.fields ?? {}, name) ? mapping.fields[name] : null;
-  if (!LIST_TYPES.includes(lower(field?.dataverseType)) || boundSetOf(field) || field.optionSetType === 'global')
-    return null;
-  return copyOptions(withEditedOptions(mapping, name, field), 'options');
+/** The options of a choice, status or status reason column with a list of its own, else null. */
+export function localOptions(api, logical, name) {
+  const own = lower(mappings(api)[logical]?.fields?.[name]?.dataverseType);
+  if (own && !LIST_TYPES.includes(own)) return null;
+  const field = servedField(api, logical, name);
+  const type = lower(field?.dataverseType);
+  if (!LIST_TYPES.includes(type) || boundSetOf(field) || field.optionSetType === 'global') return null;
+  return copyOptions(withEditedOptions(mappings(api)[logical], name, field), OPTION_LIST[type]);
 }
 
 /**
@@ -1056,6 +1063,8 @@ export function addImportedOptions(api, component, options, { before, replace })
     holder[key] = structuredClone(list);
     logChoice(api, body);
   } else if (pristine) delete globalSets(api)[holder.name];
+  else if (component.kind === 'attribute' && !mappings(api)[logical].editedOptions?.[component.name])
+    delete api.store.state.dataverse.editedOptions?.[logical]?.[component.name]; // nothing changed
   return { base, options: structuredClone(own), pristine };
 }
 
@@ -1066,7 +1075,7 @@ export function takeBackOptions(api, layer, gone) {
   const exists =
     kind === 'optionset'
       ? findSet(api, logical) || declaredSets(api).has(lower(logical))
-      : kind === 'attribute' && localOptions(mappings(api)[logical], name);
+      : kind === 'attribute' && localOptions(api, logical, name);
   if (!removed.size || !exists) return;
   const customized = activeOnTop(api, layer);
   if (layer.pristine && !layer.stack.length && !customized) {
@@ -1188,7 +1197,7 @@ function updateState(api, c) {
   const { holder, key } = choiceHolder(api, body, ['state']);
   const option = findOption(holder[key] ?? [], body.Value);
   applyLabels(option, body, mergeLabelsHeader(c));
-  if (body.DefaultStatusCode != null) option.defaultStatusCode = Number(body.DefaultStatusCode);
+  if (body.DefaultStatusCode != null) option.defaultStatus = Number(body.DefaultStatusCode);
   logChoice(api, body);
   return { status: 204 };
 }

@@ -14,7 +14,7 @@ export const VAULT_KEY_FILE = 'mirage-vault.key';
 const vaults = new Map();
 
 const aclError = (message) =>
-  Object.assign(new Error('The vault key file cannot be made readable by the current user only: ' + message), {
+  Object.assign(new Error('The key file cannot be made readable by the current user only: ' + message), {
     code: 'VaultKeyAclFailed',
   });
 // Use an exact private DACL rather than preserving explicit grants inherited from a

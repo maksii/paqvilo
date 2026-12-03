@@ -52,11 +52,17 @@ export function addStateColumns(mapping, facts = {}) {
     if (mapping.fields[name] && !list?.length) continue;
     mapping.fields[name] = { ...structuredClone(column), ...(list?.length ? { [key]: list.map(labelled) } : {}) };
   }
-  mapping.stateStatusDefaults = Object.fromEntries(
-    (mapping.fields.statecode.states ?? [])
-      .filter((state) => Number.isInteger(state.defaultStatus))
-      .map((state) => [state.value, state.defaultStatus]),
+  applyStateDefaults(mapping, mapping.fields.statecode.states);
+}
+
+/** The status reason a record gets with each state, from the options of its status column. */
+export function applyStateDefaults(mapping, states = []) {
+  const defaults = Object.fromEntries(
+    states.filter((state) => Number.isInteger(state.defaultStatus)).map((state) => [state.value, state.defaultStatus]),
   );
+  mapping.stateStatusDefaults = defaults;
+  if (mapping.recordDefaults?.statuscode !== undefined && defaults[0] !== undefined)
+    mapping.recordDefaults = { ...mapping.recordDefaults, statuscode: defaults[0] };
 }
 
 /** A copy of a column's option list that the option actions may change. */
@@ -89,14 +95,16 @@ export const editedChoices = (state) =>
 /**
  * The column definition with the option list the option actions left on it. A Solution or standard column keeps its own
  * definition; only its list is replaced: its own one (mapping.editedOptions, which applyCustomColumns restores after a source
- * reload), or the one of the global choice it is bound to (choices: editedChoices).
+ * reload), or the one of the global choice it is bound to (choices: editedChoices, or a function that returns them).
  */
 export function withEditedOptions(mapping, name, field, choices = []) {
   if (!field) return field;
   let edit = Object.hasOwn(mapping?.editedOptions ?? {}, name) ? mapping.editedOptions[name] : null;
-  if (choices.length && field.optionSetType === 'global') {
+  if (field.optionSetType === 'global') {
     const wanted = String(field.optionSetName).toLowerCase();
-    const choice = choices.find((set) => set.name.toLowerCase() === wanted);
+    const choice = (typeof choices === 'function' ? choices() : choices).find(
+      (set) => set.name.toLowerCase() === wanted,
+    );
     if (choice) edit = { options: choice.options };
   }
   if (!edit) return field;

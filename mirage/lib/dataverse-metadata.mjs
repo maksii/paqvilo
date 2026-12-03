@@ -405,6 +405,7 @@ const optionOf = (o, lcid) => ({
   MetadataId: null,
   HasChanged: null,
   ...(o.state !== undefined ? { State: o.state } : {}),
+  ...(o.defaultStatus !== undefined ? { DefaultStatus: o.defaultStatus } : {}),
 });
 
 // $filter over metadata: eq/ne, and/or/not, parentheses, string/number/GUID/boolean/null and
