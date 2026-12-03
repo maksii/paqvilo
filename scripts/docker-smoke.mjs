@@ -108,7 +108,12 @@ async function replacement(image) {
       '-w',
       project,
       image,
-      ...['mirage', 'start', '--config', 'paqvilo.config.yml', '--portals', 'all'],
+      'mirage',
+      'start',
+      '--config',
+      'paqvilo.config.yml',
+      '--portals',
+      'all',
     ]);
   const settled = (name) =>
     waitFor(`${name} to start or end`, () => {

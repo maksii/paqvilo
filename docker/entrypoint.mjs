@@ -225,7 +225,7 @@ async function holdLease(cwd, log) {
     fs.mkdirSync(folder, { recursive: true });
     fs.closeSync(fs.openSync(lease, 'a', 0o666));
     // `cat` ends with this process's pipe. Its own process group keeps Ctrl+C from ending it before the runtimes.
-    holder = spawn('flock', ['--wait', '5', lease, 'sh', '-c', 'echo held; exec cat'], {
+    holder = spawn('/usr/bin/flock', ['--wait', '5', lease, 'sh', '-c', 'echo held; exec cat'], {
       stdio: ['pipe', 'pipe', 'ignore'],
       detached: true,
     });

@@ -195,15 +195,16 @@ export function startLoopbackRelay({
       ),
     );
 
-  async function scan() {
+  // Reads which loopback ports this container's processes listen on.
+  async function readListeners() {
     let table;
     try {
       table = await readTable();
     } catch (error) {
       log(`cannot read the loopback listeners: ${error.message}`);
-      return;
+      return false;
     }
-    if (closed) return;
+    if (closed) return false;
     const mirrored = mirrorPorts();
     const listed = [...loopbackListeners(table).values()].filter(({ port }) => !mirrored.has(port));
     const open = new Set(listed.map(({ inode }) => inode));
@@ -212,8 +213,13 @@ export function startLoopbackRelay({
       listed.filter(({ inode }) => !own.has(inode) && !foreign.has(inode)),
       { owners, own, foreign, log },
     );
-    if (closed) return;
+    if (closed) return false;
     listening = new Set(listed.filter(({ inode }) => own.has(inode)).map(({ port }) => port));
+    return true;
+  }
+
+  async function scan() {
+    if (!(await readListeners())) return;
     const current = new Set([...listening].filter(accept));
     for (const [port, servers] of mirrors) {
       if (current.has(port)) continue;

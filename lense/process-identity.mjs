@@ -21,7 +21,7 @@ export const lockHost = () => `${process.platform}/${os.hostname()}`;
 const LEASES_FILE = '/opt/paqvilo-container/run/leases';
 /** Whether nobody holds the kernel lock of a lease file: a shared lock, so two callers never refuse each other. */
 const leaseFree = (file) =>
-  spawnSync('flock', ['--shared', '--nonblock', file, 'true'], { stdio: 'ignore' }).status === 0; // NOSONAR: fixed tool name of the image
+  spawnSync('/usr/bin/flock', ['--shared', '--nonblock', file, 'true'], { stdio: 'ignore' }).status === 0; // NOSONAR: fixed tool name of the image
 
 /**
  * Whether `host` is another container of the Docker image that has ended. A container has a new machine name each time
