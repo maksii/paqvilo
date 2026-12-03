@@ -416,6 +416,13 @@ public static class PaqviloPluginHost {
  static long CreatorId(){return WindowsCreatorId();}
 #endif
 #if PAQVILO_CORECLR
+ // The default code page, and the encodings the .NET Framework lists but modern .NET only reads by code page or name.
+ sealed class SandboxEncodings:System.Text.EncodingProvider{
+  static readonly int[] Unlisted={10003,10008,38598,50220,50221,50222,50225,50227,51932,51936,51949,52936,54936,57002,57003,57004,57005,57006,57007,57008,57009,57010,57011};
+  public override System.Text.Encoding GetEncoding(int codepage){return codepage==0?System.Text.Encoding.GetEncoding(1252):null;}
+  public override System.Text.Encoding GetEncoding(string name){return null;}
+  public override IEnumerable<System.Text.EncodingInfo> GetEncodings(){return Unlisted.Select(page=>{var encoding=System.Text.Encoding.GetEncoding(page);return new System.Text.EncodingInfo(this,page,encoding.WebName,encoding.EncodingName);});}
+ }
  // Modern .NET puts every assembly beside the host on its default load path, the runtime's copy of the plug-in included.
  // As .NET Framework's LoadFrom does, the plug-in loads from the path it is given (its execution snapshot) while every
  // assembly it references binds through the default context: the SDK and dependencies of the verified runtime.
@@ -440,11 +447,12 @@ public static class PaqviloPluginHost {
   try{using(var owner=Process.GetProcessById(parentId)){if(named?owner.StartTime.ToUniversalTime().Ticks!=parentStart:CreatorId()!=parentId)return 74;if(owner.HasExited)return 74;}}catch{return 74;}
 #if PAQVILO_CORECLR
   // The .NET Framework reads every Windows code page (Encoding.GetEncoding(1252), "iso-8859-1" and the rest); modern .NET
-  // only after its code pages provider is registered.
+  // only after its code pages provider is registered. Code page 0 is the sandbox's, 1252.
+  System.Text.Encoding.RegisterProvider(new SandboxEncodings());
   System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
-  SandboxCulture();
+  SandboxCulture();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
   // enters this process while its caller waits in an SDK call (native depth: nested steps run on the same worker process).
   // Exit, not return: a foreground thread the plug-in started would keep the process alive after Main returns.
@@ -454,7 +462,7 @@ public static class PaqviloPluginHost {
  // timeZone UTC, utcOffsetMinutes 0). Threads the plug-in starts inherit the default cultures.
  // Applied once, when Main starts serving (not by the type initializer, which tools that call the host's helpers run too).
  static CultureInfo SandboxEnUs;
- static void SandboxCulture(){var culture=SandboxEnUs??(SandboxEnUs=SandboxCultures());CultureInfo.DefaultThreadCurrentCulture=culture;CultureInfo.DefaultThreadCurrentUICulture=culture;Thread.CurrentThread.CurrentCulture=culture;Thread.CurrentThread.CurrentUICulture=culture;PinUtc();}
+ static void SandboxCulture(){InstallSandboxCultures();var culture=SandboxEnUs??(SandboxEnUs=CultureInfo.GetCultureInfo("en-US"));if(!SandboxCultureNames.ContainsKey("en-US"))throw new InvalidOperationException("The CLR host cannot apply the sandbox cultures to this .NET runtime.");CultureInfo.DefaultThreadCurrentCulture=culture;CultureInfo.DefaultThreadCurrentUICulture=culture;Thread.CurrentThread.CurrentCulture=culture;Thread.CurrentThread.CurrentUICulture=culture;PinUtc();}
  // The cultures of the Dataverse sandbox: every culture's number and date formats as a sandbox probe recorded them
  // (mirage/lib/clr-sandbox-cultures.json, written beside the host). ICU (modern .NET on macOS and Linux) and newer Windows
  // releases differ in most cultures (en-US: two decimal digits, not three; a negative amount of money in parentheses; the
@@ -462,47 +470,65 @@ public static class PaqviloPluginHost {
  // date formats; on macOS and Linux new CultureInfo(...) and CreateSpecificCulture also answer its date formats and names.
  // The number formats of a new instance come from ICU or Windows every time, which the host cannot change. A culture the
  // local data lacks stays unknown; one whose default calendar differs keeps its local date formats.
- static CultureInfo SandboxCultures(){
-  var table=Map(Json.DeserializeObject(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"paqvilo-sandbox-cultures.json"),System.Text.Encoding.UTF8)));
-  var properties=((IEnumerable)table["properties"]).Cast<object>().Select(p=>(string)p).ToArray();var values=((IEnumerable)table["values"]).Cast<object>().Select(v=>(string)v).ToArray();
-  // Every culture is looked up before any is replaced: a lookup also caches the culture under its own name, and a name the
-  // local data maps to another culture (prs to fa on current Windows) would replace that culture again. Such a name stays
-  // as the local data answers it.
-  var locals=new Dictionary<string,CultureInfo>();
-  foreach(var name in Map(table["cultures"]).Keys){try{var found=CultureInfo.GetCultureInfo(name);if(String.Equals(found.Name,name,StringComparison.OrdinalIgnoreCase))locals[name]=found;}catch(CultureNotFoundException){}}
-  var byName=CultureCache(true);var byLcid=CultureCache(false);CultureInfo enUs=null;
-  foreach(var entry in Map(table["cultures"])){
-   CultureInfo local;if(!locals.TryGetValue(entry.Key,out local))continue;
-   var row=((IEnumerable)entry.Value).Cast<object>().Select(Convert.ToInt32).ToArray();var data=new Dictionary<string,string>();for(int i=0;i<properties.Length;i++)data[properties[i]]=values[row[i+2]];
-   try{
-    bool dates=local.Calendar.GetType().Name==values[row[1]];
-#if PAQVILO_CORECLR
-    if(dates){PatchCultureData(new CultureInfo(entry.Key,true),data);PatchCultureData(new CultureInfo(entry.Key,false),data);}
-#endif
-    var culture=(CultureInfo)local.Clone();SetFormat(culture.NumberFormat,data,"nf.");
-    if(dates){foreach(var c in "dDtTy")culture.DateTimeFormat.SetAllDateTimePatterns(Patterns(data["all."+c]),c);SetFormat(culture.DateTimeFormat,data,"df.");}
-    var sandbox=CultureInfo.ReadOnly(culture);
-    lock(byName)byName[entry.Key.ToLowerInvariant()]=sandbox;
-    if(row[0]==local.LCID&&row[0]!=4096)lock(byLcid)byLcid[row[0]]=sandbox;
-    if(entry.Key=="en-US")enUs=sandbox;
-   }catch(Exception cause){throw new InvalidOperationException("The CLR host cannot apply the sandbox culture "+entry.Key+": "+cause.Message,cause);}
-  }
-  if(enUs==null)throw new InvalidOperationException("The CLR host has no sandbox en-US culture.");
-  return enUs;
+ // A culture takes the sandbox's values when it is first looked up: building all of them takes seconds.
+ sealed class CultureTable {public string[] Properties,Values;public Dictionary<string,object> Cultures;
+  public CultureTable(){var table=Map(Json.DeserializeObject(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"paqvilo-sandbox-cultures.json"),System.Text.Encoding.UTF8)));Properties=((IEnumerable)table["properties"]).Cast<string>().ToArray();Values=((IEnumerable)table["values"]).Cast<string>().ToArray();Cultures=new Dictionary<string,object>(Map(table["cultures"]),StringComparer.OrdinalIgnoreCase);}
+  // The recorded values of a culture, or null; `dates` tells whether the local culture has the same default calendar.
+  public Dictionary<string,string> Data(CultureInfo local,out bool dates){dates=false;object entry;if(!Cultures.TryGetValue(local.Name,out entry))return null;var row=((IEnumerable)entry).Cast<object>().Select(Convert.ToInt32).ToArray();dates=local.Calendar.GetType().Name==Values[row[1]];var data=new Dictionary<string,string>();for(int i=0;i<Properties.Length;i++)data[Properties[i]]=Values[row[i+2]];return data;}
  }
- static string[] Patterns(string joined){return joined.Split((char)0x1F);}
- // CultureInfo.GetCultureInfo answers from these caches (by lower-case name, by LCID) before it builds a culture.
- static IDictionary CultureCache(bool byName){
-  const BindingFlags S=BindingFlags.NonPublic|BindingFlags.Static;
+ static CultureTable Cultures;
+ // The cultures looked up so far.
+ static readonly System.Collections.Concurrent.ConcurrentDictionary<string,bool> SandboxCultureNames=new System.Collections.Concurrent.ConcurrentDictionary<string,bool>();
+ /// The read-only culture CultureInfo.GetCultureInfo answers for a key (a name or an LCID), or null for an unknown one.
+ static CultureInfo SandboxCultureOf(object key){
+  CultureInfo local;try{local=key is int?new CultureInfo((int)key,false):new CultureInfo((string)key,false);}catch(ArgumentException){return null;}
+  bool dates;var data=Cultures.Data(local,out dates);if(data==null)return CultureInfo.ReadOnly(local);
+  try{
+   SetFormat(local.NumberFormat,data,"nf.");
+   if(dates){foreach(var c in "dDtTy")local.DateTimeFormat.SetAllDateTimePatterns(Patterns(data["all."+c]),c);SetFormat(local.DateTimeFormat,data,"df.");}
+  }catch(Exception cause){throw new InvalidOperationException("The CLR host cannot apply the sandbox culture "+local.Name+": "+cause.Message,cause);}
+  SandboxCultureNames[local.Name]=true;return CultureInfo.ReadOnly(local);
+ }
+ // CultureInfo.GetCultureInfo answers from two caches (by lower-case name, by LCID) before it builds a culture: the host's
+ // own caches build the sandbox's culture on the first lookup. CultureInfo.ClearCachedData drops them, so they are placed
+ // again before each invocation.
+ static void InstallSandboxCultures(){
+  if(Cultures==null)Cultures=new CultureTable();
 #if PAQVILO_CORECLR
-  var property=typeof(CultureInfo).GetProperty(byName?"CachedCulturesByName":"CachedCulturesByLcid",S);var cache=property==null?null:property.GetValue(null) as IDictionary;
+  PlaceCache(typeof(CultureInfo),"s_cachedCulturesByName",(cache,key)=>{var culture=SandboxCultureOf(key);if(culture!=null)cache[key]=culture;});
+  PlaceCache(typeof(CultureInfo),"s_cachedCulturesByLcid",(cache,key)=>{var culture=SandboxCultureOf(key);if(culture!=null)cache[key]=culture;});
+  // The data every new CultureInfo of a name shares; a key that ends with * is the data without the user's overrides.
+  PlaceCache(typeof(CultureInfo).Assembly.GetType("System.Globalization.CultureData"),"s_cachedCultures",(cache,key)=>{var name=(string)key;CultureInfo culture;try{culture=new CultureInfo(name.TrimEnd('*'),!name.EndsWith('*'));}catch(ArgumentException){return;}bool dates;var data=Cultures.Data(culture,out dates);if(dates)PatchCultureData(culture,data);});
+ }
+ static readonly Dictionary<string,object> PlacedCaches=new Dictionary<string,object>();
+ static void PlaceCache(Type type,string name,Action<IDictionary,object> build){
+  var field=type==null?null:type.GetField(name,BindingFlags.NonPublic|BindingFlags.Static);if(field==null)throw new InvalidOperationException("The CLR host cannot find the culture cache "+name+" of this .NET runtime.");
+  object placed;if(PlacedCaches.TryGetValue(name,out placed)&&field.GetValue(null)==placed)return;
+  var arguments=field.FieldType.GetGenericArguments();var keys=Activator.CreateInstance(typeof(LookupKeys<>).MakeGenericType(arguments[0]),build);
+  // With a capacity: an empty dictionary without one answers a lookup before it asks for the key's hash code.
+  var cache=Activator.CreateInstance(field.FieldType,64,keys);keys.GetType().GetField("Cache").SetValue(keys,cache);PlacedCaches[name]=cache;field.SetValue(null,cache);
+ }
+ // A dictionary asks for the key's hash code before it reads its entries, so a lookup of a missing key can add it here. The
+ // runtime locks these caches for every use and stores a key only after it looked the key up, which is when it is added.
+ sealed class LookupKeys<K>:IEqualityComparer<K>{
+  public IDictionary Cache;readonly Action<IDictionary,object> build;readonly HashSet<K> adding=new HashSet<K>();
+  public LookupKeys(Action<IDictionary,object> build){this.build=build;}
+  public bool Equals(K left,K right){return EqualityComparer<K>.Default.Equals(left,right);}
+  public int GetHashCode(K key){if(adding.Add(key))try{if(!Cache.Contains(key))build(Cache,key);}finally{adding.Remove(key);}return key.GetHashCode();}
+ }
 #else
-  var field=typeof(CultureInfo).GetField(byName?"s_NameCachedCultures":"s_LcidCachedCultures",S);var cache=field==null?null:field.GetValue(null) as IDictionary;
-  if(cache!=null)cache=Hashtable.Synchronized((Hashtable)cache);
-#endif
-  if(cache==null)throw new InvalidOperationException("The CLR host cannot find the culture cache of this .NET runtime.");
-  return cache;
+  PlaceCache("s_NameCachedCultures");PlaceCache("s_LcidCachedCultures");
  }
+ static void PlaceCache(string name){var field=typeof(CultureInfo).GetField(name,BindingFlags.NonPublic|BindingFlags.Static);if(field==null)throw new InvalidOperationException("The CLR host cannot find the culture cache "+name+" of this .NET runtime.");if(!(field.GetValue(null) is CultureCache))field.SetValue(null,new CultureCache());}
+ // The runtime stores a culture it built under the name the local data gives it, which never replaces the sandbox's.
+ sealed class CultureCache:Hashtable{
+  public override object this[object key]{
+   get{var culture=base[key];if(culture!=null)return culture;culture=SandboxCultureOf(key);if(culture!=null)this[key]=culture;return culture;}
+   set{lock(SyncRoot)if(base[key]==null)base[key]=value;}
+  }
+ }
+#endif
+ static string[] Patterns(string joined){return joined.Split((char)0x1F);}
  // Sets every writable public format property the table records, by its type.
  static void SetFormat(object format,Dictionary<string,string> data,string prefix){
   foreach(var property in format.GetType().GetProperties()){
@@ -551,7 +577,7 @@ public static class PaqviloPluginHost {
  sealed class UtcZone:TimeZone {public override string StandardName{get{return TimeZoneInfo.Utc.StandardName;}}public override string DaylightName{get{return TimeZoneInfo.Utc.DaylightName;}}public override DaylightTime GetDaylightChanges(int year){return new DaylightTime(DateTime.MinValue,DateTime.MinValue,TimeSpan.Zero);}public override TimeSpan GetUtcOffset(DateTime time){return TimeSpan.Zero;}}
  static int ExecuteLine(Dictionary<string,object> input){
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
-   PinUtc();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
+   PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
    lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);if(!typeof(IPlugin).IsAssignableFrom(type))throw Unsupported("The configured original type does not implement IPlugin.");
    // Debug is a trusted local descriptor opt-in. Gate before construction so constructor and Execute breakpoints bind.
    if(Object.Equals(Get(input,"debug"),true)&&!Debugger.IsAttached){Send(new {kind="debug-wait",invocationId=invocationId,pid=Process.GetCurrentProcess().Id});while(!Debugger.IsAttached)Thread.Sleep(50);}

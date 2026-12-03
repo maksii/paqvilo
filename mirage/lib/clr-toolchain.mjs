@@ -175,9 +175,16 @@ export function clrHostCommand(launcher, executable, args) {
 /**
  * The environment of a host process. Under modern .NET the sandbox's UTC clock is the process time zone (TZ=UTC): .NET
  * reads it for TimeZoneInfo.Local and DateTime.Now, also after a plug-in clears the cached zone; the host checks it.
- * The .NET Framework host pins UTC itself and gets the environment unchanged.
+ * The host formats with cultures, so it never runs in .NET's invariant mode, whatever the calling environment sets. The
+ * .NET Framework host pins UTC itself and gets the environment unchanged.
  */
 export function clrHostEnvironment(launcher, env = process.env) {
   if (!launcher) return env;
-  return { ...env, TZ: 'UTC', DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' };
+  return {
+    ...env,
+    TZ: 'UTC',
+    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '0',
+    DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+    DOTNET_NOLOGO: '1',
+  };
 }

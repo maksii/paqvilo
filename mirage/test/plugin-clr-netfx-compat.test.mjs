@@ -62,7 +62,43 @@ public sealed class Compat:IPlugin {public void Execute(IServiceProvider p){
  target["data"]=new System.Data.SqlClient.SqlConnectionStringBuilder("Server=x;Database=y").InitialCatalog+"|"+System.CodeDom.Compiler.CodeDomProvider.CreateProvider("CSharp").FileExtension;
 }}}`;
 
-async function compatRuntime(t, { dependency } = {}) {
+// An invented plug-in that writes what further .NET Framework calls answer, one line each, to the file the created row
+// names: query strings, the ASP.NET cache, data protection and encodings.
+const DETAILS = String.raw`using System;using System.Collections;using System.Collections.Generic;using System.IO;using System.Linq;using System.Security.Cryptography;using System.Text;using System.Web;using System.Web.Caching;using Microsoft.Xrm.Sdk;namespace Invented {
+public sealed class Details:IPlugin {readonly StringBuilder lines=new StringBuilder();
+ void Line(string name,Func<object> call){string text;try{text=Convert.ToString(call(),System.Globalization.CultureInfo.InvariantCulture);}catch(Exception e){text=e.GetType().Name+" "+e.HResult.ToString("x8")+" "+e.Message;}lines.Append(name).Append(": ").Append(text.Replace("\r\n","|")).Append('\n');}
+ public void Execute(IServiceProvider p){
+  var c=(IPluginExecutionContext)p.GetService(typeof(IPluginExecutionContext));var target=(Entity)c.InputParameters["Target"];
+  Line("query",()=>{var q=HttpUtility.ParseQueryString("a=1&b&=c");q["name"]="Zo\u00eb M\u00fcller";q["empty"]="";q.Add("a","2");return q.GetType().FullName+" "+q;});
+  Line("query null",()=>HttpUtility.ParseQueryString(null));
+  Line("path",()=>HttpUtility.UrlPathEncode("http://h\u00e9/a\u007f b?c d"));
+  Line("encode",()=>HttpUtility.UrlEncode("a b&c\u00e9")+" "+HttpUtility.HtmlEncode("<\u00e9>")+" "+HttpUtility.JavaScriptStringEncode("'<"));
+  var cache=HttpRuntime.Cache;var never=Cache.NoAbsoluteExpiration;var fixedTime=Cache.NoSlidingExpiration;
+  cache["details root"]=1;
+  Line("shared dependency",()=>{var d=new CacheDependency(null,new[]{"details root"});cache.Insert("details 1",1,d);cache.Insert("details 2",2,d);return null;});
+  Line("changed dependency",()=>{var d=new CacheDependency(null,new[]{"details root"});var before=d.HasChanged;cache["details root"]=2;return before+" "+d.HasChanged+" "+cache["details 1"];});
+  Line("priority",()=>{cache.Insert("details 3",1,null,never,fixedTime,(CacheItemPriority)0,null);return null;});
+  Line("sliding",()=>{cache.Insert("details 3",1,null,never,TimeSpan.FromDays(366));return null;});
+  CacheItemUpdateCallback update=(string key,CacheItemUpdateReason reason,out object value,out CacheDependency dependency,out DateTime absolute,out TimeSpan sliding)=>{value=null;dependency=null;absolute=never;sliding=fixedTime;};
+  Line("update without expiration",()=>{cache.Insert("details 4",1,null,never,fixedTime,update);return null;});
+  Line("update entry",()=>{cache.Insert("details 4",1,null,DateTime.UtcNow.AddHours(1),fixedTime,update);return string.Join(",",cache.Cast<DictionaryEntry>().Select(e=>(string)e.Key).Where(k=>k.Contains("details 4")).ToArray())+" "+(new Cache().Count==cache.Count);});
+  Line("relative dependency",()=>new CacheDependency("relative.txt"));
+  Line("missing folder",()=>{try{return new CacheDependency(Path.Combine(Path.GetTempPath(),"paqvilo-no-such-folder","file.txt"));}catch(HttpException e){return e.Message.Replace(Path.GetTempPath(),"");}});
+  var user=DataProtectionScope.CurrentUser;var blob=ProtectedData.Protect(new byte[]{1,2,3},null,user);
+  Line("entropy",()=>ProtectedData.Unprotect(blob,new byte[0],user).Length);
+  Line("other entropy",()=>ProtectedData.Unprotect(blob,new byte[]{1},user).Length);
+  Line("scope",()=>ProtectedData.Unprotect(ProtectedData.Protect(new byte[]{1},null,DataProtectionScope.LocalMachine),null,user).Length);
+  Line("followed",()=>ProtectedData.Unprotect(blob.Concat(new byte[]{9}).ToArray(),null,user).Length);
+  Line("empty blob",()=>ProtectedData.Unprotect(new byte[0],null,user).Length);
+  Line("invalid blob",()=>ProtectedData.Unprotect(new byte[300],null,user).Length);
+  Line("memory",()=>{var data=Enumerable.Range(0,32).Select(n=>(byte)n).ToArray();ProtectedMemory.Protect(data,MemoryProtectionScope.SameProcess);var changed=data[1]!=1||data[2]!=2||data[3]!=3;ProtectedMemory.Unprotect(data,MemoryProtectionScope.SameProcess);return changed+" "+data.Select((b,n)=>b==n).All(same=>same);});
+  Line("memory length",()=>{ProtectedMemory.Protect(new byte[15],MemoryProtectionScope.SameProcess);return null;});
+  Line("signed xml",()=>new System.Security.Cryptography.Xml.SignedXml().GetType().Name+" "+new System.Security.Cryptography.Pkcs.ContentInfo(new byte[]{1}).Content.Length);
+  Line("encodings",()=>Encoding.GetEncoding(0).CodePage+" "+Encoding.GetEncodings().Single(e=>e.CodePage==57002).GetEncoding().WebName);
+  File.WriteAllText((string)target["name"],lines.ToString(),new UTF8Encoding(false));
+}}}`;
+
+async function compatRuntime(t, { dependency, code = SOURCE, typeName = 'Invented.Compat' } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paq-clr-compat-'));
   ownedFixture(t).add(async () => {
     await closeClrHostPool();
@@ -71,7 +107,7 @@ async function compatRuntime(t, { dependency } = {}) {
   const sdk = clrSdk(),
     source = path.join(root, 'Compat.cs'),
     assembly = path.join(root, 'Compat.dll');
-  await fs.writeFile(source, SOURCE);
+  await fs.writeFile(source, code);
   // Under .NET the plug-in compiles against the compatible System.Web.Extensions; on Windows against the .NET Framework's.
   const toolchain = clrToolchain();
   const compat = DOTNET
@@ -93,13 +129,19 @@ async function compatRuntime(t, { dependency } = {}) {
       'System.Security.dll',
     ],
   });
-  if (dependency) await fs.copyFile(compat[0], path.join(root, path.basename(compat[0])));
+  // An invented assembly of each name: the host never binds it.
+  const dependencies = dependency ? ['System.Web.Extensions', 'System.CodeDom', 'System.Text.Json'] : [];
+  for (const name of dependencies) {
+    const file = path.join(root, name + '.cs');
+    await fs.writeFile(file, '[assembly: System.Reflection.AssemblyVersion("99.0.0.0")]');
+    compileClr(file, path.join(root, name + '.dll'));
+  }
   return prepareClrRuntime({
     trust: 'execute-local-assembly',
     root,
     assembly: 'Compat.dll',
-    ...(dependency ? { dependencies: [path.basename(compat[0])] } : {}),
-    typeName: 'Invented.Compat',
+    dependencies: dependencies.map((name) => name + '.dll'),
+    typeName,
     sdkRoot: path.dirname(sdk),
     sdkAssembly: path.basename(sdk),
     cacheRoot: path.join(root, 'cache'),
@@ -199,11 +241,65 @@ test(
   },
 );
 
-// @test-kind contract: the compatible assemblies are the host toolchain's; a plug-in dependency is never replaced by one (Paqvilo's runtime file rules)
 test(
-  'a plug-in dependency named like a compatible assembly is refused instead of replaced on the .NET host',
-  { skip: CLR_SKIP || (!DOTNET && 'the .NET Framework host places no compatible assembly') },
+  'query strings, the ASP.NET cache, data protection and encodings answer as on the .NET Framework',
+  { skip: CLR_SKIP },
   async (t) => {
-    await assert.rejects(compatRuntime(t, { dependency: true }), /CLR dependency filenames must be unique/);
+    const runtime = await compatRuntime(t, { code: DETAILS, typeName: 'Invented.Details' });
+    const store = fixture();
+    const mounted = await attachClrSteps(t, { store, steps: [{ ...step, typeName: 'Invented.Details' }], runtime });
+    const out = path.join(path.dirname(path.dirname(runtime.directory)), 'details.txt');
+    await store.create('widget', { name: out }, { admin: true, systemUserId: id(1) });
+    await mounted.backend.close();
+    assert.deepEqual((await fs.readFile(out, 'utf8')).trim().split('\n'), [
+      'query: System.Web.HttpValueCollection a=1&a=2&b&=c&name=Zo%u00eb+M%u00fcller&empty=',
+      'query null: ArgumentNullException 80004003 Value cannot be null.|Parameter name: query',
+      'path: http://h%c3%a9/a%7f%20b?c d',
+      'encode: a+b%26c%c3%a9 &lt;&#233;&gt; \\u0027\\u003c',
+      'shared dependency: InvalidOperationException 80131509 An attempt was made to reference a CacheDependency object from more than one Cache entry.',
+      'changed dependency: False True ',
+      'priority: ArgumentOutOfRangeException 80131502 Specified argument was out of the range of valid values.|Parameter name: priority',
+      'sliding: ArgumentOutOfRangeException 80131502 Specified argument was out of the range of valid values.|Parameter name: slidingExpiration',
+      'update without expiration: ArgumentException 80070057 One of the following parameters must be specified: dependencies, absoluteExpiration, slidingExpiration.',
+      'update entry: details 4 True',
+      'relative dependency: ArgumentException 80070057 Absolute path information is required.',
+      "missing folder: Directory 'paqvilo-no-such-folder' does not exist. Failed to start monitoring file changes.",
+      'entropy: 3',
+      'other entropy: CryptographicException 8007000d The data is invalid.|',
+      'scope: 1',
+      'followed: 3',
+      'empty blob: CryptographicException 80070057 The parameter is incorrect.|',
+      'invalid blob: CryptographicException 8007000d The data is invalid.|',
+      'memory: True True',
+      'memory length: CryptographicException 80131430 The length of the data should be a multiple of 16 bytes.',
+      'signed xml: SignedXml 1',
+      'encodings: 1252 x-iscii-de',
+    ]);
+  },
+);
+
+// @test-kind contract: an assembly the .NET host toolchain supplies is bound from the toolchain, not from the plug-in's dependencies, whose .NET Framework build only forwards to assemblies modern .NET lacks (Paqvilo's runtime file rules)
+test(
+  'the .NET host runs a plug-in that ships an assembly the host supplies, and prefers shared framework assemblies to its other dependencies',
+  { skip: CLR_SKIP || (!DOTNET && 'the .NET Framework host places no assemblies of its own') },
+  async (t) => {
+    const runtime = await compatRuntime(t, { dependency: true });
+    for (const name of ['System.Web.Extensions.dll', 'System.CodeDom.dll'])
+      assert.deepEqual(
+        runtime.files.filter((file) => path.basename(file.path) === name).map((file) => file.toolchain),
+        [true],
+        name + " is the host toolchain's",
+      );
+    const manifest = JSON.parse(
+      await fs.readFile(runtime.files.find((file) => file.path.endsWith('.deps.json')).path, 'utf8'),
+    );
+    const assets = Object.values(Object.values(manifest.targets)[0])[0].runtime;
+    // A version would place the plug-in's copy above an older one of the shared framework.
+    assert.deepEqual(assets['System.Text.Json.dll'], {});
+    const store = fixture();
+    const mounted = await attachClrSteps(t, { store, steps: [step], runtime });
+    await store.create('widget', { name: 'Invented' }, { admin: true, systemUserId: id(1) });
+    assert.equal(store.tableRows('widget')[0].web, 'web cached|True|True|utf-7');
+    await mounted.backend.close();
   },
 );

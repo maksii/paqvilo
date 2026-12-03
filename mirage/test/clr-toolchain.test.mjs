@@ -96,8 +96,13 @@ test(
       assert.equal(toolchain.sdkVersion, '11.0.100-preview.1');
       assert.equal(toolchain.launcher, toolchain.dotnet);
     }
-    const env = clrHostEnvironment('/usr/bin/dotnet', { PATH: '/bin', TZ: 'Europe/Kyiv' });
+    const env = clrHostEnvironment('/usr/bin/dotnet', {
+      PATH: '/bin',
+      TZ: 'Europe/Kyiv',
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
+    });
     assert.equal(env.TZ, 'UTC', 'the .NET host runs in the sandbox UTC zone');
+    assert.equal(env.DOTNET_SYSTEM_GLOBALIZATION_INVARIANT, '0', 'the .NET host formats with cultures');
     assert.equal(env.PATH, '/bin');
     assert.deepEqual(clrHostCommand('/usr/bin/dotnet', '/cache/host.exe', ['--parent', '7']), [
       '/usr/bin/dotnet',

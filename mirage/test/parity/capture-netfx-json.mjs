@@ -27,6 +27,7 @@ function compileFrameworkDriver(folder) {
       '/out:' + executable,
       '/reference:System.Web.Extensions.dll',
       '/reference:System.Core.dll',
+      '/reference:System.Numerics.dll',
       driverSource,
     ],
     { encoding: 'utf8', windowsHide: true },

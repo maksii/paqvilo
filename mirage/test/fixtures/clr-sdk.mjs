@@ -46,6 +46,14 @@ const dotnetInputs = () => (inputs ??= dotnetBuildInputs(TOOLCHAIN));
 // A framework assembly named without a path (System.ServiceModel.dll) is a .NET Framework reference: under .NET the
 // resolved reference set already holds it (or its facade), so only file references are passed on.
 const fileReference = (reference) => path.isAbsolute(reference) && fs.existsSync(reference);
+// Paqvilo's System.Web defines HttpUtility itself, so a build that references it leaves .NET's out.
+function compileInputs(references) {
+  const compat = references.some((file) => fileReference(file) && path.basename(file) === 'System.Web.dll');
+  const all = dotnetInputs();
+  return compat
+    ? { ...all, compile: all.compile.filter((file) => path.basename(file) !== 'System.Web.HttpUtility.dll') }
+    : all;
+}
 
 /** Under .NET a fixture executable runs through dotnet: its runtime configuration and the package assemblies it may bind
  * (the WCF client) are placed beside it once. */
@@ -125,7 +133,7 @@ export function compileClr(source, out, { target = 'library', references = [], k
     into: path.dirname(out),
     build(folder) {
       const build = DOTNET
-        ? dotnetCompile(TOOLCHAIN, dotnetInputs(), {
+        ? dotnetCompile(TOOLCHAIN, compileInputs(references), {
             out: path.join(folder, name),
             target,
             sources: [...(keyFile ? ['/keyfile:' + keyFile] : []), source],

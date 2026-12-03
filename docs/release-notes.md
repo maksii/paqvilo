@@ -90,13 +90,13 @@ plug-ins and requests from Power Platform ToolBox tools.
   in `/_sim/` still overrides it, and preflight says where a step's mode came from. See
   [configuration](configuration.md).
 - **.NET Framework APIs for original plug-ins on macOS and Linux.** A capability probe in a Dataverse environment showed
-  that the sandbox runs plug-ins in full trust. The .NET plug-in host now supplies what .NET Framework plug-ins use there
-  and modern .NET lacks: `JavaScriptSerializer` from Paqvilo's own `System.Web.Extensions`, which reproduces the .NET
-  Framework 4.8 serializer and is compared with 477 recorded .NET Framework cases; `HttpRuntime.Cache` and
-  `HttpContext.Current` from Paqvilo's own `System.Web`; `ProtectedData`; `ConfigurationManager`, `MemoryCache`,
-  `BinaryFormatter`, the WCF HTTP bindings, `System.Data.SqlClient` and `CodeDomProvider` from Microsoft's packages;
-  and the Windows code pages and UTF-7. The plug-in assembly is no longer found by name, as in Dataverse, which loads it
-  from bytes.
+  that the sandbox runs plug-ins in full trust. The .NET plug-in host now supplies what .NET Framework plug-ins use
+  there and modern .NET lacks: `JavaScriptSerializer` from Paqvilo's own `System.Web.Extensions`, which reproduces the
+  .NET Framework 4.8 serializer and is compared with 577 recorded .NET Framework cases; `HttpRuntime.Cache`,
+  `HttpContext.Current` and `HttpUtility` from Paqvilo's own `System.Web`; `ProtectedData` and `ProtectedMemory`;
+  `ConfigurationManager`, `MemoryCache`, `BinaryFormatter`, the WCF HTTP bindings, `System.Data.SqlClient` and
+  `CodeDomProvider` from Microsoft's packages; and the Windows code pages and UTF-7. The plug-in assembly is no longer
+  found by name, as in Dataverse, which loads it from bytes.
 - **The sandbox's culture data for original plug-ins.** Both plug-in hosts answer the number and date formats a probe
   recorded in the Dataverse sandbox for each of its 858 cultures: the current culture (en-US) and every culture from
   `CultureInfo.GetCultureInfo`, and on macOS and Linux the date formats and names of `new CultureInfo`. Before, a

@@ -262,7 +262,7 @@ test(
       executable = path.join(root, 'Protocol.exe');
     await fs.writeFile(
       source,
-      String.raw`using System;public static class Protocol{public static void Main(){var line=Console.ReadLine();
+      String.raw`using System;public static class Protocol{public static void Main(){Console.WriteLine("{\"kind\":\"ready\"}");var line=Console.ReadLine();
 if(line.Contains("startup-gate")){Console.WriteLine("{\"kind\":\"trace\",\"message\":\"Host waiting before plugin dispatch\"}");Console.ReadLine();Console.WriteLine("{\"kind\":\"result\"}");return;}
 if(line.Contains("pending")){Console.WriteLine("{\"kind\":\"rpc\"}");Console.WriteLine("{\"kind\":\"result\"}");}
 else if(line.Contains("array"))Console.WriteLine("[]");else Console.WriteLine("null");System.Threading.Thread.Sleep(30000);}}`,
