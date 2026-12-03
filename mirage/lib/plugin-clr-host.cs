@@ -491,8 +491,10 @@ public static class PaqviloPluginHost {
  }
  // CultureInfo.GetCultureInfo answers from two caches (by lower-case name, by LCID) before it builds a culture: the host's
  // own caches build the sandbox's culture on the first lookup. CultureInfo.ClearCachedData drops them, so they are placed
- // again before each invocation.
- static void InstallSandboxCultures(){
+ // again before each invocation, one invocation at a time: a nested one starts while its caller runs.
+ static readonly object CulturesGate=new object();
+ static void InstallSandboxCultures(){lock(CulturesGate)PlaceSandboxCultures();}
+ static void PlaceSandboxCultures(){
   if(Cultures==null)Cultures=new CultureTable();
 #if PAQVILO_CORECLR
   PlaceCache(typeof(CultureInfo),"s_cachedCulturesByName",(cache,key)=>{var culture=SandboxCultureOf(key);if(culture!=null)cache[key]=culture;});

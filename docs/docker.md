@@ -141,8 +141,8 @@ Compose reads them from the shell or the project's `.env`; the toolkit accepts t
   first if you also work outside the container, or remove the empty folder.
 - **Toolkit version.** The image runs its own toolkit version, whatever `package.json` pins: pick the matching tag.
   Packs and tests can import the toolkit's dependencies (`yaml`, `playwright-core` and others); for more, build an
-  image `FROM ghcr.io/maksii/paqvilo` that installs them, or that adds the .NET 10 SDK to run original plug-in
-  assemblies ([plug-ins](../mirage/docs/dataverse-plugins.md); without it, mocks and JavaScript models run).
+  image `FROM ghcr.io/maksii/paqvilo` that installs them, or that adds the .NET 10 SDK and ICU (`libicu`) to run original
+  plug-in assemblies ([plug-ins](../mirage/docs/dataverse-plugins.md); without them, mocks and JavaScript models run).
 - **Watching and state.** Source edits on a bind mount reload the runtime as on the host, within about three seconds on
   Docker Desktop. Windows folders report no edits to a container, so their files are checked once a second. State goes
   to `.paqvilo/` in the project; mount exports with `:ro`.

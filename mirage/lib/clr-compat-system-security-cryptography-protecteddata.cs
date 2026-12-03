@@ -75,6 +75,7 @@ namespace System.Security.Cryptography {
       lock (Gate) {
         try {
           if (!Directory.Exists(folder)) Create(parent, folder);
+          RemoveDrafts(parent);
           if (!OperatingSystem.IsWindows()) Check(folder, TarEntryType.Directory);
           var file = Path.Combine(folder, "key");
           var key = OperatingSystem.IsWindows() ? File.ReadAllBytes(file) : Check(file, TarEntryType.RegularFile);
@@ -104,6 +105,20 @@ namespace System.Security.Cryptography {
         if (Directory.Exists(draft)) Directory.Delete(draft, true);
       }
     }
+
+    // The drafts of hosts that were killed while they created the key. One that a running host could still be writing, so
+    // any from the last hour, is kept; it is not needed either, now that the key exists.
+    static void RemoveDrafts(string parent) {
+      if (draftsRemoved) return;
+      draftsRemoved = true;
+      try {
+        foreach (var draft in Directory.GetDirectories(parent, "protecteddata-" + new string('?', 32)))
+          if (Directory.GetLastWriteTimeUtc(draft) < DateTime.UtcNow.AddHours(-1)) Directory.Delete(draft, true);
+      } catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) {
+        // Another host removes it, or a later one does.
+      }
+    }
+    static bool draftsRemoved;
 
     [DllImport("libc")]
     static extern uint geteuid();

@@ -73,9 +73,11 @@ function exited(code) {
 }
 // The exit can be reported before the last output is read: whether the host was ready is known once its output closed.
 child.on('exit', (code) => (ready || closed ? exited(code) : child.once('close', () => exited(code))));
-child.stdin.on('error', () =>
-  stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'CLR host input channel closed unexpectedly.' }),
-);
+// Before the host is ready its input closes because it ended: its exit reports why.
+child.stdin.on('error', () => {
+  if (ready)
+    stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'CLR host input channel closed unexpectedly.' });
+});
 readline.createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => {
   if (closed) return;
   const { message: decoded, error } = decodeClrMessage(line);

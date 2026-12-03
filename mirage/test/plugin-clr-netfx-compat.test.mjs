@@ -66,17 +66,23 @@ public sealed class Compat:IPlugin {public void Execute(IServiceProvider p){
 // names: query strings, the ASP.NET cache, data protection and encodings.
 const DETAILS = String.raw`using System;using System.Collections;using System.Collections.Generic;using System.IO;using System.Linq;using System.Security.Cryptography;using System.Text;using System.Web;using System.Web.Caching;using Microsoft.Xrm.Sdk;namespace Invented {
 public sealed class Details:IPlugin {readonly StringBuilder lines=new StringBuilder();
+ static string Codes(string text){return string.Join(".",text.Select(c=>((int)c).ToString("x")).ToArray());}
  void Line(string name,Func<object> call){string text;try{text=Convert.ToString(call(),System.Globalization.CultureInfo.InvariantCulture);}catch(Exception e){text=e.GetType().Name+" "+e.HResult.ToString("x8")+" "+e.Message;}lines.Append(name).Append(": ").Append(text.Replace("\r\n","|")).Append('\n');}
  public void Execute(IServiceProvider p){
   var c=(IPluginExecutionContext)p.GetService(typeof(IPluginExecutionContext));var target=(Entity)c.InputParameters["Target"];
   Line("query",()=>{var q=HttpUtility.ParseQueryString("a=1&b&=c");q["name"]="Zo\u00eb M\u00fcller";q["empty"]="";q.Add("a","2");return q.GetType().FullName+" "+q;});
   Line("query null",()=>HttpUtility.ParseQueryString(null));
   Line("path",()=>HttpUtility.UrlPathEncode("http://h\u00e9/a\u007f b?c d"));
+  Line("query separator",()=>HttpUtility.ParseQueryString("&a=1")+" "+HttpUtility.ParseQueryString("&&a=1")+" "+HttpUtility.ParseQueryString("a=1&&b=2"));
+  Line("invalid UTF-8",()=>Codes(HttpUtility.UrlDecode("%ED%A0%80 %E0%80 %F4%90%41"))+" "+Codes(HttpUtility.ParseQueryString("a=%ED%A0%80")["a"]));
+  Line("entities",()=>Codes(HttpUtility.HtmlDecode("&#0; &#55357;"))+" "+Codes(HttpUtility.HtmlDecode("&#65535;&#128512;"))+" "+Codes(HttpUtility.HtmlEncode("\ud83d"))+" "+HttpUtility.HtmlEncode("\ud83d\ude00"));
+  Line("status code",()=>string.Join(" ",new[]{new HttpException("m"),new HttpException(404,"m"),new HttpException(403,"m",7),new HttpException(402,"m",new Exception()),new HttpException(0,"m",new HttpException(409,"m")),new HttpException("m",new UnauthorizedAccessException())}.Select(e=>e.GetHttpCode()+"/"+e.ErrorCode.ToString("x")).ToArray()));
   Line("encode",()=>HttpUtility.UrlEncode("a b&c\u00e9")+" "+HttpUtility.HtmlEncode("<\u00e9>")+" "+HttpUtility.JavaScriptStringEncode("'<"));
   var cache=HttpRuntime.Cache;var never=Cache.NoAbsoluteExpiration;var fixedTime=Cache.NoSlidingExpiration;
   cache["details root"]=1;
   Line("shared dependency",()=>{var d=new CacheDependency(null,new[]{"details root"});cache.Insert("details 1",1,d);cache.Insert("details 2",2,d);return null;});
   Line("changed dependency",()=>{var d=new CacheDependency(null,new[]{"details root"});var before=d.HasChanged;cache["details root"]=2;return before+" "+d.HasChanged+" "+cache["details 1"];});
+  Line("disposed dependency",()=>{var d=new CacheDependency(null,new[]{"details root"});var e=new CacheDependency(null,new[]{"details root"});d.Dispose();cache["details root"]=3;e.Dispose();return d.HasChanged+" "+e.HasChanged;});
   Line("priority",()=>{cache.Insert("details 3",1,null,never,fixedTime,(CacheItemPriority)0,null);return null;});
   Line("sliding",()=>{cache.Insert("details 3",1,null,never,TimeSpan.FromDays(366));return null;});
   CacheItemUpdateCallback update=(string key,CacheItemUpdateReason reason,out object value,out CacheDependency dependency,out DateTime absolute,out TimeSpan sliding)=>{value=null;dependency=null;absolute=never;sliding=fixedTime;};
@@ -255,9 +261,14 @@ test(
       'query: System.Web.HttpValueCollection a=1&a=2&b&=c&name=Zo%u00eb+M%u00fcller&empty=',
       'query null: ArgumentNullException 80004003 Value cannot be null.|Parameter name: query',
       'path: http://h%c3%a9/a%7f%20b?c d',
+      'query separator: a=1 &&a=1 a=1&&b=2',
+      'invalid UTF-8: fffd.fffd.20.fffd.20.fffd.41 fffd.fffd',
+      'entities: 0.20.26.23.35.35.33.35.37.3b ffff.d83d.de00 fffd &#128512;',
+      'status code: 500/80004005 404/80004005 403/7 402/80004005 409/80004005 401/80004005',
       'encode: a+b%26c%c3%a9 &lt;&#233;&gt; \\u0027\\u003c',
       'shared dependency: InvalidOperationException 80131509 An attempt was made to reference a CacheDependency object from more than one Cache entry.',
       'changed dependency: False True ',
+      'disposed dependency: False True',
       'priority: ArgumentOutOfRangeException 80131502 Specified argument was out of the range of valid values.|Parameter name: priority',
       'sliding: ArgumentOutOfRangeException 80131502 Specified argument was out of the range of valid values.|Parameter name: slidingExpiration',
       'update without expiration: ArgumentException 80070057 One of the following parameters must be specified: dependencies, absoluteExpiration, slidingExpiration.',

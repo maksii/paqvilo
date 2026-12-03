@@ -44,7 +44,20 @@ namespace System.Web {
     public HttpException(string message) : base(message) { }
     public HttpException(string message, int hr) : base(message, hr) { }
     public HttpException(string message, Exception innerException) : base(message, innerException) { }
-    public int GetHttpCode() { return 500; }
+    public HttpException(int httpCode, string message) : base(message) { code = httpCode; }
+    public HttpException(int httpCode, string message, int hr) : base(message, hr) { code = httpCode; }
+    public HttpException(int httpCode, string message, Exception innerException) : base(message, innerException) { code = httpCode; }
+    readonly int code;
+    /// <summary>The status code given, else the one its inner exceptions stand for.</summary>
+    public int GetHttpCode() {
+      for (Exception error = this; error != null; error = error.InnerException) {
+        var http = error as HttpException;
+        if (http != null && http.code > 0) return http.code;
+        if (error is UnauthorizedAccessException) return 401;
+        if (error is PathTooLongException) return 414;
+      }
+      return 500;
+    }
   }
 
   public sealed class HttpUtility {
@@ -69,10 +82,10 @@ namespace System.Web {
     public static string UrlEncodeUnicode(string str) { return ModernUtility.UrlEncodeUnicode(str); }
     public static byte[] UrlEncodeUnicodeToBytes(string str) { return ModernUtility.UrlEncodeUnicodeToBytes(str); }
 #pragma warning restore CS0618
-    public static string UrlDecode(string str) { return ModernUtility.UrlDecode(str); }
-    public static string UrlDecode(string str, Encoding e) { return ModernUtility.UrlDecode(str, e); }
-    public static string UrlDecode(byte[] bytes, Encoding e) { return ModernUtility.UrlDecode(bytes, e); }
-    public static string UrlDecode(byte[] bytes, int offset, int count, Encoding e) { return ModernUtility.UrlDecode(bytes, offset, count, e); }
+    public static string UrlDecode(string str) { return UrlDecode(str, Encoding.UTF8); }
+    public static string UrlDecode(string str, Encoding e) { return ModernUtility.UrlDecode(str, Utf8Fallback.Of(e)); }
+    public static string UrlDecode(byte[] bytes, Encoding e) { return ModernUtility.UrlDecode(bytes, Utf8Fallback.Of(e)); }
+    public static string UrlDecode(byte[] bytes, int offset, int count, Encoding e) { return ModernUtility.UrlDecode(bytes, offset, count, Utf8Fallback.Of(e)); }
     public static byte[] UrlDecodeToBytes(string str) { return ModernUtility.UrlDecodeToBytes(str); }
     public static byte[] UrlDecodeToBytes(string str, Encoding e) { return ModernUtility.UrlDecodeToBytes(str, e); }
     public static byte[] UrlDecodeToBytes(byte[] bytes) { return ModernUtility.UrlDecodeToBytes(bytes); }
@@ -92,7 +105,43 @@ namespace System.Web {
     public static NameValueCollection ParseQueryString(string query, Encoding encoding) {
       if (query == null) throw Caching.Cache.ArgumentNull("query");
       if (encoding == null) throw Caching.Cache.ArgumentNull("encoding");
-      return new HttpValueCollection(ModernUtility.ParseQueryString(query, encoding));
+      return new HttpValueCollection(ModernUtility.ParseQueryString(query, Utf8Fallback.Of(encoding)));
+    }
+  }
+
+  /// <summary>
+  /// Invalid UTF-8 as the .NET Framework replaces it: a lead byte and a continuation byte that cannot follow it (a surrogate
+  /// half, an overlong form) are one replacement, where modern .NET writes two.
+  /// </summary>
+  sealed class Utf8Fallback : DecoderFallback {
+    readonly DecoderFallback inner;
+    Utf8Fallback(DecoderFallback inner) { this.inner = inner; }
+    internal static Encoding Of(Encoding encoding) {
+      if (!(encoding is UTF8Encoding)) return encoding;
+      var copy = (Encoding)encoding.Clone();
+      copy.DecoderFallback = new Utf8Fallback(encoding.DecoderFallback);
+      return copy;
+    }
+    public override int MaxCharCount { get { return inner.MaxCharCount; } }
+    public override DecoderFallbackBuffer CreateFallbackBuffer() { return new Buffer(inner.CreateFallbackBuffer()); }
+
+    sealed class Buffer : DecoderFallbackBuffer {
+      readonly DecoderFallbackBuffer inner;
+      // The position after a lone lead byte of three or four, whose next byte did not fit it.
+      int afterLead = -1;
+      internal Buffer(DecoderFallbackBuffer inner) { this.inner = inner; }
+      public override bool Fallback(byte[] bytesUnknown, int index) {
+        var lone = bytesUnknown.Length == 1;
+        if (lone && index == afterLead && (bytesUnknown[0] & 0xC0) == 0x80) {
+          afterLead = -1;
+          return false;
+        }
+        afterLead = lone && bytesUnknown[0] >= 0xE0 && bytesUnknown[0] <= 0xF4 ? index + 1 : -1;
+        return inner.Fallback(bytesUnknown, index);
+      }
+      public override char GetNextChar() { return inner.GetNextChar(); }
+      public override bool MovePrevious() { return inner.MovePrevious(); }
+      public override int Remaining { get { return inner.Remaining; } }
     }
   }
 
@@ -101,11 +150,15 @@ namespace System.Web {
   class HttpValueCollection : NameValueCollection {
     internal HttpValueCollection(NameValueCollection values) : base(StringComparer.OrdinalIgnoreCase) { Add(values); }
     public override string ToString() {
-      return string.Join("&", Enumerable.Range(0, Count).SelectMany(index => {
+      var text = new StringBuilder();
+      for (var index = 0; index < Count; index++) {
         var key = GetKey(index);
         var prefix = key == null ? "" : HttpUtility.UrlEncodeUnicode(key) + "=";
-        return (GetValues(index) ?? new string[] { null }).Select(value => prefix + HttpUtility.UrlEncodeUnicode(value));
-      }));
+        // No separator follows an empty text: "&a=1" becomes "a=1".
+        if (text.Length > 0) text.Append('&');
+        text.Append(string.Join("&", (GetValues(index) ?? new string[] { null }).Select(value => prefix + HttpUtility.UrlEncodeUnicode(value))));
+      }
+      return text.ToString();
     }
   }
 }
@@ -124,6 +177,8 @@ namespace System.Web.Caching {
     readonly string[] keys;
     readonly List<ChangeMonitor> monitors = new List<ChangeMonitor>();
     bool used;
+    // The state a dependency no cache entry used had when it was disposed.
+    bool? disposed;
     public CacheDependency(string filename) : this(filename == null ? null : new[] { filename }, null) { }
     public CacheDependency(string[] filenames) : this(filenames, null) { }
     public CacheDependency(string[] filenames, string[] cachekeys) : this(filenames, cachekeys, (CacheDependency)null) { }
@@ -159,7 +214,7 @@ namespace System.Web.Caching {
         return monitors;
       }
     }
-    public bool HasChanged { get { return monitors.Any(monitor => monitor.HasChanged); } }
+    public bool HasChanged { get { return disposed ?? monitors.Any(monitor => monitor.HasChanged); } }
     public DateTime UtcLastModified {
       get {
         return monitors.Select(monitor => monitor is FileChangeMonitor ? ((FileChangeMonitor)monitor).LastModified : ((CacheEntryChangeMonitor)monitor).LastModified)
@@ -168,7 +223,10 @@ namespace System.Web.Caching {
       }
     }
     public void Dispose() {
-      foreach (var monitor in Use() ?? new List<ChangeMonitor>()) monitor.Dispose();
+      var own = Use();
+      if (own == null) return;
+      disposed = HasChanged;
+      foreach (var monitor in own) monitor.Dispose();
     }
   }
 

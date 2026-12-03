@@ -51,6 +51,26 @@ public sealed class Lazy:IPlugin {
   File.WriteAllText((string)target["name"],before+"\\n"+Built()+"\\n"+string.Join("|",polish.DateTimeFormat.GetAllDateTimePatterns('D'))+"\\n"+string.Join("|",CultureInfo.CurrentCulture.DateTimeFormat.GetAllDateTimePatterns('t'))+"\\n"+CultureInfo.GetCultureInfo("en-US").NumberFormat.CurrencyNegativePattern,new UTF8Encoding(false));
   CultureInfo.GetCultureInfo("en-US").ClearCachedData();
  }
+}
+// Invocations that start together after .NET's culture caches were dropped, as nested ones can: writes how often the
+// host's record of its caches differs from the caches .NET uses.
+public sealed class Together:IPlugin {
+ public void Execute(IServiceProvider p){
+  var c=(IPluginExecutionContext)p.GetService(typeof(IPluginExecutionContext));var target=(Entity)c.InputParameters["Target"];
+  var flags=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;Type host=null;
+  foreach(var assembly in AppDomain.CurrentDomain.GetAssemblies())if(assembly.GetName().Name=="paqvilo-plugin-host")foreach(var type in assembly.GetTypes())if(type.GetField("SandboxCultureNames",flags)!=null)host=type;
+  var place=(Action)Delegate.CreateDelegate(typeof(Action),host.GetMethod("InstallSandboxCultures",flags));var placed=(IDictionary)host.GetField("PlacedCaches",flags).GetValue(null);
+  var caches=new Dictionary<string,System.Reflection.FieldInfo>();foreach(string name in placed.Keys)caches[name]=(name=="s_cachedCultures"?typeof(CultureInfo).Assembly.GetType("System.Globalization.CultureData"):typeof(CultureInfo)).GetField(name,flags);
+  int differing=0;
+  for(int round=0;round<300;round++){
+   foreach(var cache in caches.Values)cache.SetValue(null,null);
+   var gate=new System.Threading.Barrier(6);var threads=new List<System.Threading.Thread>();
+   for(int n=0;n<6;n++)threads.Add(new System.Threading.Thread(()=>{gate.SignalAndWait();place();}));
+   foreach(var thread in threads)thread.Start();foreach(var thread in threads)thread.Join();
+   foreach(var cache in caches)if(cache.Value.GetValue(null)!=placed[cache.Key])differing++;
+  }
+  File.WriteAllText((string)target["name"],caches.Count+" caches, "+differing+" differing");
+ }
 }}`;
 
 /** The table's values of one culture by property, and its default calendar. */
@@ -190,5 +210,18 @@ test(
       ['en-US', 'en-US,pl-PL', ...answers],
       ['en-US,pl-PL', 'en-US,pl-PL', ...answers],
     ]);
+  },
+);
+
+// @test-kind contract: the .NET host places its culture caches under a lock, as invocations of a pooled host run at the same time
+test(
+  'invocations that start together leave one set of culture caches in place',
+  { skip: CLR_SKIP || (!DOTNET && 'the .NET Framework host keeps no record of its caches') },
+  async (t) => {
+    const { root, store, mounted } = await mount(t, 'Together');
+    const out = path.join(root, 'together.txt');
+    await store.create('widget', { name: out }, { admin: true, systemUserId: id(1) });
+    await mounted.backend.close();
+    assert.equal(await fs.readFile(out, 'utf8'), '3 caches, 0 differing');
   },
 );

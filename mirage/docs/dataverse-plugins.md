@@ -478,11 +478,12 @@ distributed with the toolkit.
 The host is a small C# program. On Windows the .NET Framework 4 compiler builds it and it runs on the .NET Framework, as
 Dataverse runs plug-ins. On macOS and Linux a [.NET SDK](https://dot.net) 10 or later builds it and it runs on .NET 10
 or any later runtime: the original .NET Framework assembly and `Microsoft.Xrm.Sdk.dll` load unchanged. The SDK is found
-through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack,
-the WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
+through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack, the
+WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
 `System.Configuration.ConfigurationManager`, `System.Runtime.Caching`, `System.Runtime.Serialization.Formatters`,
-`System.CodeDom` and `System.Data.SqlClient` from NuGet, and later builds run offline. Every host runs in UTC with the
-sandbox's en-US culture.
+`System.CodeDom` and `System.Data.SqlClient` from NuGet, and later builds run offline. On Linux .NET also needs the ICU
+library (`libicu`, or `icu-libs` on Alpine): the host uses culture data, so it never runs in .NET's invariant
+globalization mode. Every host runs in UTC with the sandbox's en-US culture.
 
 A capability probe registered in a Dataverse environment showed that the sandbox runs plug-ins in full trust on the .NET
 Framework: `System.Web`, `BinaryFormatter`, code pages, `System.Drawing`, the file system, the registry and secondary

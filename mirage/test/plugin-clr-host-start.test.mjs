@@ -193,13 +193,16 @@ for (const persistentHost of [false, true])
         { persistentHost },
         'public static class Failing{public static int Main(){System.Console.Error.WriteLine("Invented: no ICU package.");return 5;}}',
       );
-      assert.throws(
-        () => executeClrPlugin(runtime, {}, { store: {}, diagnostic: () => {} }),
-        (error) =>
-          error.status === 503 &&
-          error.code === 'LocalPluginHostUnavailable' &&
-          error.message === 'The CLR host ended (exit code 5) before it could run a plug-in: Invented: no ICU package.',
-      );
+      // An input larger than a pipe holds is still being written when the host ends.
+      for (const input of [{}, { text: 'x'.repeat(3_000_000) }])
+        assert.throws(
+          () => executeClrPlugin(runtime, input, { store: {}, diagnostic: () => {} }),
+          (error) =>
+            error.status === 503 &&
+            error.code === 'LocalPluginHostUnavailable' &&
+            error.message ===
+              'The CLR host ended (exit code 5) before it could run a plug-in: Invented: no ICU package.',
+        );
     },
   );
 
