@@ -24,13 +24,14 @@ const permission = (read) =>
     'adx_entitypermission_webrole:',
     '- 00100000-0000-4000-8000-000000000030',
   ].join('\n');
+const webApiFields = (fields) =>
+  `- adx_name: Webapi/account/enabled\n  adx_value: "true"\n- adx_name: Webapi/account/fields\n  adx_value: "${fields}"`;
 const FILES = {
   'portal/website.yml': 'adx_websiteid: fixture\nadx_name: Invented site',
   'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
   'portal/webrole.yml':
     '- adx_webroleid: 00100000-0000-4000-8000-000000000030\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true',
-  'portal/sitesetting.yml':
-    '- adx_name: Webapi/account/enabled\n  adx_value: "true"\n- adx_name: Webapi/account/fields\n  adx_value: "name,accountid"',
+  'portal/sitesetting.yml': webApiFields('name,accountid'),
   'portal/table-permissions/Invented.tablepermission.yml': permission(false),
   'solution/Other/Solution.xml':
     '<ImportExportXml><SolutionManifest><UniqueName>InventedReload</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
@@ -53,7 +54,11 @@ async function start(t) {
     watch: false,
     initial: {
       mappings: { account: { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name' } },
-      tables: { account: [{ accountid: '00100000-0000-4000-8000-000000000005', name: 'Invented secret' }] },
+      tables: {
+        account: [
+          { accountid: '00100000-0000-4000-8000-000000000005', name: 'Invented secret', telephone1: 'Invented number' },
+        ],
+      },
       settings: { permissionMode: 'enforce' },
       simulator: {
         mode: 'local',
@@ -197,4 +202,101 @@ test('a custom API keeps its prepared CLR runtime when the sources that replace 
   );
   await prepared.promise;
   assert.ok(runtimes.has(customapiid));
+});
+
+// The status and error code of a Web API read of one column.
+const readColumn = async (app, column) => {
+  const response = await fetch(`${app.url}/_api/accounts?$select=${column}`);
+  return [response.status, (await response.json()).error?.code ?? null];
+};
+
+// @test-kind security: a source set the reload refuses exposes no column, neither while it is read nor afterwards
+test('a reload that is refused never answers a request from the refused site settings', async (t) => {
+  const { app, write } = await start(t);
+  await write('portal/table-permissions/Invented.tablepermission.yml', permission(true));
+  await app.reload();
+  const refused = await readColumn(app, 'telephone1');
+  assert.equal(refused[0], 403);
+  assert.deepEqual(await readColumn(app, 'name'), [200, null]);
+  await write('portal/sitesetting.yml', webApiFields('name,accountid,telephone1'));
+  await write('solution/customapis/x_Echo/customapi.xml', CUSTOM_API.slice(0, 40));
+  // Two fixed moments of the pass: the Solution is read after the portal sources, and the publication comes last.
+  const answers = [];
+  const { readFile } = fs;
+  t.mock.method(fs, 'readFile', async (file, ...options) => {
+    if (!answers.length && String(file).endsWith('Solution.xml')) answers.push(await readColumn(app, 'telephone1'));
+    return readFile.call(fs, file, ...options);
+  });
+  const { store } = app,
+    { transact } = store;
+  store.transact = async (work, options) => {
+    if (options?.isolated) {
+      store.transact = transact;
+      answers.push(await readColumn(app, 'telephone1'));
+    }
+    return transact.call(store, work, options);
+  };
+  await assert.rejects(app.reload(), /Malformed XML/);
+  store.transact = transact;
+  assert.ok(answers.length, 'a request is answered while the reload reads the sources');
+  for (const answer of [...answers, await readColumn(app, 'telephone1')]) assert.deepEqual(answer, refused);
+  await write('solution/customapis/x_Echo/customapi.xml', CUSTOM_API);
+  await app.reload();
+  assert.deepEqual(await readColumn(app, 'telephone1'), [200, null]);
+});
+
+// @test-kind security: the old site settings never answer a request under the new table permissions
+test('a request that waits while a reload commits reads no column that neither source version exposes', async (t) => {
+  const { app, write } = await start(t);
+  await write('portal/sitesetting.yml', webApiFields('name,accountid,telephone1'));
+  await app.reload();
+  assert.equal((await readColumn(app, 'telephone1'))[0], 403, 'the old table permissions refuse the read');
+  await write('portal/sitesetting.yml', webApiFields('name,accountid'));
+  await write('portal/table-permissions/Invented.tablepermission.yml', permission(true));
+  const { store } = app,
+    { save, readOperation } = store;
+  let waiting;
+  store.save = async function (...options) {
+    store.save = save;
+    // The read is queued behind the publishing transaction before that transaction commits.
+    const queued = new Promise((resolve) => {
+      store.readOperation = function (...work) {
+        store.readOperation = readOperation;
+        resolve();
+        return readOperation.apply(this, work);
+      };
+    });
+    waiting = readColumn(app, 'telephone1');
+    await queued;
+    return save.apply(this, options);
+  };
+  await app.reload();
+  const answer = await waiting;
+  assert.equal(answer[0], 403);
+  assert.deepEqual(answer, await readColumn(app, 'telephone1'), 'the new site settings refuse the column');
+  assert.deepEqual(await readColumn(app, 'name'), [200, null]);
+});
+
+// @test-kind contract: a configuration change saved while a reload reads the sources stays in force after it
+test('a reload keeps the setting override saved while it read the sources', async (t) => {
+  const { app, write } = await start(t);
+  await write('portal/sitesetting.yml', webApiFields('name'));
+  const { readFile } = fs;
+  let saved = null;
+  // The Solution is read after the portal sources: this pass has already applied the overrides it knows.
+  t.mock.method(fs, 'readFile', async (file, ...options) => {
+    if (!saved && String(file).endsWith('Solution.xml')) {
+      saved = fetch(`${app.adminOrigin}/_sim/api/config`, {
+        method: 'PATCH',
+        headers: { 'x-sim-csrf': app.csrf, 'content-type': 'application/json' },
+        body: JSON.stringify({ portalOverrides: { settings: { 'Invented/Override': 'kept' } } }),
+      });
+      assert.equal((await saved).status, 200);
+    }
+    return readFile.call(fs, file, ...options);
+  });
+  await app.reload();
+  assert.ok(saved, 'the override is saved during the reload');
+  assert.equal(app.portal.settings['Invented/Override'], 'kept');
+  assert.equal(app.portal.settings['Webapi/account/fields'], 'name');
 });

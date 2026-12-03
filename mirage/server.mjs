@@ -1265,14 +1265,16 @@ export async function createSimulator(options) {
   }
   // The Solution sources the organization uninstalled; none until the state is restored.
   let uninstalledSolutions = () => [];
-  async function loadSolutions({ reuseImported = false } = {}) {
+  const loadSolutions = async (options) => (await readSolutions(options)).publish();
+  // Reads the Solution sources for a portal; only publish() puts them in force (the code component catalogue excepted).
+  async function readSolutions({ reuseImported = false, source = portal } = {}) {
     if (
       !solutionRoots.length &&
       !modelDrivenSettingsValue.clientSources?.length &&
       !settingOptionsRest.pcf?.sources?.length &&
       !settingOptionsRest.pcf?.platformLibraries?.length
     )
-      return;
+      return { data: solutionData, publish() {} };
     startupPhase('solution-import');
     const started = performance.now();
     const cache = await SolutionFileCache.open(solutionCacheFile);
@@ -1301,13 +1303,13 @@ export async function createSimulator(options) {
         }
       : buildSolutionSchema(scan, { lcid, sideHashes });
     bootstrapTimings.solutionReuse = { scan: scan === previous, schema: reuse };
-    operationWorkflows = await importOperationWorkflows(scan.layers);
-    solutionOperations = await importSolutionOperationSources(scan.layers, portal.website);
+    const workflows = await importOperationWorkflows(scan.layers);
+    const operations = await importSolutionOperationSources(scan.layers, source.website);
     await loadCodeComponents(scan);
-    [solutionMetadata, solutionData] = await Promise.all([
+    const [metadata, data] = await Promise.all([
       importSolutionMetadata(solutionRoots, {
-        portal,
-        entities: [...new Set([...Object.keys(schema.tables), ...portalMetadataEntities(portal)])],
+        portal: source,
+        entities: [...new Set([...Object.keys(schema.tables), ...portalMetadataEntities(source)])],
         scan,
         schema,
         sideHashes,
@@ -1318,16 +1320,20 @@ export async function createSimulator(options) {
         ? { ...importedSources.solutionData, schema, contentFingerprint: schema.contentFingerprint }
         : importSolutionData(solutionRoots, { scan, schema, lcid }),
     ]);
-    solutionMetadata.modelDrivenApps = solutionApps(scan, { lcid, projectRoot });
-    clientResources = await loadClientResources(scan);
-    solutionInventory = scan.inventory ?? [];
-    solutionScan = scan;
-    solutionMetadata.modelDrivenRibbonDocuments = clientResources.ribbonDocuments;
-    solutionMetadata.modelDrivenAppActions = clientResources.appActions;
+    metadata.modelDrivenApps = solutionApps(scan, { lcid, projectRoot });
+    const resources = await loadClientResources(scan);
+    metadata.modelDrivenRibbonDocuments = resources.ribbonDocuments;
+    metadata.modelDrivenAppActions = resources.appActions;
     await cache.save();
     cache.release();
     bootstrapTimings.solutionsMs = Math.round(performance.now() - started);
     bootstrapTimings.solutionCache = { ...cache.stats, processHits: cache.processHits, file: solutionCacheFile };
+    const publish = () => {
+      [operationWorkflows, solutionOperations] = [workflows, operations];
+      [solutionMetadata, solutionData] = [metadata, data];
+      [clientResources, solutionInventory, solutionScan] = [resources, scan.inventory ?? [], scan];
+    };
+    return { data, publish };
   }
   await loadSolutions({ reuseImported: true });
   activeProfiles = withDefinedVariables(activeProfiles, solutionData.environmentVariables);
@@ -10250,14 +10256,29 @@ export async function createSimulator(options) {
   // A full reload pass: deployment profiles, the portal export, Solutions and the recompiled state.
   async function reloadPortalAndSolutionSources() {
     activeProfiles = await loadDeploymentProfiles(profileConfig, config().deploymentProfilePin ?? null);
-    sourcePortal = await importSource(config().modelDriven?.records);
-    if (requirePortalSource) assertPortalSource(sourcePortal);
-    portal = applyPortalOverrides(await environmentBound(sourcePortal, store.state), config().portalOverrides);
-    sourceDependencies = { ...(await discoverSourceDependencies(portal)), compat: localOverrides.compat };
-    await loadSolutions();
-    activeProfiles = withDefinedVariables(activeProfiles, solutionData.environmentVariables);
-    generatedPresets = initialState(portal, bootstrapOptions()).presets;
-    store.presetLibrary = generatedPresets;
+    const imported = await importSource(config().modelDriven?.records);
+    if (requirePortalSource) assertPortalSource(imported);
+    const replaced = sourcePortal;
+    const configured = async (source) =>
+      applyPortalOverrides(await environmentBound(source, store.state), config().portalOverrides);
+    // Requests are answered from the previous sources until every check that can refuse the new ones has passed.
+    const candidate = await configured(imported);
+    const dependencies = { ...(await discoverSourceDependencies(candidate)), compat: localOverrides.compat };
+    const solutions = await readSolutions({ source: candidate });
+    organizationHost.checkSources(solutions.data.layers);
+    // The switch queues with configuration changes and takes the overrides in force now. It comes before the publication
+    // below, so a request that read the previous settings is not answered with the new table permissions.
+    await change(async () => {
+      // A deployment profile switch that finished meanwhile keeps its own import.
+      const source = sourcePortal === replaced ? imported : sourcePortal;
+      const next = await configured(source);
+      const { presets } = initialState(next, { ...bootstrapOptions(), metadata: solutions.data });
+      if (source === imported) sourceDependencies = dependencies;
+      [sourcePortal, portal, generatedPresets] = [source, next, presets];
+      solutions.publish();
+      activeProfiles = withDefinedVariables(activeProfiles, solutionData.environmentVariables);
+      store.presetLibrary = generatedPresets;
+    });
     // Publish the new source fingerprint and renderer before the recompiled
     // state, so no status read pairs reloaded data with the old fingerprint.
     fingerprint = await calculateFingerprint();
