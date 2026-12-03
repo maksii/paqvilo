@@ -128,7 +128,7 @@ async function replacement(image) {
     check(
       'a second container on the same state is refused',
       (await settled(names[1])) === 'exited' &&
-        docker(['logs', names[1]]).stderr.includes('is recorded for state file'),
+        docker(['logs', names[1]]).stdout.includes('is recorded for state file'),
     );
     docker(['kill', names[0]]);
     docker(['rm', names[0]]);
