@@ -481,6 +481,8 @@ plug-ins and requests from Power Platform ToolBox tools.
   runs.
 - **One runtime per state file on macOS and Linux.** Runtimes that start together over a killed one's leftover socket, or
   with different `TMPDIR` values, can no longer hold the same state file.
+- **State of a newer release.** Mirage refuses a state file, journal or imported state written by a newer Paqvilo with
+  one clear message, and leaves the file unchanged.
 - **Hidden columns in the portal.** The name of a secured file column, its image companions and columns reached through
   a semi-join alias stay hidden from a visitor who may not read them, in forms, lists, Liquid and the portal Web API.
 - **Second factor.** Codes sent at the same time are checked one after another, so they cannot get past a lockout.
