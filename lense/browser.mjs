@@ -14,6 +14,7 @@ import { refreshUrl } from './navigation.mjs';
 import { pageKey } from './html-rewriter.mjs';
 import { browserProfileInfo, validateBrowserProfile, validateDebuggerMode } from './browser-profile.mjs';
 import { ATTACH_CHANNELS } from './config-schema.mjs';
+import { holdsPlainCookies, openCookies, prepareCookies, sealCookies } from './session-protection.mjs';
 export { browserProfileDir } from './browser-profile.mjs';
 
 // BROWSER_HANG_GUARD_MS (mirage/lib/browser-launch.mjs) bounds each browser start-up wait in place of Playwright's own
@@ -63,6 +64,8 @@ export async function openBrowser(cfg, overrides = {}) {
       `Debugger port ${debugPort} is already in use. Choose another --debug-port (0 disables debugging), or attach to the intended browser with --cdp-url.`,
     );
   appendDebuggerArgs(args, debugPort);
+  const cookieOrigins = overrides.cookieOrigins ?? [cfg.origin].filter(Boolean);
+  if (profile.kind !== 'external') prepareCookies(sessionFileFor(profileDir, cookieOrigins));
   let context;
   try {
     context = await chromium.launchPersistentContext(profileDir, launchOptions(b, headless, args, guardMs));
@@ -93,12 +96,7 @@ export async function openBrowser(cfg, overrides = {}) {
   const stopKeeping =
     profile.kind === 'external'
       ? async () => {}
-      : await restoreOwnedSession(
-          context,
-          profileDir,
-          overrides.cookieOrigins ?? [cfg.origin].filter(Boolean),
-          guardMs,
-        );
+      : await restoreOwnedSession(context, profileDir, cookieOrigins, guardMs);
   keepHeadedDownloads(context, headless);
   return {
     context,
@@ -165,7 +163,29 @@ function keepHeadedDownloads(context, headless) {
 async function keepOwnedSession(context, profileDir, origins, signal) {
   if (!portalHosts(origins).size) return async () => {};
   removeLegacySessionFile(`${profileDir}.session.json`);
-  return keepSessionCookies(context, sessionFileFor(profileDir, origins), { origins, signal });
+  const stopKeeping = await keepSessionCookies(context, sessionFileFor(profileDir, origins), { origins, signal });
+  await sealEarlierSessions(profileDir);
+  return stopKeeping;
+}
+
+// Earlier versions wrote readable cookies on Windows, also for the other portals of this profile. They are encrypted in
+// place once the open portal's cookies are back in the browser, so the user stays signed in, or else deleted.
+async function sealEarlierSessions(profileDir) {
+  const directory = path.dirname(profileDir);
+  const prefix = `${path.basename(profileDir)}.session.`;
+  const names = process.platform === 'win32' ? fs.readdirSync(directory) : [];
+  for (const name of names.filter((entry) => entry.startsWith(prefix) && /\.[0-9a-f]{16}\.json$/.test(entry))) {
+    const file = path.join(directory, name);
+    try {
+      const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!holdsPlainCookies(stored)) continue;
+      const text = await sealCookies(stored);
+      if (text === null) fs.rmSync(file, { force: true });
+      else replaceSessionFile(file, text);
+    } catch (error) {
+      console.error(`Could not protect the session file ${file}: ${error.message.split('\n')[0]}. Delete it.`);
+    }
+  }
 }
 
 // The session step of the open: it ends at the hang guard, and a step that failed or was given up on keeps nothing
@@ -614,6 +634,18 @@ function portalHosts(origins) {
   );
 }
 
+// Preserves the last complete cookie file if a write fails midway; the caller reports the error.
+function replaceSessionFile(file, text) {
+  const temporary = `${file}.tmp`;
+  try {
+    fs.writeFileSync(temporary, text, { mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    removeTemporaryFile(temporary);
+    throw error;
+  }
+}
+
 function removeTemporaryFile(temporary) {
   try {
     fs.rmSync(temporary, { force: true });
@@ -673,7 +705,7 @@ export async function keepSessionCookies(context, file, { origins = [], signal }
     if (stale(cookie)) await context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path });
   let lastSaved = null;
   try {
-    const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const stored = await openCookies(JSON.parse(fs.readFileSync(file, 'utf8')));
     const saved = Array.isArray(stored) ? stored.filter(keep) : stored;
     if (Array.isArray(saved)) {
       if (saved.length) await context.addCookies(saved);
@@ -690,16 +722,10 @@ export async function keepSessionCookies(context, file, { origins = [], signal }
     const session = (await context.cookies()).filter((c) => c.expires === -1 && keep(c));
     const serialized = JSON.stringify(session);
     if (serialized === lastSaved) return;
-    const temporary = `${file}.tmp`;
-    try {
-      fs.writeFileSync(temporary, serialized, { mode: 0o600 });
-      fs.renameSync(temporary, file);
-      lastSaved = serialized;
-    } catch (error) {
-      // Preserve the last complete cookie file if a write fails midway; the caller reports the error.
-      removeTemporaryFile(temporary);
-      throw error;
-    }
+    const text = await sealCookies(session);
+    if (text === null) return;
+    replaceSessionFile(file, text);
+    lastSaved = serialized;
   };
   const save = async () => {
     if (closed) return;
