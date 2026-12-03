@@ -125,7 +125,11 @@ async function replacement(image) {
     start(names[0]);
     check('mirage start keeps its container running', (await settled(names[0])) === 'healthy');
     start(names[1]);
-    check('a second container on the same state is refused', (await settled(names[1])) === 'exited');
+    check(
+      'a second container on the same state is refused',
+      (await settled(names[1])) === 'exited' &&
+        docker(['logs', names[1]]).stderr.includes('is recorded for state file'),
+    );
     docker(['kill', names[0]]);
     docker(['rm', names[0]]);
     start(names[2]);

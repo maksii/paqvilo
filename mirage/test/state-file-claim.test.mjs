@@ -61,9 +61,10 @@ test('every spelling of one state file is the same claim, and another file is an
 
 test('runtimes with different temporary folders claim the same file, and one of Mirage 0.9.8 is seen', async (t) => {
   const stateFile = path.join(await folder(t), 'state.json');
-  const fixed = /^\/tmp\/paqvilo-state-[0-9a-f]{32}\.sock$/;
-  const [socket, ...others] = await stateFileEndpoints(stateFile, { platform: 'linux', tmpdir: '/tmp' });
-  assert.match(socket, fixed);
+  const own = '/tmp/paqvilo-1000';
+  const shared = () => own;
+  const [socket, ...others] = await stateFileEndpoints(stateFile, { platform: 'linux', tmpdir: own, shared });
+  assert.match(socket, /^\/tmp\/paqvilo-1000\/paqvilo-state-[0-9a-f]{32}\.sock$/);
   assert.deepEqual(others, []);
   // sun_path holds 104 bytes on macOS (108 on Linux): a socket with a longer path was never listened on.
   for (const [platform, limit] of [
@@ -72,8 +73,11 @@ test('runtimes with different temporary folders claim the same file, and one of 
   ]) {
     const name = path.posix.basename(socket);
     const fits = '/' + 'y'.repeat(limit - name.length - 2);
-    assert.deepEqual(await stateFileEndpoints(stateFile, { platform, tmpdir: fits }), [socket, `${fits}/${name}`]);
-    assert.deepEqual(await stateFileEndpoints(stateFile, { platform, tmpdir: fits + 'y' }), [socket]);
+    assert.deepEqual(await stateFileEndpoints(stateFile, { platform, tmpdir: fits, shared }), [
+      socket,
+      `${fits}/${name}`,
+    ]);
+    assert.deepEqual(await stateFileEndpoints(stateFile, { platform, tmpdir: fits + 'y', shared }), [socket]);
   }
   if (process.platform === 'win32') return;
   const temporary = path.join('/tmp', path.basename(path.dirname(stateFile)).slice(-12));
@@ -92,6 +96,35 @@ test('runtimes with different temporary folders claim the same file, and one of 
   t.mock.restoreAll();
   await (await claimStateFile(stateFile)).release();
 });
+
+test('where /tmp has no private folder, the claim is made in the temporary folder unless that is /tmp', async (t) => {
+  const stateFile = path.join(await folder(t), 'state.json');
+  const shared = () => {
+    throw Object.assign(new Error('read-only file system'), { code: 'EROFS' });
+  };
+  const addresses = await stateFileEndpoints(stateFile, { platform: 'linux', tmpdir: '/var/own', shared });
+  assert.match(addresses.join(' '), /^\/var\/own\/paqvilo-state-[0-9a-f]{32}\.sock$/);
+  await assert.rejects(stateFileEndpoints(stateFile, { platform: 'linux', tmpdir: '/tmp', shared }), { code: 'EROFS' });
+});
+
+test(
+  'a temporary folder that is a link to /tmp, or holds a leftover that cannot be removed, does not block the claim',
+  { skip: process.platform === 'win32' && 'a named pipe has no folder' },
+  async (t) => {
+    const stateFile = path.join(await folder(t), 'state.json');
+    const link = path.join(path.dirname(stateFile), 'tmp');
+    await fs.symlink('/tmp', link);
+    const tmpdir = t.mock.method(os, 'tmpdir', () => link);
+    await (await claimStateFile(stateFile)).release();
+    const blocked = path.join('/tmp', path.basename(path.dirname(stateFile)).slice(-12));
+    await fs.mkdir(blocked);
+    ownedFixture(t).remove(() => fs.rm(blocked, { recursive: true, force: true }));
+    tmpdir.mock.mockImplementation(() => blocked);
+    // fs.rm refuses a folder, as it refuses another account's file in /tmp.
+    await fs.mkdir((await stateFileEndpoints(stateFile)).at(-1));
+    await (await claimStateFile(stateFile)).release();
+  },
+);
 
 /** A process that holds `stateFile` until it is killed. */
 async function holder(t, stateFile) {

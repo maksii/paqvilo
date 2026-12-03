@@ -25,7 +25,7 @@ export function privateSocketFolder(base = '/tmp', uid = process.getuid?.()) {
   if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o077) !== 0)
     throw Object.assign(
       new Error(
-        `The socket folder ${folder} must be a folder owned by this account and closed to other accounts (mode 700); remove it or set a shorter TMPDIR.`,
+        `The socket folder ${folder} must be a folder owned by this account and closed to other accounts (mode 700); remove it or set TMPDIR to a short folder of your own.`,
       ),
       { code: 'SocketFolderUnsafe' },
     );

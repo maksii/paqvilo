@@ -11,7 +11,7 @@ import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
  * records of `mirage start` are per project folder and unknown to `mirage serve`, so two runtimes could open one state
  * file and overwrite each other's saves without either being told. A runtime that persists its state therefore claims
  * the file for as long as it runs: it listens on a local endpoint named after the file (a named pipe on Windows, a
- * socket in /tmp elsewhere). The operating system releases the endpoint when the process ends, however it ends, so a
+ * socket elsewhere). The operating system releases the endpoint when the process ends, however it ends, so a
  * claim never outlives its runtime and no process number has to be judged. A second runtime finds the endpoint taken,
  * reads from it who holds the file, and refuses to start.
  *
@@ -24,11 +24,28 @@ import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
 export const STATE_CLAIM = Symbol('state file claim');
 
 /**
- * The endpoints of the claim on `stateFile`: the same for every spelling of the path that names the same file. Outside
- * Windows the first one does not depend on TMPDIR, which two runtimes may have set differently. Mirage 0.9.8 and earlier
- * claim only the one in their temporary folder, so it is claimed as well where it is another one.
+ * The folder of this account's claims: its private folder in /tmp, which does not depend on TMPDIR (two runtimes may have
+ * set it differently) and which no other account can enter. Where /tmp cannot be used, the temporary folder.
  */
-export async function stateFileEndpoints(stateFile, { platform = process.platform, tmpdir = os.tmpdir() } = {}) {
+async function claimFolder(tmpdir, shared) {
+  try {
+    return shared();
+  } catch (error) {
+    if ((await fs.realpath(tmpdir).catch(() => tmpdir)) === (await fs.realpath('/tmp').catch(() => '/tmp')))
+      throw error;
+    return tmpdir;
+  }
+}
+
+/**
+ * The endpoints of the claim on `stateFile`: the same for every spelling of the path that names the same file. Outside
+ * Windows the first is the account's own; Mirage 0.9.8 and earlier, and runtimes of other accounts, meet in the temporary
+ * folder, so the one there is claimed as well.
+ */
+export async function stateFileEndpoints(
+  stateFile,
+  { platform = process.platform, tmpdir = os.tmpdir(), shared = privateSocketFolder } = {},
+) {
   const resolved = path.resolve(stateFile);
   // The folder may be reached through a link or another letter case; the file itself may not exist yet.
   const folder = await fs.realpath(path.dirname(resolved)).catch(() => path.dirname(resolved));
@@ -40,8 +57,9 @@ export async function stateFileEndpoints(stateFile, { platform = process.platfor
     .slice(0, 32);
   if (platform === 'win32') return [String.raw`\\.\pipe\paqvilo-state-` + key];
   const name = `paqvilo-state-${key}.sock`;
+  const own = path.posix.join(await claimFolder(tmpdir, shared), name);
   const earlier = path.posix.join(tmpdir, name);
-  return [...new Set([`/tmp/${name}`, ...(unixSocketFits(earlier, platform) ? [earlier] : [])])];
+  return [...new Set([own, ...(unixSocketFits(earlier, platform) ? [earlier] : [])])];
 }
 
 /** " (pid N, url)" of the runtime that holds a claim, as far as it said who it is. */
@@ -95,7 +113,7 @@ const abandoned = (address) =>
       socket.destroy();
       resolve(false);
     });
-    socket.once('error', (error) => resolve(['ECONNREFUSED', 'ENOENT'].includes(error.code)));
+    socket.once('error', (error) => resolve(['ECONNREFUSED', 'ENOENT', 'ENOTSOCK'].includes(error.code)));
   });
 
 /**
@@ -104,8 +122,12 @@ const abandoned = (address) =>
  */
 async function inTurn(work) {
   const { DatabaseSync } = await import('node:sqlite');
-  const lock = new DatabaseSync(path.posix.join(privateSocketFolder(), 'state-claims.lock'));
+  const lock = new DatabaseSync(
+    path.posix.join(await claimFolder(os.tmpdir(), privateSocketFolder), 'state-claims.lock'),
+  );
   const SQLITE_BUSY = 5;
+  // A turn takes milliseconds; only a suspended process keeps one this long.
+  const stuck = Date.now() + 60_000;
   try {
     for (let held = false; !held;) {
       try {
@@ -113,6 +135,13 @@ async function inTurn(work) {
         held = true;
       } catch (error) {
         if (error.errcode !== SQLITE_BUSY) throw error;
+        if (Date.now() > stuck)
+          throw new Error(
+            'Another Mirage of this account is suspended while it starts; end it, then start this one again.',
+            {
+              cause: error,
+            },
+          );
         await delay(5);
       }
     }
@@ -151,7 +180,14 @@ export async function claimStateFile(stateFile) {
     for (const address of addresses) {
       try {
         // A named pipe ends with its process; a socket leaves its file.
-        if (process.platform !== 'win32' && (await abandoned(address))) await fs.rm(address, { force: true });
+        if (process.platform !== 'win32' && (await abandoned(address))) {
+          const removed = await fs.rm(address, { force: true }).then(
+            () => true,
+            () => false,
+          );
+          // Another account's leftover in the shared temporary folder: nobody holds the file through it.
+          if (!removed && servers.length) continue;
+        }
         servers.push(await listen(address));
       } catch (error) {
         await release();

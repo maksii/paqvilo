@@ -1,5 +1,6 @@
-import { isMain } from '../../cli.mjs';
+import fs from 'node:fs';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { createPublicKey, verify } from 'node:crypto';
 import { guid, claimsValid, validateEnvelope } from './protocol.mjs';
 const chooseLazily = (condition, yes, no) => {
@@ -145,5 +146,11 @@ const server = http.createServer(async (request, response) => {
     );
   }
 });
-if (isMain(import.meta)) server.listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
+// The collector is deployed on its own, so it imports nothing outside its folder.
+if (
+  process.argv[1] &&
+  fs.existsSync(process.argv[1]) &&
+  fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+)
+  server.listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
 export { server };

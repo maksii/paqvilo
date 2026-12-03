@@ -44,7 +44,7 @@ async function readDiscovery(file) {
  * The discovery file in `candidate` of a runtime that may use `stateFile`, or null. A runtime stamped with another
  * host than `host` may be running there: its PID says nothing here, so it counts as using the state.
  */
-async function candidateUsesState(candidate, stateFile, isRunning, host) {
+async function candidateUsesState(candidate, stateFile, isRunning, host, isForeign) {
   let files;
   try {
     files = await fs.readdir(candidate);
@@ -59,8 +59,10 @@ async function candidateUsesState(candidate, stateFile, isRunning, host) {
       (value) => typeof value === 'string',
     );
     if (!states.some((value) => samePath(value, stateFile))) continue;
-    const foreign = typeof session.host === 'string' && isForeignHost(session.host, host);
-    if (foreign || isRunning(session.pid))
+    const elsewhere = typeof session.host === 'string' && session.host !== host;
+    // A container that ended took its processes with it; a process of its PID here is another one.
+    const foreign = elsewhere && isForeign(session.host, host);
+    if (foreign || (!elsewhere && isRunning(session.pid)))
       return { file: path.join(candidate, file), host: foreign ? session.host : null };
   }
   return null;
@@ -72,13 +74,19 @@ async function candidateUsesState(candidate, stateFile, isRunning, host) {
  */
 export async function assertOfflineState(
   stateFile,
-  { directory, isRunning = running, operation = 'importing reference records', host = lockHost() } = {},
+  {
+    directory,
+    isRunning = running,
+    operation = 'importing reference records',
+    host = lockHost(),
+    isForeign = isForeignHost,
+  } = {},
 ) {
   // Only a call without arguments names the function; a command without --state passes undefined.
   if (arguments.length === 0) requiredArgument('assertOfflineState(stateFile)', 'a state file path');
   if (typeof stateFile !== 'string' || !stateFile) throw new Error('An existing state file is required.');
   for (const candidate of directory ? [directory] : discoveryDirectories(stateFile)) {
-    const user = await candidateUsesState(candidate, stateFile, isRunning, host);
+    const user = await candidateUsesState(candidate, stateFile, isRunning, host, isForeign);
     if (user)
       throw new Error(
         `Stop the Mirage using this state (${path.resolve(stateFile)}) before ${operation}.` +
