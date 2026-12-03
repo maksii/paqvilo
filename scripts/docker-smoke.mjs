@@ -89,6 +89,59 @@ const response = await page.goto('http://127.0.0.1:${port}/');
 console.log(response.status(), await page.title());
 await browser.close();`;
 
+/**
+ * A container killed without `mirage stop` (a crash, a reboot, `docker rm -f`) leaves its records in the project. The
+ * container that replaces it must start; one beside a running container must still be refused.
+ */
+async function replacement(image) {
+  const volume = `paqvilo-smoke-project-${process.pid}`;
+  const names = ['first', 'beside', 'next'].map((part) => `paqvilo-smoke-${part}-${process.pid}`);
+  const project = '/workspace/demo/paqvilo-example';
+  const mount = ['-v', `${volume}:/workspace/demo`];
+  const start = (name) =>
+    docker([
+      'run',
+      '-d',
+      '--name',
+      name,
+      ...mount,
+      '-w',
+      project,
+      image,
+      'mirage',
+      'start',
+      '--config',
+      'paqvilo.config.yml',
+      '--portals',
+      'all',
+    ]);
+  const settled = (name) =>
+    waitFor(`${name} to start or end`, () => {
+      const state = docker(['inspect', '-f', '{{.State.Status}} {{.State.Health.Status}}', name]).stdout.trim();
+      return (state.startsWith('exited') && 'exited') || (state === 'running healthy' && 'healthy');
+    });
+  try {
+    docker(['run', '--rm', ...mount, image, 'mirage', 'demo', '--scaffold', '--dir', project]);
+    start(names[0]);
+    check('mirage start keeps its container running', (await settled(names[0])) === 'healthy');
+    start(names[1]);
+    check(
+      'a second container on the same state is refused',
+      (await settled(names[1])) === 'exited' &&
+        docker(['logs', names[1]]).stdout.includes('is recorded for state file'),
+    );
+    docker(['kill', names[0]]);
+    docker(['rm', names[0]]);
+    start(names[2]);
+    const replaced = await settled(names[2]);
+    const log = replaced === 'healthy' ? '' : docker(['logs', '--tail', '20', names[2]]).stdout;
+    check('the container that replaces a killed one starts', replaced === 'healthy', log);
+  } finally {
+    docker(['rm', '-f', ...names], { allowFailure: true });
+    docker(['volume', 'rm', '-f', volume], { allowFailure: true });
+  }
+}
+
 export async function smoke(options) {
   const expected =
     options.version ?? JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -205,10 +258,9 @@ export async function smoke(options) {
       allowFailure: true,
     });
     check('docker exec as another user has a writable home', exec.status === 0, exec.stdout.trim() || exec.stderr);
-    const started = Date.now();
     docker(['stop', '-t', '30', name]);
     const exit = docker(['inspect', '-f', '{{.State.ExitCode}}', name]).stdout.trim();
-    check('docker stop ends the demo cleanly', exit === '0', `exit ${exit} after ${Date.now() - started} ms`);
+    check('docker stop ends the demo cleanly', exit === '0', `exit ${exit}`);
   } catch (error) {
     const logs = docker(['logs', '--tail', '80', name], { allowFailure: true });
     console.error(`--- container log ---\n${logs.stdout}${logs.stderr}`);
@@ -216,6 +268,7 @@ export async function smoke(options) {
   } finally {
     docker(['rm', '-f', name], { allowFailure: true });
   }
+  await replacement(image);
   return checks;
 }
 

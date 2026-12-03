@@ -8,6 +8,7 @@
 // Only System.Web.Script.Serialization is provided; the rest of System.Web.Extensions (ASP.NET AJAX) is not.
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
@@ -33,9 +34,12 @@ namespace System.Web.Script.Serialization {
   }
 
   public class SimpleTypeResolver : JavaScriptTypeResolver {
-    public override Type ResolveType(string id) { return Type.GetType(id); }
+    public override Type ResolveType(string id) {
+      if (id == null) throw NetFx.ArgumentNull("typeName");
+      return Type.GetType(id);
+    }
     public override string ResolveTypeId(Type type) {
-      if (type == null) throw new ArgumentNullException("type");
+      if (type == null) throw NetFx.ArgumentNull("type");
       return NetFx.AssemblyQualifiedName(type);
     }
   }
@@ -64,12 +68,12 @@ namespace System.Web.Script.Serialization {
 
     public int MaxJsonLength {
       get { return maxJsonLength; }
-      set { if (value < 1) throw NetFx.ArgumentOutOfRange("The value must be a positive integer.", "value"); maxJsonLength = value; }
+      set { if (value < 1) throw NetFx.ArgumentOutOfRange("Specified argument was out of the range of valid values.", "Value must be a positive integer."); maxJsonLength = value; }
     }
 
     public int RecursionLimit {
       get { return recursionLimit; }
-      set { if (value < 1) throw NetFx.ArgumentOutOfRange("The value must be a positive integer.", "value"); recursionLimit = value; }
+      set { if (value < 1) throw NetFx.ArgumentOutOfRange("Specified argument was out of the range of valid values.", "RecursionLimit must be a positive integer."); recursionLimit = value; }
     }
 
     public void RegisterConverters(IEnumerable<JavaScriptConverter> converters) {
@@ -77,12 +81,18 @@ namespace System.Web.Script.Serialization {
       foreach (var converter in converters) {
         var supported = converter.SupportedTypes;
         if (supported == null) continue;
-        foreach (var type in supported) this.converters[type] = converter;
+        foreach (var type in supported) {
+          if (type == null) throw NetFx.ArgumentNull("key");
+          this.converters[type] = converter;
+        }
       }
     }
 
+    /// <summary>The converter registered for the type or its nearest base class (never for an interface).</summary>
     internal bool ConverterExistsForType(Type type, out JavaScriptConverter converter) {
-      return converters.TryGetValue(type, out converter);
+      for (; type != null; type = type.BaseType) if (converters.TryGetValue(type, out converter)) return true;
+      converter = null;
+      return false;
     }
 
     public T ConvertToType<T>(object obj) { return (T)ObjectConverter.ConvertObjectToType(obj, typeof(T), this); }
@@ -113,8 +123,18 @@ namespace System.Web.Script.Serialization {
     internal const string MaxJsonLengthExceeded = "Error during serialization or deserialization using the JSON JavaScriptSerializer. The length of the string exceeds the value set on the maxJsonLength property.";
     // The Dataverse sandbox runs the .NET Framework on Windows: its exception texts end lines with CR LF.
     const string NewLine = "\r\n";
-    const string Mscorlib = "mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089";
-    static readonly Assembly CoreLibrary = typeof(object).Assembly;
+    // The .NET Framework assemblies whose types modern .NET forwards from a facade of the same name.
+    static readonly string[] Facades = {
+      "System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+      "mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+      "System.Core, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+      "System.Numerics, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+      "System.Xml, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+      "System.Xml.Linq, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+      "System.Data, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+      "System.Runtime.Serialization, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+    };
+    static readonly ConcurrentDictionary<Type, string> AssemblyNames = new ConcurrentDictionary<Type, string>();
 
     // The .NET Framework writes a parameter name on a line of its own; modern .NET appends it in parentheses. These
     // exceptions keep the .NET Framework text, so they carry no ParamName.
@@ -123,9 +143,8 @@ namespace System.Web.Script.Serialization {
     internal static ArgumentOutOfRangeException ArgumentOutOfRange(string message, string parameter) { return new ArgumentOutOfRangeException(message + NewLine + "Parameter name: " + parameter, (Exception)null); }
 
     static string AssemblyName(Type type) {
-      foreach (var forwarded in type.GetCustomAttributes(typeof(TypeForwardedFromAttribute), false))
-        return ((TypeForwardedFromAttribute)forwarded).AssemblyFullName;
-      return type.Assembly == CoreLibrary ? Mscorlib : type.Assembly.FullName;
+      if (type.IsConstructedGenericType) type = type.GetGenericTypeDefinition();
+      return AssemblyNames.GetOrAdd(type, key => Facades.FirstOrDefault(facade => Assembly.Load(facade).GetType(key.FullName, false) == key) ?? key.Assembly.FullName);
     }
 
     /// <summary>Type.FullName as the .NET Framework writes it: generic arguments name their .NET Framework assembly.</summary>
@@ -145,24 +164,113 @@ namespace System.Web.Script.Serialization {
     // ---- numbers as the .NET Framework formats and parses them -------------------------------------------------------
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-    /// <summary>double.ToString("R"): 15 digits when they read back as the same value, else 17. Zero is "0".</summary>
-    internal static string Format(double value) {
-      if (double.IsNaN(value)) return "NaN";
-      if (double.IsPositiveInfinity(value)) return "Infinity";
-      if (double.IsNegativeInfinity(value)) return "-Infinity";
-      if (value == 0) return "0";
-      var shorter = value.ToString("G15", Invariant);
-      return double.Parse(shorter, Invariant) == value ? shorter : value.ToString("G17", Invariant);
+    // The .NET Framework multiplies 64-bit mantissas to scale the decimal digits it reads (mantissa / 2^64 * 2^exponent). Each
+    // step loses a few bits, so some texts read as the neighbouring double; "R" formatting reads its own text back this way.
+    struct Scaled { public ulong Mantissa; public int Exponent; }
+    static readonly Scaled[] Tens = Powers(0xA000000000000000, 4, 15), Tenths = Powers(0xCCCCCCCCCCCCCCCD, -3, 15),
+      Tens16 = Powers(0x8E1BC9BF04000000, 54, 21), Tenths16 = Powers(0xE69594BEC44DE160, -53, 21);
+    static Scaled Normalized(ulong mantissa, int exponent) {
+      return (mantissa >> 63) == 0 ? new Scaled { Mantissa = mantissa << 1, Exponent = exponent - 1 } : new Scaled { Mantissa = mantissa, Exponent = exponent };
+    }
+    static Scaled[] Powers(ulong mantissa, int exponent, int count) {
+      var powers = new Scaled[count];
+      powers[0] = new Scaled { Mantissa = mantissa, Exponent = exponent };
+      for (var index = 1; index < count; index++) {
+        ulong low, high = Math.BigMul(powers[index - 1].Mantissa, mantissa, out low);
+        powers[index] = Normalized(high + (low >> 63), powers[index - 1].Exponent + exponent);
+      }
+      return powers;
+    }
+    static Scaled Multiply(Scaled left, Scaled right) {
+      ulong leftHigh = left.Mantissa >> 32, leftLow = (uint)left.Mantissa, rightHigh = right.Mantissa >> 32, rightLow = (uint)right.Mantissa;
+      return Normalized(leftHigh * rightHigh + (leftHigh * rightLow >> 32) + (leftLow * rightHigh >> 32), left.Exponent + right.Exponent);
     }
 
+    /// <summary>The double the .NET Framework reads for 0.digits * 10^scale. Trailing zeros count as digits.</summary>
+    static double ReadDigits(string digits, int scale) {
+      if (digits.Length == 0) return 0;
+      var used = Math.Min(digits.Length, 18);
+      var mantissa = ulong.Parse(digits.Substring(0, used), NumberStyles.None, Invariant);
+      var power = scale - used;
+      if (Math.Abs(power) >= 352) return power > 0 ? double.PositiveInfinity : 0;
+      var shift = System.Numerics.BitOperations.LeadingZeroCount(mantissa);
+      var value = new Scaled { Mantissa = mantissa << shift, Exponent = 64 - shift };
+      var low = Math.Abs(power) & 15;
+      var high = Math.Abs(power) >> 4;
+      if (low > 0) value = Multiply(value, (power < 0 ? Tenths : Tens)[low - 1]);
+      if (high > 0) value = Multiply(value, (power < 0 ? Tenths16 : Tens16)[high - 1]);
+      var bits = value.Mantissa;
+      var exponent = value.Exponent + 0x3FE;
+      if ((bits & 0x400) != 0) {
+        var rounded = bits + 0x3FF + (bits >> 11 & 1);
+        if (rounded < bits) { rounded = rounded >> 1 | 0x8000000000000000; exponent++; }
+        bits = rounded;
+      }
+      if (exponent >= 0x7FF) return double.PositiveInfinity;
+      if (exponent > 0) return BitConverter.Int64BitsToDouble((long)(((ulong)exponent << 52) + (bits >> 11 & 0xFFFFFFFFFFFFF)));
+      if (exponent == -52 && bits >= 0x8000000000000058) return double.Epsilon;
+      return exponent <= -52 ? 0 : BitConverter.Int64BitsToDouble((long)(bits >> (12 - exponent)));
+    }
+
+    /// <summary>The value the .NET Framework reads for a number text that modern .NET accepts. Zero has no sign.</summary>
+    static double ReadNumber(string text) {
+      text = text.Trim();
+      var digits = new StringBuilder();
+      var scale = 0;
+      var point = false;
+      var at = text[0] == '-' || text[0] == '+' ? 1 : 0;
+      for (; at < text.Length; at++) {
+        var c = text[at];
+        if (c == '.') { point = true; continue; }
+        if (c < '0' || c > '9') break;
+        if (c == '0' && digits.Length == 0) { if (point) scale--; continue; }
+        if (!point) scale++;
+        digits.Append(c);
+      }
+      if (at < text.Length && (text[at] == 'e' || text[at] == 'E')) {
+        var down = text[at + 1] == '-';
+        var exponent = 0;
+        for (at += down || text[at + 1] == '+' ? 2 : 1; at < text.Length && text[at] >= '0' && text[at] <= '9'; at++)
+          exponent = Math.Min(exponent * 10 + text[at] - '0', 99999);
+        scale += down ? -exponent : exponent;
+      }
+      var value = ReadDigits(digits.ToString().TrimEnd('0'), scale);
+      return value != 0 && text[0] == '-' ? -value : value;
+    }
+
+    /// <summary>double.ToString("R"): 15 digits when the .NET Framework reads them back as the same value, else 17. Zero is "0".</summary>
+    internal static string Format(double value) { return Format(value, 15, 17, read => read == value); }
     /// <summary>float.ToString("R"): 7 digits when they read back as the same value, else 9. Zero is "0".</summary>
-    internal static string Format(float value) {
-      if (float.IsNaN(value)) return "NaN";
-      if (float.IsPositiveInfinity(value)) return "Infinity";
-      if (float.IsNegativeInfinity(value)) return "-Infinity";
+    internal static string Format(float value) { return Format(value, 7, 9, read => (float)read == value); }
+    static string Format(double value, int shorter, int longer, Func<double, bool> same) {
+      if (double.IsNaN(value)) return "NaN";
+      if (double.IsInfinity(value)) return value > 0 ? "Infinity" : "-Infinity";
       if (value == 0) return "0";
-      var shorter = value.ToString("G7", Invariant);
-      return float.Parse(shorter, Invariant) == value ? shorter : value.ToString("G9", Invariant);
+      int scale;
+      var digits = Digits(value, shorter, out scale);
+      var precision = shorter;
+      if (!same(value < 0 ? -ReadDigits(digits, scale) : ReadDigits(digits, scale))) digits = Digits(value, precision = longer, out scale);
+      return (value < 0 ? "-" : "") + General(digits, scale, precision);
+    }
+
+    // The value's decimal digits (0.digits * 10^scale), a half rounded away from zero; modern .NET rounds it to even.
+    static string Digits(double value, int precision, out int scale) {
+      var text = Math.Abs(value).ToString("E60", Invariant);
+      var mark = text.IndexOf('E');
+      scale = int.Parse(text.Substring(mark + 1), Invariant) + 1;
+      var digits = text.Remove(mark).Remove(1, 1);
+      var kept = ulong.Parse(digits.Substring(0, precision), Invariant);
+      if (digits[precision] >= '5') kept++;
+      var rounded = kept.ToString(Invariant);
+      if (rounded.Length > precision) scale++;
+      return rounded.Substring(0, precision);
+    }
+    static string General(string digits, int scale, int precision) {
+      digits = digits.TrimEnd('0');
+      if (scale > precision || scale < -3)
+        return digits.Substring(0, 1) + (digits.Length > 1 ? "." + digits.Substring(1) : "") + "E" + (scale > 0 ? "+" : "-") + Math.Abs(scale - 1).ToString("00", Invariant);
+      if (scale <= 0) return "0." + new string('0', -scale) + digits;
+      return digits.Length <= scale ? digits.PadRight(scale, '0') : digits.Insert(scale, ".");
     }
 
     // The .NET Framework reads only its own symbols for NaN and the infinities ("NaN", "Infinity", "-Infinity", after
@@ -171,17 +279,31 @@ namespace System.Web.Script.Serialization {
     static bool Symbol(string text) { var trimmed = text.Trim(); return trimmed == "NaN" || trimmed == "Infinity" || trimmed == "-Infinity"; }
     internal static bool TryParseDouble(string text, NumberStyles style, out double value) {
       if (!double.TryParse(text, style, Invariant, out value)) return false;
-      return (!double.IsNaN(value) && !double.IsInfinity(value)) || Symbol(text);
+      if (Symbol(text)) return true;
+      if (double.IsNaN(value) || double.IsInfinity(value)) return false;
+      value = ReadNumber(text);
+      return !double.IsInfinity(value);
     }
     internal static double ParseDouble(string text, NumberStyles style) {
       var value = double.Parse(text, style, Invariant);
-      if ((double.IsNaN(value) || double.IsInfinity(value)) && !Symbol(text)) throw new OverflowException("Value was either too large or too small for a Double.");
+      if (Symbol(text)) return value;
+      if (!double.IsNaN(value) && !double.IsInfinity(value)) value = ReadNumber(text);
+      if (double.IsNaN(value) || double.IsInfinity(value)) throw new OverflowException("Value was either too large or too small for a Double.");
       return value;
     }
     internal static float ParseSingle(string text, NumberStyles style) {
       var value = float.Parse(text, style, Invariant);
-      if ((float.IsNaN(value) || float.IsInfinity(value)) && !Symbol(text)) throw new OverflowException("Value was either too large or too small for a Single.");
+      if (Symbol(text)) return value;
+      if (!float.IsNaN(value)) value = (float)ReadNumber(text);
+      if (float.IsNaN(value) || float.IsInfinity(value)) throw new OverflowException("Value was either too large or too small for a Single.");
       return value;
+    }
+    /// <summary>decimal.Parse: zero keeps its sign unless the text is a zero without a decimal point.</summary>
+    internal static decimal ParseDecimal(string text, NumberStyles style) {
+      var value = decimal.Parse(text, style, Invariant);
+      if (value != 0 || text.IndexOf('-') < 0) return value;
+      var mantissa = text.Split('e', 'E')[0];
+      return new decimal(0, 0, 0, text.TrimStart()[0] == '-' && mantissa.IndexOfAny(".123456789".ToCharArray()) >= 0, (byte)(decimal.GetBits(value)[3] >> 16));
     }
 
     // ---- Guid parsing messages ---------------------------------------------------------------------------------------
@@ -189,27 +311,53 @@ namespace System.Web.Script.Serialization {
     const string GuidCharacters = "Guid string should only contain hexadecimal characters.";
     const string GuidDashes = "Dashes are in the wrong position for GUID parsing.";
     const string GuidUnrecognized = "Unrecognized Guid format.";
+    const string GuidDigits = "Could not find any recognizable digits.";
+    const string GuidPrefix = "Expected hex 0x in '{0}'.";
+    const string GuidComma = "Could not find a comma, or the length between the previous token and the comma was zero (i.e., '0x,'etc.).";
+    const string GuidBrace = "Could not find a brace, or the length between the previous token and the brace was zero (i.e., '0x,'etc.).";
+    const string GuidBraces = "Expected {0xdddddddd, etc}.";
     static bool Hex(string text) { foreach (var c in text) if (!Uri.IsHexDigit(c)) return false; return true; }
 
-    /// <summary>new Guid(text): the formats modern .NET reads, with the .NET Framework's message for the common errors.</summary>
+    /// <summary>new Guid(text): the formats modern .NET reads, with the .NET Framework's message for an error.</summary>
     internal static Guid ParseGuid(string text) {
       Guid value;
       if (Guid.TryParse(text, out value)) return value;
       var trimmed = text.Trim();
       if (trimmed.Length == 0) throw new FormatException(GuidUnrecognized);
-      if (trimmed.IndexOf('-') >= 0) {
-        var body = trimmed;
-        if (body[0] == '{' || body[0] == '(') {
-          if (body.Length != 38 || body[37] != (body[0] == '{' ? '}' : ')')) throw new FormatException(GuidLength);
-          body = body.Substring(1, 36);
-        } else if (body.Length != 36) throw new FormatException(GuidLength);
-        if (body[8] != '-' || body[13] != '-' || body[18] != '-' || body[23] != '-') throw new FormatException(GuidDashes);
-        throw new FormatException(GuidCharacters);
+      if (trimmed.IndexOf('-') >= 0) throw new FormatException(DashedGuidError(trimmed));
+      if (trimmed.IndexOf('{') >= 0) throw BracedGuidError(string.Concat(trimmed.Where(c => !char.IsWhiteSpace(c))));
+      throw new FormatException(trimmed.Length == 32 ? GuidCharacters : GuidLength);
+    }
+    static string DashedGuidError(string text) {
+      if (text[0] == '{' || text[0] == '(') {
+        if (text.Length != 38 || text[37] != (text[0] == '{' ? '}' : ')')) return GuidLength;
+        text = text.Substring(1, 36);
       }
-      if (trimmed.IndexOf('{') >= 0) throw new FormatException(GuidUnrecognized);
-      if (trimmed.Length != 32) throw new FormatException(GuidLength);
-      if (!Hex(trimmed)) throw new FormatException(GuidCharacters);
-      throw new FormatException(GuidUnrecognized);
+      if (text.Length != 36) return GuidLength;
+      if (text[8] != '-' || text[13] != '-' || text[18] != '-' || text[23] != '-') return GuidDashes;
+      var blocks = text.Split('-');
+      var invalid = Array.FindIndex(blocks, block => !Hex(block));
+      if (invalid >= 0 && !Uri.IsHexDigit(blocks[invalid][0])) return GuidDigits;
+      return invalid == 4 ? GuidLength : GuidCharacters;
+    }
+    // "{0xdddddddd,0xdddd,0xdddd,{0xdd,0xdd,0xdd,0xdd,0xdd,0xdd,0xdd,0xdd}}", read number by number up to the error.
+    static Exception BracedGuidError(string text) {
+      if (text[0] != '{') return new FormatException(GuidBraces);
+      var at = 1;
+      for (var number = 0; number < 11; number++) {
+        if (number == 3 && (at >= text.Length || text[at++] != '{')) return new FormatException(GuidBraces);
+        if (string.Compare(text, at, "0x", 0, 2, StringComparison.OrdinalIgnoreCase) != 0) return new FormatException(GuidPrefix);
+        var end = text.IndexOf(number == 10 ? '}' : ',', at + 2);
+        if (end <= at + 2) return new FormatException(number == 10 ? GuidBrace : GuidComma);
+        var digits = text.Substring(at + 2, end - at - 2);
+        if (!Uri.IsHexDigit(digits[0])) return new FormatException(GuidDigits);
+        if (!Hex(digits)) return new FormatException(GuidCharacters);
+        digits = digits.TrimStart('0');
+        if (digits.Length > 8) return new OverflowException("Value was either too large or too small for a UInt32.");
+        if (number > 2 && digits.Length > 2) return new FormatException("Value was either too large or too small for an unsigned byte.");
+        at = end + 1;
+      }
+      return new FormatException(at >= text.Length || text[at] != '}' ? "Could not find the ending brace." : "Additional non-parsable characters are at the end of the string.");
     }
   }
 
@@ -220,7 +368,7 @@ namespace System.Web.Script.Serialization {
     HashSet<object> inUse;
     public JsonWriter(JavaScriptSerializer serializer, StringBuilder output) { this.serializer = serializer; this.output = output; }
 
-    public void WriteValue(object value, int depth) {
+    public void WriteValue(object value, int depth, MemberInfo member = null) {
       if (++depth > serializer.RecursionLimit) throw new ArgumentException("RecursionLimit exceeded.");
       JavaScriptConverter converter;
       if (value != null && serializer.ConverterExistsForType(value.GetType(), out converter)) {
@@ -233,10 +381,10 @@ namespace System.Web.Script.Serialization {
         output.Append(serializer.Serialize(members));
         return;
       }
-      WriteValueInternal(value, depth);
+      WriteValueInternal(value, depth, member);
     }
 
-    void WriteValueInternal(object value, int depth) {
+    void WriteValueInternal(object value, int depth, MemberInfo member) {
       if (value == null || value is DBNull) { output.Append("null"); return; }
       var text = value as string;
       if (text != null) { WriteString(text); return; }
@@ -258,12 +406,15 @@ namespace System.Web.Script.Serialization {
       }
       if (type.IsEnum) {
         var underlying = Enum.GetUnderlyingType(type);
-        if (underlying == typeof(long) || underlying == typeof(ulong)) throw new InvalidOperationException("Enums based on System.Int64 or System.UInt64 are not JSON-serializable because JavaScript does not support the necessary precision.");
+        if (underlying == typeof(long) || underlying == typeof(ulong)) throw new InvalidOperationException((member == null ? "" : "Cannot serialize member '" + member.Name + "' on type '" + NetFx.FullName(member.ReflectedType) + "'. ") + "Enums based on System.Int64 or System.UInt64 are not JSON-serializable because JavaScript does not support the necessary precision.");
         output.Append(((Enum)value).ToString("D"));
         return;
       }
       if (inUse == null) inUse = new HashSet<object>(ReferenceEqualityComparer.Instance);
-      else if (inUse.Contains(value)) throw new InvalidOperationException("A circular reference was detected while serializing an object of type '" + NetFx.FullName(type) + "'.");
+      else if (inUse.Contains(value)) throw Circular(NetFx.FullName(type));
+      // Reflection objects refer back to themselves on the .NET Framework. On modern .NET one of their properties throws first.
+      if (value is Type) throw Circular("System.Reflection.RuntimeModule");
+      if (value is MethodBase) throw Circular("System.RuntimeType");
       inUse.Add(value);
       try {
         var dictionary = value as IDictionary;
@@ -277,12 +428,18 @@ namespace System.Web.Script.Serialization {
       }
     }
 
+    static InvalidOperationException Circular(string type) {
+      return new InvalidOperationException("A circular reference was detected while serializing an object of type '" + type + "'.");
+    }
+
     // A relative address is written escaped, as the .NET Framework's serialization form of a Uri is.
     static string UriText(Uri uri) {
       if (uri.IsAbsoluteUri) return uri.GetComponents(UriComponents.SerializationInfoString, UriFormat.UriEscaped);
 #pragma warning disable SYSLIB0013
-      return Uri.EscapeUriString(uri.OriginalString);
+      var escaped = Uri.EscapeUriString(uri.OriginalString);
 #pragma warning restore SYSLIB0013
+      // An escape the address already has stays as it is.
+      return Regex.Replace(escaped, "%25([0-9A-Fa-f]{2})", "%$1");
     }
 
     void WriteDate(DateTime value) {
@@ -333,10 +490,10 @@ namespace System.Web.Script.Serialization {
       output.Append('}');
     }
 
-    void WriteMember(string name, object value, int depth) {
+    void WriteMember(string name, object value, int depth, MemberInfo member = null) {
       WriteString(name);
       output.Append(':');
-      WriteValue(value, depth);
+      WriteValue(value, depth, member);
     }
 
     void WriteSequence(IEnumerable sequence, int depth) {
@@ -382,7 +539,7 @@ namespace System.Web.Script.Serialization {
       foreach (var field in Members.Fields(type)) {
         if (Members.Ignored(field)) continue;
         if (!first) output.Append(',');
-        WriteMember(field.Name, field.GetValue(value), depth);
+        WriteMember(field.Name, field.GetValue(value), depth, field);
         first = false;
       }
       foreach (var property in Members.Properties(type)) {
@@ -390,7 +547,7 @@ namespace System.Web.Script.Serialization {
         var getter = property.GetGetMethod();
         if (getter == null || getter.GetParameters().Length > 0) continue;
         if (!first) output.Append(',');
-        WriteMember(property.Name, getter.Invoke(value, null), depth);
+        WriteMember(property.Name, getter.Invoke(value, null), depth, property);
         first = false;
       }
       output.Append('}');
@@ -403,9 +560,18 @@ namespace System.Web.Script.Serialization {
     static readonly Dictionary<Type, FieldInfo[]> fields = new Dictionary<Type, FieldInfo[]>();
     static readonly Dictionary<Type, PropertyInfo[]> properties = new Dictionary<Type, PropertyInfo[]>();
 
+    // Classes whose properties modern .NET declares in another order than the .NET Framework.
+    static readonly Dictionary<Type, string[]> Declared = new Dictionary<Type, string[]> {
+      { typeof(Exception), new[] { "Message", "Data", "InnerException", "TargetSite", "StackTrace", "HelpLink", "Source", "HResult" } },
+      { typeof(UriBuilder), new[] { "Fragment", "Host", "Password", "Path", "Port", "Query", "Scheme", "Uri", "UserName" } },
+    };
+    static int Position(MemberInfo member) {
+      string[] names;
+      return Declared.TryGetValue(member.DeclaringType, out names) ? Array.IndexOf(names, member.Name) : 0;
+    }
     static int Depth(Type type, Type declaring) { var depth = 0; for (var t = type; t != null && t != declaring; t = t.BaseType) depth++; return depth; }
     static T[] Ordered<T>(Type type, IEnumerable<T> members) where T : MemberInfo {
-      return members.OrderBy(member => Depth(type, member.DeclaringType)).ThenBy(member => member.MetadataToken).ToArray();
+      return members.OrderBy(member => Depth(type, member.DeclaringType)).ThenBy(Position).ThenBy(member => member.MetadataToken).ToArray();
     }
     internal static FieldInfo[] Fields(Type type) {
       lock (fields) {
@@ -656,7 +822,8 @@ namespace System.Web.Script.Serialization {
       if (list != null) { converted = ConvertList(list, type, serializer); return; }
       if (type == null || value.GetType() == type) { converted = value; return; }
       if (Primitives.Handles(type)) { converted = Primitives.Convert(value, type); return; }
-      var converter = TypeDescriptor.GetConverter(type);
+      // Version has a converter on modern .NET only.
+      var converter = type == typeof(Version) ? new TypeConverter() : TypeDescriptor.GetConverter(type);
       if (converter.CanConvertFrom(value.GetType())) { converted = converter.ConvertFrom(null, CultureInfo.InvariantCulture, value); return; }
       if (converter.CanConvertFrom(typeof(string))) { converted = converter.ConvertFromInvariantString(Primitives.InvariantText(value)); return; }
       if (type.IsAssignableFrom(value.GetType())) { converted = value; return; }
@@ -853,7 +1020,7 @@ namespace System.Web.Script.Serialization {
       if (type.IsEnum) return EnumFromString(value, type);
       var text = value.Trim();
       if (type == typeof(bool)) {
-        try { return bool.Parse(text); } catch (FormatException error) { throw InvalidFormat(text, "Boolean", error); }
+        try { return bool.Parse(text); } catch (FormatException error) { throw InvalidFormat(value, "Boolean", error); }
       }
       if (type == typeof(char)) {
         var chars = value.Length > 1 ? text : value;
@@ -863,14 +1030,16 @@ namespace System.Web.Script.Serialization {
       }
       if (type == typeof(DateTime)) {
         if (text.Length == 0) return DateTime.MinValue;
-        try { return DateTime.Parse(text, DateTimeFormatInfo.InvariantInfo); } catch (FormatException error) { throw InvalidFormat(text, "DateTime", error); }
+        try { return DateTime.Parse(text, DateTimeFormatInfo.InvariantInfo); } catch (FormatException error) { throw InvalidFormat(value, "DateTime", error); }
       }
       if (type == typeof(DateTimeOffset)) {
         if (text.Length == 0) return DateTimeOffset.MinValue;
-        try { return DateTimeOffset.Parse(text, DateTimeFormatInfo.InvariantInfo); } catch (FormatException error) { throw InvalidFormat(text, "DateTimeOffset", error); }
+        try { return DateTimeOffset.Parse(text, DateTimeFormatInfo.InvariantInfo); } catch (FormatException error) { throw InvalidFormat(value, "DateTimeOffset", error); }
       }
       if (type == typeof(TimeSpan)) {
-        try { return TimeSpan.Parse(text, Invariant); } catch (FormatException error) { throw InvalidFormat(text, "TimeSpan", error); }
+        try { return TimeSpan.Parse(text, Invariant); }
+        catch (FormatException error) { throw InvalidFormat(value, "TimeSpan", error); }
+        catch (OverflowException) { throw new OverflowException("The TimeSpan could not be parsed because at least one of the numeric components is out of range or contains too many digits."); }
       }
       if (type == typeof(Guid)) return NetFx.ParseGuid(text);
       if (type == typeof(Uri)) return new Uri(value, UriKind.RelativeOrAbsolute);
@@ -910,7 +1079,7 @@ namespace System.Web.Script.Serialization {
         if (type == typeof(ushort)) return ushort.Parse(text, NumberStyles.Integer, Invariant);
         if (type == typeof(double)) return NetFx.ParseDouble(text, NumberStyles.Float);
         if (type == typeof(float)) return NetFx.ParseSingle(text, NumberStyles.Float);
-        return decimal.Parse(text, NumberStyles.Float, Invariant);
+        return NetFx.ParseDecimal(text, NumberStyles.Float);
       } catch (Exception error) {
         throw Invalid(text, type.Name, error);
       }

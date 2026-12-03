@@ -161,8 +161,9 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   because the workflow that started it included an infinite loop. ...", `LocalPluginDepth` for local callers) and the
   synchronous chain rolls back.
 - **Timeout.** A CLR invocation's deadline (`timeoutMs`, default and maximum 120 seconds, the native 2-minute limit)
-  includes its nested SDK calls and their plug-ins. Past it the step fails with 400 `0x80040224` and a
-  `System.TimeoutException` message naming the type (`LocalPluginTimeout`), as recorded natively.
+  starts when its host is ready to run plug-ins and includes its nested SDK calls and their plug-ins. Past it the step
+  fails with 400 `0x80040224` and a `System.TimeoutException` message naming the type (`LocalPluginTimeout`), as recorded
+  natively. A host that ends before it is ready answers 503 `LocalPluginHostUnavailable` with the reason it wrote.
 - **Faults.** An ordinary exception from `IPlugin.Execute` or a JavaScript step-id handler answers 400 `0x80040224` with
   its message. An `InvalidPluginExecutionException` answers `0x80040265` whatever code it authors. Its authored
   `errorCode`, or the SDK's default HRESULT `0x80131500`, is sent as the signed
@@ -477,30 +478,35 @@ distributed with the toolkit.
 The host is a small C# program. On Windows the .NET Framework 4 compiler builds it and it runs on the .NET Framework, as
 Dataverse runs plug-ins. On macOS and Linux a [.NET SDK](https://dot.net) 10 or later builds it and it runs on .NET 10
 or any later runtime: the original .NET Framework assembly and `Microsoft.Xrm.Sdk.dll` load unchanged. The SDK is found
-through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack,
-the WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`), `System.Configuration.ConfigurationManager`
-and `System.Runtime.Caching` from NuGet, and later builds run offline. Every host runs in UTC with the sandbox's en-US
-culture.
+through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack, the
+WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
+`System.Configuration.ConfigurationManager`, `System.Runtime.Caching`, `System.Runtime.Serialization.Formatters`,
+`System.CodeDom` and `System.Data.SqlClient` from NuGet, and later builds run offline. On Linux .NET also needs the ICU
+library (`libicu`, or `icu-libs` on Alpine): the host uses culture data, so it never runs in .NET's invariant
+globalization mode. Every host runs in UTC with the sandbox's en-US culture.
 
 A capability probe registered in a Dataverse environment showed that the sandbox runs plug-ins in full trust on the .NET
 Framework: `System.Web`, `BinaryFormatter`, code pages, `System.Drawing`, the file system, the registry and secondary
 `AppDomain`s all work there. On modern .NET the host supplies what modern .NET does not ship by itself, and answers as
 the sandbox does:
 
-| API                                                                                                    | On macOS and Linux                                                                                                                   |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `System.Web.Script.Serialization` (`JavaScriptSerializer`, converters, type resolvers, `ScriptIgnore`) | Paqvilo's `System.Web.Extensions`, built from source beside the host                                                                 |
-| `HttpRuntime.Cache` (`System.Web.Caching.Cache`), `HttpContext.Current`, `HttpRuntime.AppDomainAppId`  | Paqvilo's `System.Web`: an in-memory cache with expirations, priorities, dependencies and callbacks; the context and the id are null |
-| `System.Web.HttpUtility`                                                                               | .NET itself, forwarded by Paqvilo's `System.Web`                                                                                     |
-| `ConfigurationManager` (`System.Configuration`)                                                        | Microsoft's `System.Configuration.ConfigurationManager` package; `AppSettings` is empty, as in the sandbox                           |
-| `MemoryCache` (`System.Runtime.Caching`)                                                               | Microsoft's `System.Runtime.Caching` package                                                                                         |
-| `BinaryFormatter`                                                                                      | Microsoft's `System.Runtime.Serialization.Formatters` package, switched on                                                           |
-| `BasicHttpBinding`, `WSHttpBinding` and the other WCF HTTP bindings of a generated service client      | Microsoft's `System.ServiceModel.Http` package                                                                                       |
-| `SignedXml`, `EncryptedXml` and the CMS classes of `System.Security`                                   | Microsoft's packages, which the WCF client already brings                                                                            |
-| `ProtectedData` (`System.Security`)                                                                    | Paqvilo's `ProtectedData`: AES with a key kept per user in the temporary folder; its ciphertext is not DPAPI's                       |
-| Windows code pages (`Encoding.GetEncoding(1252)`, `"shift_jis"`) and UTF-7                             | The code pages provider of .NET, registered by the host; UTF-7 switched on                                                           |
-| `SqlConnection`, `SqlConnectionStringBuilder`, `SqlException` (`System.Data.SqlClient`)                | Microsoft's `System.Data.SqlClient` package                                                                                          |
-| `CodeDomProvider` (`System.CodeDom`)                                                                   | Microsoft's `System.CodeDom` package; compiling code is not supported on modern .NET                                                 |
+| API                                                                                                    | On macOS and Linux                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `System.Web.Script.Serialization` (`JavaScriptSerializer`, converters, type resolvers, `ScriptIgnore`) | Paqvilo's `System.Web.Extensions`, built from source beside the host                                                                                  |
+| `HttpRuntime.Cache` (`System.Web.Caching.Cache`), `HttpContext.Current`, `HttpRuntime.AppDomainAppId`  | Paqvilo's `System.Web`: an in-memory cache with expirations, priorities, dependencies and callbacks; the context and the id are null                  |
+| `System.Web.HttpUtility`                                                                               | Paqvilo's `System.Web`, with the .NET Framework's query strings and path encoding; .NET itself for the rest                                           |
+| `ConfigurationManager` (`System.Configuration`)                                                        | Microsoft's `System.Configuration.ConfigurationManager` package; `AppSettings` is empty, as in the sandbox                                            |
+| `MemoryCache` (`System.Runtime.Caching`)                                                               | Microsoft's `System.Runtime.Caching` package                                                                                                          |
+| `BinaryFormatter`                                                                                      | Microsoft's `System.Runtime.Serialization.Formatters` package, switched on                                                                            |
+| `BasicHttpBinding`, `WSHttpBinding` and the other WCF HTTP bindings of a generated service client      | Microsoft's `System.ServiceModel.Http` package                                                                                                        |
+| `SignedXml`, `EncryptedXml` and the CMS classes of `System.Security`                                   | Microsoft's packages, which the WCF client already brings, through Paqvilo's `System.Security`                                                        |
+| `ProtectedData` and `ProtectedMemory` (`System.Security`)                                              | Paqvilo's own: AES, with a key in a private folder of the user (`paqvilo/protecteddata` in the local application data) or, for memory, of the process |
+| Windows code pages (`Encoding.GetEncoding(1252)`, `"shift_jis"`) and UTF-7                             | The code pages provider of .NET, registered by the host; UTF-7 switched on                                                                            |
+| `SqlConnection`, `SqlConnectionStringBuilder`, `SqlException` (`System.Data.SqlClient`)                | Microsoft's `System.Data.SqlClient` package                                                                                                           |
+| `CodeDomProvider` (`System.CodeDom`)                                                                   | Microsoft's `System.CodeDom` package; compiling code is not supported on modern .NET                                                                  |
+
+A plug-in's own copy of an assembly the host supplies is not loaded: its .NET Framework build only forwards to the
+framework. Its other dependencies are, unless modern .NET has an assembly of that name.
 
 Paqvilo's `JavaScriptSerializer` reproduces the .NET Framework 4.8 serializer: the JSON it writes and reads (`\/Date(…)\/`
 dates, `"R"` numbers, the characters it escapes, single-quoted strings and unquoted names), member order, conversions to
@@ -518,7 +524,8 @@ local data maps to another culture keeps the local answer.
 What a plug-in still sees differently on modern .NET:
 
 - **Not available:** `System.Drawing` images (GDI+ is Windows-only), secondary `AppDomain`s,
-  `NetDataContractSerializer`, the Windows registry and compiling code with `CodeDomProvider`.
+  `NetDataContractSerializer`, the Windows registry, compiling code with `CodeDomProvider`,
+  `AppDomainSetup.ConfigurationFile` and the 192 and 256-bit blocks of `RijndaelManaged` (modern .NET has AES's 128 only).
 - **Number formatting of `double` and `float`:** modern .NET writes the shortest text that reads back
   (`0.3333333333333333`, where the sandbox writes `0.333333333333333`), rounds the exact binary value (`(-0.125).ToString("N2")`
   is `-0.12`, `-0.13` in the sandbox) and keeps the sign of negative zero (`-0`). `decimal` formats as in the sandbox.
@@ -531,7 +538,10 @@ What a plug-in still sees differently on modern .NET:
   `Parameter name:` line. A plug-in that shows `exception.Message` shows the modern text.
 - **Environment:** `Encoding.Default` (and `WebClient.Encoding`) is UTF-8, not Windows-1252; time zones use IANA data
   (`FindSystemTimeZoneById` also accepts IANA ids, and display names differ); the Unicode tables are newer;
-  `ProtectedData` output cannot be read in the sandbox or the reverse.
+  `ProtectedData` output cannot be read in the sandbox or the reverse, and `ProtectedMemory` only by the process that
+  protected it, whatever the scope. A truncated `ProtectedData` blob can raise another error text than DPAPI's.
+- **Cultures:** after a plug-in calls `CultureInfo.ClearCachedData()`, the rest of that execution formats with the local
+  culture data; the next execution has the sandbox's again.
 
 Run such plug-ins, and [debugging](#debug-original-c-in-vs-code), on Windows. The Windows host targets .NET Framework 4.7.2,
 as the sandbox worker does: HTTPS calls use the operating system's TLS versions (`SecurityProtocol` is `SystemDefault`).

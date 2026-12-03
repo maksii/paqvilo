@@ -587,14 +587,14 @@ function offlineProfileItems(node) {
     })
     .filter((item) => item.entity);
 }
-// <FieldPermissions><FieldPermission entityname attributelogicalname canread cancreate canupdate canreadunmasked /> (4 Allowed, 0 Not Allowed).
+// <FieldPermissions><FieldPermission entityname attributelogicalname (an export writes AttributeName) canread cancreate canupdate canreadunmasked /> (4 Allowed, 0 Not Allowed).
 function fieldPermissionsOf(node) {
   const number = (text) => (text === undefined ? 0 : Number(text) || 0);
   return descendantsNamed(node, 'fieldpermission')
     .map((item) => ({
       id: guid(value(item, 'fieldpermissionid')),
       entity: String(value(item, 'entityname') ?? '').toLowerCase(),
-      attribute: String(value(item, 'attributelogicalname') ?? '').toLowerCase(),
+      attribute: String(value(item, 'attributelogicalname', 'AttributeName') ?? '').toLowerCase(),
       canread: number(value(item, 'canread')),
       cancreate: number(value(item, 'cancreate')),
       canupdate: number(value(item, 'canupdate')),

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import chokidar from 'chokidar';
+import { watchOptions } from '../watch-options.mjs';
 import { loadProjectConfig } from '../../mirage/lib/project-config.mjs';
 import { solutionWatchFilter } from '../../mirage/lib/solution-roots.mjs';
 import { standaloneMirageConfiguration } from '../standalone-mirage.mjs';
@@ -597,15 +598,18 @@ export async function closeModelDrivenResources(steps, onError) {
       let watchedLayers = new Set(
         imported.layers.filter((layer) => layer.type === 'directory').map((layer) => layer.dir),
       );
-      watcher = chokidar.watch([...sourceRoots, ...mapFiles], {
-        ignoreInitial: true,
-        ignored: (candidate, stats) => {
-          const resolved = path.resolve(candidate);
-          return mapFiles.some((mapFile) => resolved === mapFile || mapFile.startsWith(resolved + path.sep))
-            ? false
-            : ignoredSource(candidate, stats);
-        },
-      });
+      watcher = chokidar.watch(
+        [...sourceRoots, ...mapFiles],
+        watchOptions([...sourceRoots, ...mapFiles], {
+          ignoreInitial: true,
+          ignored: (candidate, stats) => {
+            const resolved = path.resolve(candidate);
+            return mapFiles.some((mapFile) => resolved === mapFile || mapFile.startsWith(resolved + path.sep))
+              ? false
+              : ignoredSource(candidate, stats);
+          },
+        }),
+      );
       watcher.on('error', onError);
       await startupWait(waitForWatcherReady(watcher));
       const saved = new Set(),

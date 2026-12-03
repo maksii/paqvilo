@@ -40,7 +40,7 @@ client packages), the NuGet SDK gates and plug-in projects, and the Python requi
   audit](../CONTRIBUTING.md#dependency-audit).
 - **PCF peers.** pcf-scripts declares TypeScript 4/5 and ESLint 8/9 peers, which cap the PCF examples' TypeScript and
   ESLint versions. Installs do not bypass peer validation. The PCF projects override `applicationinsights`,
-  `@opentelemetry/instrumentation-http` and `minimatch` to remove inherited advisories.
+  `@opentelemetry/instrumentation-http`, `minimatch` and `ws` to remove inherited advisories.
 - **TypeScript 7** removes the compiler library API that typescript-eslint and eslint-plugin-sonarjs load. Both cap
   TypeScript below 6.1 (a peer range and a direct dependency), so the root stays on TypeScript 6 until both accept 7;
   Dependabot ignores TypeScript major updates. Repository code does not load the compiler as a library: tests

@@ -166,7 +166,8 @@ local build as hosted sites serve it after `pac pages upload-code-site` (hosted 
   `lib/code-site.mjs`) answers 404 with the platform's plain Page Not Found document. Online, some of these requests
   got an 86-byte body without a content type instead.
 - Every build folder is a web page under its parent folder's page, with the Home page's template and an empty copy:
-  `/assets` redirects to `/assets/`, which renders that page without the app.
+  `/assets` redirects to `/assets/`, which renders that page without the app. A build file follows the access rules of
+  its folder's page, as a web file does.
 - Build files, the landing page's own address and other HTML files are raw web files: no portal shell and no client
   context. Paths are case-insensitive.
 - Every file is `inline` with its file name. `.js` and `.css` are `charset=utf-8` types; `.js`, `.css`, `.svg`,

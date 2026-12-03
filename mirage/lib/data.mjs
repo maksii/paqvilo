@@ -36,6 +36,7 @@ import {
   duplicateAlternateKey,
 } from './alternate-key-values.mjs';
 import { assertElasticRecord, isElastic, samePartition, recordKey } from './dataverse-elastic.mjs';
+import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
 import { customerAddressColumns, relationshipsOf, standardFields, standardTableDef } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ownershipOf, traceDecision } from './dataverse-security.mjs';
@@ -245,22 +246,28 @@ function collectLaneTableChanges(base, next, table, changes) {
   const before = base.tables?.[table] ?? [],
     after = next.tables?.[table] ?? [];
   if (before === after) return;
-  const idColumn = next.mappings?.[table]?.idColumn ?? base.mappings?.[table]?.idColumn ?? `${table}id`,
-    key = (row) => String(row?.[idColumn] ?? '').toLowerCase(),
-    old = new Map([...before].map((row) => [key(row), row])),
+  const mapping = next.mappings?.[table] ?? base.mappings?.[table],
+    idColumn = mapping?.idColumn ?? `${table}id`,
+    elastic = isElastic(mapping),
+    // An elastic row is its id within its (case-sensitive) partition.
+    keyOf = (row) => {
+      const id = String(row?.[idColumn] ?? '').toLowerCase();
+      return elastic ? JSON.stringify([id, row?.partitionid ?? null]) : id;
+    },
+    old = new Map([...before].map((row) => [keyOf(row), row])),
     seen = new Set();
   for (const row of after) {
-    const id = key(row),
-      previous = old.get(id);
-    seen.add(id);
-    collectLaneRowChange(table, idColumn, id, row, previous, changes);
+    const key = keyOf(row),
+      previous = old.get(key);
+    seen.add(key);
+    collectLaneRowChange({ table, keyOf, key }, row, previous, changes);
   }
-  for (const [id, row] of old) if (!seen.has(id)) changes.push({ table, idColumn, remove: row[idColumn] });
+  for (const key of old.keys()) if (!seen.has(key)) changes.push({ table, keyOf, key, remove: true });
 }
 
-function collectLaneRowChange(table, idColumn, id, row, previous, changes) {
+function collectLaneRowChange(address, row, previous, changes) {
   if (!previous) {
-    changes.push({ table, idColumn, create: cloneStateData(row) });
+    changes.push({ ...address, create: cloneStateData(row) });
     return;
   }
   if (isDeepStrictEqual({ ...previous }, { ...row })) return;
@@ -268,25 +275,23 @@ function collectLaneRowChange(table, idColumn, id, row, previous, changes) {
   for (const [column, value] of Object.entries(row))
     if (!isDeepStrictEqual(previous[column], value)) set[column] = cloneStateData(value);
   const unset = Object.keys(previous).filter((column) => !Object.hasOwn(row, column));
-  changes.push({ table, idColumn, id: row[idColumn], set, unset });
+  changes.push({ ...address, set, unset });
 }
 // Applies a read lane's row changes onto the store's current state, inside the lane's own commit transaction.
 function applyLaneChanges(store, changes, committed) {
-  const state = store.state,
-    find = (rows, idColumn, id) =>
-      rows.findIndex((row) => String(row?.[idColumn] ?? '').toLowerCase() === String(id ?? '').toLowerCase());
+  const state = store.state;
   for (const change of changes) {
-    const rows = (state.tables[change.table] ??= []);
-    applyLaneChange(store, change, rows, find);
+    state.tables[change.table] ??= [];
+    applyLaneChange(store, change, state.tables[change.table]);
   }
   if (Number.isFinite(committed?.rowVersion))
     state.rowVersion = Math.max(Number(state.rowVersion) || 0, committed.rowVersion);
   store.rowIndexes = null;
 }
 
-function applyLaneChange(store, change, rows, find) {
+function applyLaneChange(store, change, rows) {
+  const index = rows.findIndex((row) => change.keyOf(row) === change.key);
   if (change.create) {
-    const index = find(rows, change.idColumn, change.create[change.idColumn]);
     if (index < 0) store.insertRow(change.table, rows, change.create);
     else {
       for (const column of Object.keys(rows[index])) delete rows[index][column];
@@ -294,12 +299,11 @@ function applyLaneChange(store, change, rows, find) {
     }
     return;
   }
-  if (change.remove !== undefined) {
-    const index = find(rows, change.idColumn, change.remove);
+  if (change.remove) {
     if (index >= 0) store.removeRow(change.table, rows, index);
     return;
   }
-  const row = rows[find(rows, change.idColumn, change.id)];
+  const row = rows[index];
   if (!row) return;
   Object.assign(row, change.set);
   for (const column of change.unset) delete row[column];
@@ -921,8 +925,15 @@ export function keysetPage(
     return compareSortKeys(a.pk, b.pk, collation) || a.index - b.index;
   };
   const afterId = cursor !== null && typeof cursor === 'object' ? cursor.id : cursor;
+  const cursorRow = () => keyed.find((entry) => equal(entry.row[mapping.idColumn], afterId));
   const saved = cursor?.values
-    ? specs.map((spec) => cursorValue(cursor.values, spec.path, definition(spec.path), mapping))
+    ? specs.map((spec) => {
+        const value = cursorValue(cursor.values, spec.path, definition(spec.path), mapping, lookupName);
+        // A cookie without the marker of an empty text (encodeSkipToken) reads as null; the cursor row, while it is there,
+        // tells which one it was.
+        const row = value === null ? cursorRow()?.row : null;
+        return row && valueOf(row, spec.path) === '' ? '' : value;
+      })
     : null;
   // The saved tuple stands in for the cursor row; index Infinity puts that row itself (same key and id) before it.
   const last =
@@ -934,7 +945,7 @@ export function keysetPage(
           ),
           pk: makeSortKey(afterId, { definition: { dataverseType: 'primarykey' } }),
         }
-      : keyed.find((entry) => equal(entry.row[mapping.idColumn], afterId));
+      : cursorRow();
   if (!last) return null;
   // The `limit` smallest rows after `last`, through a bounded max-heap: O(n log limit), not a full sort.
   const heap = [];
@@ -993,24 +1004,30 @@ function cursorText(value) {
  */
 // ponytail: multi-segment paths, multi-select choices, untyped columns and lookups without a single N:1 target fall
 // back to the cursor row; a typed cursor per path kind is the upgrade.
-function cursorValue(values, path, definition, mapping) {
+function cursorValue(values, path, definition, mapping, lookupName) {
   const name = path.join('/');
   if (path.length !== 1 || !own(values, name)) return undefined;
   const text = values[name];
+  if (text?.empty) return '';
   if (text === '' || text == null) return null;
   const kind = fieldKind(definition);
   if (['integer', 'number', 'decimal', 'money', 'double'].includes(kind))
     return decimalParts(text) ? parseNumericLiteral(text) : undefined;
   if (kind === 'boolean') return text === 'true' || text === '1';
   if (kind === 'choice') return Number.isFinite(Number(text)) ? Number(text) : undefined;
-  if (kind === 'lookup') {
-    // A bare _x_value path reads the lookup id (columnValue); the lookup column itself sorts by the target's name.
-    if (/^_.+_value$/.test(name)) return text;
-    const rel = Object.values(mapping.relationships ?? {}).find((item) => item?.many === false && item.from === name);
-    return rel?.entity ? { id: text, logical_name: rel.entity } : undefined;
-  }
+  if (kind === 'lookup') return cursorLookup(text, name, mapping, lookupName);
   if (['string', 'datetime', 'primarykey', 'guid'].includes(kind)) return text;
   return undefined;
+}
+function cursorLookup(text, name, mapping, lookupName) {
+  // A bare _x_value path reads the lookup id (columnValue); the lookup column itself sorts by the target's name.
+  if (/^_.+_value$/.test(name)) return text;
+  const targets = Object.values(mapping.relationships ?? {}).filter(
+    (item) => item?.many === false && item.from === name,
+  );
+  // A polymorphic lookup's id names no table, and a target that is gone has no name to sort by.
+  const reference = targets.length === 1 && targets[0].entity ? { id: text, logical_name: targets[0].entity } : null;
+  return reference && (!lookupName || lookupName(reference) != null) ? reference : undefined;
 }
 /** Small non-resolving XML parser: external entities and doctypes are rejected. */
 export function parseFetchXml(source) {
@@ -2991,6 +3008,7 @@ export class DataStore {
     const primary = key?.[mapping.idColumn] ?? id;
     const partition = key?.partitionid ?? options.partitionId ?? null;
     const column = mapping.idColumn,
+      indexName = options.scoped ? 'elasticRowUid' : 'elasticRowKey',
       lookup = elasticKeyOf(primary, partition),
       scan = () => {
         countWork(this, 'rowsVisited', rows.length);
@@ -3001,10 +3019,12 @@ export class DataStore {
     const positions =
       lookup === undefined
         ? scan()
-        : this.indexedPositions(rows, `elasticRowKey\u0000${column}`, {
+        : // Scoped (uniqueness checks) as in rowPositions: rebuilt per transaction, so it never answers a stale miss.
+          this.indexedPositions(rows, `${indexName}\u0000${column}`, {
             keyOf: (row) => elasticKeyOf(row?.[column], row?.partitionid),
             key: lookup,
             scan,
+            scoped: options.scoped === true,
           });
     return positions[0] ?? -1;
   }
@@ -4170,9 +4190,9 @@ export class DataStore {
       allowed,
     });
   }
-  rows(entity, identity = {}, subset) {
+  /** `memo`: the permission memo of the query these rows belong to (queryContext), which may read many small subsets. */
+  rows(entity, identity = {}, subset, memo = this.permissionMemo({ portalRead: true })) {
     const m = this.resolveMapping(entity);
-    const memo = this.permissionMemo({ portalRead: true });
     const rows = subset ?? this.tableRows(m.logicalName);
     const kept = this.permittedRows(m, rows, identity, memo);
     this.traceFiltered(m.logicalName, identity, rows, kept.length, memo);
@@ -4550,7 +4570,8 @@ export class DataStore {
     const name = lookup ? lookup[1] : attribute;
     const find = (fields) =>
       fields && typeof fields === 'object'
-        ? (fields[name] ?? fields[Object.keys(fields).find((key) => key.toLowerCase() === name.toLowerCase())])
+        ? (ownMember(fields, name) ??
+          fields[Object.keys(fields).find((key) => key.toLowerCase() === name.toLowerCase())])
         : undefined;
     let mapping;
     try {
@@ -4559,7 +4580,8 @@ export class DataStore {
       mapping = null;
     }
     const external = typeof metadata === 'function' ? metadata(mapping?.logicalName ?? logical) : null;
-    return find(external) ?? find(mapping?.fields) ?? find(mapping?.fieldMetadata);
+    const field = find(external) ?? find(mapping?.fields) ?? find(mapping?.fieldMetadata);
+    return withEditedOptions(mapping, name.toLowerCase(), field, () => editedChoices(this.state));
   }
   /** Solution sources can omit lookup display columns or identify them through AttributeOf. */
   fetchLookupDisplayField(mapping, attribute, metadata) {
@@ -4583,7 +4605,11 @@ export class DataStore {
     }
     const definition = this.fieldDefinition(mapping.logicalName, column, metadata);
     const related = relationships.filter((rel) => rel?.many === false && rel.from === column && !rel.intersect);
-    if (column === mapping.idColumn || (fieldKind(definition) !== 'lookup' && !related.length)) return null;
+    // Without a definition or a relationship, a typed stored value identifies the lookup, as in webapi-format.mjs.
+    const storedLookup = () =>
+      !definition && this.tableRows(mapping.logicalName).some((row) => columnValue(row, column)?.logical_name);
+    if (column === mapping.idColumn || (fieldKind(definition) !== 'lookup' && !related.length && !storedLookup()))
+      return null;
     const targets = [].concat(
       definition?.targets ?? [],
       definition?.target ?? [],
@@ -4591,9 +4617,8 @@ export class DataStore {
     );
     return { column, targets: [...new Set(targets)] };
   }
-  currentLookupDisplay(row, logical, { column, targets }, identity) {
-    const visible = (name, source) =>
-      this.portalAuthorization?.maskRow(identity, name, source, { portalRequest: true }) ?? source;
+  /** `visible(logical, row)`: the row as the reader of the query receives it (portal-authorization.mjs rowReader). */
+  currentLookupDisplay(row, logical, { column, targets }, visible) {
     const source = visible(logical, row);
     const reference = columnValue(source, column);
     const id = scalar(reference);
@@ -4789,14 +4814,22 @@ export class DataStore {
       for (let index = 0; index < paged.length; index++) if (paged.id(index)) out.push(paged.raw(index));
       return out;
     };
+    // One permission memo per query: a lookup followed row by row reads one-row subsets, and each would index the parent
+    // tables of a Parent-scope permission again.
+    const permissionMemos = new Map();
+    const permissionMemo = (portalRead) => {
+      if (!permissionMemos.has(portalRead)) permissionMemos.set(portalRead, this.permissionMemo({ portalRead }));
+      return permissionMemos.get(portalRead);
+    };
     const visibleRows = (name, subset) => {
       const source = subset ?? sourceRows(name),
         paged = pagedRecordsOf(source);
       // Query filters, calculations and masks are read-only. Decode private
       // values directly instead of retaining a mutable facade for every row.
       // Public rows() and custom authorization hooks keep stored-row semantics.
-      if (!paged || this.allowed !== DataStore.prototype.allowed) return this.rows(name, identity, source);
-      const memo = this.permissionMemo({ portalRead: options.portalRequest === true });
+      if (!paged || this.allowed !== DataStore.prototype.allowed)
+        return this.rows(name, identity, source, permissionMemo(true));
+      const memo = permissionMemo(options.portalRequest === true);
       let unrestricted = identity.admin || this.state.settings.permissionMode === 'permissive';
       if (!unrestricted && paged.present) {
         const rules = memo.rules(name, 'read', identity);
@@ -4874,44 +4907,49 @@ export class DataStore {
     };
     const names = new Map(),
       requestedNames = new Map();
-    /* NOSONAR: single-pass routine, splitting it would change shared state */ const lookupName = (reference) => {
-      if (!reference) return undefined;
-      if (reference.name != null) return reference.name;
-      const logical = reference.logical_name ?? reference.logicalName;
-      if (!logical) return undefined;
-      let mapping;
-      try {
-        mapping = this.resolveMapping(logical);
-      } catch {
-        return undefined;
-      }
-      const rows = sourceRows(mapping.logicalName),
-        stored = pagedRecordsOf(rows);
-      const identifier = key(reference.id);
-      if (identifier == null) return undefined;
-      const positions = stored?.primaryPositions(mapping.idColumn, identifier);
-      if (positions !== undefined && positions !== null) {
+    const currentName = (mapping, identifier) => {
+      const logical = mapping.logicalName;
+      if (!requestedNames.has(logical)) requestedNames.set(logical, new Map());
+      const namesOf = requestedNames.get(logical);
+      if (namesOf.has(identifier)) return namesOf.get(identifier);
+      const rows = sourceRows(logical);
+      const positions = pagedRecordsOf(rows)?.primaryPositions(mapping.idColumn, identifier);
+      const found = positions
+        ? positions.slice(-1).map((position) => rows[position])
+        : this.primaryKeySubset(mapping, [identifier], { portalRequest: portalSource });
+      if (found) {
         // The ordinary index retains the last duplicate's label. Cache only
         // requested IDs; label formatting must not decode a complete target.
-        let namesOf = requestedNames.get(mapping.logicalName);
-        if (!namesOf) {
-          namesOf = new Map();
-          requestedNames.set(mapping.logicalName, namesOf);
-        }
-        const id = identifier;
-        if (!namesOf.has(id))
-          namesOf.set(id, positions.length ? primaryNameValue(mapping, rows[positions.at(-1)]) : undefined);
-        return namesOf.get(id);
+        namesOf.set(identifier, found.length ? primaryNameValue(mapping, found.at(-1)) : undefined);
+        return namesOf.get(identifier);
       }
-      if (!names.has(mapping.logicalName)) {
+      if (!names.has(logical)) {
         const index = new Map();
         for (const row of rows) {
           const id = key(row[mapping.idColumn]);
           if (id != null) index.set(id, primaryNameValue(mapping, row));
         }
-        names.set(mapping.logicalName, index);
+        names.set(logical, index);
       }
-      return names.get(mapping.logicalName).get(key(reference.id));
+      return names.get(logical).get(identifier);
+    };
+    // The name a lookup's target has now; the name stored with the reference (which a rename leaves behind) stands in for
+    // a target that is gone or unknown.
+    const lookupName = (reference) => {
+      if (!reference) return undefined;
+      const saved = reference.name ?? undefined,
+        logical = reference.logical_name ?? reference.logicalName,
+        identifier = key(reference.id);
+      if (!logical || identifier == null) return saved;
+      let mapping;
+      try {
+        mapping = this.resolveMapping(logical);
+      } catch {
+        return saved;
+      }
+      // A reference to an elastic row carries no partition, so its id alone cannot pick the row.
+      if (saved !== undefined && isElastic(mapping)) return saved;
+      return currentName(mapping, identifier) ?? saved;
     };
     return {
       dialect: options.dialect ?? 'extended',
@@ -5715,6 +5753,7 @@ export class DataStore {
                       name: spec.path.join('/'),
                       first: cursorText(sortOptions.valueOf(rows[0], spec.path)),
                       last: cursorText(sortOptions.valueOf(rows.at(-1), spec.path)),
+                      ...(sortOptions.valueOf(rows.at(-1), spec.path) === '' ? { lastEmpty: true } : {}),
                     })),
                   }
                 : {}),
@@ -6559,12 +6598,20 @@ export class DataStore {
           );
         continue;
       }
-      row[key] = coerceValue(mapping.logicalName, key, value, definition, {
+      row[key] = coerceValue(mapping.logicalName, key, value, this.choiceDefinition(definition), {
         ...options,
         numericLexeme: options.odataNumberLexemes?.[key],
       });
     }
     return row;
+  }
+  /** A choice column the metadata API created keeps its options in its column facts or in a global choice. */
+  choiceDefinition(definition) {
+    const custom = definition.columnMetadata?.isManaged === false && definition.columnMetadata.isCustomizable === true;
+    if (!['choice', 'multichoice'].includes(fieldKind(definition)) || (definition.options && !custom))
+      return definition;
+    const options = columnOptions(this, definition);
+    return options ? { ...definition, options } : definition;
   }
   /** Separate deep-insert payloads and collection binds from scalar columns. */
   splitDeepInsert(mapping, data, identity = {}) {
@@ -6590,6 +6637,7 @@ export class DataStore {
         continue;
       }
       const rel = relationships[key];
+      assertRelatedRecords(mapping, key, rel, value);
       if (rel && value && typeof value === 'object' && !(own(value, 'id') && own(value, 'logical_name'))) {
         nested.push({ navigation: key, rel, value });
         continue;
@@ -6701,7 +6749,7 @@ export class DataStore {
     const assertUniqueIdentity = () => {
       if (
         isElastic(m)
-          ? rows.some((r) => equal(r[m.idColumn], row[m.idColumn]) && samePartition(r.partitionid, row.partitionid))
+          ? this.rowIndex(m, rows, row[m.idColumn], { partitionId: row.partitionid, scoped: true }) >= 0
           : this.rowPositions(m, rows, row[m.idColumn], { scoped: true }).length > 0
       )
         throw new DataError('A record with matching key values already exists.', 412, 'DuplicateRecord', {
@@ -6858,6 +6906,8 @@ export class DataStore {
     for (const [name, value] of Object.entries(systemColumns ?? {}))
       if (!own(input, name) && isDeepStrictEqual(bindingInput[name], value) && isDeepStrictEqual(row[name], value))
         delete bindingInput[name];
+    // The lookup a single-valued deep insert set is an association like a bound one.
+    for (const { rel } of nested) if (rel.many === false) bindingInput[rel.from] = row[rel.from];
     this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation);
     // Deep insert/bind into collection-valued navigation properties.
     for (const item of nested.filter((entry) => entry.rel.many !== false)) {
@@ -6992,6 +7042,9 @@ export class DataStore {
     this.traceRecord(m.logicalName, rows[index][m.idColumn]);
     this.assertPrecondition(m, rows[index], options);
     this.assertAllowed(m.logicalName, 'update', rows[index], identity);
+    const relationships = this.relationshipsFor(m, identity);
+    for (const [name, value] of Object.entries(data))
+      if (own(relationships, name)) assertRelatedRecords(m, name, relationships[name], value, { update: true });
     const changes = this.normalizeRecord(m, data, identity);
     if (isElastic(m) && own(changes, 'partitionid') && !samePartition(changes.partitionid, rows[index].partitionid))
       throw new DataError('The partitionid value of an elastic table row cannot be changed.', 400, 'InvalidRequest');
@@ -7449,14 +7502,14 @@ export class DataStore {
     const target = scalar(field(row, reference.targetColumn ?? mapping.idColumn));
     if (target == null) return;
     const candidates = this.state.tables[reference.entity] ?? [];
-    countWork(this, 'rowsVisited', candidates.length);
-    const children = candidates.filter((child) => {
-      const value = field(child, reference.column);
-      if (value && typeof value === 'object' && value.logical_name && value.logical_name !== mapping.logicalName)
-        return false;
-      if (reference.polymorphic && !value?.logical_name) return false;
-      return equal(scalar(value), target);
-    });
+    const children = this.referencingPositions(deleting, reference.entity, reference.column, target)
+      .map((position) => candidates[position])
+      .filter((child) => {
+        const value = field(child, reference.column);
+        if (value && typeof value === 'object' && value.logical_name && value.logical_name !== mapping.logicalName)
+          return false;
+        return !reference.polymorphic || Boolean(value?.logical_name);
+      });
     if (!children.length) return;
     const behaviour = configured ?? 'RemoveLink';
     if (configured == null) this.noteCascadeDefault(mapping.logicalName, reference);
@@ -7492,7 +7545,7 @@ export class DataStore {
   }
   *deleteChildRowSteps(childMapping, child, reference, behaviour, identity, deleting, options) {
     const rows = this.state.tables[reference.entity];
-    const index = this.rowPositions(childMapping, rows, child[childMapping.idColumn])[0] ?? -1;
+    const index = this.rowIndex(childMapping, rows, recordKey(childMapping, child));
     if (index < 0) return;
     if (behaviour === 'Cascade') {
       yield* this.deleteRowSteps(childMapping, rows[index], identity, deleting, {
@@ -7512,9 +7565,9 @@ export class DataStore {
         .filter((rel) => rel?.intersect?.entity)
         .map((rel) => [owner, rel]),
     );
-    for (const [owner, rel] of graph.intersects) this.deleteIntersectEdges(mapping, row, owner, rel);
+    for (const [owner, rel] of graph.intersects) this.deleteIntersectEdges(mapping, row, owner, rel, deleting);
   }
-  deleteIntersectEdges(mapping, row, owner, relationship) {
+  deleteIntersectEdges(mapping, row, owner, relationship, deleting) {
     if (!this.state.tables[relationship.intersect.entity]?.length) return;
     const sides = [];
     if (owner === mapping.logicalName) sides.push([relationship.intersect.from, scalar(field(row, relationship.from))]);
@@ -7522,12 +7575,41 @@ export class DataStore {
       sides.push([relationship.intersect.to, scalar(field(row, relationship.to))]);
     for (const [column, value] of sides) {
       if (value == null) continue;
-      const edges = this.state.tables[relationship.intersect.entity];
-      countWork(this, 'rowsVisited', edges.length);
-      for (let index = edges.length - 1; index >= 0; index--)
-        if (equal(scalar(field(edges[index], column)), value))
-          this.removeRow(relationship.intersect.entity, edges, index);
+      const { entity } = relationship.intersect;
+      for (const index of this.referencingPositions(deleting, entity, column, value).toReversed())
+        this.removeRow(entity, this.state.tables[entity], index);
     }
+  }
+  /**
+   * Ascending positions of the rows of `table` whose `column` holds `value`, for one delete operation (`scope`, see
+   * relationshipGraph). The first lookup of a column scans the table; a cascade that asks again for its next row is
+   * answered by an index built then, so the operation reads the table at most twice.
+   */
+  referencingPositions(scope, table, column, value) {
+    const rows = this.state.tables[table] ?? [],
+      valueOf = (row) => scalar(field(row, column)),
+      scan = () => {
+        countWork(this, 'rowsVisited', rows.length);
+        return rows.flatMap((row, index) => (equal(valueOf(row), value) ? [index] : []));
+      };
+    const graph = this.relationshipGraph(scope),
+      name = `reference\u0000${column}`,
+      lookup = `${table}\u0000${column}`;
+    if (!graph.lookups.has(lookup)) {
+      graph.lookups.add(lookup);
+      // An index left by an earlier operation may miss rows edited in place since.
+      this.dropRowKeyIndex(rows, name);
+      return scan();
+    }
+    return this.indexedPositions(rows, name, {
+      keyOf: (row) => {
+        const held = row == null ? null : valueOf(row);
+        return held == null ? null : comparable(held);
+      },
+      key: comparable(value),
+      scan,
+      scoped: true,
+    });
   }
   /**
    * One-to-many relationships whose lookup references `logical`, from either side's
@@ -7560,7 +7642,7 @@ export class DataStore {
     this.relationshipGraphs ??= new WeakMap();
     let graph = this.relationshipGraphs.get(scope);
     if (!graph) {
-      graph = { references: new Map(), intersects: null };
+      graph = { references: new Map(), intersects: null, lookups: new Set() };
       this.relationshipGraphs.set(scope, graph);
     }
     return graph;
@@ -7629,12 +7711,15 @@ export class DataStore {
     if (relationship.many === false)
       throw new DataError('Use a lookup binding for a single-valued navigation', 400, 'InvalidAssociation');
     // tableRows: the rows of an export-derived site table (a web role component) are association endpoints too.
-    const row = this.tableRows(mapping.logicalName).find((record) => equal(record[mapping.idColumn], id));
+    // An elastic endpoint is addressed as every record read addresses it: by id and partition.
+    const endpoint = (table, key, partitionId) => {
+      const rows = this.tableRows(table.logicalName);
+      return rows[this.rowIndex(table, rows, key, { partitionId })];
+    };
+    const row = endpoint(mapping, id, options.partitionId);
     if (!row) throw new DataError('Association source record not found', 404, 'NotFound');
     const targetMapping = this.resolveMapping(relationship.entity);
-    const target = this.tableRows(targetMapping.logicalName).find((record) =>
-      equal(record[targetMapping.idColumn], targetId),
-    );
+    const target = endpoint(targetMapping, targetId);
     if (!target) throw new DataError('Association target record not found', 404, 'NotFound');
     const edgeMapping = relationship.intersect ? this.resolveMapping(relationship.intersect.entity) : null;
     // A Solution N:N declaration marks its implicit intersect table even when
@@ -8204,6 +8289,7 @@ export class DataStore {
       !plan.dataverseIdentity;
     const explicitNullTextInequality =
       portalAuthoredFetch && this.observed?.portalFetchTextInequality === 'include-explicit-null';
+    const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
     const lookupDisplays = new Map();
     const lookupDisplayField = (mapping, attribute) => {
       const key = `${mapping.logicalName}\u0000${attribute}`;
@@ -8248,7 +8334,7 @@ export class DataStore {
       lookupDisplayField: portalAuthoredFetch
         ? (mapping, attribute) => {
             const field = lookupDisplayField(mapping, attribute);
-            return field ? (row) => this.currentLookupDisplay(row, mapping.logicalName, field, identity) : null;
+            return field ? (row) => this.currentLookupDisplay(row, mapping.logicalName, field, visibleRow) : null;
           }
         : undefined,
       sortable: (logical, attribute) => this.sortableColumn(logical, attribute),
@@ -8942,10 +9028,26 @@ function coerceExactDecimal(entity, attribute, value, definition, kind, conversi
   return result;
 }
 
+/** A collection navigation takes records to create with a new row; it is not a column, so any other value is refused. */
+export function assertRelatedRecords(mapping, name, relationship, value, { update = false } = {}) {
+  if (relationship?.many !== true || own(mapping.fields ?? {}, name)) return;
+  const record = (item) => item !== null && typeof item === 'object' && !Array.isArray(item);
+  if (!update && Array.isArray(value) && value.every(record)) return;
+  throw new DataError(
+    update
+      ? `The collection-valued navigation property ${name} cannot be set by an update; create or associate its records instead.`
+      : `The collection-valued navigation property ${name} requires an array of records.`,
+    400,
+    'InvalidRequest',
+  );
+}
+
 function roundDecimalNumber(value, precision) {
   const text = String(Math.abs(value));
   if (/e/i.test(text)) return Number(value.toFixed(precision));
   const scaled = Math.round(Number(`${text}e${precision}`));
+  // From 1e21 on a number prints with an exponent, which the next line could not append to; it has no decimals to round.
+  if (Number.isNaN(scaled) || scaled >= 1e21) return value;
   const rounded = Number(`${scaled}e-${precision}`);
   return value < 0 ? -rounded : rounded;
 }

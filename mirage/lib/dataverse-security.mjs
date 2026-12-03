@@ -953,16 +953,21 @@ export function isInteractiveUser(row) {
   );
 }
 
+/**
+ * Whether a table has privileges of its own. Tables the standard file marks OwnershipType None (privilege,
+ * principalobjectaccess, customeraddress, ...) have none. Platform tables keep theirs: the simulator's modules (custom API,
+ * team templates, audit) check them.
+ */
+export const hasTablePrivileges = (logical) =>
+  standardTableDef(logical)?.ownershipType !== 'None' || PLATFORM_TABLES.has(logical);
+
 /** Table list for privilege generation: mapped tables, the ten security tables and schema tables. */
 function tableInfo(store, schema) {
   const source = typeof schema === 'function' ? schema() : schema;
   const byName = new Map(Object.values(source?.tables ?? {}).map((t) => [t.logicalName, t]));
   const names = new Set([...Object.keys(store.state.mappings), ...Object.keys(TABLE_DEFS), ...byName.keys()]);
-  // Tables the standard file marks OwnershipType None (privilege, principalobjectaccess, customeraddress, ...) get no privileges.
-  // Platform tables keep theirs: the simulator's modules (custom API, team templates, audit) check them.
-  const noneOwned = (logical) => standardTableDef(logical)?.ownershipType === 'None' && !PLATFORM_TABLES.has(logical);
   return [...names]
-    .filter((logical) => !INTERSECT_PARENT[logical] && !noneOwned(logical))
+    .filter((logical) => !INTERSECT_PARENT[logical] && hasTablePrivileges(logical))
     .map((logical) => {
       const mapping = store.state.mappings[logical],
         meta = mapping?.dataverseMetadata;

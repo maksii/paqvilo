@@ -288,10 +288,12 @@ export class SolutionFileCache {
       return cached.value;
     }
     this.stats.misses++;
-    const value = await compute();
+    // Hashed before the value is computed: a file that changes meanwhile keeps its earlier hash, so the next call
+    // recomputes the value.
     hash ??= createHash('sha256')
       .update(await fs.readFile(file))
       .digest('hex');
+    const value = await compute();
     const results = entry && entry.hash === hash ? { ...entry.results } : {};
     results[resultId] = { key, value };
     this.entries.set(file, { stamp, hash, results });

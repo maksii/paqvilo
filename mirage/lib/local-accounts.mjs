@@ -852,6 +852,22 @@ export function createLocalAccounts({
     );
   }
 
+  // Why a posted code is refused: a message, or 'ended' when the pending sign-in ended while an earlier code was checked.
+  // Null accepts the code and uses it up. Runs inside `exclusive`, so parallel codes cannot pass the attempt limit.
+  async function codeRejection(req, record, code, flags) {
+    const pending = pendingSecondFactor(req, flags);
+    if (pending?.record !== record) return 'ended';
+    const { account } = pending;
+    if (sameToken(record.code, digest(code)) && !locked(account, flags)) {
+      consume(account, 'mfa');
+      await resetFailures(account);
+      return null;
+    }
+    const nowLocked = locked(account, flags) || (await accessFailed(account, flags));
+    if (nowLocked || ++record.attempts >= 5) consume(account, 'mfa');
+    return nowLocked ? MESSAGE.locked : MESSAGE.invalidCode;
+  }
+
   async function verify(req, res, url, read, flags) {
     const title = 'Enter security code';
     const pending = pendingSecondFactor(req, flags);
@@ -876,19 +892,9 @@ export function createLocalAccounts({
       return page(req, res, url, title, note(MESSAGE.locked));
     }
     if (!read) return page(req, res, url, title, controls());
-    if (!sameToken(record.code, digest(read('Code')))) {
-      const nowLocked = await exclusive(account.contactId, async () =>
-        accessFailed(accountById(account.contactId), flags),
-      );
-      if (nowLocked) {
-        consume(account, 'mfa');
-        return page(req, res, url, title, note(MESSAGE.locked));
-      }
-      if (++record.attempts >= 5) consume(account, 'mfa');
-      return page(req, res, url, title, controls(MESSAGE.invalidCode));
-    }
-    consume(account, 'mfa');
-    await exclusive(account.contactId, () => resetFailures(accountById(account.contactId)));
+    const refusal = await exclusive(account.contactId, () => codeRejection(req, record, read('Code'), flags));
+    if (refusal === 'ended') return noContext(req, res, url);
+    if (refusal) return page(req, res, url, title, refusal === MESSAGE.locked ? note(refusal) : controls(refusal));
     const cookies = [clearMfa()];
     if (flags.rememberBrowser && read('RememberBrowser') === 'true') cookies.push(rememberBrowser(account));
     return completeSignIn(req, res, url, account, flags, {

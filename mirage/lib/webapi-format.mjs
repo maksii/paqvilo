@@ -2,6 +2,7 @@
 // row versions, following the documented Dataverse/Power Pages responses
 // (power-pages/configure/read-operations; data-platform/webapi/query/select-columns
 // and fetchxml/select-columns).
+import { columnOptions } from './column-options.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel } from './solution-xml.mjs';
@@ -43,30 +44,25 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
   // A choice column created through the metadata API or a Solution import keeps its labels in its option set facts, or
   // names a global set; its formatted value reads them there when the column has no options list of its own.
-  const choiceOptionsOf = (field) => {
-    const set = field.columnMetadata?.optionSet;
-    const globalName = field.globalOptionSet ?? (set?.isGlobal ? set.name : null);
-    const wanted = String(globalName ?? '').toLowerCase();
-    const options = globalName
-      ? Object.values(store.state?.dataverse?.globalOptionSets ?? {}).find(
-          (item) => String(item.name).toLowerCase() === wanted,
-        )?.options
-      : set?.options;
+  const choiceOptionsOf = (field, type) => {
+    const options = columnOptions(store, field);
+    if (!Array.isArray(options)) return null;
     // Options parsed from a Solution file keep their labels per language; the formatted value uses the 1033 one.
-    return Array.isArray(options)
-      ? options.map(({ value, label, labels }) => ({ value, label: label ?? pickLabel(labels) }))
-      : null;
+    if (type !== 'bit')
+      return options.map(({ value, label, labels }) => ({ value, label: label ?? pickLabel(labels) }));
+    // A Yes/No option without a label of its own formats as Yes or No.
+    return options.map(({ value, labels }) => ({ value, label: pickLabel(labels) })).filter((option) => option.label);
   };
   const choiceDefinitions = new Map();
   const definition = (logical, attribute) => {
     const field = store.fieldDefinition(logical, attribute, metadata);
     if (!field || Array.isArray(field.options)) return field;
     const type = String(field.dataverseType ?? field.type ?? '').toLowerCase();
-    if (type !== 'picklist' && type !== 'multiselectpicklist') return field;
+    if (type !== 'picklist' && type !== 'multiselectpicklist' && type !== 'bit') return field;
     // One request formats many rows of the same column; resolve its options once.
     const key = `${logical}\u0000${attribute}`;
     if (!choiceDefinitions.has(key)) {
-      const options = choiceOptionsOf(field);
+      const options = choiceOptionsOf(field, type);
       choiceDefinitions.set(key, options ? { ...field, options } : field);
     }
     return choiceDefinitions.get(key);

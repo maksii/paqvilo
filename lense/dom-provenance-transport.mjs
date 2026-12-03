@@ -1139,9 +1139,10 @@ export function createDomProvenanceTransport(context, configs) {
         for (const [event, handler] of [...tracking, ...listeners]) cdp.on(event, handler);
         await configure('Runtime.addBinding', { name: binding });
         script = await configure('Page.addScriptToEvaluateOnNewDocument', { source: bootstrap });
-        await configure('Debugger.enable');
-        // Debugger reports parsed scripts; it never pauses the page, also not at an authored `debugger` statement.
+        // Debugger reports parsed scripts; it never pauses the page, also not at an authored `debugger` statement. The
+        // skip is set first: a statement that ran between the two commands would leave the page paused.
         await configure('Debugger.setSkipAllPauses', { skip: true });
+        await configure('Debugger.enable');
         await configure('Runtime.enable');
       } catch (error) {
         await dispose();

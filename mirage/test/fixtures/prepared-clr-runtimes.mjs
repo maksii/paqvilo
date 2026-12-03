@@ -190,7 +190,11 @@ function validatePreparedPair(descriptor, runtime) {
     runtimeSnapshotPath(file, runtimeDirectory, capturedDependencies[index], 'dependency'),
   );
 
-  const missing = declaredDependencies.filter((source) => !capturedSet.has(source));
+  // The .NET host binds its toolchain's assembly in place of a dependency of the same name.
+  const supplied = new Set(toolchainFiles.map((file) => basename(file.path)));
+  const missing = declaredDependencies.filter(
+    (source) => !capturedSet.has(source) && !supplied.has(basename(source)),
+  );
   if (missing.length) throw fixtureError('a declared dependency does not match the captured dependency sources.');
   const extras = capturedDependencies.filter((source) => !declaredSet.has(source));
   const declaredProxy = (descriptor.dependencies ?? []).some(

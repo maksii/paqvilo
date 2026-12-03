@@ -652,6 +652,20 @@ export function createPortalAuthorization({
       return out;
     },
     /**
+     * maskRow of a portal request for the own columns of many rows of one read: (logical, row) => the row the reader receives.
+     * The reader and each table's masked column names resolve once.
+     */
+    rowReader(identity) {
+      const fls = fieldSecurity();
+      if (!fls?.mask) return (_logical, row) => row;
+      const options = { view: { unmask: false, single: true }, resolved: new Map() };
+      let user;
+      return (logical, row) => {
+        user ??= reader(identity);
+        return fls.mask(user, logical, row, options);
+      };
+    },
+    /**
      * The operand rule of a portal read, as the reader maskRow uses: a $filter, $orderby, $expand option, $apply step, FetchXML
      * condition, order, aggregate or distinct over a column that principal reads masked is refused with the Dataverse error
      * (dataverse-records.mjs secureInternal, 400 0x80041155 CannotFilterOnMaskedAttribute; Learn create-manage-masking-rules

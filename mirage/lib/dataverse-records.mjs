@@ -153,6 +153,7 @@ const isLookupValue = (value) =>
 // navigation read (single false; c.url carries the query options) or a single record, property or $value read (single true,
 // id the addressed primary key, null for an alternate key). A hook may refresh the rows the read then answers from (the
 // virtual-table providers do); a throw answers the read with its error.
+// deleted (c, mapping) runs, awaited, after the transaction of a Web API or SOAP delete, before its answer.
 // external (c, mapping, { operation, id }) is the main-operation stage (native stage 30): it runs after the store write has
 // passed every check (ETag, alternate keys, required columns, store plug-ins) and before the afterWrite hooks, inside the
 // write's transaction, so a write refused locally never reaches it and its throw rolls the local write back. The hooks share
@@ -865,14 +866,17 @@ export function createRecordHandlers({
   };
   const readDefinition = (mapping, name) => {
     const fields = metadata?.recordFields ? readFieldsOf(mapping.logicalName) : null;
-    return fields
-      ? fields[/^_(.+)_value$/.exec(name)?.[1] ?? name]
-      : store.fieldDefinition(mapping.logicalName, name, fieldsOf);
+    const column = /^_(.+)_value$/.exec(name)?.[1] ?? name;
+    if (fields) return Object.hasOwn(fields, column) ? fields[column] : undefined;
+    return store.fieldDefinition(mapping.logicalName, name, fieldsOf);
   };
   const queryOptions = (extra = {}) => ({ dialect: 'dataverse', metadata: readFieldsOf, includeKeys: true, ...extra });
   // dataverseWebApi: the Dataverse Web API's stricter value rules (lib/data.mjs coerceValue); the portal /_api never sets it.
   const writeOptions = (extra = {}) => ({ coerce: true, metadata: fieldsOf, dataverseWebApi: true, ...extra });
   const runWrite = (fn) => change(() => store.transact(fn, { incremental: true }));
+  // Deleting a managed solution uninstalls it: its definitions go with the row, so that delete covers the whole state.
+  const runDelete = (logical, fn) =>
+    logical === 'solution' ? change(() => store.transact(fn, { isolated: true })) : runWrite(fn);
   const contextFor = (c, suffix) => contextUrl(c.origin, c.version, suffix);
   // The context lists the $select columns (a repeated one once) then each expanded navigation with its own columns and nested expansions.
   const navContext = (item) => {
@@ -1004,7 +1008,8 @@ export function createRecordHandlers({
 
   // A standard table's navigations come from the standard file where the mapping does not name them (read time only).
   const navigationOf = (mapping, segment) =>
-    mapping.relationships?.[segment] ?? standardNavigation(store, mapping.logicalName, segment);
+    (Object.hasOwn(mapping.relationships ?? {}, segment) ? mapping.relationships[segment] : null) ??
+    standardNavigation(store, mapping.logicalName, segment);
   // The facts assertExpand reads: many-valued unless many is false, the N:N intersect and the target mapping.
   const relationshipOf = (mapping, navigation) => {
     const rel = navigationOf(mapping, navigation);
@@ -2729,7 +2734,7 @@ export function createRecordHandlers({
   async function deleteEntity(c) {
     const { mapping } = c;
     // Resolved and authorized inside the write slot, against the row as earlier queued writes left it.
-    await runWrite(async () => {
+    await runDelete(mapping.logicalName, async () => {
       const key = lookupKey(c, mapping, c.route.key);
       if (!key.row) throw notFoundRecord(mapping.logicalName, key.text);
       authorize(c, mapping.logicalName, 'delete', mapping, key.row);
@@ -2745,6 +2750,7 @@ export function createRecordHandlers({
       );
       await afterWrite(c, mapping, { operation: 'delete', id: key.row[mapping.idColumn] });
     });
+    await runWriteHooks('deleted', c, mapping);
     return { status: 204 };
   }
 
@@ -2928,7 +2934,7 @@ export function createRecordHandlers({
           route.segment,
           [child[target.idColumn]],
           true,
-          { authorized: true, writeOptions: { partitionId: c.partitionId } },
+          { authorized: true, writeOptions: { partitionId: c.partitionId }, relatedPartitionId: child.partitionid },
         ),
       ),
     );
@@ -3000,7 +3006,7 @@ export function createRecordHandlers({
           route.segment,
           [child[target.idColumn]],
           false,
-          { authorized: true, writeOptions: { partitionId: c.partitionId } },
+          { authorized: true, writeOptions: { partitionId: c.partitionId }, relatedPartitionId: child.partitionid },
         ),
       ),
     );
@@ -3711,9 +3717,8 @@ export function createRecordHandlers({
   /** Deletes one row through the Web API delete rules: delete authorization, the hooks, updateOptions (cascaded rows). */
   function removeInternal(c, logical, id, options = {}) {
     const context = internalContext(c);
-    return traced(context, 'delete', logical, id, options, undefined, () =>
-      drive(removeSteps(context, logical, id, options), options),
-    );
+    const remove = () => drive(removeSteps(context, logical, id, options), options);
+    return traced(context, 'delete', logical, id, options, undefined, remove);
   }
   function* removeSteps(c, logical, id, { authorized = false, writeOptions: extra = {}, partitionId, sync = false }) {
     const mapping = store.resolveMapping(logical);
@@ -3790,6 +3795,8 @@ export function createRecordHandlers({
       sync = false,
       effectiveAssociation,
       associationParameters: suppliedParameters,
+      // The partition of the related elastic row: a plug-in's entity reference holds its id only.
+      relatedPartitionId,
     },
   ) {
     let mapping = store.resolveMapping(logical);
@@ -3808,7 +3815,7 @@ export function createRecordHandlers({
           'InvalidAssociation',
         );
       target = store.resolveMapping(rel.entity);
-      const related = relatedIds.map((relatedId) => existingRow(target, relatedId));
+      const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
       if (c.user && !authorized) {
         authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
         for (const row of related)
@@ -3958,7 +3965,7 @@ export function createRecordHandlers({
         relatedIds = effective.related.values.map((reference) => reference.id);
         existing = existingRow(mapping, rowId, partitionId ?? undefined);
         target = store.resolveMapping(rel.entity);
-        const related = relatedIds.map((relatedId) => existingRow(target, relatedId));
+        const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
         if (c.user && !authorized) {
           authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
           for (const row of related)
@@ -3970,7 +3977,12 @@ export function createRecordHandlers({
         let writeMapping = mapping,
           writeId = rowId,
           writeNavigation = navigation,
-          writeRelated = relatedIds;
+          writeRelated =
+            relatedPartitionId == null
+              ? relatedIds
+              : relatedIds.map((relatedId) =>
+                  recordKey(target, { [target.idColumn]: relatedId, partitionid: relatedPartitionId }),
+                );
         if (rel.many === false) {
           const reverse = Object.entries(store.relationshipsFor(target, c.identity ?? {})).filter(
             ([name, candidate]) =>

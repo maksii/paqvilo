@@ -16,6 +16,7 @@ const lower = (value) =>
  * template, reason "nonce": siteHeaders substitutes the response's nonce. Any other
  * nonce source (a fixed 'nonce-<value>', a malformed one) has no documented meaning
  * and keeps being omitted (reason "nonce-unsupported", PORTAL_HTTP_CSP_NONCE_UNSUPPORTED).
+ * A policy a header cannot carry is omitted too (reason "invalid-value", PORTAL_HTTP_HEADER_INVALID).
  */
 export function sitePolicy(portal) {
   const configured = siteSetting(portal, 'HTTP/Content-Security-Policy');
@@ -28,6 +29,7 @@ export function sitePolicy(portal) {
     return { policy: null, reason: 'disabled' };
   if (lower(siteSetting(portal, 'HTTP/Content-Security-Policy/InjectHeader')) === 'false')
     return { policy: null, reason: 'not-injected' };
+  if (!headerValueValid(value)) return { policy: null, reason: 'invalid-value' };
   const nonce = nonceKind(value);
   if (nonce === 'unsupported') return { policy: null, reason: 'nonce-unsupported' };
   if (nonce === 'placeholder') return { policy: value, reason: 'nonce' };
@@ -63,10 +65,10 @@ function nonceKind(value) {
 }
 
 const configuredValue = (portal, name) => String(siteSetting(portal, name) ?? '').trim();
-/** The report-only policy (HTTP/Content-Security-Policy-Report-Only) when it is sent: set and not an unsupported nonce. */
+/** The report-only policy (HTTP/Content-Security-Policy-Report-Only) when it is sent: set, sendable and not an unsupported nonce. */
 const reportOnlyPolicy = (portal) => {
   const value = configuredValue(portal, REPORT_ONLY_SETTING);
-  return value && nonceKind(value) !== 'unsupported' ? value : null;
+  return value && headerValueValid(value) && nonceKind(value) !== 'unsupported' ? value : null;
 };
 
 /** A fresh per-response nonce: 256 random bits, base64 (a CSP base64-value), as long as hosted nonces (session F5). */
@@ -178,7 +180,7 @@ export function siteHttpPolicyDiagnostics(portal) {
       severity: 'warning',
       settings: [...new Set(invalid)],
       message:
-        'These HTTP/* settings hold characters a header value cannot carry (line breaks, control characters or characters outside Latin-1): the local portal does not send them.',
+        'These HTTP/* settings hold characters a header value cannot carry (line breaks, control characters or characters outside Latin-1): the local portal does not send these values. X-Frame-Options is then SAMEORIGIN, as without the setting.',
     });
   const cors = Object.keys(portal.settings ?? {})
     .filter((name) => /^http\/access-control-[a-z0-9-]+$/i.test(name) && configuredValue(portal, name))
@@ -333,7 +335,8 @@ const wildcardWithCredentials = (headers) =>
     .includes('*') && lower(headers['access-control-allow-credentials']) === 'true';
 
 function appendPolicyHeaders(headers, portal, confinement, { nonce, handlerHashes, loopback, freshNonce }) {
-  headers['x-frame-options'] = String(siteSetting(portal, 'HTTP/X-Frame-Options') ?? '').trim() || 'SAMEORIGIN';
+  const frameOptions = configuredValue(portal, 'HTTP/X-Frame-Options');
+  headers['x-frame-options'] = frameOptions && headerValueValid(frameOptions) ? frameOptions : 'SAMEORIGIN';
   const transported = (policy) => (policy && loopback ? adaptLoopbackTransport(policy) : policy);
   const substituted = (policy, hosted) => {
     if (!policy || nonceKind(policy) !== 'placeholder') return transported(policy);

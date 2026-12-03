@@ -20,6 +20,28 @@ function nativeSubmissionContext(item) {
   return context;
 }
 
+// What all carried lookup names of a form may hold together. __VIEWSTATE keeps them beside the earlier tabs' values, and one
+// that is too long is not read back at all (native-postback.mjs decodeNativeViewState).
+const LOOKUP_NAMES_LIMIT = 16384;
+const LOGICAL_NAME_LIMIT = 128;
+// The display name and table each lookup posts beside its record id, with those an earlier tab carried.
+function postedLookups(entries, descriptor, carried) {
+  const posted = new Map(entries);
+  const lookups = { ...carried?.lookups };
+  for (const { name, wireName } of descriptor.fields)
+    if (posted.has(wireName + '_entityname'))
+      lookups[name] = {
+        entity: posted.get(wireName + '_entityname').slice(0, LOGICAL_NAME_LIMIT),
+        name: posted.get(wireName + '_name') ?? '',
+      };
+  let room = LOOKUP_NAMES_LIMIT;
+  for (const lookup of Object.values(lookups)) {
+    if (lookup.name.length > room) lookup.name = '';
+    room -= lookup.name.length;
+  }
+  return Object.keys(lookups).length ? { lookups } : {};
+}
+
 function selectNativeSubmissionContext(contexts, decoded, entries) {
   const selected = contexts.filter((context) => context.kind === decoded.kind && context.formId === decoded.formId);
   if (selected.length !== 1) throw new NativePostbackError('Rendered native form context is ambiguous');
@@ -155,7 +177,10 @@ function applyNativeLookup(field, value, posted, descriptor, mapping, submission
     ([, relation]) => relation.many === false && relation.from === field.name,
   );
   const wire = descriptor.fields.find((item) => item.name === field.name)?.wireName;
-  const postedEntities = posted.filter(([name]) => name === wire + '_entityname').map(([, text]) => text);
+  // A lookup of an earlier auto-generated step tab has no control on this one: its table was carried with its value.
+  const postedEntities = wire
+    ? posted.filter(([name]) => name === wire + '_entityname').map(([, text]) => text)
+    : [submission.context.lookups?.[field.name]?.entity ?? ''];
   if (postedEntities.length > 1) throw new NativePostbackError('Ambiguous native lookup target');
   // An unselected native lookup posts both hidden controls as empty.
   const entities = postedEntities.filter((text) => text !== '');
@@ -198,12 +223,15 @@ export function resolveNativeFormSubmission(entries, rendered, requestUrl) {
     rendered.map((item) => item.descriptor),
   );
   const { context, carried } = selectNativeSubmissionContext(contexts, decoded, entries);
+  const { descriptor } = rendered.find(
+    (item) => item.descriptor.kind === decoded.kind && item.descriptor.formId === decoded.formId,
+  );
   const page = nativeSubmissionPage(requestUrl);
   const query = nativeSubmissionQuery(context, page);
   return {
     kind: decoded.kind,
     formId: decoded.formId,
-    context,
+    context: { ...context, ...postedLookups(entries, descriptor, carried) },
     body: {
       ...decoded.body,
       // WebForms posts the whole page, but navigation/state handlers do not save

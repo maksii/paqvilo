@@ -22,6 +22,11 @@ test('CLR dependency reads preserve bytes and reject traversal, nonfiles and ove
   await fs.writeFile(path.join(root, 'Original.dll'), 'original bytes');
   assert.equal((await readClrDependency(root, 'Original.dll')).bytes.toString(), 'original bytes');
   await assert.rejects(readClrDependency(root, '../Original.dll'), /escaped/);
+  // A descriptor written on Windows names its files with backslashes; the same one works on macOS and Linux.
+  await fs.mkdir(path.join(root, 'bin'));
+  await fs.writeFile(path.join(root, 'bin', 'Original.dll'), 'built bytes');
+  assert.equal((await readClrDependency(root, 'bin\\Original.dll')).bytes.toString(), 'built bytes');
+  await assert.rejects(readClrDependency(root, 'bin\\..\\..\\Original.dll'), /escaped/);
   await assert.rejects(readClrDependency(root, '.'), /escaped/);
   await fs.mkdir(path.join(root, 'Directory.dll'));
   await assert.rejects(readClrDependency(root, 'Directory.dll'), /regular DLL/);

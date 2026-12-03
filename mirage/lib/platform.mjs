@@ -304,7 +304,7 @@ export function schemaFromFormXml(xml, { entity, title, fieldTypes = {}, lcid = 
     return (labels.find((l) => Number(l.languagecode) === Number(lcid)) ?? labels[0])?.description;
   };
   const fields = [];
-  for (const cell of xml.matchAll(/<cell\b([^>]*)>([\s\S]*?)<\/cell>/gi)) {
+  for (const cell of xml.matchAll(/<cell\b([^>]*)(?<!\/)>([\s\S]*?)<\/cell>/gi)) {
     const control = /<control\b([^>]*)>/i.exec(cell[2]);
     if (!control) continue;
     const attrs = attributes(control[1]);
@@ -1447,9 +1447,11 @@ function nativeModal({
 }) {
   // headingLabel: the Bootstrap 5 lookup dialog labels its heading instead of the section.
   // rawTitle: the label and title attributes carry the title markup as is (details, error dialogs).
-  const labelText = rawTitle ? title : (label ?? plainText(title));
+  // Any other title is escaped markup, so its text is decoded before it is written as an attribute.
+  const titleText = rawTitle ? title : decodeXml(plainText(title));
+  const labelText = rawTitle ? title : (label ?? titleText);
   const labelAttr = ` aria-label="${attr(labelText)}"`;
-  return `<section aria-hidden="true"${headingLabel ? '' : labelAttr} class="modal fade ${className}" ${bs.backdrop}="static" role="dialog" tabindex="-1"><div class="${size ? size + ' ' : ''}modal-dialog"><div class="modal-content"><div class="modal-header"><h1${headingLabel ? labelAttr : ''} class="modal-title${titleCss ? ' ' + attr(titleCss) : ''}" title="${attr(titleAttr ?? (rawTitle ? title : plainText(title)))}">${title}</h1><button aria-label="Close" class="form-close" ${bs.dismiss}="modal" style="position: absolute; top: 3%;" tabindex="0" title="${attr(dismissText)}" type="button"><span aria-hidden="true">×</span><span class="${bs.srOnly}">${escape(dismissText)}</span></button></div><div class="modal-body">${body}</div>${footer ? '<div class="modal-footer">' + footer + '</div>' : ''}</div></div></section>`;
+  return `<section aria-hidden="true"${headingLabel ? '' : labelAttr} class="modal fade ${className}" ${bs.backdrop}="static" role="dialog" tabindex="-1"><div class="${size ? size + ' ' : ''}modal-dialog"><div class="modal-content"><div class="modal-header"><h1${headingLabel ? labelAttr : ''} class="modal-title${titleCss ? ' ' + attr(titleCss) : ''}" title="${attr(titleAttr ?? titleText)}">${title}</h1><button aria-label="Close" class="form-close" ${bs.dismiss}="modal" style="position: absolute; top: 3%;" tabindex="0" title="${attr(dismissText)}" type="button"><span aria-hidden="true">×</span><span class="${bs.srOnly}">${escape(dismissText)}</span></button></div><div class="modal-body">${body}</div>${footer ? '<div class="modal-footer">' + footer + '</div>' : ''}</div></div></section>`;
 }
 // An attribute value whose line breaks are CRLF: the HTML parser folds raw CR LF into LF, so the
 // platform's indented JSON attributes keep their CR as character references.
@@ -2332,7 +2334,6 @@ function renderDropdownFilterGroupMarkup(group, selected, bs, choices, elementId
 function renderChoiceFilterGroupMarkup(group, selected, bs, choices, li) {
   const type = group.selectionMode === 'Single' ? 'radio' : 'checkbox';
   const markup = choices
-    .slice(0, 6)
     .map(
       (choice) =>
         `${li}<div class="${type}"><label><input type="${type}" name="${attr(group.id)}" value="${attr(choice.id)}"${selected.getAll(group.id).includes(choice.id) ? ' checked="checked" data-checked="true"' : ''} /> ${escape(choice.label)}</label></div></li>`,
@@ -2369,6 +2370,9 @@ async function filterChoices(group, context, options, model = null) {
       (candidate) => candidate.id === canonicalId(viewId) && candidate.entity === canonicalId(target),
     );
     const mapping = options.store.resolveMapping(target);
+    const labelField =
+      options.metadata?.entities?.[canonicalId(target)]?.fields?.[labelColumn] ?? mapping.fields?.[labelColumn];
+    const language = requestLanguage(context, options.portal);
     const xml =
       view?.fetchXml ??
       `<fetch><entity name="${attr(target)}"><attribute name="${attr(mapping.idColumn)}"/><attribute name="${attr(labelColumn || mapping.nameColumn || 'name')}"/></entity></fetch>`;
@@ -2380,7 +2384,12 @@ async function filterChoices(group, context, options, model = null) {
     return rows
       .map((row) => ({
         id: canonicalId(row[mapping.idColumn]),
-        label: String(row[labelColumn] ?? row[mapping.nameColumn ?? 'name'] ?? row[mapping.idColumn] ?? ''),
+        label: String(
+          choiceRowLabel(row[labelColumn], labelField, options.globalChoices, language.lcid ?? language.defaultLcid) ??
+            row[mapping.nameColumn ?? 'name'] ??
+            row[mapping.idColumn] ??
+            '',
+        ),
       }))
       .filter((row) => row.id)
       .map((row) => ({ ...row, id: `{${row.id}}` }));
@@ -2389,6 +2398,16 @@ async function filterChoices(group, context, options, model = null) {
     id: String(condition['adx.id'] ?? ''),
     label: condition.uiname ?? condition['adx.uiname'] ?? String(condition.value ?? ''),
   }));
+}
+
+/** The text a list of records shows for one column: a lookup's name, a choice's label, else the value itself. */
+function choiceRowLabel(value, field, globalChoices, lcid) {
+  if (value == null) return null;
+  if (typeof value === 'object') return value.name || value.label || value.value || null;
+  const choice = choiceFieldOptions(field, globalChoices, lcid).find(
+    (option) => String(option.value) === String(value),
+  );
+  return choice?.label ?? value;
 }
 
 /** Liquid entitylist object (Power Pages Liquid reference, plus adx_* attributes). */
@@ -3158,7 +3177,9 @@ function prepopulateValue(row, identity, now) {
     // stepid parameter opens that step directly. Without one the session's step renders.
     const stepId = params.stepid ?? (!startNew ? session?.current : null) ?? schema.initialStepId;
     let selected = schema.steps.find((step) => canonicalId(step.stepId) === canonicalId(stepId));
-    if (!selected) {
+    // A condition step has no page of its own: naming one in the URL renders the first step, as an unknown step does.
+    const opensCondition = selected?.type === 'condition' && canonicalId(stepId) !== canonicalId(schema.initialStepId);
+    if (!selected || opensCondition) {
       if (canonicalId(stepId) === canonicalId(schema.initialStepId))
         throw componentError(
           `Advanced form '${definition?.name ?? name}' has no mapped declared initial step '${stepId}'`,
@@ -3185,7 +3206,7 @@ function prepopulateValue(row, identity, now) {
         form: definition?.name ?? name,
         step: stepId ?? null,
         rendered: selected.stepId,
-        message: `Advanced form step '${stepId}' of '${definition?.name ?? name}' is absent from the selected metadata and the export; the step '${selected.stepId}' is rendered instead.`,
+        message: `Advanced form step '${stepId}' of '${definition?.name ?? name}' is ${opensCondition ? 'a Condition step' : 'absent from the selected metadata and the export'}; the step '${selected.stepId}' is rendered instead.`,
       });
     }
     if (selected.type === 'condition' && canonicalId(selected.stepId) === canonicalId(schema.initialStepId))
@@ -3194,16 +3215,10 @@ function prepopulateValue(row, identity, now) {
         501,
         'ADVANCEDFORM_INITIAL_CONDITION',
       );
-    const visited = new Set();
     // Every chained step, redirect and condition steps included (the numeric indicator's total).
-    let chainedSteps = 0;
-    let current = schema.steps.find((step) => canonicalId(step.stepId) === canonicalId(schema.initialStepId));
-    while (current && !visited.has(current.stepId)) {
-      visited.add(current.stepId);
-      chainedSteps += 1;
-      if (current.type !== 'redirect' && current.type !== 'condition') stepList.push(current);
-      current = schema.steps.find((step) => canonicalId(step.stepId) === canonicalId(current.nextStepId));
-    }
+    const chain = advancedStepChain(schema, selected);
+    const chainedSteps = chain.length;
+    stepList.push(...chain.filter((step) => step.type !== 'redirect' && step.type !== 'condition'));
     stepIndex = stepList.findIndex((step) => step.stepId === selected.stepId);
     const form = definition?.metadata ?? {};
     if (truthy(fieldOf(form, 'progressindicatorenabled'))) {
@@ -3491,21 +3506,24 @@ function prepopulateValue(row, identity, now) {
   // Known exception: one observed item-edit form renders the first kind without setting a reference.
   const rebuiltPostback = Boolean(postback) && truthy(fieldOf(componentMetadata, 'setentityreference'));
   const restoredPostback = Boolean(postback) && !rebuiltPostback;
-  // Posted values re-render; an unchanged lookup keeps its record value, which carries the display name.
+  // Posted values re-render; an unchanged lookup keeps its record value, which carries the display name, and a changed
+  // one takes the name and table posted beside it.
   // The record as read, before posted values re-render (PCF record context names only saved data).
   const readRecord = record;
   if (postback?.values)
     record = {
       ...record,
       ...Object.fromEntries(
-        Object.entries(postback.values).filter(
-          ([key, value]) =>
-            !(
-              record?.[key] &&
-              typeof record[key] === 'object' &&
-              canonicalId(scalarValue(record[key])) === canonicalId(value)
-            ),
-        ),
+        Object.entries(postback.values)
+          .filter(
+            ([key, value]) =>
+              !(
+                record?.[key] &&
+                typeof record[key] === 'object' &&
+                canonicalId(scalarValue(record[key])) === canonicalId(value)
+              ),
+          )
+          .map(([key, value]) => [key, postedLookup(value, key, postback.lookups, mapping) ?? value]),
       ),
     };
   // Edit becomes read-only for inactive records or without write permission.
@@ -3598,7 +3616,11 @@ function prepopulateValue(row, identity, now) {
     readProvider,
     identity,
   });
-  const value = (field) => resolveFormFieldValue(field, { record, mode, entityReference, reference, mapping, fields });
+  // A posted value wins over a new record's defaults and prepopulated values.
+  const value = (field) =>
+    mode === FORM_MODE.insert && Object.hasOwn(postback?.values ?? {}, field.name)
+      ? record[field.name]
+      : resolveFormFieldValue(field, { record, mode, entityReference, reference, mapping, fields });
   // Every stock number box of a Basic Form or multistep form step (insert, edit and read-only forms, modal and
   // page-control forms) shows and parses the page culture's format, and its validators speak the page language. A
   // field whose code component mounts (pcfFields, filled when its cell renders) posts JSON instead; an exported
@@ -3685,6 +3707,9 @@ function prepopulateValue(row, identity, now) {
                   candidate.isDefault &&
                   candidate.fetchXml,
               ) ?? null);
+        const labelColumn = view?.fields?.[0]?.name;
+        const labelField = metadata?.entities?.[entity]?.fields?.[labelColumn] ?? targetMapping.fields?.[labelColumn];
+        const labelLcid = formLanguage.lcid ?? formLanguage.defaultLcid;
         let rows;
         try {
           rows = view?.fetchXml
@@ -3709,7 +3734,7 @@ function prepopulateValue(row, identity, now) {
             id: canonicalId(row[targetMapping.idColumn]),
             entity,
             label:
-              row[view?.fields?.[0]?.name] ??
+              choiceRowLabel(row[labelColumn], labelField, options.globalChoices, labelLcid) ??
               row[targetMapping.nameColumn ?? 'name'] ??
               row.name ??
               row[targetMapping.idColumn],
@@ -5608,7 +5633,7 @@ function prepopulateValue(row, identity, now) {
   // The auto-generated step state travels in __VIEWSTATE (lib/platform-manifest.mjs webFormsForm
   // moves the attribute into the hidden field): the tab index and the earlier tabs' posted values.
   const viewState = autoSteps
-    ? ` data-pp-viewstate="${attr(encodeNativeViewState({ form: definition?.id ?? name, autoStep: autoSteps.index, values: Object.fromEntries(Object.entries(postback?.values ?? {}).filter(([, value]) => typeof value === 'string')) }))}"`
+    ? ` data-pp-viewstate="${attr(encodeNativeViewState({ form: definition?.id ?? name, autoStep: autoSteps.index, values: Object.fromEntries(Object.entries(postback?.values ?? {}).filter(([, value]) => typeof value === 'string')), lookups: postback?.lookups }))}"`
     : '';
   // adx_savechangeswarningonclose: the multistep control's confirm-on-exit fields after the
   // instructions; webform.js prompts with the message on unload.
@@ -6825,6 +6850,16 @@ function resolveFormFieldValue(field, context) {
   return record?.[field.name] ?? null;
 }
 
+/** A posted lookup value with its display name and table (native-form-submission.mjs postedLookups), or null. */
+function postedLookup(value, column, lookups, mapping) {
+  const posted = value && Object.hasOwn(lookups ?? {}, column) ? lookups[column] : null;
+  if (!posted) return null;
+  const relation = Object.values(mapping.relationships ?? {}).find(
+    (candidate) => candidate.many === false && candidate.from === column && candidate.entity === posted.entity,
+  );
+  return { id: value, logical_name: relation?.entity, name: posted.name };
+}
+
 function insertFormFieldValue(field, context) {
   const { entityReference, reference, record } = context;
   if (entityReference && field.name === entityReference.field) return entityReference.value;
@@ -6947,6 +6982,37 @@ function appendProgressBinding(progressBindings, step, selection, length, openin
   });
 }
 
+/**
+ * The steps from the start step to the form's end that lead through the rendered step: each step's next step, or the
+ * step a condition leads to otherwise where the rendered step is only reached that way.
+ */
+function advancedStepChain(schema, selected) {
+  const steps = new Map();
+  for (const step of schema.steps) if (!steps.has(canonicalId(step.stepId))) steps.set(canonicalId(step.stepId), step);
+  const follow = (first, chain) => {
+    const seen = new Set(chain);
+    for (let step = first; step && !seen.has(step); step = steps.get(canonicalId(step.nextStepId))) {
+      seen.add(step);
+      chain.push(step);
+    }
+    return chain;
+  };
+  const start = steps.get(canonicalId(schema.initialStepId));
+  const chain = follow(start, []);
+  if (!start || chain.includes(selected)) return chain;
+  // Breadth first from the start step, so each step is visited once.
+  const previous = new Map([[start, null]]);
+  for (const step of previous.keys())
+    for (const id of [step.nextStepId, step.type === 'condition' ? step.conditionDefaultNextStepId : null]) {
+      const next = steps.get(canonicalId(id));
+      if (next && !previous.has(next)) previous.set(next, step);
+    }
+  if (!previous.has(selected)) return chain;
+  const path = [];
+  for (let step = previous.get(selected); step; step = previous.get(step)) path.unshift(step);
+  return follow(selected, path);
+}
+
 function progressStepIcon(completed, bs) {
   if (!completed) return '';
   if (bs.v5) return '<span class="fa-solid fa-check" role="img" aria-label="Completed"></span>';
@@ -6962,6 +7028,8 @@ export async function renderQuickForm({
   identity,
   params,
   metadata,
+  globalChoices = null,
+  language = null,
   onComponentRendered = null,
   diagnostic = null,
 }) {
@@ -7001,12 +7069,13 @@ export async function renderQuickForm({
   const { html } = await renderForm(
     'entityform',
     view,
-    { user: identity, identity, request: { params: {} } },
+    { user: identity, identity, request: { params: {} }, __language: language },
     {
       portal,
       store,
       readProvider,
       metadata,
+      globalChoices,
       schemas: { [view]: { entity, mode: FORM_MODE.readOnly, ...quick.schema } },
       referenceForm: {
         definition: {

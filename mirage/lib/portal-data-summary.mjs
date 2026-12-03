@@ -111,7 +111,7 @@ function summaryRead(url) {
   return { shadow, tree };
 }
 
-function scalarValue(value) {
+/* NOSONAR: a column value keeps its own scalar type */ function scalarValue(value) {
   if (isExactNumeric(value)) return stringifyExactJson(value);
   if (typeof value === 'string' && value.trim()) return value;
   return typeof value === 'boolean' || typeof value === 'number' ? value : undefined;

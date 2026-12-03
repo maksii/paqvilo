@@ -1677,6 +1677,7 @@ function hostLifecycle(c) {
       schema,
       metadataFields,
       metadataSnapshot,
+      reloadSources,
       // The Dataverse API log (refused tokens, listener errors) becomes a DATAVERSE_API finding of this host on both hosts.
       log = (...args) =>
         diagnostic({
@@ -1696,6 +1697,7 @@ function hostLifecycle(c) {
         schema,
         metadataFields,
         metadataSnapshot,
+        reloadSources,
         readMetadata: c.sources.readMetadata,
         log,
         extensions: c.extensions,

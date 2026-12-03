@@ -5,7 +5,7 @@ import {
   boundedScenarioDirectory,
   ensureCaptureDestination,
 } from './baseline-paths.mjs';
-import { assertToolOptions, mirageToolHelp } from './tool-registry.mjs';
+import { assertToolOptions, mirageToolHelp, toolArguments } from './tool-registry.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
 /**
  * Baseline suite: capture every scenario of a matrix on one side into deterministic evidence
@@ -886,7 +886,9 @@ function assertKnownScenarioIds(matrix, only) {
 }
 
 async function main() {
-  const { values, positionals } = parseToolCommand('baseline-suite', process.argv.slice(2), { allowPositionals: true });
+  const { values, positionals } = parseToolCommand('baseline-suite', toolArguments('baseline-suite'), {
+    allowPositionals: true,
+  });
   const action = positionals[0];
   if (action !== undefined && !['capture', 'compare'].includes(action))
     throw new Error(

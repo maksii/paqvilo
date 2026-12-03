@@ -345,6 +345,16 @@ test('an HTTP/* setting with characters a header cannot carry is dropped and rep
   }
 });
 
+// @test-kind contract: docs/http-headers.md: the report of a value a header cannot carry says what is sent in its place
+test('the report of an invalid X-Frame-Options names the header that is sent instead', () => {
+  const site = portal({ 'HTTP/X-Frame-Options': 'DENY€' });
+  const sent = siteHeaders(site)['x-frame-options'];
+  assert.equal(sent, 'SAMEORIGIN');
+  const report = siteHttpPolicyDiagnostics(site).find((entry) => entry.code === 'PORTAL_HTTP_HEADER_INVALID');
+  assert.deepEqual(report.settings, ['http/x-frame-options']);
+  assert.ok(report.message.includes(`X-Frame-Options is then ${sent}`), report.message);
+});
+
 // @test-kind unproven: no capture has a rendered page without handlers (hosted pages always carry the shell's); hosted sessions F5 and F3 replaced 'inject-hashes' on every rendered page, so a rendered page with no handler hashes gets none and no browser reads the placeholder as an invalid source
 test('a rendered page without handler hashes sends no inject-hashes placeholder', () => {
   const site = portal({ 'HTTP/Content-Security-Policy': "script-src 'self' 'nonce'" });

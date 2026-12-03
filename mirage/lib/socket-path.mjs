@@ -5,13 +5,15 @@ import path from 'node:path';
 
 /** The longest Unix socket path this toolkit uses, in bytes: sun_path (108 on Linux, 104 elsewhere) less one for a NUL. */
 const unixSocketPathLimit = (platform = process.platform) => (platform === 'linux' ? 107 : 103);
+/** Whether a Unix socket can be listened on at `address`. */
+export const unixSocketFits = (address, platform) => Buffer.byteLength(address) <= unixSocketPathLimit(platform);
 
 /**
  * This account's private folder in the shared /tmp: created closed to others (mode 700) and used only when it is a real
  * folder owned by this account that no one else can enter, so another local account can neither place nor read a socket
  * in it.
  */
-function privateSocketFolder(base, uid) {
+export function privateSocketFolder(base = '/tmp', uid = process.getuid?.()) {
   if (!Number.isInteger(uid)) throw new Error('A private socket folder needs a POSIX account id.');
   const folder = path.posix.join(base, `paqvilo-${uid}`);
   try {
@@ -23,7 +25,7 @@ function privateSocketFolder(base, uid) {
   if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o077) !== 0)
     throw Object.assign(
       new Error(
-        `The socket folder ${folder} must be a folder owned by this account and closed to other accounts (mode 700); remove it or set a shorter TMPDIR.`,
+        `The socket folder ${folder} must be a folder owned by this account and closed to other accounts (mode 700); remove it or set TMPDIR to a short folder of your own.`,
       ),
       { code: 'SocketFolderUnsafe' },
     );

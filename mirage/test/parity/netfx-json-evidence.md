@@ -15,6 +15,8 @@ beside a .NET Framework plug-in on macOS and Linux, with the .NET Framework's ow
 - **Recording:** `node mirage/test/parity/capture-netfx-json.mjs <id> <out.json>` on Windows compiles the driver with the
   .NET Framework compiler and runs each case in a process of its own: the .NET Framework orders reflected members by a
   per-process cache that earlier cases would fill. Two recordings (`run-1`, `run-2`, 2026-11-28) were identical and
-  built the case file with `scripts/parity-cases.mjs build`.
+  built the case file with `scripts/parity-cases.mjs build`. Two more (`run-3`, `run-4`, 2026-12-03) of the extended
+  corpus were identical too, repeated every earlier case and added 100: converters of base classes, the digits of
+  `double` and `float`, relative `Uri` escapes, type ids of further types, and error texts.
 - **Replay:** [adapters/netfx-json.mjs](adapters/netfx-json.mjs) compiles the driver and the compatible assembly with the
   .NET SDK and replays every case in one driver process.

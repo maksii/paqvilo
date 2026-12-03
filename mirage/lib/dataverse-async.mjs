@@ -794,6 +794,7 @@ export async function install(
         statuscode,
         completedon: stamp(),
         message: error.message,
+        friendlymessage: error.message,
         errorcode: errorNumber(error),
       });
       // The row records the failure; the span says so too (a Canceled job ends cancelled).
