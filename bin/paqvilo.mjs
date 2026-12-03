@@ -6,7 +6,8 @@ import { MINIMUM_NODE, nodeSupported } from '../scripts/ensure-dependencies.mjs'
 
 // npm installs the toolkit on other Node versions too (package.json engines), so the requirement is checked here. The
 // toolkit's own modules are imported after it: an older Node may be unable to load them.
-if (!nodeSupported(process.versions.node)) {
+// A newer major version only gets a warning.
+if (process.versions.node.localeCompare(MINIMUM_NODE, 'en', { numeric: true }) < 0) {
   const message = `Paqvilo requires Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}. Install it from https://nodejs.org/en/download`;
   if (process.argv.includes('--json'))
     fs.writeSync(
@@ -16,6 +17,10 @@ if (!nodeSupported(process.versions.node)) {
   else fs.writeSync(2, `paqvilo: ${message}\n`);
   process.exit(1);
 }
+if (!nodeSupported(process.versions.node))
+  console.error(
+    `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
+  );
 const { parseOptions } = await import('../lense/cli-options.mjs');
 const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =
   await import('../mirage/tool-registry.mjs');

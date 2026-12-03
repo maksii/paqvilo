@@ -1,4 +1,4 @@
-// @test-kind contract: npm selects the current release on every Node line it has served, and the paqvilo command itself refuses a Node version it does not support, before it loads its own modules
+// @test-kind contract: npm selects the current release on every Node line it has served, and the paqvilo command itself refuses an older Node version than it supports before it loads its own modules, and warns on a newer major version
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -17,24 +17,25 @@ test('the published engines range excludes no Node line a release was published 
   assert.equal(manifest.engines.node, '>=22');
 });
 
-test('an unsupported Node version is refused with the found and the required version before toolkit modules load', async (t) => {
+// Runs the command as if the process were another Node version; `guarded` fails it when a toolkit module is loaded.
+async function commandOn(t, version, guarded) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-node-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const preload = path.join(directory, 'other-node.mjs');
   await fs.writeFile(
     preload,
     `import { registerHooks } from 'node:module';
-Object.defineProperty(process.versions, 'node', { value: '24.22.1' });
+Object.defineProperty(process.versions, 'node', { value: '${version}' });
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const resolved = nextResolve(specifier, context);
-    if (${JSON.stringify(OWN_MODULES)}.some((root) => resolved.url.startsWith(root))) throw new Error('loaded ' + resolved.url);
+    if (${JSON.stringify(guarded ? OWN_MODULES : [])}.some((root) => resolved.url.startsWith(root))) throw new Error('loaded ' + resolved.url);
     return resolved;
   },
 });
 `,
   );
-  const run = (...args) =>
+  return (...args) =>
     new Promise((resolve) =>
       execFile(
         process.execPath,
@@ -43,6 +44,10 @@ registerHooks({
         (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }),
       ),
     );
+}
+
+test('an older Node version is refused with the found and the required version before toolkit modules load', async (t) => {
+  const run = await commandOn(t, '24.22.1', true);
   const [text, json] = await Promise.all([run('mirage', 'demo'), run('doctor', '--setup', '--json')]);
   const message =
     'Paqvilo requires Node.js 26.13.1 or later in the 26.x line; this is Node.js 24.22.1. Install it from https://nodejs.org/en/download';
@@ -53,4 +58,24 @@ registerHooks({
     ok: false,
     error: { code: 'unsupported_node', message },
   });
+});
+
+test('a newer major Node version runs the command with one warning on stderr', async (t) => {
+  const run = await commandOn(t, '27.0.0', false);
+  const [version, json] = await Promise.all([run('--version'), run('not-a-command', '--json')]);
+  const warning =
+    'paqvilo: warning: Paqvilo supports Node.js 26.13.1 or later in the 26.x line; this is Node.js 27.0.0.\n';
+  assert.equal(version.code, 0);
+  assert.match(version.stdout, /^\d+\.\d+\.\d+\S*\n$/);
+  assert.equal(version.stderr, warning);
+  assert.equal(JSON.parse(json.stdout).error.code, 'unknown_command', 'stdout holds the JSON answer alone');
+  assert.equal(json.stderr, warning);
+});
+
+test('a patch or minor version is compared by number', async (t) => {
+  const [older, newer] = await Promise.all([commandOn(t, '26.9.0', true), commandOn(t, '26.100.0', false)]);
+  const [refused, accepted] = await Promise.all([older('--version'), newer('--version')]);
+  assert.equal(refused.code, 1);
+  assert.equal(accepted.code, 0);
+  assert.equal(accepted.stderr, '');
 });

@@ -134,8 +134,8 @@ workspace that creates that file. Other argument errors keep the code of their c
 
 A repeated single-value option is `invalid_argument` in every command.
 
-On a Node.js version Paqvilo does not support, every command prints the found and the required version and exits 1 (code
-`unsupported_node` with `--json`).
+On a Node.js version older than 26.13.1, every command prints the found and the required version and exits 1 (code
+`unsupported_node` with `--json`). On a newer major version it prints one warning line on stderr and continues.
 
 ## Defaults and validation
 
