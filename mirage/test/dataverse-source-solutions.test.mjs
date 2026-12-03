@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const MANIFEST = `<ImportExportXml><SolutionManifest><UniqueName>InventedTools</UniqueName>
@@ -33,14 +34,14 @@ async function sources(t, files) {
   return { root, roots };
 }
 
-async function start(t, { root, roots }) {
+async function start(t, { root, roots, portal }, { persist = false } = {}) {
   const sim = await createSimulator({
-    runtime: { kind: 'dataverse-api' },
+    ...(portal ? { sourceDir: portal } : { runtime: { kind: 'dataverse-api' } }),
     solutionRoots: roots,
-    stateFile: path.join(root, 'must-not-be-written.json'),
+    stateFile: path.join(root, persist ? 'state.json' : 'must-not-be-written.json'),
     projectRoot: root,
     watch: false,
-    simulation: { level: 'dry-run' },
+    ...(persist ? {} : { simulation: { level: 'dry-run' } }),
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
   });
   ownedFixture(t).add(() => sim.close());
@@ -66,13 +67,25 @@ async function start(t, { root, roots }) {
       })
     ).json()
   ).access_token;
-  const get = async (query) => {
-    const response = await fetch(`${origin}/api/data/v9.2/${query}`, { headers: { authorization: `Bearer ${token}` } });
+  const call = async (method, query, body, headers) => {
+    const response = await fetch(`${origin}/api/data/v9.2/${query}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body ? { 'content-type': 'application/json' } : {}),
+        ...headers,
+      },
+      body: body && JSON.stringify(body),
+    });
     const text = await response.text();
-    assert.equal(response.status, 200, text);
-    return JSON.parse(text);
+    return { status: response.status, text, json: text ? JSON.parse(text) : null };
   };
-  return { sim, get };
+  const get = async (query) => {
+    const response = await call('GET', query);
+    assert.equal(response.status, 200, response.text);
+    return response.json;
+  };
+  return { sim, get, call };
 }
 
 test('a Solution source is listed with its publisher and root tables, under stable ids', async (t) => {
@@ -133,4 +146,773 @@ test('a folder without a Solution manifest adds no solution row', async (t) => {
   const { get } = await start(t, fixture);
   const listed = await get('solutions?$select=uniquename&$filter=isvisible eq true');
   assert.deepEqual(listed.value, []);
+});
+
+// ---- Export and restart
+
+const text = (name, extra = '') =>
+  `<attribute PhysicalName="${name}"><Type>nvarchar</Type><Name>${name.toLowerCase()}</Name><LogicalName>${name.toLowerCase()}</LogicalName><MaxLength>100</MaxLength><IsCustomField>1</IsCustomField>${extra}</attribute>`;
+const system = (name, type, extra = '') =>
+  `<attribute PhysicalName="${name}"><Type>${type}</Type><Name>${name.toLowerCase()}</Name><LogicalName>${name.toLowerCase()}</LogicalName><IsCustomField>0</IsCustomField>${extra}</attribute>`;
+const custom = (name, type, extra = '') => system(name, type, extra).replace('<IsCustomField>0', '<IsCustomField>1');
+const labels = (tag, value) => `<${tag}s><${tag} description="${value}" languagecode="1033" /></${tag}s>`;
+const entity = (name, attributes, keys = '') =>
+  `<Entity><Name LocalizedName="${name}" OriginalName="${name}">${name}</Name><EntityInfo><entity Name="${name}">${labels('LocalizedName', name)}<attributes>${system(`${name}id`, 'primarykey')}${text(`${name}_name`.replace(/^xx_(\w+)_name$/, 'xx_name'), '<DisplayMask>PrimaryName|ValidForForm</DisplayMask>')}${system('OwnerId', 'owner')}${attributes}</attributes><EntityKeys>${keys}</EntityKeys><EntitySetName>${name}s</EntitySetName><OwnershipTypeMask>UserOwned</OwnershipTypeMask></entity></EntityInfo></Entity>`;
+const relationship = (name, referenced, attribute) =>
+  `<EntityRelationship Name="${name}"><EntityRelationshipType>OneToMany</EntityRelationshipType><ReferencingEntityName>xx_line</ReferencingEntityName><ReferencedEntityName>${referenced}</ReferencedEntityName><ReferencingAttributeName>${attribute}</ReferencingAttributeName><EntityRelationshipRoles><EntityRelationshipRole><NavigationPropertyName>${attribute}_${referenced}</NavigationPropertyName><RelationshipRoleType>1</RelationshipRoleType></EntityRelationshipRole><EntityRelationshipRole><NavigationPropertyName>${name}</NavigationPropertyName><RelationshipRoleType>0</RelationshipRoleType></EntityRelationshipRole></EntityRelationshipRoles></EntityRelationship>`;
+const options = (tag, ...items) =>
+  `<${tag}s>${items.map(([value, name, attrs = '']) => `<${tag} value="${value}"${attrs}>${labels('label', name)}</${tag}>`).join('')}</${tag}s>`;
+const FORM = '11111111-1111-4111-8111-1111111111f1';
+const VIEW = '11111111-1111-4111-8111-1111111111f2';
+const manifest = ({
+  version = '1.0.0.0',
+  managed = 0,
+  name = 'Invented orders',
+  roots = ['xx_order', 'xx_line'],
+} = {}) =>
+  `<ImportExportXml><SolutionManifest><UniqueName>InventedOrders</UniqueName>${labels('LocalizedName', name)}<Version>${version}</Version><Managed>${managed}</Managed>
+<Publisher><UniqueName>InventedPublisher</UniqueName>${labels('LocalizedName', 'Invented publisher')}<CustomizationPrefix>xx</CustomizationPrefix><CustomizationOptionValuePrefix>12345</CustomizationOptionValuePrefix></Publisher>
+<RootComponents>${roots.map((root) => `<RootComponent type="1" schemaName="${root}" behavior="0" />`).join('')}<RootComponent type="9" schemaName="xx_color" behavior="0" /></RootComponents></SolutionManifest></ImportExportXml>`;
+
+// Two tables with the shapes a Dataverse export writes: platform columns and relationships, a lookup with two tables, a global
+// and a local choice, a multiple-line text, a formula, an alternate key, a form and a view.
+const ORDERS = {
+  'Other/Solution.xml': manifest(),
+  'Other/Customizations.xml':
+    '<ImportExportXml><Entities /><EntityRelationships /><optionsets /><Languages><Language>1033</Language></Languages></ImportExportXml>',
+  'Entities/xx_order/Entity.xml': entity(
+    'xx_order',
+    [
+      text('xx_Code'),
+      custom('xx_Note', 'ntext', '<MaxLength>2000</MaxLength>'),
+      custom('EntityImage', 'image'),
+      custom('xx_Color', 'picklist', '<OptionSetName>xx_color</OptionSetName>'),
+      custom(
+        'xx_Level',
+        'picklist',
+        `<optionset Name="xx_level"><OptionSetType>picklist</OptionSetType><IsGlobal>0</IsGlobal>${options('option', [1, 'Low'], [2, 'High'])}</optionset>`,
+      ),
+      text(
+        'xx_Title',
+        '<SourceType>3</SourceType><FormulaDefinitionFileName>/Formulas/xx_order-FormulaDefinitions.yaml</FormulaDefinitionFileName>',
+      ),
+    ].join(''),
+    '<EntityKey><Name>xx_CodeKey</Name><LogicalName>xx_codekey</LogicalName><EntityKeyAttributes><AttributeName>xx_code</AttributeName></EntityKeyAttributes></EntityKey>',
+  ),
+  'Entities/xx_order/Formulas/xx_order-FormulaDefinitions.yaml': 'xx_title: =Concatenate(xx_name, "!")\n',
+  [`Entities/xx_order/FormXml/main/{${FORM}}.xml`]: `<forms><systemform><formid>{${FORM}}</formid><form><tabs /></form>${labels('LocalizedName', 'Order form')}</systemform></forms>`,
+  [`Entities/xx_order/SavedQueries/{${VIEW}}.xml`]: `<savedqueries><savedquery><savedqueryid>{${VIEW}}</savedqueryid><querytype>0</querytype><fetchxml><fetch><entity name="xx_order"><attribute name="xx_name" /></entity></fetch></fetchxml><layoutxml><grid name="resultset"><row name="result" id="xx_orderid"><cell name="xx_name" width="100" /></row></grid></layoutxml>${labels('LocalizedName', 'Orders')}</savedquery></savedqueries>`,
+  'Entities/xx_order/Visualizations/{11111111-1111-4111-8111-1111111111f4}.xml':
+    '<visualization><savedqueryvisualizationid>{11111111-1111-4111-8111-1111111111f4}</savedqueryvisualizationid><name>Orders by color</name><primaryentitytypecode>xx_order</primaryentitytypecode></visualization>',
+  'Entities/xx_line/Entity.xml': entity('xx_line', custom('xx_SourceId', 'lookup') + custom('xx_OrderId', 'lookup')),
+  'OptionSets/xx_color.xml': `<optionset Name="xx_color"><OptionSetType>picklist</OptionSetType><IsGlobal>1</IsGlobal>${options('option', [5, 'Red'])}</optionset>`,
+  'WebResources/xx_settings.xml': '<!DOCTYPE settings><settings/>',
+  'WebResources/xx_settings.xml.data.xml':
+    '<WebResource><WebResourceId>{11111111-1111-4111-8111-1111111111f3}</WebResourceId><Name>xx_settings.xml</Name><WebResourceType>4</WebResourceType><FileName>/WebResources/xx_settingsxml1111</FileName></WebResource>',
+  'Other/Relationships.xml': '<EntityRelationships><EntityRelationship Name="xx_order_line" /></EntityRelationships>',
+  'Other/Relationships/xx_order.xml': `<EntityRelationships>${relationship('xx_order_line', 'xx_order', 'xx_orderid')}${relationship('xx_order_source', 'xx_order', 'xx_sourceid')}</EntityRelationships>`,
+  'Other/Relationships/account.xml': `<EntityRelationships>${relationship('xx_account_source', 'account', 'xx_sourceid')}${relationship('xx_line_owner', 'owner', 'ownerid')}</EntityRelationships>`,
+};
+
+async function exportOf({ call }, name = 'InventedOrders', managed = false) {
+  const exported = await call('POST', 'ExportSolution', { SolutionName: name, Managed: managed });
+  assert.equal(exported.status, 200, exported.text);
+  return exported.json.ExportSolutionFile;
+}
+const importInto = ({ call }, file) =>
+  call('POST', 'ImportSolution', {
+    CustomizationFile: file,
+    OverwriteUnmanagedCustomizations: false,
+    PublishWorkflows: false,
+  });
+async function emptyOrganization(t) {
+  return start(t, await sources(t, {}), { persist: true });
+}
+const localized = (Label) => ({
+  '@odata.type': 'Microsoft.Dynamics.CRM.Label',
+  LocalizedLabels: [{ '@odata.type': 'Microsoft.Dynamics.CRM.LocalizedLabel', Label, LanguageCode: 1033 }],
+});
+const optionsOf = async ({ get }, table, column, type) =>
+  (
+    await get(
+      `EntityDefinitions(LogicalName='${table}')/Attributes(LogicalName='${column}')/Microsoft.Dynamics.CRM.${type}AttributeMetadata?$expand=OptionSet`,
+    )
+  ).OptionSet.Options.map((option) => [option.Value, option.Label.UserLocalizedLabel.Label]);
+
+// What a maker sees of the two tables.
+async function definitionOf(organization) {
+  const { get } = organization;
+  const out = {};
+  for (const table of ['xx_order', 'xx_line']) {
+    const found = await get(
+      `EntityDefinitions(LogicalName='${table}')?$select=LogicalName,EntitySetName,OwnershipType,PrimaryNameAttribute&$expand=Attributes($select=LogicalName,AttributeType),Keys($select=LogicalName,KeyAttributes),ManyToOneRelationships($select=SchemaName,ReferencedEntity,ReferencingAttribute)`,
+    );
+    const ours = (name) => /^(?:xx_|entityimage$)/.test(name);
+    out[table] = {
+      set: found.EntitySetName,
+      ownership: found.OwnershipType,
+      name: found.PrimaryNameAttribute,
+      columns: found.Attributes.filter((column) => ours(column.LogicalName))
+        .map((column) => `${column.LogicalName} ${column.AttributeType}`)
+        .sort(),
+      keys: found.Keys.map((key) => [key.LogicalName, key.KeyAttributes]),
+      relationships: found.ManyToOneRelationships.filter(
+        (rel) => ours(rel.SchemaName) && ours(rel.ReferencingAttribute),
+      )
+        .map((rel) => `${rel.SchemaName} ${rel.ReferencingAttribute} ${rel.ReferencedEntity}`)
+        .sort(),
+    };
+  }
+  out.formula = (
+    await get("EntityDefinitions(LogicalName='xx_order')/Attributes(LogicalName='xx_title')")
+  ).FormulaDefinition;
+  out.level = await optionsOf(organization, 'xx_order', 'xx_level', 'Picklist');
+  out.color = await optionsOf(organization, 'xx_order', 'xx_color', 'Picklist');
+  out.form = (await get(`systemforms(${FORM})?$select=name,objecttypecode`)).name;
+  out.view = (await get(`savedqueries(${VIEW})?$select=name`)).name;
+  return out;
+}
+
+test('a solution loaded from a source exports completely: its import into an empty organization reproduces the tables', async (t) => {
+  const source = await start(t, await sources(t, { solution: ORDERS }), { persist: true });
+  const expected = await definitionOf(source);
+  assert.deepEqual(expected.xx_order.keys, [['xx_codekey', ['xx_code']]]);
+  assert.deepEqual(expected.xx_line.relationships, [
+    'xx_account_source xx_sourceid account',
+    'xx_order_line xx_orderid xx_order',
+    'xx_order_source xx_sourceid xx_order',
+  ]);
+  const file = await exportOf(source);
+  const entries = readSolutionAssetEntries(Buffer.from(file, 'base64'));
+  const content = entries.find((entry) => entry.name === 'WebResources/xx_settingsxml1111');
+  assert.equal(content.data.toString(), ORDERS['WebResources/xx_settings.xml']);
+  const customizations = entries.find((entry) => entry.name === 'customizations.xml').data.toString();
+  assert.match(customizations, /<Visualizations><visualization><savedqueryvisualizationid>/);
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, file);
+  assert.equal(imported.status, 204, imported.text);
+  assert.deepEqual(await definitionOf(target), expected);
+
+  // The exported file loads as a source of its own (a zip), and exports the same tables again.
+  const zip = await sources(t, {});
+  zip.roots = [path.join(zip.root, 'orders.zip')];
+  await fs.writeFile(zip.roots[0], Buffer.from(file, 'base64'));
+  const again = await start(t, zip, { persist: true });
+  const second = await emptyOrganization(t);
+  const reimported = await importInto(second, await exportOf(again));
+  assert.equal(reimported.status, 204, reimported.text);
+  assert.deepEqual(await definitionOf(second), expected);
+});
+
+test('the export of a source solution carries the changes made since, and a removed table stays removed', async (t) => {
+  const fixture = await sources(t, { solution: ORDERS });
+  let source = await start(t, fixture, { persist: true });
+  const send = async (method, query, body) => {
+    const response = await source.call(method, query, body);
+    assert.ok([200, 204].includes(response.status), `${query}: ${response.text}`);
+  };
+  await send('POST', 'InsertOptionValue', {
+    EntityLogicalName: 'xx_order',
+    AttributeLogicalName: 'xx_level',
+    Value: 3,
+    Label: localized('Top'),
+  });
+  await send('POST', "EntityDefinitions(LogicalName='xx_order')/Attributes", {
+    '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
+    SchemaName: 'xx_Extra',
+    DisplayName: localized('Extra'),
+    RequiredLevel: { Value: 'None' },
+    MaxLength: 50,
+    FormatName: { Value: 'Text' },
+  });
+  await send('PATCH', `savedqueries(${VIEW})`, { name: 'All orders' });
+  const expected = await definitionOf(source);
+  assert.deepEqual(expected.level, [
+    [1, 'Low'],
+    [2, 'High'],
+    [3, 'Top'],
+  ]);
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, await exportOf(source));
+  assert.equal(imported.status, 204, imported.text);
+  assert.deepEqual(await definitionOf(target), expected);
+
+  const line = await source.get("EntityDefinitions(LogicalName='xx_line')?$select=MetadataId");
+  await send('POST', 'RemoveSolutionComponent', {
+    SolutionComponent: {
+      '@odata.type': 'Microsoft.Dynamics.CRM.solutioncomponent',
+      solutioncomponentid: line.MetadataId,
+    },
+    ComponentType: 1,
+    SolutionUniqueName: 'InventedOrders',
+  });
+  const exportedTables = async () => {
+    const entries = readSolutionAssetEntries(Buffer.from(await exportOf(source), 'base64'));
+    const xml = entries.find((entry) => entry.name === 'customizations.xml').data.toString();
+    return [...xml.matchAll(/<entity Name="(\w+)"/g)].map((match) => match[1]);
+  };
+  assert.deepEqual(await exportedTables(), ['xx_order']);
+  await source.sim.close();
+  source = await start(t, fixture, { persist: true });
+  assert.deepEqual(await exportedTables(), ['xx_order']);
+});
+
+test('a solution made through the API exports the source tables added to it completely', async (t) => {
+  const source = await start(t, await sources(t, { solution: ORDERS }), { persist: true });
+  const publisher = (await source.get('publishers?$select=publisherid')).value[0];
+  const created = await source.call('POST', 'solutions', {
+    uniquename: 'Mine',
+    friendlyname: 'Mine',
+    version: '1.0.0.0',
+    'publisherid@odata.bind': `/publishers(${publisher.publisherid})`,
+  });
+  assert.equal(created.status, 204, created.text);
+  for (const table of ['xx_order', 'xx_line']) {
+    const { MetadataId } = await source.get(`EntityDefinitions(LogicalName='${table}')?$select=MetadataId`);
+    const added = await source.call('POST', 'AddSolutionComponent', {
+      ComponentId: MetadataId,
+      ComponentType: 1,
+      SolutionUniqueName: 'Mine',
+      AddRequiredComponents: false,
+    });
+    assert.equal(added.status, 200, added.text);
+  }
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, await exportOf(source, 'Mine'));
+  assert.equal(imported.status, 204, imported.text);
+  assert.deepEqual(await definitionOf(target), await definitionOf(source));
+});
+
+test('the options of a global choice that only a source or the standard catalogue declares can be changed, kept and exported', async (t) => {
+  const fixture = await sources(t, { solution: ORDERS });
+  let source = await start(t, fixture, { persist: true });
+  const PRIORITY = 'activitypointer_deliveryprioritycode';
+  const act = async (name, body, status = 204) => {
+    const response = await source.call('POST', name, body);
+    assert.equal(response.status, status, response.text);
+    return response.json;
+  };
+  const color = { OptionSetName: 'xx_color' };
+  await act('InsertOptionValue', { ...color, Value: 6, Label: localized('Blue') }, 200);
+  await act('InsertOptionValue', { ...color, Value: 7, Label: localized('Green'), Color: '#00ff00' }, 200);
+  await act('UpdateOptionValue', { ...color, Value: 5, Label: localized('Crimson'), MergeLabels: false });
+  await act('DeleteOptionValue', { ...color, Value: 6 });
+  await act('OrderOption', { ...color, Values: [7, 5] });
+  await act('InsertOptionValue', { OptionSetName: PRIORITY, Value: 9, Label: localized('Urgent') }, 200);
+  await act('UpdateOptionValue', { OptionSetName: PRIORITY, Value: 0, Label: localized('Slow'), MergeLabels: false });
+  // The column takes the new option, and the option stays while a row holds it.
+  assert.equal((await source.call('POST', 'xx_orders', { xx_name: 'One', xx_color: 7 })).status, 204);
+  assert.equal((await source.call('POST', 'xx_orders', { xx_name: 'Two', xx_color: 6 })).status, 400);
+  await act('DeleteOptionValue', { ...color, Value: 7 }, 400);
+  const LABEL = 'OData.Community.Display.V1.FormattedValue';
+  const annotated = { prefer: `odata.include-annotations="${LABEL}"` };
+  const rows = await source.call('GET', 'xx_orders?$select=xx_color', undefined, annotated);
+  assert.equal(rows.json.value[0][`xx_color@${LABEL}`], 'Green');
+
+  const choices = async (organization) => {
+    const listed = (set) =>
+      set.Options.map((option) => [option.Value, option.Label.UserLocalizedLabel.Label, option.Color]);
+    const out = {};
+    for (const name of ['xx_color', PRIORITY])
+      out[name] = listed(await organization.get(`GlobalOptionSetDefinitions(Name='${name}')`));
+    out.email = await optionsOf(organization, 'email', 'deliveryprioritycode', 'Picklist');
+    return out;
+  };
+  const expected = {
+    xx_color: [
+      [7, 'Green', '#00ff00'],
+      [5, 'Crimson', null],
+    ],
+    [PRIORITY]: [
+      [0, 'Slow', null],
+      [1, 'Normal', null],
+      [2, 'High', null],
+      [9, 'Urgent', null],
+    ],
+    email: [
+      [0, 'Slow'],
+      [1, 'Normal'],
+      [2, 'High'],
+      [9, 'Urgent'],
+    ],
+  };
+  assert.deepEqual(await choices(source), expected);
+  await source.sim.close();
+  source = await start(t, fixture, { persist: true });
+  assert.deepEqual(await choices(source), expected);
+  assert.deepEqual(await optionsOf(source, 'xx_order', 'xx_color', 'Picklist'), [
+    [7, 'Green'],
+    [5, 'Crimson'],
+  ]);
+
+  const publisher = (await source.get('publishers?$select=publisherid')).value[0];
+  await act(
+    'solutions',
+    {
+      uniquename: 'Mine',
+      friendlyname: 'Mine',
+      version: '1.0.0.0',
+      'publisherid@odata.bind': `/publishers(${publisher.publisherid})`,
+    },
+    204,
+  );
+  for (const name of ['xx_color', PRIORITY]) {
+    const { MetadataId } = await source.get(`GlobalOptionSetDefinitions(Name='${name}')?$select=MetadataId`);
+    const component = { ComponentId: MetadataId, ComponentType: 9, SolutionUniqueName: 'Mine' };
+    await act('AddSolutionComponent', { ...component, AddRequiredComponents: false }, 200);
+  }
+  const alone = await emptyOrganization(t);
+  const imported = await importInto(alone, await exportOf(source, 'Mine'));
+  assert.equal(imported.status, 204, imported.text);
+  assert.deepEqual(await choices(alone), expected);
+  // The source solution exports the choice as it is now.
+  const whole = await emptyOrganization(t);
+  assert.equal((await importInto(whole, await exportOf(source))).status, 204);
+  assert.deepEqual((await choices(whole)).xx_color, expected.xx_color);
+});
+
+test('a global choice that only a source declares can be added to a solution on its own, unchanged', async (t) => {
+  const fixture = await sources(t, { solution: ORDERS });
+  let source = await start(t, fixture, { persist: true });
+  const publisher = (await source.get('publishers?$select=publisherid')).value[0];
+  await source.call('POST', 'solutions', {
+    uniquename: 'Mine',
+    friendlyname: 'Mine',
+    version: '1.0.0.0',
+    'publisherid@odata.bind': `/publishers(${publisher.publisherid})`,
+  });
+  const { MetadataId } = await source.get("GlobalOptionSetDefinitions(Name='xx_color')?$select=MetadataId");
+  const added = await source.call('POST', 'AddSolutionComponent', {
+    ComponentId: MetadataId,
+    ComponentType: 9,
+    SolutionUniqueName: 'Mine',
+    AddRequiredComponents: false,
+  });
+  assert.equal(added.status, 200, added.text);
+  // Adding it copies nothing: the source still defines the choice.
+  await source.sim.close();
+  const file = path.join(fixture.roots[0], 'OptionSets/xx_color.xml');
+  await fs.writeFile(file, ORDERS['OptionSets/xx_color.xml'].replaceAll('Red', 'Rouge'));
+  source = await start(t, fixture, { persist: true });
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, await exportOf(source, 'Mine'));
+  assert.equal(imported.status, 204, imported.text);
+  const { Options } = await target.get("GlobalOptionSetDefinitions(Name='xx_color')");
+  assert.deepEqual(
+    Options.map((option) => [option.Value, option.Label.UserLocalizedLabel.Label]),
+    [[5, 'Rouge']],
+  );
+});
+
+// What the organization holds of the Solution source, and of the rows on it.
+async function inventoryOf({ get }) {
+  const names = (list, name) =>
+    list
+      .map((item) => item[name])
+      .filter((value) => /^(?:xx_|invented)/i.test(value))
+      .sort();
+  const account = await get(
+    "EntityDefinitions(LogicalName='account')?$select=LogicalName&$expand=Attributes($select=LogicalName),OneToManyRelationships($select=SchemaName),ManyToOneRelationships($select=SchemaName)",
+  );
+  return {
+    solutions: names((await get('solutions?$select=uniquename')).value, 'uniquename'),
+    tables: names((await get('EntityDefinitions?$select=LogicalName')).value, 'LogicalName'),
+    choices: names((await get('GlobalOptionSetDefinitions?$select=Name')).value, 'Name'),
+    columns: names(account.Attributes, 'LogicalName'),
+    relationships: names([...account.OneToManyRelationships, ...account.ManyToOneRelationships], 'SchemaName'),
+    forms: names(
+      (await get("systemforms?$select=name,objecttypecode&$filter=name eq 'Order form'")).value,
+      'objecttypecode',
+    ),
+  };
+}
+const nothing = { solutions: [], tables: [], choices: [], columns: [], relationships: [], forms: [] };
+// The Solution source, managed, with a column of its own on a standard table.
+const MANAGED = {
+  ...ORDERS,
+  'Other/Solution.xml': manifest({ managed: 1 }),
+  'Entities/Account/Entity.xml': `<Entity><Name>Account</Name><EntityInfo><entity Name="Account"><attributes>${text('xx_Rating')}</attributes></entity></EntityInfo></Entity>`,
+};
+
+// The refusal and its wording are recorded in dataverse-solution-lifecycle-assets.test.mjs.
+test('a managed source solution is not exported, and refuses an unmanaged import over it', async (t) => {
+  const unmanaged = await start(t, await sources(t, { solution: ORDERS }), { persist: true });
+  const expected = await definitionOf(unmanaged);
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, await exportOf(unmanaged, 'InventedOrders', true));
+  assert.equal(imported.status, 204, imported.text);
+  assert.deepEqual(await definitionOf(target), expected);
+  const managed = await start(t, await sources(t, { solution: MANAGED }), { persist: true });
+  const refused = await managed.call('POST', 'ExportSolution', { SolutionName: 'InventedOrders', Managed: true });
+  assert.deepEqual([refused.status, refused.json.error.code], [400, '0x80048036']);
+  const mismatch = await importInto(managed, await exportOf(unmanaged));
+  assert.deepEqual([mismatch.status, mismatch.json.error.code], [400, '0x80048041']);
+});
+
+const PORTAL = {
+  'website.yml': 'adx_name: Invented site\nadx_websiteid: site\nadx_defaultlanguage: en\nadx_website_language: 1033',
+  'websitelanguage.yml': '- adx_websitelanguageid: en\n  adx_name: English',
+};
+for (const [how, portal, remove] of [
+  [
+    'UninstallSolutionAsync',
+    null,
+    async ({ call, get }) => {
+      const started = await call('POST', 'UninstallSolutionAsync', { SolutionUniqueName: 'InventedOrders' });
+      assert.equal(started.status, 200, started.text);
+      let job;
+      do job = await get(`asyncoperations(${started.json.AsyncOperationId})?$select=statecode,statuscode,message`);
+      while (job.statecode !== 3);
+      assert.equal(job.statuscode, 30, job.message);
+    },
+  ],
+  [
+    'on a Power Pages host, a delete of the solution row',
+    PORTAL,
+    async ({ call, get }) => {
+      const [row] = (await get("solutions?$select=solutionid&$filter=uniquename eq 'InventedOrders'")).value;
+      const deleted = await call('DELETE', `solutions(${row.solutionid})`);
+      assert.equal(deleted.status, 204, deleted.text);
+    },
+  ],
+])
+  test(`${how} uninstalls a managed source solution with its tables, and a restart does not bring it back`, async (t) => {
+    const fixture = await sources(t, { solution: MANAGED, ...(portal ? { portal } : {}) });
+    if (portal) fixture.portal = fixture.roots.pop();
+    const first = await start(t, fixture, { persist: true });
+    const before = await inventoryOf(first);
+    assert.deepEqual(before.tables, ['xx_line', 'xx_order']);
+    assert.deepEqual(before.columns, ['xx_rating']);
+    const created = await first.call('POST', 'xx_orders', { xx_name: 'One' });
+    assert.equal(created.status, 204, created.text);
+    // A choice changed here is the solution's all the same.
+    const option = { OptionSetName: 'xx_color', Value: 6, Label: localized('Blue') };
+    assert.equal((await first.call('POST', 'InsertOptionValue', option)).status, 200);
+    assert.equal((await optionsOf(first, 'xx_order', 'xx_color', 'Picklist')).length, 2);
+    await remove(first);
+    assert.deepEqual(await inventoryOf(first), nothing);
+    assert.equal((await first.call('GET', 'xx_orders')).status, 404);
+    await first.sim.close();
+    const second = await start(t, fixture, { persist: true });
+    assert.deepEqual(await inventoryOf(second), nothing);
+    assert.equal((await second.call('GET', 'xx_orders')).status, 404);
+    // It can be installed again, from a file.
+    const unmanaged = await start(t, await sources(t, { solution: ORDERS }), { persist: true });
+    const installed = await importInto(second, await exportOf(unmanaged, 'InventedOrders', true));
+    assert.equal(installed.status, 204, installed.text);
+    assert.deepEqual(await definitionOf(second), await definitionOf(unmanaged));
+    const again = await inventoryOf(second);
+    await second.sim.close();
+    assert.deepEqual(await inventoryOf(await start(t, fixture, { persist: true })), again);
+  });
+
+test('a managed source solution another table depends on is not uninstalled', async (t) => {
+  const { call, get } = await start(t, await sources(t, { solution: MANAGED }), { persist: true });
+  const table = await call('POST', 'EntityDefinitions', {
+    SchemaName: 'xy_Task',
+    DisplayName: localized('Task'),
+    DisplayCollectionName: localized('Tasks'),
+    OwnershipType: 'UserOwned',
+    IsActivity: false,
+    HasNotes: false,
+    HasActivities: false,
+    Attributes: [
+      {
+        '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
+        SchemaName: 'xy_Name',
+        IsPrimaryName: true,
+        MaxLength: 100,
+        DisplayName: localized('Name'),
+      },
+    ],
+  });
+  assert.equal(table.status, 204, table.text);
+  const lookup = await call('POST', 'RelationshipDefinitions', {
+    '@odata.type': 'Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata',
+    SchemaName: 'xy_order_task',
+    ReferencedEntity: 'xx_order',
+    ReferencingEntity: 'xy_task',
+    Lookup: { SchemaName: 'xy_OrderId', DisplayName: localized('Order') },
+  });
+  assert.equal(lookup.status, 204, lookup.text);
+  const [row] = (await get("solutions?$select=solutionid&$filter=uniquename eq 'InventedOrders'")).value;
+  for (const refused of [
+    await call('POST', 'UninstallSolutionAsync', { SolutionUniqueName: 'InventedOrders' }),
+    await call('DELETE', `solutions(${row.solutionid})`),
+  ])
+    assert.deepEqual([refused.status, refused.json.error.code], [400, '0x8004f01d']);
+  assert.deepEqual((await inventoryOf({ get })).tables, ['xx_line', 'xx_order']);
+});
+
+test('a deleted unmanaged source solution leaves its tables, and stays deleted after a restart', async (t) => {
+  const fixture = await sources(t, { solution: ORDERS });
+  const first = await start(t, fixture, { persist: true });
+  const expected = { ...(await inventoryOf(first)), solutions: [] };
+  const [row] = (await first.get("solutions?$select=solutionid&$filter=uniquename eq 'InventedOrders'")).value;
+  const deleted = await first.call('DELETE', `solutions(${row.solutionid})`);
+  assert.equal(deleted.status, 204, deleted.text);
+  assert.deepEqual(expected.tables, ['xx_line', 'xx_order']);
+  assert.deepEqual(await inventoryOf(first), expected);
+  await first.sim.close();
+  assert.deepEqual(await inventoryOf(await start(t, fixture, { persist: true })), expected);
+});
+
+test('a YAML repository exports its tables', async (t) => {
+  const fixture = await sources(t, {
+    repository: {
+      'solutions/InventedOrders/solution.yml':
+        'UniqueName: InventedOrders\nVersion: 1.0.0.0\nManaged: 0\nPublisher:\n  UniqueName: InventedPublisher\n  CustomizationPrefix: xx\n',
+      'solutions/InventedOrders/rootcomponents.yml':
+        "RootComponent:\n  - '@type': 1\n    '@schemaName': xx_item\n    '@behavior': 0\n",
+      'entities/xx_item/entity.yml':
+        "Name: xx_item\nEntityInfo:\n  entity:\n    '@Name': xx_item\n    EntitySetName: xx_items\n    OwnershipTypeMask: UserOwned\n",
+      'entities/xx_item/attributes/xx_itemid.yml':
+        "'@PhysicalName': xx_itemid\nType: primarykey\nName: xx_itemid\nLogicalName: xx_itemid\nIsCustomField: 0\n",
+      'entities/xx_item/attributes/xx_name.yml':
+        "'@PhysicalName': xx_name\nType: nvarchar\nName: xx_name\nLogicalName: xx_name\nMaxLength: 100\nDisplayMask: PrimaryName\nIsCustomField: 1\n",
+      'entities/xx_item/attributes/xx_code.yml':
+        "'@PhysicalName': xx_code\nType: nvarchar\nName: xx_code\nLogicalName: xx_code\nMaxLength: 20\nIsCustomField: 1\n",
+    },
+  });
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, await exportOf(await start(t, fixture, { persist: true })));
+  assert.equal(imported.status, 204, imported.text);
+  const columns = await target.get("EntityDefinitions(LogicalName='xx_item')/Attributes?$select=LogicalName");
+  assert.deepEqual(
+    columns.value.map((column) => column.LogicalName).filter((name) => ['xx_name', 'xx_code'].includes(name)),
+    ['xx_code', 'xx_name'],
+  );
+});
+
+// @test-kind observation: the layout and element names are the ones Dataverse Git integration commits; `pac solution pack` 2.13.1 packed the same invented repository on 2026-12-03, and the expected elements, file names and XML files are its output.
+test('a YAML repository exports every component it holds, as SolutionPackager packs it', async (t) => {
+  const id = (end) => `11111111-1111-4111-8111-1111111111${end}`;
+  const name = (text) => ({ LocalizedName: { '@description': text, '@languagecode': '1033' } });
+  const listed = [];
+  // A component: its folder, its element, and the element's content. JSON is YAML.
+  const component = (folder, root, value) => {
+    listed.push({ '@path': `/${folder}` });
+    return { [`${folder}/${root.toLowerCase()}.yml`]: JSON.stringify({ [root]: value }) };
+  };
+  const script = `webresources/${id('b5')}/xx_app${id('B5')}.js`;
+  const flow = `modernflows/${id('b2')}/Inv-${id('B2')}.json`;
+  const plugin = `pluginassemblies/Inv-${id('a1')}/Inv.dll`;
+  const canvas = 'canvasapps/xx_canvas_1';
+  const repository = {
+    'publishers/InventedPublisher/publisher.yml': JSON.stringify({
+      Publisher: {
+        UniqueName: 'InventedPublisher',
+        LocalizedNames: name('Invented publisher'),
+        CustomizationPrefix: 'xx',
+        CustomizationOptionValuePrefix: '12345',
+      },
+    }),
+    'solutions/InventedOrders/solution.yml': `ImportExportXml:
+  '@version': 9.2
+  SolutionManifest:
+    UniqueName: InventedOrders
+    LocalizedNames: ${JSON.stringify(name('Invented orders'))}
+    Version: 1.10
+    Managed: 0
+    Publisher:
+      UniqueName: InventedPublisher
+`,
+    'solutions/InventedOrders/rootcomponents.yml': JSON.stringify({
+      RootComponents: { RootComponent: [{ '@type': '1', '@schemaName': 'xx_item', '@behavior': '0' }] },
+    }),
+    'solutions/Other/solution.yml': 'ImportExportXml:\n  SolutionManifest:\n    UniqueName: Other\n',
+    ...component('entities/xx_item', 'Entity', {
+      Name: 'xx_item',
+      EntityInfo: { entity: { '@Name': 'xx_item', EntitySetName: 'xx_items', OwnershipTypeMask: 'UserOwned' } },
+    }),
+    'entities/xx_item/attributes/xx_itemid.yml': JSON.stringify({
+      attribute: { '@PhysicalName': 'xx_itemid', Type: 'primarykey', Name: 'xx_itemid', LogicalName: 'xx_itemid' },
+    }),
+    'entities/xx_item/attributes/xx_name.yml': JSON.stringify({
+      attribute: {
+        '@PhysicalName': 'xx_name',
+        Type: 'nvarchar',
+        Name: 'xx_name',
+        LogicalName: 'xx_name',
+        DisplayMask: 'PrimaryName',
+        MaxLength: '100',
+        IsCustomField: '1',
+      },
+    }),
+    'entities/xx_item/attributes/xx_color.yml': JSON.stringify({
+      attribute: {
+        '@PhysicalName': 'xx_color',
+        Type: 'picklist',
+        Name: 'xx_color',
+        LogicalName: 'xx_color',
+        OptionSetName: 'xx_color',
+        IsCustomField: '1',
+      },
+    }),
+    ...component('entities/xx_item/entitykeys/xx_key', 'EntityKey', {
+      Name: 'xx_Key',
+      LogicalName: 'xx_key',
+      EntityKeyAttributes: { AttributeName: 'xx_name' },
+    }),
+    ...component(`entities/xx_item/formxml/main/${FORM}`, 'systemform', {
+      formid: `{${FORM}}`,
+      form: { tabs: null },
+      LocalizedNames: name('Item form'),
+    }),
+    ...component(`entities/xx_item/savedqueries/${VIEW}`, 'savedquery', {
+      savedqueryid: `{${VIEW}}`,
+      querytype: '0',
+      fetchxml: { fetch: { entity: { '@name': 'xx_item', attribute: { '@name': 'xx_name' } } } },
+      layoutxml: { grid: { '@name': 'resultset', row: { '@id': 'xx_itemid', cell: { '@name': 'xx_name' } } } },
+      LocalizedNames: name('Items'),
+    }),
+    ...component('optionsets/xx_color', 'optionset', {
+      '@Name': 'xx_color',
+      OptionSetType: 'picklist',
+      IsGlobal: '1',
+      options: { option: { '@value': '5', labels: { label: { '@description': 'Red', '@languagecode': '1033' } } } },
+    }),
+    ...component('roles/Inv role', 'Role', {
+      '@id': `{${id('b1')}}`,
+      '@name': 'Inv role',
+      RolePrivileges: { RolePrivilege: { '@name': 'prvReadAccount', '@level': 'Global' } },
+    }),
+    ...component(`modernflows/${id('b2')}`, 'Workflow', {
+      '@WorkflowId': `{${id('b2')}}`,
+      '@Name': 'Inv flow',
+      JsonFileName: `/${flow}`,
+      Category: '5',
+    }),
+    [flow]: '{}',
+    ...component(`webresources/${id('b5')}`, 'WebResource', {
+      WebResourceId: `{${id('b5')}}`,
+      Name: 'xx_app',
+      WebResourceType: '3',
+      FileName: `/${script}`,
+    }),
+    [script]: 'alert(1)',
+    ...component(`pluginassemblies/Inv-${id('a1')}`, 'PluginAssembly', {
+      '@FullName': 'Inv, Version=1.0.0.0, Culture=neutral, PublicKeyToken=4fff0d5af8c1f073',
+      '@PluginAssemblyId': id('a1'),
+      FileName: `/${plugin}`,
+    }),
+    [plugin]: 'MZ',
+    ...component(`sdkmessageprocessingsteps/${id('a3')}`, 'SdkMessageProcessingStep', {
+      '@Name': 'Inv step',
+      '@SdkMessageProcessingStepId': `{${id('a3')}}`,
+    }),
+    ...component('appmodules/xx_module', 'AppModule', { UniqueName: 'xx_module', LocalizedNames: name('Module') }),
+    ...component('appmodulesitemaps/xx_module', 'AppModuleSiteMap', { SiteMapUniqueName: 'xx_module', SiteMap: null }),
+    ...component('connectionreferences/xx_conn', 'connectionreference', {
+      '@connectionreferencelogicalname': 'xx_conn',
+      connectorid: '/providers/Microsoft.PowerApps/apis/shared_office365',
+    }),
+    ...component('environmentvariabledefinitions/xx_env', 'environmentvariabledefinition', {
+      '@schemaname': 'xx_env',
+      type: '100000000',
+      defaultvalue: 'New',
+    }),
+    ...component('environmentvariabledefinitions/xx_env/environmentvariablevalues', 'environmentvariablevalue', {
+      value: 'Live',
+    }),
+    ...component(canvas, 'CanvasApp', {
+      Name: 'xx_canvas_1',
+      DocumentUri: `/${canvas}/xx_canvas_1_DocumentUri.msapp`,
+    }),
+    [`${canvas}/xx_canvas_1_DocumentUri/Src/App.pa.yaml`]: 'App:\n  Properties:\n    StartScreen: =Screen1\n',
+  };
+  repository['solutions/InventedOrders/solutioncomponents.yml'] = JSON.stringify({
+    SolutionComponents: { Component: listed },
+  });
+  Object.assign(repository, component('optionsets/xx_other', 'optionset', { '@Name': 'xx_other', IsGlobal: '1' }));
+
+  const source = await start(t, await sources(t, { repository }), { persist: true });
+  const { value: solutions } = await source.get(
+    "solutions?$select=version,friendlyname&$filter=uniquename eq 'InventedOrders'&$expand=publisherid($select=friendlyname,customizationprefix)",
+  );
+  assert.deepEqual(
+    [solutions[0].version, solutions[0].friendlyname, solutions[0].publisherid.friendlyname],
+    ['1.10', 'Invented orders', 'Invented publisher'],
+  );
+  assert.equal(solutions[0].publisherid.customizationprefix, 'xx');
+  const file = await exportOf(source);
+  const entries = readSolutionAssetEntries(Buffer.from(file, 'base64'));
+  const text = (entry) => entries.find((item) => item.name === entry)?.data.toString();
+  const customizations = text('customizations.xml');
+  for (const element of [
+    '<EntityKey><Name>xx_Key</Name>',
+    '<forms type="main"><systemform>',
+    '<savedquery><savedqueryid>',
+    '<optionset Name="xx_color"',
+    `<Roles><Role id="{${id('b1')}}" name="Inv role">`,
+    `<Workflows><Workflow WorkflowId="{${id('b2')}}"`,
+    '<WebResources><WebResource>',
+    '<SolutionPluginAssemblies><PluginAssembly ',
+    '<SdkMessageProcessingSteps><SdkMessageProcessingStep ',
+    '<AppModules><AppModule>',
+    '<AppModuleSiteMaps><AppModuleSiteMap>',
+    '<connectionreferences><connectionreference ',
+    '<CanvasApps><CanvasApp>',
+  ])
+    assert.ok(customizations.includes(element), element);
+  assert.ok(!customizations.includes('xx_other'), 'a component of another solution stays out');
+  assert.ok(!customizations.includes('>null<'), 'null is an empty element');
+  assert.deepEqual(
+    [flow, script, plugin].map((entry) => text(entry)),
+    ['{}', 'alert(1)', 'MZ'],
+  );
+  const variable = 'environmentvariabledefinitions/xx_env';
+  assert.match(text(`${variable}/environmentvariabledefinition.xml`), /schemaname="xx_env"/);
+  assert.match(text(`${variable}/environmentvariablevalues/environmentvariablevalue.xml`), /<value>Live<\/value>/);
+  const app = entries.find((entry) => entry.name === `${canvas}/xx_canvas_1_DocumentUri.msapp`);
+  assert.deepEqual(
+    readSolutionAssetEntries(app.data).map((entry) => entry.name),
+    ['Src/App.pa.yaml'],
+  );
+
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, file);
+  assert.equal(imported.status, 204, imported.text);
+  const held = async ({ get }) => ({
+    keys: (await get("EntityDefinitions(LogicalName='xx_item')/Keys?$select=LogicalName")).value.length,
+    form: (await get(`systemforms(${FORM})?$select=name`)).name,
+    view: (await get(`savedqueries(${VIEW})?$select=name`)).name,
+    color: await optionsOf({ get }, 'xx_item', 'xx_color', 'Picklist'),
+  });
+  assert.deepEqual(await held(target), { keys: 1, form: 'Item form', view: 'Items', color: [[5, 'Red']] });
+  assert.deepEqual(await held(source), await held(target));
+});
+
+test('a changed source refreshes the listed solution at the next start, and keeps a value changed through the API', async (t) => {
+  const fixture = await sources(t, { solution: ORDERS });
+  const first = await start(t, fixture, { persist: true });
+  const read = async ({ get }) =>
+    (
+      await get(
+        "solutions?$select=solutionid,version,friendlyname&$filter=uniquename eq 'InventedOrders'&$expand=publisherid($select=friendlyname)",
+      )
+    ).value[0];
+  const before = await read(first);
+  assert.deepEqual([before.version, before.friendlyname], ['1.0.0.0', 'Invented orders']);
+  const renamed = await first.call('PATCH', `solutions(${before.solutionid})`, { friendlyname: 'Renamed orders' });
+  assert.equal(renamed.status, 204, renamed.text);
+  await first.sim.close();
+  await fs.writeFile(
+    path.join(fixture.roots[0], 'Other/Solution.xml'),
+    manifest({ version: '1.2.0.0', name: 'Other orders', roots: ['xx_order'] }),
+  );
+  const second = await start(t, fixture, { persist: true });
+  const after = await read(second);
+  assert.deepEqual(
+    [after.solutionid, after.version, after.friendlyname],
+    [before.solutionid, '1.2.0.0', 'Renamed orders'],
+  );
+  const components = await second.get(
+    `solutioncomponents?$select=objectid&$filter=_solutionid_value eq ${after.solutionid} and componenttype eq 1`,
+  );
+  const order = await second.get("EntityDefinitions(LogicalName='xx_order')?$select=MetadataId");
+  assert.deepEqual(
+    components.value.map((row) => row.objectid),
+    [order.MetadataId],
+  );
 });

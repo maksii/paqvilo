@@ -417,7 +417,7 @@ const nodeKey = (node) => {
     node.attrs.value;
   return `${node.name}|${lower(id)}`;
 };
-function mergeSolutionXml(earlier, later) {
+export function mergeSolutionXml(earlier, later) {
   const out = structuredClone(earlier);
   Object.assign(out.attrs, later.attrs);
   if (later.text.trim()) out.text = later.text;
@@ -555,7 +555,9 @@ function reflectPayloadNode(source, state, bag) {
   if (shape) {
     const [table, idName] = shape,
       key = guid(value(node, idName));
-    if (bag[key]) {
+    // A form, view or app of a Solution source has a row of its own; only an edited or deleted one differs from its file.
+    const edited = state.dataverse?.sourceSolutionComponents?.overlays?.[`${table}/${key}`] !== undefined;
+    if (bag[key] || edited) {
       const row = state.tables?.[table]?.find(
         (row) => guid(row[table === 'systemform' ? 'formid' : `${table}id`]) === key,
       );
@@ -615,7 +617,8 @@ function filterCustomizationEntities(root, state) {
   });
 }
 
-export function mergeSolutionCustomizationEntries(entries, generatedXml, state) {
+/** sourceRoot: the customizations of the Solution source the solution was loaded from; the entries and changes go on top. */
+export function mergeSolutionCustomizationEntries(entries, generatedXml, state, sourceRoot = null) {
   let root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
   const retained = new Map();
   for (const entry of entries) {
@@ -651,6 +654,7 @@ export function mergeSolutionCustomizationEntries(entries, generatedXml, state) 
   }
   root = mergeSolutionXml(root, parseSolutionXml(generatedXml));
   filterCustomizationEntities(root, state);
+  if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
   return [
     ...retained.values(),
     { name: 'customizations.xml', data: Buffer.from(serializeXml(reflectSolutionPayloadRows(root, state))) },

@@ -484,7 +484,25 @@ plug-ins and requests from Power Platform ToolBox tools.
   it answered 404. `PUT` and `DELETE` accept the `SchemaName='…'` key; they answered that the relationship did not
   exist.
 - **Choice labels of new columns.** A choice column created through the Web API or `ImportSolution` writes its
-  formatted value in record reads and FetchXML, from its own options or its global option set. It wrote `null`.
+  formatted value in record reads and FetchXML, from its own options or its global option set. It wrote `null`. The
+  column also refuses a value that is not one of its options.
+- **Option actions on standard and Solution columns.** `InsertOptionValue`, `InsertStatusValue` and the other option
+  actions keep the options a standard column has, work on Solution columns and on global choices that only a Solution
+  source or the standard catalogue defines, and their changes survive a restart and are exported.
+- **Status of tables made through the Web API.** The table has `statecode` and `statuscode`, so its rows can be
+  deactivated and activated.
+- **Solution export and import.** `ExportSolution` of a solution loaded from a source folder, zip or YAML repository
+  holds its complete tables and other components instead of the tables' names only, and `ImportSolution` accepts a file
+  with the parts a Dataverse export writes: multiple-line text columns, the primary image column, formula definitions,
+  lookups with several tables and the platform's own relationships.
+- **Managed solutions.** Exporting an installed managed solution answers 400 `0x80048036`, as Dataverse does.
+- **Removing a solution loaded from a source.** It stays removed after a restart. Uninstalling a managed one removes its
+  tables; deleting an unmanaged one leaves them.
+- **YAML repositories.** Global choices, forms, views, alternate keys and environment variables in the folder layout
+  that Dataverse Git integration writes are read.
+- **The local CA's private key on Windows.** `dataverse-ca.pem` is readable by the current user only; it took the
+  permissions of its folder.
+- Malformed metadata requests and damaged Solution files answer 400; they answered 500.
 - **Many-to-many relationships made through the Web API.** The relationship grants its intersect table's privileges,
   as a Solution-defined one gets them, so System Administrator can read through it in FetchXML; deleting it revokes
   them.

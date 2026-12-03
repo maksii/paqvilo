@@ -7,6 +7,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
+import { zipOf } from '../lib/dataverse-solutions.mjs';
 import '../lib/provider-modules.mjs';
 
 const APP = '77777777-7777-4777-8777-777777777777',
@@ -313,4 +314,278 @@ test('a Boolean column created through the Web API with OptionSetType Boolean re
   assert.equal(metadata['@odata.type'], '#Microsoft.Dynamics.CRM.BooleanAttributeMetadata');
   assert.equal(metadata.OptionSet.TrueOption?.Value, 1);
   assert.equal(metadata.OptionSet.FalseOption?.Value, 0);
+});
+
+const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
+const column = (type, schemaName, extra = {}) => ({
+  '@odata.type': `Microsoft.Dynamics.CRM.${type}AttributeMetadata`,
+  SchemaName: schemaName,
+  DisplayName: label(schemaName),
+  ...extra,
+});
+const choice = (value, text) => ({ Value: value, Label: label(text) });
+const FORMATTED = '@OData.Community.Display.V1.FormattedValue';
+const ANNOTATIONS = { prefer: 'odata.include-annotations="*"' };
+
+async function createItemTable(call, attributes = [], headers = {}) {
+  const definition = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+    SchemaName: 'xx_Item',
+    DisplayName: label('Item'),
+    DisplayCollectionName: label('Items'),
+    OwnershipType: 'UserOwned',
+    IsActivity: false,
+    HasActivities: false,
+    HasNotes: false,
+    Attributes: [column('String', 'xx_Name', { IsPrimaryName: true, MaxLength: 100 }), ...attributes],
+  };
+  const created = await call('POST', '/EntityDefinitions', definition, headers);
+  assert.equal(created.status, 204, created.text);
+}
+
+const optionsOf = async (call, table, name, type) => {
+  const answer = await call(
+    'GET',
+    `/EntityDefinitions(LogicalName='${table}')/Attributes(LogicalName='${name}')/Microsoft.Dynamics.CRM.${type}AttributeMetadata?$expand=OptionSet`,
+  );
+  assert.equal(answer.status, 200, answer.text);
+  return answer.json.OptionSet.Options.map((option) => [option.Value, option.Label.UserLocalizedLabel?.Label]);
+};
+
+test('an option added to a standard column joins the options it has, in metadata and in writes, also after a restart', async (t) => {
+  const first = await start(t, emptyState());
+  const before = await optionsOf(first.call, 'account', 'industrycode', 'Picklist');
+  assert.ok(before.length > 10);
+  const industry = { EntityLogicalName: 'account', AttributeLogicalName: 'industrycode' };
+  const inserted = await first.call('POST', '/InsertOptionValue', {
+    ...industry,
+    Value: 100000007,
+    Label: label('Invented industry'),
+  });
+  assert.equal(inserted.status, 200, inserted.text);
+  const reason = await first.call('POST', '/InsertStatusValue', {
+    EntityLogicalName: 'account',
+    AttributeLogicalName: 'statuscode',
+    StateCode: 0,
+    Label: label('Waiting'),
+  });
+  assert.equal(reason.status, 200, reason.text);
+  const waiting = reason.json.NewOptionValue;
+
+  const check = async ({ call }) => {
+    assert.deepEqual(await optionsOf(call, 'account', 'industrycode', 'Picklist'), [
+      ...before,
+      [100000007, 'Invented industry'],
+    ]);
+    assert.deepEqual(await optionsOf(call, 'account', 'statuscode', 'Status'), [
+      [1, 'Active'],
+      [2, 'Inactive'],
+      [waiting, 'Waiting'],
+    ]);
+    for (const body of [
+      { name: 'standard', industrycode: before[0][0], statuscode: 1 },
+      { name: 'added', industrycode: 100000007, statuscode: waiting },
+    ]) {
+      const created = await call('POST', '/accounts', body, { prefer: 'return=representation' });
+      assert.equal(created.status, 201, created.text);
+      assert.equal(created.json.industrycode, body.industrycode);
+      assert.equal(created.json.statuscode, body.statuscode);
+    }
+    const unlisted = await call('POST', '/accounts', { name: 'unlisted', industrycode: 987654 });
+    assert.equal(unlisted.status, 400);
+    assert.equal(unlisted.json.error.code, '0x8004431a');
+  };
+  await check(first);
+  // The column stays a standard column: the API does not delete it.
+  const deleted = await first.call(
+    'DELETE',
+    "/EntityDefinitions(LogicalName='account')/Attributes(LogicalName='industrycode')",
+  );
+  assert.equal(deleted.status, 400);
+  await check(await start(t, JSON.parse(JSON.stringify(first.store.state))));
+});
+
+test('an option added to a column the API created stays after the next metadata write', async (t) => {
+  const { call } = await start(t, emptyState());
+  await createItemTable(call, [column('Picklist', 'xx_Level', { OptionSet: { Options: [choice(1, 'Low')] } })]);
+  const inserted = await call('POST', '/InsertOptionValue', {
+    EntityLogicalName: 'xx_item',
+    AttributeLogicalName: 'xx_level',
+    Value: 2,
+    Label: label('High'),
+  });
+  assert.equal(inserted.status, 200, inserted.text);
+  const added = await call(
+    'POST',
+    "/EntityDefinitions(LogicalName='xx_item')/Attributes",
+    column('String', 'xx_Code', { MaxLength: 10 }),
+  );
+  assert.equal(added.status, 204, added.text);
+  assert.deepEqual(await optionsOf(call, 'xx_item', 'xx_level', 'Picklist'), [
+    [1, 'Low'],
+    [2, 'High'],
+  ]);
+});
+
+test('a row of a table the API created can be deactivated and activated', async (t) => {
+  const first = await start(t, emptyState());
+  await createItemTable(first.call);
+  // A state stored before created tables kept their status columns.
+  const stored = JSON.parse(JSON.stringify(first.store.state));
+  delete stored.mappings.xx_item.fields.statecode;
+  delete stored.mappings.xx_item.fields.statuscode;
+  delete stored.mappings.xx_item.stateStatusDefaults;
+  for (const { call } of [first, await start(t, stored)]) {
+    const row = (await call('POST', '/xx_items', { xx_name: 'a' }, { prefer: 'return=representation' })).json;
+    assert.deepEqual([row.statecode, row.statuscode], [0, 1]);
+    for (const [body, expected] of [
+      [{ statecode: 1 }, [1, 2]],
+      [{ statecode: 0, statuscode: 1 }, [0, 1]],
+    ]) {
+      const patched = await call('PATCH', `/xx_items(${row.xx_itemid})`, body);
+      assert.equal(patched.status, 204, patched.text);
+      const read = (await call('GET', `/xx_items(${row.xx_itemid})`)).json;
+      assert.deepEqual([read.statecode, read.statuscode], expected);
+    }
+    const mismatch = await call('PATCH', `/xx_items(${row.xx_itemid})`, { statecode: 1, statuscode: 1 });
+    assert.equal(mismatch.status, 400);
+    assert.equal(mismatch.json.error.code, '0x80048408');
+  }
+});
+
+test('a status reason added to a table the API created is exported with its solution', async (t) => {
+  const { call } = await start(t, emptyState());
+  const solution = await call('POST', '/solutions', { uniquename: 'Items', friendlyname: 'Items', version: '1.0.0.0' });
+  assert.equal(solution.status, 204, solution.text);
+  await createItemTable(call, [], { 'MSCRM.SolutionUniqueName': 'Items' });
+  const inserted = await call('POST', '/InsertStatusValue', {
+    EntityLogicalName: 'xx_item',
+    AttributeLogicalName: 'statuscode',
+    StateCode: 0,
+    Value: 100000003,
+    Label: label('Waiting'),
+  });
+  assert.equal(inserted.status, 200, inserted.text);
+  const exported = await call('POST', '/ExportSolution', { SolutionName: 'Items', Managed: false });
+  assert.equal(exported.status, 200, exported.text);
+  const target = await start(t, emptyState());
+  const imported = await target.call('POST', '/ImportSolution', {
+    CustomizationFile: exported.json.ExportSolutionFile,
+    OverwriteUnmanagedCustomizations: false,
+    PublishWorkflows: false,
+  });
+  assert.equal(imported.status, 204, imported.text);
+  assert.deepEqual(await optionsOf(target.call, 'xx_item', 'statuscode', 'Status'), [
+    [1, 'Active'],
+    [2, 'Inactive'],
+    [100000003, 'Waiting'],
+  ]);
+});
+
+test('choice columns the API created accept only their options, and Yes/No columns format with their labels', async (t) => {
+  const { call } = await start(t, emptyState());
+  const set = await call('POST', '/GlobalOptionSetDefinitions', {
+    '@odata.type': 'Microsoft.Dynamics.CRM.OptionSetMetadata',
+    Name: 'xx_colors',
+    DisplayName: label('Colors'),
+    OptionSetType: 'Picklist',
+    Options: [choice(5, 'Red')],
+  });
+  assert.equal(set.status, 204, set.text);
+  const boolean = (schemaName, OptionSet) => column('Boolean', schemaName, { DefaultValue: false, OptionSet });
+  await createItemTable(call, [
+    column('Picklist', 'xx_Level', { OptionSet: { Options: [choice(1, 'Low')] } }),
+    column('MultiSelectPicklist', 'xx_Tags', { OptionSet: { Options: [choice(1, 'One'), choice(2, 'Two')] } }),
+    column('Picklist', 'xx_Color', { 'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='xx_colors')" }),
+    boolean('xx_Open', { TrueOption: choice(1, 'Open'), FalseOption: choice(0, 'Closed') }),
+    boolean('xx_Plain', {}),
+  ]);
+  for (const body of [{ xx_level: 9 }, { xx_tags: '1,9' }, { xx_color: 9 }]) {
+    const refused = await call('POST', '/xx_items', { xx_name: 'bad', ...body });
+    assert.equal(refused.status, 400, JSON.stringify(body));
+    assert.equal(refused.json.error.code, '0x8004431a');
+  }
+  const created = await call(
+    'POST',
+    '/xx_items',
+    { xx_name: 'good', xx_level: 1, xx_tags: '1,2', xx_color: 5, xx_open: true, xx_plain: true },
+    { prefer: 'return=representation' },
+  );
+  assert.equal(created.status, 201, created.text);
+  const row = (await call('GET', `/xx_items(${created.json.xx_itemid})`, undefined, ANNOTATIONS)).json;
+  assert.deepEqual(
+    ['xx_level', 'xx_tags', 'xx_color', 'xx_open', 'xx_plain'].map((name) => row[`${name}${FORMATTED}`]),
+    ['Low', 'One; Two', 'Red', 'Open', 'Yes'],
+  );
+});
+
+test('EntityDefinitions names only privileges the organization has', async (t) => {
+  const { call, store } = await start(t, emptyState());
+  const held = new Set(store.state.tables.privilege.map((row) => row.name));
+  const tables = (await call('GET', '/EntityDefinitions?$select=LogicalName,Privileges')).json.value;
+  assert.ok(tables.length > 50);
+  const missing = tables.flatMap((table) => table.Privileges.filter((item) => !held.has(item.Name)));
+  assert.deepEqual(
+    missing.map((item) => item.Name),
+    [],
+  );
+});
+
+// @test-kind security: untrusted request input answers a client error and never reaches an inherited object member
+test('malformed metadata input answers 400', async (t) => {
+  const { call } = await start(t, emptyState());
+  await createItemTable(call);
+  await call('POST', '/xx_items', { xx_name: 'a' });
+  const set = (body) => ['POST', '/GlobalOptionSetDefinitions', { OptionSetType: 'Picklist', Name: 'xx_set', ...body }];
+  const archive = (xml) => [
+    'POST',
+    '/ImportSolution',
+    {
+      CustomizationFile: zipOf([
+        { name: 'solution.xml', data: Buffer.from(xml) },
+        { name: 'customizations.xml', data: Buffer.from('<ImportExportXml />') },
+      ]).toString('base64'),
+      ImportJobId: '77777777-7777-4777-8777-7777777777c1',
+      OverwriteUnmanagedCustomizations: false,
+      PublishWorkflows: false,
+    },
+  ];
+  for (const [method, path, body] of [
+    set({ Options: 5 }),
+    set({ Options: [null] }),
+    set({ Options: [], DisplayName: { LocalizedLabels: 5 } }),
+    set({ Options: [], Name: 'noprefix' }),
+    set({ Options: [], Name: 'x set' }),
+    ['DELETE', '/RelationshipDefinitions(%E0%A4)'],
+    ['DELETE', '/GlobalOptionSetDefinitions(%E0%A4)'],
+    ['GET', '/xx_items?$select=constructor'],
+    ['GET', '/xx_items?$filter=constructor eq 1'],
+    ['GET', '/RetrieveMetadataChanges(Query=@q)?@q={bad'],
+    archive('<ImportExportXml><SolutionManifest'),
+    archive('<!DOCTYPE a [<!ENTITY b "c">]><ImportExportXml><SolutionManifest /></ImportExportXml>'),
+  ]) {
+    const answer = await call(method, path, body);
+    assert.equal(answer.status, 400, `${method} ${path} ${JSON.stringify(body)?.slice(0, 80)}: ${answer.text}`);
+  }
+  const relationship = await call('POST', '/RelationshipDefinitions', {
+    '@odata.type': 'Microsoft.Dynamics.CRM.ManyToManyRelationshipMetadata',
+    SchemaName: 'xx_item_constructor',
+    IntersectEntityName: 'xx_item_constructor',
+    Entity1LogicalName: 'xx_item',
+    Entity2LogicalName: 'constructor',
+  });
+  assert.equal(relationship.status, 404, relationship.text);
+});
+
+test('the Default solution is visible', async (t) => {
+  const first = await start(t, emptyState());
+  await createItemTable(first.call, [], { 'MSCRM.SolutionUniqueName': 'Default' });
+  const visible = async ({ call }) =>
+    (await call('GET', "/solutions?$select=uniquename&$filter=isvisible eq true and uniquename eq 'Default'")).json
+      .value.length;
+  assert.equal(await visible(first), 1);
+  // A state stored before the row carried isvisible.
+  const stored = JSON.parse(JSON.stringify(first.store.state));
+  for (const row of stored.tables.solution) delete row.isvisible;
+  assert.equal(await visible(await start(t, stored)), 1);
 });

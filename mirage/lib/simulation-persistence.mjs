@@ -92,6 +92,7 @@ const runtimeTables = new Set([
 const metadataKeys = Object.freeze([
   'globalOptionSets',
   'customColumns',
+  'editedOptions',
   'metadataLog',
   'solutionComponents',
   'managedLayers',

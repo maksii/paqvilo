@@ -8,7 +8,7 @@ import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { zipOf, solutionImportJob } from '../lib/dataverse-solutions.mjs';
-import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
+import { latestSolutionAssetEntries, readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import {
   solutionDocumentComponents,
   mergeSolutionCustomizationEntries,
@@ -129,7 +129,8 @@ test('an imported workflow row is owned by the importing user and carries a row 
 test('solution API retains app/form/view/workflow and opaque assets across restart, export and fresh import', async (t) => {
   const source = await server();
   ownedFixture(t).add(() => source.close());
-  const bytes = archive();
+  // The organization that exports holds the solution unmanaged: Dataverse exports no installed managed solution.
+  const bytes = archive({ managed: false });
   await importInto(source, bytes);
   assert.equal(
     source.store.state.tables.appmodule.find((row) => row.appmoduleid === appId)?.uniquename,
@@ -168,6 +169,14 @@ test('solution API retains app/form/view/workflow and opaque assets across resta
   const target = await server();
   ownedFixture(t).add(() => target.close());
   await importInto(target, Buffer.from(exported.json.ExportSolutionFile, 'base64'));
+  // The managed install keeps the same payload across a restart.
+  const installed = await server(JSON.parse(JSON.stringify(target.store.state)));
+  ownedFixture(t).add(() => installed.close());
+  const managed = installed.store.state.tables.solution.find((row) => row.uniquename === 'new_assetfixture');
+  assert.equal(managed.ismanaged, true);
+  const retained = latestSolutionAssetEntries(installed.store.state, managed.solutionid);
+  for (const original of entries)
+    assert.deepEqual(retained.find((entry) => entry.name === original.name)?.data, original.data, original.name);
   assert.equal(
     target.store.state.tables.systemform.find((row) => row.formid === formId)?.formxml,
     source.store.state.tables.systemform.find((row) => row.formid === formId)?.formxml,
@@ -176,8 +185,28 @@ test('solution API retains app/form/view/workflow and opaque assets across resta
   const definition = (keys) => keys.map(({ asyncJob, ...key }) => key);
   assert.deepEqual(
     definition(target.store.state.mappings.new_assetrecord.alternateKeys),
-    definition(source.store.state.mappings.new_assetrecord.alternateKeys),
+    definition(source.store.state.mappings.new_assetrecord.alternateKeys).map((key) => ({
+      ...key,
+      managedLayer: true,
+    })),
   );
+});
+
+// @test-kind observation: a live export of an installed managed solution on a hosted environment (pac 2.13.1, 2026-12-03) answered 400, 0x80048036 and this text with Managed true and false; its async job failed with -2147188682 and the same text
+test('an installed managed solution cannot be exported, as either kind of archive', async (t) => {
+  const host = await server();
+  ownedFixture(t).add(() => host.close());
+  await importInto(host, archive());
+  const message = 'An error occurred while exporting a solution. Managed solutions cannot be exported.';
+  for (const Managed of [true, false]) {
+    const refused = await host.request('POST', '/ExportSolution', { SolutionName: 'new_assetfixture', Managed });
+    assert.equal(refused.status, 400, JSON.stringify(refused.json));
+    assert.deepEqual(refused.json.error, { code: '0x80048036', message });
+    const started = await host.request('POST', '/ExportSolutionAsync', { SolutionName: 'new_assetfixture', Managed });
+    assert.equal(started.status, 200, JSON.stringify(started.json));
+    const job = await solutionImportJob(host.api, started.json.AsyncOperationId);
+    assert.deepEqual([job.statuscode, job.errorcode, job.message], [31, -2147188682, message]);
+  }
 });
 
 test('failed import rolls back metadata, component rows and retained payload bytes', async (t) => {
@@ -199,7 +228,7 @@ test('app membership action edits export and reimport while preserving unresolve
   ownedFixture(t).add(() => host.close());
   const unresolved = '31a58b8c-793c-4bf0-9fb3-8270309b21ff';
   const bytes = zipOf(
-    readSolutionAssetEntries(archive()).map((entry) =>
+    readSolutionAssetEntries(archive({ managed: false })).map((entry) =>
       entry.name === 'customizations.xml'
         ? {
             ...entry,
@@ -347,7 +376,7 @@ test('solution import and export retain source relationship menus/cascades and g
   const source = await server();
   ownedFixture(t).add(() => source.close());
   const facts = `<EntityRelationships><EntityRelationship Name="new_assetrecord_parent"><EntityRelationshipType>OneToMany</EntityRelationshipType><ReferencedEntityName>new_assetrecord</ReferencedEntityName><ReferencingEntityName>new_assetrecord</ReferencingEntityName><ReferencedAttributeName>new_assetrecordid</ReferencedAttributeName><ReferencingAttributeName>new_parentid</ReferencingAttributeName><IntroducedVersion>3.2.1.0</IntroducedVersion><IsCustomizable>0</IsCustomizable><RelationshipBehavior>1</RelationshipBehavior><SecurityTypes>Append</SecurityTypes><CascadeDelete>Restrict</CascadeDelete><CascadeArchive>RemoveLink</CascadeArchive><EntityRelationshipRoles><EntityRelationshipRole><RelationshipRoleType>1</RelationshipRoleType><NavigationPropertyName>new_parent</NavigationPropertyName><NavPaneDisplayOption>DoNotDisplay</NavPaneDisplayOption><NavPaneArea>Details</NavPaneArea><NavPaneOrder>0</NavPaneOrder><CustomLabels><CustomLabel languagecode="1033" description="Parent records" /></CustomLabels></EntityRelationshipRole><EntityRelationshipRole><RelationshipRoleType>0</RelationshipRoleType><NavigationPropertyName>new_children</NavigationPropertyName></EntityRelationshipRole></EntityRelationshipRoles></EntityRelationship></EntityRelationships><optionsets><optionset Name="new_assetchoice"><OptionSetType>picklist</OptionSetType><IsGlobal>1</IsGlobal><IntroducedVersion>3.2.1.0</IntroducedVersion><IsCustomizable>0</IsCustomizable><options><option value="100000000" ExternalValue="" IsHidden="1"><labels><label description="First" languagecode="1033" /></labels></option></options></optionset></optionsets>`;
-  const entries = readSolutionAssetEntries(archive()).map((entry) => ({
+  const entries = readSolutionAssetEntries(archive({ managed: false })).map((entry) => ({
     ...entry,
     data:
       entry.name === 'customizations.xml'

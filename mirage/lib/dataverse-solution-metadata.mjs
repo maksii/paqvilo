@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifySolutionPath, parseSchemaDocument, buildSolutionSchema, tableFields } from './solution-schema.mjs';
@@ -301,7 +302,14 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
     const layers = state.dataverse?.solutionAssets?.layers ?? [];
     const baseline = state.dataverse?.sourceSolutionComponents?.baseline;
     const payloads = state.dataverse?.solutionPayloads;
-    if (!layers.length && !Object.keys(baseline ?? {}).length && !baseMappingMetadata(base, state)) return finish(base);
+    if (
+      !layers.length &&
+      !Object.keys(baseline ?? {}).length &&
+      !Object.keys(state.dataverse?.editedOptions ?? {}).length &&
+      !editedChoices(state).length &&
+      !baseMappingMetadata(base, state)
+    )
+      return finish(base);
     const rows = Object.fromEntries(
       ['systemform', 'savedquery', 'appmodule', 'sitemap'].map((table) => [table, state.tables?.[table] ?? []]),
     );
@@ -414,6 +422,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
           collectionLabel: pickLabel(dm.labels?.DisplayCollectionName, base.lcid) ?? entities[name].collectionLabel,
         });
     }
+    const choices = editedChoices(state);
     for (const [name, entity] of Object.entries(entities)) {
       const mapping = state.mappings?.[name];
       if (!mapping) continue;
@@ -432,6 +441,10 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
             ? { sourceOriginVerified: false }
             : {}),
         });
+      }
+      for (const [attribute, field] of Object.entries(next.fields)) {
+        const edited = withEditedOptions(mapping, attribute, field, choices);
+        if (edited !== field) next.fields[attribute] = { ...edited, sourceOriginVerified: false };
       }
       next.label = pickLabel(mapping.dataverseMetadata?.labels?.DisplayName, base.lcid) ?? next.label;
       next.collectionLabel =

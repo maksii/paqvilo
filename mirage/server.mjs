@@ -238,7 +238,13 @@ import { createMappedTables, createSolutionMetadataOverlay } from './lib/dataver
 import { writeJsonChunks } from './lib/json-response.mjs';
 import { createSourceSolutionComponentStorage } from './lib/dataverse-source-components.mjs';
 import { importSolutionData, applySolutionData } from './lib/solution-data.mjs';
-import { scanSolutionSources, buildSolutionSchema, assertReloadableScan } from './lib/solution-schema.mjs';
+import {
+  scanSolutionSources,
+  buildSolutionSchema,
+  assertReloadableScan,
+  uninstalledSources,
+  withoutSolutions,
+} from './lib/solution-schema.mjs';
 import { solutionContentFingerprint, solutionSideFileHashes } from './lib/solution-content-fingerprint.mjs';
 import { SolutionFileCache, sourceDirectoryDigest } from './lib/solution-cache.mjs';
 import {
@@ -1245,6 +1251,8 @@ export async function createSimulator(options) {
     for (let index = diagnostics.length - 1; index >= 0; index--)
       if (stale.has(diagnostics[index])) diagnostics.splice(index, 1);
   }
+  // The Solution sources the organization uninstalled; none until the state is restored.
+  let uninstalledSolutions = () => [];
   async function loadSolutions({ reuseImported = false } = {}) {
     if (
       !solutionRoots.length &&
@@ -1262,7 +1270,10 @@ export async function createSimulator(options) {
       JSON.stringify(importedSources.solutionRoots) === JSON.stringify(solutionRoots)
         ? importedSources.solutionScan
         : undefined;
-    const scan = await scanSolutionSources(solutionRoots, { cache, order: solutionOrder, previous });
+    const scan = withoutSolutions(
+      await scanSolutionSources(solutionRoots, { cache, order: solutionOrder, previous }),
+      uninstalledSolutions(),
+    );
     // Every re-scan (reload, deployment profile pin) is checked against the last accepted scan before anything is assigned;
     // a rejected scan never becomes the baseline.
     if (solutionScan) assertReloadableScan(solutionScan, scan);
@@ -1581,6 +1592,13 @@ export async function createSimulator(options) {
     journal: store.storage?.journal ?? false,
     bytes: stateFile ? ((await fs.stat(stateFile).catch(() => null))?.size ?? 0) : 0,
   };
+  uninstalledSolutions = () => uninstalledSources(store.state);
+  if (uninstalledSolutions().length) {
+    await loadSolutions();
+    generatedPresets = initialState(portal, bootstrapOptions()).presets;
+    store.presetLibrary = generatedPresets;
+    fingerprint = await calculateFingerprint(sourceDigest);
+  }
   if (Object.keys(store.state.simulator?.modelDriven?.records ?? {}).length) {
     sourcePortal = await importSource(store.state.simulator.modelDriven.records);
   }
@@ -10078,6 +10096,7 @@ export async function createSimulator(options) {
       schema: () => solutionData?.schema ?? null,
       metadataFields: (logical) => modelMetadata()?.entities?.[logical]?.fields,
       metadataSnapshot: () => modelMetadata()?.entities,
+      reloadSources: (options) => reload(options),
     });
     organizationRecords = createModelDrivenRecordService({ organization, origin: () => localOrigin });
     // The site's authorization model (portal-authorization.mjs), reported once per start.
@@ -10209,11 +10228,12 @@ export async function createSimulator(options) {
     // report it again: one more pass reads those paths.
     if (watchNotified > notified) reloadRequested = true;
   }
-  async function reload() {
+  async function reload({ settle = true } = {}) {
     if (closing) return;
     // Settled outside the host change queue (as standalone-runtime.mjs does): a job's api.change would wait on a held queue.
+    // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
     try {
-      await organizationHost.settle();
+      if (settle) await organizationHost.settle();
     } catch (error) {
       // No pass runs for the notifications seen so far: they fail as a failed pass does, and status returns to idle.
       watchCovered = watchNotified;

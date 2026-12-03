@@ -1,9 +1,10 @@
+// @test-kind security: the CA Mirage creates for its loopback listener is constrained, renewed and private to the current user
 import assert from 'node:assert/strict';
 import { spawnSync, execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import https from 'node:https';
 import { readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
@@ -136,6 +137,42 @@ test('ensureCertificate reuses a valid file and regenerates one that expires wit
   const nearExpiry = await ensureCertificate(file, { clock: () => renewAt });
   assert.notEqual(nearExpiry.fingerprint256, first.fingerprint256);
 });
+
+test(
+  'the certificate file takes no permissions from its folder on Windows',
+  { skip: process.platform === 'win32' ? false : 'POSIX modes apply' },
+  async (t) => {
+    const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const icacls = (...args) => {
+      const result = spawnSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), args, { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    // Everyone (S-1-1-0) may read what is created in the folder.
+    icacls(dir, '/grant', '*S-1-1-0:(OI)(CI)R');
+    const file = join(dir, 'mirage.pem');
+    const entries = () =>
+      icacls(file)
+        .replace(file, '')
+        .split(/\r?\n\r?\n/)[0]
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const restricted = () => {
+      const found = entries();
+      assert.equal(found.length, 1, found.join(' | '));
+      assert.ok(found[0].toLowerCase().endsWith(`\\${userInfo().username.toLowerCase()}:(f)`), found[0]);
+    };
+    const first = await ensureCertificate(file, { clock: () => ISSUED });
+    restricted();
+    // A file that an earlier version wrote has its folder's permissions: it is reused and restricted.
+    icacls(file, '/reset');
+    assert.ok(entries().length > 1);
+    assert.equal((await ensureCertificate(file, { clock: () => ISSUED })).fingerprint256, first.fingerprint256);
+    restricted();
+  },
+);
 
 test(
   'the CA is path-length 0 and name-constrained, and a leaf for another name fails verification',

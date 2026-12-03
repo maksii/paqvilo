@@ -8,11 +8,12 @@
 import { DataError } from './data-error.mjs';
 import { calculatedDefinitionError } from './calculated-xaml.mjs';
 import { applyCustomColumns } from './dataverse-custom-columns.mjs';
+import { addStateColumns } from './column-options.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import {
   removeRelationshipsOf,
-  assignValue,
   optionFrom,
+  optionsFrom,
   requireMetadataPrivilege,
   logMetadataChange,
   withSolutionMembership,
@@ -171,9 +172,7 @@ function optionSetOf(api, attr) {
   if (bind) return { isGlobal: true, name: globalNameOf(api, bind) };
   const options = attr.OptionSet?.Options;
   if (!Array.isArray(options)) throw fail('A picklist column needs OptionSet.Options or GlobalOptionSet@odata.bind.');
-  const list = [];
-  for (const option of options) list.push(optionFrom(option, assignValue(list, option.Value)));
-  return { options: list };
+  return { options: optionsFrom(options) };
 }
 
 const MAX_LENGTH_LIMITS = { nvarchar: 4000, memo: 1048576 };
@@ -304,7 +303,7 @@ export function reapplyCustomColumns(store) {
 
 // Adds one column to a mapping and returns its logical name. A File column also gets <col>_name.
 // system: an elastic table's own column (partitionid, ttlinseconds): managed, not customizable, and no SchemaName prefix.
-function addColumn(api, mapping, table, attr, { primary = false, system = false } = {}) {
+function addColumn(api, mapping, table, attr, { primary = false, system = false, imported = false } = {}) {
   const type = typeOf(attr);
   // A lookup is a relationship: its column comes from RelationshipDefinitions, not from an Attributes write.
   if (type.endsWith('LookupAttributeMetadata')) {
@@ -318,7 +317,9 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false 
   if (!dataverseType)
     throw fail(`${type || 'A column without a type'} is not supported by the simulator.`, 501, 'NotImplemented');
   const schemaName = requireText(attr.SchemaName, 'SchemaName');
-  if (!system && !SCHEMA_NAME.test(schemaName)) throw schemaNameError(schemaName, 'Attribute');
+  // The primary image column of an exported table has no customization prefix.
+  const exported = imported && dataverseType === 'image' && schemaName.toLowerCase() === 'entityimage';
+  if (!system && !exported && !SCHEMA_NAME.test(schemaName)) throw schemaNameError(schemaName, 'Attribute');
   const name = schemaName.toLowerCase();
   const taken = (n) => Object.hasOwn(mapping.fields, n) || n === mapping.idColumn;
   if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
@@ -489,11 +490,12 @@ export function createTable(c, body) {
   };
   logMetadataChange(api, 'add', 'entity', logical);
   mapping.nameColumn = addColumn(api, mapping, logical, primary, { primary: true });
-  for (const attr of attributes) if (attr !== primary) addColumn(api, mapping, logical, attr);
+  for (const attr of attributes)
+    if (attr !== primary) addColumn(api, mapping, logical, attr, { imported: c.imported === true });
   if (isElastic(mapping)) {
     for (const attr of SYSTEM_ATTRIBUTES) addColumn(api, mapping, logical, attr, { system: true });
     mapping.alternateKeys = [builtInKey(mapping.idColumn)];
-  }
+  } else addStateColumns(mapping); // an elastic table has no status or status reason
   mappings[logical] = mapping;
   api.store.state.tables ??= {};
   api.store.state.tables[logical] ??= [];
@@ -542,6 +544,7 @@ export function dropTable(api, logical) {
   delete api.store.state.mappings[logical];
   delete api.store.state.tables?.[logical];
   delete api.store.state.dataverse?.customColumns?.[logical];
+  delete api.store.state.dataverse?.editedOptions?.[logical];
   logMetadataChange(api, 'delete', 'entity', logical);
   resyncMessageFilters(api); // the table's sdkmessagefilter rows go with it
 }
@@ -552,7 +555,10 @@ export function createColumn(c, key, body, options = {}) {
   const { logical, mapping } = anyTable(c.api, key);
   mapping.fields ??= {};
   if (isElastic(mapping)) assertElasticColumn(body);
-  const name = addColumn(c.api, mapping, logical, body, { primary: options.primary === true });
+  const name = addColumn(c.api, mapping, logical, body, {
+    primary: options.primary === true,
+    imported: c.imported === true,
+  });
   const url = attributeIdUrl(c, logical, name);
   return {
     status: 204,
@@ -829,12 +835,28 @@ export function failDuplicateSeededKeys(api, diagnostic = () => {}) {
   }
 }
 
+// A table stored before its status columns were kept with it gets them when the organization starts.
+function addMissingStateColumns(store) {
+  for (const mapping of Object.values(store.state.mappings ?? {}))
+    if (
+      mapping.dataverseMetadata?.createdByMetadataApi === true &&
+      mapping.dataverseMetadata.schemaName && // an intersect table has none, and no status
+      !isElastic(mapping) &&
+      !mapping.fields?.statecode
+    )
+      addStateColumns(mapping);
+}
+
 export async function install(api) {
   api.addRoute(
     (pathname, method) => method !== 'GET' && WRITE_PATH.test(pathname),
     (c) => handleMetadataWrite({ ...c, api }),
   );
-  if (api.store) await api.store.transact(() => failDuplicateSeededKeys(api, api.diagnostic));
+  if (api.store)
+    await api.store.transact(() => {
+      addMissingStateColumns(api.store);
+      failDuplicateSeededKeys(api, api.diagnostic);
+    });
 }
 
 // Runs on every reseed (/_sim/ reset, state import) inside the change queue: the store only, never api.change.
@@ -843,6 +865,7 @@ export async function install(api) {
 export function reset(api) {
   return api.store.transact(() => {
     reapplyCustomColumns(api.store);
+    addMissingStateColumns(api.store);
     projectManagedFlags(api);
     failDuplicateSeededKeys(api, api.diagnostic);
   });

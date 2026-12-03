@@ -207,6 +207,7 @@ async function composeOrganizationRuntime({
   schema = () => null,
   metadataFields = () => undefined,
   metadataSnapshot,
+  reloadSources = async () => {},
   readMetadata = (fn) => fn(),
   clock: clockOption,
   ids: idsOption,
@@ -309,6 +310,7 @@ async function composeOrganizationRuntime({
     metadata,
     metadataFields,
     metadataSnapshot,
+    reloadSources,
     readMetadata,
     records: recordHandlers,
     recordHooks,
@@ -445,6 +447,12 @@ async function composeOrganizationRuntime({
   // Plug-in SDK values type the platform columns a Solution export omits (createdon, transactioncurrencyid,
   // exchangerate, <money>_base) from the organization's attribute metadata.
   store.platformFields = (logical) => metadata.recordFields(logical, { includeNonOData: true });
+  // The options of a global choice only a Solution source declares.
+  store.platformOptions = (name) =>
+    metadata.globalOptionSet(name)?.Options?.map((option) => ({
+      value: option.Value,
+      label: option.Label?.UserLocalizedLabel?.Label,
+    }));
   // The platform's error texts name a table's object type code (data.mjs restrictedDeleteError); the store has no
   // metadata of its own, so the organization's metadata service answers it.
   store.objectTypeCode = (logical) => metadata.objectTypeCode(logical);

@@ -15,6 +15,7 @@ import { tableFields } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import {
   ACCESS_RIGHTS,
+  hasTablePrivileges,
   ownershipOf,
   ownershipTypeName,
   privilegeId,
@@ -24,6 +25,7 @@ import {
 import { expiredVersionStamp } from './dataverse-changes.mjs';
 import { DataError } from './data-error.mjs';
 import { relationshipsOf, standardFields, standardGlobalOptionSets, standardTableDef } from './dataverse-standard.mjs';
+import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
 import { withRollupCompanions } from './dataverse-rollup.mjs';
@@ -1027,6 +1029,16 @@ export function createMetadataService({
     );
     const tableType = s?.tableType ?? m?.tableType ?? m?.dataverseMetadata?.TableType ?? def?.tableType;
     const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
+    const fields = s
+      ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
+      : { ...thin, ...standardFields(logical), ...custom };
+    // A status or status reason without an exported definition has the system one.
+    const choices = editedChoices({ dataverse: { globalOptionSets: read(globalOptionSets) } });
+    const edited = choices.length ? { ...fields, ...m?.editedOptions } : (m?.editedOptions ?? {});
+    for (const name of Object.keys(edited)) {
+      const field = fields[name] ?? own(SYSTEM_COLUMNS, name);
+      if (field) fields[name] = withEditedOptions(m, name, field, choices);
+    }
     return {
       logical,
       s,
@@ -1052,9 +1064,7 @@ export function createMetadataService({
       // Forms/views can introduce a table shell without declaring its columns.
       // An actual column definition retains structural authority, even when its
       // export is partial; only empty table shells supplement registered fields.
-      fields: s
-        ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
-        : { ...thin, ...standardFields(logical), ...custom },
+      fields,
     };
   }
 
@@ -1641,6 +1651,7 @@ export function createMetadataService({
   });
 
   // Solution global sets first, then the sets created through the Web API (state.dataverse.globalOptionSets) that the schema does not name.
+  // A Solution's set the option actions changed is served as they left it.
   // Two stored shapes are read: the Web API one (Name, DisplayName, OptionSetType, Options [{ Value, Label }]) and the relationship/option-set
   // writer's (name, displayLabels, descriptionLabels, type 'picklist', options [{ value, label, labels }]).
   const storedSetOf = (set) => {
@@ -1689,9 +1700,13 @@ export function createMetadataService({
     };
   };
   const globalSets = () => {
-    const schemaSets = Object.values(schemaRoot()?.optionSets ?? {}).map(globalOptionSetOf);
+    const written = Object.values(read(globalOptionSets) ?? {});
+    const changed = new Set(written.filter((set) => set?.edited).map((set) => set.name.toLowerCase()));
+    const schemaSets = Object.values(schemaRoot()?.optionSets ?? {})
+      .filter((set) => !changed.has(set.name.toLowerCase()))
+      .map(globalOptionSetOf);
     const names = new Set(schemaSets.map((set) => set.Name.toLowerCase()));
-    const stored = Object.values(read(globalOptionSets) ?? {})
+    const stored = written
       .filter((set) => (set?.Name ?? set?.name) && !names.has(String(set.Name ?? set.name).toLowerCase()))
       .map(storedSetOf);
     return [...schemaSets, ...stored];
@@ -1924,6 +1939,7 @@ export function createMetadataService({
   // Privileges (EntityFilters bit 4, or named in a RetrieveMetadataChanges query): the table's rights as dataverse-security seeds them,
   // with its ids and names. User-owned tables get all four depths; organization-owned tables get global only.
   function privilegesOf(src) {
+    if (!hasTablePrivileges(src.logical)) return [];
     const user = src.ownership === 'user';
     return (user ? Object.keys(ACCESS_RIGHTS) : ORGANIZATION_RIGHTS).map((right) => {
       const name = privilegeName(right, privilegeNounOf(src.logical, src.s, src.m));

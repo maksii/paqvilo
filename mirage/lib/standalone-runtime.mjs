@@ -17,7 +17,7 @@ import { createSimulationPersistence } from './simulation-persistence.mjs';
 import { discoverPacks } from './preset-registry.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
-import { assertReloadableScan } from './solution-schema.mjs';
+import { assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
 import { solutionWatchFilter } from './solution-roots.mjs';
 import {
   dataverseHostStatus,
@@ -288,15 +288,18 @@ function profileDefaultLocation({ setup, project }) {
   // Resource import diagnostics reach the runtime diagnostics once the sink exists (sourceDiagnostic below).
   const early = [];
   let sourceDiagnostic = (entry) => early.push(entry);
-  let sources = await loadOrganizationSources({
-    solutionRoots,
-    solutionOrder: options.solutionOrder,
-    modelDriven,
-    lcid,
-    cacheFile: sourceCacheFile,
-    projectRoot,
-    diagnostic: (entry) => sourceDiagnostic(entry),
-  });
+  const readSources = (uninstalled) =>
+    loadOrganizationSources({
+      solutionRoots,
+      solutionOrder: options.solutionOrder,
+      modelDriven,
+      lcid,
+      cacheFile: sourceCacheFile,
+      projectRoot,
+      diagnostic: (entry) => sourceDiagnostic(entry),
+      uninstalled,
+    });
+  let sources = await readSources();
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
   bootstrapTimings.solutionCache = { ...sources.scan.cache?.stats, processHits: sources.scan.cache?.processHits };
   seedStarted = performance.now();
@@ -648,6 +651,8 @@ function profileDefaultLocation({ setup, project }) {
       journal: store.storage?.journal ?? false,
       bytes: stateFile ? ((await fs.stat(stateFile).catch(() => null))?.size ?? 0) : 0,
     };
+    // The state names the Solution sources that were uninstalled: they are known only now.
+    if (uninstalledSources(store.state).length) sources = await readSources(uninstalledSources(store.state));
     startupPhase('state-composition');
     profile = await loadProfile();
     await organizationHost.loadCanvas();
@@ -678,6 +683,7 @@ function profileDefaultLocation({ setup, project }) {
       schema: () => sources.schema,
       metadataFields: (logical) => metadata().entities?.[logical]?.fields,
       metadataSnapshot: () => metadata().entities,
+      reloadSources: (options) => reload(options),
       log: options.log,
     });
     bootstrapTimings.organizationMs = Math.round(performance.now() - stageAt);
@@ -1248,18 +1254,13 @@ function profileDefaultLocation({ setup, project }) {
     // Backend work settles before the host queue is taken, as server.mjs does: a job that calls api.change would otherwise
     // wait on the queue this reload holds while the reload waits on the job. The adapter's async publication context
     // excludes unrelated store writers from the policy bypass.
-    const reload = async () => {
-      await backend?.settle();
+    // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
+    const reload = async ({ settle = true } = {}) => {
+      if (closing) return undefined;
+      if (settle) await backend?.settle();
       return change(async () => {
-        const next = await loadOrganizationSources({
-          solutionRoots,
-          solutionOrder: options.solutionOrder,
-          modelDriven,
-          lcid,
-          cacheFile: sourceCacheFile,
-          projectRoot,
-          diagnostic,
-        });
+        if (closing) return;
+        const next = await readSources(uninstalledSources(store.state));
         assertReloadableScan(sources.scan, next.scan);
         const nextProfile = await loadProfile(next.solutionData);
         const apply = async () => {

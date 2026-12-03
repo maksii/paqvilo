@@ -117,7 +117,7 @@ one layer per solution, with `format: 'yaml'`, named by its `UniqueName`; each l
 `missingdependencies.yml` feed the same root-component and missing-dependency rows as `Solution.xml`. One adapter reads
 the YAML files by the XML-to-YAML element rule Learn shows for `publisher.yml` (element keys, `'@name'` attributes,
 lists for repeated elements) and hands the schema parser the classic shape: table folders
-(`entities/<table>/entity.yml`, `attributes/`, `formxml/`, `savedqueries/`) become tables, columns, forms and views;
+(`entities/<table>/entity.yml`, `attributes/`, `entitykeys/`, `formxml/`, `savedqueries/`) become tables, columns, keys, forms and views;
 `optionsets/` and `entityrelationships/` files become global choices and relationships; environment variable definitions
 and values are imported. A YAML file that yields no component is `SOLUTION_YAML_COMPONENT_NOT_IMPORTED` and an
 unparsable one `SOLUTION_YAML_INVALID`; a solution that loads nothing is `SOLUTION_YAML_EMPTY`. All three block strict

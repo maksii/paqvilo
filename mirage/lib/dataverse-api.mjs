@@ -665,6 +665,9 @@ function builtInFunction(d, c, route, common) {
 // RetrieveMetadataChanges(Query=@p1, ClientVersionStamp=@p2, DeletedMetadataFilters=@p3).
 function metadataChanges(d, c, route) {
   const params = parseFunctionParameters(route.params, c.url.searchParams);
+  // A value that is not a JSON object is no EntityQueryExpression; reading it as an absent query would answer every table.
+  if (params.Query != null && (typeof params.Query !== 'object' || Array.isArray(params.Query)))
+    throw new DataError('The Query parameter must be an EntityQueryExpression.', 400, 'InvalidRequest');
   const changes = d.metadata.retrieveMetadataChanges(params.Query ?? null, {
     clientVersionStamp: params.ClientVersionStamp ?? null,
     deletedMetadataFilters: params.DeletedMetadataFilters ?? null,

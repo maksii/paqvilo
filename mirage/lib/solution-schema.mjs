@@ -47,7 +47,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@27';
+export const SCHEMA_PARSER_ID = 'schema@28';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -209,6 +209,9 @@ function classifyOtherMetadataPath(parts, file, parent, xml) {
 }
 
 function classifyEnvironmentPath(parts, lower, file) {
+  // As `pac solution pack` writes the values of a YAML repository.
+  if (lower.at(-4) === 'environmentvariabledefinitions' && /^environmentvariablevalues?\.xml$/.test(file))
+    return { kind: 'envvalue', envDir: parts.at(-3) };
   if (lower.at(-3) === 'environmentvariabledefinitions' && parts.at(-2)) {
     if (file === 'environmentvariabledefinition.xml') return { kind: 'envdef', envDir: parts.at(-2) };
     if (
@@ -332,7 +335,8 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
       return null;
     }
   };
-  const document = await read(path.basename(manifest.file), 'SolutionManifest');
+  const root = await read(path.basename(manifest.file), 'SolutionManifest');
+  const document = descendants(root ?? { children: [] }, 'SolutionManifest')[0] ?? root;
   const extra = [
     await read('rootcomponents.yml', 'RootComponents'),
     await read('missingdependencies.yml', 'MissingDependencies'),
@@ -348,6 +352,12 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
     children: [...children, ...extra],
     text: '',
   };
+  // The solution names its publisher; publishers/<name>/publisher.yml describes it.
+  const named = childText(child(node, 'Publisher'), 'UniqueName');
+  const publisher =
+    /^\w+$/.test(named ?? '') && (await read(path.join('../../publishers', named, 'publisher.yml'), 'Publisher'));
+  if (publisher && publisher.children.length)
+    node.children = [...node.children.filter((item) => item.name !== 'Publisher'), publisher];
   const facts = solutionFacts(node);
   const deep = (name) => descendants(node, name)[0]?.text.trim() || undefined;
   return compact({
@@ -357,7 +367,8 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
   });
 }
 
-// The component paths a YAML solution's solutioncomponents.yml lists (`- Path: entities/x_item`), lower case, without slashes
+// The component paths a YAML solution's solutioncomponents.yml lists (`- Path: entities/x_item`, or `'@path': /entities/x_item` as
+// Dataverse Git integration writes it), lower case, without slashes
 // at the ends; empty when the file is absent.
 async function yamlComponentPaths(manifest) {
   let document;
@@ -372,13 +383,23 @@ async function yamlComponentPaths(manifest) {
   const visit = (value, depth = 0) => {
     if (!value || typeof value !== 'object' || depth > 6) return;
     for (const [key, item] of Object.entries(value)) {
-      if (key.toLowerCase() === 'path' && typeof item === 'string')
+      if (/^@?path$/i.test(key) && typeof item === 'string')
         paths.push(stripTrailingCharacter(item.replaceAll('\\', '/').replace(/^\/+/, ''), '/').toLowerCase());
       else visit(item, depth + 1);
     }
   };
   visit(document);
   return paths.filter(Boolean);
+}
+
+/** Whether a YAML solution ({ file }) holds a repository path (lower case, relative to the repository). */
+export async function yamlMembership(solution) {
+  const paths = await yamlComponentPaths(solution);
+  // A listed path names a component folder or a component file without its extension (optionsets/x_status).
+  const stem = (relative) => relative.replace(/\.[^./]+$/, '');
+  return (relative) =>
+    !paths.length ||
+    paths.some((entry) => relative === entry || stem(relative) === entry || relative.startsWith(`${entry}/`));
 }
 
 // The YAML component documents of one layer as schema documents: one Customizations.xml-shaped <Entity> per table folder and
@@ -427,6 +448,11 @@ function addYamlDocument(doc, { kept, tables, parsed, notImported }) {
     const key = doc.entityDir.toLowerCase();
     if (!tables.has(key)) tables.set(key, { dir: doc.entityDir, parts: [] });
     tables.get(key).parts.push(doc);
+    return;
+  }
+  if (doc.envDir) {
+    const result = parsed(doc.file, doc.node, { kind: doc.part, envDir: doc.envDir });
+    if (result) kept.push(result);
     return;
   }
   const node = yamlComponentNode(doc.part, structuredClone(doc.node));
@@ -1125,14 +1151,7 @@ function xmlZipEntry(bytes, member, classified) {
         // "solutioncomponents.yml in each solution controls which component paths belong to that solution"); a solution
         // without that list holds every component folder.
         for (const solution of tree.solutions) {
-          const paths = await yamlComponentPaths(solution);
-          // A listed path names a component folder or a component file without its extension (optionsets/x_status).
-          const stem = (file) => file.relative.replace(/\.[^./]+$/, '');
-          const member = (file) =>
-            !paths.length ||
-            paths.some(
-              (entry) => file.relative === entry || stem(file) === entry || file.relative.startsWith(`${entry}/`),
-            );
+          const member = await yamlMembership(solution);
           input.trees.push(layers.length);
           layers.push({
             inputIndex,
@@ -1143,7 +1162,7 @@ function xmlZipEntry(bytes, member, classified) {
             type: 'directory',
             format: 'yaml',
             yamlSolutions: [solution],
-            files: files.filter(member).map((file) => ({ ...file })),
+            files: files.filter((file) => member(file.relative)).map((file) => ({ ...file })),
           });
         }
       }
@@ -1278,6 +1297,7 @@ function xmlZipEntry(bytes, member, classified) {
             kind: file.kind,
             part: file.part,
             entityDir: file.entityDir,
+            envDir: file.envDir,
             formType: file.formType,
             node: value,
             hash,
@@ -1448,6 +1468,22 @@ function solutionReadErrorCode(kind) {
   if (kind === 'yaml') return 'SOLUTION_YAML_INVALID';
   return 'SOLUTION_XML_INVALID';
 }
+
+/** The scan without the Solutions an organization uninstalled (uninstalledSources): their layers and inventory are left out. */
+export function withoutSolutions(scan, names = []) {
+  const removed = new Set(
+    scan.layers.filter((layer) => names.includes(String(layer.name).toLowerCase())).map((layer) => layer.index),
+  );
+  if (!removed.size) return scan;
+  return {
+    ...scan,
+    layers: scan.layers.filter((layer) => !removed.has(layer.index)),
+    inventory: scan.inventory?.filter((record) => !removed.has(record.layer)),
+  };
+}
+
+/** Unique names (lower case) of the managed Solution sources that were uninstalled; their files stay, unread. */
+export const uninstalledSources = (state) => state.dataverse?.uninstalledSources ?? [];
 
 /**
  * The reload guard both hosts call before any state changes: a scan with an error-severity diagnostic the last accepted
@@ -1902,6 +1938,8 @@ function compileSolutionSchema(scan, { lcid }) {
         input: layer.input,
         dir: layer.dir,
         type: layer.type,
+        format: layer.format,
+        manifestFile: layer.format === 'yaml' ? layer.manifestFile : undefined,
         solution: layer.name,
         // The manifest's identity, for the solution and publisher rows a loaded organization lists.
         manifest: Boolean(layer.solution?.uniqueName),
@@ -2200,8 +2238,11 @@ function mergeSolutionDocument(layer, doc, resolveFormula, state) {
       sources: [...(previous?.sources ?? []), doc.file],
     };
   }
-  for (const optionSet of facts.optionSets ?? [])
-    state.optionSets[norm(optionSet.name)] = { ...optionSet, source: doc.file };
+  for (const optionSet of facts.optionSets ?? []) {
+    const earlier = state.optionSets[norm(optionSet.name)];
+    const sources = earlier ? { sources: [...(earlier.sources ?? [earlier.source]), doc.file] } : {};
+    state.optionSets[norm(optionSet.name)] = { ...optionSet, source: doc.file, ...sources };
+  }
   for (const definition of facts.envDefinitions ?? [])
     state.envDefinitions[norm(definition.schemaName)] = { ...definition, source: doc.file, layer: layer.index };
   for (const value of facts.envValues ?? [])

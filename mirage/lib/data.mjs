@@ -36,6 +36,7 @@ import {
   duplicateAlternateKey,
 } from './alternate-key-values.mjs';
 import { assertElasticRecord, isElastic, samePartition, recordKey } from './dataverse-elastic.mjs';
+import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
 import { customerAddressColumns, relationshipsOf, standardFields, standardTableDef } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ownershipOf, traceDecision } from './dataverse-security.mjs';
@@ -4550,7 +4551,8 @@ export class DataStore {
     const name = lookup ? lookup[1] : attribute;
     const find = (fields) =>
       fields && typeof fields === 'object'
-        ? (fields[name] ?? fields[Object.keys(fields).find((key) => key.toLowerCase() === name.toLowerCase())])
+        ? (ownMember(fields, name) ??
+          fields[Object.keys(fields).find((key) => key.toLowerCase() === name.toLowerCase())])
         : undefined;
     let mapping;
     try {
@@ -4559,7 +4561,8 @@ export class DataStore {
       mapping = null;
     }
     const external = typeof metadata === 'function' ? metadata(mapping?.logicalName ?? logical) : null;
-    return find(external) ?? find(mapping?.fields) ?? find(mapping?.fieldMetadata);
+    const field = find(external) ?? find(mapping?.fields) ?? find(mapping?.fieldMetadata);
+    return withEditedOptions(mapping, name.toLowerCase(), field, editedChoices(this.state));
   }
   /** Solution sources can omit lookup display columns or identify them through AttributeOf. */
   fetchLookupDisplayField(mapping, attribute, metadata) {
@@ -6559,12 +6562,20 @@ export class DataStore {
           );
         continue;
       }
-      row[key] = coerceValue(mapping.logicalName, key, value, definition, {
+      row[key] = coerceValue(mapping.logicalName, key, value, this.choiceDefinition(definition), {
         ...options,
         numericLexeme: options.odataNumberLexemes?.[key],
       });
     }
     return row;
+  }
+  /** A choice column the metadata API created keeps its options in its column facts or in a global choice. */
+  choiceDefinition(definition) {
+    const custom = definition.columnMetadata?.isManaged === false && definition.columnMetadata.isCustomizable === true;
+    if (!['choice', 'multichoice'].includes(fieldKind(definition)) || (definition.options && !custom))
+      return definition;
+    const options = columnOptions(this, definition);
+    return options ? { ...definition, options } : definition;
   }
   /** Separate deep-insert payloads and collection binds from scalar columns. */
   splitDeepInsert(mapping, data, identity = {}) {
