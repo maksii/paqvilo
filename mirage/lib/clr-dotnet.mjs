@@ -148,10 +148,14 @@ function probe(toolchain, run, timeout, platform) {
   }
 }
 
+// What this process resolved with each `run`, per key.
+const resolvedInputs = new WeakMap();
+
 /**
  * `{ csc, compile, runtime }` for `toolchain` (a dotnet clrToolchain): the SDK's C# compiler (csc.dll), the reference
  * assemblies to compile against and the package assemblies a host or fixture needs beside it at run time. Cached per SDK
- * and package set; a cached list whose files were since removed (a cleared NuGet cache) is resolved again.
+ * and package set; a cached list whose files were since removed (a cleared NuGet cache) is resolved again. A process
+ * resolves them once even without a cache folder (a toolkit installed read-only), since each resolution runs MSBuild.
  */
 export function dotnetBuildInputs(
   toolchain,
@@ -167,6 +171,9 @@ export function dotnetBuildInputs(
     platform === 'win32' ? 'win' : 'unix',
     ...PACKAGES.flat(),
   ]);
+  const resolved = resolvedInputs.get(run) ?? new Map();
+  resolvedInputs.set(run, resolved);
+  if (usable(resolved.get(key))) return resolved.get(key);
   const cached = compileCached({
     ...(cacheRoot === undefined ? {} : { root: cacheRoot }),
     key,
@@ -174,7 +181,9 @@ export function dotnetBuildInputs(
     into: os.tmpdir(),
     build: () => probe(toolchain, run, timeout, platform),
   }).meta;
-  return usable(cached) ? cached : probe(toolchain, run, timeout, platform);
+  const inputs = usable(cached) ? cached : probe(toolchain, run, timeout, platform);
+  resolved.set(key, inputs);
+  return inputs;
 }
 
 /** The dotnet arguments that start the SDK's C# compiler against the .NET reference assemblies (csc options follow). */

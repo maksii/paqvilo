@@ -2,7 +2,7 @@
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import { reportCliError } from './cli-output.mjs';
 import { parseToolArgs } from './tool-options.mjs';
-import { assertToolOptions } from './tool-registry.mjs';
+import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -135,8 +135,10 @@ async function main(args) {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  /* NOSONAR: module-level promise chain must not block evaluation */ main(process.argv.slice(2)).catch((error) => {
-    reportCliError(error);
-    process.exitCode = 1;
-  });
+  /* NOSONAR: module-level promise chain must not block evaluation */ main(toolArguments('query-inventory')).catch(
+    (error) => {
+      reportCliError(error);
+      process.exitCode = 1;
+    },
+  );
 }

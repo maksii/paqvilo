@@ -37,6 +37,13 @@ export const MIRAGE_DATA_USAGE = `paqvilo mirage data generate --pack PACK_ID [-
   paqvilo mirage data scaffold [--profile smoke|dev] --state FILE [--rows N] [--seed S] [--out FILE]
     portal for scaffold or membership materialization: [--site SITE --env ENV --repo PATH] | --project FILE [--portal ID] | --source PORTAL_DIR [--solution-root DIR ...]`;
 export const mirageToolHelp = (name) => `Usage: paqvilo mirage ${name} ${MIRAGE_TOOLS[name]}\n`;
+/** The arguments of a tool started as its own script (node mirage/<name>.mjs); --help prints its usage and ends it. */
+export function toolArguments(name) {
+  const args = process.argv.slice(2);
+  if (!args.includes('--help') && !args.includes('-h')) return args;
+  process.stdout.write(mirageToolHelp(name));
+  return process.exit(0);
+}
 const stripBracketGroups = (text) => {
   const stripped = text.replaceAll(/\[[^[\]]*\]/g, '');
   return stripped === text ? text : stripBracketGroups(stripped);

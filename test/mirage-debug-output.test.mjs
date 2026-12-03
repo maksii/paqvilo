@@ -39,6 +39,11 @@ test('a newly appended daemon instruction is emitted once, including split write
   assert.deepEqual(received, [line]);
 });
 
+test('a log that a concurrent `mirage stop` removed does not fail the development session', async (t) => {
+  const { log } = await fixture(t, 'paq-debug-removed-');
+  assert.equal(await withMirageDebugOutput([{ log }], async () => 'development session'), 'development session');
+});
+
 // @test-kind security: forwarding a debugger PID must not expose unrelated or malformed daemon log content.
 test('unrelated, credential-bearing, oversized and malformed lines are never forwarded', async (t) => {
   const { owner, log } = await fixture(t, 'paq-debug-filter-');

@@ -385,7 +385,8 @@ function canonicalClrDirectorySync(directory) {
 /** Validate and read the opened object, rather than reopening a checked pathname. */
 export async function readClrDependency(root, relative) {
   const realRoot = await fs.realpath(root),
-    candidate = path.resolve(realRoot, relative);
+    // A descriptor written on Windows separates folders with a backslash; its check accepts one on every system.
+    candidate = path.resolve(realRoot, relative.replaceAll('\\', '/'));
   const rel = path.relative(realRoot, candidate);
   if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))
     fail('CLR source escaped its declared root.');
@@ -593,10 +594,14 @@ function requireClrPlatform() {
 }
 function validateClrSymbolFiles(descriptor, symbols) {
   const nameOf = (file) => file.name ?? path.basename(file.path);
-  if ((descriptor.symbols ?? []).some((file) => !symbols.some((symbol) => nameOf(symbol) === path.basename(file))))
+  if (
+    (descriptor.symbols ?? []).some((file) => !symbols.some((symbol) => nameOf(symbol) === path.win32.basename(file)))
+  )
     fail('Declared CLR symbols were not supplied.');
   if (descriptor.debug === true) {
-    const pdb = symbols.find((file) => nameOf(file) === path.basename(descriptor.assembly).replace(/\.dll$/i, '.pdb'));
+    const pdb = symbols.find(
+      (file) => nameOf(file) === path.win32.basename(descriptor.assembly).replace(/\.dll$/i, '.pdb'),
+    );
     if (pdb?.bytes.subarray(0, 4).toString() !== 'BSJB')
       fail('VS Code CLR debugging requires a portable PDB. Build with DebugType=portable.');
   }
@@ -2713,7 +2718,7 @@ function executePooledClr(runtime, input, options, verified) {
             message.pluginException !== true
           ) {
             details.innerCode = '0x80040224';
-            message.message = `Unable to load plug-in type '${runtime.descriptor.typeName}' from assembly '${path.basename(runtime.descriptor.assembly, '.dll')}': ${message.message}`;
+            message.message = `Unable to load plug-in type '${runtime.descriptor.typeName}' from assembly '${path.win32.basename(runtime.descriptor.assembly, '.dll')}': ${message.message}`;
           }
           // An InvalidPluginExecutionException carries the CDS annotations a JavaScript handler's fault carries
           // (plugin-fault.mjs pluginFailure): its SubErrorCode and OperationStatus among them.

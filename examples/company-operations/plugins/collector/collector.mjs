@@ -1,3 +1,4 @@
+import { isMain } from '../../cli.mjs';
 import http from 'node:http';
 import { createPublicKey, verify } from 'node:crypto';
 import { guid, claimsValid, validateEnvelope } from './protocol.mjs';
@@ -144,9 +145,5 @@ const server = http.createServer(async (request, response) => {
     );
   }
 });
-if (
-  process.argv[1] &&
-  new URL(import.meta.url).pathname.toLowerCase().endsWith(process.argv[1].replaceAll('\\', '/').toLowerCase())
-)
-  server.listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
+if (isMain(import.meta)) server.listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
 export { server };

@@ -990,9 +990,10 @@ export class OverlaySession extends EventEmitter {
       (method === 'POST' && /^application\/x-www-form-urlencoded/i.test(request.headers()['content-type'] ?? ''));
     const isDocument = type === 'document' && (replayable || method === 'POST');
     // Fetch/XHR can return HTML fragments as well as JSON (a form step that arrives without a page load). Their
-    // response type is not known yet, so the browser sends such a request itself and its response is paused: text
-    // gets its chance for a changed snippet or template and for a form's or list's custom code, anything else goes
-    // on untouched. An endpoint of the portal's own data services never returns a page fragment.
+    // response type is not known yet, so the browser sends such a request itself and its response is paused: HTML
+    // gets its chance for a changed snippet or template and for a form's or list's custom code, text that a page's
+    // template wrote for a changed template, anything else goes on untouched (reading it would hold back a stream).
+    // An endpoint of the portal's own data services never returns a page fragment.
     const isDataRequest =
       (type === 'xhr' || type === 'fetch') &&
       (method === 'GET' || method === 'POST') &&
@@ -1050,7 +1051,7 @@ export class OverlaySession extends EventEmitter {
         !response.error &&
         pageStatus &&
         !isDownload &&
-        (isDocument ? isHtml : status === 200 && TEXT_TYPES.test(contentType));
+        (isDocument ? isHtml : status === 200 && (isHtml || this.#templateText(url, contentType)));
       if (!rewritable) {
         let reason = 'not-text';
         if (response.error) reason = 'fetch-failed';
@@ -1488,6 +1489,19 @@ export class OverlaySession extends EventEmitter {
     } catch {
       /* a request without its own details: nothing to record */
     }
+  }
+
+  /**
+   * Whether text other than HTML may hold a changed web template: only a page of the export answers with template
+   * output, and that answer is complete, never a stream.
+   */
+  #templateText(url, contentType) {
+    return (
+      TEXT_TYPES.test(contentType) &&
+      !/^text\/event-stream/i.test(contentType) &&
+      this.rewriter.patches.some((patch) => patch.kind === 'web-template') &&
+      this.model.pagePaths.has(pageKey(url.pathname, this.model))
+    );
   }
 
   /**

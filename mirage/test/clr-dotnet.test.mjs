@@ -91,6 +91,9 @@ test('the probe builds in its private folder pinned to the chosen SDK and keeps 
     windowsOnly,
     sqlWindows,
   ]);
+  // Every plug-in host build asks again; without a cache folder (cacheRoot false) the answer is still resolved once.
+  assert.deepEqual(dotnetBuildInputs(toolchain, { run, cacheRoot: false, platform: 'linux' }), inputs);
+  assert.equal(calls.length, 2, 'one probe for each platform');
   assert.equal(fs.existsSync(calls[0].cwd), false, 'the probe folder is removed');
   const [command, compile] = dotnetCompile(toolchain, inputs, {
     out: 'Host.exe',

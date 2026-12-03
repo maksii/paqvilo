@@ -189,6 +189,47 @@ test('snippet changes patch fetched HTML fragments while preserving JSON payload
   assert.match(Buffer.from(b.answers('fragment').at(-1).body, 'base64').toString(), /Changed footer text/);
 });
 
+// @test-kind contract: a response Lense cannot change is never read, so a page receives an endless stream as it arrives
+test('streamed text goes on to the page unread, and the text a changed template wrote is still laid over', async (t) => {
+  const local = createFixture();
+  t.after(() => local.cleanup());
+  const template = 'web-templates/header/Header.webtemplate.source.html';
+  const text = local.read(template);
+  local.write(template, text.replace('>About us</a>', '>Changed link</a>'));
+  const s = new OverlaySession({ origin: ORIGIN, sourceDir: local.dir, site: structuredClone(SITE) });
+  assert.deepEqual(
+    s.rewriter.patches.map((patch) => patch.kind),
+    ['web-template'],
+  );
+  const online = '<nav class="main-nav">\n    <a href="/about-us">About us</a>\n  </nav>';
+  const answer = (type) => ({ headers: { 'content-type': type }, body: online });
+  const b = fakeBrowser({
+    [`${ORIGIN}/__sim/events`]: answer('text/event-stream; charset=utf-8'),
+    [`${ORIGIN}/chat`]: answer('text/plain'),
+    [`${ORIGIN}/about-us`]: answer('text/plain'),
+    [`${ORIGIN}/about-us/`]: answer('text/event-stream'),
+  });
+  const tab = b.openTab();
+  const read = [];
+  const send = tab.cdp.send;
+  tab.cdp.send = (method, params) => {
+    if (method === 'Fetch.getResponseBody') read.push(params.requestId);
+    return send(method, params);
+  };
+  t.after(await interceptOrigin(b.context, ORIGIN, s.route));
+  // The browser reports an EventSource as an XHR.
+  await Promise.all([
+    pause(tab, 'events', `${ORIGIN}/__sim/events`, { type: 'XHR' }),
+    pause(tab, 'chat', `${ORIGIN}/chat`, { type: 'Fetch', method: 'POST' }),
+    pause(tab, 'template', `${ORIGIN}/about-us`, { type: 'Fetch' }),
+    pause(tab, 'page-events', `${ORIGIN}/about-us/`, { type: 'XHR' }),
+  ]);
+  assert.deepEqual(read, ['template']);
+  for (const id of ['events', 'chat', 'page-events'])
+    assert.equal(b.answers(id).at(-1).method, 'Fetch.continueRequest', id);
+  assert.match(Buffer.from(b.answers('template').at(-1).body, 'base64').toString(), /Changed link/);
+});
+
 // @test-kind contract: asynchronous startup preserves the synchronous model and rewrite result
 test('asynchronous startup preserves the synchronous model and rewrite result', async () => {
   const cfg = { origin: ORIGIN, sourceDir: fx.dir, site: SITE, sourceMaps: false };

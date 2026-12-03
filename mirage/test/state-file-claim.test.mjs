@@ -2,13 +2,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSimulator } from '../api.mjs';
-import { claimStateFile, stateFileEndpoint } from '../lib/state-file-claim.mjs';
+import { claimStateFile, stateFileEndpoints } from '../lib/state-file-claim.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const CLAIM = pathToFileURL(fileURLToPath(new URL('../lib/state-file-claim.mjs', import.meta.url))).href;
@@ -43,12 +45,12 @@ test('every spelling of one state file is the same claim, and another file is an
   const dir = await folder(t);
   const stateFile = path.join(dir, 'state.json');
   const viaDots = path.join(dir, 'sub', '..', 'state.json');
-  assert.equal(await stateFileEndpoint(viaDots), await stateFileEndpoint(stateFile));
-  assert.notEqual(await stateFileEndpoint(path.join(dir, 'other.json')), await stateFileEndpoint(stateFile));
+  assert.deepEqual(await stateFileEndpoints(viaDots), await stateFileEndpoints(stateFile));
+  assert.notDeepEqual(await stateFileEndpoints(path.join(dir, 'other.json')), await stateFileEndpoints(stateFile));
   // Windows names are not case sensitive: the claim is not either. Elsewhere two cases are two files.
-  assert.equal(
-    await stateFileEndpoint(stateFile.toUpperCase(), { platform: 'win32' }),
-    await stateFileEndpoint(stateFile.toLowerCase(), { platform: 'win32' }),
+  assert.deepEqual(
+    await stateFileEndpoints(stateFile.toUpperCase(), { platform: 'win32' }),
+    await stateFileEndpoints(stateFile.toLowerCase(), { platform: 'win32' }),
   );
   const held = await claimStateFile(stateFile);
   ownedFixture(t).add(() => held.release());
@@ -57,39 +59,42 @@ test('every spelling of one state file is the same claim, and another file is an
   await other.release();
 });
 
-test('a temporary folder too long for a Unix socket path falls back to a private folder in /tmp, and the claim holds', async (t) => {
+test('runtimes with different temporary folders claim the same file, and one of Mirage 0.9.8 is seen', async (t) => {
   const stateFile = path.join(await folder(t), 'state.json');
-  // sun_path holds 104 bytes on macOS (108 on Linux); macOS's own temporary folder leaves only three to spare.
-  const long = '/' + 'x'.repeat(60);
+  const fixed = /^\/tmp\/paqvilo-state-[0-9a-f]{32}\.sock$/;
+  const [socket, ...others] = await stateFileEndpoints(stateFile, { platform: 'linux', tmpdir: '/tmp' });
+  assert.match(socket, fixed);
+  assert.deepEqual(others, []);
+  // sun_path holds 104 bytes on macOS (108 on Linux): a socket with a longer path was never listened on.
   for (const [platform, limit] of [
     ['darwin', 103],
     ['linux', 107],
   ]) {
-    const shared = () => '/tmp/paqvilo-1000';
-    const fallback = await stateFileEndpoint(stateFile, { platform, tmpdir: long, shared });
-    assert.match(fallback, /^\/tmp\/paqvilo-1000\/paqvilo-state-[0-9a-f]{32}\.sock$/, platform);
-    const fits = '/' + 'y'.repeat(limit - fallback.length + shared().length - 1);
-    const kept = await stateFileEndpoint(stateFile, { platform, tmpdir: fits, shared });
-    assert.equal(kept.length, limit, `${platform}: a path of exactly the limit is kept`);
-    assert.equal(path.posix.dirname(kept), fits);
-    assert.equal(path.posix.basename(kept), path.posix.basename(fallback), 'the same file names the same socket');
+    const name = path.posix.basename(socket);
+    const fits = '/' + 'y'.repeat(limit - name.length - 2);
+    assert.deepEqual(await stateFileEndpoints(stateFile, { platform, tmpdir: fits }), [socket, `${fits}/${name}`]);
+    assert.deepEqual(await stateFileEndpoints(stateFile, { platform, tmpdir: fits + 'y' }), [socket]);
   }
   if (process.platform === 'win32') return;
-  // Two runtimes whose (different) temporary folders are both too long meet at the same socket in this account's
-  // private /tmp folder, which no other account can enter.
-  const base = os.tmpdir();
-  const tmpdir = t.mock.method(os, 'tmpdir', () => path.join(base, 'z'.repeat(120)));
+  const temporary = path.join('/tmp', path.basename(path.dirname(stateFile)).slice(-12));
+  await fs.mkdir(temporary);
+  ownedFixture(t).remove(() => fs.rm(temporary, { recursive: true, force: true }));
   const held = await claimStateFile(stateFile);
   ownedFixture(t).add(() => held.release());
-  tmpdir.mock.restore();
-  t.mock.method(os, 'tmpdir', () => path.join(base, 'w'.repeat(120)));
-  await assert.rejects(claimStateFile(stateFile), { code: 'StateFileInUse' });
-  const privateFolder = await fs.stat(`/tmp/paqvilo-${process.getuid()}`);
-  assert.equal(privateFolder.mode & 0o777, 0o700, 'the fallback folder is closed to other accounts');
+  t.mock.method(os, 'tmpdir', () => temporary);
+  await assert.rejects(claimStateFile(stateFile), { code: 'StateFileInUse', holder: { pid: process.pid } });
+  await held.release();
+  // What 0.9.8 does: one socket in its own temporary folder.
+  const earlier = net.createServer((client) => client.on('error', () => {}).end('{"pid":98}'));
+  ownedFixture(t).add(() => new Promise((resolve) => earlier.close(resolve)));
+  await new Promise((resolve) => earlier.listen(path.join(temporary, path.basename(socket)), resolve));
+  await assert.rejects(claimStateFile(stateFile), { code: 'StateFileInUse', holder: { pid: 98 } });
+  t.mock.restoreAll();
+  await (await claimStateFile(stateFile)).release();
 });
 
-test('a holder that was killed holds nothing: the next claim succeeds without any clean-up', async (t) => {
-  const stateFile = path.join(await folder(t), 'state.json');
+/** A process that holds `stateFile` until it is killed. */
+async function holder(t, stateFile) {
   const child = spawn(
     process.execPath,
     [
@@ -106,16 +111,59 @@ test('a holder that was killed holds nothing: the next claim succeeds without an
   );
   t.after(() => child.kill('SIGKILL'));
   await once(child.stdout, 'data');
+  const kill = async () => {
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    await exited;
+  };
+  return { pid: child.pid, kill };
+}
+
+test('a holder that was killed holds nothing: the next claim succeeds without any clean-up', async (t) => {
+  const stateFile = path.join(await folder(t), 'state.json');
+  const { pid, kill } = await holder(t, stateFile);
   await assert.rejects(claimStateFile(stateFile), (error) => {
-    assert.deepEqual(error.holder, { pid: child.pid, url: 'http://127.0.0.1:4200' });
+    assert.deepEqual(error.holder, { pid, url: 'http://127.0.0.1:4200' });
     return true;
   });
-  const exited = once(child, 'exit');
-  child.kill('SIGKILL');
-  await exited;
+  await kill();
   const claim = await claimStateFile(stateFile);
   await claim.release();
 });
+
+test(
+  'of two claims that both find the socket of a killed holder, one takes the file and the other is refused',
+  { skip: process.platform === 'win32' && 'a named pipe ends with its process' },
+  async (t) => {
+    const stateFile = path.join(await folder(t), 'state.json');
+    await (await holder(t, stateFile)).kill();
+    // The first claim has seen that nobody listens. Before it removes the old socket, the second one gets as far as it
+    // can: it holds the file, or it waits for its turn.
+    const waits = Promise.withResolvers();
+    const exec = DatabaseSync.prototype.exec;
+    t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      try {
+        return exec.call(this, sql);
+      } catch (error) {
+        waits.resolve();
+        throw error;
+      }
+    });
+    const rm = fs.rm;
+    const second = Promise.withResolvers();
+    const removal = t.mock.method(fs, 'rm', async (...args) => {
+      removal.mock.restore();
+      const claim = claimStateFile(stateFile);
+      second.resolve(claim);
+      await Promise.race([claim.catch(() => {}), waits.promise]);
+      return rm(...args);
+    });
+    const claims = await Promise.allSettled([claimStateFile(stateFile), second.promise]);
+    for (const { value } of claims) await value?.release();
+    assert.deepEqual(claims.map(({ status }) => status).sort(), ['fulfilled', 'rejected']);
+    assert.equal(claims.find(({ reason }) => reason).reason.code, 'StateFileInUse');
+  },
+);
 
 async function portal(t) {
   const root = await folder(t);

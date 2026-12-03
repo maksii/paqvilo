@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { PNG } from 'pngjs';
 import { comparePngPixels } from './lib/screenshot-comparison.mjs';
 import { parseToolArgs } from './tool-options.mjs';
+import { toolArguments } from './tool-registry.mjs';
 import { localUnreachable } from './lib/local-state-fetch.mjs';
 import { connectLoopbackBrowser, stripAnsi } from './lib/live.mjs';
 import { TOOLKIT_MARKUP } from './lib/render-provenance.mjs';
@@ -678,7 +679,7 @@ export async function verifyParity(
 if (process.argv[1] && isEntryPoint(import.meta.url)) {
   // `process.argv[1] &&` stays: a dismissed CodeQL alert above is matched by the text that follows its line.
   try {
-    const values = parseToolArgs('verify', process.argv.slice(2));
+    const values = parseToolArgs('verify', toolArguments('verify'));
     const report = await verifyParity({
       localUrl: values.local,
       origin: values.origin,

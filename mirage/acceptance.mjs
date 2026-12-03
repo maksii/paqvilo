@@ -8,7 +8,7 @@ import { navigationCommitBudget } from './lib/navigation-budget.mjs';
 import net from 'node:net';
 import path from 'node:path';
 import { parseToolArgs } from './tool-options.mjs';
-import { assertToolOptions } from './tool-registry.mjs';
+import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createCapabilityRegistry } from './lib/capability-registry.mjs';
 import { chromium } from 'playwright-core';
 import { BROWSER_HANG_GUARD_MS, windowsLaunchOptions } from './lib/browser-launch.mjs';
@@ -1455,7 +1455,7 @@ export const __testing = {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    const values = parseToolArgs('acceptance', process.argv.slice(2));
+    const values = parseToolArgs('acceptance', toolArguments('acceptance'));
     assertToolOptions('acceptance', values, ['local', 'origin', 'cdp']);
     const flows = await readJsonOption('plan', values.plan);
     const result = await runAcceptance({

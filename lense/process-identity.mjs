@@ -73,10 +73,10 @@ const windowsArguments = (pid) => [
 const psArguments = (pid) => ['-o', 'lstart=', '-p', String(pid)];
 /**
  * `ps` prints `lstart` through the locale's date format (macOS: "Сб 21 лист. 23:47:31 2026" under uk_UA), so a start
- * time read in one locale neither parses as the C form nor equals one read in another. Every read is made in the C
- * locale.
+ * time read in one locale neither parses as the C form nor equals one read in another. It also prints the local time of
+ * TZ, which can differ between two shells or change while a process runs. Every read is made in the C locale and in UTC.
  */
-const psEnvironment = (env = process.env) => ({ ...env, LC_ALL: 'C' });
+const psEnvironment = (env = process.env) => ({ ...env, LC_ALL: 'C', TZ: 'UTC' });
 
 /** The start time a finished helper printed, or null: a helper that did not run or failed read nothing. */
 const printedIdentity = (result) => (result.status === 0 ? result.stdout.trim() || null : null);

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from '../lense/entry-point.mjs';
 
@@ -45,6 +45,23 @@ test('a script started through a linked folder is the entry point; an imported o
 test('no started script, or one that cannot be resolved, is not this module', () => {
   assert.equal(isEntryPoint(import.meta.url, ''), false, 'node -e has no started script');
   assert.equal(isEntryPoint(import.meta.url, path.join(os.tmpdir(), 'paqvilo-missing-entry', 'x.mjs')), false);
+});
+
+test('the change-scope script of CI runs when started through a linked checkout folder', (t) => {
+  const { physical, linked } = linkedFolder(t);
+  const event = path.join(physical, 'event.json');
+  fs.writeFileSync(event, '{');
+  for (const file of ['.github/scripts/change-scope.mjs', 'lense/entry-point.mjs']) {
+    fs.mkdirSync(path.dirname(path.join(physical, file)), { recursive: true });
+    fs.copyFileSync(checkoutFile(file), path.join(physical, file));
+  }
+  const run = spawnSync(process.execPath, [path.join(linked, '.github/scripts/change-scope.mjs')], {
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_EVENT_PATH: event },
+  });
+  // It read the invented event, which is not JSON; a script that takes itself for an import exits 0 in silence.
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /JSON/);
 });
 
 test('a packaged contributor script answers --help when started through a linked checkout folder', (t) => {
