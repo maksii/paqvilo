@@ -542,7 +542,9 @@ async function openSideBrowser(owned, launch) {
   try {
     browser = await launch();
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-    const status = await (await loopbackFetch(owned.url + '/__sim/api/state?summary=1')).json();
+    const status = await (
+      await loopbackFetch(owned.url + '/__sim/api/state?summary=1', { administration: true })
+    ).json();
     return { browser, context, status };
   } catch (error) {
     await browser?.close().catch(() => {});
@@ -618,7 +620,9 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
       : matrix.mirage?.identity?.contact;
     const rekey = Boolean(liveContact && presetContact && liveContact.toLowerCase() !== presetContact.toLowerCase());
     if (!fields && !rekey) return;
-    const exported = await (await loopbackFetch(owned.url + '/__sim/api/state/export')).json();
+    const exported = await (
+      await loopbackFetch(owned.url + '/__sim/api/state/export', { administration: true })
+    ).json();
     const state = rekey ? JSON.parse(JSON.stringify(exported).replaceAll(presetContact, liveContact)) : exported;
     const contactId = contactOf(presetContact);
     const row = (state.tables?.contact ?? []).find((record) => record.contactid === contactId);
@@ -632,6 +636,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     if (name) mirrorContactLookups(state.tables ?? {}, contactId, name);
     // Fixture fields go only to the disposable runtime started above, never matrix.origin.
     const response = await loopbackFetch(owned.url + '/__sim/api/state/import', {
+      administration: true,
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf() },
@@ -663,6 +668,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     },
     async reset() {
       const response = await loopbackFetch(owned.url + '/__sim/api/reset', {
+        administration: true,
         method: 'POST',
         headers: { 'x-sim-csrf': csrf() },
       });
@@ -670,6 +676,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
       if (preset) await owned.app.applyPreset(preset);
       await mirrorIdentityFields();
       const config = await loopbackFetch(owned.url + '/__sim/api/config', {
+        administration: true,
         method: 'PATCH',
         headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf() },
         body: JSON.stringify({ mode: 'local', pageMode: 'local', live: { allowWrites: false } }),
