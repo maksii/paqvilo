@@ -48,6 +48,8 @@ await store.compact(); // optional, during an idle period
 - **Journal commits** append the row operations and a SHA-256 commit marker, then sync before the write is acknowledged.
   Restart verifies the checksums and ignores a transaction left unfinished by an interrupted write; the next locked
   commit removes that tail. A damaged committed checksum fails with `StateIntegrity`.
+- **A state of a newer release** (a later state version or journal format) is refused with `StateVersion` at start, by
+  `readStateFile` and on import. The refused file and its journal stay unchanged.
 - **Writers** are serialized by an exclusive sibling lock. Before writing, the store compares the file identity, byte
   length and nanosecond modification time with what it loaded (plus the change time on POSIX; Windows excludes it
   because NTFS can update it on a plain read). Any difference is a `StateConflict`, even for an equal-size edit. Two
