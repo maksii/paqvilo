@@ -215,8 +215,9 @@ test('a dialog title with an ampersand reads the same in its heading, title and 
     },
   );
   const title = 'Delete Q&amp;A &quot;now&quot;';
-  const dialog = html.split('<section').find((section) => section.includes('class="modal fade modal-delete'));
-  assert.equal(/ aria-label="([^"]*)"/.exec(dialog)?.[1], title);
+  const tagOf = (section) => section.slice(0, section.indexOf('>'));
+  const dialog = html.split('<section').find((section) => tagOf(section).includes('class="modal fade modal-delete'));
+  assert.ok(tagOf(dialog).includes(` aria-label="${title}"`), tagOf(dialog));
   const heading = dialog.slice(dialog.indexOf('<h1'), dialog.indexOf('</h1>'));
   assert.ok(heading.endsWith(` title="${title}">${title}`), heading);
 });
