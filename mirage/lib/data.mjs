@@ -5184,10 +5184,9 @@ export class DataStore {
         params,
       });
       const result = this.query(entity, params, identity, paging, { ...options, portalMasked: true });
+      const masking = { portalRequest: options.portalRequest === true, resolved: new Map() };
       if (Array.isArray(result?.value))
-        result.value = result.value.map((row) =>
-          this.portalAuthorization.maskRow(identity, logical, row, { portalRequest: options.portalRequest === true }),
-        );
+        result.value = result.value.map((row) => this.portalAuthorization.maskRow(identity, logical, row, masking));
       return result;
     }
     const mapping = this.resolveMapping(entity);
@@ -7921,12 +7920,10 @@ export class DataStore {
       const result = this.fetchXml(xml, identity, { ...options, portalMasked: true }),
         info = result?.columns;
       const logical = info?.root ?? root;
+      const masking = { portalRequest: options.portalRequest === true, fetch: info ?? null, resolved: new Map() };
       if (Array.isArray(result?.entities) && logical)
         result.entities = result.entities.map((row) =>
-          this.portalAuthorization.maskRow(identity, logical, row, {
-            portalRequest: options.portalRequest === true,
-            fetch: info ?? null,
-          }),
+          this.portalAuthorization.maskRow(identity, logical, row, masking),
         );
       return result;
     }

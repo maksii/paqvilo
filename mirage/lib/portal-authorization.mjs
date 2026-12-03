@@ -618,15 +618,15 @@ export function createPortalAuthorization({
      * create-manage-masking-rules: "System and application users with Read and Read unmasked permissions get masked values by
      * default", so masking rules always apply. A standard-model site's own masking on Liquid fetchxml is not known. `fetch` ({ aliases, columns } of a FetchXML result) masks link-entity columns under their
      * alias prefix and attribute aliases by key; related rows nested under a relationship name ($expand) are masked by their
-     * own table.
+     * own table. `resolved`, a Map the caller keeps for the rows of one result, as dataverse-fls.mjs mask.
      */
-    maskRow(identity, logical, row, { portalRequest = false, fetch = null } = {}) {
+    maskRow(identity, logical, row, { portalRequest = false, fetch = null, resolved = new Map() } = {}) {
       const fls = fieldSecurity();
       if (!row || !fls?.mask || !(enhanced(identity) || portalRequest)) return row;
       const user = reader(identity);
       const view = { unmask: false, single: true };
       const mask = (name, value) => {
-        const out = fls.mask(user, name, value, { view });
+        const out = fls.mask(user, name, value, { view, resolved });
         const relationships = store.resolveMapping(name)?.relationships ?? {};
         for (const [navigation, rel] of Object.entries(relationships)) {
           const nested = out[navigation];
@@ -640,7 +640,7 @@ export function createPortalAuthorization({
       let out = mask(logical, row);
       if (!fetch) return out;
       for (const [alias, linked] of Object.entries(fetch.aliases ?? {}))
-        out = fls.mask(user, linked, out, { prefix: `${alias}.`, view });
+        out = fls.mask(user, linked, out, { prefix: `${alias}.`, view, resolved });
       for (const column of fetch.columns ?? []) {
         // Aggregate values are computed, not column values; a groupby value is the column's.
         if (!column.aliased || column.aggregate != null || out[column.key] == null) continue;
