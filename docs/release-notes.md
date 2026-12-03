@@ -495,7 +495,11 @@ plug-ins and requests from Power Platform ToolBox tools.
   holds its complete tables and other components instead of the tables' names only, and `ImportSolution` accepts a file
   with the parts a Dataverse export writes: multiple-line text columns, the primary image column, formula definitions,
   lookups with several tables and the platform's own relationships.
-- **Managed solutions.** Exporting an installed managed solution answers 400 `0x80048036`, as Dataverse does.
+- **Managed solutions.** Exporting an installed managed solution answers 400 `0x80048036`, as Dataverse does. An update
+  import adds its options to an existing choice and deletes none, an upgrade removes the ones the new version dropped, and
+  an uninstall takes back the ones the solution brought.
+- **Deleting a global choice.** One that an unmanaged Solution source defines can be deleted. A refusal carries the
+  platform's error code and text.
 - **Removing a solution loaded from a source.** It stays removed after a restart. Uninstalling a managed one removes its
   tables; deleting an unmanaged one leaves them.
 - **YAML repositories.** Global choices, forms, views, alternate keys and environment variables in the folder layout

@@ -31,13 +31,16 @@ import {
   declaredSets,
   assertUnpatched,
   boundFields,
+  choiceColumns,
   dropGlobalSet,
   dropRelationship,
   lastMetadataSeq,
   managedLayerId,
   layerStack,
   activeOnTop,
+  inSource,
   projectManagedFlags,
+  takeBackOptions,
 } from './dataverse-metadata-relationships.mjs';
 import { createColumn, dropColumn, dropTable, updateTable } from './dataverse-metadata-tables.mjs';
 import { removeSolutionAssetLayers, reassignSolutionAssetLayers } from './dataverse-solution-assets.mjs';
@@ -587,6 +590,11 @@ function popLayers(api, removing, removed = []) {
     if (kept.length === stack.length) continue;
     const topChanged = kept.at(-1) !== stack.at(-1);
     layer.stack = kept;
+    takeBackOptions(
+      api,
+      layer,
+      stack.filter((entry) => !kept.includes(entry)),
+    );
     if (popSecurityLayer(api, id, layer, kept, topChanged, layers)) continue;
     popOrdinaryLayer(api, id, layer, kept, topChanged, layers);
   }
@@ -643,16 +651,13 @@ function sourcedOnlyBy(api, uniquename) {
   const layers = schema?.layers ?? [];
   const own = layers.filter((layer) => lower(layer.solution) === name);
   if (!own.length) return null;
-  // A file of a folder, or of a zip (path!/name).
-  const within = (file, layer) =>
-    file.startsWith(layer.dir) && ['', '/', '\\', '!'].includes(file.charAt(layer.dir.length));
   const others = layers.filter((layer) => !own.includes(layer));
   const elsewhere = (item) =>
-    (item.sources ?? [item.source]).some((file) => others.some((layer) => within(String(file), layer)));
+    (item.sources ?? [item.source]).some((file) => others.some((layer) => inSource(file, layer)));
   const ours = (item) =>
     Boolean(item) &&
     !elsewhere(item) &&
-    (item.sources ?? [item.source]).some((file) => own.some((layer) => within(String(file), layer)));
+    (item.sources ?? [item.source]).some((file) => own.some((layer) => inSource(file, layer)));
   const introduced = Object.entries(schema.tables).filter(
     ([logical, table]) => !standardTable(logical) && ours(table.attributes[table.primaryIdAttribute]),
   );
@@ -1738,6 +1743,21 @@ export function installSolutionMessages(api, tools = {}) {
     },
   ];
 
+  // What depends on a component. The columns of a global choice count wherever they are defined.
+  const dependents = (component) => {
+    const found = edges().filter((e) => e.required.key === component.key);
+    if (component.kind !== 'optionset') return found;
+    const columns = choiceColumns(api, component.logical).map(([logical, name]) => ({
+      id: componentObjectId({ kind: 'attribute', logical, name }, api.settings.organizationId),
+      type: SOLUTION_COMPONENT_TYPE.attribute,
+    }));
+    const listed = new Set(found.map((e) => lower(e.dependent.id)));
+    return [
+      ...found,
+      ...columns.filter(({ id }) => !listed.has(lower(id))).map((dependent) => ({ dependent, required: component })),
+    ];
+  };
+
   // Dependency functions (RetrieveDependentComponents and siblings; each returns a collection of dependency rows).
   const functions = [
     {
@@ -1757,10 +1777,7 @@ export function installSolutionMessages(api, tools = {}) {
           requireText(ctx.params?.ObjectId, 'ObjectId'),
           requireText(ctx.params?.ComponentType, 'ComponentType'),
         );
-        return collection(
-          ctx,
-          edges().filter((e) => e.required.key === component.key),
-        );
+        return collection(ctx, dependents(component));
       },
     },
     {
@@ -1803,10 +1820,7 @@ export function installSolutionMessages(api, tools = {}) {
           requireText(ctx.params?.ObjectId, 'ObjectId'),
           requireText(ctx.params?.ComponentType, 'ComponentType'),
         );
-        return collection(
-          ctx,
-          edges().filter((e) => e.required.key === component.key),
-        );
+        return collection(ctx, dependents(component));
       },
     },
     {

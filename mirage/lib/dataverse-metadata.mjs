@@ -967,6 +967,7 @@ export function createMetadataService({
   lcid = 1033,
   virtualTables,
   globalOptionSets,
+  deletedChoices,
   changeLog,
   extraCsdl,
   clock = () => Date.now(),
@@ -1702,6 +1703,7 @@ export function createMetadataService({
   const globalSets = () => {
     const written = Object.values(read(globalOptionSets) ?? {});
     const changed = new Set(written.filter((set) => set?.edited).map((set) => set.name.toLowerCase()));
+    for (const name of read(deletedChoices) ?? []) changed.add(name);
     const schemaSets = Object.values(schemaRoot()?.optionSets ?? {})
       .filter((set) => !changed.has(set.name.toLowerCase()))
       .map(globalOptionSetOf);

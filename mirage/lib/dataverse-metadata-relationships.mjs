@@ -11,6 +11,7 @@
 //   global bind:  fields[attr].globalOptionSet = name and fields[attr].columnMetadata.optionSet = { isGlobal: true, name }
 //   status/state: fields[attr].statuses / fields[attr].states (unchanged)
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
 import { grantTablePrivileges, privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
@@ -19,7 +20,8 @@ import { relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
 import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
-import { OPTION_LIST, copyOptions } from './column-options.mjs';
+import { OPTION_LIST, copyOptions, withEditedOptions } from './column-options.mjs';
+import { pickLabel } from './solution-xml.mjs';
 import { SCHEMA_NAME, schemaNameError } from './dataverse-metadata-tables.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
@@ -106,14 +108,16 @@ export function assertNotManaged(api, kind, logical, name, label) {
       key: 'EntityKey',
       optionset: 'OptionSet',
     }[kind] ?? kind;
-  // InvalidDeleteOnProtectedComponent; the HTTP status and the solution name in the text are guesses.
-  throw new DataError(
+  throw managedDeletion(noun, label, solution);
+}
+// InvalidDeleteOnProtectedComponent; the HTTP status and the solution name in the text are guesses.
+const managedDeletion = (noun, label, solution) =>
+  new DataError(
     `You cannot delete ${noun} ${label}. Deletion cannot be performed when ${noun} is managed (solution ${solution}).`,
     400,
     'ManagedComponentModification',
     { innerCode: '0x8004F013' },
   );
-}
 
 // True when an unmanaged customization sits on top of the managed stack: the import kept an existing definition (activeOnTop),
 // or a metadata change came after the layer's last managed write (seq).
@@ -768,19 +772,28 @@ function findSet(api, name) {
   return Object.values(globalSets(api)).find((set) => lower(set.name) === wanted) ?? null;
 }
 
+const schemaOfApi = (api) => (typeof api.schema === 'function' ? api.schema() : api.schema);
+// The declared choices deleted here, by lower-case name: their source still holds them.
+const deletedChoices = (api) => api.store.state.dataverse?.deletedChoices ?? [];
+
 /** The global choices the standard catalogue and the Solution sources declare, by lower-case name. */
 export function declaredSets(api) {
-  const schema = typeof api.schema === 'function' ? api.schema() : api.schema;
-  return new Map(
-    [standardGlobalOptionSets(), schema?.optionSets ?? {}]
+  const sets = new Map(
+    [standardGlobalOptionSets(), schemaOfApi(api)?.optionSets ?? {}]
       .flatMap((sets) => Object.values(sets))
       .map((set) => [lower(set.name), set]),
   );
+  for (const name of deletedChoices(api)) sets.delete(name);
+  return sets;
 }
+
+/** Whether a file belongs to a Solution source: a file of its folder, or of its zip (path!/name). */
+export const inSource = (file, layer) =>
+  String(file).startsWith(layer.dir) && ['', '/', '\\', '!'].includes(String(file).charAt(layer.dir.length));
 
 // The global choice a write changes. The first change to a declared one starts from the list it has, as the organization's own
 // copy (edited), which the choice and every column bound to it are served from (column-options.mjs withEditedOptions).
-export function writableSet(api, name) {
+function writableSet(api, name) {
   const stored = findSet(api, name);
   const declared = declaredSets(api).get(lower(name));
   if (!declared || stored?.edited) return stored;
@@ -826,6 +839,14 @@ const declaredFields = (api, setName) =>
       .map(([attr]) => [logical, attr]),
   );
 
+/** Every [table, column] bound to a global choice, whatever defines the column. */
+export const choiceColumns = (api, setName) =>
+  [
+    ...new Map(
+      [...boundFields(api, setName), ...declaredFields(api, setName)].map((column) => [column.join('.'), column]),
+    ),
+  ].map(([, column]) => column);
+
 // imported: a Solution import keeps the name its source gives a set.
 export function createGlobalSet(api, body, { imported = false } = {}) {
   const name = requiredText(body.Name, 'Name');
@@ -839,13 +860,17 @@ export function createGlobalSet(api, body, { imported = false } = {}) {
     throw bad('Only Picklist global option sets are supported.');
   }
   const options = optionsFrom(body.Options ?? []);
+  const replaces = deletedChoices(api).includes(lower(name)); // a deleted choice its source still declares
   globalSets(api)[name] = {
     name,
     type: 'picklist',
     displayLabels: labelsOf(body.DisplayName),
     descriptionLabels: labelsOf(body.Description),
     options,
+    ...(replaces ? { edited: true } : {}),
   };
+  if (replaces)
+    api.store.state.dataverse.deletedChoices = deletedChoices(api).filter((deleted) => deleted !== lower(name));
   logMetadataChange(api, 'add', 'optionset', name);
   return globalId(api, name);
 }
@@ -864,16 +889,29 @@ function updateGlobalSet(api, c, key) {
   return { status: 204 };
 }
 
+// Refusals: CannotDeleteOptionSet, InvalidDeleteOnProtectedComponent and CannotDeleteInUseComponent of Learn's web service
+// error codes. That a system choice is refused with the first one is inferred from its text.
 function deleteGlobalSet(api, key) {
-  const set = setByKey(api, key);
-  assertNotManaged(api, 'optionset', set.name, null, set.name);
-  if (set.edited)
-    throw bad(
-      `Global option set ${set.name} is a system or solution choice and cannot be deleted through the Web API.`,
+  const { name } = setByKey(api, key);
+  const refuse = (message, innerCode) => new DataError(message, 400, 'InvalidRequest', { innerCode });
+  if (Object.values(standardGlobalOptionSets()).some((set) => lower(set.name) === lower(name)))
+    throw refuse('The selected OptionSet cannot be deleted', '0x80048404');
+  assertNotManaged(api, 'optionset', name, null, name);
+  const declared = declaredSets(api).get(lower(name));
+  const owner = (schemaOfApi(api)?.layers ?? []).find(
+    (layer) =>
+      String(layer.managed) === '1' &&
+      (declared?.sources ?? [declared?.source]).some((file) => file && inSource(file, layer)),
+  );
+  if (owner) throw managedDeletion('OptionSet', name, owner.solution);
+  const users = choiceColumns(api, name);
+  if (users.length)
+    throw refuse(
+      `The OptionSet(${globalId(api, name)}) component cannot be deleted because it is referenced by ${users.length} other components. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest.`,
+      '0x8004F01F',
     );
-  const users = boundFields(api, set.name).map(([logical, attr]) => `${logical}.${attr}`);
-  if (users.length) throw bad(`Global option set ${set.name} is used by ${users.join(', ')}.`);
-  dropGlobalSet(api, set.name);
+  dropGlobalSet(api, name);
+  if (declared) api.store.state.dataverse.deletedChoices = [...deletedChoices(api), lower(name)];
   return { status: 204 };
 }
 
@@ -918,7 +956,7 @@ function choiceHolder(api, body, types) {
   if (body.OptionSetName && types.includes('picklist')) {
     const set = writableSet(api, body.OptionSetName);
     if (!set) throw missing(`Global option set ${body.OptionSetName}`);
-    return { holder: set, key: 'options', users: [...boundFields(api, set.name), ...declaredFields(api, set.name)] };
+    return { holder: set, key: 'options', users: choiceColumns(api, set.name) };
   }
   const logical = lower(requiredText(body.EntityLogicalName, 'EntityLogicalName'));
   const table = tableOf(api, logical);
@@ -977,6 +1015,79 @@ function logChoice(api, body) {
     applyChoice(api, logical, attr);
     logMetadataChange(api, 'change', 'attribute', logical, attr);
   }
+}
+
+// ---- Options a solution import brings to a choice that exists. The managed layer keeps its options, and the layer record the
+// list the choice had before its first layer (base): removing a layer takes back what nothing below it has.
+const LIST_TYPES = ['picklist', 'multiselectpicklist'];
+const choiceBody = ({ kind, logical, name }) =>
+  kind === 'optionset' ? { OptionSetName: logical } : { EntityLogicalName: logical, AttributeLogicalName: name };
+
+/** The options of a choice column with a list of its own, else null. */
+export function localOptions(mapping, name) {
+  const field = Object.hasOwn(mapping?.fields ?? {}, name) ? mapping.fields[name] : null;
+  if (!LIST_TYPES.includes(lower(field?.dataverseType)) || boundSetOf(field) || field.optionSetType === 'global')
+    return null;
+  return copyOptions(withEditedOptions(mapping, name, field), 'options');
+}
+
+/**
+ * Brings an import's options to a choice: new ones are added, the ones it has are replaced only with replace, and none is
+ * deleted. before is the list it had, when the import has already replaced the column. Returns what the managed layer keeps.
+ */
+export function addImportedOptions(api, component, options, { before, replace }) {
+  const { logical } = component;
+  const pristine =
+    component.kind === 'optionset' && !findSet(api, logical)?.edited && declaredSets(api).has(lower(logical));
+  const body = choiceBody(component);
+  const { holder, key } = choiceHolder(api, body, LIST_TYPES);
+  const base = before ?? structuredClone(holder[key] ?? []);
+  const known = new Map(base.map((option) => [option.value, option]));
+  const own = options.map((option) =>
+    known.has(option.value) && !replace
+      ? known.get(option.value)
+      : { ...known.get(option.value), ...option, label: pickLabel(option.labels) ?? String(option.value) },
+  );
+  const values = new Set(own.map((option) => option.value));
+  const list = replace
+    ? [...own, ...base.filter((option) => !values.has(option.value))]
+    : [...base, ...own.filter((option) => !known.has(option.value))];
+  if (!isDeepStrictEqual(list, holder[key])) {
+    holder[key] = structuredClone(list);
+    logChoice(api, body);
+  } else if (pristine) delete globalSets(api)[holder.name];
+  return { base, options: structuredClone(own), pristine };
+}
+
+/** Takes the options of removed managed layers (gone) out of a choice, unless a layer that stays or the base has them. */
+export function takeBackOptions(api, layer, gone) {
+  const removed = new Map(gone.flatMap((entry) => entry.options ?? []).map((option) => [option.value, option]));
+  const { kind, logical, name } = layer;
+  const exists =
+    kind === 'optionset'
+      ? findSet(api, logical) || declaredSets(api).has(lower(logical))
+      : kind === 'attribute' && localOptions(mappings(api)[logical], name);
+  if (!removed.size || !exists) return;
+  const customized = activeOnTop(api, layer);
+  if (layer.pristine && !layer.stack.length && !customized) {
+    delete globalSets(api)[findSet(api, logical)?.name]; // the choice is served from its source again
+    logMetadataChange(api, 'change', 'optionset', logical);
+    return;
+  }
+  const below = new Map(
+    [layer.base ?? [], ...layer.stack.map((entry) => entry.options ?? [])]
+      .flat()
+      .map((option) => [option.value, option]),
+  );
+  const body = choiceBody(layer);
+  const { holder, key } = choiceHolder(api, body, LIST_TYPES);
+  holder[key] = (holder[key] ?? [])
+    .filter((option) => !removed.has(option.value) || below.has(option.value))
+    .map((option) =>
+      isDeepStrictEqual(option, removed.get(option.value)) ? structuredClone(below.get(option.value)) : option,
+    );
+  logChoice(api, body);
+  if (!customized) layer.seq = lastMetadataSeq(api);
 }
 
 function findOption(list, value) {

@@ -425,9 +425,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 - Choices: `GlobalOptionSetDefinitions` POST, PUT, DELETE; `InsertOptionValue`, `UpdateOptionValue`,
   `DeleteOptionValue`, `OrderOption`, `InsertStatusValue`, `UpdateStateValue`. The actions change the list of any choice
   column and of any global choice, a standard or Solution one included; the change survives a restart and a source
-  reload, and is exported. A global choice that a Solution source or the standard catalogue defines cannot be deleted. A
-  choice column created here or by `ImportSolution` accepts only its options and writes its formatted value from them or
-  from its global option set.
+  reload, and is exported. A global choice of an unmanaged Solution source that no column uses can be deleted; a managed
+  one (`0x8004F013`), one in use (`0x8004F01F`) and a system one (`0x80048404`) cannot. A choice column created here or
+  by `ImportSolution` accepts only its options and writes its formatted value from them or from its global option set.
 - A table created here or imported has `statecode` and `statuscode` (Active and Inactive, or the imported lists); an
   elastic table has neither.
 - `PublishXml` and `PublishAllXml` are accepted (writes already apply) and run the plug-in steps registered on the
@@ -491,6 +491,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 - `CloneAsPatch`, `CloneAsSolution`, `StageSolution` (checks without importing), `StageAndUpgrade` (and async),
   `DeleteAndPromote` and `UninstallSolutionAsync` (removes a managed solution's components after a dependency check and
   restores the layer below). Failed imports and blocked removals keep the prior state.
+- Choice options: an import adds and updates options and deletes none. Applying an upgrade (`DeleteAndPromote`) removes
+  the options the new version no longer has, and an uninstall takes back the ones the solution brought, unless another
+  layer or the choice itself has them.
 - `AddSolutionComponent`, `RemoveSolutionComponent`, `UpdateSolutionComponent` (stores its setting strings
   uninterpreted), dependency queries and async component additions share one membership model. A metadata component's
   id is its `MetadataId`, the one the metadata endpoints return; a relationship's derives from its lower-cased schema

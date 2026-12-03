@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const MANIFEST = `<ImportExportXml><SolutionManifest><UniqueName>InventedTools</UniqueName>
@@ -502,6 +503,161 @@ test('a global choice that only a source declares can be added to a solution on 
     Options.map((option) => [option.Value, option.Label.UserLocalizedLabel.Label]),
     [[5, 'Rouge']],
   );
+});
+
+// A managed solution that brings options ([value, label]) to global choices, and a choice column with its own list to a
+// standard table.
+const choicesFile = (version, choices, kinds) => {
+  const picklist = (name, global, list) =>
+    `<optionset Name="${name}"><OptionSetType>picklist</OptionSetType><IsGlobal>${global}</IsGlobal>${options('option', ...list)}</optionset>`;
+  const kind = custom('xy_Kind', 'picklist', `<IsCustomizable>0</IsCustomizable>${picklist('xy_kind', 0, kinds)}`);
+  const table = `<Entity><Name>Account</Name><EntityInfo><entity Name="Account"><attributes>${kind}</attributes></entity></EntityInfo></Entity>`;
+  const solution = `<ImportExportXml><SolutionManifest><UniqueName>InventedChoices</UniqueName>${labels('LocalizedName', 'Invented choices')}<Version>${version}</Version><Managed>1</Managed><Publisher><UniqueName>InventedPublisher</UniqueName><CustomizationPrefix>xy</CustomizationPrefix></Publisher><RootComponents /></SolutionManifest></ImportExportXml>`;
+  const sets = Object.entries(choices).map(([name, list]) => picklist(name, 1, list));
+  const parts = {
+    'solution.xml': solution,
+    'customizations.xml': `<ImportExportXml><Entities>${table}</Entities><optionsets>${sets.join('')}</optionsets></ImportExportXml>`,
+  };
+  return zipOf(Object.entries(parts).map(([name, data]) => ({ name, data: Buffer.from(data) }))).toString('base64');
+};
+
+// Learn "Understand how managed solutions are merged" (an uninstall returns the options to their original state) and "Customize
+// choices" (only an upgrade of the solution that added an option deletes it).
+test('an update keeps the options a managed solution brought, an upgrade removes the ones it dropped and an uninstall takes them back', async (t) => {
+  const PRIORITY = 'activitypointer_deliveryprioritycode';
+  const fixture = await sources(t, { solution: ORDERS });
+  let org = await start(t, fixture, { persist: true });
+  const listed = async (name) =>
+    (await org.get(`GlobalOptionSetDefinitions(Name='${name}')`)).Options.map((option) => [
+      option.Value,
+      option.Label.UserLocalizedLabel.Label,
+    ]);
+  const held = async () => ({
+    color: await listed('xx_color'),
+    column: (await optionsOf(org, 'xx_order', 'xx_color', 'Picklist')).length,
+    priority: (await listed(PRIORITY)).map(([value]) => value),
+    own: (await listed('xy_own')).map(([value]) => value),
+    kind: (await optionsOf(org, 'account', 'xy_kind', 'Picklist')).map(([value]) => value).sort(),
+  });
+  const done = async (name, body, status = 204) => {
+    const response = await org.call('POST', name, body);
+    assert.equal(response.status, status, response.text);
+    return response.json;
+  };
+  const original = { color: await listed('xx_color'), priority: await listed(PRIORITY) };
+  const one = [1, 'One'];
+  const scarlet = [5, 'Scarlet'];
+  const blue = [6, 'Blue'];
+  const bring = (version, choices, kinds) => importInto(org, choicesFile(version, choices, kinds));
+
+  const first = { xx_color: [scarlet, blue, [7, 'Green']], [PRIORITY]: [[9, 'Urgent']], xy_own: [one, [2, 'Two']] };
+  const installed = await bring('1.0.0.0', first, [one, [2, 'Two']]);
+  assert.equal(installed.status, 204, installed.text);
+  const brought = {
+    color: [scarlet, blue, [7, 'Green']],
+    column: 3,
+    priority: [9, 0, 1, 2],
+    own: [1, 2],
+    kind: [1, 2],
+  };
+  assert.deepEqual(await held(), brought);
+
+  const update = { xx_color: [scarlet, blue], xy_own: [one, [3, 'Three']] };
+  assert.equal((await bring('1.1.0.0', update, [one, [3, 'Three']])).status, 204);
+  assert.deepEqual(await held(), { ...brought, own: [1, 3, 2], kind: [1, 2, 3] });
+  await done('InsertOptionValue', { OptionSetName: 'xx_color', Value: 8, Label: localized('Mine') }, 200);
+
+  const upgrade = choicesFile('2.0.0.0', { xx_color: [blue], xy_own: [one, [4, 'Four']] }, [one, [4, 'Four']]);
+  const staged = { CustomizationFile: upgrade, OverwriteUnmanagedCustomizations: false, PublishWorkflows: false };
+  await done('StageAndUpgrade', { ...staged, ImportJobId: '11111111-1111-4111-8111-1111111111e1' }, 200);
+  assert.deepEqual((await held()).own.sort(), [1, 2, 3, 4]);
+  await done('DeleteAndPromote', { UniqueName: 'InventedChoices' }, 200);
+  const upgraded = { own: [1, 4], kind: [1, 4], priority: [0, 1, 2], column: 3 };
+  assert.deepEqual(await held(), { ...upgraded, color: [[5, 'Red'], blue, [8, 'Mine']] });
+
+  await org.sim.close();
+  org = await start(t, fixture, { persist: true });
+  const { AsyncOperationId } = await done('UninstallSolutionAsync', { SolutionUniqueName: 'InventedChoices' }, 200);
+  let job;
+  do job = await org.get(`asyncoperations(${AsyncOperationId})?$select=statecode,statuscode,message`);
+  while (job.statecode !== 3);
+  assert.equal(job.statuscode, 30, job.message);
+  assert.deepEqual(await listed('xx_color'), [...original.color, [8, 'Mine']]);
+  assert.deepEqual(await listed(PRIORITY), original.priority);
+  assert.equal((await org.call('GET', "GlobalOptionSetDefinitions(Name='xy_own')")).status, 404);
+  // Installed again, the column has only the options of the version it comes with.
+  assert.equal((await bring('3.0.0.0', { xy_own: [one] }, [one])).status, 204);
+  assert.deepEqual((await held()).kind, [1]);
+});
+
+// The refusals are CannotDeleteOptionSet, InvalidDeleteOnProtectedComponent and CannotDeleteInUseComponent of Learn's web
+// service error codes.
+test('a global choice that a source declares is deleted unless it is managed or in use, and stays deleted', async (t) => {
+  const free = {
+    ...ORDERS,
+    'OptionSets/xx_free.xml': ORDERS['OptionSets/xx_color.xml'].replace('xx_color', 'xx_free'),
+  };
+  const fixture = await sources(t, { solution: free });
+  let org = await start(t, fixture, { persist: true });
+  const remove = async (name, { call } = org) => {
+    const response = await call('DELETE', `GlobalOptionSetDefinitions(Name='${name}')`);
+    return [response.status, response.json?.error.code, response.json?.error.message];
+  };
+  const choices = async () =>
+    (await org.get('GlobalOptionSetDefinitions?$select=Name')).value
+      .map((set) => set.Name)
+      .filter((name) => name.startsWith('xx_'));
+  const { MetadataId } = await org.get("GlobalOptionSetDefinitions(Name='xx_color')?$select=MetadataId");
+  assert.deepEqual(await remove('xx_color'), [
+    400,
+    '0x8004f01f',
+    `The OptionSet(${MetadataId}) component cannot be deleted because it is referenced by 1 other components. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest.`,
+  ]);
+  const column = await org.get(
+    "EntityDefinitions(LogicalName='xx_order')/Attributes(LogicalName='xx_color')?$select=MetadataId",
+  );
+  const dependencies = await org.get(`RetrieveDependenciesForDelete(ObjectId=${MetadataId},ComponentType=9)`);
+  assert.deepEqual(
+    dependencies.value.map((row) => [row.dependentcomponenttype, row.dependentcomponentobjectid]),
+    [[2, column.MetadataId]],
+  );
+  assert.deepEqual(await remove('activitypointer_deliveryprioritycode'), [
+    400,
+    '0x80048404',
+    'The selected OptionSet cannot be deleted',
+  ]);
+  assert.deepEqual(await choices(), ['xx_color', 'xx_free']);
+  assert.equal((await remove('xx_free'))[0], 204);
+  assert.deepEqual(await choices(), ['xx_color']);
+  assert.equal((await remove('xx_free'))[0], 404);
+  await org.sim.close();
+  org = await start(t, fixture, { persist: true });
+  assert.deepEqual(await choices(), ['xx_color']);
+  const exported = readSolutionAssetEntries(Buffer.from(await exportOf(org), 'base64'));
+  assert.ok(!exported.some((entry) => /\.xml$/.test(entry.name) && entry.data.includes('xx_free')));
+  // The name is free again.
+  const body = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.OptionSetMetadata',
+    Name: 'xx_free',
+    OptionSetType: 'Picklist',
+  };
+  const created = await org.call('POST', 'GlobalOptionSetDefinitions', {
+    ...body,
+    DisplayName: localized('Free'),
+    Options: [{ Value: 1, Label: localized('New') }],
+  });
+  assert.equal(created.status, 204, created.text);
+  const again = await org.get("GlobalOptionSetDefinitions(Name='xx_free')");
+  assert.deepEqual(
+    again.Options.map((option) => option.Value),
+    [1],
+  );
+
+  const managed = await start(
+    t,
+    await sources(t, { solution: { ...free, 'Other/Solution.xml': manifest({ managed: 1 }) } }),
+  );
+  assert.deepEqual((await remove('xx_free', managed)).slice(0, 2), [400, '0x8004f013']);
 });
 
 // What the organization holds of the Solution source, and of the rows on it.

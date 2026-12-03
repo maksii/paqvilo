@@ -39,7 +39,7 @@ import {
   mergeSolutionXml,
   mergeSolutionCustomizationEntries,
 } from './dataverse-solution-components.mjs';
-import { standardGlobalOptionSets, standardTableDef } from './dataverse-standard.mjs';
+import { standardTableDef } from './dataverse-standard.mjs';
 import {
   installSolutionDelete,
   installSolutionMessages,
@@ -68,10 +68,10 @@ import { organizationRecord } from './organization-context.mjs';
 import {
   createOneToMany,
   createManyToMany,
+  addImportedOptions,
   createGlobalSet,
   declaredSets,
-  writableSet,
-  logMetadataChange,
+  localOptions,
   requireMetadataPrivilege,
   addSolutionComponents,
   assertUnpatched,
@@ -501,7 +501,10 @@ async function readExportSource(api, row) {
   const listed = state.dataverse?.sourceSolutions?.[`tables/${lower(row.solutionid)}`] ?? [];
   dropTables(root, tables, new Set(own ? listed.filter((logical) => !members.has(logical)) : []));
   for (const [logical, node] of tables) applyEditedOptions(node, state.dataverse?.editedOptions?.[logical]);
-  const choices = child(root, 'optionsets')?.children ?? [];
+  const deleted = new Set(state.dataverse?.deletedChoices);
+  const declared = child(root, 'optionsets');
+  if (declared) declared.children = declared.children.filter((node) => !deleted.has(lower(node.attrs.Name)));
+  const choices = declared?.children ?? [];
   for (const set of editedChoices(state)) {
     const at = choices.findIndex((node) => lower(node.attrs.Name) === lower(set.name));
     if (at >= 0) choices[at] = parseSolutionXml(optionSetXml(set));
@@ -513,7 +516,9 @@ async function readExportSource(api, row) {
     relationships: new Set((child(root, 'EntityRelationships')?.children ?? []).map((rel) => lower(rel.attrs.Name))),
     choices: new Set(choices.map((set) => lower(set.attrs.Name))),
     roots: (own?.rootComponents ?? []).filter(
-      (item) => item.type !== 1 || !listed.includes(lower(item.schemaName)) || members.has(lower(item.schemaName)),
+      (item) =>
+        (item.type !== 1 || !listed.includes(lower(item.schemaName)) || members.has(lower(item.schemaName))) &&
+        (item.type !== 9 || !deleted.has(lower(item.schemaName))),
     ),
   };
 }
@@ -1026,39 +1031,43 @@ function copyOptionSetFacts(set, stored) {
   }
 }
 
-// An imported choice of the standard catalogue updates and adds options; it deletes none.
-function applyStandardSet(api, set) {
-  const stored = writableSet(api, set.name);
-  const options = set.options.map((option) => ({
-    ...stored.options.find((item) => item.value === option.value),
-    ...option,
-    label: pickLabel(option.labels) ?? String(option.value),
-  }));
-  const kept = stored.options.filter((option) => !options.some((item) => item.value === option.value));
-  stored.options = [...options, ...kept];
-  logMetadataChange(api, 'change', 'optionset', stored.name);
-}
-
-function applyOptionSets(api, state, optionSets, log, members, layers = null) {
+// An imported choice that exists takes the import's options (addImportedOptions). An unmanaged import changes a choice made
+// here only with OverwriteUnmanagedCustomizations.
+function applyOptionSets({ api, state, optionSets, log, members, layers, overwrite, becomesTop, unmanagedOnTop }) {
   for (const set of optionSets) {
-    const standard = Object.values(standardGlobalOptionSets()).find((item) => lower(item.name) === lower(set.name));
-    const existing =
-      Boolean(standard) ||
-      Object.keys(state.dataverse?.globalOptionSets ?? {}).some((name) => lower(name) === lower(set.name));
-    if (standard?.type === 'picklist') {
-      applyStandardSet(api, set);
+    const declared = declaredSets(api).get(lower(set.name));
+    const stored = Object.values(state.dataverse?.globalOptionSets ?? {}).find(
+      (item) => lower(item.name) === lower(set.name),
+    );
+    const existing = Boolean(declared ?? stored);
+    let choice = { base: [], options: structuredClone(set.options) };
+    let customized = false;
+    if (existing && ((declared ?? stored).type ?? 'picklist') === 'picklist' && (layers || overwrite || declared)) {
+      customized = Boolean(layers && stored) && unmanagedOnTop('optionset', set.name);
+      const replace = !layers || (becomesTop('optionset', set.name) && (overwrite || !customized));
+      choice = addImportedOptions(api, { kind: 'optionset', logical: set.name }, set.options, { replace });
+      customized &&= !replace;
       log.push({ kind: 'optionset', name: set.name, action: 'overwritten' });
-    } else if (existing) log.push({ kind: 'optionset', name: set.name, action: 'kept' });
-    else {
+    } else if (existing) {
+      choice = null;
+      log.push({ kind: 'optionset', name: set.name, action: 'kept' });
+    } else {
       createGlobalSet(api, globalSetBody(set), { imported: true });
       // The metadata writer validates the supported writable contract; exported source facts
       // also survive transport without treating read-only metadata as API create parameters.
-      const stored = state.dataverse.globalOptionSets[set.name];
-      copyOptionSetFacts(set, stored);
+      copyOptionSetFacts(set, state.dataverse.globalOptionSets[set.name]);
       log.push({ kind: 'optionset', name: set.name, action: 'created' });
     }
     members.push({ kind: 'optionset', logical: set.name, name: null, created: !existing });
-    layers?.push({ kind: 'optionset', logical: set.name, name: null, body: null, applied: true, kept: false });
+    layers?.push({
+      kind: 'optionset',
+      logical: set.name,
+      name: null,
+      body: null,
+      applied: !customized,
+      kept: customized,
+      choice,
+    });
   }
 }
 
@@ -1080,6 +1089,7 @@ function applyEntityTable({ c, state, entity, attributes, replaces, managed, log
   if (tableReplaced) updateTable(c, key, entityLayerBody(entity));
   log.push({ kind: 'entity', name: logical, action: tableReplaced ? 'overwritten' : 'kept' });
   const mapping = state.mappings[logical];
+  const previous = new Map(attributes.map((a) => [a.name, localOptions(mapping, a.name)]));
   for (const a of attributes) {
     const exists = Object.hasOwn(mapping.fields ?? {}, a.name);
     if (exists && !replaces('attribute', logical, a.name)) {
@@ -1093,7 +1103,25 @@ function applyEntityTable({ c, state, entity, attributes, replaces, managed, log
     outcome.set(a.name, exists ? 'overwritten' : 'created');
     log.push({ kind: 'attribute', name: `${logical}.${a.name}`, action: exists ? 'overwritten' : 'created' });
   }
-  return { existed, outcome, tableReplaced, key };
+  return { existed, outcome, tableReplaced, key, previous };
+}
+
+// The options of the import's choice columns, by column, as their managed layers keep them. A column that existed keeps the
+// options the import does not have.
+function applyColumnOptions({ api, logical, attributes, table, managed }) {
+  const choices = new Map();
+  for (const { name, optionSet, type } of attributes) {
+    if (!optionSet || OPTION_LIST[type] !== 'options' || type === 'bit') continue;
+    const before = table.previous?.get(name);
+    const replace = table.outcome.get(name) !== 'kept';
+    if (before && (managed || replace))
+      choices.set(
+        name,
+        addImportedOptions(api, { kind: 'attribute', logical, name }, optionSet.options, { before, replace }),
+      );
+    else if (!before) choices.set(name, { base: [], options: structuredClone(optionSet.options) });
+  }
+  return choices;
 }
 
 function applyEntityProperties(mapping, entity) {
@@ -1168,7 +1196,8 @@ function applyEntityKeys(c, key, mapping, entity, logical, members) {
   }
 }
 
-function applyEntityLayers({ entity, logical, attributes, outcome, existed, tableReplaced, unmanagedOnTop, layers }) {
+function applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, layers }) {
+  const { outcome, existed, tableReplaced } = table;
   const primary = (attribute) => attribute.name === entity.primaryNameAttribute || attribute.isPrimaryName === true;
   const entityKept = existed && !tableReplaced && unmanagedOnTop('entity', logical);
   layers.push({
@@ -1191,6 +1220,7 @@ function applyEntityLayers({ entity, logical, attributes, outcome, existed, tabl
       customizable: attribute.isCustomizable !== false,
       applied: !kept,
       kept: kept && unmanagedOnTop('attribute', logical, attribute.name),
+      choice: choices.get(attribute.name),
     });
   }
   for (const sourceKey of entity.keys ?? [])
@@ -1204,6 +1234,7 @@ function applyEntity({ c, state, entity, managed, overwrite, replaces, unmanaged
   members.push({ kind: 'entity', logical, name: null, created: !table.existed });
   const mapping = state.mappings[logical];
   applyEntityMetadata(state, entity, attributes, table.outcome, table.existed, overwrite);
+  const choices = applyColumnOptions({ api: c.api, logical, attributes, table, managed });
   applyEntityKeys(c, table.key, mapping, entity, logical, members);
   for (const attribute of attributes)
     members.push({
@@ -1212,17 +1243,7 @@ function applyEntity({ c, state, entity, managed, overwrite, replaces, unmanaged
       name: attribute.name,
       created: table.outcome.get(attribute.name) === 'created',
     });
-  if (managed)
-    applyEntityLayers({
-      entity,
-      logical,
-      attributes,
-      outcome: table.outcome,
-      existed: table.existed,
-      tableReplaced: table.tableReplaced,
-      unmanagedOnTop,
-      layers,
-    });
+  if (managed) applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, layers });
 }
 
 function applyEntities({
@@ -1316,16 +1337,24 @@ function applyManagedLayers(api, state, archive, ownId, layers) {
   state.dataverse.managedLayers ??= {};
   const stacks = state.dataverse.managedLayers;
   const seq = lastMetadataSeq(api);
-  for (const { kind, logical, name, body, customizable, applied, kept } of layers) {
+  for (const { kind, logical, name, body, customizable, applied, kept, choice } of layers) {
     const id = managedLayerId(api, kind, logical, name);
     const record = (stacks[id] ??= { kind, logical, name, stack: [], activeOnTop: false, seq });
     const stack = layerStack(record);
     const entry = { solutionid: ownId, version: archive.solution.version ?? null, body, customizable, seq };
     const at = ownId ? stack.findIndex((item) => lower(item.solutionid) === lower(ownId)) : -1;
+    if (choice) {
+      if (!stack.length) Object.assign(record, { base: choice.base, pristine: choice.pristine });
+      // An update deletes no option: the ones of the version before are still this solution's.
+      const values = new Set(choice.options.map((option) => option.value));
+      const earlier = (stack[at]?.options ?? []).filter((option) => !values.has(option.value));
+      entry.options = [...choice.options, ...earlier];
+    }
     if (at >= 0) stack[at] = entry;
     else stack.push(entry);
     if (applied) Object.assign(record, { activeOnTop: false, seq });
     else if (kept) record.activeOnTop = true;
+    else record.seq = seq; // a lower layer: what it added is no customization
   }
   projectManagedFlags(api);
 }
@@ -1350,7 +1379,17 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
   };
   const replaces = (kind, logical, name = null) =>
     managed ? becomesTop(kind, logical, name) && (overwrite || !unmanagedOnTop(kind, logical, name)) : overwrite;
-  applyOptionSets(api, state, archive.optionSets, log, members, managed ? layers : null);
+  applyOptionSets({
+    api,
+    state,
+    optionSets: archive.optionSets,
+    log,
+    members,
+    layers: managed ? layers : null,
+    overwrite,
+    becomesTop,
+    unmanagedOnTop,
+  });
   applyEntities({
     c,
     state,

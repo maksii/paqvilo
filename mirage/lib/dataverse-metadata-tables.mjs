@@ -329,6 +329,9 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   const field = columnField(api, attr, dataverseType, schemaName, primary);
   if (system)
     field.columnMetadata = { ...field.columnMetadata, isCustomField: false, isManaged: true, isCustomizable: false };
+  // A column made again starts from its new definition, not from the options changed on the one before.
+  delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
+  if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {

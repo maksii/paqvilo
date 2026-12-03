@@ -192,7 +192,7 @@ test('solution API retains app/form/view/workflow and opaque assets across resta
   );
 });
 
-// @test-kind observation: a live export of an installed managed solution on a hosted environment (pac 2.13.1, 2026-12-03) answered 400, 0x80048036 and this text with Managed true and false; its async job failed with -2147188682 and the same text
+// @test-kind observation: a live export of an installed managed solution on a hosted environment (pac 2.13.1, 2026-12-03) answered 400, 0x80048036 and this text with Managed true and false; its async job failed with -2147188682 and the same text as friendlymessage
 test('an installed managed solution cannot be exported, as either kind of archive', async (t) => {
   const host = await server();
   ownedFixture(t).add(() => host.close());
@@ -206,6 +206,7 @@ test('an installed managed solution cannot be exported, as either kind of archiv
     assert.equal(started.status, 200, JSON.stringify(started.json));
     const job = await solutionImportJob(host.api, started.json.AsyncOperationId);
     assert.deepEqual([job.statuscode, job.errorcode, job.message], [31, -2147188682, message]);
+    assert.equal(job.friendlymessage, message);
   }
 });
 

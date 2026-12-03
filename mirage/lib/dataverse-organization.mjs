@@ -272,6 +272,7 @@ async function composeOrganizationRuntime({
     },
     virtualTables: () => store.virtualTables?.() ?? {},
     globalOptionSets: () => ({ ...standardGlobalOptionSets(), ...store.state.dataverse?.globalOptionSets }),
+    deletedChoices: () => store.state.dataverse?.deletedChoices ?? [],
     changeLog: () => store.state.dataverse?.metadataLog ?? [],
     extraCsdl: () => operations.csdlFragments(),
     // Commits advance dataRevision; a replaced state or a table added outside a commit changes the other parts.
