@@ -336,6 +336,8 @@ export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAs
     const browser = browserBuild(await cdp.send('Browser.getVersion'));
     await cdp.send('Page.enable');
     await cdp.send('Network.enable', { maxResourceBufferSize: maxAssetBytes, maxTotalBufferSize: maxAssetBytes * 4 });
+    // An authored `debugger` statement must not pause the observed page: the skip is set before pauses are possible.
+    await cdp.send('Debugger.setSkipAllPauses', { skip: true });
     await cdp.send('Debugger.enable');
     await cdp.send('Log.enable');
     return {

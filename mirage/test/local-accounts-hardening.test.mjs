@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { pbkdf2Sync, randomBytes } from 'node:crypto';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import { hashPassword, verifyHashedPassword } from '../lib/identity-password-hash.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -51,6 +52,23 @@ async function localSite(t, settings, state = initialState(), options = {}) {
   const contactOf = (email) => app.store.tableRows('contact').find((row) => row.emailaddress1 === email);
   const session = async (owner) => (await owner.request('/_sim/api/session')).json();
   return { app, send, messages, contact, contactOf, session };
+}
+
+// A browser that signed in with the password of a new account with two-factor sign-in, and the code it was sent.
+async function pendingSecondFactor({ app, send, messages }) {
+  const owner = client(app);
+  assert.equal((await send(owner, register, registration(account, 'Fixture-first-21'))).status, 302);
+  await owner.request('/Account/Manage/PostConfirmEmailRequest', {
+    method: 'POST',
+    headers: { __RequestVerificationToken: await owner.token() },
+  });
+  assert.equal((await owner.request((await messages('confirm'))[0].url)).status, 302);
+  assert.equal((await send(owner, '/Account/Manage/EnableTFA', {})).status, 302);
+  const browser = client(app);
+  const pending = await send(browser, signIn, credentialsOf(account.UserName, 'Fixture-first-21'));
+  assert.equal((await browser.request(pending.headers.get('location'))).status, 302);
+  const [{ code }] = await messages('mfa');
+  return { browser, code };
 }
 
 // @test-kind security+unproven: F4 captured invitation registration only for invited contacts without credentials; an invited contact that already has a local account is not taken over by an anonymous visitor who holds the code: registration answers "Invalid invitation code." (200) and the owner redeems through "I have an existing account".
@@ -251,24 +269,45 @@ test('a pending second factor ends after five wrong codes when the lockout is of
     ['Authentication/Registration/TwoFactorEnabled', 'true'],
     ['Authentication/Registration/TriggerLockoutOnFailedPassword', 'false'],
   ]);
-  const owner = client(app);
-  assert.equal((await send(owner, register, registration(account, 'Fixture-first-21'))).status, 302);
-  await owner.request('/Account/Manage/PostConfirmEmailRequest', {
-    method: 'POST',
-    headers: { __RequestVerificationToken: await owner.token() },
-  });
-  assert.equal((await owner.request((await messages('confirm'))[0].url)).status, 302);
-  assert.equal((await send(owner, '/Account/Manage/EnableTFA', {})).status, 302);
-  const browser = client(app);
-  const pending = await send(browser, signIn, credentialsOf(account.UserName, 'Fixture-first-21'));
-  assert.equal((await browser.request(pending.headers.get('location'))).status, 302);
-  const [{ code }] = await messages('mfa');
+  const { browser, code } = await pendingSecondFactor({ app, send, messages });
   const wrong = code === '000000' ? '000001' : '000000';
   for (let attempt = 0; attempt < 5; attempt++)
     await shows(await send(browser, verify, { Code: wrong }), 'Invalid code.');
   assert.equal((await send(browser, verify, { Code: code })).status, 500, 'the pending sign-in has ended');
   assert.equal((await session(browser)).signedIn, false);
   assert.equal(contactOf(account.Email).adx_identity_accessfailedcount, 0, 'no lockout counting');
+});
+
+// @test-kind security+unproven: codes of one account are checked one at a time, so guesses sent while an earlier failure is still being stored cannot pass the lockout; parallel codes were not captured in F4.
+test('parallel second-factor codes cannot pass the lockout', async (t) => {
+  const { app, send, messages, session } = await localSite(t, [
+    NO_CAPTCHA,
+    ['Authentication/Registration/TwoFactorEnabled', 'true'],
+    ['Authentication/UserManager/MaxFailedAccessAttemptsBeforeLockout', '1'],
+  ]);
+  const { browser, code } = await pendingSecondFactor({ app, send, messages });
+  // The first wrong code's failure is held while it is being stored; the correct code arrives meanwhile.
+  const update = app.store.update.bind(app.store);
+  const storing = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  app.store.update = async (...args) => {
+    storing.resolve();
+    await held.promise;
+    return update(...args);
+  };
+  const wrong = send(browser, verify, { Code: code === '000000' ? '000001' : '000000' });
+  await storing.promise;
+  const token = await browser.token();
+  const arrived = Promise.withResolvers();
+  app.server.once('request', (req) => req.once('end', arrived.resolve));
+  const correct = browser.request(verify, formBody({ __RequestVerificationToken: token, Code: code }));
+  await arrived.promise;
+  for (let turn = 0; turn < 20; turn++) await setImmediate();
+  held.resolve();
+  await shows(await wrong, LOCKED);
+  const refused = await correct;
+  assert.equal((await session(browser)).signedIn, false);
+  assert.equal(refused.status, 500, 'the lock ended the pending sign-in');
 });
 
 // @test-kind unproven: F4 saw a Send Invitation ExecuteWorkflow job owned by its caller and created by SYSTEM (invitation-send-{a,b}-single); Mirage applies the same to every on-demand background classic workflow, inferred from that one workflow.

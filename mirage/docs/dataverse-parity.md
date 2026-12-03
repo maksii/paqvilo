@@ -390,7 +390,9 @@ column with a masking rule shows its masked value, because a portal read never a
 profile's Read unmasked setting does not change a portal read. Reads made outside a portal request, such as the
 Dataverse Web API or server-side store reads, are unchanged. Column security resolves a table's masking rule, profile
 grants and metadata by the table's logical name even when the stored mapping does not carry `logicalName`
-(project-declared tables), so masking rules apply on every read that goes through it.
+(project-declared tables), so masking rules apply on every read that goes through it. The columns that describe a
+secured file or image column's file (`<column>_name`; `<column>id`, `<column>_url` and `<column>_timestamp`) follow its
+column security.
 
 A portal read that filters, orders, groups, aggregates or asks distinct rows over a secured column the reading principal
 reads masked is refused with the Dataverse error `0x80041155` (filtering on masked attributes), the refusal Mirage's
@@ -410,8 +412,9 @@ settings and no Read. Either missing grant is 403 `90040106` "You don’t have p
 table <related> to <request table>". A collection-valued `$ref` then needs Write on its URL row (403 `90040103` "You
 don’t have permission to create records for <table> table."), and a `$ref` navigation must be a listed Web API field
 (403 `90040101`, checked after the permissions). Native, captured 2026-11-23 through a site's `/_api` (Paqvilo
-developer workbench `feedback-251-252-parity`, Q3–Q8). Grants imported from a portal export enforce these checks
-unless the state sets `settings.associationPermissions: "compatibility"`. Metadata-declared intersect rows do not
+developer workbench `feedback-251-252-parity`, Q3–Q8). A lookup that a create sets by a deep insert is checked like a
+bind; that case has no native capture. Grants imported from a portal export enforce these checks unless the state sets
+`settings.associationPermissions: "compatibility"`. Metadata-declared intersect rows do not
 require a separate Create/Delete grant for an association operation. Direct intersect-table writes and manually
 configured edge mappings retain their own CRUD checks. Export bootstrap preserves explicit Append and AppendTo flags,
 including false values.
@@ -635,10 +638,11 @@ with the provider healthy and throwing):
   changed `$filter` was read afresh. The evidence does not establish what keys the cache (visitor, roles, session, the
   exact URL, headers), whether a Dataverse write or a permission change clears it, or whether it is per server.
   Mirage does not cache by default. `observed.webApiReadCache: { seconds }` (195 to 414, with `evidence`) enables a cache
-  keyed conservatively by the visitor (identity, roles and web role ids), the exact request (path, query, `Prefer` and
-  `Accept`) and the local data revision: it keeps only 200 JSON answers, never answers a conditional request, and a
-  local write or permission change (both move the data revision) reads afresh, so only provider data can be served
-  stale. A cached answer is replayed as it was: it opens no trace span and raises no provider-column diagnostic.
+  keyed conservatively by the visitor (identity, roles and web role ids), the exact request (path, query, `Prefer`,
+  `Accept` and the code component header `pcf-entity-logical-name`) and the local data revision: it keeps only 200 JSON
+  answers, never answers a conditional request, and a local write or permission change (both move the data revision)
+  reads afresh, so only provider data can be served stale. A cached answer is replayed as it was: it opens no trace span
+  and raises no provider-column diagnostic.
 
 For a table exported as a custom activity, each inherited `activitypointer` column (`activityid`, `subject`,
 `description` and the others) a request names is checked against `Webapi/activitypointer/fields`, whatever the table's

@@ -52,10 +52,12 @@ export function observeQuickViewCompatibility(cdp, origin) {
     consider(url) {
       if (url !== origin + compatPath) return;
       ready ??= Promise.all([
+        // Both commands leave in this order, so an authored `debugger` statement never pauses the page.
+        cdp.send('Debugger.setSkipAllPauses', { skip: true }),
         cdp.send('Debugger.enable'),
         readFile(new URL('./crmentityformview-compat.js', import.meta.url)),
       ])
-        .then(([, bytes]) => createHash('sha256').update(bytes).digest('hex'))
+        .then(([, , bytes]) => createHash('sha256').update(bytes).digest('hex'))
         .catch(() => null);
     },
     async verify(rows) {

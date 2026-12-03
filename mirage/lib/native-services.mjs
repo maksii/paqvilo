@@ -3830,7 +3830,8 @@ export function antiForgeryCookie(csrf) {
     await handleImplicitGrant(req, res, url, {
       portal: context.portal,
       identity: context.identity,
-      contact: contactRow(context),
+      // Every request passes here; only the token routes read the contact, which copies the contact table.
+      contact: /^\/_services\/auth\//i.test(url.pathname) ? contactRow(context) : null,
       origin: context.origin,
       signingKeys: context.implicitGrant?.signingKeys,
       onKeyError: context.recordDiagnostic,

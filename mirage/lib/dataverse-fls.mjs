@@ -180,9 +180,21 @@ function dropAnnotations(row, form) {
   for (const key of Object.keys(row)) if (key.startsWith(`${form}@`)) delete row[key];
 }
 
-// Nulls a column under its plain name and its lookup form (_name_value), with its annotations.
-function nullColumn(row, prefix, name) {
-  for (const form of [`${prefix}${name}`, `${prefix}_${name}_value`]) {
+// The columns Dataverse adds beside a file or image column. They describe its file, so the file column's security is theirs.
+const FILE_COMPANIONS = { file: ['_name'], image: ['id', '_url', '_timestamp'] };
+const companionsOf = (field, name) =>
+  (FILE_COMPANIONS[key(field.dataverseType ?? field.type)] ?? []).map((suffix) => name + suffix);
+
+// The names a column takes in a row: plain, its lookup form (_name_value) and its companions.
+const formsOf = (prefix, name, companions = []) => [
+  `${prefix}${name}`,
+  `${prefix}_${name}_value`,
+  ...companions.map((companion) => prefix + companion),
+];
+
+// Nulls a column under each of its names, with their annotations.
+function nullColumn(row, forms) {
+  for (const form of forms) {
     if (!Object.hasOwn(row, form)) continue;
     row[form] = null;
     dropAnnotations(row, form);
@@ -206,6 +218,11 @@ function createFieldSecurity({
     ...mapping?.fieldMetadata?.[name],
     ...mapping?.fields?.[name],
   });
+  // The column whose security governs a column: the file or image column of a companion, else the column itself.
+  const governingColumn = (mapping, name, source) => {
+    const owner = /^(.+)(?:_name|id|_url|_timestamp)$/.exec(name)?.[1];
+    return owner && companionsOf(mappingField(mapping, owner, source), owner).includes(name) ? owner : name;
+  };
   const namedFields = (mapping, source) => [
     ...new Set([
       ...Object.keys(source ?? {}),
@@ -213,8 +230,7 @@ function createFieldSecurity({
       ...Object.keys(mapping?.fields ?? {}),
     ]),
   ];
-  const securedNames = (mapping) => {
-    const source = metadataFields(mapping?.logicalName) ?? null;
+  const securedNames = (mapping, source = metadataFields(mapping?.logicalName) ?? null) => {
     return namedFields(mapping, source).filter((name) => isSecuredField(mappingField(mapping, name, source)));
   };
   // A column no read of this caller returns: validForRead false (Learn: IsValidForRead False) hides it from every caller, the
@@ -229,12 +245,19 @@ function createFieldSecurity({
     const administratorOnly = ADMIN_READ_COLUMNS[mapping.logicalName]?.includes(column) === true;
     return administratorOnly && !isAdmin(user) ? 'administrator' : null;
   }
-  const hiddenNames = (user, mapping) => {
-    const source = metadataFields(mapping.logicalName) ?? null;
+  const hiddenNames = (user, mapping, source = metadataFields(mapping.logicalName) ?? null) => {
     return namedFields(mapping, source).filter((name) => hiddenKind(user, mapping.logicalName, name, source) !== null);
   };
   // The column names a projection masks, resolved once per projection and shared by every row of it.
-  const fieldNames = (user, mapping) => ({ hidden: hiddenNames(user, mapping), secured: securedNames(mapping) });
+  const fieldNames = (user, mapping) => {
+    const source = metadataFields(mapping.logicalName) ?? null,
+      hidden = hiddenNames(user, mapping, source),
+      secured = securedNames(mapping, source);
+    const companions = new Map(
+      [...hidden, ...secured].map((name) => [name, companionsOf(mappingField(mapping, name, source), name)]),
+    );
+    return { hidden, secured, companions };
+  };
   // The refusal a hidden column answers as an operand: the unknown-property refusal for validForRead false, 0x80041155 for an
   // administrator-only column the caller may not read. Null when the column is not hidden from the caller.
   const hiddenError = (user, logical, column) => {
@@ -405,15 +428,16 @@ function createFieldSecurity({
       compact ? immutableColumnRights(read, create, update) : { read, create, update };
     for (const name of columns) {
       let access;
-      if (!isSecuredField(mappingField(mapping, name, source))) access = rights(true, true, true);
+      const column = governingColumn(mapping, name, source);
+      if (!isSecuredField(mappingField(mapping, column, source))) access = rights(true, true, true);
       else {
         administrator ??= isAdmin(user);
         if (administrator) access = rights(true, true, true);
         else {
           scope ??= scopeOf('systemuser', user.systemuserid);
           grants ??= grantsOf(scope.profiles);
-          const permission = grants.get(`${key(logical)}.${key(name)}`) ?? {};
-          const shared = sharedOf(scope.principals, recordId, attributeIdOf(organizationId(), logical, name));
+          const permission = grants.get(`${key(logical)}.${key(column)}`) ?? {};
+          const shared = sharedOf(scope.principals, recordId, attributeIdOf(organizationId(), logical, column));
           access = rights(
             permission.canread === ALLOWED || shared.read,
             permission.cancreate === ALLOWED,
@@ -433,13 +457,14 @@ function createFieldSecurity({
     return operation === 'create' ? access.create : access.update;
   }
 
-  // Nulls each secured column the user cannot read, under its plain name and its lookup form (_name_value), with its annotations.
+  // Nulls each secured column the user cannot read, under each name it takes in the row (formsOf), with its annotations.
   // view ({ unmask, single }) is a read the caller receives: a readable column with a masking rule answers its masked value
   // unless the read asked UnMaskedData and CanReadUnmasked allows it (All Records, or One Record on a single-record read).
   // Without view (filter evaluation) a readable column keeps its stored value.
   // The aliased lookup form `prefix_name_value` is assumed.
-  function maskColumn(user, mapping, row, prefix, view, recordId, name) {
-    if (![`${prefix}${name}`, `${prefix}_${name}_value`].some((form) => Object.hasOwn(row, form))) return;
+  function maskColumn(user, mapping, row, prefix, view, recordId, name, companions) {
+    const forms = formsOf(prefix, name, companions);
+    if (!forms.some((form) => Object.hasOwn(row, form))) return;
     const access = accessOf(user, mapping.logicalName, name, recordId);
     if (access.read) {
       const plain = `${prefix}${name}`;
@@ -452,19 +477,21 @@ function createFieldSecurity({
       }
       return;
     }
-    nullColumn(row, prefix, name);
+    nullColumn(row, forms);
   }
   // names: the fieldNames of the caller and mapping, passed in so a projection resolves them once for all its rows.
   function maskRow(user, mapping, row, prefix = '', view = null, names = fieldNames(user, mapping)) {
     const recordId = idOf(mapping, row, prefix);
-    for (const name of names.hidden) nullColumn(row, prefix, name);
-    for (const name of names.secured) maskColumn(user, mapping, row, prefix, view, recordId, name);
+    for (const name of names.hidden) nullColumn(row, formsOf(prefix, name, names.companions.get(name)));
+    for (const name of names.secured)
+      maskColumn(user, mapping, row, prefix, view, recordId, name, names.companions.get(name));
     return row;
   }
   // A column the caller may not use as an operand: a hidden one (hiddenKind), or a readable secured column with a masking rule
   // that the view does not unmask.
   const maskedFor = (user, logical, column, view = defaultMaskView(), recordId) => {
     if (hiddenKind(user, logical, column) !== null) return true;
+    column = governingColumn(mappingOf(logical), column);
     if (!isSecuredField(fieldOf(logical, column))) return false;
     const access = accessOf(user, logical, column, recordId);
     return access.read && maskOf(logical, column) !== null && !unmaskable(access, view);
@@ -489,12 +516,15 @@ function createFieldSecurity({
     /**
      * Copy of a row with the secured columns the user cannot read nulled. Other modules' responses use it via api.fieldSecurity.
      * With view ({ unmask, single }) the copy is what the caller receives, masking rules applied; without it (filter evaluation)
-     * readable columns keep their stored value.
+     * readable columns keep their stored value. `resolved`, a Map one caller keeps for one read, makes the masked column names
+     * of a table resolve once instead of once per row.
      */
-    mask(user, logical, row, { prefix = '', view = null } = {}) {
+    mask(user, logical, row, { prefix = '', view = null, resolved = new Map() } = {}) {
       const mapping = mappingOf(logical);
       const copy = { ...row };
-      return mapping ? maskRow(user, mapping, copy, prefix, view) : copy;
+      if (!mapping) return copy;
+      if (!resolved.has(logical)) resolved.set(logical, fieldNames(user, mapping));
+      return maskRow(user, mapping, copy, prefix, view, resolved.get(logical));
     },
 
     /**
@@ -513,6 +543,7 @@ function createFieldSecurity({
     /** The value a caller receives for one readable column (masking rule applied per view); unreadable columns read null. */
     maskValue(user, logical, column, value, view, recordId) {
       if (hiddenKind(user, logical, column) !== null) return null;
+      column = governingColumn(mappingOf(logical), column);
       if (!isSecuredField(fieldOf(logical, column))) return value;
       const access = accessOf(user, logical, column, recordId);
       return access.read ? maskedValue(logical, column, value, access, view) : null;
@@ -521,6 +552,7 @@ function createFieldSecurity({
     diagnostics: () => [...reporter.diagnostics],
 
     canRead(user, logical, column, recordId) {
+      column = governingColumn(mappingOf(logical), column);
       return !isSecuredField(fieldOf(logical, column)) || accessOf(user, logical, column, recordId).read;
     },
 
@@ -539,10 +571,16 @@ function createFieldSecurity({
     assertAggregate(c, mapping, columns = []) {
       const view = { unmask: c.unmasked === true, single: false };
       for (const item of columns) {
-        const { logical = mapping.logicalName, column, method } = typeof item === 'string' ? { column: item } : item;
-        const hidden = hiddenError(c.user, logical, column);
+        const {
+          logical = mapping.logicalName,
+          column: named,
+          method,
+        } = typeof item === 'string' ? { column: item } : item;
+        const hidden = hiddenError(c.user, logical, named);
         if (hidden) throw hidden;
-        const field = mappingField(logical === mapping.logicalName ? mapping : mappingOf(logical), column);
+        const owner = logical === mapping.logicalName ? mapping : mappingOf(logical);
+        const column = governingColumn(owner, named);
+        const field = mappingField(owner, column);
         if (!isSecuredField(field)) continue;
         const access = accessOf(c.user, logical, column);
         if (!access.read) throw denied('read', c.user, column, logical);
@@ -568,13 +606,16 @@ function createFieldSecurity({
       const hidden = new Set(hiddenNames(user, mapping));
       const names = [...new Set([...secured, ...hidden])];
       if (!names.length) return null;
+      const columns = new Map(
+        names.map((name) => [name, [name, ...companionsOf(mappingField(mapping, name, source), name)]]),
+      );
       return (row) => {
         let copy = row;
-        for (const name of names) {
-          if (row[name] == null || (!hidden.has(name) && accessOf(user, logical, name, idOf(mapping, row)).read))
-            continue;
+        for (const [name, forms] of columns) {
+          const stored = forms.filter((form) => row[form] != null);
+          if (!stored.length || (!hidden.has(name) && accessOf(user, logical, name, idOf(mapping, row)).read)) continue;
           if (copy === row) copy = { ...row };
-          copy[name] = null;
+          for (const form of stored) copy[form] = null;
         }
         return copy;
       };

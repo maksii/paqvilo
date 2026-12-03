@@ -10,6 +10,7 @@ import {
   decimalParts,
   parseNumericLiteral,
 } from './exact-numeric.mjs';
+import { offsetAt, wallToUtc } from './portal-query-time-zone.mjs';
 import { FISCAL_OPERATORS, fiscalCalendar, fiscalOperatorPredicate, fiscalPeriodOf } from './fiscal-calendar.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 
@@ -45,7 +46,7 @@ const DIACRITICS = /[̀-ͯ]/g;
 /** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation. */
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
-  if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '');
+  if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
   return text.toLowerCase();
 }
 /**
@@ -519,6 +520,7 @@ function primitiveSortKey(value, kind, definition, rawChoice, lookupName, timeZo
   }
   if (typeof value === 'number') return { t: 'n', v: value };
   if (typeof value === 'boolean') return { t: 'n', v: Number(value) };
+  if (kind === 'string') return { t: 's', v: String(value) };
   const guid = sqlGuidSortKey(value);
   if (guid) return { t: 'g', v: guid };
   if (kind === 'datetime' || looksLikeDate(value)) {
@@ -782,14 +784,7 @@ function stepStarts(tokens, best, char) {
 }
 
 const DAY = 86400000;
-// A time zone offset is minutes east of UTC: a number, or a function of the UTC instant for a zone with daylight saving
-// time (lib/portal-query-time-zone.mjs zoneOffsetFunction).
-const offsetAt = (offset, ms) => (typeof offset === 'function' ? offset(ms) : offset);
-// The UTC instant of a local wall-clock time (ms of the wall clock read as UTC).
-export const wallToUtc = (wall, offset) => {
-  if (typeof offset !== 'function') return wall - offset * 60000;
-  return wall - offset(wall - offset(wall) * 60000) * 60000;
-};
+export { wallToUtc };
 const startOfLocalDay = (ms, offset) => {
   const local = ms + offsetAt(offset, ms) * 60000;
   return wallToUtc(local - (((local % DAY) + DAY) % DAY), offset);
@@ -804,6 +799,10 @@ const localParts = (ms, offset) => {
   };
 };
 const localMidnight = (year, month, day, offset) => wallToUtc(Date.UTC(year, month, day), offset);
+const endOfLocalDay = (ms, offset) => {
+  const p = localParts(ms, offset);
+  return localMidnight(p.year, p.month, p.day + 1, offset) - 1;
+};
 const addMonths = (ms, months, offset) => {
   const p = localParts(ms, offset);
   const time = ms - localMidnight(p.year, p.month, p.day, offset);
@@ -833,7 +832,7 @@ export function dateOperatorPredicate(
   if (FISCAL_OPERATORS.has(operator))
     return fiscalOperatorPredicate(operator, values, {
       now,
-      offset: offsetAt(offset, now),
+      offset,
       calendar: fiscalCalendar(fiscal ?? { fiscalPeriodsPerYear: fiscalPeriods }),
     });
   const parts = localParts(now, offset);
@@ -872,11 +871,11 @@ export function dateOperatorPredicate(
     case 'last-x-months':
       return upTo(addMonths(sod, -n(), offset), now);
     case 'next-x-months':
-      return upTo(now, addMonths(sod, n(), offset) + DAY - 1);
+      return upTo(now, endOfLocalDay(addMonths(sod, n(), offset), offset));
     case 'last-x-years':
       return upTo(addMonths(sod, -12 * n(), offset), now);
     case 'next-x-years':
-      return upTo(now, addMonths(sod, 12 * n(), offset) + DAY - 1);
+      return upTo(now, endOfLocalDay(addMonths(sod, 12 * n(), offset), offset));
     case 'olderthan-x-minutes':
       return (
         (limit) => (ms) =>
@@ -1180,10 +1179,14 @@ function formattedExactNumeric(value, definition, settings) {
   if (kind === 'integer') digits = 0;
   else if (Number.isInteger(definition?.precision)) digits = definition.precision;
   else digits = 2;
-  return (
-    (kind === 'money' ? (settings.currencySymbol ?? definition?.currencySymbol ?? '') : '') +
-    formatExactNumeric(value, digits)
-  );
+  const text = formatExactNumeric(value, digits);
+  return kind === 'money' ? moneyText(text, definition, settings) : text;
+}
+
+// Dataverse writes a negative amount in parentheses, with the currency symbol inside them.
+function moneyText(text, definition, settings) {
+  const symbol = settings.currencySymbol ?? definition?.currencySymbol ?? '';
+  return text.startsWith('-') ? `(${symbol}${text.slice(1)})` : symbol + text;
 }
 
 /* NOSONAR */ function formattedByKind(value, definition, settings, kind) {
@@ -1212,7 +1215,7 @@ function formattedExactNumeric(value, definition, settings) {
     case 'money': {
       if (typeof value !== 'number') return undefined;
       const digits = Number.isInteger(definition?.precision) ? definition.precision : 2;
-      return `${settings.currencySymbol ?? definition?.currencySymbol ?? ''}${formatNumber(value, digits)}`;
+      return moneyText(formatNumber(value, digits), definition, settings);
     }
     case 'datetime': {
       return formattedDateTime(value, definition, settings);

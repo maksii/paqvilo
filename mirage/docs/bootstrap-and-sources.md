@@ -37,7 +37,8 @@ metadata and packs supply project behaviour. State writes follow the
   their activation rows, plug-in registrations, and Dataverse Functions from `fxexpressions/`; see
   [Dataverse plug-ins](dataverse-plugins.md)), removes rows a previous seed wrote whose definition is gone (state
   `dataverse.sourceSeeded` records them) and reports `SOURCE_EXTENSIONS_REFRESHED`. A reload equals a restart for these
-  registrations.
+  registrations. A definition that cannot be read fails the whole reload: the table permissions and other compiled state
+  stay as they were too.
 - Every Solution re-scan (a reload, or a deployment-profile change through `PUT /_sim/api/environment/profiles`) is
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a
   checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED`: portal, metadata, environment

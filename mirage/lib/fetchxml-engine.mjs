@@ -57,7 +57,7 @@ export const FETCH_LINK_TYPES = new Set([
   'matchfirstrowusingcrossapply',
 ]);
 const FILTER_LINK_TYPES = new Set(['any', 'not any', 'all', 'not all']);
-const SEMI_JOIN_TYPES = new Set(['any', 'not any', 'all', 'not all', 'exists', 'in']);
+export const SEMI_JOIN_TYPES = new Set(['any', 'not any', 'all', 'not all', 'exists', 'in']);
 export const FETCH_AGGREGATES = new Set(['count', 'countcolumn', 'sum', 'avg', 'min', 'max']);
 export const FETCH_DATE_GROUPINGS = new Set([
   'day',
@@ -676,7 +676,13 @@ function parsePagingCookie(value) {
   const page = Number(node.attrs.page);
   return {
     page: Number.isSafeInteger(page) && page > 0 ? page : null,
-    values: new Map(node.children.map((child) => [child.name, { last: child.attrs.last, first: child.attrs.first }])),
+    // `empty` is Mirage's marker of an empty text, which `last` alone writes like null (Dataverse stores it as null).
+    values: new Map(
+      node.children.map((child) => [
+        child.name,
+        { last: child.attrs.last, first: child.attrs.first, empty: child.attrs.lastempty === '1' },
+      ]),
+    ),
   };
 }
 
@@ -1001,12 +1007,19 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     if (items.length) return items;
     return own(condition.attrs, 'value') ? [condition.attrs.value] : [];
   };
-  const referencesOtherAlias = (node, ownerAlias) =>
-    (node.name === 'condition' &&
-      ((node.attrs.entityname != null && resolveEntityName(node.attrs.entityname) !== ownerAlias) ||
-        (node.attrs.valueof?.includes('.') &&
-          resolveEntityName(node.attrs.valueof.split('.', 1)[0]) !== ownerAlias))) ||
-    (node.name !== 'link-entity' && node.children.some((child) => referencesOtherAlias(child, ownerAlias)));
+  // Whether a condition reads an alias outside `scope`: the filter's own alias, plus those of the semi-joins around it.
+  const readsOutside = (node, scope) => {
+    const outside = (name) => !scope.includes(resolveEntityName(name));
+    if (
+      node.name === 'condition' &&
+      ((node.attrs.entityname != null && outside(node.attrs.entityname)) ||
+        (node.attrs.valueof?.includes('.') && outside(node.attrs.valueof.split('.', 1)[0])))
+    )
+      return true;
+    const inner = node.name === 'link-entity' ? [...scope, plan.aliasOf.get(node)] : scope;
+    return node.children.some((child) => readsOutside(child, inner));
+  };
+  const referencesOtherAlias = (node, ownerAlias) => readsOutside(node, [ownerAlias]);
   const compileCondition = (condition, ownerAlias) => {
     const targetAlias = condition.attrs.entityname != null ? resolveEntityName(condition.attrs.entityname) : ownerAlias;
     const targetNode = aliasNode(targetAlias);
@@ -1203,31 +1216,36 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     linkPlans.set(link, result);
     return result;
   };
-  const matchesFor = (row, link, parentAlias, unfiltered = false) => {
-    const linked = linkPlan(link),
-      { alias, filter } = linked;
-    const index = unfiltered ? linked.unfiltered : linked.index;
+  const candidatesOf = (row, link, parentAlias, unfiltered) => {
+    const linked = linkPlan(link);
     const parent = parentAlias == null ? row.base : row.aliases[parentAlias];
     const key = parent == null ? null : joinKey(fieldValue(parent, link.attrs.to));
-    const candidatesForRow = key == null ? [] : (index.get(key) ?? []);
-    const items = candidatesForRow.map((candidate) => ({
-      base: row.base,
-      aliases: { ...row.aliases, [alias]: candidate },
-    }));
-    return filter && !unfiltered ? items.filter(filter) : items;
+    if (key == null) return [];
+    const index = unfiltered ? linked.unfiltered : linked.index;
+    return index.get(key) ?? [];
+  };
+  const withLink = (row, alias, candidate) => ({ base: row.base, aliases: { ...row.aliases, [alias]: candidate } });
+  const matchesFor = (row, link, parentAlias) => {
+    const { alias, filter } = linkPlan(link);
+    const items = candidatesOf(row, link, parentAlias).map((candidate) => withLink(row, alias, candidate));
+    return filter ? items.filter(filter) : items;
   };
   const semiJoinTest = (link, ownerAlias) => {
     const type = link.attrs['link-type'] ?? 'inner';
+    // Existence needs one candidate that survives the link's predicates and its descendant joins.
+    const exists = (row, unfiltered = false) => {
+      const { alias, filter } = linkPlan(link);
+      return candidatesOf(row, link, ownerAlias, unfiltered).some((candidate) => {
+        const item = withLink(row, alias, candidate);
+        return (unfiltered || !filter || filter(item)) && joinTree([item], link).length > 0;
+      });
+    };
     return (row) => {
-      const items = joinTree(matchesFor(row, link, ownerAlias), link);
-      const exists = items.length > 0;
-      if (type === 'not any') return !exists;
-      if (type === 'all') {
-        // Existence excludes this link's predicates but retains its descendant
-        // joins. A child removed by an inner descendant is no ALL candidate.
-        return !exists && joinTree(matchesFor(row, link, ownerAlias, true), link).length > 0;
-      }
-      return exists;
+      if (type === 'not any') return !exists(row);
+      // Existence excludes this link's predicates but retains its descendant
+      // joins. A child removed by an inner descendant is no ALL candidate.
+      if (type === 'all') return !exists(row) && exists(row, true);
+      return exists(row);
     };
   };
   function compileSemiJoin(link, ownerAlias) {
@@ -1751,12 +1769,14 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   }
 
   function sortAggregateRows(out) {
-    const specs = children(root, 'order').map((order) => {
+    const specs = orderSpecs.map(({ order, alias: table }) => {
       const alias = order.attrs.alias;
       const column =
         (alias && columns.find((item) => item.key === alias)) ||
         (!alias &&
-          columns.find((item) => item.groupby && item.alias == null && item.attribute === order.attrs.attribute));
+          columns.find(
+            (item) => item.groupby && (item.alias ?? null) === table && item.attribute === order.attrs.attribute,
+          ));
       if (!column)
         fail(
           'An order element in an aggregate query must reference a groupby or aggregate alias.',
@@ -1849,15 +1869,20 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       // the cookie (an extra attribute read here) is the upgrade.
       if (['lookup', 'customer', 'owner', 'picklist', 'state', 'status', 'multiselectpicklist'].includes(kind))
         return null;
-      // An empty last is the null marker (cookieValue(null)), as the OData skip token reads it (data.mjs cursorValue):
+      // An empty last is the null marker (cookieValue(null)) unless the entry says it was an empty text, as the OData skip
+      // token reads it (data.mjs cursorValue):
       // makeSortKey(null) orders it first ascending, as compareSortKeys orders every null (keysetPage's compare).
-      const key = cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
+      const key = entry.empty
+        ? makeSortKey('', { definition: spec.definition })
+        : cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
       if (mixesKeyTypes(keyed, index, key)) return null;
       lastValues.push(key);
     }
     const pkEntry = cookie.values.get(pk);
     if (!pkEntry?.last) return null;
     const lastPk = makeSortKey(pkEntry.last, { definition: { dataverseType: 'primarykey' } });
+    // A joined root has several rows with one key: the cookie cannot say how many of them the last page returned.
+    if (keyed.filter((item) => compareSortKeys(item.pk, lastPk, collation) === 0).length > 1) return null;
     for (let index = 0; index < keyed.length; index++) {
       if (compareCookiePosition(keyed[index], specs, lastValues, lastPk) > 0) return index;
     }
@@ -1879,7 +1904,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       seen.add(spec.attribute);
       const read = (item) => spec.read(item.row.base);
       parts.push(
-        `<${spec.attribute} last="${xmlEscapeAttribute(cookieValue(read(last)))}" first="${xmlEscapeAttribute(cookieValue(read(first)))}" />`,
+        `<${spec.attribute} last="${xmlEscapeAttribute(cookieValue(read(last)))}" first="${xmlEscapeAttribute(cookieValue(read(first)))}"${read(last) === '' ? ' lastempty="1"' : ''} />`,
       );
     }
     if (withKey)

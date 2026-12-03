@@ -2934,7 +2934,7 @@ export function createRecordHandlers({
           route.segment,
           [child[target.idColumn]],
           true,
-          { authorized: true, writeOptions: { partitionId: c.partitionId } },
+          { authorized: true, writeOptions: { partitionId: c.partitionId }, relatedPartitionId: child.partitionid },
         ),
       ),
     );
@@ -3006,7 +3006,7 @@ export function createRecordHandlers({
           route.segment,
           [child[target.idColumn]],
           false,
-          { authorized: true, writeOptions: { partitionId: c.partitionId } },
+          { authorized: true, writeOptions: { partitionId: c.partitionId }, relatedPartitionId: child.partitionid },
         ),
       ),
     );
@@ -3795,6 +3795,8 @@ export function createRecordHandlers({
       sync = false,
       effectiveAssociation,
       associationParameters: suppliedParameters,
+      // The partition of the related elastic row: a plug-in's entity reference holds its id only.
+      relatedPartitionId,
     },
   ) {
     let mapping = store.resolveMapping(logical);
@@ -3813,7 +3815,7 @@ export function createRecordHandlers({
           'InvalidAssociation',
         );
       target = store.resolveMapping(rel.entity);
-      const related = relatedIds.map((relatedId) => existingRow(target, relatedId));
+      const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
       if (c.user && !authorized) {
         authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
         for (const row of related)
@@ -3963,7 +3965,7 @@ export function createRecordHandlers({
         relatedIds = effective.related.values.map((reference) => reference.id);
         existing = existingRow(mapping, rowId, partitionId ?? undefined);
         target = store.resolveMapping(rel.entity);
-        const related = relatedIds.map((relatedId) => existingRow(target, relatedId));
+        const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
         if (c.user && !authorized) {
           authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
           for (const row of related)
@@ -3975,7 +3977,12 @@ export function createRecordHandlers({
         let writeMapping = mapping,
           writeId = rowId,
           writeNavigation = navigation,
-          writeRelated = relatedIds;
+          writeRelated =
+            relatedPartitionId == null
+              ? relatedIds
+              : relatedIds.map((relatedId) =>
+                  recordKey(target, { [target.idColumn]: relatedId, partitionid: relatedPartitionId }),
+                );
         if (rel.many === false) {
           const reverse = Object.entries(store.relationshipsFor(target, c.identity ?? {})).filter(
             ([name, candidate]) =>

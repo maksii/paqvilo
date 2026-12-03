@@ -65,19 +65,28 @@ export function membershipsForRoles(portal, personas) {
   return memberships;
 }
 
-function membershipModel(portal, state) {
-  const webRoles = portalWebRoles(portal),
-    roles = new Map(webRoles.map((role) => [role.id, role]));
-  const contacts = new Map(
+const contactsById = (state) =>
+  new Map(
     (state.tables?.contact ?? []).map((contact) => [
       id(contact[state.mappings?.contact?.idColumn ?? 'contactid']),
       contact,
     ]),
   );
+// Normalizing only removes characters, so text as long as the key differs from it at most in case.
+const isId = (value, key) =>
+  typeof value === 'string' && value.length === key.length ? value.toLowerCase() === key : id(value) === key;
+
+function membershipModel(
+  portal,
+  state,
+  { contacts = contactsById(state), assignments = contactRoleAssignments(portal, state) } = {},
+) {
+  const webRoles = portalWebRoles(portal),
+    roles = new Map(webRoles.map((role) => [role.id, role]));
   const memberships = [],
     diagnostics = [],
     seen = new Set();
-  for (const assignment of contactRoleAssignments(portal, state)) {
+  for (const assignment of assignments) {
     const contactId = id(assignment.contactId),
       roleId = id(assignment.roleId),
       key = contactId + ':' + roleId;
@@ -118,6 +127,21 @@ export function resolvePortalIdentity(portal, state, selected = state.simulator?
     contact = model.contacts.get(contactId);
   if (selected.roleSource !== 'memberships') return overridePortalIdentity(selected, model);
   return membershipPortalIdentity(portal, state, model, contactId, contact);
+}
+
+/**
+ * The identity of one request, always from the current rows: the selected contact's row (`contactOf`, by normalized id)
+ * and that contact's role assignments. The contact table is not read, so a request costs the same whatever its size;
+ * findings about other contacts' assignments stay with buildPermissionModel.
+ */
+export function resolveRequestIdentity(portal, state, selected, contactOf) {
+  const contactId = selected.roleSource === 'memberships' ? id(selected.contactId ?? selected.id) : '';
+  const contact = contactId ? contactOf(contactId) : undefined;
+  const assignments = contactId
+    ? contactRoleAssignments(portal, state).filter((assignment) => isId(assignment.contactId, contactId))
+    : [];
+  const contacts = new Map(contact ? [[contactId, contact]] : []);
+  return resolvePortalIdentity(portal, state, selected, membershipModel(portal, state, { contacts, assignments }));
 }
 
 function overridePortalIdentity(selected, model) {

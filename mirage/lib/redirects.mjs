@@ -36,6 +36,26 @@ export function escapeDataString(value) {
   );
 }
 
+/**
+ * A Location header value: a header cannot carry control characters or text outside ASCII, so those are percent-encoded
+ * (UTF-8). What is already encoded stays as it is.
+ */
+export const locationHeader = (value) =>
+  String(value).replace(/[^ -~]+/g, (text) => encodeURIComponent(text.toWellFormed()));
+
+/**
+ * A path for comparison. A request path is percent-encoded and a record holds plain text, so both are decoded, except
+ * encoded URL delimiters (%2F, %3F, %23), and lower-cased.
+ */
+function pathKey(value) {
+  const text = String(value ?? '');
+  try {
+    return lower(decodeURI(text));
+  } catch {
+    return lower(text);
+  }
+}
+
 /** Site setting value by name (names are case-insensitive). */
 export function siteSetting(portal, name) {
   const settings = portal.settings ?? {};
@@ -140,8 +160,8 @@ export function languageRoute(portal, url, method = 'GET') {
 export function siteMarkerRoute(portal, url) {
   const page = pageBySiteMarker(portal, 'Knowledge Article');
   if (!page || page.url === '/') return null;
-  const base = lower(page.url.replace(/\/$/, ''));
-  const requested = lower(url.pathname.replace(/\/$/, ''));
+  const base = pathKey(page.url.replace(/\/$/, ''));
+  const requested = pathKey(url.pathname.replace(/\/$/, ''));
   if (requested !== base && !requested.startsWith(base + '/')) return null;
   if (requested.slice(base.length).split('/').filter(Boolean).length > 2) return null;
   return { kind: 'render', status: 200, page, source: 'site-marker' };
@@ -161,12 +181,12 @@ export const servicePages = (portal) => ({
 });
 
 const pageByUrl = (portal, url) => {
-  const target = lower(ensureSlash(url));
-  return (portal.pages ?? []).find((page) => lower(page.url) === target) ?? null;
+  const target = pathKey(ensureSlash(url));
+  return (portal.pages ?? []).find((page) => pathKey(page.url) === target) ?? null;
 };
 
 function redirectMatch(portal, url) {
-  const requested = lower(withoutSlash(appRelative(url.pathname)) + url.search);
+  const requested = pathKey(withoutSlash(appRelative(url.pathname)) + url.search);
   for (const redirect of portal.redirects ?? []) {
     const match = resolveRedirect(portal, redirect, requested);
     if (match.matched) return match.result;
@@ -225,7 +245,7 @@ function redirectPathMatch(redirect, requested) {
   if (inbound.startsWith('~')) relative = inbound;
   else if (inbound.startsWith('/')) relative = '~' + inbound;
   const query = relative.indexOf('?');
-  const candidate = lower(
+  const candidate = pathKey(
     query < 0 ? withoutSlash(relative) : withoutSlash(relative.slice(0, query)) + relative.slice(query),
   );
   return candidate === requested ? { inbound } : null;
@@ -251,10 +271,10 @@ function historyMatch(portal, url) {
   for (const row of [...(portal.urlHistory ?? [])].sort((a, b) =>
     String(b.changedDate ?? '').localeCompare(String(a.changedDate ?? '')),
   ))
-    if (row.path && row.webPageId && !history.has(lower(row.path))) history.set(lower(row.path), row);
+    if (row.path && row.webPageId && !history.has(pathKey(row.path))) history.set(pathKey(row.path), row);
   const pages = new Map((portal.pages ?? []).map((page) => [page.id, page]));
   const live = (path) => {
-    const page = (portal.pages ?? []).find((item) => lower(appRelative(item.url)) === lower(path));
+    const page = (portal.pages ?? []).find((item) => pathKey(appRelative(item.url)) === pathKey(path));
     return page ?? null;
   };
   const home = servicePages(portal).home;
@@ -262,7 +282,7 @@ function historyMatch(portal, url) {
     if (depth > 32) return null;
     const current = live(path);
     if (current) return { page: current, history: false };
-    const row = history.get(lower(path));
+    const row = history.get(pathKey(path));
     if (row && pages.has(row.webPageId)) return { page: pages.get(row.webPageId), history: true };
     const slash = path.lastIndexOf('/');
     if (slash < 0) return null;
@@ -274,11 +294,14 @@ function historyMatch(portal, url) {
     if (!parent) return null;
     const child = (portal.pages ?? []).find(
       (item) =>
-        item.parentId === parent.page.id && lower(item.url.replace(/\/$/, '').split('/').pop()) === lower(after),
+        item.parentId === parent.page.id && pathKey(item.url.replace(/\/$/, '').split('/').pop()) === pathKey(after),
     );
     if (child) return { page: child, history: parent.history };
     const rebuilt = appRelative(parent.page.url).replace(/\/?$/, '/') + after;
-    if (lower(rebuilt) === lower(path) || lower(appRelative(parent.page.url).replace(/\/$/, '')) === lower(path))
+    if (
+      pathKey(rebuilt) === pathKey(path) ||
+      pathKey(appRelative(parent.page.url).replace(/\/$/, '')) === pathKey(path)
+    )
       return null;
     const next = find(rebuilt, depth + 1);
     return next ? { page: next.page, history: true } : null;
