@@ -476,6 +476,24 @@ plug-ins and requests from Power Platform ToolBox tools.
 
 ### Fixed
 
+- **Streams in Lense.** With local changes active, Lense passes `EventSource` streams and streamed text on as they
+  arrive; a page received them only when the stream ended. `debugger` statements no longer freeze pages in acceptance
+  runs.
+- **One runtime per state file on macOS and Linux.** Runtimes that start together over a killed one's leftover socket, or
+  with different `TMPDIR` values, can no longer hold the same state file.
+- **Hidden columns in the portal.** The name of a secured file column, its image companions and columns reached through
+  a semi-join alias stay hidden from a visitor who may not read them, in forms, lists, Liquid and the portal Web API.
+- **Second factor.** Codes sent at the same time are checked one after another, so they cannot get past a lockout.
+- **Redirects and files.** `/<page>/~//host` no longer redirects to another host, a path with letters outside ASCII
+  redirects correctly, and a code site's build file follows the rules of its folder's page.
+- **Paging and sorting.** Cookie paging repeats or loses no rows with joined tables, polymorphic lookups and empty text,
+  text sorts as text, and relative dates follow daylight saving.
+- **Empty `$select=`.** The portal Web API answers it like a request without `$select`, and refuses a blank one, as on a
+  hosted site.
+- **Forms.** Values posted in an insert form win over defaults after a validation message, a posted lookup keeps its
+  name on every step, and choices, quick views and dialogs show their labels.
+- **Elastic tables.** Updates, deletes and associations use the partition of the row they name.
+- **Reloads.** A rejected reload keeps the earlier permissions and custom APIs.
 - **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
   `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
   rows. Before, `$select=Privileges` returned nothing and the path answered 404.
@@ -884,6 +902,8 @@ plug-ins and requests from Power Platform ToolBox tools.
 - .NET Framework APIs and Dataverse sandbox culture data for original plug-ins. [#71](https://github.com/maksii/paqvilo/pull/71)
 - Docker images and Mirage runtime identity. [#72](https://github.com/maksii/paqvilo/pull/72)
 - Dataverse API compatibility for Power Platform ToolBox requests. [#73](https://github.com/maksii/paqvilo/pull/73)
+- Release audit: container, plug-in host, Dataverse API and portal fixes.
+  [#75](https://github.com/maksii/paqvilo/pull/75)
 
 ### Upgrade notes
 
