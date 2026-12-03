@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { randomUUID, createHash } from 'node:crypto';
 import { constants, readFileSync } from 'node:fs';
 import { writeJsonStream } from './state-stream.mjs';
 import { DataError } from './data-error.mjs';
+import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
 import { renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -87,7 +87,6 @@ const companion = (file, token, suffix) => `${file}.paqvilo-${token}.${suffix}`;
  * reclaimer per stale owner proceeds, and since no later lock records that nonce, the lock it removes is the one it
  * judged. It first discards the dead owner's unpublished `<file>.paqvilo-<nonce>.tmp`/`.bak` companions.
  */
-const lockHost = () => `${process.platform}/${os.hostname()}`;
 // Lock nonces this thread holds, counted; shared by every copy of this module loaded in the thread.
 const heldNonces = (globalThis[Symbol.for('paqvilo.writerLockNonces')] ??= new Map());
 const nonceOf = (owner) => owner.slice(owner.indexOf(':') + 1);
@@ -209,7 +208,7 @@ async function judgeLock(name, text, journalOwner) {
   if (journalOwner && record?.owner !== journalOwner)
     throw failure('A pack lock is not owned by the interrupted journal.', 'PersistenceRecoveryRequired');
   if (!record) return { busy: { kind: 'unidentified', lock: name } };
-  if (record.host !== lockHost()) return { busy: { kind: 'foreign', lock: name, record } };
+  if (isForeignHost(record.host)) return { busy: { kind: 'foreign', lock: name, record } };
   if (!(await ownerEnded(record))) return { busy: { kind: 'live', lock: name, record } };
   return { record };
 }
@@ -293,7 +292,7 @@ export async function recoverWriterLock(file, { io = fs, read, onReclaim, reclai
 async function removeStagedRecord(file, staged, readText, io, onReclaim) {
   const text = await readOptional(readText, staged);
   const record = text === null ? null : lockRecord(text);
-  if (record?.host !== lockHost() || !(await ownerEnded(record))) return;
+  if (!record || isForeignHost(record.host) || !(await ownerEnded(record))) return;
   if (await removedFile(staged, io))
     onReclaim?.({
       code: 'WRITER_LOCK_RECLAIMED',

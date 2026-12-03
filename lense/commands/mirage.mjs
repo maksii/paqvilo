@@ -30,6 +30,7 @@ import { describeMirage, identifyMirage, imageName, printable } from '../mirage-
 import {
   endRecordedWindowsProcess,
   isAlive,
+  isForeignHost,
   lockHost,
   newStartIdentity,
   processIdentityAsync,
@@ -487,7 +488,7 @@ const lockStamp = (platform) => (platform === 'linux' ? Date.now() : performance
  * lock is: its PID names a process in another process namespace (Windows and WSL, or several runners sharing one
  * checkout), so it is never judged, pruned, removed or signalled here. A record without `host` counts as local.
  */
-const foreignRecord = (record, here) => typeof record?.host === 'string' && record.host !== here;
+const foreignRecord = (record, here) => typeof record?.host === 'string' && isForeignHost(record.host, here);
 
 /** Field 22 of /proc/<pid>/stat (`self`: this process): the start in clock ticks since boot, or null when unread. */
 async function procStartTicks(pid) {
@@ -535,7 +536,7 @@ export async function lockHolder(file, { host = lockHost() } = {}) {
     return { unreadable: true, pid: null, stale: false, ageMs: 0, key: 'unreadable' };
   }
   const record = lockRecord(text) ?? { pid: null, at: null, ticks: null, host: null };
-  const foreign = record.host !== null && record.host !== host;
+  const foreign = record.host !== null && isForeignHost(record.host, host);
   return {
     ...record,
     at: record.at ?? stat.mtimeMs,

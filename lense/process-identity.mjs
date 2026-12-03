@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
+import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 
 /**
@@ -15,6 +16,32 @@ import { execFile, spawnSync } from 'node:child_process';
  * since a PID means nothing in another process namespace (Windows and WSL, or hosts sharing one folder).
  */
 export const lockHost = () => `${process.platform}/${os.hostname()}`;
+
+/** Where the Docker image's entrypoint names the folder of its containers' leases; absent outside that image. */
+const LEASES_FILE = '/opt/paqvilo-container/run/leases';
+/** Whether nobody holds the kernel lock of a lease file: a shared lock, so two callers never refuse each other. */
+const leaseFree = (file) =>
+  spawnSync('flock', ['--shared', '--nonblock', file, 'true'], { stdio: 'ignore' }).status === 0; // NOSONAR: fixed tool name of the image
+
+/**
+ * Whether `host` is another container of the Docker image that has ended. A container has a new machine name each time
+ * it is created, so one that was killed leaves records nobody could judge. Each container therefore holds a kernel lock
+ * on `<leases>/<machine name>.lock` in the project for as long as it runs (docker/entrypoint.mjs); the kernel releases
+ * it however the container ends. Without that file nothing is known, and the host counts as running.
+ */
+function containerEnded(host, { platform = process.platform, leasesFile = LEASES_FILE, free = leaseFree } = {}) {
+  const name = /^linux\/([\w.-]+)$/.exec(host)?.[1];
+  if (platform !== 'linux' || !name) return false;
+  try {
+    const lease = path.join(fsSync.readFileSync(leasesFile, 'utf8').trim(), `${name}.lock`);
+    return fsSync.statSync(lease).isFile() && free(lease);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a record written on `host` belongs to another host than `here`, one whose processes cannot be judged here. */
+export const isForeignHost = (host, here = lockHost(), leases = {}) => host !== here && !containerEnded(host, leases);
 
 /** True when the process exists (EPERM: it exists but belongs to another account). */
 export function isAlive(pid) {

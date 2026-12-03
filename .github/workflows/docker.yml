@@ -12,6 +12,7 @@ on:
       - Dockerfile
       - .dockerignore
       - docker/**
+      - lense/process-identity.mjs
       - scripts/docker-image.mjs
       - scripts/docker-smoke.mjs
       - package.json
@@ -26,6 +27,7 @@ on:
       - Dockerfile
       - .dockerignore
       - docker/**
+      - lense/process-identity.mjs
       - scripts/docker-image.mjs
       - scripts/docker-smoke.mjs
       - package.json

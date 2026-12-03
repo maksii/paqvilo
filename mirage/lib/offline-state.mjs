@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hashStateFile } from './state-stream.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { lockHost } from '../../lense/process-identity.mjs';
+import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
 
 function discoveryDirectories(stateFile) {
   const directories = new Set([path.join(process.cwd(), '.paqvilo/simulator')]);
@@ -59,7 +59,7 @@ async function candidateUsesState(candidate, stateFile, isRunning, host) {
       (value) => typeof value === 'string',
     );
     if (!states.some((value) => samePath(value, stateFile))) continue;
-    const foreign = typeof session.host === 'string' && session.host !== host;
+    const foreign = typeof session.host === 'string' && isForeignHost(session.host, host);
     if (foreign || isRunning(session.pid))
       return { file: path.join(candidate, file), host: foreign ? session.host : null };
   }

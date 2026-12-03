@@ -69,7 +69,8 @@ COPY docker/entrypoint.mjs docker/loopback-relay.mjs docker/healthcheck.mjs /opt
 RUN ln -s /workspace/node_modules/paqvilo/bin/paqvilo.mjs /usr/local/bin/paqvilo \
   && mkdir -p /workspace/project/node_modules /workspace/demo \
   && chown node:node /workspace/project \
-  && chmod 1777 /workspace/project/node_modules /workspace/demo /home/node
+  && mkdir /opt/paqvilo-container/run \
+  && chmod 1777 /workspace/project/node_modules /workspace/demo /home/node /opt/paqvilo-container/run
 ENV HOME=/home/node
 # What the image is, for the runtime's identity (GET /.well-known/paqvilo; mirage/docs/runtime-identity.md). CI passes
 # the commit; this layer is the last one the revision changes.

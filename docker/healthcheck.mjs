@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { containerCommand, plan, READY_FILE, servesRuntimes } from './entrypoint.mjs';
-import { loopbackListeners, portFilter, socketOwners } from './loopback-relay.mjs';
+import { hostNetwork, loopbackListeners, portFilter, socketOwners } from './loopback-relay.mjs';
 
 export { socketOwners };
 
@@ -56,16 +56,18 @@ export async function health(
       ),
     accept = () => true,
     probe = answers,
+    // On the machine's own network the table also lists the machine's services, which say nothing about this container.
+    shared = false,
   } = {},
 ) {
   if (!servesRuntimes(argv)) return { healthy: true, message: 'no runtime to check for this command' };
   if (plan(argv).kind === 'start' && !(await ready()))
     return { healthy: false, message: 'mirage start is still starting the runtimes' };
+  const owner = await owners();
   const listeners = [...loopbackListeners(await readTable()).values()]
-    .filter(({ port }) => accept(port))
+    .filter(({ port, inode }) => accept(port) && (!shared || owner.has(inode)))
     .sort((a, b) => a.port - b.port);
   if (!listeners.length) return { healthy: false, message: 'no runtime is listening yet' };
-  const owner = await owners();
   const verdicts = await Promise.all(listeners.map(({ port }) => probe(port)));
   const refused = listeners.filter((_, index) => verdicts[index] === 'refused').map(({ port }) => port);
   if (refused.length) return { healthy: false, message: `not accepting connections on ${refused.join(', ')}` };
@@ -88,6 +90,7 @@ if (started) {
     const cmdline = await fs.readFile('/proc/1/cmdline', 'utf8');
     result = await health(containerCommand(cmdline.split('\0').filter(Boolean)), {
       accept: portFilter(process.env.PAQVILO_CONTAINER_RELAY_PORTS),
+      shared: hostNetwork(),
     });
   } catch (error) {
     result = { healthy: false, message: error.message };

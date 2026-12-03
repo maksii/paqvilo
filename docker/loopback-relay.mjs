@@ -4,6 +4,7 @@
 // the container's network address, never to its loopback. With this relay, a port published as 127.0.0.1:P:P reaches
 // the loopback listener P unchanged: the browser on the host still sends Host 127.0.0.1:P, and the absolute addresses
 // the runtime prints (administration, apps, sign-in) stay valid on the host because their port numbers are the same.
+import { existsSync, readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -55,7 +56,7 @@ export function portFilter(spec) {
  * The processes that own socket inodes, from /proc/<pid>/fd: Map inode → pid. Only processes this one may inspect are
  * listed (its own user's, in its own PID namespace).
  */
-export async function socketOwners(proc = '/proc') {
+export async function socketOwners(proc = '/proc', { readlink = fs.readlink } = {}) {
   const owners = new Map();
   const pids = (await fs.readdir(proc)).filter((name) => /^\d+$/.test(name));
   await Promise.all(
@@ -67,13 +68,27 @@ export async function socketOwners(proc = '/proc') {
         return; // another user's process, or one that has exited
       }
       for (const descriptor of descriptors) {
-        const target = await fs.readlink(`${proc}/${pid}/fd/${descriptor}`).catch(() => '');
+        const target = await readlink(`${proc}/${pid}/fd/${descriptor}`).catch(() => '');
         const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
         if (inode) owners.set(inode, pid);
       }
     }),
   );
   return owners;
+}
+
+/**
+ * Whether this process shares the machine's own network (--network host) instead of a container's. The setting below
+ * exists only in the machine's first network namespace; Docker Desktop's engine runs in another one, which has the
+ * engine's bridges, as no container has.
+ */
+export function hostNetwork({ exists = existsSync, interfaces = () => readdirSync('/sys/class/net') } = {}) {
+  if (exists('/proc/sys/net/core/netdev_max_backlog')) return true;
+  try {
+    return interfaces().some((name) => exists(`/sys/class/net/${name}/bridge`));
+  } catch {
+    return false; // no /sys, as on the macOS and Windows hosts the tests run on
+  }
 }
 
 /** The container's own non-loopback IPv4 addresses, where Docker delivers published ports. */
@@ -111,15 +126,17 @@ const stopMirror = ({ server, sockets }) =>
   });
 
 /**
- * Adds to `foreign` the inodes of new listeners that no process of this container owns, logging each once. Owners that
- * cannot be read (no /proc) mark none.
+ * Judges new listeners: adds the inodes that no process of this container owns to `foreign`, logging each once, and the
+ * others to `own`. Owners that cannot be read (no /proc) make every listener this container's.
  */
-async function markForeign(listeners, { owners, foreign, log }) {
+async function judgeOwners(listeners, { owners, own, foreign, log }) {
   if (!listeners.length) return;
   const owner = await owners();
-  if (!owner) return;
   for (const { port, inode } of listeners) {
-    if (!inode || owner.has(inode)) continue;
+    if (!owner || !inode || owner.has(inode)) {
+      own.add(inode);
+      continue;
+    }
     foreign.add(inode);
     log(`not relaying port ${port}: it belongs to a process outside this container`);
   }
@@ -146,6 +163,9 @@ export function startLoopbackRelay({
   // Listeners of processes outside this container (with --network host, the host's own): never relayed, so a host
   // database or browser debugging port is not published on the host's network addresses. Inodes, checked once each.
   const foreign = new Set();
+  // Listeners of this container's processes, relayed or not: what `mirage start` is supervised by.
+  const own = new Set();
+  let listening = new Set();
   let closed = false,
     timer = null,
     scanning = Promise.resolve();
@@ -184,16 +204,17 @@ export function startLoopbackRelay({
       return;
     }
     if (closed) return;
-    const own = mirrorPorts();
-    const listed = [...loopbackListeners(table).values()].filter(
-      ({ port, inode }) => !own.has(port) && accept(port) && !foreign.has(inode),
-    );
-    await markForeign(
-      listed.filter(({ port }) => !mirrors.has(port)),
-      { owners, foreign, log },
+    const mirrored = mirrorPorts();
+    const listed = [...loopbackListeners(table).values()].filter(({ port }) => !mirrored.has(port));
+    const open = new Set(listed.map(({ inode }) => inode));
+    for (const known of [own, foreign]) for (const inode of known) if (!open.has(inode)) known.delete(inode);
+    await judgeOwners(
+      listed.filter(({ inode }) => !own.has(inode) && !foreign.has(inode)),
+      { owners, own, foreign, log },
     );
     if (closed) return;
-    const current = new Set(listed.filter(({ inode }) => !foreign.has(inode)).map(({ port }) => port));
+    listening = new Set(listed.filter(({ inode }) => own.has(inode)).map(({ port }) => port));
+    const current = new Set([...listening].filter(accept));
     for (const [port, servers] of mirrors) {
       if (current.has(port)) continue;
       mirrors.delete(port);
@@ -222,10 +243,13 @@ export function startLoopbackRelay({
   return {
     /** Settles after the first scan. */
     started,
+    /** Loopback ports this container's processes listen on, relayed or not. */
+    listening: () => new Set(listening),
     /** Loopback ports that currently have at least one mirror. */
     ports: () => new Set([...mirrors].filter(([, servers]) => servers.length).map(([port]) => port)),
     /** The address of a loopback port's first mirror, or null. */
     address: (port) => mirrors.get(port)?.[0]?.server.address() ?? null,
+    /** Ends the relay. Returns the loopback ports this container's processes still listen on. */
     async close() {
       closed = true;
       clearTimeout(timer);
@@ -233,6 +257,8 @@ export function startLoopbackRelay({
       const servers = [...mirrors.values()].flat();
       mirrors.clear();
       await Promise.all(servers.map(stopMirror));
+      const left = [...loopbackListeners(await readTable().catch(() => '')).values()];
+      return left.filter(({ inode }) => !foreign.has(inode)).map(({ port }) => port);
     },
   };
 }
