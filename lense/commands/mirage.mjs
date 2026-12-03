@@ -4642,6 +4642,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       siteName: `${session.id ?? cfg.siteName} Mirage`,
       caution: false,
       mirage: true,
+      mirageSite: cfg.siteName,
       mirageSourceRoots,
       mirageSession,
     };

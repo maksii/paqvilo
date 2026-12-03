@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { describeMirage, identifyMirage, identitySummary, printable } from '../lense/mirage-identity.mjs';
 import { IDENTITY_PATH } from '../mirage/lib/runtime-identity.mjs';
-import { whoami, whoamiAddress, whoamiSiteWarning } from '../lense/commands/mirage.mjs';
+import { mirageTarget, whoami, whoamiAddress, whoamiSiteWarning } from '../lense/commands/mirage.mjs';
+import { logServedBy } from '../lense/commands/dev.mjs';
 
 const IDENTITY = {
   schemaVersion: 1,
@@ -208,4 +209,33 @@ test('whoami refuses a site with a free port and warns when another site answers
   assert.equal(whoamiSiteWarning({ siteName: 'alpha' }, {}, IDENTITY), null);
   assert.match(whoamiSiteWarning({ siteName: 'beta' }, {}, IDENTITY), /runs site alpha, not the selected site beta/);
   assert.equal(whoamiSiteWarning({ siteName: 'beta' }, { url: 'http://127.0.0.1:1' }, IDENTITY), null);
+});
+
+test('a session notes a Mirage of another site by site id, not by its display name', () => {
+  const notes = (cfg) => {
+    const lines = [];
+    logServedBy({ envName: 'local', origin: 'http://127.0.0.1:1', mirageIdentity: IDENTITY, ...cfg }, (line) =>
+      lines.push(line),
+    );
+    return lines.slice(1);
+  };
+  const configFile = 'paqvilo.config.yml';
+  const own = (cfg, session = {}) =>
+    notes(mirageTarget({ configFile, ...cfg }, { url: 'http://127.0.0.1:1', ...session }));
+  // The session of `mirage dev` is named "<portal> Mirage"; its runtime reports the catalogue site.
+  assert.deepEqual(own({ siteName: 'alpha' }), []);
+  assert.deepEqual(own({ siteName: 'alpha' }, { id: 'exported-folder' }), []);
+  assert.deepEqual(own({ siteName: 'portal-one', catalogueSite: 'alpha' }), [], 'a portal of the site’s project');
+  assert.deepEqual(own({ siteName: 'project', configFile: null }, { launch: { portal: 'alpha' } }), []);
+  assert.deepEqual(own({ siteName: 'project', configFile: null }), [], 'a project without a selected portal');
+  assert.deepEqual(notes({ siteName: 'alpha' }), []);
+  const other = [/reports site alpha; this session's site is beta\.$/];
+  for (const lines of [
+    own({ siteName: 'beta' }),
+    own({ siteName: 'project', configFile: null }, { launch: { portal: 'beta' } }),
+    notes({ siteName: 'beta' }),
+  ]) {
+    assert.equal(lines.length, other.length);
+    assert.match(lines[0], other[0]);
+  }
 });

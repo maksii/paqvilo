@@ -7,7 +7,7 @@ Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 
 | Area                     | Version                                                                       | Pinned in                                                             |
 | ------------------------ | ----------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Node.js                  | 26.13.1; consumers need `^26.13.1`                                            | `.node-version`, `package.json` `engines`                             |
+| Node.js                  | 26.13.1; consumers need `^26.13.1`                                            | `.node-version`, `scripts/ensure-dependencies.mjs`                    |
 | npm                      | 12.2.2; CI installs it before any package command                             | `package.json` `packageManager`, workflows                            |
 | .NET SDK                 | 11.0.100, later 11.0.1xx patches allowed                                      | `global.json` (`rollForward: latestPatch`)                            |
 | .NET SDK client gates    | `net11.0`, restored with lock files                                           | `mirage/test-sdk/*/Gate/Gate.csproj`                                  |
@@ -31,6 +31,9 @@ client packages), the NuGet SDK gates and plug-in projects, and the Python requi
 - **Root lockfile.** npm 12 neither reads nor packs `npm-shrinkwrap.json`. The package ships `paqvilo-lock.json`, an
   exact copy of `package-lock.json` that the installed-package bootstrap uses to repair dependencies. After changing
   root dependencies, copy `package-lock.json` to `paqvilo-lock.json`; `release:check` fails while they differ.
+- **Node.js.** `package.json` `engines` only tells npm where it may install the package. npm passes over a release whose
+  range excludes the running Node and installs an older one without a warning, so the range stays broad and the
+  `paqvilo` command checks `MINIMUM_NODE` when it starts.
 - **`npm pack --json`.** npm 12 returns a map keyed by package name; the shared packaging reader also accepts the older
   array and rejects several or non-local archives. Release checks, cache preparation and package smoke use it.
 - **Audit.** `npm run audit:dependencies` (`scripts/audit-dependencies.mjs`; takes no options besides `--help`) audits

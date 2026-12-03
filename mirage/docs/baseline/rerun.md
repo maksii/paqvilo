@@ -16,7 +16,7 @@ file, evidence changes and captures in a separate project, with captures and con
 
 You need:
 
-- Node.js matching the package `engines` (`^26.13.1`) and the installed package; a toolkit checkout for the fixture
+- Node.js `^26.13.1` and the installed package; a toolkit checkout for the fixture
   scripts below.
 - PAC and an authenticated profile only to provision or deploy the fixture; .NET only to rebuild the plug-in assembly.
 - A browser bridge that exposes a Playwright page, configured in the matrix's `live.command` and `live.args` (for

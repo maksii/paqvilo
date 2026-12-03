@@ -120,7 +120,7 @@
     "ci:sdk": "node scripts/ci.mjs sdk"
   },
   "engines": {
-    "node": "^26.13.1"
+    "node": ">=22"
   },
   "dependencies": {
     "chokidar": "6.0.0",

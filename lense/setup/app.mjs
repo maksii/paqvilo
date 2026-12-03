@@ -3094,7 +3094,7 @@ const SUBMIT = {
       website = value('website') || value('website-other'),
       solutions = data.getAll('solution').map(String);
     if (target.parts.website && !website) throw new Error('Choose the folder of your website export.');
-    if ((target.parts.modelDriven || target.parts.canvas) && !solutions.length)
+    if (quickUi.needsSolutions(target.parts) && !solutions.length)
       throw new Error('Choose at least one Solution folder: your apps are built from it.');
     return quickSave(quickUi.filesEdits(target, { website, solutions }));
   },

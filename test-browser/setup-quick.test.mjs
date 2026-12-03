@@ -125,6 +125,33 @@ test('quick setup creates a project from a found export, starts, opens and stops
   assert.deepEqual(errors, []);
 });
 
+// @test-kind contract: the files step saves a website without a Solution, and still asks for one when only apps were chosen
+test('a project with only a website export saves its files; a project with only apps needs a Solution', async (t) => {
+  const { config, page, errors } = await setupFixture(t, 'paqvilo-quick-files-');
+  // As `paqvilo init` writes it: no modelDriven or canvas setting, and a source that is not there yet.
+  const project = (mirage) =>
+    YAML.stringify({
+      sourceRoot: '.',
+      defaultSite: 'portal',
+      sites: {
+        portal: { source: 'missing', defaultEnv: 'local', environments: { local: 'http://127.0.0.1:8787' }, mirage },
+      },
+    });
+  await fs.writeFile(config, project({ port: 8787 }));
+  await page.reload();
+  const files = page.locator('form[data-form=quick-files]');
+  await files.locator('input[name=website][value="exports/site"]').check();
+  await files.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.locator('#quick-files.is-done').waitFor();
+  assert.equal(YAML.parse(await fs.readFile(config, 'utf8')).sites.portal.source, 'exports/site');
+
+  await fs.writeFile(config, project({ port: 8787, runtime: { kind: 'model-driven' } }));
+  await page.reload();
+  await files.getByRole('button', { name: 'Save', exact: true }).click();
+  await setupNotice(page, /^Choose at least one Solution folder/);
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind contract: a Setup repaint waits for the current stage link's click even when a previous release is pending
 test('a delayed Refresh release leaves the next pressed stage link in place', async (t) => {
   const { page } = await setupFixture(t, 'paqvilo-refresh-press-', '#overview');

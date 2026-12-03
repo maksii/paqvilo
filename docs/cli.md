@@ -134,6 +134,9 @@ workspace that creates that file. Other argument errors keep the code of their c
 
 A repeated single-value option is `invalid_argument` in every command.
 
+On a Node.js version Paqvilo does not support, every command prints the found and the required version and exits 1 (code
+`unsupported_node` with `--json`).
+
 ## Defaults and validation
 
 - Lense settings resolve from explicit flags, shell `PAQVILO_*`, `.env`, `paqvilo.config.local.yml`, then the catalogue

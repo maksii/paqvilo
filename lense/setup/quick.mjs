@@ -89,7 +89,8 @@ const partsOf = (kind, settings) => ({
   canvas: kind !== 'dataverse-api' && settings.canvas?.enabled !== false,
   api: kind === 'dataverse-api' || settings.dataverse?.enabled === true,
 });
-const needsSolutions = (parts) => parts.modelDriven || parts.canvas;
+// A website runs without a Solution, and its apps are on until they are turned off: only apps alone need one.
+export const needsSolutions = (parts) => !parts.website && (parts.modelDriven || parts.canvas);
 
 /** The values Quick setup shows for one target: a catalogue site, or the project file of a standalone project. */
 export function targetOf(state, siteId) {
