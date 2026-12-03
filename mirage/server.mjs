@@ -374,12 +374,14 @@ function captchaResource(req, res, url, portal) {
   res.end(req.method === 'HEAD' ? undefined : body);
   return true;
 }
+// HttpUtility.HtmlAttributeEncode, which Response.Redirect writes the link with.
+const REDIRECT_LINK = { '&': '&amp;', '"': '&quot;', "'": '&#39;', '<': '&lt;' };
 /**
  * A native postback's redirect as ASP.NET Response.Redirect writes it (live 302 answers): the
  * page cache headers without Vary, the site's frame option and the "Object moved" body.
  */
 function postbackRedirect(res, response, portal) {
-  const href = String(response.location).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  const href = String(response.location).replace(/[&"'<]/g, (character) => REDIRECT_LINK[character]);
   const body = `<html><head><title>Object moved</title></head><body>\r\n<h2>Object moved to <a href="${href}">here</a>.</h2>\r\n</body></html>\r\n`;
   const { vary: _vary, ...page } = PAGE_HEADERS; // NOSONAR: binding is excluded from the rest object or is a placeholder
   res.writeHead(response.status, {

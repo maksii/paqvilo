@@ -813,12 +813,14 @@ function writableSet(api, name) {
   if (declared.type && declared.type !== 'picklist') throw bad(`${declared.name} is not a picklist choice.`);
   if (stored) delete globalSets(api)[stored.name];
   const { source, sources, states, statuses, ...facts } = structuredClone(declared); // NOSONAR: the rest is the choice itself
-  return (globalSets(api)[declared.name] = {
+  const copy = {
     ...facts,
     options: copyOptions(facts, 'options'),
     ...(stored?.managedLayer ? { managedLayer: true } : {}),
     edited: true,
-  });
+  };
+  globalSets(api)[declared.name] = copy;
+  return copy;
 }
 
 function setByKey(api, key) {
@@ -1005,7 +1007,8 @@ function editedOptionsOf(api, logical, attr, field, key) {
   state.dataverse ??= {};
   state.dataverse.editedOptions ??= {};
   const table = (state.dataverse.editedOptions[logical] ??= {});
-  return (table[attr] ??= { [key]: copyOptions(field, key) });
+  table[attr] ??= { [key]: copyOptions(field, key) };
+  return table[attr];
 }
 
 // The definitions that hold a copy of an edited list: the stored column of an API-created one, the mapping otherwise.

@@ -105,7 +105,7 @@ export function readYaml(read) {
  * that is no plain YAML, such as Power Fx formulas.
  */
 export function yamlComponentFile(name, text) {
-  const stem = /([^/]+)\.ya?ml$/i.exec(name)?.[1].toLowerCase();
+  const stem = /^(.+)\.ya?ml$/i.exec(name.split('/').at(-1))?.[1].toLowerCase();
   const document = stem ? readYaml(() => parseYaml(text)) : null;
   const [root, ...others] = document && typeof document === 'object' ? Object.keys(document) : [];
   return root?.toLowerCase().startsWith(stem) && !others.length ? element(root, document[root]) : null;
@@ -130,6 +130,30 @@ const all = (node, name) => [...(node.name === name ? [node] : []), ...descendan
 const empty = (name) => ({ name, attrs: {}, children: [], text: '' });
 const ensure = (parent, name) => child(parent, name) ?? (parent.children.push(empty(name)), parent.children.at(-1));
 
+// The components in each kind of table part file, and where they go in the <Entity> node (header is its EntityInfo/entity).
+const TABLE_PARTS = {
+  attribute: {
+    find: (file) =>
+      all(file, 'attribute').filter(
+        (attribute) => attribute.attrs.PhysicalName || child(attribute, 'LogicalName') || child(attribute, 'Name'),
+      ),
+    add: ({ header }, named) => ensure(header, 'attributes').children.push(...named),
+  },
+  key: {
+    find: (file) => all(file, 'EntityKey').filter((key) => child(key, 'LogicalName') || child(key, 'Name')),
+    add: ({ header }, keys) => ensure(header, 'EntityKeys').children.push(...keys),
+  },
+  form: {
+    find: (file) => all(file, 'systemform').filter((form) => child(form, 'form')),
+    add: ({ node }, forms, type) =>
+      ensure(node, 'FormXml').children.push({ ...empty('forms'), attrs: type ? { type } : {}, children: forms }),
+  },
+  view: {
+    find: (file) => all(file, 'savedquery').filter((view) => child(view, 'savedqueryid')),
+    add: ({ node }, views) => ensure(ensure(node, 'SavedQueries'), 'savedqueries').children.push(...views),
+  },
+};
+
 /**
  * One table folder as a Customizations.xml <Entity> node: entity.yml (or an empty shell named after the folder), its attribute
  * files under EntityInfo/entity/attributes, key files under EntityInfo/entity/EntityKeys, form files under FormXml/forms[type] and view files under SavedQueries/savedqueries.
@@ -143,30 +167,11 @@ export function yamlEntityNode(entityDir, parts) {
   if (!header.attrs.Name && !child(node, 'Name')?.text.trim()) header.attrs.Name = entityDir;
   const unread = [];
   parts.forEach((item, index) => {
-    if (item.part === 'attribute') {
-      const named = all(item.node, 'attribute').filter(
-        (attribute) => attribute.attrs.PhysicalName || child(attribute, 'LogicalName') || child(attribute, 'Name'),
-      );
-      if (named.length) ensure(header, 'attributes').children.push(...named);
-      else unread.push({ part: item.part, index });
-    } else if (item.part === 'key') {
-      const keys = all(item.node, 'EntityKey').filter((key) => child(key, 'LogicalName') || child(key, 'Name'));
-      if (keys.length) ensure(header, 'EntityKeys').children.push(...keys);
-      else unread.push({ part: item.part, index });
-    } else if (item.part === 'form') {
-      const forms = all(item.node, 'systemform').filter((form) => child(form, 'form'));
-      if (forms.length)
-        ensure(node, 'FormXml').children.push({
-          ...empty('forms'),
-          attrs: item.formType ? { type: item.formType } : {},
-          children: forms,
-        });
-      else unread.push({ part: item.part, index });
-    } else if (item.part === 'view') {
-      const views = all(item.node, 'savedquery').filter((view) => child(view, 'savedqueryid'));
-      if (views.length) ensure(ensure(node, 'SavedQueries'), 'savedqueries').children.push(...views);
-      else unread.push({ part: item.part, index });
-    }
+    const part = TABLE_PARTS[item.part];
+    if (!part) return;
+    const found = part.find(item.node);
+    if (found.length) part.add({ node, header }, found, item.formType);
+    else unread.push({ part: item.part, index });
   });
   return { node, unread };
 }

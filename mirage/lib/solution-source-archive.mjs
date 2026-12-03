@@ -96,12 +96,22 @@ function place(root, node) {
   return true;
 }
 
+// A content file is exported under the name its definition (<file>.data.xml) states.
+const contentNames = (documents) =>
+  new Map(
+    documents
+      .filter(({ name, node }) => /\.data\.xml$/i.test(name) && childText(node, 'FileName'))
+      .map(({ name, node }) => [
+        lower(name.replace(/\.data\.xml$/i, '')),
+        childText(node, 'FileName').replace(/^\/+/, ''),
+      ]),
+  );
+
 /** The parts of an unpacked Solution folder's files ([{ name, data }], names relative to the folder). */
 function packSolutionEntries(entries) {
   const root = element('ImportExportXml');
   const tables = new Map(),
-    files = [],
-    renamed = new Map();
+    files = [];
   // A content file has its definition beside it; an XML one (a web resource) is content too.
   const names = new Set(entries.map(({ name }) => lower(name)));
   const isDefinition = (name) => /\.xml$/i.test(name) && !names.has(`${lower(name)}.data.xml`);
@@ -115,12 +125,9 @@ function packSolutionEntries(entries) {
     if (/^(?:Other\/)?Solution\.xml$|^\[Content_Types\]\.xml$/i.test(name)) continue;
     if (/^Entities\//i.test(name)) addTablePart(tables, name, node);
     else if (!place(root, node)) files.push({ name, data });
-    // A content file is exported under the name its definition states.
-    const content = childText(node, 'FileName');
-    if (content && /\.data\.xml$/i.test(name))
-      renamed.set(lower(name.replace(/\.data\.xml$/i, '')), content.replace(/^\/+/, ''));
   }
   for (const table of tables.values()) if (table.entity) ensure(root, 'Entities').children.push(tableNode(table));
+  const renamed = contentNames(documents);
   for (const { name, data } of entries)
     if (!isDefinition(name))
       files.push({
@@ -128,6 +135,27 @@ function packSolutionEntries(entries) {
         data,
       });
   return { customizations: root, files };
+}
+
+// A YAML file of a part the schema reads: a table's part, a global choice or relationships.
+function placeYamlPart({ root, tableOf }, part, node) {
+  if (part.entityDir) {
+    tableOf(part.entityDir).parts.push({ ...part, node });
+    return;
+  }
+  const component = yamlComponentNode(part.part, node);
+  const container = part.part === 'optionset' ? child(component, 'optionsets') : component;
+  if (container) ensure(root, container.name).children.push(...container.children);
+}
+
+// Any other file: a component or content.
+function placeYamlFile({ root, tableOf, files }, name, data) {
+  const component = yamlComponentFile(name, data.toString('utf8'));
+  const [, table] = /^entities\/([^/]+)\//i.exec(name) ?? [];
+  if (component && table) tableOf(table).more.push(component);
+  else if (!component) files.push({ name: name.replace(/^entities\/[^/]+\/Formulas\//i, 'Formulas/'), data });
+  else if (!place(root, component))
+    files.push({ name: name.replace(/\.ya?ml$/i, '.xml'), data: Buffer.from(serializeXml(component)) });
 }
 
 // The components of one solution in a YAML repository, as SolutionPackager packs them: an element that customizations.xml
@@ -154,21 +182,8 @@ async function packYamlRepository(layer) {
     const part = classifyYamlPath(name);
     // A component file that cannot be read was reported when the source was loaded; it is exported as it is.
     const node = part && !part.envDir && readYaml(() => yamlNode(data.toString('utf8'), YAML_ROOTS[part.part]));
-    if (node) {
-      if (part.entityDir) tableOf(part.entityDir).parts.push({ ...part, node });
-      else {
-        const component = yamlComponentNode(part.part, node);
-        const container = part.part === 'optionset' ? child(component, 'optionsets') : component;
-        if (container) ensure(root, container.name).children.push(...container.children);
-      }
-      continue;
-    }
-    const component = yamlComponentFile(name, data.toString('utf8'));
-    const [, table] = /^entities\/([^/]+)\//i.exec(name) ?? [];
-    if (component && table) tableOf(table).more.push(component);
-    else if (!component) files.push({ name: name.replace(/^entities\/[^/]+\/Formulas\//i, 'Formulas/'), data });
-    else if (!place(root, component))
-      files.push({ name: name.replace(/\.ya?ml$/i, '.xml'), data: Buffer.from(serializeXml(component)) });
+    if (node) placeYamlPart({ root, tableOf }, part, node);
+    else placeYamlFile({ root, tableOf, files }, name, data);
   }
   for (const { dir, parts, more } of tables.values()) {
     const { node } = yamlEntityNode(dir, parts);

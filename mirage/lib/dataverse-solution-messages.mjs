@@ -461,6 +461,19 @@ function promotable(store, uniquename) {
 const heldBy = (store, solutionid) => new Set(membersOf(store, solutionid).map((r) => lower(r.objectid)));
 // Metadata id of a table or column: the id the metadata reader gives it (dataverse-metadata.mjs metadataIdOf). Managed layers are keyed by it.
 
+// The components a solution outside the removed ones, or keptIds, holds; the Default solution does not count.
+function heldOutside(store, removing, keptIds) {
+  const defaults = new Set(
+    rowsOf(store, 'solution')
+      .filter(isDefaultSolution)
+      .map((s) => lower(s.solutionid)),
+  );
+  const held = new Set(keptIds);
+  for (const r of rowsOf(store, 'solutioncomponent'))
+    if (!removing.has(lower(r.solutionid)) && !defaults.has(lower(r.solutionid))) held.add(lower(r.objectid));
+  return held;
+}
+
 // The plan for removing a set of solutions (uninstall deletes a managed solution's components; DeleteAndPromote deletes the
 // base solution and its patches). A component is removed when a removed solution holds it, no solution outside the removed ones
 // and the Default solution holds it (keptIds counts as holding), and the removed solutions introduced it (componentOrigin). A
@@ -475,19 +488,11 @@ function planRemoval(
   sourced = () => false,
   components = componentsOf(store.state),
 ) {
-  const defaults = new Set(
-    rowsOf(store, 'solution')
-      .filter(isDefaultSolution)
-      .map((s) => lower(s.solutionid)),
-  );
-  const members = rowsOf(store, 'solutioncomponent');
-  const held = new Set(keptIds);
-  for (const r of members)
-    if (!removing.has(lower(r.solutionid)) && !defaults.has(lower(r.solutionid))) held.add(lower(r.objectid));
+  const held = heldOutside(store, removing, keptIds);
   const origin = store.state.dataverse?.componentOrigin ?? {};
   const byId = new Map(components.map((c) => [lower(c.id), c]));
   const removedIds = new Set();
-  for (const r of members) {
+  for (const r of rowsOf(store, 'solutioncomponent')) {
     const id = lower(r.objectid);
     if (removing.has(lower(r.solutionid)) && !held.has(id) && removing.has(lower(origin[id] ?? ''))) removedIds.add(id);
   }

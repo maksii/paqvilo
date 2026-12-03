@@ -432,11 +432,15 @@ function repeatedKeys(children, keyOf) {
   const seen = new Set();
   return children.map(keyOf).filter((key) => seen.has(key) || !seen.add(key));
 }
+function mergeXmlContent(out, later) {
+  Object.assign(out.attrs, later.attrs);
+  if (!later.text.trim()) return;
+  out.text = later.text;
+  if (!later.children.length) out.children = [];
+}
 // current: later has the live definitions, so its option lists are complete.
 function mergeXmlInto(out, later, current = false) {
-  Object.assign(out.attrs, later.attrs);
-  if (later.text.trim()) out.text = later.text;
-  if (!later.children.length && later.text.trim()) out.children = [];
+  mergeXmlContent(out, later);
   const keyOf = out.name === 'attribute' ? (node) => node.name : nodeKey; // a column has one option set, named or not
   const known = new Map(out.children.map((node) => [keyOf(node), node]));
   // Elements without an identity of their own (the roles of a relationship, the filters of a view) are replaced together.

@@ -101,19 +101,19 @@ readline.createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line'
   }
   send(message);
 });
+const isInvocation = ({ invocationId, timeout, input }) =>
+  typeof invocationId === 'string' &&
+  invocationId !== '' &&
+  !active.has(invocationId) &&
+  Number.isInteger(timeout) &&
+  timeout >= 100 &&
+  timeout <= (input?.debug === true ? 30 * 60_000 : 120_000);
 port.on('message', (message) => {
   if (closed) return;
   if (message.kind === 'cancel') return stop();
   if (message.kind === 'invoke') {
     const id = message.invocationId;
-    if (
-      typeof id !== 'string' ||
-      !id ||
-      active.has(id) ||
-      !Number.isInteger(message.timeout) ||
-      message.timeout < 100 ||
-      message.timeout > (message.input?.debug === true ? 30 * 60_000 : 120_000)
-    ) {
+    if (!isInvocation(message)) {
       if (typeof id === 'string' && id) active.set(id, active.get(id) ?? null);
       return stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'Invalid pooled CLR invocation.' });
     }

@@ -65,7 +65,7 @@ for (const v5 of ['true', 'false'])
         args: { key: 'Widgets' },
       },
     );
-    const labels = [...html.matchAll(/<input type="checkbox" name="1" value="\d"[^>]*> (Region \d)/g)];
+    const labels = [...html.matchAll(/<input type="checkbox" name="1" value="\d"[^<>]*> (Region \d)/g)];
     assert.deepEqual(
       labels.map(([, label]) => label),
       conditions.map((condition) => condition.uiname),
@@ -158,9 +158,11 @@ test('a dropdown lookup names each record by the text of its first view column',
         },
       },
     );
-    const options = [...html.matchAll(/<option[^>]*value="e0[^"]*"[^>]*>([^<]*)<\/option>/g)];
+    const options = [...html.matchAll(/<option([^<>]*)>([^<]*)<\/option>/g)].filter(([, attributes]) =>
+      attributes.includes('value="e0'),
+    );
     assert.deepEqual(
-      options.map(([, label]) => label),
+      options.map(([, , label]) => label),
       [expected],
       first,
     );
@@ -213,9 +215,10 @@ test('a dialog title with an ampersand reads the same in its heading, title and 
     },
   );
   const title = 'Delete Q&amp;A &quot;now&quot;';
-  const dialog =
-    /<section[^>]*aria-label="([^"]*)"[^>]*class="modal fade modal-delete[^>]*>.*?<h1[^>]*title="([^"]*)">(.*?)<\/h1>/s;
-  assert.deepEqual(dialog.exec(html)?.slice(1), [title, title, title]);
+  const dialog = html.split('<section').find((section) => section.includes('class="modal fade modal-delete'));
+  assert.equal(/ aria-label="([^"]*)"/.exec(dialog)?.[1], title);
+  const heading = dialog.slice(dialog.indexOf('<h1'), dialog.indexOf('</h1>'));
+  assert.ok(heading.endsWith(` title="${title}">${title}`), heading);
 });
 
 test('a quick view shows a global choice label and follows the language of its host page', async (t) => {

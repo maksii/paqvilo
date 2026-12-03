@@ -40,19 +40,22 @@ async function readDiscovery(file) {
   }
 }
 
+/** The names of the session files in `directory`; none when it does not exist. */
+async function sessionFiles(directory) {
+  try {
+    return (await fs.readdir(directory)).filter((name) => /^session-\d+\.json$/.test(name));
+  } catch (cause) {
+    if (cause.code === 'ENOENT') return [];
+    throw cause;
+  }
+}
+
 /**
  * The discovery file in `candidate` of a runtime that may use `stateFile`, or null. A runtime stamped with another
  * host than `host` may be running there: its PID says nothing here, so it counts as using the state.
  */
 async function candidateUsesState(candidate, stateFile, isRunning, host, isForeign) {
-  let files;
-  try {
-    files = await fs.readdir(candidate);
-  } catch (cause) {
-    if (cause.code === 'ENOENT') return false;
-    throw cause;
-  }
-  for (const file of files.filter((name) => /^session-\d+\.json$/.test(name))) {
+  for (const file of await sessionFiles(candidate)) {
     const session = await readDiscovery(path.join(candidate, file));
     if (!session) continue;
     const states = [session.stateFile, ...(session.portals ?? []).map((portal) => portal.stateFile)].filter(

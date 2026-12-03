@@ -1007,6 +1007,32 @@ export function createMetadataService({
     return [...new Set(names.map((name) => name.toLowerCase()))].sort((a, b) => Number(a > b) - Number(a < b));
   }
 
+  // The columns of a table: s is its Solution schema table, m its mapping.
+  function columnsOf(root, logical, s, m) {
+    const thin = { ...m?.fields, ...m?.fieldMetadata };
+    for (const name of Object.keys(m?.fieldMetadata ?? {}))
+      if (m?.fields?.[name] && typeof m.fields[name] === 'object')
+        thin[name] = { ...m.fieldMetadata[name], ...m.fields[name] };
+    // API-created columns (customColumns, reapplied onto the mapping) stay above the standard columns.
+    const custom = Object.fromEntries(
+      Object.entries(thin).filter(
+        ([, f]) => f?.columnMetadata?.isManaged === false && f?.columnMetadata?.isCustomizable === true,
+      ),
+    );
+    const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
+    const fields = s
+      ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
+      : { ...thin, ...standardFields(logical), ...custom };
+    // A status or status reason without an exported definition has the system one.
+    const choices = editedChoices({ dataverse: { globalOptionSets: read(globalOptionSets) } });
+    const edited = choices.length ? { ...fields, ...m?.editedOptions } : (m?.editedOptions ?? {});
+    for (const name of Object.keys(edited)) {
+      const field = fields[name] ?? own(SYSTEM_COLUMNS, name);
+      if (field) fields[name] = withEditedOptions(m, name, field, choices);
+    }
+    return fields;
+  }
+
   // One table as the service sees it: Solution schema table first, then store mapping, then virtual table.
   function source(name) {
     const logical = String(name ?? '').toLowerCase();
@@ -1019,28 +1045,7 @@ export function createMetadataService({
     const std = standardTable(logical);
     // Standard file: Solution export > standard file > mapping. Its fields go under the Solution's.
     const def = standardTableDef(logical);
-    const thin = { ...m?.fields, ...m?.fieldMetadata };
-    for (const name of Object.keys(m?.fieldMetadata ?? {}))
-      if (m?.fields?.[name] && typeof m.fields[name] === 'object')
-        thin[name] = { ...m.fieldMetadata[name], ...m.fields[name] };
-    // API-created columns (customColumns, reapplied onto the mapping) stay above the standard columns.
-    const custom = Object.fromEntries(
-      Object.entries(thin).filter(
-        ([, f]) => f?.columnMetadata?.isManaged === false && f?.columnMetadata?.isCustomizable === true,
-      ),
-    );
     const tableType = s?.tableType ?? m?.tableType ?? m?.dataverseMetadata?.TableType ?? def?.tableType;
-    const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
-    const fields = s
-      ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
-      : { ...thin, ...standardFields(logical), ...custom };
-    // A status or status reason without an exported definition has the system one.
-    const choices = editedChoices({ dataverse: { globalOptionSets: read(globalOptionSets) } });
-    const edited = choices.length ? { ...fields, ...m?.editedOptions } : (m?.editedOptions ?? {});
-    for (const name of Object.keys(edited)) {
-      const field = fields[name] ?? own(SYSTEM_COLUMNS, name);
-      if (field) fields[name] = withEditedOptions(m, name, field, choices);
-    }
     return {
       logical,
       s,
@@ -1066,7 +1071,7 @@ export function createMetadataService({
       // Forms/views can introduce a table shell without declaring its columns.
       // An actual column definition retains structural authority, even when its
       // export is partial; only empty table shells supplement registered fields.
-      fields,
+      fields: columnsOf(root, logical, s, m),
     };
   }
 
