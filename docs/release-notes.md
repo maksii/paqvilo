@@ -484,6 +484,11 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Hidden columns in the portal.** The name of a secured file column, its image companions and columns reached through
   a semi-join alias stay hidden from a visitor who may not read them, in forms, lists, Liquid and the portal Web API.
 - **Second factor.** Codes sent at the same time are checked one after another, so they cannot get past a lockout.
+- **The current release on every Node.js version from 22.** npm could install an older Paqvilo without a warning. On
+  Node.js older than 26.13.1 the `paqvilo` command names the required version and stops; on a newer major version it
+  prints a warning and continues.
+- **Setup with only a website export.** The setup page saves it without a Solution folder. `mirage dev` no longer reports
+  a site mismatch for its own site.
 - **Redirects and files.** `/<page>/~//host` no longer redirects to another host, a path with letters outside ASCII
   redirects correctly, and a code site's build file follows the rules of its folder's page.
 - **Paging and sorting.** Cookie paging repeats or loses no rows with joined tables, polymorphic lookups and empty text,
