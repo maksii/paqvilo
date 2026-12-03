@@ -457,34 +457,34 @@ function createFieldSecurity({
     return operation === 'create' ? access.create : access.update;
   }
 
-  // Nulls each secured column the user cannot read, under each name it takes in the row (formsOf), with its annotations.
+  // Masks a secured column the user can read and answers whether they can; maskRow nulls one they cannot.
   // view ({ unmask, single }) is a read the caller receives: a readable column with a masking rule answers its masked value
   // unless the read asked UnMaskedData and CanReadUnmasked allows it (All Records, or One Record on a single-record read).
   // Without view (filter evaluation) a readable column keeps its stored value.
   // The aliased lookup form `prefix_name_value` is assumed.
-  function maskColumn(user, mapping, row, prefix, view, recordId, name, companions) {
-    const forms = formsOf(prefix, name, companions);
-    if (!forms.some((form) => Object.hasOwn(row, form))) return;
+  function maskReadable(user, mapping, row, prefix, view, recordId, name) {
     const access = accessOf(user, mapping.logicalName, name, recordId);
-    if (access.read) {
-      const plain = `${prefix}${name}`;
-      if (view && Object.hasOwn(row, plain)) {
-        const masked = maskedValue(mapping.logicalName, name, row[plain], access, view);
-        if (masked !== row[plain]) {
-          row[plain] = masked;
-          dropAnnotations(row, plain);
-        }
+    if (!access.read) return false;
+    const plain = `${prefix}${name}`;
+    if (view && Object.hasOwn(row, plain)) {
+      const masked = maskedValue(mapping.logicalName, name, row[plain], access, view);
+      if (masked !== row[plain]) {
+        row[plain] = masked;
+        dropAnnotations(row, plain);
       }
-      return;
     }
-    nullColumn(row, forms);
+    return true;
   }
+  // Nulls each secured column the user cannot read, under each name it takes in the row (formsOf), with its annotations.
   // names: the fieldNames of the caller and mapping, passed in so a projection resolves them once for all its rows.
   function maskRow(user, mapping, row, prefix = '', view = null, names = fieldNames(user, mapping)) {
     const recordId = idOf(mapping, row, prefix);
     for (const name of names.hidden) nullColumn(row, formsOf(prefix, name, names.companions.get(name)));
-    for (const name of names.secured)
-      maskColumn(user, mapping, row, prefix, view, recordId, name, names.companions.get(name));
+    for (const name of names.secured) {
+      const forms = formsOf(prefix, name, names.companions.get(name));
+      if (!forms.some((form) => Object.hasOwn(row, form))) continue;
+      if (!maskReadable(user, mapping, row, prefix, view, recordId, name)) nullColumn(row, forms);
+    }
     return row;
   }
   // A column the caller may not use as an operand: a hidden one (hiddenKind), or a readable secured column with a masking rule

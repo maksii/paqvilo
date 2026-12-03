@@ -519,9 +519,10 @@ async function readExportSource(api, row) {
   const parts = [];
   for (const layer of own) parts.push(await readSolutionSource(layer));
   const files = new Map(parts.flatMap((part) => part.files).map((file) => [lower(file.name), file]));
-  let root = parts.length
-    ? parts.map((part) => part.customizations).reduce(mergeSolutionXml)
-    : { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
+  const [first = { name: 'ImportExportXml', attrs: {}, children: [], text: '' }, ...later] = parts.map(
+    (part) => part.customizations,
+  );
+  let root = later.reduce((earlier, node) => mergeSolutionXml(earlier, node), first);
   const stated = entityNodes(root);
   const missing = new Set([...members].filter((logical) => schema?.tables?.[logical] && !stated.has(logical)));
   if (missing.size) {

@@ -106,7 +106,8 @@ export function readYaml(read) {
  */
 export function yamlComponentFile(name, text) {
   const stem = /^(.+)\.ya?ml$/i.exec(name.split('/').at(-1))?.[1].toLowerCase();
-  const document = stem ? readYaml(() => parseYaml(text)) : null;
+  if (!stem) return null;
+  const document = readYaml(() => parseYaml(text));
   const [root, ...others] = document && typeof document === 'object' ? Object.keys(document) : [];
   return root?.toLowerCase().startsWith(stem) && !others.length ? element(root, document[root]) : null;
 }

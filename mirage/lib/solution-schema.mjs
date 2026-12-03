@@ -356,9 +356,10 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
   };
   // The solution names its publisher; publishers/<name>/publisher.yml describes it.
   const named = childText(child(node, 'Publisher'), 'UniqueName');
-  const publisher =
-    /^\w+$/.test(named ?? '') && (await read(path.join('../../publishers', named, 'publisher.yml'), 'Publisher'));
-  if (publisher && publisher.children.length)
+  const publisher = /^\w+$/.test(named ?? '')
+    ? await read(path.join('../../publishers', named, 'publisher.yml'), 'Publisher')
+    : null;
+  if (publisher?.children.length)
     node.children = [...node.children.filter((item) => item.name !== 'Publisher'), publisher];
   const facts = solutionFacts(node);
   const deep = (name) => descendants(node, name)[0]?.text.trim() || undefined;
