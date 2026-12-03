@@ -542,6 +542,8 @@ plug-ins and requests from Power Platform ToolBox tools.
   "dataverse request failed".
 - **The Power Pages host's `serve --json` report names the Dataverse API.** It carries the `dataverse` block (origin,
   authority, tenant) that a standalone runtime's report already had.
+- **Exported content and the administration.** Mirage's administration, apps and setup refuse requests that a flow, web
+  hook, connector or server logic sends. `uploadedAssemblies: placeholder` also applies without a portal.
 - **HTTPS from original plug-ins on Windows.** The .NET Framework plug-in host targets .NET Framework 4.7.2, as the
   sandbox worker does, so `ServicePointManager.SecurityProtocol` is `SystemDefault` and HTTPS calls use the operating
   system's TLS versions. Before, the host ran in the .NET Framework's legacy mode (`Ssl3, Tls`), and calls to services
