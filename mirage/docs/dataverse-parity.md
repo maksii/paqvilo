@@ -572,6 +572,9 @@ The portal Web API runs `$apply` (`groupby`, `aggregate` and `filter` transforma
 `<option>` query parameter is not supported" on every read route, whatever its value (inner error type
 `QueryParamNotSupported`).
 
+An empty `$select=` counts as no `$select`. A blank one (`$select=%20`) answers 403 `90040101` "Attribute All Columns in
+table `<table>` is not enabled for Web Api."
+
 A read without `$select` reads the table's `Webapi/<table>/fields` columns in list order, a lookup as its `_<name>_value`
 property, and answers 403 `90040101` naming the first one the list does not enable. This applies to a collection, a
 keyed read, the row of a single-valued navigation, `/$count` and `$apply` (a data summary's `$apply` keeps its own

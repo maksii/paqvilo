@@ -180,7 +180,7 @@ export function siteHttpPolicyDiagnostics(portal) {
       severity: 'warning',
       settings: [...new Set(invalid)],
       message:
-        'These HTTP/* settings hold characters a header value cannot carry (line breaks, control characters or characters outside Latin-1): the local portal does not send them.',
+        'These HTTP/* settings hold characters a header value cannot carry (line breaks, control characters or characters outside Latin-1): the local portal does not send these values. X-Frame-Options is then SAMEORIGIN, as without the setting.',
     });
   const cors = Object.keys(portal.settings ?? {})
     .filter((name) => /^http\/access-control-[a-z0-9-]+$/i.test(name) && configuredValue(portal, name))

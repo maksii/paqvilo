@@ -367,8 +367,10 @@ function restoreNameText(rows, text) {
     for (const key of ['adx_name', 'mspp_name', 'name']) {
       if (!['number', 'boolean'].includes(typeof row?.[key])) continue;
       document ??= YAML.parseDocument(text, { uniqueKeys: false });
-      const at = YAML.isSeq(document.contents) ? [index, key] : [key];
-      row[key] = document.getIn(at, true)?.source ?? String(row[key]);
+      const record = YAML.isSeq(document.contents) ? document.contents.items[index] : document.contents;
+      // A repeated key keeps its last value, as parsing the row does.
+      const value = YAML.isMap(record) ? record.items.findLast((pair) => pair.key?.value === key)?.value : null;
+      row[key] = (YAML.isScalar(value) && value.source) || String(row[key]);
     }
   });
 }

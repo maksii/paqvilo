@@ -189,6 +189,18 @@ test('auto-generated steps keep a changed choice, an unchecked box and a lookup 
   ]);
 });
 
+test('a very long posted lookup name does not lose the values of the earlier tab', async (t) => {
+  const { get, post } = await portal(t);
+  const press = (html, target, values) =>
+    post('/stepped/', 'entityform', 'stepped', target, values, [viewStateOf(html)]);
+  for (const part of ['customerid_name', 'customerid_entityname']) {
+    const long = { title: 'T', ...customer, [part]: 'x'.repeat(250_000) };
+    const next = await press(await get('/stepped/'), 'NextButton', long);
+    const back = await press(next.html, 'PreviousButton', {});
+    assert.deepEqual([valueOf(back.html, 'title'), valueOf(back.html, 'customerid')], ['T', ACCOUNT], part);
+  }
+});
+
 for (const [answer, position, total] of [
   ['Yes', 2, 2],
   ['No', 2, 3],

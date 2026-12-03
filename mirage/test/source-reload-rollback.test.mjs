@@ -5,6 +5,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { DataStore, emptyState } from '../lib/data.mjs';
+import { parseCustomApiFiles } from '../lib/dataverse-customapi.mjs';
+import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
+import { dataverseSettings } from '../lib/dataverse-settings.mjs';
+import { sourceOrganizationExtensions } from '../lib/source-organization-extensions.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const CUSTOM_API =
@@ -89,4 +94,107 @@ test('a reload keeps its own findings when the diagnostics list is already full'
   assert.ok(codes().includes('SOURCE_EXTENSIONS_REFRESHED'));
   assert.ok(codes().includes('SOURCES_RELOADED'));
   assert.ok(!codes().includes('UNMAPPED_RESOURCE'), 'the findings of the previous revision are dropped');
+});
+
+// Refuses the next commit as a state file changed outside Mirage does.
+const refuseNextCommit = (store, before = async () => {}) => {
+  const save = store.save;
+  store.save = async () => {
+    store.save = save;
+    await before();
+    throw new Error('invented commit failure');
+  };
+};
+
+// @test-kind contract: a rejected reload leaves the previous Solution source modules in force, also for a later reset (docs/bootstrap-and-sources.md)
+test('a reset after a reload that could not commit does not install the rejected custom APIs', async (t) => {
+  const { app, write } = await start(t);
+  const names = () => app.store.state.tables.customapi.map((row) => row.uniquename);
+  assert.deepEqual(names(), ['x_Echo']);
+  await write('solution/customapis/x_Rejected/customapi.xml', CUSTOM_API.replaceAll('x_Echo', 'x_Rejected'));
+  refuseNextCommit(app.store);
+  await assert.rejects(app.reload(), /invented commit failure/);
+  assert.deepEqual(names(), ['x_Echo']);
+  const reset = await fetch(`${app.adminOrigin}/_sim/api/reset`, {
+    method: 'POST',
+    headers: { 'x-sim-csrf': app.csrf, 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(reset.status, 200, await reset.text());
+  assert.deepEqual(names(), ['x_Echo']);
+});
+
+// @test-kind contract: the administration reports the permission model that is in force, not one whose reload has not committed
+test('a reload that has not committed does not change the reported permission model', async (t) => {
+  const { app, write } = await start(t);
+  const reported = async () => {
+    const response = await fetch(`${app.adminOrigin}/_sim/api/state?summary=1`, {
+      headers: { 'x-sim-csrf': app.csrf },
+    });
+    return (await response.json()).status.permissionModel.tree.map((rule) => rule.operations);
+  };
+  const before = await reported();
+  assert.deepEqual(before, [[]]);
+  await write('portal/table-permissions/Invented.tablepermission.yml', permission(true));
+  let during;
+  refuseNextCommit(app.store, async () => {
+    during = await reported();
+  });
+  await assert.rejects(app.reload(), /invented commit failure/);
+  assert.deepEqual(during, before);
+  assert.deepEqual(await reported(), before);
+  await app.reload();
+  assert.deepEqual(await reported(), [['read']]);
+});
+
+// @test-kind contract: a rolled-back re-registration leaves the CLR main operation of a custom API callable as before
+test('a custom API keeps its prepared CLR runtime when the sources that replace its registration are rolled back', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'source-refresh-runtime-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const type = '00100000-0000-4000-8000-000000000041';
+  const file = path.join(root, 'solution/customapis/x_Echo/customapi.xml');
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, CUSTOM_API);
+  const [registered] = parseCustomApiFiles([{ path: 'x_Echo/customapi.xml', text: CUSTOM_API }]).customapi;
+  const { customapiid } = registered;
+  const descriptor = {
+    typeName: 'Invented.Main',
+    context: { mainOperationStepId: type, mainOperationStepEvidence: 'Invented witness' },
+  };
+  const state = emptyState();
+  state.tables.plugintype = [{ plugintypeid: type, typename: descriptor.typeName }];
+  state.tables.customapi = [{ ...registered, plugintypeid: { id: type, logical_name: 'plugintype' } }];
+  const store = await new DataStore({ state }).init();
+  let layers = [];
+  const runtimes = new Map(),
+    prepared = Promise.withResolvers();
+  let preparations = 0;
+  const extensions = await sourceOrganizationExtensions({
+    layers: () => layers,
+    pluginRuntimes: new Map([[customapiid, descriptor]]),
+    pluginRuntimeCache: runtimes,
+    prepareRuntime: async (original) => {
+      const directory = path.join(root, `runtime-${++preparations}`);
+      await fs.mkdir(directory);
+      if (preparations === 2) setImmediate(prepared.resolve);
+      return { descriptor: original, directory };
+    },
+  });
+  const organization = await createOrganizationRuntime({ store, extensions, settings: dataverseSettings({}) });
+  ownedFixture(t).add(() => organization.close());
+  assert.ok(runtimes.has(customapiid));
+  layers = [{ type: 'directory', dir: path.join(root, 'solution') }];
+  await assert.rejects(
+    store.transact(
+      async () => {
+        await extensions.refresh();
+        assert.equal(runtimes.size, 0);
+        throw new Error('invented failure');
+      },
+      { isolated: true },
+    ),
+    /invented failure/,
+  );
+  await prepared.promise;
+  assert.ok(runtimes.has(customapiid));
 });

@@ -53,7 +53,7 @@ async function portal(t, { webApi, mappings, tables, observed }) {
         entity,
         scope: 'global',
         roles: ['Reader'],
-        operations: ['read'],
+        operations: ['read', 'create'],
       })),
       settings: { permissionMode: 'enforce' },
       simulator: { permissionSource: 'configured' },
@@ -329,4 +329,67 @@ test('a value computed while its file changes is not remembered for the new cont
   });
   assert.equal(first, 'one');
   assert.equal(await cache.remember(file, 'text', 'key', read), 'second');
+});
+
+// @test-kind observation: hosted demo portal, 2026-12-03, signed-in read-only GETs of /_api/accounts: no $select, ?$select= and ?$select=&$top=1 answered alike (200, the same 46 columns); ?$select=%20 answered 403 90040101 "Attribute All Columns in table account is not enabled for Web Api."
+test('an empty $select counts as none and a blank one as All Columns', async (t) => {
+  const { app, get } = await portal(t, {
+    webApi: {
+      open: 'openid,title,secret,parentid,_parentid_value',
+      listed: 'listedid,title,parentid,_parentid_value',
+    },
+    mappings: Object.fromEntries(
+      ['open', 'listed'].map((name) => [
+        name,
+        {
+          entitySet: `${name}s`,
+          idColumn: `${name}id`,
+          nameColumn: 'title',
+          fields: { title: text, secret: text, parentid: { dataverseType: 'lookup' } },
+          relationships: { parentid: { entity: name, from: 'parentid', to: `${name}id`, many: false } },
+        },
+      ]),
+    ),
+    tables: Object.fromEntries(
+      ['open', 'listed'].map((name) => [
+        name,
+        [1, 2].map((n) => ({
+          [`${name}id`]: G(n),
+          title: `Row ${n}`,
+          secret: 'PRIVATE',
+          ...(n === 2 ? { parentid: { id: G(1), logical_name: name } } : {}),
+        })),
+      ]),
+    ),
+  });
+  const create = async (name, query) => {
+    const response = await fetch(`${app.url}/_api/${name}s${query}`, {
+      method: 'POST',
+      headers: {
+        ...signInHeaders(app, VISITOR, { roles: ['Reader'] }),
+        __RequestVerificationToken: app.portalToken,
+        'content-type': 'application/json',
+        prefer: 'return=representation',
+      },
+      body: '{"title":"New"}',
+    });
+    const body = await response.json();
+    return { status: response.status, columns: Object.keys(body).sort() };
+  };
+  const statuses = {};
+  for (const name of ['open', 'listed']) {
+    for (const route of [`${name}s`, `${name}s(${G(1)})`, `${name}s(${G(2)})/parentid`]) {
+      const absent = await get(`/_api/${route}`);
+      statuses[route] = absent.status;
+      assert.deepEqual(await get(`/_api/${route}?$select=`), absent, route);
+      const blank = await get(`/_api/${route}?$select=%20`);
+      assert.deepEqual([blank.status, blank.body.error?.code], [403, '90040101'], route);
+      assert.equal(blank.body.error.message, `Attribute All Columns in table ${name} is not enabled for Web Api.`);
+    }
+    assert.deepEqual(await get(`/_api/${name}s?$select=&$top=1`), await get(`/_api/${name}s?$top=1`));
+    const created = await create(name, '');
+    assert.equal(created.status, 201);
+    assert.deepEqual(await create(name, '?$select='), created);
+  }
+  assert.deepEqual([statuses.opens, statuses.listeds], [200, 403]);
 });

@@ -162,13 +162,14 @@ test('names that YAML reads as numbers or booleans stay the text of the export',
       `- adx_name: 2026\n  adx_webroleid: ${G(21)}`,
       `- adx_name: 1.10\n  adx_webroleid: ${G(22)}`,
       `- adx_name: true\n  adx_webroleid: ${G(23)}`,
+      `- adx_name: 3.10\n  adx_webroleid: ${G(24)}\n  adx_name: 4.20`,
     ].join('\n'),
     '007.serverlogic.yml': `adx_serverlogicid: ${G(30)}\nadx_name: 007`,
     '007.js': 'function get() { return "ok"; }',
   });
   const portal = await importPortal(sourceDir);
   const named = (kind) => portal.records.filter((record) => record.kind === kind).map((record) => record.name);
-  assert.deepEqual(named('webrole').sort(), ['1.10', '2026', 'Members', 'true']);
+  assert.deepEqual(named('webrole').sort(), ['1.10', '2026', '4.20', 'Members', 'true']);
   assert.deepEqual(
     portal.serverLogics.map((logic) => logic.name),
     ['007'],

@@ -102,7 +102,8 @@ are rendered as usual, with the settings as fixed headers as above.
 
 A hosted capture of a positive cross-origin answer for an authored public page is still open, so the answer above is a
 local profile. A value that a header cannot carry (a line break, a control character or a character outside Latin-1,
-such as `€`) is not sent, for any `HTTP/*` setting, and `PORTAL_HTTP_HEADER_INVALID` names the setting.
+such as `€`) is not sent, for any `HTTP/*` setting, and `PORTAL_HTTP_HEADER_INVALID` names the setting. An
+`HTTP/X-Frame-Options` value like that leaves the default header, `SAMEORIGIN`.
 
 ## Edge controls
 

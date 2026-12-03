@@ -1435,7 +1435,12 @@ export async function createSimulator(options) {
       skipSaveIfUnchanged: true,
       nested,
     });
-    appliedPermissionModel = candidate.model;
+    // The reported model changes with the permissions it describes: when the caller's transaction commits.
+    const publishModel = () => {
+      appliedPermissionModel = candidate.model;
+    };
+    if (store.inTransaction()) store.onCommit(publishModel);
+    else publishModel();
   };
   if (!['data-only', 'apply'].includes(presetConfiguration))
     throw new Error('presetConfiguration must be data-only or apply');
@@ -3608,7 +3613,6 @@ export async function createSimulator(options) {
       generatedPresets,
       solutionScan,
       solutionInventory,
-      appliedPermissionModel,
     };
     const pinChanged =
       JSON.stringify(state.simulator?.deploymentProfilePin ?? null) !==
@@ -3663,7 +3667,6 @@ export async function createSimulator(options) {
         generatedPresets,
         solutionScan,
         solutionInventory,
-        appliedPermissionModel,
       } = previous);
       store.presetLibrary = generatedPresets;
       throw cause;
@@ -3698,7 +3701,7 @@ export async function createSimulator(options) {
       const imported = await importSource(records);
       const nextPortal = applyPortalOverrides(await environmentBound(imported, store.state), config().portalOverrides);
       const dependencies = { ...(await discoverSourceDependencies(nextPortal)), compat: localOverrides.compat };
-      const previous = { portal, sourcePortal, sourceDependencies, appliedPermissionModel };
+      const previous = { portal, sourcePortal, sourceDependencies };
       let published = false;
       try {
         await store.transact(
@@ -3713,7 +3716,7 @@ export async function createSimulator(options) {
           { isolated: true },
         );
       } catch (cause) {
-        ({ portal, sourcePortal, sourceDependencies, appliedPermissionModel } = previous);
+        ({ portal, sourcePortal, sourceDependencies } = previous);
         throw cause;
       }
       if (!published) continue;
@@ -10260,22 +10263,15 @@ export async function createSimulator(options) {
     // One isolated transaction, as in standalone-runtime.mjs: the recompiled state (the new table permissions among it) and
     // the re-registered Solution source modules (custom APIs, duplicate rules, workflows, plug-in registrations) commit
     // together or not at all.
-    const publish = async () => {
-      const previousPermissionModel = appliedPermissionModel;
-      try {
-        await store.transact(
-          async () => {
-            await replaceCompiledState(store.snapshot(undefined, { forkTables: true }));
-            await organizationHost.refreshSources();
-            await organizationHost.loadCanvas();
-          },
-          { isolated: true },
-        );
-      } catch (error) {
-        appliedPermissionModel = previousPermissionModel;
-        throw error;
-      }
-    };
+    const publish = () =>
+      store.transact(
+        async () => {
+          await replaceCompiledState(store.snapshot(undefined, { forkTables: true }));
+          await organizationHost.refreshSources();
+          await organizationHost.loadCanvas();
+        },
+        { isolated: true },
+      );
     // Findings of the previous revision are dropped; those the publication raised (SOURCE_EXTENSIONS_REFRESHED) stay. A full
     // list drops its oldest entries meanwhile, so the previous findings are known by identity, not by their count.
     const previousFindings = new Set(diagnostics);

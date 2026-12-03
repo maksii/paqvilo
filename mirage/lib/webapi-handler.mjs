@@ -1386,6 +1386,14 @@ function configurationTable(store, set) {
   return null;
 }
 
+// An empty $select counts as no $select (hosted demo portal, 2026-12-03: 200 with the same columns as without it).
+function withoutEmptySelect(url) {
+  if (url.searchParams.get('$select') !== '') return url;
+  const read = new URL(url);
+  read.searchParams.delete('$select');
+  return read;
+}
+
 function requestContext(req, res, url, deps, target, method) {
   const { store } = deps;
   const configuration = configurationTable(store, target.set);
@@ -1418,7 +1426,7 @@ function requestContext(req, res, url, deps, target, method) {
   return {
     req,
     res,
-    url,
+    url: withoutEmptySelect(url),
     deps: { ...deps, json: responseWriter(req, target, deps) },
     store,
     target,

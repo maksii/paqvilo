@@ -20,13 +20,25 @@ function nativeSubmissionContext(item) {
   return context;
 }
 
+// What all carried lookup names of a form may hold together. __VIEWSTATE keeps them beside the earlier tabs' values, and one
+// that is too long is not read back at all (native-postback.mjs decodeNativeViewState).
+const LOOKUP_NAMES_LIMIT = 16384;
+const LOGICAL_NAME_LIMIT = 128;
 // The display name and table each lookup posts beside its record id, with those an earlier tab carried.
 function postedLookups(entries, descriptor, carried) {
   const posted = new Map(entries);
   const lookups = { ...carried?.lookups };
   for (const { name, wireName } of descriptor.fields)
     if (posted.has(wireName + '_entityname'))
-      lookups[name] = { entity: posted.get(wireName + '_entityname'), name: posted.get(wireName + '_name') ?? '' };
+      lookups[name] = {
+        entity: posted.get(wireName + '_entityname').slice(0, LOGICAL_NAME_LIMIT),
+        name: posted.get(wireName + '_name') ?? '',
+      };
+  let room = LOOKUP_NAMES_LIMIT;
+  for (const lookup of Object.values(lookups)) {
+    if (lookup.name.length > room) lookup.name = '';
+    room -= lookup.name.length;
+  }
   return Object.keys(lookups).length ? { lookups } : {};
 }
 

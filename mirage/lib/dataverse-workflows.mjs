@@ -1818,6 +1818,8 @@ export function workflowExtension(config = {}) {
     sync(api, facts = solutionFacts()) {
       return { workflow: seedWorkflows(api.store, indexBypass(api, factsOf(api.store, facts))) };
     },
+    /** Indexes the current facts again: a transaction that held a sync rolled back. */
+    index: (api) => void indexBypass(api, factsOf(api.store)),
     install(api) {
       api.executePortalListWorkflow = (input) =>
         attempt(api, settings, null, () => portalListRun(api, settings, input), input.verify);

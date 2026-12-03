@@ -248,17 +248,18 @@ function assertActivityList(fields, mapping, portal, inherited, { fromView }) {
 // passed its own check).
 function assertActivityColumns(fields, mapping, portal, inherited) {
   if (!fields.length || !inherited) return;
-  if (!namesTableColumn(fields, mapping, portal, inherited))
-    denied(
-      `Attribute All Columns in table ${mapping.logicalName} is not enabled for Web Api.`,
-      'WebApiFieldNotEnabled',
-      403,
-      {
-        attribute: 'All Columns',
-        table: mapping.logicalName,
-      },
-    );
+  if (!namesTableColumn(fields, mapping, portal, inherited)) allColumnsDenied(mapping);
 }
+const allColumnsDenied = (mapping) =>
+  denied(
+    `Attribute All Columns in table ${mapping.logicalName} is not enabled for Web Api.`,
+    'WebApiFieldNotEnabled',
+    403,
+    {
+      attribute: 'All Columns',
+      table: mapping.logicalName,
+    },
+  );
 
 const listedNames = (value) =>
   String(value ?? '')
@@ -551,7 +552,10 @@ export function webApiPolicy(portal, store, entity) {
   const query = (params, inheritedAliases) => {
     const aliases =
       inheritedAliases ?? Object.fromEntries([...params.entries()].filter(([key]) => key.startsWith('@')));
-    const selection = (params.get('$select') ?? '')
+    const select = params.get('$select') ?? '';
+    // Blank, not empty: hosted demo portal, 2026-12-03 (?$select=%20 answered this 403).
+    if (select && !select.trim()) allColumnsDenied(mapping);
+    const selection = select
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
