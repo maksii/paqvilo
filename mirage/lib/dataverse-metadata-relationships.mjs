@@ -68,6 +68,20 @@ export function logMetadataChange(api, op, kind, logical, name = null) {
   }
   const at = new Date(api.clock?.() ?? Date.now()).toISOString();
   log.push({ seq: (log.at(-1)?.seq ?? 0) + 1, at, op, kind, logical, name });
+  if (op === 'delete') leaveSolutions(api, [{ kind, logical, name }]);
+}
+
+// Deleted components leave the solutions they were in.
+export function leaveSolutions(api, entries) {
+  const { tables, dataverse } = api.store.state;
+  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api))));
+  const members = dataverse?.solutionComponents ?? {};
+  for (const [solution, list] of Object.entries(members))
+    members[solution] = list.filter(
+      (item) => SOLUTION_COMPONENT_TYPE[item.kind] === undefined || !gone.has(componentObjectId(item, orgId(api))),
+    );
+  const rows = tables?.solutioncomponent ?? [];
+  for (let at = rows.length - 1; at >= 0; at -= 1) if (gone.has(lower(rows[at].objectid))) rows.splice(at, 1);
 }
 
 // Managed layer stacks. state.dataverse.managedLayers is keyed by the component's

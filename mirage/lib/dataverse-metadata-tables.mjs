@@ -16,6 +16,7 @@ import {
   optionsFrom,
   requireMetadataPrivilege,
   logMetadataChange,
+  leaveSolutions,
   withSolutionMembership,
   assertNotManaged,
   managedLayerOf,
@@ -544,6 +545,11 @@ function deleteTable(c, key) {
 export function dropTable(api, logical) {
   removeRelationshipsOf(api, logical); // relationships on either side go with the table
   revokeTablePrivileges(api.store, api.settings.organizationId, logical); // before the mapping goes: its names come from it
+  const { fields = {}, alternateKeys } = api.store.state.mappings[logical];
+  leaveSolutions(api, [
+    ...Object.keys(fields).map((name) => ({ kind: 'attribute', logical, name })),
+    ...(alternateKeys ?? []).map(({ name }) => ({ kind: 'key', logical, name })),
+  ]);
   delete api.store.state.mappings[logical];
   delete api.store.state.tables?.[logical];
   delete api.store.state.dataverse?.customColumns?.[logical];
@@ -724,6 +730,7 @@ function deleteKey(c, key, keyId) {
   assertNotManaged(api, 'key', logical, found.name, `${logical}.${found.name}`);
   if (found.builtIn) throw fail(`${found.name} is the built-in key of an elastic table and cannot be deleted.`);
   mapping.alternateKeys = keys.filter((k) => k !== found);
+  leaveSolutions(api, [{ kind: 'key', logical, name: found.name }]);
   logMetadataChange(api, 'change', 'entity', logical);
   return { status: 204 };
 }

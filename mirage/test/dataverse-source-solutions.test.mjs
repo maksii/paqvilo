@@ -631,8 +631,17 @@ test('a global choice that a source declares is deleted unless it is managed or 
     'The selected OptionSet cannot be deleted',
   ]);
   assert.deepEqual(await choices(), ['xx_color', 'xx_free']);
+  const freeId = (await org.get("GlobalOptionSetDefinitions(Name='xx_free')?$select=MetadataId")).MetadataId;
+  const listed = async () =>
+    (await org.get(`solutioncomponents?$select=componenttype&$filter=objectid eq ${freeId}`)).value.length;
+  const member = { ComponentId: freeId, ComponentType: 9, SolutionUniqueName: 'InventedOrders' };
+  const added = await org.call('POST', 'AddSolutionComponent', { ...member, AddRequiredComponents: false });
+  assert.equal(added.status, 200, added.text);
+  assert.ok((await listed()) > 0);
   assert.equal((await remove('xx_free'))[0], 204);
   assert.deepEqual(await choices(), ['xx_color']);
+  assert.equal(await listed(), 0, 'a deleted choice leaves its solutions');
+  assert.equal((await org.call('GET', `RetrieveDependentComponents(ObjectId=${freeId},ComponentType=9)`)).status, 404);
   assert.equal((await remove('xx_free'))[0], 404);
   await org.sim.close();
   org = await start(t, fixture, { persist: true });
@@ -1344,10 +1353,13 @@ test('a Solution in several sources is exported with the files of all', async (t
 test('an imported solution is exported again with everything it came with', async (t) => {
   const PROFILE = '11111111-1111-4111-8111-1111111111d1';
   const ASSEMBLY = '11111111-1111-4111-8111-1111111111d2';
-  const stated = `<RootComponent type="70" id="{${PROFILE}}" behavior="0" /><RootComponent type="91" id="{${ASSEMBLY}}" behavior="0" />`;
+  const ROLE = '11111111-1111-4111-8111-1111111111d3';
+  const stated = `<RootComponent type="20" id="{${ROLE}}" behavior="0" /><RootComponent type="70" id="{${PROFILE}}" behavior="0" /><RootComponent type="91" id="{${ASSEMBLY}}" behavior="0" />`;
   const solution = {
     ...ORDERS,
     'Other/Solution.xml': manifest().replace('</RootComponents>', `${stated}</RootComponents>`),
+    'Other/FieldSecurityProfiles.xml': `<FieldSecurityProfiles><FieldSecurityProfile fieldsecurityprofileid="{${PROFILE}}" name="Invented readers"><FieldPermissions /></FieldSecurityProfile></FieldSecurityProfiles>`,
+    'Roles/Invented role.xml': `<Role id="{${ROLE}}" name="Invented role"><RolePrivileges /></Role>`,
     'Entities/xx_order/Entity.xml': ORDERS['Entities/xx_order/Entity.xml'].replace(
       '</attributes>',
       `${custom('xx_File', 'file')}</attributes>`,
@@ -1378,9 +1390,17 @@ test('an imported solution is exported again with everything it came with', asyn
     assert.equal(imported.status, 204, imported.text);
     const parts = partsOf(await exportOf(target));
     assert.deepEqual(contents(parts), contents(partsOf(file)));
-    for (const root of [`type="70" id="{${PROFILE}}"`, `type="91" id="{${ASSEMBLY}}"`])
+    for (const root of [`type="20" id="{${ROLE}}"`, `type="70" id="{${PROFILE}}"`, `type="91" id="{${ASSEMBLY}}"`])
       assert.ok(parts['solution.xml'].includes(root), root);
+    for (const name of ['Invented role', 'Invented readers'])
+      assert.ok(parts['customizations.xml'].includes(`name="${name}"`), name);
   }
+  // A role or profile deleted since leaves the export.
+  for (const row of [`roles(${ROLE})`, `fieldsecurityprofiles(${PROFILE})`])
+    assert.equal((await target.call('DELETE', row)).status, 204, row);
+  const rest = partsOf(await exportOf(target));
+  assert.ok(!/type="(?:20|70)"/.test(rest['solution.xml']));
+  assert.ok(!/Invented (?:role|readers)/.test(rest['customizations.xml']));
   // An option deleted since stays deleted.
   for (const choice of [
     { EntityLogicalName: 'xx_order', AttributeLogicalName: 'xx_level', Value: 2 },

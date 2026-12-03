@@ -618,6 +618,22 @@ function retainNonSchemaEntry(entry, state, retained) {
   } else retained.set(lower(entry.name), entry);
 }
 
+// An import creates the row of each security role and field security profile it brings, so one without a row was deleted since.
+const SECURITY_ROWS = { 20: ['role', 'roleid'], 70: ['fieldsecurityprofile', 'fieldsecurityprofileid'] };
+export function isDeletedSecurity(state, type, id) {
+  const [table, idColumn] = SECURITY_ROWS[type] ?? [];
+  return Boolean(table && id) && !state.tables?.[table]?.some((row) => guid(row[idColumn]) === guid(id));
+}
+function dropDeletedSecurity(root, state) {
+  for (const list of root.children)
+    if (list.name === 'Roles')
+      list.children = list.children.filter((node) => !isDeletedSecurity(state, 20, node.attrs.id));
+    else if (list.name === 'FieldSecurityProfiles')
+      list.children = list.children.filter(
+        (node) => !isDeletedSecurity(state, 70, value(node, 'fieldsecurityprofileid')),
+      );
+}
+
 function filterCustomizationEntities(root, state) {
   const entities = child(root, 'Entities');
   if (!entities) return;
@@ -681,6 +697,7 @@ export function mergeSolutionCustomizationEntries(entries, generatedXml, state, 
   }
   mergeXmlInto(root, parseSolutionXml(generatedXml), true);
   filterCustomizationEntities(root, state);
+  dropDeletedSecurity(root, state);
   if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
   return [
     ...retained.values(),

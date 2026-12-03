@@ -577,6 +577,50 @@ test('malformed metadata input answers 400', async (t) => {
   assert.equal(relationship.status, 404, relationship.text);
 });
 
+test('a deleted choice, column or table leaves the solutions it was in', async (t) => {
+  const state = emptyState();
+  state.tables.solution = [{ ...SOLUTION }];
+  const { store, call } = await start(t, state);
+  const header = { 'MSCRM.SolutionUniqueName': SOLUTION.uniquename };
+  const members = () => [
+    store.state.tables.solutioncomponent.length,
+    (store.state.dataverse.solutionComponents[SOLUTION.uniquename] ?? []).length,
+  ];
+  await createItemTable(call, [], header);
+  const table = members();
+  const note = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
+    SchemaName: 'xx_Note',
+    MaxLength: 100,
+    DisplayName: label('Note'),
+  };
+  const choice = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.OptionSetMetadata',
+    Name: 'xx_free',
+    OptionSetType: 'Picklist',
+    DisplayName: label('Free'),
+    Options: [{ Value: 1, Label: label('One') }],
+  };
+  for (const [path, body, deleted] of [
+    [
+      "/EntityDefinitions(LogicalName='xx_item')/Attributes",
+      note,
+      "/EntityDefinitions(LogicalName='xx_item')/Attributes(LogicalName='xx_note')",
+    ],
+    ['/GlobalOptionSetDefinitions', choice, "/GlobalOptionSetDefinitions(Name='xx_free')"],
+  ]) {
+    const created = await call('POST', path, body, header);
+    assert.equal(created.status, 204, created.text);
+    assert.notDeepEqual(members(), table);
+    const removed = await call('DELETE', deleted);
+    assert.equal(removed.status, 204, removed.text);
+    assert.deepEqual(members(), table, deleted);
+  }
+  assert.equal((await call('POST', "/EntityDefinitions(LogicalName='xx_item')/Attributes", note, header)).status, 204);
+  assert.equal((await call('DELETE', "/EntityDefinitions(LogicalName='xx_item')")).status, 204);
+  assert.deepEqual(members(), [0, 0]);
+});
+
 test('the Default solution and an imported one are visible', async (t) => {
   const first = await start(t, emptyState());
   await createItemTable(first.call, [], { 'MSCRM.SolutionUniqueName': 'Default' });

@@ -38,6 +38,7 @@ import {
   applySolutionPayloads,
   mergeSolutionXml,
   mergeSolutionCustomizationEntries,
+  isDeletedSecurity,
 } from './dataverse-solution-components.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import {
@@ -801,7 +802,8 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const payload = retained.filter(
     (entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name),
   );
-  const stated = [...(source?.roots ?? []), ...importedRoots(retained, roots)];
+  const imported = importedRoots(retained, roots).filter(({ type, id }) => !isDeletedSecurity(state, type, id));
+  const stated = [...(source?.roots ?? []), ...imported];
   // The root attributes, the SolutionManifest members (Publisher members too) and MissingDependencies are as a Dataverse export
   // writes them. MissingDependencies stays empty: no dependency is computed at export (RetrieveMissingDependencies does that).
   const manifest = `${XML_HEAD}<ImportExportXml version="9.2.0.0" SolutionPackageVersion="9.2" languagecode="${DEFAULT_LCID}" generatedBy="Mirage" xmlns:xsi="${XSI}" OrganizationVersion="${ORG_VERSION}" OrganizationSchemaType="Standard" CRMServerServiceabilityVersion="${ORG_VERSION}"><SolutionManifest>${[
