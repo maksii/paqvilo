@@ -65,7 +65,9 @@ export async function openCookies(stored) {
 /** The session file text of `cookies`, or null when Windows cannot encrypt them (reported once): then nothing is saved. */
 export async function sealCookies(cookies) {
   if (process.platform !== 'win32' || !cookies.length) return JSON.stringify(cookies);
-  const sealing = await (sealingKey ??= createKey());
+  // Assigned before the wait, so saves at the same time share one key.
+  sealingKey ??= createKey();
+  const sealing = await sealingKey;
   if (!sealing) return null;
   const records = cookies.map((cookie) => {
     const iv = randomBytes(12);

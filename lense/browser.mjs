@@ -65,7 +65,7 @@ export async function openBrowser(cfg, overrides = {}) {
     );
   appendDebuggerArgs(args, debugPort);
   const cookieOrigins = overrides.cookieOrigins ?? [cfg.origin].filter(Boolean);
-  if (profile.kind !== 'external') prepareCookies(sessionFileFor(profileDir, cookieOrigins));
+  prepareOwnedSession(profile, profileDir, cookieOrigins);
   let context;
   try {
     context = await chromium.launchPersistentContext(profileDir, launchOptions(b, headless, args, guardMs));
@@ -120,6 +120,9 @@ async function selectedProfilePage(browser, context, profileDirectory, guardMs) 
 
 function ensureOwnedProfileDirectory(profile, profileDir) {
   if (profile.kind !== 'external') fs.mkdirSync(profileDir, { recursive: true });
+}
+function prepareOwnedSession(profile, profileDir, cookieOrigins) {
+  if (profile.kind !== 'external') prepareCookies(sessionFileFor(profileDir, cookieOrigins));
 }
 function browserWindowSettings(profile, profileDir, headless) {
   // A headless viewport otherwise becomes the next headed window's saved size.
