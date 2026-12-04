@@ -1351,6 +1351,10 @@ function validateStepCore({ store, data, existing, operation, val }) {
       existing?.sdkmessageprocessingstepid ?? (data.sdkmessageprocessingstepid ??= store.ids.uuid()),
     ).toLowerCase();
   const handler = handlerOf(data, existing);
+  // plugintypeid holds the plug-in type the event handler names, as the solution import writes it.
+  const named = handlerOf(data, null);
+  if (named.id != null && data.plugintypeid == null && data['plugintypeid@odata.bind'] === undefined)
+    data.plugintypeid = rowById(store, 'plugintype', 'plugintypeid', named.id)?.plugintypeid ?? null;
   if (operation === 'create' && data.rank === undefined) data.rank = 1; // the Plug-in Registration Tool sends rank; the default is 1
   // Native accepts a step without a stage (registration round 2); when such a step runs is not captured.
   for (const [column, present] of [
