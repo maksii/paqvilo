@@ -412,6 +412,7 @@ function profileDefaultLocation({ setup, project }) {
     codeApps: () => codeAppRecords,
     projectRoot,
     config: {
+      uploadedAssemblies: options.uploadedAssemblies,
       connections: options.connections,
       secrets: options.secrets,
       providers: options.providers,

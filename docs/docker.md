@@ -68,7 +68,8 @@ and every address Mirage prints works on the host.
   ports. `--sysctl net.ipv4.ip_local_port_range="8800 8899"` keeps them in a range you publish whole; keep it apart
   from your fixed ports and from host programs. Four portals in one container used 16 ports.
 - **Publish on `127.0.0.1` only.** Containers on the same Docker network can reach relayed ports, a development
-  browser's debugging port included; `PAQVILO_CONTAINER_RELAY_PORTS` limits the relay to the ports you list.
+  browser's debugging port included, and every local account and container that reaches Mirage's ports can administer
+  it. `PAQVILO_CONTAINER_RELAY_PORTS` limits the relay to the ports you list.
 - **Host network.** With `--network host` (a Linux host) the runtimes listen on the host's own `127.0.0.1`: open them
   there. Nothing is relayed, so Mirage stays unreachable from other machines, and no port needs publishing.
 - **Two containers** need different fixed ports and different ranges ([several instances](#several-instances)).

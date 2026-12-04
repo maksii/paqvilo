@@ -92,6 +92,19 @@ test(
   },
 );
 
+test('uploadedAssemblies placeholder applies on the Solution-only host too', { skip: CLR_SKIP }, async (t) => {
+  const { step } = await exportedSimulator(t, {
+    sourceDir: undefined,
+    runtime: { kind: 'dataverse-api' },
+    uploadedAssemblies: 'placeholder',
+  });
+  const item = await step();
+  assert.deepEqual(
+    { mode: item.mode, defaultMode: item.defaultMode, source: item.defaultModeSource },
+    { mode: 'placeholder', defaultMode: 'placeholder', source: 'uploadedAssemblies' },
+  );
+});
+
 test('uploadedAssemblies takes clr or placeholder only', async () => {
   await assert.rejects(createSimulator({ uploadedAssemblies: 'disabled', watch: false }), /uploadedAssemblies/);
 });

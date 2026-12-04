@@ -469,8 +469,13 @@ listener carries `csrf`. The standalone host has no `portalToken`.
 
 A browser request carries `Sec-Fetch-Site` or `Origin`. Scripts cannot remove either header, and a script cannot forge
 `Origin`. A request with neither header is programmatic: Node `fetch`, Playwright `context.request`, the CLI, curl and
-the Lense node process. Only browser requests are gated. Programmatic requests get the complete behaviour of the portal
-address: all of `/_sim/api`, `csrf` in status and state, writes with the administration token, and the apps paths.
+the Lense node process. Programmatic requests get the complete behaviour of the portal address: all of `/_sim/api`,
+`csrf` in status and state, writes with the administration token, and the apps paths.
+
+The exception is a request Mirage sends for exported content: a flow's `Http` action, a web hook, a connector, a callback
+or server logic. Administration, apps and setup paths answer it 403 on every listener (`ContentRequestRefused`),
+except a flow's signed callback URL and a pack endpoint on the portal address. Portal pages, the Dataverse API and other
+loopback services answer it as usual.
 
 ### Portal address
 
