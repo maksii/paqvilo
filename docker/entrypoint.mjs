@@ -90,7 +90,10 @@ export function servesRuntimes(argv) {
   // The command and its action, by position: `npm run dev` or `node x.mjs serve` is another program.
   const [command, action] = step.args[0] === 'lense' ? step.args.slice(1) : step.args;
   return (
-    command === 'setup' || command === 'dev' || (command === 'mirage' && ['serve', 'dev', 'setup', 'demo'].includes(action))
+    command === 'setup' ||
+    command === 'dev' ||
+    (command === 'prism' && action === 'dev') ||
+    (command === 'mirage' && ['serve', 'dev', 'setup', 'demo'].includes(action))
   );
 }
 

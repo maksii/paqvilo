@@ -233,7 +233,12 @@ export function refractMethods({ client, approvals }) {
         offset: integer(params.offset, 0),
         limit: integer(params.limit, 100),
       }),
-    'refract/sessions/dialog': (params) => client.sessions.dialog(sessionId(params)),
+    // A tool that is still opening has no session yet; its first dialogs are polled from the start.
+    'refract/sessions/dialog': (params) =>
+      client.sessions.dialog(sessionId(params)).catch((error) => {
+        if (error.code === 'session_not_found') return { dialog: null };
+        throw error;
+      }),
     'refract/sessions/answer': (params) =>
       client.sessions.answer(sessionId(params), guid(params.dialogId, 'dialogId'), params.answer ?? {}),
     'refract/sessions/close': (params) => client.sessions.close(sessionId(params)),

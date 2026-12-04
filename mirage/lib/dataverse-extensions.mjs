@@ -74,6 +74,7 @@ import { EXTENSION as addonGit } from './dataverse-addon-git.mjs';
 import { EXTENSION as addonFeatureControl } from './dataverse-addon-featurecontrol.mjs';
 import { EXTENSION as addonFlows } from './dataverse-addon-flows.mjs';
 import { EXTENSION as addonPva } from './dataverse-addon-pva.mjs';
+import { EXTENSION as entityTable } from './dataverse-entity-table.mjs';
 import { EXTENSION as hierarchy } from './dataverse-hierarchy.mjs';
 import { EXTENSION as sharepointDocuments } from './sharepoint-documents.mjs';
 import { EXTENSION as sharepointDocumentTable } from './sharepoint-document-table.mjs';
@@ -153,6 +154,7 @@ export const EXTENSIONS = [
   { name: 'dataverse-standard', install: installStandard, reset: resetStandard, describe: describeStandard },
   // After the standard tables and their relationships: hierarchical tables are read from the seeded metadata.
   hierarchy,
+  entityTable,
   activityPointer,
   { name: 'dataverse-files', install: installFiles, reset: resetFiles, describe: describeFiles },
   // Directly after the files module: file, image, note and attachment bytes move to the host storage routes (api.providers.storage).

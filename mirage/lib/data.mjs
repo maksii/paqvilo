@@ -3856,6 +3856,8 @@ export class DataStore {
       const scope = requestRowSources.getStore();
       if (scope?.store === this && scope.tables.has(logical)) return scope.tables.get(logical);
     }
+    const computed = this.computedTables?.get(logical);
+    if (computed) return computed();
     const local = own(this.state.tables, logical) ? this.state.tables[logical] : undefined;
     const rows = this.virtualTable(logical)?.rows ?? local ?? [];
     // Elastic tables only: rows past their time to live are hidden from every reader (dataverse-elastic.mjs installs expiryFilter).
@@ -3889,6 +3891,8 @@ export class DataStore {
   }
   /** Site tables are derived from the export; local writes to them aren't simulated. */
   assertWritable(logical) {
+    if (this.computedTables?.has(logical))
+      throw new DataError(`${logical} rows are computed and cannot be written.`, 501, 'NotImplemented');
     if (this.virtualTable(logical))
       throw new DataError(
         `${logical} rows come from the portal export and are read-only locally.`,

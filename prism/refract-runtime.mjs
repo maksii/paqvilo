@@ -151,7 +151,15 @@ export async function startRefract({ refract, data, run, logs, env = {}, timeout
     '0',
   ];
   const child = spawn(program, [...args, '--ready-file', readyFile], {
-    env: { ...daemonEnvironment(process.env), ...env, DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
+    env: {
+      ...daemonEnvironment(process.env),
+      // Plugin Registration may inspect every assembly the person selects; Refract reads it in an isolated process.
+      XRM_BRIDGE_PRT_TRUSTED_FIXTURE_SHA256: '*',
+      // Refract's API has no sign-in of its own: the container relay (docker/loopback-relay.mjs) leaves it out.
+      PAQVILO_CONTAINER_RELAY: 'off',
+      ...env,
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+    },
     stdio: ['pipe', log, log],
     // Detached, so neither a terminal interrupt nor (on Windows) the end of Prism ends the daemon before its clean-up.
     detached: true,

@@ -58,7 +58,7 @@ function imageRecord(text) {
  * The container this process runs in, or null on a host: the engine its marker file names (Docker's /.dockerenv,
  * Podman's /run/.containerenv; Kubernetes sets KUBERNETES_SERVICE_HOST in every container) and the Paqvilo image record.
  */
-export function detectContainer({
+function detectContainer({
   platform = process.platform,
   env = process.env,
   exists = fs.existsSync,

@@ -318,9 +318,9 @@ async function refreshLive() {
 async function watchRuntime() {
   try {
     const response = await fetch('/api/prism/status', { cache: 'no-store' });
-    if (!response.ok) throw new Error(String(response.status));
-    await response.json();
-    if (state.stopped) location.reload();
+    // A restarted Prism does not know this page's cookie: the reloaded page says how to open it.
+    if (response.status === 401 || (response.ok && state.stopped)) location.reload();
+    else if (!response.ok) throw new Error(String(response.status));
   } catch {
     if (state.stopped) return;
     state.stopped = true;
@@ -731,10 +731,11 @@ async function start() {
   await loadConnections();
   if (!activeConnection() && state.connections.length === 1) setActive(state.connections[0].id);
   await render();
-  await restoreSessions();
   setInterval(() => void refreshLive(), 4_000);
   setInterval(() => void watchRuntime(), 10_000);
   globalThis.addEventListener('focus', () => void refreshLive());
+  // Last: a tool that left a dialog open comes back only when the person answers it.
+  await restoreSessions();
 }
 
 try {
