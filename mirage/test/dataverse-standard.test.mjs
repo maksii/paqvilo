@@ -84,7 +84,13 @@ test('global option sets are keyed by Name with labelled options', () => {
     priority.options.map((o) => o.label),
     ['Low', 'Normal', 'High'],
   );
-  assert.equal(sets._organization_enableipbasedstorageaccesssignaturerule.type, 'boolean');
+  assert.equal(sets.metric_type.type, 'boolean');
+  // Learn names a global choice for this column, but a live organization reports IsGlobal false (read 2026-12-04).
+  assert.equal(sets.team_type, undefined);
+  assert.deepEqual(
+    standardFields('team').teamtype.options.map((o) => o.label),
+    ['Owner', 'Access', 'Security Group', 'Office Group'],
+  );
 });
 
 test('relationships of a table are returned in mapping shape, only for existing tables', () => {

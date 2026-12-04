@@ -408,16 +408,35 @@ function addOptionalAttributeFields(attr, type, rows) {
   }
 }
 
+// Learn lists these under GlobalChoiceName, but a live organization reports IsGlobal false for their columns and does not
+// return them from GlobalOptionSetDefinitions (2026-12-04).
+const LOCAL_CHOICES = new Set(
+  `_chat_instancetypecode _chat_isbilled _chat_ismapiprivate _chat_isworkflowcreated _chat_leftvoicemail
+  _chat_prioritycode _chat_statecode _chat_statuscode _deleteditemreference_validforrestore
+  _organization_enableipbasedstorageaccesssignaturerule backgroundoperation_statecode
+  backgroundoperation_statuscode chart_usage email_followuserpreference email_reminderstatus email_remindertype
+  ipbasedstorageaccesssignaturemode mailbox_status metric_trackstretchtarget notification_iconid
+  notification_priority notification_toasttype organization_allowvirtualentitypluginexecutiononnestedpipelines
+  organization_enablequickfindrecordlimit organization_fiscalperiodformat
+  organization_hierarchicalsecuritymodelenabled organization_iscountrycodeselectionenabled
+  organization_isdelegationaccessenabled organization_msteamssettingchangedbyuser organization_powerbifeature
+  organization_usebuiltinrulefordefaultpricelistselection organization_yammeroauthtokenexpired processtrigger_scope
+  reportentity_managedtype rollupfield_isstatefromparent socialinsightsconfiguration_enabled
+  socialinsightsconfiguration_termsaccepted sourcecontrolbranchbonfiguration_statuscode systemuser_deletestate
+  systemuser_isuserlicensed systemuser_isusersynced team_type theme_defaultstatus workflow_throttlingbehaviortype
+  workqueue_queuetype`.split(/s+/),
+);
+
 function addAttributeOptionSet(attr, logical, name, type, column, optionSets, complain) {
   if (!OPTION_TYPES.has(type)) return;
   const local = `${logical}_${name}`;
   const setName = plain(column.rows.GlobalChoiceName) || local;
   const body = choiceBody(type, column, name, complain);
   if (!body) return;
-  const isGlobal = setName !== local;
-  const set = { type, isGlobal, ...body };
+  const shared = setName !== local;
+  const set = { type, isGlobal: shared && !LOCAL_CHOICES.has(setName), ...body };
   attr.optionSetName = setName;
-  if (isGlobal) optionSets[setName] = { name: setName, ...set };
+  if (shared) optionSets[setName] = { name: setName, ...set };
   else attr.optionSet = set;
 }
 

@@ -212,7 +212,7 @@ function addManyToManyRelationships(out, rel, name, exists, pk) {
 export function standardGlobalOptionSets() {
   if (!globalSets) {
     globalSets = {};
-    for (const set of Object.values(loadStandard().optionSets))
+    for (const set of Object.values(loadStandard().optionSets).filter((entry) => entry.isGlobal))
       globalSets[set.name] = {
         name: set.name,
         type: SET_TYPE[set.type] ?? 'picklist',

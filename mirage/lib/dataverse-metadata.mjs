@@ -1377,7 +1377,11 @@ export function createMetadataService({
     // sharepointdocument definition, sharepoint-document-table.mjs) gets no system or generated companion columns.
     if (src.m?.metadataAttributes === 'declared')
       return { [src.idColumn]: { dataverseType: 'primarykey' }, ...src.fields };
-    const defaults = src.isVirtual ? {} : { ...SYSTEM_COLUMNS, ...(src.ownership === 'user' ? OWNER_COLUMNS : {}) };
+    const system = src.isVirtual ? {} : { ...SYSTEM_COLUMNS, ...(src.ownership === 'user' ? OWNER_COLUMNS : {}) };
+    // The standard file lists every column of its tables: backgroundoperation, for one, has no statecode and no owner.
+    const defaults = src.def
+      ? Object.fromEntries(Object.entries(system).filter(([name]) => Object.hasOwn(src.def.attributes, name)))
+      : system;
     const targets = new Map();
     return implicitAttributes(
       src,
@@ -1731,6 +1735,18 @@ export function createMetadataService({
       HasChanged: null,
     };
   };
+  // A Yes/No set is a BooleanOptionSetMetadata: two options and no list, as GlobalOptionSetDefinitions returns it (live read, 2026-12-04).
+  const typedSet = (set) => {
+    if (set.OptionSetType !== 'Boolean') return set;
+    const { Options, ParentOptionSetName: _parent, ...base } = set;
+    const of = (value) => Options.find((item) => item.Value === value) ?? null;
+    return {
+      ...base,
+      '@odata.type': '#Microsoft.Dynamics.CRM.BooleanOptionSetMetadata',
+      TrueOption: of(1),
+      FalseOption: of(0),
+    };
+  };
   const globalSets = () => {
     const written = Object.values(read(globalOptionSets) ?? {});
     const changed = new Set(written.filter((set) => set?.edited).map((set) => set.name.toLowerCase()));
@@ -1742,7 +1758,7 @@ export function createMetadataService({
     const stored = written
       .filter((set) => (set?.Name ?? set?.name) && !names.has(String(set.Name ?? set.name).toLowerCase()))
       .map(storedSetOf);
-    return [...schemaSets, ...stored];
+    return [...schemaSets, ...stored].map(typedSet);
   };
   const globalNamed = (name) =>
     globalSets().find((set) => set.Name.toLowerCase() === String(name).toLowerCase()) ?? null;

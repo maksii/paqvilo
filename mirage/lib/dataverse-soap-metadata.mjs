@@ -6,6 +6,7 @@
 // a string list, so numeric lists compare as text.
 import { DataError } from './data-error.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
+import { standardGlobalOptionSets } from './dataverse-standard.mjs';
 import { DATA_CONTRACTS, ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
 import { NS, decodeValue, encodeValue } from './dataverse-soap-xml.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
@@ -607,6 +608,8 @@ export function metadataRequests(api) {
     schema: api.schema ?? null,
     mappings: () => api.store.state.mappings,
     virtualTables: () => api.store.virtualTables?.() ?? {},
+    globalOptionSets: () => ({ ...standardGlobalOptionSets(), ...api.store.state.dataverse?.globalOptionSets }),
+    deletedChoices: () => api.store.state.dataverse?.deletedChoices ?? [],
   });
 
   const entityNameOf = (p) => {
