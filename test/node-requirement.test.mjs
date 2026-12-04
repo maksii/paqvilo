@@ -7,12 +7,14 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { MINIMUM_NODE } from '../scripts/ensure-dependencies.mjs';
 
 const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
-const OWN_MODULES = ['../lense/', '../mirage/'].map((folder) => new URL(folder, import.meta.url).href);
+const manifestUrl = new URL('../package.json', import.meta.url);
+const OWN_MODULES = ['lense/', 'mirage/'].map((folder) => new URL(folder, manifestUrl).href);
 
 test('the published engines range excludes no Node line a release was published for', async () => {
-  const manifest = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const manifest = JSON.parse(await fs.readFile(manifestUrl, 'utf8'));
   // npm passes over a release whose range excludes the running Node and installs an older one without a warning.
   assert.equal(manifest.engines.node, '>=22');
 });
@@ -49,8 +51,7 @@ registerHooks({
 test('an older Node version is refused with the found and the required version before toolkit modules load', async (t) => {
   const run = await commandOn(t, '24.22.1', true);
   const [text, json] = await Promise.all([run('mirage', 'demo'), run('doctor', '--setup', '--json')]);
-  const message =
-    'Paqvilo requires Node.js 26.13.1 or later in the 26.x line; this is Node.js 24.22.1. Install it from https://nodejs.org/en/download';
+  const message = `Paqvilo requires Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js 24.22.1. Install it from https://nodejs.org/en/download`;
   assert.deepEqual(text, { code: 1, stdout: '', stderr: `paqvilo: ${message}\n` });
   assert.equal(json.code, 1);
   assert.deepEqual(JSON.parse(json.stdout), {
@@ -63,8 +64,7 @@ test('an older Node version is refused with the found and the required version b
 test('a newer major Node version runs the command with one warning on stderr', async (t) => {
   const run = await commandOn(t, '27.0.0', false);
   const [version, json] = await Promise.all([run('--version'), run('not-a-command', '--json')]);
-  const warning =
-    'paqvilo: warning: Paqvilo supports Node.js 26.13.1 or later in the 26.x line; this is Node.js 27.0.0.\n';
+  const warning = `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js 27.0.0.\n`;
   assert.equal(version.code, 0);
   assert.match(version.stdout, /^\d+\.\d+\.\d+\S*\n$/);
   assert.equal(version.stderr, warning);

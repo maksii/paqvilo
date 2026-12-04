@@ -33,7 +33,7 @@ client packages), the NuGet SDK gates and plug-in projects, and the Python requi
   root dependencies, copy `package-lock.json` to `paqvilo-lock.json`; `release:check` fails while they differ.
 - **Node.js.** `package.json` `engines` only tells npm where it may install the package. npm passes over a release whose
   range excludes the running Node and installs an older one without a warning, so the range stays broad and the
-  `paqvilo` command checks `MINIMUM_NODE` when it starts.
+  `paqvilo` command checks `MINIMUM_NODE` when it starts (`bin/paqvilo.mjs` holds an equal copy).
 - **`npm pack --json`.** npm 12 returns a map keyed by package name; the shared packaging reader also accepts the older
   array and rejects several or non-local archives. Release checks, cache preparation and package smoke use it.
 - **Audit.** `npm run audit:dependencies` (`scripts/audit-dependencies.mjs`; takes no options besides `--help`) audits

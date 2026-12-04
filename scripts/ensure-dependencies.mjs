@@ -13,12 +13,6 @@ const publishedLock = (root) => {
   return fs.existsSync(snapshot) ? snapshot : path.join(root, 'npm-shrinkwrap.json');
 };
 export const MINIMUM_NODE = '26.13.1';
-/** Whether a Node version meets the documented requirement: MINIMUM_NODE or later in the 26.x line. */
-export function nodeSupported(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
-  const parts = match?.slice(1).map(Number);
-  return Boolean(parts?.[0] === 26 && (parts[1] > 13 || (parts[1] === 13 && parts[2] >= 1)));
-}
 // Match the one-command Git hang guard used by lense/git.mjs. This bootstrap
 // stays built-in-only so readiness also works before toolkit dependencies exist.
 export const GIT_PREREQUISITE_HANG_GUARD_MS = 120_000;
@@ -237,11 +231,13 @@ export async function prerequisiteReadiness({
   signal,
 } = {}) {
   signal?.throwIfAborted();
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(nodeVersion);
+  const parts = match?.slice(1).map(Number);
   const node = {
     version: nodeVersion,
     minimumMajor: 26,
     minimumVersion: MINIMUM_NODE,
-    ready: nodeSupported(nodeVersion),
+    ready: Boolean(parts?.[0] === 26 && (parts[1] > 13 || (parts[1] === 13 && parts[2] >= 1))),
   };
   const result = await probeGit({ signal });
   signal?.throwIfAborted();

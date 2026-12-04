@@ -2,11 +2,12 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
-import { MINIMUM_NODE, nodeSupported } from '../scripts/ensure-dependencies.mjs';
 
 // npm installs the toolkit on other Node versions too (package.json engines), so the requirement is checked here. The
 // toolkit's own modules are imported after it: an older Node may be unable to load them.
-// A newer major version only gets a warning.
+// A newer major version only gets a warning. The minimum equals MINIMUM_NODE in scripts/ensure-dependencies.mjs, which is
+// not imported because help loads declarative modules only.
+const MINIMUM_NODE = '26.13.1';
 if (process.versions.node.localeCompare(MINIMUM_NODE, 'en', { numeric: true }) < 0) {
   const message = `Paqvilo requires Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}. Install it from https://nodejs.org/en/download`;
   if (process.argv.includes('--json'))
@@ -17,7 +18,7 @@ if (process.versions.node.localeCompare(MINIMUM_NODE, 'en', { numeric: true }) <
   else fs.writeSync(2, `paqvilo: ${message}\n`);
   process.exit(1);
 }
-if (!nodeSupported(process.versions.node))
+if (!process.versions.node.startsWith('26.'))
   console.error(
     `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
   );
