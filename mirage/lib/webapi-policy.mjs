@@ -1,6 +1,6 @@
-import { parseFetchXml, DataError } from './data.mjs';
+import { assertRelatedRecords, parseFetchXml, DataError } from './data.mjs';
 import { portalField } from './importer.mjs';
-import { planFetch } from './fetchxml-engine.mjs';
+import { planFetch, SEMI_JOIN_TYPES } from './fetchxml-engine.mjs';
 import {
   fieldKind,
   GUID_PATTERN,
@@ -248,17 +248,18 @@ function assertActivityList(fields, mapping, portal, inherited, { fromView }) {
 // passed its own check).
 function assertActivityColumns(fields, mapping, portal, inherited) {
   if (!fields.length || !inherited) return;
-  if (!namesTableColumn(fields, mapping, portal, inherited))
-    denied(
-      `Attribute All Columns in table ${mapping.logicalName} is not enabled for Web Api.`,
-      'WebApiFieldNotEnabled',
-      403,
-      {
-        attribute: 'All Columns',
-        table: mapping.logicalName,
-      },
-    );
+  if (!namesTableColumn(fields, mapping, portal, inherited)) allColumnsDenied(mapping);
 }
+const allColumnsDenied = (mapping) =>
+  denied(
+    `Attribute All Columns in table ${mapping.logicalName} is not enabled for Web Api.`,
+    'WebApiFieldNotEnabled',
+    403,
+    {
+      attribute: 'All Columns',
+      table: mapping.logicalName,
+    },
+  );
 
 const listedNames = (value) =>
   String(value ?? '')
@@ -341,8 +342,15 @@ export function webApiPolicy(portal, store, entity) {
             .split(',')
             .filter(Boolean)
             .map(Number);
+  // Every cell of every row asks, so each column's answer is resolved once.
+  const columnAnswers = new Map();
   const columnAllowed = (name, operation) => {
     if (!profiles.length || (name === mapping.idColumn && operation === 'read')) return true;
+    const key = `${operation}:${name}`;
+    if (!columnAnswers.has(key)) columnAnswers.set(key, columnPermitted(name, operation));
+    return columnAnswers.get(key);
+  };
+  const columnPermitted = (name, operation) => {
     const physical = mapping.relationships?.[name]?.from ?? (/^_.*_value$/.test(name) ? name.slice(1, -6) : name);
     return profiles.some((profile) => {
       const permissions = (portal.records ?? []).filter(
@@ -544,7 +552,10 @@ export function webApiPolicy(portal, store, entity) {
   const query = (params, inheritedAliases) => {
     const aliases =
       inheritedAliases ?? Object.fromEntries([...params.entries()].filter(([key]) => key.startsWith('@')));
-    const selection = (params.get('$select') ?? '')
+    const select = params.get('$select') ?? '';
+    // Blank, not empty: hosted demo portal, 2026-12-03 (?$select=%20 answered this 403).
+    if (select && !select.trim()) allColumnsDenied(mapping);
+    const selection = select
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
@@ -677,6 +688,7 @@ export function webApiPolicy(portal, store, entity) {
     const dateDefinition = definitionOf(column) ?? store.fieldDefinition(mapping.logicalName, column);
     assertWriteDateValue(column, value, dateDefinition);
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object') {
+      assertRelatedRecords(mapping, column, rel, value);
       const target = webApiPolicy(portal, store, rel.entity);
       for (const row of Array.isArray(value) ? value : [value]) target.assertWrite(row, operation);
     }
@@ -730,6 +742,11 @@ export function webApiPolicy(portal, store, entity) {
     }
     return result;
   };
+  const relatedPolicies = new Map();
+  const relatedPolicy = (table) => {
+    if (!relatedPolicies.has(table)) relatedPolicies.set(table, webApiPolicy(portal, store, table));
+    return relatedPolicies.get(table);
+  };
   const project = (row, allowedColumn) => {
     if (Array.isArray(row)) return row.map((item) => project(item, allowedColumn));
     if (!row || typeof row !== 'object') return row;
@@ -744,12 +761,11 @@ export function webApiPolicy(portal, store, entity) {
       const rel = relation(column);
       // An expanded collection-valued navigation is projected by its own table.
       if (rel && rel.many !== false && name === column && value && typeof value === 'object' && !reserved(column)) {
-        result[name] = webApiPolicy(portal, store, rel.entity).project(value);
+        result[name] = relatedPolicy(rel.entity).project(value);
         continue;
       }
       if (!allowedColumn(column)) continue;
-      result[name] =
-        rel && value && typeof value === 'object' ? webApiPolicy(portal, store, rel.entity).project(value) : value;
+      result[name] = rel && value && typeof value === 'object' ? relatedPolicy(rel.entity).project(value) : value;
     }
     return result;
   };
@@ -861,10 +877,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   };
   function walkEntityChildren(node, policy) {
     for (const child of node.children) {
-      if (child.name === 'attribute') {
-        policy.assertFetch(child.attrs.name);
-        if (child.attrs.alias) attributeAliases.add(child.attrs.alias);
-      }
+      if (child.name === 'attribute') policy.assertFetch(child.attrs.name);
       if (['condition', 'order'].includes(child.name) && child.attrs.attribute) assertCondition(child, policy);
       walk(child, policy);
     }
@@ -896,15 +909,30 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
     walkOtherChildren(node, parent);
   }
   walk(root, null);
+  // The evaluator returns no column of a semi-join link, so an alias there admits none.
+  const admitReturnedAliases = (node) => {
+    for (const child of node.children) {
+      if (child.name === 'attribute' && child.attrs.alias) attributeAliases.add(child.attrs.alias);
+      if (child.name === 'link-entity' && !SEMI_JOIN_TYPES.has(child.attrs['link-type'])) admitReturnedAliases(child);
+    }
+  };
+  admitReturnedAliases(plan.root);
   const policy = webApiPolicy(portal, store, rootEntity);
-  return (row) => {
+  // `info` (the columns the evaluator answered with) names the link of a column returned without its link alias, as
+  // matchfirstrowusingcrossapply does.
+  return (row, info) => {
     const out = policy.projectFetch(row);
+    const linked = (key) => {
+      const column = info?.columns.find((item) => item.key === key);
+      if (column?.alias == null || column.aliased) return false;
+      return aliases.get(column.alias)?.allowedFetch(column.attribute) === true;
+    };
     for (const [name, value] of Object.entries(row)) {
       const clean = name.split('@')[0],
         dot = clean.indexOf('.');
       if (
         (dot > 0 && aliases.get(clean.slice(0, dot))?.allowedFetch(clean.slice(dot + 1))) ||
-        (dot < 0 && attributeAliases.has(clean))
+        (dot < 0 && (attributeAliases.has(clean) || linked(clean)))
       )
         out[name] = value;
     }

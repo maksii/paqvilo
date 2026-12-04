@@ -8,6 +8,15 @@
 // modelled as a per-site observation naming an IANA zone, or "runtime" for the zone this local runtime is configured for.
 // DateOnly and TimeZoneIndependent columns keep their own (zone-free) evaluation.
 
+// A time zone offset is minutes east of UTC: a number, or a function of the UTC instant for a zone with daylight saving
+// time (zoneOffsetFunction).
+export const offsetAt = (offset, ms) => (typeof offset === 'function' ? offset(ms) : offset);
+// The UTC instant of a local wall-clock time (ms of the wall clock read as UTC).
+export const wallToUtc = (wall, offset) => {
+  if (typeof offset !== 'function') return wall - offset * 60000;
+  return wall - offset(wall - offset(wall) * 60000) * 60000;
+};
+
 const formatters = new Map();
 const formatterOf = (zone) => {
   if (!formatters.has(zone))

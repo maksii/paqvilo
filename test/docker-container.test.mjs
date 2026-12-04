@@ -7,8 +7,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import {
   containerAddresses,
+  hostNetwork,
   loopbackListenerPorts,
   portFilter,
   startLoopbackRelay,
@@ -22,7 +24,9 @@ import {
   stopArguments,
 } from '../docker/entrypoint.mjs';
 import { answers, health, socketOwners } from '../docker/healthcheck.mjs';
+import { isForeignHost } from '../lense/process-identity.mjs';
 import { branchSlug, imageTags, VARIANTS } from '../scripts/docker-image.mjs';
+import { tempDirSync } from './fixture.mjs';
 
 // An invented /proc/net/tcp table: header, then local address, remote address and state columns.
 const procTable = (...rows) =>
@@ -239,6 +243,63 @@ test('the relay publishes only listeners of processes inside the container', asy
   assert.equal(asked, scans, 'known listeners are not looked up again');
 });
 
+// @test-kind security: with --network host a relay would publish Mirage, which answers loopback only, on the machine's network addresses.
+test('the machine network is told from a container network', () => {
+  const at = (files, interfaces) =>
+    hostNetwork({ exists: (file) => files.includes(file), interfaces: () => interfaces });
+  // Linux has this setting only in its first network namespace.
+  assert.equal(at(['/proc/sys/net/core/netdev_max_backlog'], ['lo']), true);
+  // Docker Desktop's engine runs in another namespace, which has the engine's bridges.
+  assert.equal(at(['/sys/class/net/docker0/bridge'], ['docker0', 'eth0', 'lo']), true);
+  assert.equal(at([], ['eth0', 'lo']), false);
+  const unreadable = () => {
+    throw new Error('no /sys');
+  };
+  assert.equal(hostNetwork({ exists: () => false, interfaces: unreadable }), false);
+});
+
+test('listeners are known without a relay address or an accepted port, and closing reports the ones left', async () => {
+  let rows = [['0100007F:2253', '0A']];
+  const relay = startLoopbackRelay({
+    readTable: async () => procTable(...rows),
+    bindHosts: [],
+    owners: async () => new Map([['1000', '42']]),
+    accept: () => false,
+    intervalMs: 10,
+  });
+  await relay.started;
+  assert.equal(relay.ports().size, 0);
+  assert.deepEqual([...relay.listening()], [8787], 'a supervised runtime counts although nothing relays it');
+  assert.deepEqual(await relay.close(), [8787]);
+  rows = [];
+  const ended = startLoopbackRelay({ readTable: async () => procTable(...rows), bindHosts: [], intervalMs: 10 });
+  await ended.started;
+  assert.deepEqual(await ended.close(), []);
+});
+
+// @test-kind contract: a killed container's records are stale only once the kernel shows that its lease is free.
+test('another container has ended exactly when its lease file exists and nobody holds it', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-leases-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const leasesFile = path.join(root, 'leases');
+  const leases = path.join(root, 'containers');
+  fs.mkdirSync(leases);
+  fs.writeFileSync(path.join(leases, 'a0f63feffea3.lock'), '');
+  let free = true;
+  const ended = (host, options) =>
+    !isForeignHost(host, 'linux/this-container', { platform: 'linux', leasesFile, free: () => free, ...options });
+  assert.equal(ended('linux/a0f63feffea3'), false, 'outside the image nothing is known');
+  fs.writeFileSync(leasesFile, `${leases}\n`);
+  assert.equal(ended('linux/a0f63feffea3'), true);
+  free = false;
+  assert.equal(ended('linux/a0f63feffea3'), false, 'a running container holds its lease');
+  free = true;
+  assert.equal(ended('linux/b1f63feffea3'), false, 'no lease file: an older image, or another machine');
+  assert.equal(ended('win32/a0f63feffea3'), false);
+  assert.equal(ended('linux/../containers/a0f63feffea3'), false);
+  assert.equal(ended('linux/a0f63feffea3', { platform: 'win32' }), false);
+});
+
 test('container arguments choose the demo, a Paqvilo command, a supervised start or a program', () => {
   for (const argv of [
     ['paqvilo', 'mirage', 'start', '--config', 'c.yml'],
@@ -338,7 +399,7 @@ test('a project node_modules on the project device is reported, never written', 
 
   // A link to the container toolkit is the toolkit itself.
   fs.rmSync(path.join(project, 'node_modules', 'paqvilo'), { recursive: true });
-  fs.symlinkSync(toolkit, path.join(project, 'node_modules', 'paqvilo'), 'dir');
+  fs.symlinkSync(toolkit, path.join(project, 'node_modules', 'paqvilo'), 'junction');
   assert.equal(shadowedToolkit(project, toolkit), null);
 });
 
@@ -428,6 +489,15 @@ test('a serving container is healthy when its listeners accept and each runtime 
     message: 'no HTTP answer from the runtime on 8800',
   });
   assert.equal((await health(['demo'], { ...options, accept: (port) => port !== 8800 })).healthy, true);
+  // On the machine's own network, the machine's other services are not this container's.
+  assert.equal((await health(['demo'], { ...options, owners: async () => new Map([['1000', '30']]) })).healthy, false);
+  assert.deepEqual(
+    await health(['demo'], { ...options, owners: async () => new Map([['1000', '30']]), shared: true }),
+    {
+      healthy: true,
+      message: '1 runtime process(es) answering; listening on 8787',
+    },
+  );
   // Portals of a catalogue start in parallel: answering listeners are not enough until `mirage start` has returned.
   assert.deepEqual(await health(['mirage', 'start'], { ...options, ready: async () => false }), {
     healthy: false,
@@ -466,12 +536,13 @@ test('socket owners come from the processes descriptor links', async (t) => {
   t.after(() => fs.rmSync(proc, { recursive: true, force: true }));
   for (const [pid, links] of Object.entries({ 30: ['socket:[1000]', 'pipe:[7]'], 41: ['socket:[1002]'] })) {
     fs.mkdirSync(path.join(proc, pid, 'fd'), { recursive: true });
-    links.forEach((target, index) => fs.symlinkSync(target, path.join(proc, pid, 'fd', String(index))));
+    // Descriptor links as files: Windows refuses symbolic links to an account without that privilege.
+    links.forEach((target, index) => fs.writeFileSync(path.join(proc, pid, 'fd', String(index)), target));
   }
   fs.mkdirSync(path.join(proc, 'self'));
   fs.mkdirSync(path.join(proc, '52')); // a process whose descriptors cannot be read
   assert.deepEqual(
-    await socketOwners(proc),
+    await socketOwners(proc, { readlink: (file) => fs.promises.readFile(file, 'utf8') }),
     new Map([
       ['1000', '30'],
       ['1002', '41'],
@@ -538,3 +609,48 @@ test('the build context admits every packed file, the container scripts and noth
   for (const excluded of ['**/node_modules', '**/.paqvilo', '**/.env', '**/.env.*', '**/paqvilo.config.local.yml'])
     assert.ok(rules.indexOf(excluded) > lastAdmitted, excluded);
 });
+
+test(
+  'the image smoke test removes its container when Docker cannot start it',
+  { skip: process.platform === 'win32' && 'the stand-in docker command is a POSIX script' },
+  (t) => {
+    const bin = tempDirSync('paqvilo-docker-smoke-');
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const calls = path.join(bin, 'calls');
+    const image = {
+      Config: {
+        User: 'node',
+        Entrypoint: ['tini'],
+        Healthcheck: { Test: ['healthcheck.mjs'] },
+        ExposedPorts: { '8787/tcp': {} },
+        Labels: { 'org.opencontainers.image.source': 'https://github.com/invented/invented' },
+        Env: [],
+      },
+    };
+    // Starts every short command; refuses the demo container as Docker does when a published port is taken.
+    const script = `#!/bin/sh
+echo "$*" >> '${calls}'
+case "$*" in
+  'image inspect'*) echo '${JSON.stringify([image])}' ;;
+  *--version) echo 1.2.3 ;;
+  *'touch /workspace'*) exit 1 ;;
+  'run -d'*) echo 'ports are not available' >&2; exit 125 ;;
+esac
+`;
+    fs.writeFileSync(path.join(bin, 'docker'), script, { mode: 0o755 });
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/docker-smoke.mjs', '--image', 'invented', '--variant', 'slim', '--version', '1.2.3'],
+      {
+        cwd: path.resolve(import.meta.dirname, '..'),
+        env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /ports are not available/);
+    const commands = fs.readFileSync(calls, 'utf8').split('\n');
+    const name = /--name (\S+)/.exec(commands.find((command) => command.startsWith('run -d')))[1];
+    assert.ok(commands.includes(`rm -f ${name}`), commands.join('\n'));
+  },
+);

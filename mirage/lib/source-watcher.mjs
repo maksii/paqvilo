@@ -3,12 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
+import { watchOptions } from '../../lense/watch-options.mjs';
 
 /** Windows directory notifications are recursive in the OS. Avoid installing
  * one watcher per exported directory; retain chokidar on other platforms and
  * when a native root cannot be watched (including not-yet-created roots). */
 export function watchSources(roots, options = {}) {
-  if (process.platform !== 'win32') return chokidar.watch(roots, options);
+  if (process.platform !== 'win32') return chokidar.watch(roots, watchOptions(roots, options));
   const events = new EventEmitter(),
     monitors = new Map(),
     pending = new Map(),

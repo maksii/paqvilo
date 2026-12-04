@@ -275,6 +275,14 @@ export async function sourceOrganizationExtensions({
     portalOrigin,
   });
   const list = [...base, customApiExtension, plugin, workflow, addonHandlerExtension(addonHandlers)];
+  // Refuses custom API and duplicate rule sources that refresh() could not read; registers nothing.
+  Object.defineProperty(list, 'check', {
+    enumerable: false,
+    value: (candidates = []) => {
+      readSolutionCustomApis(candidates);
+      readSolutionDuplicateRules(candidates);
+    },
+  });
   Object.defineProperty(list, 'refresh', {
     enumerable: false,
     /** Re-registers the source modules from the current sources; null before install. A failure leaves the previous registrations. */
@@ -282,11 +290,18 @@ export async function sourceOrganizationExtensions({
       if (!installedApi) return null;
       const api = installedApi,
         next = await read();
-      const changes = await api.store.transact(() => ({
-        ...seedRows(api, next.rows),
-        ...plugin.sync(api),
-        ...workflow.sync(api, next.facts),
-      }));
+      const previous = sources;
+      const changes = await api.store.transact(() => {
+        // A caller's transaction can still fail after this one: what a later reset installs then follows the restored rows.
+        api.store.onRollback(() => {
+          sources = previous;
+          workflow.index(api);
+          prepareCustomApiRuntimes(api).catch((error) =>
+            diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', message: error.message }),
+          );
+        });
+        return { ...seedRows(api, next.rows), ...plugin.sync(api), ...workflow.sync(api, next.facts) };
+      });
       sources = next;
       syncCustomApis();
       await prepareCustomApiRuntimes(api, { refresh: true });

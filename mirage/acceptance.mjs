@@ -8,7 +8,7 @@ import { navigationCommitBudget } from './lib/navigation-budget.mjs';
 import net from 'node:net';
 import path from 'node:path';
 import { parseToolArgs } from './tool-options.mjs';
-import { assertToolOptions } from './tool-registry.mjs';
+import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createCapabilityRegistry } from './lib/capability-registry.mjs';
 import { chromium } from 'playwright-core';
 import { BROWSER_HANG_GUARD_MS, windowsLaunchOptions } from './lib/browser-launch.mjs';
@@ -29,6 +29,7 @@ import {
   observeQuickViewCompatibility,
   observedQuickViewDocument,
   quickViewRefreshCaller,
+  responseTimingKey,
   reconcileQuickViewReplacement,
 } from './lib/quick-view-replacements.mjs';
 import { observeReadAborts, oneProofPerRecord, reconcileIntentionalReadAbort } from './lib/intentional-abort.mjs';
@@ -639,11 +640,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             ([name]) => name.toLowerCase() === 'x-sim-parent-trace',
           )?.[1],
         };
-        Object.defineProperties(record, {
-          startedWallTime: { value: event.wallTime },
-          quickViewScriptId: {
-            value: !isLive && event.type === 'Document' ? quickViewRefreshCaller(event.initiator, origin) : null,
-          },
+        Object.defineProperty(record, 'quickViewScriptId', {
+          value: !isLive && event.type === 'Document' ? quickViewRefreshCaller(event.initiator, origin) : null,
         });
         cdpRecords.set(event.requestId, record);
       });
@@ -662,8 +660,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           record.status = event.response.status;
           record.mimeType = event.response.mimeType;
           if (!isLive && event.type === 'Document' && localQuickViewUrl(record.path, origin))
-            record.responseStartTime =
-              ((timing ? timing.requestTime - record.startedTimestamp : 0) + record.startedWallTime) * 1000;
+            record.responseTiming = responseTimingKey(timing?.sendStart, timing?.receiveHeadersEnd);
           record.serverTraceId = Object.entries(event.response.headers ?? {}).find(
             ([name]) => name.toLowerCase() === 'x-sim-trace-id',
           )?.[1];
@@ -759,7 +756,12 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           record.status = response.status();
           if (!isLive && record.type === 'document' && localQuickViewUrl(record.path, origin))
             Object.defineProperties(record, {
-              responseStartTime: { get: () => response.request().timing().startTime },
+              responseTiming: {
+                value: responseTimingKey(
+                  response.request().timing().requestStart,
+                  response.request().timing().responseStart,
+                ),
+              },
               serverTraceId: { value: response.headers()['x-sim-trace-id'] },
             });
         }
@@ -1455,7 +1457,7 @@ export const __testing = {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    const values = parseToolArgs('acceptance', process.argv.slice(2));
+    const values = parseToolArgs('acceptance', toolArguments('acceptance'));
     assertToolOptions('acceptance', values, ['local', 'origin', 'cdp']);
     const flows = await readJsonOption('plan', values.plan);
     const result = await runAcceptance({

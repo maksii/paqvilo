@@ -9,8 +9,9 @@ the command does not list is refused (exit 1) with a pointer to that command's h
 
 Requirements: Node `^26.13.1`, and PAC with an authenticated administrator for the initial app registration. Later
 metadata operations use the application's own client credentials without switching the active PAC profile. Only the
-public Microsoft cloud is supported. Windows connections use DPAPI CurrentUser; other hosts use an environment-secret
-reference. Tokens stay in memory. Never commit connections, registration recovery files, real exports or journals.
+public Microsoft cloud is supported. Windows connections use DPAPI CurrentUser and macOS connections the Keychain; other
+hosts use an environment-secret reference. Tokens stay in memory. Never commit connections, registration recovery files,
+real exports or journals.
 
 ## Application and connection
 
@@ -51,13 +52,14 @@ paqvilo dataverse connect --registration .paqvilo/dataverse/connection.json.regi
 The secret file holds the value alone, a JSON object (`clientId`, `tenantId`, `value`, `secretId`, optional
 `expiration`), labelled lines, or a two-line CSV with those headers. Identity fields are validated and must match the
 registration; when the registration lacks the tenant ID, as after a partial PAC run, supply `tenantId` in the file.
-`connect` authenticates, verifies the organization, records the application user's roles, saves the DPAPI-protected
-secret and, with `--consume-secret-file`, deletes the plaintext file after saving. `secretId` is metadata; credential
-expiry is unknown unless supplied.
+`connect` authenticates, verifies the organization, records the application user's roles, saves the protected secret
+and, with `--consume-secret-file`, deletes the plaintext file after saving. `secretId` is metadata; credential expiry is
+unknown unless supplied.
 
-`register` and `connect` refuse connection, registration and secret files outside an ignored `.paqvilo/` directory.
-DPAPI ciphertext works only for the Windows user and machine that wrote it. For another runner, write a private
-connection with `schemaVersion: 1`, `environmentUrl`, `tenantId`, `clientId`, optional `organisationId`,
+`register` and `connect` refuse connection, registration and secret files outside an ignored `.paqvilo/` directory. A
+stored secret works only for the user and machine that wrote it: DPAPI on Windows, on macOS a key in your default
+keychain (item `Paqvilo`), which must be unlocked. For another runner, write a private connection with
+`schemaVersion: 1`, `environmentUrl`, `tenantId`, `clientId`, optional `organisationId`,
 `credentialSource: "environment"` and `secretEnvironmentVariable: "PROJECT_DATAVERSE_SECRET"`, and inject that variable
 from the runner's secret store. Never put a secret in committed JSON or arguments.
 
@@ -66,9 +68,9 @@ confined to the configured HTTPS organization and redirects disabled, so a conne
 elsewhere.
 
 `saveProtectedState(file, value, { purpose, exclusive })` and `loadProtectedState(file, { purpose })` store
-caller-generated credentials as JSON encrypted with DPAPI CurrentUser under ignored `.paqvilo/`, with atomic fsynced
-writes. Creation is exclusive by default (`exclusive: false` replaces); the purpose label is checked inside and outside
-the ciphertext. Save returns metadata only; load decrypts into memory. There is no fallback on non-Windows platforms,
+caller-generated credentials as JSON encrypted for the current user (DPAPI, macOS Keychain) under ignored `.paqvilo/`,
+with atomic fsynced writes. Creation is exclusive by default (`exclusive: false` replaces); the purpose label is checked
+inside and outside the ciphertext. Save returns metadata only; load decrypts into memory. There is no fallback on Linux,
 and these functions create no identities.
 
 ## Manifest and execution

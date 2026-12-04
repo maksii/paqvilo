@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { isEntryPoint } from '../../lense/entry-point.mjs';
 
 const toolkitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const sourceRoots = [
@@ -261,7 +262,7 @@ export function githubScope(event, eventName, env = process.env, root = toolkitR
   return classifyChanges(diff.stdout.split('\0').filter(Boolean), { root });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   const scope = githubScope(event, process.env.GITHUB_EVENT_NAME, process.env, process.cwd());
   const suites = suitesForScope(scope);

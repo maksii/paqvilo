@@ -23,7 +23,8 @@ actions and saved results against an explicitly registered dataset.
   [duplicate-name issue across form types](https://learn.microsoft.com/en-us/power-pages/known-issues), so the hosted
   choice can differ when names collide.
 - **Labels.** The selected metadata LCID applies to form names, field labels, tabs, sections, nested quick forms and the
-  label fallback after tab-name matching; without a label in that LCID the first exported label is used.
+  label fallback after tab-name matching; without a label in that LCID the first exported label is used. A quick view
+  document uses the language of its host page.
 - **Inline Bootstrap 3 forms.** An authored `{% webform %}` lays out stacked progress and form content at the
   enclosing template's inset. Page-attached forms and side progress columns use the Bootstrap grid row. A stock
   display-only lookup from FormXml in an inline basic edit form renders a read-only name box with no picker launcher
@@ -126,7 +127,8 @@ takes its marks from the locale data (uncaptured).
   responses carry `Content-Type: text/html; charset=utf-8`. Check the resulting page and saved record, not only the
   submit response.
 - **Validation and write errors.** Required, format, range and length errors re-render the form as HTML with HTTP
-  status 200. The summary renders as the hosted site renders it: focusable (`tabindex="0"`), its header
+  status 200. The posted values win over the column defaults and prepopulated values, and a lookup keeps its posted name
+  and table. The summary renders as the hosted site renders it: focusable (`tabindex="0"`), its header
   `role="none"` and its list `role="presentation"`, each item linking to its field (`referencecontrolid`). A failed atomic basic-form write also re-renders with escaped posted values and
   `#MessagePanel.alert-danger`; the original error stays in diagnostics. CSRF failures, malformed or forged controls,
   inaccessible pages and errors before the write keep their error status. The JSON endpoint keeps its status and the
@@ -408,6 +410,9 @@ later one; a Rewrite page renders no tag from its copy and keeps its attached ba
   missing next step cannot become success and a repeated condition chain cannot become a load step. Direct references
   are checked before writes; branch checks use the saved row inside the provider's write unit, before session and
   history updates, so a failed check rolls back (a provider without transactions may already have committed).
+- The progress indicator and the Previous button follow the path that leads to the rendered step, the step a condition
+  leads to otherwise included. A `stepid` that names a Condition step renders the first step, as an unknown one does
+  (`ADVANCEDFORM_STEP_UNRESOLVED`).
 - The forward path rejects an already visited load step. Previous opens an earlier step and allows a new forward path
   from it. Each condition can read its named earlier step, query record, current contact, or associated contact
   record. The preceding step provides the default record.

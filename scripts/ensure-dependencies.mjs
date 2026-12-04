@@ -12,7 +12,7 @@ const publishedLock = (root) => {
   const snapshot = path.join(root, 'paqvilo-lock.json');
   return fs.existsSync(snapshot) ? snapshot : path.join(root, 'npm-shrinkwrap.json');
 };
-const MINIMUM_NODE = '26.13.1';
+export const MINIMUM_NODE = '26.13.1';
 // Match the one-command Git hang guard used by lense/git.mjs. This bootstrap
 // stays built-in-only so readiness also works before toolkit dependencies exist.
 export const GIT_PREREQUISITE_HANG_GUARD_MS = 120_000;

@@ -13,6 +13,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { DataError } from './data-error.mjs';
+import { ROUTE_KEY } from './dataverse-url.mjs';
 import { parseEntityReference, parseKeySegment } from './data.mjs';
 import {
   parseXmlDocument,
@@ -59,9 +60,8 @@ function pagingKey(store) {
 }
 
 const WEBAPI_COUNT_LIMIT = 5000;
-const KEY = "((?:'(?:[^']|'')*'|[^()'/])*)";
 const ROUTE = new RegExp(
-  String.raw`^([A-Za-z_]\w*)(?:\(${KEY}\))?(?:/([A-Za-z_]\w*|\$count)(?:\(${KEY}\))?)?(?:/(\$ref|\$value|\$count))?$`,
+  String.raw`^([A-Za-z_]\w*)(?:\(${ROUTE_KEY}\))?(?:/([A-Za-z_]\w*|\$count)(?:\(${ROUTE_KEY}\))?)?(?:/(\$ref|\$value|\$count))?$`,
 );
 const WRITE_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 const UNSUPPORTED_OPTIONS = new Set(['$skip', '$search', '$compute', 'savedQuery', 'userQuery']);
@@ -719,9 +719,10 @@ export async function handleWebApi(req, res, url, deps) {
 // observed.webApiReadCache { seconds }: a site observed serving repeated identical successful GETs from a cache without
 // calling a provider (hosted session F1 follow-up 2026-11-27, runs a and b: for at least 3 min 15 s and under 6 min 55 s;
 // errors were not cached; a changed query was read afresh). The evidence does not establish the key, so Mirage keys it
-// conservatively: the visitor (identity, roles, web role ids), the exact request (path, query, Prefer and Accept) and the
-// local data revision, so a local write, a permission change or another visitor reads afresh. Only 200 JSON answers are
-// kept; a conditional request is never answered from it. Off unless observed.
+// conservatively: the visitor (identity, roles, web role ids), the exact request (path, query, Prefer, Accept and the code
+// component header, which changes what the path names) and the local data revision, so a local write, a permission change
+// or another visitor reads afresh. Only 200 JSON answers are kept; a conditional request is never answered from it. Off
+// unless observed.
 const readCaches = new WeakMap();
 const READ_CACHE_LIMIT = 500;
 function readCache(req, url, deps) {
@@ -741,6 +742,7 @@ function readCache(req, url, deps) {
     query: url.search,
     prefer: req.headers.prefer ?? null,
     accept: req.headers.accept ?? null,
+    component: req.headers['pcf-entity-logical-name'] ?? null,
     revision: String(store.dataRevision()),
   });
   const now = Number(store.clock?.now?.() ?? Date.now());
@@ -1384,6 +1386,14 @@ function configurationTable(store, set) {
   return null;
 }
 
+// An empty $select counts as no $select (hosted demo portal, 2026-12-03: 200 with the same columns as without it).
+function withoutEmptySelect(url) {
+  if (url.searchParams.get('$select') !== '') return url;
+  const read = new URL(url);
+  read.searchParams.delete('$select');
+  return read;
+}
+
 function requestContext(req, res, url, deps, target, method) {
   const { store } = deps;
   const configuration = configurationTable(store, target.set);
@@ -1416,7 +1426,7 @@ function requestContext(req, res, url, deps, target, method) {
   return {
     req,
     res,
-    url,
+    url: withoutEmptySelect(url),
     deps: { ...deps, json: responseWriter(req, target, deps) },
     store,
     target,
@@ -1946,7 +1956,7 @@ async function getFetch(t) {
   body['@Microsoft.Dynamics.CRM.globalmetadataversion'] = globalMetadataVersion(store);
   addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, store);
   body.value = fetched.entities.map((row) =>
-    project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true })),
+    project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info),
   );
   return send(t, 200, body);
 }

@@ -359,6 +359,22 @@ function prioritizeUrlClaims(entries, kind, diagnostics) {
   for (const [key, claimants] of claims) reportUrlClaim(entries, kind, key, claimants, diagnostics);
 }
 
+// A record's name is text, but PAC writes it unquoted: 2026, 1.10 and true parse as a number or a boolean. Such a name
+// gets the text of the file back (1.10, not 1.1), so every reader can treat it as the string it is.
+function restoreNameText(rows, text) {
+  let document;
+  rows.forEach((row, index) => {
+    for (const key of ['adx_name', 'mspp_name', 'name']) {
+      if (!['number', 'boolean'].includes(typeof row?.[key])) continue;
+      document ??= YAML.parseDocument(text, { uniqueKeys: false });
+      const record = YAML.isSeq(document.contents) ? document.contents.items[index] : document.contents;
+      // A repeated key keeps its last value, as parsing the row does.
+      const value = YAML.isMap(record) ? record.items.findLast((pair) => pair.key?.value === key)?.value : null;
+      row[key] = (YAML.isScalar(value) && value.source) || String(row[key]);
+    }
+  });
+}
+
 function enhancedComponentRecord(file, xml, siteIds) {
   const envelope = componentEnvelope(xml);
   if (!envelope) throw new Error('Malformed Power Pages component XML.');
@@ -622,6 +638,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
           rows = YAML.parse(text, { uniqueKeys: false });
         }
         if (!Array.isArray(rows)) rows = [rows];
+        restoreNameText(rows, text);
         // Every row of a multi-record file shares the file's revision.
         const sourceRevision = sourceRevisionOf(text);
         for (const row of rows) {

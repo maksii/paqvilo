@@ -66,6 +66,11 @@ async function setupFixture(t, prefix, hash = '') {
     recursive: true,
   });
   const config = path.join(directory, 'paqvilo.config.yml');
+  let page;
+  // A wait ended by the hang guard does not say what the page showed instead. Read before the cleanup below changes it.
+  ownedFixture(t).add(async () => {
+    if (page && !t.passed) t.diagnostic(`The page showed: ${await page.locator('body').innerText()}`);
+  });
   // Whatever the run leaves behind, the preview this test may have started is stopped.
   ownedFixture(t).add(async () => {
     const runtimes = recordedRuntimeOwner(path.join(directory, '.paqvilo', 'mirage', 'sessions.json'), {
@@ -84,7 +89,7 @@ async function setupFixture(t, prefix, hash = '') {
   ownedFixture(t).add(() => server.close());
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   ownedFixture(t).add(() => context.close());
-  const page = await context.newPage();
+  page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(server.url + hash);
@@ -122,6 +127,33 @@ test('quick setup creates a project from a found export, starts, opens and stops
   await page.locator('#quick-run').getByRole('button', { name: 'Stop' }).click();
   await page.locator('#quick-run').getByRole('button', { name: 'Start preview' }).waitFor();
   assert.ok(!(await running()).includes(new URL(website).origin), 'the stopped preview no longer runs');
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: the files step saves a website without a Solution, and still asks for one when only apps were chosen
+test('a project with only a website export saves its files; a project with only apps needs a Solution', async (t) => {
+  const { config, page, errors } = await setupFixture(t, 'paqvilo-quick-files-');
+  // As `paqvilo init` writes it: no modelDriven or canvas setting, and a source that is not there yet.
+  const project = (mirage) =>
+    YAML.stringify({
+      sourceRoot: '.',
+      defaultSite: 'portal',
+      sites: {
+        portal: { source: 'missing', defaultEnv: 'local', environments: { local: 'http://127.0.0.1:8787' }, mirage },
+      },
+    });
+  await fs.writeFile(config, project({ port: 8787 }));
+  await page.reload();
+  const files = page.locator('form[data-form=quick-files]');
+  await files.locator('input[name=website][value="exports/site"]').check();
+  await files.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.locator('#quick-files.is-done').waitFor();
+  assert.equal(YAML.parse(await fs.readFile(config, 'utf8')).sites.portal.source, 'exports/site');
+
+  await fs.writeFile(config, project({ port: 8787, runtime: { kind: 'model-driven' } }));
+  await page.reload();
+  await files.getByRole('button', { name: 'Save', exact: true }).click();
+  await setupNotice(page, /^Choose at least one Solution folder/);
   assert.deepEqual(errors, []);
 });
 

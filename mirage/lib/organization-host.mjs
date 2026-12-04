@@ -1659,6 +1659,10 @@ function hostLifecycle(c) {
       c.epoch++;
       return c.canvas;
     },
+    /** Throws when refreshSources() could not read the custom APIs or duplicate rules of these Solution layers. */
+    checkSources(layers) {
+      if (c.organization) c.installed.check?.(layers);
+    },
     /**
      * Re-registers the Solution source modules (custom APIs, duplicate rules, classic workflow definitions and activations,
      * plug-in registrations) from the current sources in one store transaction (source-organization-extensions.mjs
@@ -1677,6 +1681,7 @@ function hostLifecycle(c) {
       schema,
       metadataFields,
       metadataSnapshot,
+      reloadSources,
       // The Dataverse API log (refused tokens, listener errors) becomes a DATAVERSE_API finding of this host on both hosts.
       log = (...args) =>
         diagnostic({
@@ -1696,6 +1701,7 @@ function hostLifecycle(c) {
         schema,
         metadataFields,
         metadataSnapshot,
+        reloadSources,
         readMetadata: c.sources.readMetadata,
         log,
         extensions: c.extensions,

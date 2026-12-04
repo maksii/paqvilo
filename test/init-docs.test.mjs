@@ -5,9 +5,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { prepareProject } from '../lense/project-scaffold.mjs';
 import { tempDir } from './fixture.mjs';
+import { MINIMUM_NODE } from '../scripts/ensure-dependencies.mjs';
 
 test('generated guides link correctly for single/multi/no-pack variants and agree on onboarding and validation', async (t) => {
-  const toolkit = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const work = await tempDir('paqvilo-init-guides-');
   t.after(() => fs.rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   for (const [index, options] of [
@@ -29,7 +29,7 @@ test('generated guides link correctly for single/multi/no-pack variants and agre
       }
     }
     const manifest = JSON.parse(await fs.readFile(path.join(directory, 'package.json'), 'utf8'));
-    assert.equal(manifest.engines.node, toolkit.engines.node);
+    assert.equal(manifest.engines.node, `^${MINIMUM_NODE}`);
     assert.equal(manifest.scripts['check:project'], 'paqvilo init --ready --config ./paqvilo.config.yml');
     assert.match(manifest.scripts['validate:configured'], /check:project.*npm test.*test:browser -- --strict/);
     assert.doesNotMatch(manifest.scripts.setup, /refresh-editor|--browser/);

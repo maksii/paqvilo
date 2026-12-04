@@ -311,6 +311,9 @@ export async function interceptOrigins(
         ),
       );
       record.routes.clear();
+      // Nobody answers a request paused from here on, and while a document request stays paused the browser holds back
+      // every command below that the page itself answers. This lets such a request go on.
+      await step('Fetch.disable', () => record.cdp.send('Fetch.disable', {}));
       if (record.stopFrames) await step('frame targets', () => record.stopFrames());
       if (record.draftInstall) {
         // The answer names the registration, and the browser installs the tracker whether or not setup still waits
@@ -333,7 +336,6 @@ export async function interceptOrigins(
           typeof record.attachment === 'function' ? record.attachment() : record.attachment.dispose?.(),
         );
       const restore = [
-        ['Fetch.disable', {}],
         ['Network.setCacheDisabled', { cacheDisabled: false }],
         ['Network.setBypassServiceWorker', { bypass: false }],
       ];

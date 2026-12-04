@@ -18,6 +18,16 @@
       "id": "run-2",
       "sha256": "68f992467ccf2605dd07ef9bcb45e8c24a7d075f658b6a7637d9bdcc3b451225",
       "capturedAt": "2026-11-28"
+    },
+    {
+      "id": "run-3",
+      "sha256": "464b610b852bd04c79159dd508b49c276c723e55a3f172f440b728b2f39b36c5",
+      "capturedAt": "2026-12-03"
+    },
+    {
+      "id": "run-4",
+      "sha256": "fa6d83458d3535a955f3109e27c7bb29bbf131fac2541fa4859b2c656b1767a7",
+      "capturedAt": "2026-12-03"
     }
   ],
   "cases": [
@@ -18396,6 +18406,1345 @@
             ["Value", null]
           ]
         ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-converter-derived",
+      "input": {
+        "op": "serialize",
+        "settings": {
+          "converter": true
+        },
+        "value": [
+          "obj",
+          "ConverterDerived",
+          [
+            ["A", ["str", "x"]],
+            ["B", ["int", "4"]],
+            ["Extra", ["str", "e"]]
+          ]
+        ]
+      },
+      "output": {
+        "json": "{\"a\":\"x\",\"b\":8}"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-converter-derived-nested",
+      "input": {
+        "op": "serialize",
+        "settings": {
+          "converter": true
+        },
+        "value": [
+          "dict",
+          [
+            [
+              "a",
+              [
+                "obj",
+                "ConverterDerived",
+                [
+                  ["A", ["str", "x"]],
+                  ["B", ["int", "4"]]
+                ]
+              ]
+            ]
+          ]
+        ]
+      },
+      "output": {
+        "json": "{\"a\":{\"a\":\"x\",\"b\":8}}"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-converter-interface",
+      "input": {
+        "op": "serialize",
+        "settings": {
+          "converter": "interface"
+        },
+        "value": ["obj", "Thing", [["A", ["str", "x"]]]]
+      },
+      "output": {
+        "json": "{\"A\":\"x\"}"
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-converter-derived",
+      "input": {
+        "op": "deserialize",
+        "settings": {
+          "converter": true
+        },
+        "type": "ConverterDerived",
+        "json": "{\"a\":\"x\",\"b\":10}"
+      },
+      "output": {
+        "value": [
+          "ConverterTarget",
+          "object",
+          [
+            ["A", ["System.String", "x"]],
+            ["B", ["System.Int32", "5"]]
+          ]
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-converter-interface",
+      "input": {
+        "op": "deserialize",
+        "settings": {
+          "converter": "interface"
+        },
+        "type": "Thing",
+        "json": "{\"A\":\"x\"}"
+      },
+      "output": {
+        "value": ["Thing", "object", [["A", ["System.String", "x"]]]]
+      },
+      "volatile": []
+    },
+    {
+      "id": "converter-null-type",
+      "input": {
+        "op": "serialize",
+        "settings": {
+          "converter": "null type"
+        },
+        "value": ["int", "1"]
+      },
+      "output": {
+        "error": {
+          "type": "System.ArgumentNullException",
+          "message": "Value cannot be null.\r\nParameter name: key"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "max-length-zero",
+      "input": {
+        "op": "serialize",
+        "settings": {
+          "maxJsonLength": "0"
+        },
+        "value": ["int", "1"]
+      },
+      "output": {
+        "error": {
+          "type": "System.ArgumentOutOfRangeException",
+          "message": "Specified argument was out of the range of valid values.\r\nParameter name: Value must be a positive integer."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "recursion-limit-negative",
+      "input": {
+        "op": "serialize",
+        "settings": {
+          "recursionLimit": "-1"
+        },
+        "value": ["int", "1"]
+      },
+      "output": {
+        "error": {
+          "type": "System.ArgumentOutOfRangeException",
+          "message": "Specified argument was out of the range of valid values.\r\nParameter name: RecursionLimit must be a positive integer."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-uri-relative-escaped",
+      "input": {
+        "op": "serialize",
+        "value": ["uri", "a%20b c%2F%zz?q=é", "rel"]
+      },
+      "output": {
+        "json": "\"a%20b%20c%2F%25zz?q=%C3%A9\""
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-enum-long-property",
+      "input": {
+        "op": "serialize",
+        "value": ["obj", "WideProperty", [["E", ["enum", "Wide", "-1"]]]]
+      },
+      "output": {
+        "error": {
+          "type": "System.InvalidOperationException",
+          "message": "Cannot serialize member 'E' on type 'PaqviloJson.WideProperty'. Enums based on System.Int64 or System.UInt64 are not JSON-serializable because JavaScript does not support the necessary precision."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-enum-long-field",
+      "input": {
+        "op": "serialize",
+        "value": ["obj", "WideField", [["E", ["enum", "Wide", "-1"]]]]
+      },
+      "output": {
+        "error": {
+          "type": "System.InvalidOperationException",
+          "message": "Cannot serialize member 'E' on type 'PaqviloJson.WideField'. Enums based on System.Int64 or System.UInt64 are not JSON-serializable because JavaScript does not support the necessary precision."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-enum-long-in-list",
+      "input": {
+        "op": "serialize",
+        "value": ["dict", [["a", ["arraylist", [["enum", "Wide", "-1"]]]]]]
+      },
+      "output": {
+        "error": {
+          "type": "System.InvalidOperationException",
+          "message": "Enums based on System.Int64 or System.UInt64 are not JSON-serializable because JavaScript does not support the necessary precision."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-exception",
+      "input": {
+        "op": "serialize",
+        "value": ["obj", "InvalidOperationException", []]
+      },
+      "output": {
+        "json": "{\"Message\":\"Operation is not valid due to the current state of the object.\",\"Data\":{},\"InnerException\":null,\"TargetSite\":null,\"StackTrace\":null,\"HelpLink\":null,\"Source\":null,\"HResult\":-2146233079}"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-uri-builder",
+      "input": {
+        "op": "serialize",
+        "value": ["obj", "UriBuilder", [["Host", ["str", "service.invalid"]]]]
+      },
+      "output": {
+        "json": "{\"Fragment\":\"\",\"Host\":\"service.invalid\",\"Password\":\"\",\"Path\":\"/\",\"Port\":-1,\"Query\":\"\",\"Scheme\":\"http\",\"Uri\":\"http://service.invalid/\",\"UserName\":\"\"}"
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-version",
+      "input": {
+        "op": "convertToType",
+        "type": "Version",
+        "value": ["str", "1.2"]
+      },
+      "output": {
+        "error": {
+          "type": "System.InvalidOperationException",
+          "message": "Cannot convert object of type 'System.String' to type 'System.Version'"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-boolean-spaces",
+      "input": {
+        "op": "deserialize",
+        "type": "Boolean",
+        "json": "\" x \""
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": " x  is not a valid value for Boolean.",
+          "inner": "System.FormatException"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-date-spaces",
+      "input": {
+        "op": "deserialize",
+        "type": "DateTime",
+        "json": "\" x \""
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": " x  is not a valid value for DateTime.",
+          "inner": "System.FormatException"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-date-offset-spaces",
+      "input": {
+        "op": "deserialize",
+        "type": "DateTimeOffset",
+        "json": "\" x \""
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": " x  is not a valid value for DateTimeOffset.",
+          "inner": "System.FormatException"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-time-span-spaces",
+      "input": {
+        "op": "deserialize",
+        "type": "TimeSpan",
+        "json": "\" x \""
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": " x  is not a valid value for TimeSpan.",
+          "inner": "System.FormatException"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-time-span-overflow",
+      "input": {
+        "op": "deserialize",
+        "type": "TimeSpan",
+        "json": "\"99999999999.00:00:00\""
+      },
+      "output": {
+        "error": {
+          "type": "System.OverflowException",
+          "message": "The TimeSpan could not be parsed because at least one of the numeric components is out of range or contains too many digits."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-4088ab6b18734aa2",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "4088AB6B18734AA2"]
+      },
+      "output": {
+        "json": "789.427292729106"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-407c8b7b57c4e2f4",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "407C8B7B57C4E2F4"]
+      },
+      "output": {
+        "json": "456.717613"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-408d04f1a8ef77f3",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "408D04F1A8EF77F3"]
+      },
+      "output": {
+        "json": "928.617998"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-40857e5e62dc6e2b",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "40857E5E62DC6E2B"]
+      },
+      "output": {
+        "json": "687.796087"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-4041638e86402082",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "4041638E86402082"]
+      },
+      "output": {
+        "json": "34.777787"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-0a3ff5149eed4415",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "0A3FF5149EED4415"]
+      },
+      "output": {
+        "json": "2.5980915457559199E-259"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-9133470da3d3538d",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "9133470DA3D3538D"]
+      },
+      "output": {
+        "json": "-8.13757756646246E-226"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-double-bits-750c9137a75eb06e",
+      "input": {
+        "op": "serialize",
+        "value": ["dblbits", "750C9137A75EB06E"]
+      },
+      "output": {
+        "json": "6.7021609723238604E+255"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-float-bits-1208718444",
+      "input": {
+        "op": "serialize",
+        "value": ["fltbits", "1208718444"]
+      },
+      "output": {
+        "json": "142929.688"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-float-bits-1226982293",
+      "input": {
+        "op": "serialize",
+        "value": ["fltbits", "1226982293"]
+      },
+      "output": {
+        "json": "664633.3"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-float-bits-1236854033",
+      "input": {
+        "op": "serialize",
+        "value": ["fltbits", "1236854033"]
+      },
+      "output": {
+        "json": "1514658.13"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-float-bits-1226742945",
+      "input": {
+        "op": "serialize",
+        "value": ["fltbits", "1226742945"]
+      },
+      "output": {
+        "json": "649674.063"
+      },
+      "volatile": []
+    },
+    {
+      "id": "serialize-float-bits-1232085257",
+      "input": {
+        "op": "serialize",
+        "value": ["fltbits", "1232085257"]
+      },
+      "output": {
+        "json": "983568.563"
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-01-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "64465.62310154306397"
+      },
+      "output": {
+        "value": ["System.Double", "64465.62310154306"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-01-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "64465.62310154306397"
+      },
+      "output": {
+        "value": ["System.Single", "64465.625"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-01-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "64465.62310154306397"
+      },
+      "output": {
+        "value": ["System.Decimal", "64465.62310154306397"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-02-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "1144300.334652806050"
+      },
+      "output": {
+        "value": ["System.Double", "1144300.3346528062"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-02-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "1144300.334652806050"
+      },
+      "output": {
+        "value": ["System.Single", "1144300.38"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-02-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "1144300.334652806050"
+      },
+      "output": {
+        "value": ["System.Decimal", "1144300.334652806050"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-03-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "-7454801901720915456.9"
+      },
+      "output": {
+        "value": ["System.Double", "-7.4548019017209149E+18"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-03-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "-7454801901720915456.9"
+      },
+      "output": {
+        "value": ["System.Single", "-7.45480209E+18"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-03-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "-7454801901720915456.9"
+      },
+      "output": {
+        "value": ["System.Decimal", "-7454801901720915456.9"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-04-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "9648e228"
+      },
+      "output": {
+        "value": ["System.Double", "9.6479999999999993E+231"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-04-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "9648e228"
+      },
+      "output": {
+        "error": {
+          "type": "System.Exception",
+          "message": "9.648E+231 is not a valid value for Single.",
+          "inner": "System.OverflowException"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-04-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "9648e228"
+      },
+      "output": {
+        "error": {
+          "type": "System.Exception",
+          "message": "9.648E+231 is not a valid value for Decimal.",
+          "inner": "System.OverflowException"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-05-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "298.24e-150"
+      },
+      "output": {
+        "value": ["System.Double", "2.9824000000000002E-148"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-05-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "298.24e-150"
+      },
+      "output": {
+        "value": ["System.Single", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-05-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "298.24e-150"
+      },
+      "output": {
+        "value": ["System.Decimal", "0.0000000000000000000000000000"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-06-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "81.62056725029476142566e-316"
+      },
+      "output": {
+        "value": ["System.Double", "8.1620567212347844E-315"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-06-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "81.62056725029476142566e-316"
+      },
+      "output": {
+        "value": ["System.Single", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-06-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "81.62056725029476142566e-316"
+      },
+      "output": {
+        "value": ["System.Decimal", "0.0000000000000000000000000000"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-07-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "2.4703282292062327e-324"
+      },
+      "output": {
+        "value": ["System.Double", "4.9406564584124654E-324"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-07-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "2.4703282292062327e-324"
+      },
+      "output": {
+        "value": ["System.Single", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-07-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "2.4703282292062327e-324"
+      },
+      "output": {
+        "value": ["System.Decimal", "0.0000000000000000000000000000"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-08-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "1.7976931348623159e308"
+      },
+      "output": {
+        "error": {
+          "type": "System.ArgumentException",
+          "message": "Invalid JSON primitive: 1.7976931348623159e308."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-08-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "1.7976931348623159e308"
+      },
+      "output": {
+        "error": {
+          "type": "System.ArgumentException",
+          "message": "Invalid JSON primitive: 1.7976931348623159e308."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-08-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "1.7976931348623159e308"
+      },
+      "output": {
+        "error": {
+          "type": "System.ArgumentException",
+          "message": "Invalid JSON primitive: 1.7976931348623159e308."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-09-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "-0"
+      },
+      "output": {
+        "value": ["System.Double", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-09-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "-0"
+      },
+      "output": {
+        "value": ["System.Single", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-09-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "-0"
+      },
+      "output": {
+        "value": ["System.Decimal", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-10-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "-0.0"
+      },
+      "output": {
+        "value": ["System.Double", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-10-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "-0.0"
+      },
+      "output": {
+        "value": ["System.Single", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-10-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "-0.0"
+      },
+      "output": {
+        "value": ["System.Decimal", "0.0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-11-double",
+      "input": {
+        "op": "deserialize",
+        "type": "Double",
+        "json": "-1e-400"
+      },
+      "output": {
+        "value": ["System.Double", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-11-single",
+      "input": {
+        "op": "deserialize",
+        "type": "Single",
+        "json": "-1e-400"
+      },
+      "output": {
+        "value": ["System.Single", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "typed-number-11-decimal",
+      "input": {
+        "op": "deserialize",
+        "type": "Decimal",
+        "json": "-1e-400"
+      },
+      "output": {
+        "value": ["System.Decimal", "0"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-01",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", ""]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Unrecognized Guid format."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-02",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "abc"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-03",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "00000000000000000000000000000000x"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-04",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "0000000000000000000000000000000g"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Guid string should only contain hexadecimal characters."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-05",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "00000000-0000-0000-0000-00000000000"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-06",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{00000000-0000-0000-0000-000000000000)"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-07",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "0000000-00000-0000-0000-000000000000"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Dashes are in the wrong position for GUID parsing."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-08",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "g0000000-0000-0000-0000-000000000000"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Could not find any recognizable digits."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-09",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "0000000g-0000-0000-0000-000000000000"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Guid string should only contain hexadecimal characters."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-10",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "00000000-0000-0000-0000-g00000000000"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Could not find any recognizable digits."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-11",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "00000000-0000-0000-0000-00000000000g"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-12",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "x{0x0"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Expected {0xdddddddd, etc}."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-13",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0}"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Expected hex 0x in '{0}'."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-14",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0x0"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Could not find a comma, or the length between the previous token and the comma was zero (i.e., '0x,'etc.)."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-15",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0xg,0x0"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Could not find any recognizable digits."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-16",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0x123456789,0x0"]
+      },
+      "output": {
+        "error": {
+          "type": "System.OverflowException",
+          "message": "Value was either too large or too small for a UInt32."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-17",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0x0,0x0,0x0,0x0"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Expected {0xdddddddd, etc}."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-18",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0x0,0x0,0x0,{0x100,0x0"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Value was either too large or too small for an unsigned byte."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-19",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0x0,0x0,0x0,{0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Could not find a brace, or the length between the previous token and the brace was zero (i.e., '0x,'etc.)."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-20",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0x0,0x0,0x0,{0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0}"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Could not find the ending brace."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "convert-guid-invalid-21",
+      "input": {
+        "op": "convertToType",
+        "type": "Guid",
+        "value": ["str", "{0x0,0x0,0x0,{0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0}}x"]
+      },
+      "output": {
+        "error": {
+          "type": "System.FormatException",
+          "message": "Additional non-parsable characters are at the end of the string."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-NameValueCollection",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "NameValueCollection"
+      },
+      "output": {
+        "value": "System.Collections.Specialized.NameValueCollection, System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-XmlDocument",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "XmlDocument"
+      },
+      "output": {
+        "value": "System.Xml.XmlDocument, System.Xml, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-ExpandoObject",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "ExpandoObject"
+      },
+      "output": {
+        "value": "System.Dynamic.ExpandoObject, System.Core, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-MailAddress",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "MailAddress"
+      },
+      "output": {
+        "value": "System.Net.Mail.MailAddress, System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-BigInteger",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "BigInteger"
+      },
+      "output": {
+        "value": "System.Numerics.BigInteger, System.Numerics, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-ObservableCollection<Int32>",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "ObservableCollection<Int32>"
+      },
+      "output": {
+        "value": "System.Collections.ObjectModel.ObservableCollection`1[[System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]], System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-ConcurrentDictionary<String,Int32>",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "ConcurrentDictionary<String,Int32>"
+      },
+      "output": {
+        "value": "System.Collections.Concurrent.ConcurrentDictionary`2[[System.String, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089],[System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]], mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-ConcurrentBag<Int32>",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "ConcurrentBag<Int32>"
+      },
+      "output": {
+        "value": "System.Collections.Concurrent.ConcurrentBag`1[[System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]], System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-Queue<Int32>",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "Queue<Int32>"
+      },
+      "output": {
+        "value": "System.Collections.Generic.Queue`1[[System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]], System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-Stack<Int32>",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "Stack<Int32>"
+      },
+      "output": {
+        "value": "System.Collections.Generic.Stack`1[[System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]], System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-Uri",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "Uri"
+      },
+      "output": {
+        "value": "System.Uri, System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-List<Int32>",
+      "input": {
+        "op": "resolveTypeId",
+        "type": "List<Int32>"
+      },
+      "output": {
+        "value": "System.Collections.Generic.List`1[[System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]], mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      },
+      "volatile": []
+    },
+    {
+      "id": "type-id-null",
+      "input": {
+        "op": "resolveTypeId",
+        "type": null
+      },
+      "output": {
+        "error": {
+          "type": "System.ArgumentNullException",
+          "message": "Value cannot be null.\r\nParameter name: type"
+        }
       },
       "volatile": []
     }

@@ -459,6 +459,7 @@ test('a LOGIN7 after a rejected login is not processed', async (t) => {
   const server = await startServer(onQuery, countingLogin);
   const client = await connectStrict(server.port, server.cert);
   const closed = once(client.socket, 'close');
+  const serverClosed = new Promise((resolve) => accepted[0].once('close', resolve));
   try {
     client.send(
       TDS.PRELOGIN,
@@ -469,6 +470,7 @@ test('a LOGIN7 after a rejected login is not processed', async (t) => {
     assert.equal((await client.next()).payload[0], ERROR, 'the refused login is answered with an ERROR token');
     client.send(TDS.LOGIN7, login7({ token: VALID_TOKEN }));
     await closed;
+    await serverClosed; // the client can see the close before the server's socket reports its own
     assert.equal(logins, 1, 'the LOGIN7 sent after the rejection is not processed');
     assert.equal(accepted[0].destroyed, true, 'the server destroyed the connection');
   } finally {

@@ -122,26 +122,27 @@ test('POSIX reads proc start times and uses ps, without a time limit, for missin
   assert.deepEqual(calls, ['120', '130']);
 });
 
-test('ps start times are read in the C locale whatever locale the user runs in', async (t) => {
+test('ps start times are read in the C locale and in UTC whatever locale and time zone the user runs in', async (t) => {
   // macOS ps formats lstart with the locale's names ("Сб 21 лист. 23:47:31 2026" under uk_UA), which the start-time
   // parser cannot read and which differs between shells in different locales.
-  const previous = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, LC_TIME: process.env.LC_TIME };
-  Object.assign(process.env, { LANG: 'uk_UA.UTF-8', LC_ALL: 'uk_UA.UTF-8', LC_TIME: 'de_DE.UTF-8' });
+  const local = { LANG: 'uk_UA.UTF-8', LC_ALL: 'uk_UA.UTF-8', LC_TIME: 'de_DE.UTF-8', TZ: 'Europe/Kyiv' };
+  const previous = Object.fromEntries(Object.keys(local).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, local);
   t.after(() => {
     for (const [key, value] of Object.entries(previous))
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
   });
-  const locales = [];
+  const environments = [];
   processPlatform(t, 'darwin', {
     spawnSync(command, _args, options) {
       assert.equal(command, 'ps');
-      locales.push(options.env?.LC_ALL);
+      environments.push({ LC_ALL: options.env?.LC_ALL, TZ: options.env?.TZ });
       return { status: 0, stdout: 'Sat Nov 21 23:47:31 2026\n' };
     },
     execFile(command, _args, options, done) {
       assert.equal(command, 'ps');
-      locales.push(options.env?.LC_ALL);
+      environments.push({ LC_ALL: options.env?.LC_ALL, TZ: options.env?.TZ });
       done(null, 'Sat Nov 21 23:47:31 2026\n');
     },
   });
@@ -153,7 +154,8 @@ test('ps start times are read in the C locale whatever locale the user runs in',
   });
   assert.equal(processIdentity(110), 'Sat Nov 21 23:47:31 2026');
   assert.equal(await processIdentityAsync(120), 'Sat Nov 21 23:47:31 2026');
-  assert.deepEqual(locales, ['C', 'C']);
+  const pinned = { LC_ALL: 'C', TZ: 'UTC' };
+  assert.deepEqual(environments, [pinned, pinned]);
 });
 
 test(

@@ -8,7 +8,7 @@ agents also follow [AGENTS.md](AGENTS.md).
 
 | Tool          | Version                                                               | Pinned in                                                |
 | ------------- | --------------------------------------------------------------------- | -------------------------------------------------------- |
-| Node.js       | 26.13.1 (`engines`: `^26.13.1`)                                       | `.node-version`, `package.json`                          |
+| Node.js       | 26.13.1                                                               | `.node-version`, `package.json`                          |
 | npm           | 12.2.2                                                                | `packageManager`                                         |
 | .NET SDK      | 11.0.100, or a later 11.0.1xx patch (`rollForward: latestPatch`)      | `global.json`                                            |
 | Python        | 3.15 (Mirage TLS tests and the Python SDK gate)                       | `mirage/test-sdk/python-dataverse/requirements.lock.txt` |
@@ -117,10 +117,10 @@ while a push validates: a changed tree fails the run.
   `.paqvilo/ci/codeql-runs/<run>/`. It runs alone before the other steps because it uses every CPU.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
-  the unicorn and typed rules that matched server findings on sources. It fails only on findings the change adds (a
-  moved line is not new). Data-flow rules stay server-only; the hosted gate is authoritative. The rule that requires an
-  assertion in every test follows a helper only when it is a function declaration in the same file. Justify a deliberate
-  finding with `// NOSONAR: <reason>` on its line.
+  the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the
+  change adds (a moved line is not new). Data-flow rules stay server-only; the hosted gate is authoritative. The rule
+  that requires an assertion in every test follows a helper only when it is a function declaration in the same file.
+  Justify a deliberate finding with `// NOSONAR: <reason>` on its line.
 - **Test kinds** against the default branch (`check-test-tags.mjs --base origin/main`).
 - **Browser channels.** On Windows every browser lane runs in Chromium and Edge, as the hosted Windows matrix does.
 - **Runner environment.** Windows lanes see `TEMP` through an 8.3 short alias, as hosted runners do
@@ -137,8 +137,8 @@ archives at pinned commits, verifies each SHA-256 and extracts only the needed s
 `.paqvilo/ci/ecosystem/`; `ci:verify` sets `PAQ_TEST_ECOSYSTEM_FIXTURES` for `mirage/test/short-key-fixtures.test.mjs`.
 A direct `npm --prefix mirage test` without it skips those checks. CI preparation may read registry metadata for the
 example project's exact dependency pins (it has no lockfile); the example install and package smoke stay offline.
-`npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; the ServiceClient gate needs
-loopback port 80 free.
+`npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; on Windows and Linux the
+ServiceClient gate needs loopback port 80 free.
 
 ### Dependency audit
 

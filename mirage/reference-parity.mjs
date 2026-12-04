@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseToolArgs } from './tool-options.mjs';
-import { assertToolOptions } from './tool-registry.mjs';
+import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { LiveBridge, validateLivePath } from './lib/live.mjs';
 import { createPortalSession } from './testing/sessions.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
@@ -326,7 +326,7 @@ export function normalizeContract(body, contract) {
 if (process.argv[1] && isEntryPoint(import.meta.url)) {
   // `process.argv[1] &&` stays: a dismissed CodeQL alert above is matched by the text that follows its line.
   try {
-    const values = parseToolArgs('reference-parity', process.argv.slice(2));
+    const values = parseToolArgs('reference-parity', toolArguments('reference-parity'));
     assertToolOptions('reference-parity', values, ['local', 'origin', 'cdp']);
     const localVisitor =
       values['local-contact'] !== undefined || values['local-role'] !== undefined || values['local-configured-persona']

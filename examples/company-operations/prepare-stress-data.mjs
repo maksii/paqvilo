@@ -248,6 +248,7 @@ catalogue.scenarios.push({
     {
       target: 'EQ-A-RIV-00',
       table: 'pqvd_equipment',
+      id: row('EQ-A-RIV-00').id,
       privilege: 'Read',
       allowed: true,
       reason: 'Scoped technical/management role union',
@@ -255,6 +256,7 @@ catalogue.scenarios.push({
     {
       target: 'EQ-B-LAKE-00',
       table: 'pqvd_equipment',
+      id: row('EQ-B-LAKE-00').id,
       privilege: 'Read',
       allowed: false,
       reason: 'No Northstar role scope',

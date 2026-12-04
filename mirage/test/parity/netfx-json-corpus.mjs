@@ -581,6 +581,138 @@ const roundTrips = [
   ],
 ];
 
+// Cases recorded after the first corpus, by id: they follow it, so recorded cases keep their order.
+const later = {
+  // A converter serves the classes derived from its type, not the classes that implement its interface.
+  'serialize-converter-derived': {
+    op: 'serialize',
+    settings: { converter: true },
+    value: obj('ConverterDerived', { A: s('x'), B: i(4), Extra: s('e') }),
+  },
+  'serialize-converter-derived-nested': {
+    op: 'serialize',
+    settings: { converter: true },
+    value: dict({ a: obj('ConverterDerived', { A: s('x'), B: i(4) }) }),
+  },
+  'serialize-converter-interface': {
+    op: 'serialize',
+    settings: { converter: 'interface' },
+    value: obj('Thing', { A: s('x') }),
+  },
+  'typed-converter-derived': {
+    op: 'deserialize',
+    settings: { converter: true },
+    type: 'ConverterDerived',
+    json: '{"a":"x","b":10}',
+  },
+  'typed-converter-interface': {
+    op: 'deserialize',
+    settings: { converter: 'interface' },
+    type: 'Thing',
+    json: '{"A":"x"}',
+  },
+  'converter-null-type': { op: 'serialize', settings: { converter: 'null type' }, value: i(1) },
+  'max-length-zero': { op: 'serialize', settings: { maxJsonLength: '0' }, value: i(1) },
+  'recursion-limit-negative': { op: 'serialize', settings: { recursionLimit: '-1' }, value: i(1) },
+  'serialize-uri-relative-escaped': { op: 'serialize', value: ['uri', 'a%20b c%2F%zz?q=\u00e9', 'rel'] },
+  'serialize-enum-long-property': {
+    op: 'serialize',
+    value: obj('WideProperty', { E: ['enum', 'Wide', '-1'] }),
+  },
+  'serialize-enum-long-field': { op: 'serialize', value: obj('WideField', { E: ['enum', 'Wide', '-1'] }) },
+  'serialize-enum-long-in-list': { op: 'serialize', value: dict({ a: ['arraylist', [['enum', 'Wide', '-1']]] }) },
+  'serialize-exception': { op: 'serialize', value: obj('InvalidOperationException', {}) },
+  'serialize-uri-builder': { op: 'serialize', value: obj('UriBuilder', { Host: s('service.invalid') }) },
+  'convert-version': { op: 'convertToType', type: 'Version', value: s('1.2') },
+  'typed-boolean-spaces': { op: 'deserialize', type: 'Boolean', json: '" x "' },
+  'typed-date-spaces': { op: 'deserialize', type: 'DateTime', json: '" x "' },
+  'typed-date-offset-spaces': { op: 'deserialize', type: 'DateTimeOffset', json: '" x "' },
+  'typed-time-span-spaces': { op: 'deserialize', type: 'TimeSpan', json: '" x "' },
+  'typed-time-span-overflow': { op: 'deserialize', type: 'TimeSpan', json: '"99999999999.00:00:00"' },
+};
+// The .NET Framework reads its own 15 (float: 7) digits back with a conversion that can miss by one unit, and rounds a
+// half away from zero: the digits it writes, and the values it reads.
+[
+  '4088AB6B18734AA2',
+  '407C8B7B57C4E2F4',
+  '408D04F1A8EF77F3',
+  '40857E5E62DC6E2B',
+  '4041638E86402082',
+  '0A3FF5149EED4415',
+  '9133470DA3D3538D',
+  '750C9137A75EB06E',
+].forEach((bits) => {
+  later[`serialize-double-bits-${bits.toLowerCase()}`] = { op: 'serialize', value: ['dblbits', bits] };
+});
+[1208718444, 1226982293, 1236854033, 1226742945, 1232085257].forEach((bits) => {
+  later[`serialize-float-bits-${bits}`] = { op: 'serialize', value: ['fltbits', String(bits)] };
+});
+[
+  '64465.62310154306397',
+  '1144300.334652806050',
+  '-7454801901720915456.9',
+  '9648e228',
+  '298.24e-150',
+  '81.62056725029476142566e-316',
+  '2.4703282292062327e-324',
+  '1.7976931348623159e308',
+  '-0',
+  '-0.0',
+  '-1e-400',
+].forEach((text, index) => {
+  for (const type of ['Double', 'Single', 'Decimal'])
+    later[`typed-number-${String(index + 1).padStart(2, '0')}-${type.toLowerCase()}`] = {
+      op: 'deserialize',
+      type,
+      json: text,
+    };
+});
+[
+  '',
+  'abc',
+  '00000000000000000000000000000000x',
+  '0000000000000000000000000000000g',
+  '00000000-0000-0000-0000-00000000000',
+  '{00000000-0000-0000-0000-000000000000)',
+  '0000000-00000-0000-0000-000000000000',
+  'g0000000-0000-0000-0000-000000000000',
+  '0000000g-0000-0000-0000-000000000000',
+  '00000000-0000-0000-0000-g00000000000',
+  '00000000-0000-0000-0000-00000000000g',
+  'x{0x0',
+  '{0}',
+  '{0x0',
+  '{0xg,0x0',
+  '{0x123456789,0x0',
+  '{0x0,0x0,0x0,0x0',
+  '{0x0,0x0,0x0,{0x100,0x0',
+  '{0x0,0x0,0x0,{0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0',
+  '{0x0,0x0,0x0,{0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0}',
+  '{0x0,0x0,0x0,{0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0}}x',
+].forEach((text, index) => {
+  later[`convert-guid-invalid-${String(index + 1).padStart(2, '0')}`] = {
+    op: 'convertToType',
+    type: 'Guid',
+    value: s(text),
+  };
+});
+for (const type of [
+  'NameValueCollection',
+  'XmlDocument',
+  'ExpandoObject',
+  'MailAddress',
+  'BigInteger',
+  'ObservableCollection<Int32>',
+  'ConcurrentDictionary<String,Int32>',
+  'ConcurrentBag<Int32>',
+  'Queue<Int32>',
+  'Stack<Int32>',
+  'Uri',
+  'List<Int32>',
+  null,
+])
+  later[`type-id-${type ?? 'null'}`] = { op: 'resolveTypeId', type };
+
 /** The cases, in a fixed order: { id, input }. */
 export function netfxJsonCases() {
   const cases = [{ id: 'defaults', input: { op: 'defaults' } }];
@@ -604,5 +736,6 @@ export function netfxJsonCases() {
   );
   for (const [id, type, value] of roundTrips)
     cases.push({ id: `round-trip-${id}`, input: { op: 'roundTrip', type, value } });
+  for (const [id, input] of Object.entries(later)) cases.push({ id, input });
   return cases;
 }

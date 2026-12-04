@@ -84,7 +84,7 @@ test('applicable Mirage and shared PRs select the full SDK assertions locally an
   for (const file of ['mirage/lib/dataverse-soap.mjs', 'mirage/test/data.test.mjs', 'scripts/ci.mjs', 'package.json']) {
     const scope = classifyChanges([file]);
     assert.equal(scope.sdk, true, file);
-    for (const platform of ['win32', 'linux']) {
+    for (const platform of ['win32', 'linux', 'darwin']) {
       assert.equal(fullSdkGate(scope, platform), true, `${file}: ${platform}`);
       assert.ok(validationSteps(scope, ['mirage'], {}, platform).some((step) => step.label === 'sdk gates'));
     }

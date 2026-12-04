@@ -479,7 +479,10 @@ export function readPagingCookie(query, idColumn, ids, order = []) {
   const attribute = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => XML[ch]);
   const columns = order
     .filter((column) => /^[A-Za-z_][\w.-]*$/.test(column.name) && column.name !== idColumn)
-    .map((column) => `<${column.name} last="${attribute(column.last)}" first="${attribute(column.first)}" />`)
+    .map(
+      (column) =>
+        `<${column.name} last="${attribute(column.last)}" first="${attribute(column.first)}"${column.lastEmpty ? ' lastempty="1"' : ''} />`,
+    )
     .join('');
   return `<cookie page="${page}">${columns}<${idColumn} last="${braced(ids.at(-1))}" first="${braced(ids[0])}" /></cookie>`;
 }

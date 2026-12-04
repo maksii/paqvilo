@@ -141,3 +141,71 @@ test('real browser: the ledger lists local, platform, external and worker reques
   );
   assert.deepEqual(session.pageHits.get(page), []);
 });
+
+test('real browser: a worker runs only once the browser driver watches its requests, so the ledger lists them', async (t) => {
+  const owner = ownedFixture(t);
+  const server = http.createServer((request, response) => {
+    const [type, body] = {
+      '/': [
+        'text/html',
+        "<!doctype html><title>Worker</title><script>new Worker('/worker.js').onmessage = () => { window.workerDone = true; };</script>",
+      ],
+      '/worker.js': ['text/javascript', "fetch('/worker-data.json').then(() => postMessage('done'));"],
+    }[request.url] ?? ['application/json', '{}'];
+    response.writeHead(200, { 'content-type': type }).end(body);
+  });
+  owner.add(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const fx = createFixture();
+  owner.add(() => fx.cleanup());
+  const session = new OverlaySession({ origin, sourceDir: fx.dir, site: structuredClone(SITE), sourceMaps: false });
+  const channel = process.env.PAQVILO_BROWSER || (process.platform === 'win32' ? 'msedge' : 'chromium');
+  const browser = await chromium.launch({ channel: channel === 'chromium' ? undefined : channel, headless: true });
+  owner.add(() => browser.close());
+
+  // The gate: Playwright's commands to the worker (Network.enable among them) stay here until it opens. The browser
+  // lets a paused worker run as soon as one attached client says so, and orders nothing between clients.
+  const transport = browser._connection.toImpl(browser)._connection._transport;
+  const { send, onmessage } = transport;
+  const clients = [];
+  const held = [];
+  const announced = Promise.withResolvers();
+  let open = false;
+  transport.send = (message) => {
+    if (!open && clients.length && message.sessionId === clients[0]) held.push(message);
+    else send.call(transport, message);
+  };
+  transport.onmessage = (message) => {
+    if (message.method === 'Target.attachedToTarget' && message.params.targetInfo.type === 'worker') {
+      clients.push(message.params.sessionId);
+      announced.resolve();
+    }
+    onmessage.call(transport, message);
+  };
+
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  const page = await context.newPage();
+  owner.add(session.observeRequests(context));
+  owner.add(await interceptOrigin(context, origin, session.route));
+  const devtools = await browser.newBrowserCDPSession();
+  const answered = ['/worker.js', '/worker-data.json'].map((suffix) =>
+    page.waitForEvent('response', { predicate: (response) => response.url().endsWith(suffix) }),
+  );
+  await page.goto(`${origin}/`);
+  await announced.promise;
+  // The browser announces a worker to all its clients at once, so this answer comes after every announcement.
+  await devtools.send('Browser.getVersion');
+  assert.equal(clients.length, 1, 'Lense does not attach to the worker, so it cannot let it run early');
+  open = true;
+  for (const message of held) send.call(transport, message);
+  await Promise.all(answered);
+
+  const { items } = session.requestSummary(page);
+  for (const path of ['/worker.js', '/worker-data.json'])
+    assert.equal(items.find((item) => item.url.includes(path))?.status, 200, path);
+});

@@ -1,4 +1,4 @@
-// @test-kind contract: a CLR step's time starts when its host process exists; host creation is bounded by its own hang guard
+// @test-kind contract: a CLR step's time starts when its host reports that it is ready to serve; the host's start is bounded by its own hang guard
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -14,6 +14,9 @@ import { CLR_SKIP, compileClr, toolchainPaths } from './fixtures/clr-sdk.mjs';
 // The forced schedule: every CLR worker starts its host this long after it was created, past the step's
 // 100 ms timeout plus the main thread's 1 s margin.
 const START_DELAY_MS = 1_500;
+
+// The line a host writes once it can serve: an invented host writes it first.
+const READY = String.raw`System.Console.WriteLine("{\"kind\":\"ready\"}");`;
 
 // Every CLR worker the code under test creates runs `entry` first, which then imports the CLR worker it wraps; `exits`
 // receives each wrapped worker's exit.
@@ -53,7 +56,7 @@ for (const persistentHost of [false, true])
       }
       const started = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_STARTED');
       const stopped = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_STOPPED');
-      assert.equal(started.length, 1, 'the timeout is decided after the host process exists');
+      assert.equal(started.length, 1, 'the timeout is decided after the host started');
       assert.deepEqual(
         stopped.map((note) => [note.pid, note.absenceVerified]),
         [[started[0].pid, true]],
@@ -64,24 +67,24 @@ for (const persistentHost of [false, true])
 
 for (const persistentHost of [false, true])
   test(
-    `a ${persistentHost ? 'pooled' : 'fresh'} CLR step times out on the main thread's deadline from its host start when the worker's own timer never fires`,
+    `a ${persistentHost ? 'pooled' : 'fresh'} CLR step times out on the main thread's deadline from its host's ready report when the worker's own timer never fires`,
     { skip: CLR_SKIP },
     async (t) => {
       t.after(() => closeClrHostPool());
       const timeoutMs = 100;
       // The host answers once the gate file exists; the clock below writes it only after the main thread has checked
-      // its deadline once since the host started without ending the step.
+      // its deadline once since the host was ready without ending the step.
       const gate = path.join(await fs.realpath(os.tmpdir()), 'paqvilo-clr-gate-' + process.pid + '-' + persistentHost);
       t.after(() => fs.rm(gate, { force: true }));
       const runtime = await silentHostRuntime(
         t,
         { persistentHost, timeoutMs },
-        'public static class Gated{public static void Main(){System.Console.ReadLine();while(!System.IO.File.Exists(' +
+        `public static class Gated{public static void Main(){${READY}System.Console.ReadLine();while(!System.IO.File.Exists(` +
           JSON.stringify(gate) +
           String.raw`))System.Threading.Thread.Sleep(10);System.Console.WriteLine("{\"kind\":\"result\"}");System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);}}`,
       );
-      // The main thread's clock: once the host has started it reads the step's timeout plus the 1 s margin later, so
-      // the first deadline check after the start ends the step; any later check opens the gate.
+      // The main thread's clock: once the host is ready it reads the step's timeout plus the 1 s margin later, so
+      // the first deadline check after that ends the step; any later check opens the gate.
       const now = Date.now;
       let skew = 0,
         checks = -1;
@@ -93,7 +96,7 @@ for (const persistentHost of [false, true])
       const notes = [];
       const diagnostic = (note) => {
         notes.push(note);
-        if (note.code !== 'PLUGIN_CLR_HOST_STARTED') return;
+        if (note.code !== 'PLUGIN_CLR_HOST_READY') return;
         skew = timeoutMs + 1001;
         checks = 0;
       };
@@ -155,11 +158,59 @@ for (const persistentHost of [false, true])
     },
   );
 
+for (const persistentHost of [false, true])
+  test(
+    `a ${persistentHost ? 'pooled' : 'fresh'} CLR step whose host is ready after the step's timeout still runs`,
+    { skip: CLR_SKIP },
+    async (t) => {
+      t.after(() => closeClrHostPool());
+      // The host takes longer to start than the step's timeout and the main thread's margin, then reports that it is
+      // ready and answers in one write.
+      const runtime = await silentHostRuntime(
+        t,
+        { persistentHost, timeoutMs: 100 },
+        `public static class Slow{public static void Main(){System.Threading.Thread.Sleep(${START_DELAY_MS});System.Console.Write(` +
+          String.raw`"{\"kind\":\"ready\"}\n{\"kind\":\"result\",\"target\":\"invented\"}\n");System.Console.ReadLine();System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);}}`,
+      );
+      const notes = [];
+      const result = executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) });
+      assert.equal(result.target, 'invented');
+      assert.deepEqual(notes.map((note) => note.code).slice(0, 2), [
+        'PLUGIN_CLR_HOST_STARTED',
+        'PLUGIN_CLR_HOST_READY',
+      ]);
+    },
+  );
+
+for (const persistentHost of [false, true])
+  test(
+    `a ${persistentHost ? 'pooled' : 'fresh'} CLR host that ends before it is ready is reported as a host that could not start, with its reason`,
+    { skip: CLR_SKIP },
+    async (t) => {
+      t.after(() => closeClrHostPool());
+      const runtime = await silentHostRuntime(
+        t,
+        { persistentHost },
+        'public static class Failing{public static int Main(){System.Console.Error.WriteLine("Invented: no ICU package.");return 5;}}',
+      );
+      // An input larger than a pipe holds is still being written when the host ends.
+      for (const input of [{}, { text: 'x'.repeat(3_000_000) }])
+        assert.throws(
+          () => executeClrPlugin(runtime, input, { store: {}, diagnostic: () => {} }),
+          (error) =>
+            error.status === 503 &&
+            error.code === 'LocalPluginHostUnavailable' &&
+            error.message ===
+              'The CLR host ended (exit code 5) before it could run a plug-in: Invented: no ICU package.',
+        );
+    },
+  );
+
 // A host compiled from an invented source in a fresh folder; by default it reads its invocation and never answers it.
 async function silentHostRuntime(
   t,
   descriptor,
-  code = 'public static class Silent{public static void Main(){System.Console.ReadLine();System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);}}',
+  code = `public static class Silent{public static void Main(){${READY}System.Console.ReadLine();System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);}}`,
 ) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-clr-host-start-')));
   t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));

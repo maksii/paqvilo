@@ -30,6 +30,7 @@ import { describeMirage, identifyMirage, imageName, printable } from '../mirage-
 import {
   endRecordedWindowsProcess,
   isAlive,
+  isForeignHost,
   lockHost,
   newStartIdentity,
   processIdentityAsync,
@@ -325,32 +326,24 @@ const UNIX_EPOCH_TICKS = 621_355_968_000_000_000n; // .NET ticks (100 ns since 0
 const CLOCK_TICK_RATES = [100, 1000, 250, 300];
 const START_TIME_AGREEMENT_MS = 2000;
 const LSTART_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const localFields = (ms) => {
-  const date = new Date(ms);
-  return [date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()];
-};
-const sameFields = (left, right) => left.every((value, index) => value === right[index]);
 
-/** `ps -o lstart=` in the C locale ("Thu Nov 13 18:03:05 2026", local time), or null when it is not unambiguous. */
+/** `ps -o lstart=` in the C locale and in UTC ("Thu Nov 13 18:03:05 2026"), or null in any other form. */
 function lstartMs(text) {
   const match = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/.exec(
     text,
   );
   const month = match ? LSTART_MONTHS.indexOf(match[1]) : -1;
   if (month < 0) return null;
-  const fields = [Number(match[6]), month, Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5])];
-  const ms = new Date(fields[0], month, fields[2], fields[3], fields[4], fields[5]).getTime();
-  // A time that does not exist (a skipped hour) or exists twice (a repeated hour) is ambiguous.
-  if (!sameFields(localFields(ms), fields)) return null;
-  if (sameFields(localFields(ms - 3_600_000), fields) || sameFields(localFields(ms + 3_600_000), fields)) return null;
-  return ms;
+  const [day, hours, minutes, seconds, year] = match.slice(2).map(Number);
+  const ms = Date.UTC(year, month, day, hours, minutes, seconds);
+  return new Date(ms).getUTCDate() === day ? ms : null;
 }
 
 /**
  * The start time of process `pid` in milliseconds since the Unix epoch, derived from what processIdentityAsync()
  * reads, or null when it cannot be read or converted. Windows: StartTime ticks. Linux: field 22 of /proc/<pid>/stat
  * (clock ticks since boot) with `btime` from /proc/stat, at the tick rate that gives this process's own start time.
- * Elsewhere: `ps -o lstart=`, read only in the C locale's form.
+ * Elsewhere: `ps -o lstart=`, read only in the C locale's form and in UTC.
  */
 export async function processStartTimeMs(
   pid,
@@ -487,7 +480,7 @@ const lockStamp = (platform) => (platform === 'linux' ? Date.now() : performance
  * lock is: its PID names a process in another process namespace (Windows and WSL, or several runners sharing one
  * checkout), so it is never judged, pruned, removed or signalled here. A record without `host` counts as local.
  */
-const foreignRecord = (record, here) => typeof record?.host === 'string' && record.host !== here;
+const foreignRecord = (record, here) => typeof record?.host === 'string' && isForeignHost(record.host, here);
 
 /** Field 22 of /proc/<pid>/stat (`self`: this process): the start in clock ticks since boot, or null when unread. */
 async function procStartTicks(pid) {
@@ -535,7 +528,7 @@ export async function lockHolder(file, { host = lockHost() } = {}) {
     return { unreadable: true, pid: null, stale: false, ageMs: 0, key: 'unreadable' };
   }
   const record = lockRecord(text) ?? { pid: null, at: null, ticks: null, host: null };
-  const foreign = record.host !== null && record.host !== host;
+  const foreign = record.host !== null && isForeignHost(record.host, host);
   return {
     ...record,
     at: record.at ?? stat.mtimeMs,
@@ -4649,6 +4642,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       siteName: `${session.id ?? cfg.siteName} Mirage`,
       caution: false,
       mirage: true,
+      mirageSite: cfg.siteName,
       mirageSourceRoots,
       mirageSession,
     };

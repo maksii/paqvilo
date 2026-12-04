@@ -1112,6 +1112,7 @@ test('full and applicable scoped PR runs require locked SDK clients on Windows a
   const { fullSdkGate } = await import('../scripts/ci.mjs');
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'win32'), true);
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'linux'), true);
+  assert.equal(fullSdkGate(completeScope([], { full: true }), 'darwin'), true);
   assert.equal(fullSdkGate(completeScope(['lense/panel-ui.mjs']), 'win32'), false);
   assert.equal(fullSdkGate(completeScope(['package.json']), 'win32'), true);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
@@ -1664,7 +1665,7 @@ test('every third-party workflow action is allowed by the repository admin polic
   ].filter((file) => /\.ya?ml$/.test(file));
   for (const file of definitions) collectUses(YAML.parse(fs.readFileSync(file, 'utf8')));
   const thirdParty = uses.filter((reference) => !/^(\.\/|actions\/|github\/)/.test(reference));
-  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4'));
+  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16'));
   assert.deepEqual(
     thirdParty.filter((reference) => !allowed.some((pattern) => matches(pattern, reference))),
     [],
@@ -1731,7 +1732,7 @@ test('solution Release builds explicitly select the package type declared by the
   }
 });
 
-test('npm CLI resolution finds the bundled npm in Windows and POSIX Node layouts', async (t) => {
+test('npm CLI resolution finds the npm command in Windows and POSIX Node layouts', async (t) => {
   const ci = await import('../scripts/ci.mjs');
   const audit = await import('../scripts/audit-dependencies.mjs');
   const root = tempDirSync('paqvilo-npm-cli-');
@@ -1749,6 +1750,17 @@ test('npm CLI resolution finds the bundled npm in Windows and POSIX Node layouts
     assert.equal(npmCliPath(posixNode, {}), posixCli);
     assert.equal(npmCliPath(posixNode, { npm_execpath: '/custom/npm-cli.js' }), '/custom/npm-cli.js');
   }
+  // The `npm` command of a Windows install runs a global npm, such as the pinned one, instead of the bundled one.
+  const globalPrefix = path.join(root, 'global');
+  const globalCli = path.join(globalPrefix, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  fs.writeFileSync(
+    path.join(path.dirname(windowsCli), 'npm-prefix.js'),
+    `console.log(${JSON.stringify(globalPrefix)});`,
+  );
+  assert.equal(ci.npmCliPath(windowsNode, {}), windowsCli, 'no global npm is installed');
+  fs.mkdirSync(path.dirname(globalCli), { recursive: true });
+  fs.writeFileSync(globalCli, '');
+  assert.equal(ci.npmCliPath(windowsNode, {}), globalCli);
 });
 
 test('package smoke work directory is removed after success and failure without masking the outcome', async (t) => {

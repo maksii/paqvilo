@@ -1,0 +1,5 @@
+- adx_entityformid: view
+  adx_name: View
+  adx_entityname: x_item
+  adx_mode: 100000002
+  adx_recordidquerystringparametername: id

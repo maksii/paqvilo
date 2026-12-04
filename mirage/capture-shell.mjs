@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { toolArguments } from './tool-registry.mjs';
 import { chromium } from 'playwright-core';
 import { captureLaunchOptions } from './lib/browser-launch.mjs';
 import { loadCatalogue, loadConfig } from '../lense/config.mjs';
@@ -376,5 +377,5 @@ export async function runCaptureShellCommand(args, { stdout = process.stdout, st
 }
 
 if (isEntryPoint(import.meta.url)) {
-  process.exitCode = await runCaptureShellCommand(process.argv.slice(2));
+  process.exitCode = await runCaptureShellCommand(toolArguments('capture-shell'));
 }

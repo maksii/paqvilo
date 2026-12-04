@@ -52,10 +52,12 @@ export function observeQuickViewCompatibility(cdp, origin) {
     consider(url) {
       if (url !== origin + compatPath) return;
       ready ??= Promise.all([
+        // Both commands leave in this order, so an authored `debugger` statement never pauses the page.
+        cdp.send('Debugger.setSkipAllPauses', { skip: true }),
         cdp.send('Debugger.enable'),
         readFile(new URL('./crmentityformview-compat.js', import.meta.url)),
       ])
-        .then(([, bytes]) => createHash('sha256').update(bytes).digest('hex'))
+        .then(([, , bytes]) => createHash('sha256').update(bytes).digest('hex'))
         .catch(() => null);
     },
     async verify(rows) {
@@ -90,6 +92,12 @@ function sameBinding(initial, replacement, origin) {
   );
 }
 
+/**
+ * A response's send and header times on the browser's monotonic clock, relative to the request. The browser gives every
+ * DevTools session the same values. Its wall clock reading of a request differs between sessions: it is taken for each.
+ */
+export const responseTimingKey = (sent, headers) => (sent >= 0 && headers >= 0 ? `${sent} ${headers}` : null);
+
 export function observedQuickViewDocument(request, rows) {
   const matching = [...rows].filter(
     (row) =>
@@ -107,8 +115,7 @@ export function observedQuickViewDocument(request, rows) {
       row.status === request.status &&
       (request.serverTraceId
         ? row.serverTraceId === request.serverTraceId
-        : request.status === undefined ||
-          (request.responseStartTime > 0 && Math.abs(row.responseStartTime - request.responseStartTime) <= 1)),
+        : request.status === undefined || (request.responseTiming && row.responseTiming === request.responseTiming)),
   );
   return sameResponse.length === 1 ? sameResponse[0] : null;
 }

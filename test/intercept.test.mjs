@@ -704,6 +704,36 @@ test('a DevTools command that never answers cannot hold the release open, and is
   assert.ok(b.sent.some((s) => s.method === 'Network.setCacheDisabled' && s.cacheDisabled === false));
 });
 
+test('a document request that pauses during the release does not hold back the commands of its page', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const b = fakeBrowser();
+  const tab = b.openTab();
+  const answer = tab.cdp.send;
+  const resumed = Promise.withResolvers();
+  let releasing = false;
+  // The browser holds what the page itself answers until the navigation goes on, and only Fetch.disable lets it.
+  tab.cdp.send = async (method, params) => {
+    if (method === 'Fetch.disable') resumed.resolve();
+    else if (releasing && /^(?:Runtime|Page)\./.test(method)) await resumed.promise;
+    return answer(method, params);
+  };
+  const errors = [];
+  const dispose = await interceptOrigin(b.context, ORIGIN, async () => {}, {
+    onError: (error) => errors.push(error.message),
+  });
+  releasing = true;
+  let released = false;
+  const disposal = dispose().then(() => {
+    released = true;
+  });
+  for (let i = 0; i < 20 && !released; i++) {
+    await setImmediate();
+    t.mock.timers.tick(5_000);
+  }
+  await disposal;
+  assert.deepEqual(errors, []);
+});
+
 test('interception setup fails, instead of waiting forever, when a DevTools command never answers', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const b = fakeBrowser();

@@ -595,9 +595,10 @@ export function createPortalProvenanceTransport(context, configs, { onDescriptor
         for (const [frameId, loader] of frames((await configure('Page.getFrameTree')).frameTree))
           initialLoaders.set(frameId, loader);
         for (const [type, listener] of [...tracking, ...listeners]) cdp.on(type, listener);
-        // Debugger reports which script the browser parsed in each context; it never pauses the page.
-        await configure('Debugger.enable');
+        // Debugger reports which script the browser parsed in each context; it never pauses the page. The skip is set
+        // first: an authored `debugger` statement that ran between the two commands would leave the page paused.
         await configure('Debugger.setSkipAllPauses', { skip: true });
+        await configure('Debugger.enable');
         script = await configure('Page.addScriptToEvaluateOnNewDocument', { source: bootstrap });
         await configure('Runtime.enable');
       } catch (error) {

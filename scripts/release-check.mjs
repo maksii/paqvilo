@@ -343,6 +343,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/clr-compat-system-web-extensions.cs',
   'mirage/lib/clr-compat-system-web.cs',
   'mirage/lib/clr-compat-system-security-cryptography-protecteddata.cs',
+  'mirage/lib/clr-compat-system-security.cs',
   'mirage/lib/clr-sandbox-cultures.json',
   'mirage/lib/plugin-async.mjs',
   'mirage/lib/plugin-query.mjs',

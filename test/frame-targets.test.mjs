@@ -54,7 +54,7 @@ test('a frame target is instrumented through its non-flat session, then resumed'
   });
   assert.deepEqual(parent.sent[0], {
     method: 'Target.setAutoAttach',
-    params: { autoAttach: true, waitForDebuggerOnStart: true, flatten: false },
+    params: { autoAttach: true, waitForDebuggerOnStart: true, flatten: false, filter: [{ type: 'iframe' }] },
   });
   parent.emit('Target.attachedToTarget', { sessionId: 'child-1', targetInfo: frameInfo, waitingForDebugger: true });
   await done;

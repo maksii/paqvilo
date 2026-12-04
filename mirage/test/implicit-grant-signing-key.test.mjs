@@ -176,6 +176,7 @@ test('a missing, invalid, encrypted, short or in-source key file is refused when
     short: await writeKey(path.join(keys, 'short.pem'), short.privatePem),
     ec: await writeKey(path.join(keys, 'ec.pem'), ecKey.export({ type: 'pkcs8', format: 'pem' })),
     inside: await writeKey(path.join(site, 'signing.pem'), good.privatePem),
+    dotted: await writeKey(path.join(site, '..keys.pem'), good.privatePem),
   };
   const project = (privateKeyFile) =>
     resolveProjectConfig(
@@ -189,6 +190,7 @@ test('a missing, invalid, encrypted, short or in-source key file is refused when
     [files.short, /shorter than 2048 bits/],
     [files.ec, /does not hold an RSA key/],
     [files.inside, /inside a portal export or Solution folder/],
+    [files.dotted, /inside a portal export or Solution folder/],
   ]) {
     const refusal = await project(file).then(
       () => assert.fail(`${file} was accepted`),

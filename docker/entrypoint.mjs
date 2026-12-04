@@ -5,8 +5,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { portFilter, startLoopbackRelay } from './loopback-relay.mjs';
+import { hostNetwork, portFilter, startLoopbackRelay } from './loopback-relay.mjs';
 
 const PAQVILO_COMMANDS = new Set([
   'lense',
@@ -46,6 +47,9 @@ const DEMO_DIR = '/workspace/demo/paqvilo-example';
  * the portals of a catalogue start in parallel and their listeners appear one by one. Removed at every container start.
  */
 export const READY_FILE = path.join(os.tmpdir(), 'paqvilo-container-ready');
+
+/** Names the lease folder for the toolkit (lense/process-identity.mjs), also in `docker exec`. */
+const LEASES_FILE = '/opt/paqvilo-container/run/leases';
 
 const usage = `Paqvilo container
 
@@ -208,6 +212,41 @@ function run(command, args, { forward = true } = {}) {
   });
 }
 
+/**
+ * Holds a kernel lock on `<cwd>/.paqvilo/containers/<machine name>.lock` until this container ends, however it ends. A
+ * recreated container has another machine name, so this is how it knows that the runtimes and locks a killed one left in
+ * the project are gone, while those of a running one are still refused. Returns a function that ends the lease and, when
+ * `clean`, removes its file; without a lease (a read-only project) records are judged by the machine name alone.
+ */
+async function holdLease(cwd, log) {
+  const folder = path.join(cwd, '.paqvilo', 'containers');
+  const lease = path.join(folder, `${os.hostname()}.lock`);
+  let holder;
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.closeSync(fs.openSync(lease, 'a', 0o666));
+    // `cat` ends with this process's pipe. Its own process group keeps Ctrl+C from ending it before the runtimes.
+    holder = spawn('/usr/bin/flock', ['--wait', '5', lease, 'sh', '-c', 'echo held; exec cat'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      detached: true,
+    });
+    const held = await Promise.race([
+      once(holder.stdout, 'data').then(() => true),
+      once(holder, 'exit').then(() => false),
+    ]);
+    if (!held) throw new Error(`another container named ${os.hostname()} holds ${lease}`);
+    fs.writeFileSync(LEASES_FILE, `${folder}\n`, { mode: 0o644 });
+  } catch (error) {
+    holder?.kill();
+    log(`no container lease: ${error.message}`);
+    return () => {};
+  }
+  return (clean) => {
+    if (clean) fs.rmSync(lease, { force: true });
+    holder.stdin.end();
+  };
+}
+
 // After `mirage start` returns, the runtimes run in the background: keep the container while they listen, and stop
 // them through the toolkit (which saves their state) when the container is asked to stop.
 async function supervise(relay, startArgs) {
@@ -215,7 +254,7 @@ async function supervise(relay, startArgs) {
   return new Promise((resolve) => {
     let quietSince = null;
     const timer = setInterval(() => {
-      if (relay.ports().size) quietSince = null;
+      if (relay.listening().size) quietSince = null;
       else if ((quietSince ??= Date.now()) < Date.now() - 5000) void finish(1, 'no runtime is listening any more');
     }, 1000);
     const onSignal = (signal) =>
@@ -255,16 +294,28 @@ async function main(argv) {
   const shadowed = shadowedToolkit(process.cwd(), TOOLKIT_DIR);
   if (shadowed) console.error(`paqvilo-container: warning: ${shadowed}`);
   const range = ephemeralRange();
-  // Only commands that start runtimes need published ephemeral ports.
-  const serving = servesRuntimes(argv);
+  // Only commands that start runtimes need published ephemeral ports, and on the machine's own network nothing is published.
+  const shared = hostNetwork();
+  const serving = servesRuntimes(argv) && !shared;
   if (range === DEFAULT_EPHEMERAL_RANGE && serving)
     log(
       'the ephemeral port range is the kernel default, so the administration, apps and sign-in ports cannot be published; ' +
         'start the container with --sysctl net.ipv4.ip_local_port_range="8800 8899" and -p 127.0.0.1:8800-8899:8800-8899',
     );
   else if (range && serving) log(`ephemeral ports ${range.replace(' ', '-')}`);
-  const relay = startLoopbackRelay({ accept: portFilter(process.env.PAQVILO_CONTAINER_RELAY_PORTS), log });
+  // On the machine's own network the runtimes' 127.0.0.1 is the machine's: nothing needs a relay, and one would publish
+  // them on its network addresses.
+  if (shared)
+    log(
+      'host network: open the runtimes on 127.0.0.1; nothing is relayed. Docker Desktop needs "Enable host networking" in its settings',
+    );
+  const relay = startLoopbackRelay({
+    accept: portFilter(process.env.PAQVILO_CONTAINER_RELAY_PORTS),
+    log,
+    ...(shared ? { bindHosts: [] } : {}),
+  });
   await relay.started;
+  const endLease = await holdLease(process.cwd(), log);
   try {
     if (step.kind === 'demo') {
       const scaffold = await run('paqvilo', ['mirage', 'demo', '--scaffold', '--dir', step.demoDir]);
@@ -278,7 +329,9 @@ async function main(argv) {
     fs.writeFileSync(READY_FILE, `${new Date().toISOString()}\n`, { flag: 'wx', mode: 0o600 });
     return await supervise(relay, step.args);
   } finally {
-    await relay.close();
+    // A runtime still listening ends with the container and leaves its records: the lease file must outlive it.
+    const left = await relay.close();
+    endLease(left.length === 0);
   }
 }
 

@@ -1033,7 +1033,7 @@ function resolveProjectSettings(raw, runtime, base, diagnostics) {
 
 const inside = (root, file) => {
   const relative = path.relative(root, file);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 // Each configured implicit grant signing key file must read as a usable key and stay outside every portal export and
 // Solution folder, so a source checkout or a pac upload never carries it. A failure names the file and the reason only.

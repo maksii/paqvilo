@@ -72,7 +72,8 @@ const actions = new Set(['submit', 'previous', 'delete', 'deactivate', 'activate
 /**
  * Mirage's own __VIEWSTATE payload: an auto-generated step form keeps the tab index and the
  * earlier tabs' posted values in the page's hidden field, as the platform keeps them in its
- * ViewState. The value is client-supplied and bounded; only string values of safe names survive.
+ * ViewState, with the name and table of each posted lookup. The value is client-supplied and bounded; only string
+ * values of safe names survive.
  */
 export const encodeNativeViewState = (state) =>
   '/wE' + Buffer.from(JSON.stringify({ v: 1, ...state })).toString('base64');
@@ -90,6 +91,14 @@ export function nativeViewStateKey(text) {
     return null;
   }
 }
+/** The name and table of each posted lookup that has a value. */
+function viewStateLookups(posted, values) {
+  const lookups = {};
+  for (const [key, lookup] of Object.entries(posted && typeof posted === 'object' ? posted : {}))
+    if (Object.hasOwn(values, key) && typeof lookup?.entity === 'string' && typeof lookup.name === 'string')
+      lookups[key] = { entity: lookup.entity, name: lookup.name };
+  return lookups;
+}
 export function decodeNativeViewState(text) {
   if (typeof text !== 'string' || text.length > 262144 || !text.startsWith('/wE')) return null;
   let parsed;
@@ -102,10 +111,12 @@ export function decodeNativeViewState(text) {
   const values = {};
   for (const [key, value] of Object.entries(parsed.values && typeof parsed.values === 'object' ? parsed.values : {}))
     if (typeof value === 'string' && /^[a-z]\w*$/i.test(key) && !dangerous.has(key)) values[key] = value;
+  const lookups = viewStateLookups(parsed.lookups, values);
   return {
     form: parsed.form,
     autoStep: Number.isInteger(parsed.autoStep) && parsed.autoStep >= 0 ? parsed.autoStep : 0,
     values,
+    ...(Object.keys(lookups).length ? { lookups } : {}),
   };
 }
 

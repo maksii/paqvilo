@@ -58,6 +58,10 @@ namespace PaqviloJson {
   [Flags] public enum Perm { None = 0, Read = 1, Write = 2, Exec = 4 }
   public enum Wide : long { A = 5000000000L, B = -1 }
   public class ConverterTarget { public string A { get; set; } public int B { get; set; } }
+  public class ConverterDerived : ConverterTarget { public string Extra { get; set; } }
+  public class Thing : IThing { public string A { get; set; } }
+  public class WideProperty { public Wide E { get; set; } }
+  public class WideField { public Wide E; }
   public class IgnoreBase {
     [ScriptIgnore] public virtual string Plain { get; set; }
     [ScriptIgnore(ApplyToOverrides = true)] public virtual string Applied { get; set; }
@@ -113,6 +117,15 @@ namespace PaqviloJson {
       if (dictionary.TryGetValue("b", out value)) target.B = serializer.ConvertToType<int>(value) / 2;
       return target;
     }
+  }
+
+  public class InterfaceConverter : JavaScriptConverter {
+    public override IEnumerable<Type> SupportedTypes { get { return new[] { typeof(IThing) }; } }
+    public override IDictionary<string, object> Serialize(object obj, JavaScriptSerializer serializer) { return new Dictionary<string, object>(); }
+    public override object Deserialize(IDictionary<string, object> dictionary, Type type, JavaScriptSerializer serializer) { return new Thing(); }
+  }
+  public class NullTypeConverter : InterfaceConverter {
+    public override IEnumerable<Type> SupportedTypes { get { return new Type[] { null }; } }
   }
 
   public static class Driver {
@@ -173,8 +186,8 @@ namespace PaqviloJson {
 
     static string Run(Dictionary<string, object> input) {
       var op = (string)input["op"];
-      var serializer = Serializer(input);
       try {
+        var serializer = Serializer(input);
         switch (op) {
           case "defaults": {
             var fresh = new JavaScriptSerializer();
@@ -203,6 +216,8 @@ namespace PaqviloJson {
             var back = serializer.Deserialize(first, type);
             return "{\"json\":" + Quote(first) + ",\"value\":" + Dump(back, 0) + "}";
           }
+          case "resolveTypeId":
+            return "{\"value\":" + Quote(new SimpleTypeResolver().ResolveTypeId(input["type"] == null ? null : TypeOf((string)input["type"]))) + "}";
           default: throw new ArgumentException("unknown op " + op);
         }
       } catch (Exception error) {
@@ -222,6 +237,8 @@ namespace PaqviloJson {
       if (map.TryGetValue("maxJsonLength", out value)) serializer.MaxJsonLength = Int32.Parse((string)value, CultureInfo.InvariantCulture);
       if (map.TryGetValue("recursionLimit", out value)) serializer.RecursionLimit = Int32.Parse((string)value, CultureInfo.InvariantCulture);
       if (map.TryGetValue("converter", out value) && Equals(value, true)) serializer.RegisterConverters(new JavaScriptConverter[] { new TargetConverter() });
+      if (Equals(value, "interface")) serializer.RegisterConverters(new JavaScriptConverter[] { new InterfaceConverter() });
+      if (Equals(value, "null type")) serializer.RegisterConverters(new JavaScriptConverter[] { new NullTypeConverter() });
       return serializer;
     }
 
@@ -246,6 +263,13 @@ namespace PaqviloJson {
       { "IEnumerable", typeof(IEnumerable) }, { "ICollection", typeof(ICollection) }, { "KeyValuePair<String,Int32>", typeof(KeyValuePair<string, int>) },
       { "HashSet<Int32>", typeof(HashSet<int>) }, { "Queue<Int32>", typeof(Queue<int>) }, { "SortedList<String,Int32>", typeof(SortedList<string, int>) },
       { "ReadOnlyCollection<Int32>", typeof(System.Collections.ObjectModel.ReadOnlyCollection<int>) },
+      { "ConverterDerived", typeof(ConverterDerived) }, { "Thing", typeof(Thing) }, { "WideProperty", typeof(WideProperty) }, { "WideField", typeof(WideField) },
+      { "Version", typeof(Version) }, { "UriBuilder", typeof(UriBuilder) }, { "InvalidOperationException", typeof(InvalidOperationException) },
+      { "NameValueCollection", typeof(System.Collections.Specialized.NameValueCollection) }, { "XmlDocument", typeof(System.Xml.XmlDocument) },
+      { "ExpandoObject", typeof(System.Dynamic.ExpandoObject) }, { "MailAddress", typeof(System.Net.Mail.MailAddress) },
+      { "BigInteger", typeof(System.Numerics.BigInteger) }, { "ObservableCollection<Int32>", typeof(System.Collections.ObjectModel.ObservableCollection<int>) },
+      { "ConcurrentDictionary<String,Int32>", typeof(System.Collections.Concurrent.ConcurrentDictionary<string, int>) },
+      { "ConcurrentBag<Int32>", typeof(System.Collections.Concurrent.ConcurrentBag<int>) }, { "Stack<Int32>", typeof(Stack<int>) },
     };
     static Type TypeOf(string name) {
       Type type;
@@ -279,6 +303,7 @@ namespace PaqviloJson {
         case "sbyte": return SByte.Parse(S(list[1]), inv);
         case "dbl": return Dbl(S(list[1]));
         case "flt": return (float)Dbl(S(list[1]));
+        case "dblbits": return BitConverter.Int64BitsToDouble(Int64.Parse(S(list[1]), NumberStyles.HexNumber, inv));
         case "fltbits": return BitConverter.ToSingle(BitConverter.GetBytes(Int32.Parse(S(list[1]), inv)), 0);
         case "dec": return Decimal.Parse(S(list[1]), NumberStyles.Float, inv);
         case "bool": return (bool)list[1];

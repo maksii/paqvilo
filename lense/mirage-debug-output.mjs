@@ -6,7 +6,8 @@ const instruction =
 
 /** Forward only the owned daemon's bounded debugger instruction, never its general log. */
 export function mirageDebugOutput(log, output = (line) => process.stderr.write(line + '\n')) {
-  let offset = fs.statSync(log).size;
+  // `mirage stop` removes the log of a runtime it stopped, possibly while its development session still starts.
+  let offset = fs.statSync(log, { throwIfNoEntry: false })?.size ?? 0;
   let pending = '';
   let discarding = false;
   let closed = false;

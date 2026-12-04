@@ -13,7 +13,7 @@ import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
-import { mirageToolHelp } from './tool-registry.mjs';
+import { mirageToolHelp, toolArguments } from './tool-registry.mjs';
 import { fileURLToPath } from 'node:url';
 import { CDP_CONNECT_FAILURE, validateLivePath, decodePagingCookie } from './lib/live.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
@@ -5411,7 +5411,7 @@ async function main() {
 }
 
 function parseMainArgs() {
-  const values = parseToolArgs('parity-suite', process.argv.slice(2));
+  const values = parseToolArgs('parity-suite', toolArguments('parity-suite'));
   return values;
 }
 

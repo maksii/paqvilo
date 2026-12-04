@@ -98,7 +98,7 @@ const CLR_DEBUG_TIMEOUT_MS = 30 * 60_000;
 // past this the removal fails and its caller reports PLUGIN_CLR_CLEANUP. Never shorter than the time a host may
 // legitimately run (CLR_MAX_TIMEOUT_MS, 120 s).
 const CLR_SNAPSHOT_RELEASE_GUARD_MS = CLR_MAX_TIMEOUT_MS;
-// A hang guard: a CLR host whose process was never created this long after its worker started.
+// A hang guard: a CLR host that was not ready to serve this long after its worker started.
 const CLR_HOST_START_GUARD_MS = 120_000;
 // Learn (Troubleshoot Dataverse plug-ins): a context above 116.85 MB fails "Message size exceeded when sending context to
 // Sandbox" (-2147220970). ponytail: measured on the local wire JSON, not the platform's serialization.
@@ -385,7 +385,8 @@ function canonicalClrDirectorySync(directory) {
 /** Validate and read the opened object, rather than reopening a checked pathname. */
 export async function readClrDependency(root, relative) {
   const realRoot = await fs.realpath(root),
-    candidate = path.resolve(realRoot, relative);
+    // A descriptor written on Windows separates folders with a backslash; its check accepts one on every system.
+    candidate = path.resolve(realRoot, relative.replaceAll('\\', '/'));
   const rel = path.relative(realRoot, candidate);
   if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))
     fail('CLR source escaped its declared root.');
@@ -593,10 +594,14 @@ function requireClrPlatform() {
 }
 function validateClrSymbolFiles(descriptor, symbols) {
   const nameOf = (file) => file.name ?? path.basename(file.path);
-  if ((descriptor.symbols ?? []).some((file) => !symbols.some((symbol) => nameOf(symbol) === path.basename(file))))
+  if (
+    (descriptor.symbols ?? []).some((file) => !symbols.some((symbol) => nameOf(symbol) === path.win32.basename(file)))
+  )
     fail('Declared CLR symbols were not supplied.');
   if (descriptor.debug === true) {
-    const pdb = symbols.find((file) => nameOf(file) === path.basename(descriptor.assembly).replace(/\.dll$/i, '.pdb'));
+    const pdb = symbols.find(
+      (file) => nameOf(file) === path.win32.basename(descriptor.assembly).replace(/\.dll$/i, '.pdb'),
+    );
     if (pdb?.bytes.subarray(0, 4).toString() !== 'BSJB')
       fail('VS Code CLR debugging requires a portable PDB. Build with DebugType=portable.');
   }
@@ -613,20 +618,24 @@ function snapshotClrOriginals(directory, originals, nameOf) {
     };
   });
 }
-// VS Code attaches its .NET Framework debugger to the Windows host process; the .NET host on macOS and Linux has no such
-// attach configuration yet.
-function refuseClrDebugOffWindows(descriptor, toolchain) {
-  if (descriptor.debug === true && toolchain.kind !== 'netfx')
-    fail(
-      'CLR plug-in debugging needs Windows; run the step without debug on macOS and Linux.',
-      'LocalPluginClrUnavailable',
-      501,
-    );
+/**
+ * The plug-in's dependencies without those the .NET toolchain supplies itself (macOS, Linux): its package assemblies and
+ * the compatible .NET Framework ones. A plug-in's .NET Framework build of them does not work on modern .NET
+ * (System.Security.Cryptography.ProtectedData only forwards to the framework's System.Security, which forwards back).
+ */
+function withoutToolchainAssemblies(dependencies, nameOf, inputs) {
+  if (!inputs) return dependencies;
+  const supplied = new Set(
+    [...inputs.runtime.map((file) => path.basename(file)), ...CLR_COMPAT_ASSEMBLIES.map((name) => name + '.dll')].map(
+      (name) => name.toLowerCase(),
+    ),
+  );
+  return dependencies.filter((file) => !supplied.has(nameOf(file).toLowerCase()));
 }
 /**
  * .NET (macOS, Linux): copies the package assemblies the host binds (the WCF client of the SDK's fault types) beside it,
  * registered and verified against their NuGet source like every other runtime file, and marked as the toolchain's rather
- * than the plug-in's. The write is exclusive: a plug-in dependency of the same name is never replaced.
+ * than the plug-in's. The write is exclusive: a plug-in assembly of the same name is never replaced.
  */
 function copyClrToolchainAssemblies(directory, inputs, files) {
   // A package assembly that a compatible assembly replaces (ProtectedData) is not copied.
@@ -661,7 +670,7 @@ function copyClrSandboxCultures(directory, files) {
 }
 /**
  * .NET (macOS, Linux): compiles the compatible .NET Framework assemblies modern .NET lacks (clr-compat.mjs) beside the
- * host, registered by their bytes and marked as the toolchain's. A plug-in dependency of the same name is never replaced.
+ * host, registered by their bytes and marked as the toolchain's. A plug-in assembly of the same name is never replaced.
  * They are real builds whatever compiler a caller injects for the host, so they use the toolkit's compile cache.
  */
 function buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs }) {
@@ -678,8 +687,10 @@ function buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs })
 }
 /**
  * The assemblies of a runtime directory for its dependency manifest: the host and every DLL but the plug-in itself
- * (files[0]), with their versions. The host loads the plug-in by path; Dataverse loads it from bytes, so a lookup by its
- * name (a BinaryFormatter type of the plug-in, Assembly.Load) fails there as here (recorded by a sandbox probe).
+ * (files[0]). The toolchain's have their versions, which place them above the shared framework's copies; a plug-in's
+ * dependency has none, so the framework's own copy is bound before a .NET Framework build of it. The host loads the
+ * plug-in by path; Dataverse loads it from bytes, so a lookup by its name (a BinaryFormatter type of the plug-in,
+ * Assembly.Load) fails there as here (recorded by a sandbox probe).
  */
 function clrManifestAssemblies(files, hostName) {
   const assemblies = [{ file: hostName, version: null }];
@@ -688,7 +699,7 @@ function clrManifestAssemblies(files, hostName) {
     if (!/\.dll$/i.test(name)) continue;
     let version = null;
     try {
-      version = inspectAssembly(readClrFileSync(file.path)).version;
+      if (file.toolchain) version = inspectAssembly(readClrFileSync(file.path)).version;
     } catch {
       // Not a managed assembly the reader understands: listed without a version, as the folder probe would load it.
     }
@@ -787,12 +798,14 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     // snapshot of them (compile-cache.mjs). An injected compiler run is used as given unless it names a cache folder.
     compileCache = run === spawnSync ? undefined : false,
   } = options;
-  const originals = [assembly, sdk, ...dependencies, ...symbols],
-    nameOf = (file) => file.name ?? path.basename(file.path);
+  const nameOf = (file) => file.name ?? path.basename(file.path);
   validateClrSymbolFiles(descriptor, symbols);
-  refuseClrDebugOffWindows(descriptor, toolchain);
-  const names = originals.map((f) => nameOf(f).toLowerCase());
+  const names = [assembly, sdk, ...dependencies, ...symbols].map((f) => nameOf(f).toLowerCase());
   if (new Set(names).size !== names.length) fail('CLR dependency filenames must be unique.');
+  // An injected compiler or run replaces the host compilation only; the .NET build inputs are always resolved.
+  const dotnet = toolchain.kind === 'dotnet',
+    inputs = dotnet ? dotnetBuildInputs(toolchain) : null,
+    originals = [assembly, sdk, ...withoutToolchainAssemblies(dependencies, nameOf, inputs), ...symbols];
   const source = readClrFileSync(hostSource),
     signature = sha(Buffer.concat([source, ...originals.map((f) => f.bytes)]));
   const directory = syncFs.mkdtempSync(path.join(cacheParent, 'clr-' + signature + '-'));
@@ -802,10 +815,7 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       sourceFile = path.join(directory, 'paqvilo-plugin-host.cs');
     syncFs.writeFileSync(sourceFile, source, { flag: 'wx' });
     const hostName = path.basename(executable),
-      compilerFile = compiler ?? toolchain.compiler,
-      dotnet = toolchain.kind === 'dotnet';
-    // An injected compiler or run replaces the host compilation only; the .NET build inputs are always resolved.
-    const inputs = dotnet ? dotnetBuildInputs(toolchain) : null;
+      compilerFile = compiler ?? toolchain.compiler;
     copyClrToolchainAssemblies(directory, inputs, files);
     copyClrSandboxCultures(directory, files);
     buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs });
@@ -2432,6 +2442,7 @@ function drainSessionPackets(session, kind = 'host-exited') {
 // Session-level packets carry no invocation id: they are kept on the session, so the stop that follows still sees them.
 function keepSessionPacket(session, message) {
   if (message.kind === 'host-exited') session.hostExited = true;
+  else if (message.kind === 'ready') session.ready = true;
   else if (message.kind === 'host-process-exited') session.hostProcessExited = true;
   else session.backlog?.get(message.invocationId)?.push(message);
 }
@@ -2501,6 +2512,7 @@ function executePooledClr(runtime, input, options, verified) {
       port1,
       signal,
       flags,
+      ready: false,
       active: 0,
       backlog: new Map(),
     };
@@ -2567,8 +2579,9 @@ function executePooledClr(runtime, input, options, verified) {
     session.backlog.set(invocationId, []);
     port1.postMessage({ kind: 'invoke', invocationId, input: invocation, timeout });
   } else worker.on('error', () => {});
-  // The step's time starts when its host process exists (the worker arms its own timer then), not while it is created.
-  let deadline = session?.pid ? Date.now() + timeout + 1000 : Date.now() + CLR_HOST_START_GUARD_MS;
+  // The step's time starts when its host is ready to serve (the worker arms its own timer then), not while it starts.
+  let ready = session ? session.ready : false;
+  let deadline = ready ? Date.now() + timeout + 1000 : Date.now() + CLR_HOST_START_GUARD_MS;
   // A step that outlives its deadline is the platform's unhandled timeout fault (400 0x80040224, the message names the type),
   // as for a custom API (plugin-fault.mjs); the code stays LocalPluginTimeout for local callers.
   const traces = [];
@@ -2605,7 +2618,7 @@ function executePooledClr(runtime, input, options, verified) {
       const packet = receiveMessageOnPort(port1);
       if (!packet) break;
       const id = packet.message.invocationId;
-      if (packet.message.kind === 'owned-child' || id === invocationId) return packet;
+      if (['owned-child', 'ready'].includes(packet.message.kind) || id === invocationId) return packet;
       keepSessionPacket(session, packet.message);
     }
     return undefined;
@@ -2620,9 +2633,13 @@ function executePooledClr(runtime, input, options, verified) {
           if (!Number.isInteger(message.pid) || message.pid <= 0)
             fail('Invalid owned CLR process.', 'LocalPluginProtocol', 500);
           ownedPid = message.pid;
-          deadline = Date.now() + timeout + 1000;
           if (session) session.pid = ownedPid;
           diagnostic({ code: 'PLUGIN_CLR_HOST_STARTED', pid: ownedPid, pooled: Boolean(session) });
+        } else if (message.kind === 'ready') {
+          ready = true;
+          deadline = Date.now() + timeout + 1000;
+          if (session) session.ready = true;
+          diagnostic({ code: 'PLUGIN_CLR_HOST_READY', pid: ownedPid, pooled: Boolean(session) });
         } else if (message.kind === 'debug-wait') {
           if (runtime.descriptor.debug !== true || message.pid !== ownedPid)
             fail('Unexpected CLR debugger gate.', 'LocalPluginProtocol', 500);
@@ -2713,7 +2730,7 @@ function executePooledClr(runtime, input, options, verified) {
             message.pluginException !== true
           ) {
             details.innerCode = '0x80040224';
-            message.message = `Unable to load plug-in type '${runtime.descriptor.typeName}' from assembly '${path.basename(runtime.descriptor.assembly, '.dll')}': ${message.message}`;
+            message.message = `Unable to load plug-in type '${runtime.descriptor.typeName}' from assembly '${path.win32.basename(runtime.descriptor.assembly, '.dll')}': ${message.message}`;
           }
           // An InvalidPluginExecutionException carries the CDS annotations a JavaScript handler's fault carries
           // (plugin-fault.mjs pluginFailure): its SubErrorCode and OperationStatus among them.
@@ -2759,7 +2776,7 @@ function executePooledClr(runtime, input, options, verified) {
             })
           : new DataError('Owned pooled CLR host could not start.', 503, 'LocalPluginHostUnavailable');
       if (Date.now() > deadline)
-        throw ownedPid ? timedOut() : new DataError('Owned CLR host did not start.', 503, 'LocalPluginHostUnavailable');
+        throw ready ? timedOut() : new DataError('Owned CLR host did not start.', 503, 'LocalPluginHostUnavailable');
       designedWait(() => Atomics.wait(flags, 0, 0, 20));
       Atomics.store(flags, 0, 0);
     }

@@ -68,10 +68,11 @@ and every address Mirage prints works on the host.
   ports. `--sysctl net.ipv4.ip_local_port_range="8800 8899"` keeps them in a range you publish whole; keep it apart
   from your fixed ports and from host programs. Four portals in one container used 16 ports.
 - **Publish on `127.0.0.1` only.** Containers on the same Docker network can reach relayed ports, a development
-  browser's debugging port included; `PAQVILO_CONTAINER_RELAY_PORTS` limits the relay to the ports you list.
-- **No host network.** The relay serves only the container's own processes, so with `--network host` the host's
-  loopback services are never published; that mode still puts the runtime's relayed ports on the host's network
-  addresses, so use published ports instead.
+  browser's debugging port included, and every local account and container that reaches Mirage's ports can administer
+  it. `PAQVILO_CONTAINER_RELAY_PORTS` limits the relay to the ports you list.
+- **Host network.** With `--network host` the runtimes listen on the host's own `127.0.0.1`: open them there. A Linux
+  host needs no setup; Docker Desktop needs **Settings > Resources > Network > Enable host networking**, which is off at
+  first. Nothing is relayed, so Mirage stays unreachable from other machines, and no port needs publishing.
 - **Two containers** need different fixed ports and different ranges ([several instances](#several-instances)).
 
 ## Operate the container
@@ -84,8 +85,11 @@ and every address Mirage prints works on the host.
 - **Connect.** `docker compose exec mirage sh` opens a shell in the project; `docker compose exec mirage paqvilo mirage
 status --config paqvilo.config.yml` runs a command beside the runtimes.
 - **Stop and restart.** `Ctrl+C`, `docker compose stop` or `docker compose down` stops the runtimes through
-  `mirage stop`, which saves their state (`stop_grace_period: 30s`; with `docker stop` use `-t 30`). The compose file
-  restarts a crashed container up to three times (`restart: on-failure:3`).
+  `mirage stop`, which saves their state (`stop_grace_period: 30s`; with `docker stop` use `-t 30`). Docker Desktop on
+  Windows needs about a quarter of a second per published port to stop a container: a smaller range stops faster.
+- **After a crash.** The compose file restarts a crashed container up to three times (`restart: on-failure:3`). A new
+  container also takes over the project of one that was killed or removed: each container holds a lock in
+  `.paqvilo/containers/` while it runs, so a project that a running container uses is still refused.
 - **Hardening.** The image runs as the unprivileged user `node` under `tini`, and the toolkit's files are read-only to
   it. The compose file also drops every Linux capability and sets `no-new-privileges`; Mirage and Chromium need
   neither.
@@ -139,10 +143,11 @@ Compose reads them from the shell or the project's `.env`; the toolkit accepts t
   first if you also work outside the container, or remove the empty folder.
 - **Toolkit version.** The image runs its own toolkit version, whatever `package.json` pins: pick the matching tag.
   Packs and tests can import the toolkit's dependencies (`yaml`, `playwright-core` and others); for more, build an
-  image `FROM ghcr.io/maksii/paqvilo` that installs them, or that adds the .NET 10 SDK to run original plug-in
-  assemblies ([plug-ins](../mirage/docs/dataverse-plugins.md); without it, mocks and JavaScript models run).
-- **Watching and state.** Source edits on a bind mount reload the runtime as on the host (within about two seconds on
-  Docker Desktop for macOS). State goes to `.paqvilo/` in the project; mount exports with `:ro`.
+  image `FROM ghcr.io/maksii/paqvilo` that installs them, or that adds the .NET 10 SDK and ICU (`libicu`) to run original
+  plug-in assemblies ([plug-ins](../mirage/docs/dataverse-plugins.md); without them, mocks and JavaScript models run).
+- **Watching and state.** Source edits on a bind mount reload the runtime as on the host, within about three seconds on
+  Docker Desktop. Windows folders report no edits to a container, so their files are checked once a second. State goes
+  to `.paqvilo/` in the project; mount exports with `:ro`.
 - **Linux file owners.** On a Linux host whose uid is not 1000, run as yourself so project files stay yours: set the
   compose file's `user:` to your `id -u`:`id -g`, or pass `--user "$(id -u):$(id -g)"`. The image gives any user a
   writable home, in `docker exec` too, and Git accepts the mounted checkouts.

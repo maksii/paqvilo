@@ -16,11 +16,11 @@ plug-ins and requests from Power Platform ToolBox tools.
   organizations and online environments, with one connection list, consent to each package version and a workbench of
   tool tabs. The ten most downloaded tools are featured at the versions Refract qualified. `paqvilo prism pptb` packages
   a tool view for Power Platform ToolBox. See [Prism](prism.md).
-- **macOS support.** Mirage, Lense and the toolkit scripts now work on macOS. Scaffolding accepts system paths such
-  as `/tmp`, Mirage uses socket paths that fit macOS limits, and Lense can find the CLI inside an installed Visual
-  Studio Code app. Mirage runs original .NET Framework plug-in assemblies on macOS and Linux with the .NET SDK 10
-  or later and a compatible runtime. Debugging original C# plug-ins in VS Code uses the Windows host.
-  [Getting started](getting-started.md), [Dataverse plug-ins](../mirage/docs/dataverse-plugins.md).
+- **macOS support.** Mirage, Lense and the toolkit scripts now work on macOS. Scaffolding accepts system paths such as
+  `/tmp`, Mirage uses socket paths that fit macOS limits, and Lense can find the CLI inside an installed Visual Studio
+  Code app. Mirage runs original .NET Framework plug-in assemblies on macOS and Linux with the .NET SDK 10 or later and
+  a compatible runtime. You can debug them in VS Code there too. `paqvilo dataverse` stores its credentials with the
+  macOS Keychain. [Getting started](getting-started.md), [Dataverse plug-ins](../mirage/docs/dataverse-plugins.md).
 - **Docker image.** `ghcr.io/maksii/paqvilo` (amd64 and arm64) holds the toolkit, Node, Git and a headless
   Chromium; `-slim` has no browser and `-msedge` adds Edge. It serves the demo, or your project mounted with its
   exports, to your own browser through published `127.0.0.1` ports, while Mirage still binds and answers loopback
@@ -95,13 +95,13 @@ plug-ins and requests from Power Platform ToolBox tools.
   in `/_sim/` still overrides it, and preflight says where a step's mode came from. See
   [configuration](configuration.md).
 - **.NET Framework APIs for original plug-ins on macOS and Linux.** A capability probe in a Dataverse environment showed
-  that the sandbox runs plug-ins in full trust. The .NET plug-in host now supplies what .NET Framework plug-ins use there
-  and modern .NET lacks: `JavaScriptSerializer` from Paqvilo's own `System.Web.Extensions`, which reproduces the .NET
-  Framework 4.8 serializer and is compared with 477 recorded .NET Framework cases; `HttpRuntime.Cache` and
-  `HttpContext.Current` from Paqvilo's own `System.Web`; `ProtectedData`; `ConfigurationManager`, `MemoryCache`,
-  `BinaryFormatter`, the WCF HTTP bindings, `System.Data.SqlClient` and `CodeDomProvider` from Microsoft's packages;
-  and the Windows code pages and UTF-7. The plug-in assembly is no longer found by name, as in Dataverse, which loads it
-  from bytes.
+  that the sandbox runs plug-ins in full trust. The .NET plug-in host now supplies what .NET Framework plug-ins use
+  there and modern .NET lacks: `JavaScriptSerializer` from Paqvilo's own `System.Web.Extensions`, which reproduces the
+  .NET Framework 4.8 serializer and is compared with 577 recorded .NET Framework cases; `HttpRuntime.Cache`,
+  `HttpContext.Current` and `HttpUtility` from Paqvilo's own `System.Web`; `ProtectedData` and `ProtectedMemory`;
+  `ConfigurationManager`, `MemoryCache`, `BinaryFormatter`, the WCF HTTP bindings, `System.Data.SqlClient` and
+  `CodeDomProvider` from Microsoft's packages; and the Windows code pages and UTF-7. The plug-in assembly is no longer
+  found by name, as in Dataverse, which loads it from bytes.
 - **The sandbox's culture data for original plug-ins.** Both plug-in hosts answer the number and date formats a probe
   recorded in the Dataverse sandbox for each of its 858 cultures: the current culture (en-US) and every culture from
   `CultureInfo.GetCultureInfo`, and on macOS and Linux the date formats and names of `new CultureInfo`. Before, a
@@ -481,6 +481,35 @@ plug-ins and requests from Power Platform ToolBox tools.
 
 ### Fixed
 
+- **Streams in Lense.** With local changes active, Lense passes `EventSource` streams and streamed text on as they
+  arrive; a page received them only when the stream ended. `debugger` statements no longer freeze pages in acceptance
+  runs.
+- **ServiceClient on any port.** Microsoft's `Microsoft.PowerPlatform.Dataverse.Client` reaches the Dataverse API
+  without port 80: start its application with `http_proxy` set to the API's address. See
+  [Dataverse API](../mirage/docs/dataverse-api.md).
+- **One runtime per state file on macOS and Linux.** Runtimes that start together over a killed one's leftover socket,
+  or with different `TMPDIR` values, can no longer hold the same state file. On macOS that includes a `--state` name
+  typed in another letter case, and a `--config` path in another letter case finds the session it started.
+- **State of a newer release.** Mirage refuses a state file, journal or imported state written by a newer Paqvilo with
+  one clear message, and leaves the file unchanged.
+- **Hidden columns in the portal.** The name of a secured file column, its image companions and columns reached through
+  a semi-join alias stay hidden from a visitor who may not read them, in forms, lists, Liquid and the portal Web API.
+- **Second factor.** Codes sent at the same time are checked one after another, so they cannot get past a lockout.
+- **The current release on every Node.js version from 22.** npm could install an older Paqvilo without a warning. On
+  Node.js older than 26.13.1 the `paqvilo` command names the required version and stops; on a newer major version it
+  prints a warning and continues.
+- **Setup with only a website export.** The setup page saves it without a Solution folder. `mirage dev` no longer reports
+  a site mismatch for its own site.
+- **Redirects and files.** `/<page>/~//host` no longer redirects to another host, a path with letters outside ASCII
+  redirects correctly, and a code site's build file follows the rules of its folder's page.
+- **Paging and sorting.** Cookie paging repeats or loses no rows with joined tables, polymorphic lookups and empty text,
+  text sorts as text, and relative dates follow daylight saving.
+- **Empty `$select=`.** The portal Web API answers it like a request without `$select`, and refuses a blank one, as on a
+  hosted site.
+- **Forms.** Values posted in an insert form win over defaults after a validation message, a posted lookup keeps its
+  name on every step, and choices, quick views and dialogs show their labels.
+- **Elastic tables.** Updates, deletes and associations use the partition of the row they name.
+- **Reloads.** A rejected reload keeps the earlier site settings, permissions and custom APIs.
 - **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
   `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
   rows. Before, `$select=Privileges` returned nothing and the path answered 404.
@@ -489,7 +518,37 @@ plug-ins and requests from Power Platform ToolBox tools.
   it answered 404. `PUT` and `DELETE` accept the `SchemaName='…'` key; they answered that the relationship did not
   exist.
 - **Choice labels of new columns.** A choice column created through the Web API or `ImportSolution` writes its
-  formatted value in record reads and FetchXML, from its own options or its global option set. It wrote `null`.
+  formatted value in record reads and FetchXML, from its own options or its global option set. It wrote `null`. The
+  column also refuses a value that is not one of its options.
+- **Option actions on standard and Solution columns.** `InsertOptionValue`, `InsertStatusValue` and the other option
+  actions keep the options a standard column has, work on Solution columns and on global choices that only a Solution
+  source or the standard catalogue defines, and their changes survive a restart and are exported.
+- **Status of tables made through the Web API.** The table has `statecode` and `statuscode`, so its rows can be
+  deactivated and activated.
+- **Solution export and import.** `ExportSolution` of a solution loaded from a source folder, zip or YAML repository
+  holds its complete tables and other components instead of the tables' names only, and `ImportSolution` accepts a file
+  with the parts a Dataverse export writes: multiple-line text columns, the primary image column, formula definitions,
+  lookups with several tables and the platform's own relationships.
+- **Managed solutions.** Exporting an installed managed solution answers 400 `0x80048036`, as Dataverse does. An update
+  import adds its options to an existing choice and deletes none, an upgrade removes the ones the new version dropped, and
+  an uninstall takes back the ones the solution brought. `StageAndUpgrade` applies the upgrade it stages; it left it
+  pending.
+- **Unmanaged imports over existing tables.** They overwrite the definitions they bring, also without
+  `OverwriteUnmanagedCustomizations`, and bring the options of status reasons and standard columns.
+- **`UpdateStateValue`.** The default status reason it sets applies to records that get the state.
+- **Deleting a global choice.** One that an unmanaged Solution source defines can be deleted. A refusal carries the
+  platform's error code and text.
+- **Removing a solution loaded from a source.** It stays removed after a restart. Uninstalling a managed one removes its
+  tables; deleting an unmanaged one leaves them.
+- **Column security of an exported Solution.** The profiles in `Other/FieldSecurityProfiles.xml`, where `pac solution unpack`
+  writes them, are loaded with their permissions.
+- **YAML repositories.** Global choices, forms, views, alternate keys and environment variables in the folder layout
+  that Dataverse Git integration writes are read.
+- **The local CA's private key on Windows.** `dataverse-ca.pem` is readable by the current user only; it took the
+  permissions of its folder. Mirage warns when it cannot change the permissions.
+- Malformed metadata requests and damaged Solution files answer 400; they answered 500.
+- **Saved portal sign-ins on Windows.** Lense encrypts them for your Windows account, and only your account can read
+  agent discovery files. Existing sign-in files are converted the next time their profile is opened.
 - **Many-to-many relationships made through the Web API.** The relationship grants its intersect table's privileges,
   as a Solution-defined one gets them, so System Administrator can read through it in FetchXML; deleting it revokes
   them.
@@ -501,6 +560,8 @@ plug-ins and requests from Power Platform ToolBox tools.
   "dataverse request failed".
 - **The Power Pages host's `serve --json` report names the Dataverse API.** It carries the `dataverse` block (origin,
   authority, tenant) that a standalone runtime's report already had.
+- **Exported content and the administration.** Mirage's administration, apps and setup refuse requests that a flow, web
+  hook, connector or server logic sends. `uploadedAssemblies: placeholder` also applies without a portal.
 - **HTTPS from original plug-ins on Windows.** The .NET Framework plug-in host targets .NET Framework 4.7.2, as the
   sandbox worker does, so `ServicePointManager.SecurityProtocol` is `SystemDefault` and HTTPS calls use the operating
   system's TLS versions. Before, the host ran in the .NET Framework's legacy mode (`Ssl3, Tls`), and calls to services
@@ -863,6 +924,8 @@ plug-ins and requests from Power Platform ToolBox tools.
 - .NET Framework APIs and Dataverse sandbox culture data for original plug-ins. [#71](https://github.com/maksii/paqvilo/pull/71)
 - Docker images and Mirage runtime identity. [#72](https://github.com/maksii/paqvilo/pull/72)
 - Dataverse API compatibility for Power Platform ToolBox requests. [#73](https://github.com/maksii/paqvilo/pull/73)
+- Release audit: container, plug-in host, Dataverse API and portal fixes.
+  [#75](https://github.com/maksii/paqvilo/pull/75)
 
 ### Upgrade notes
 

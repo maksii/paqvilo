@@ -14,14 +14,18 @@ const COMPILE_GUARD_MS = 600_000;
 
 /**
  * The compatible assemblies, by assembly name: JavaScriptSerializer (System.Web.Extensions), HttpRuntime.Cache and
- * HttpContext (System.Web, which also forwards HttpUtility) and ProtectedData (in place of the package's stub). System.Web
- * references System.Runtime.Caching; it is listed after the assemblies it does not depend on.
+ * HttpContext (System.Web, with the .NET Framework's HttpUtility), ProtectedData (in place of the package's stub) and
+ * ProtectedMemory (System.Security).
  */
 export const CLR_COMPAT_ASSEMBLIES = Object.freeze([
   'System.Web.Extensions',
   'System.Web',
   'System.Security.Cryptography.ProtectedData',
+  'System.Security',
 ]);
+
+// System.Web defines an HttpUtility of its own and calls this assembly's by the alias Modern.
+const REPLACED_HTTP_UTILITY = 'System.Web.HttpUtility.dll';
 
 /** The C# source of a compatible assembly. */
 const compatSource = (name) =>
@@ -41,7 +45,12 @@ export function buildClrCompatAssemblies(
   return CLR_COMPAT_ASSEMBLIES.map((name) => {
     const source = compatSource(name),
       file = name + '.dll',
-      references = { ...inputs, compile: inputs.compile.filter((reference) => path.basename(reference) !== file) };
+      references = {
+        ...inputs,
+        compile: inputs.compile
+          .filter((reference) => path.basename(reference) !== file)
+          .map((reference) => (path.basename(reference) === REPLACED_HTTP_UTILITY ? 'Modern=' + reference : reference)),
+      };
     compileCached({
       ...(cacheRoot === undefined ? {} : { root: cacheRoot }),
       key: compileCacheKey(['clr-compat/2', name, toolchain.sdkVersion, ...references.compile, fileDigest(source)]),
