@@ -581,6 +581,12 @@ export function expressionPaths(ast, prefix = [], variables = new Map()) {
 export function columnValue(row, name) {
   return lookupColumnValue(row, name);
 }
+// `ishidden/Value`: the flag of a managed property column, the only member the Web API compares.
+const isManagedFlag = (ctx, mapping, column, rest) =>
+  ctx.dialect === 'dataverse' &&
+  rest.length === 1 &&
+  rest[0] === 'Value' &&
+  ctx.definition(mapping.logicalName, column)?.dataverseType === 'managedproperty';
 const isEmpty = (value) => value == null || value === '' || (Array.isArray(value) && !value.length);
 function pathNavigation(currentMapping, currentRow, head, ctx) {
   const navigation = ctx.navigate(currentMapping, currentRow, head);
@@ -620,6 +626,10 @@ export function compileODataPredicate(ast, mapping, ctx) {
       [head, ...rest] = rest;
     }
     while (rest.length) {
+      if (isManagedFlag(ctx, currentMapping, head, rest)) {
+        const flag = currentRow?.[head];
+        return { value: flag?.Value ?? flag, definition: { dataverseType: 'bit' } };
+      }
       if (depth++ > ODATA_LIMITS.navigationDepth)
         unsupported(`OData navigation exceeds ${ODATA_LIMITS.navigationDepth} relationship levels`);
       const navigation = pathNavigation(currentMapping, currentRow, head, ctx);

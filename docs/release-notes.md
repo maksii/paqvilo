@@ -513,6 +513,10 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
   `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
   rows. Before, `$select=Privileges` returned nothing and the path answered 404.
+- **Web resources of a Solution.** Those of an unpacked Solution folder are rows of the `webresource` table too, and a
+  read returns the content of their files. New and imported solution components are customizable, deletable, visible and
+  published unless the Solution says otherwise, and the Web API returns those flags as objects (`ishidden/Value`). The
+  flags were empty, so tools that filter on them listed nothing.
 - An `importjob` row written by `ImportSolution` carries `createdon` and `modifiedon`.
 - **Relationship keys.** `RelationshipDefinitions(<MetadataId>)` reads a relationship, with or without a type cast;
   it answered 404. `PUT` and `DELETE` accept the `SchemaName='…'` key; they answered that the relationship did not

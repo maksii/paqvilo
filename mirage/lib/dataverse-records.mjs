@@ -55,7 +55,7 @@ import {
   unknownPropertyError,
 } from './dataverse-fls.mjs';
 import { createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
-import { standardNavigation, standardTableDef } from './dataverse-standard.mjs';
+import { componentDefaults, managedPropertyName, standardNavigation, standardTableDef } from './dataverse-standard.mjs';
 import {
   annotationMatcher,
   skipTokenQueryValue,
@@ -1185,6 +1185,15 @@ export function createRecordHandlers({
         formatted[`${key}${FORMATTED}`] = null;
     }
   }
+  // A managed property column answers as an object, as the Web API's BooleanManagedProperty.
+  function shapeManagedProperties(mapping, formatted) {
+    for (const [name, Value] of Object.entries(formatted)) {
+      if (typeof Value !== 'boolean' || readDefinition(mapping, name)?.dataverseType !== 'managedproperty') continue;
+      formatted[name] = { Value, CanBeChanged: true, ManagedPropertyLogicalName: managedPropertyName(name) };
+      delete formatted[`${name}${FORMATTED}`];
+    }
+    return formatted;
+  }
   function shapeMissingCurrency(c, mapping, formatted, held) {
     if (
       !held &&
@@ -1212,6 +1221,7 @@ export function createRecordHandlers({
     shapeOrganizationLookup(c, mapping, formatted, options?.single === true);
     // A picklist value with no option still answers its FormattedValue, as null (a value of -1, for example).
     shapeChoiceFormatted(mapping, formatted);
+    shapeManagedProperties(mapping, formatted);
     const named = options?.single === true && moneyNamed(c, mapping);
     // The base currency lookup is answered only for a row that holds one (currencyOnWrite). A selected lookup the row does not hold is null.
     const held = currencyHeld(c, mapping, row[mapping.idColumn]);
@@ -2091,7 +2101,10 @@ export function createRecordHandlers({
     body.value = fetched.entities.map((row) =>
       withoutNulls(
         keepAnnotations(
-          shapeMoney(mapping, maskFetched(c, mapping, c.formatter.formatFetchRow(row, info), info)),
+          shapeManagedProperties(
+            mapping,
+            shapeMoney(mapping, maskFetched(c, mapping, c.formatter.formatFetchRow(row, info), info)),
+          ),
           c.include,
         ),
       ),
@@ -2392,6 +2405,7 @@ export function createRecordHandlers({
     ...currencyOnWrite(mapping, input),
     ...timeZoneOnWrite(mapping, input),
     ...organizationOnCreate(mapping, create),
+    ...(create ? componentDefaults(mapping.logicalName, input) : {}),
   });
   // An organization-owned row records its organization when created (native PreOperation Create Target: organizationid).
   function organizationOnCreate(mapping, create) {

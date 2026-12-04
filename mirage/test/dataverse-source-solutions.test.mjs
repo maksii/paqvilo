@@ -314,6 +314,30 @@ test('a solution loaded from a source exports completely: its import into an emp
   assert.deepEqual(await definitionOf(second), expected);
 });
 
+test('a web resource of a solution is visible and reads the content of its file, until it is changed', async (t) => {
+  const id = '11111111-1111-4111-8111-1111111111f5';
+  const base64 = (text) => Buffer.from(text).toString('base64');
+  const solution = {
+    ...ORDERS,
+    'WebResources/xx_/scripts/hello.js': 'hello();',
+    'WebResources/xx_/scripts/hello.js.data.xml': `<WebResource><WebResourceId>{${id}}</WebResourceId><Name>xx_/scripts/hello.js</Name><WebResourceType>3</WebResourceType><IsCustomizable>0</IsCustomizable><IsHidden>0</IsHidden><FileName>/WebResources/xx_scriptshellojs${id.toUpperCase()}</FileName></WebResource>`,
+  };
+  const source = await start(t, await sources(t, { solution }), { persist: true });
+  const target = await emptyOrganization(t);
+  assert.equal((await importInto(target, await exportOf(source))).status, 204);
+  for (const { get, call } of [source, target]) {
+    const read = async () => (await get(`webresourceset(${id})?$select=content,iscustomizable,componentstate`)) ?? {};
+    const row = await read();
+    assert.deepEqual([row.content, row.iscustomizable.Value, row.componentstate], [base64('hello();'), false, 0]);
+    const listed = await get('webresourceset?$select=name&$filter=ishidden/Value eq false');
+    const found = listed.value.find((item) => item.webresourceid === id);
+    assert.deepEqual([found?.name, 'content' in found], ['xx_/scripts/hello.js', false]);
+    const changed = await call('PATCH', `webresourceset(${id})`, { content: base64('changed();') });
+    assert.equal(changed.status, 204, changed.text);
+    assert.equal((await read()).content, base64('changed();'));
+  }
+});
+
 test('the export of a source solution carries the changes made since, and a removed table stays removed', async (t) => {
   const fixture = await sources(t, { solution: ORDERS });
   let source = await start(t, fixture, { persist: true });

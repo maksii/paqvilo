@@ -40,7 +40,7 @@ import { objectTypeCode } from './dataverse-metadata.mjs';
 import { tableTypeCode } from './record-filter.mjs';
 import { convertSdkQuery } from './plugin-query-conversion.mjs';
 import { queryExpressionXml, recordCountsXml, resultsetXml, rolePrivilegesXml } from './dataverse-soap-query-xml.mjs';
-import { relationshipsOf } from './dataverse-standard.mjs';
+import { managedPropertyName, relationshipsOf } from './dataverse-standard.mjs';
 import { resultsOf } from './dataverse-soap-registry.mjs';
 import { associationRequestBinding } from './plugin-association.mjs';
 import { captureSdkResponseAsync } from './plugin-response.mjs';
@@ -540,7 +540,7 @@ const managedProperty = (key, value) => ({
   type: 'BooleanManagedProperty',
   value: typeof value === 'object' ? value.Value : value === true,
   canBeChanged: value.CanBeChanged ?? true,
-  logicalName: value.ManagedPropertyLogicalName ?? (key === 'iscustomizable' ? 'iscustomizableanddeletable' : key),
+  logicalName: value.ManagedPropertyLogicalName ?? managedPropertyName(key),
 });
 
 function typedValue(s, logical, key, value) {
