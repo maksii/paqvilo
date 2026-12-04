@@ -127,7 +127,7 @@ function childSession(parent, sessionId, { clock = globalThis } = {}) {
 export async function watchFrameTargets(session, instrument, { clock = globalThis, onError = () => {} } = {}) {
   const attached = async ({ sessionId, targetInfo, waitingForDebugger }) => {
     if (targetInfo?.type !== 'iframe') {
-      // Not a frame (a worker): it is not Lense's. It runs as it would, and this client leaves it.
+      // Only a browser that ignores the filter below announces another target: it runs as it would, and Lense leaves it.
       const other = childSession(session, sessionId, { clock });
       if (waitingForDebugger) await other.send('Runtime.runIfWaitingForDebugger').catch(() => {});
       await other.detach();
@@ -147,7 +147,14 @@ export async function watchFrameTargets(session, instrument, { clock = globalThi
     attached(event).catch(() => {});
   };
   session.on('Target.attachedToTarget', listener);
-  await session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
+  // Frames only. A worker runs as soon as one attached client says so: if Lense attached to workers and let them go, one
+  // could run before Playwright's session to it watches the network, and its requests would never be reported.
+  await session.send('Target.setAutoAttach', {
+    autoAttach: true,
+    waitForDebuggerOnStart: true,
+    flatten: false,
+    filter: [{ type: 'iframe' }],
+  });
   return async () => {
     session.off('Target.attachedToTarget', listener);
     await session

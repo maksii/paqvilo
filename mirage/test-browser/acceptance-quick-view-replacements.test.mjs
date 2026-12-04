@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
 import { runAcceptance } from '../acceptance-api.mjs';
 import { createSimulator } from '../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
@@ -428,4 +429,48 @@ test('acceptance retains both loader IDs for a committed quick-view replacement 
   }
   const mutation = refused.find(({ name }) => name === 'mutation');
   assert.ok(mutation.failedRequests.some(({ method, status }) => method === 'POST' && status === 200));
+});
+
+test('a reissued quick-view URL keeps its replacement proof when the browser reads its wall clock late for one session', async (t) => {
+  const outputDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-quick-clock-'));
+  ownedFixture(t).remove(() => fs.rm(outputDir, { recursive: true, force: true }));
+  const { origin: localUrl } = await serveBooks(t);
+  // The browser takes each DevTools session's wallTime of a document request on its own. A browser process that loses the
+  // processor between two sessions gives the runner's session a later time than Playwright's: 50 ms here.
+  const { launch } = chromium;
+  let skewed = 0;
+  t.mock.method(chromium, 'launch', async (...args) => {
+    const browser = await launch.apply(chromium, args);
+    const transport = browser._connection.toImpl(browser)._connection._transport;
+    const { onmessage } = transport;
+    const seen = new Set();
+    transport.onmessage = (message) => {
+      if (message.method === 'Network.requestWillBeSent' && message.params.type === 'Document') {
+        if (seen.has(message.params.requestId)) {
+          message.params.wallTime += 0.05;
+          skewed += 1;
+        } else seen.add(message.params.requestId);
+      }
+      onmessage.call(transport, message);
+    };
+    return browser;
+  });
+  const result = await runAcceptance({
+    localUrl,
+    outputDir,
+    timeout: ACCEPTANCE_HANG_GUARD_MS,
+    flows: [
+      {
+        name: 'bs3',
+        steps: [
+          { action: 'navigate', path: '/book/bs3' },
+          { action: 'visible', selector: 'button' },
+        ],
+      },
+    ],
+  });
+  const [flow] = result.flows;
+  assert.ok(skewed, 'the runner has its own session');
+  assert.equal(flow.passed, true, JSON.stringify(flow));
+  assert.equal(flow.quickViewReplacements.length, 1);
 });
