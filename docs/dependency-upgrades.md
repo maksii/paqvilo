@@ -13,9 +13,9 @@ Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 | .NET SDK client gates    | `net11.0`, restored with lock files                                           | `mirage/test-sdk/*/Gate/Gate.csproj`                                  |
 | Python SDK client        | CPython 3.15, locked with wheel SHA-256 hashes                                | `mirage/test-sdk/python-dataverse/requirements.lock.txt`              |
 | CI runners               | `ubuntu-26.04`, `windows-2025`                                                | workflows; `.github/actionlint.yaml` registers the Ubuntu 26.04 label |
-| Root compiler and linter | TypeScript 6.0.3, typescript-eslint 8.72.2, ESLint 10.15.0                    | `package.json`                                                        |
+| Root compiler and linter | TypeScript 6.0.3, typescript-eslint 8.74.0, ESLint 10.16.0                    | `package.json`                                                        |
 | Browser automation       | playwright-core 1.65.1 in the root, Mirage and the example project            | each `package.json`                                                   |
-| Code Apps                | Vite 8.3.8 (root), @microsoft/power-apps 1.6.0 (example project)              | `package.json`, `examples/project/package.json`                       |
+| Code Apps                | Vite 8.4.0 (root), @microsoft/power-apps 1.6.0 (example project)              | `package.json`, `examples/project/package.json`                       |
 | PCF examples             | pcf-scripts and pcf-start 1.51.1, TypeScript 5.9.3, ESLint 9.39.5             | `examples/project/components/pcf-*/package.json`                      |
 | PCF/solution MSBuild     | Microsoft.PowerApps.MSBuild.Pcf and .Solution 2.15.1                          | `*.pcfproj`, `*.cdsproj`                                              |
 | Plug-in examples         | `net462`; Microsoft.CrmSdk.CoreAssemblies 9.0.2.60, ReferenceAssemblies 1.0.3 | `*.csproj`                                                            |
