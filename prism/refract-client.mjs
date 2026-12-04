@@ -1,6 +1,17 @@
+import http from 'node:http';
+import { text as readText } from 'node:stream/consumers';
 import { prismError } from './state.mjs';
 
 const segment = (value) => encodeURIComponent(String(value));
+// An operation of an original tool lasts as long as the person leaves its dialog open, and Refract ends the tool when
+// its caller gives up. Refract limits the tool's own work itself.
+const ATTENDED = { timeoutMs: null };
+
+// `fetch` gives up on an answer after five minutes; this request only ends with its signal.
+const send = (url, { method, headers, body, signal }) =>
+  new Promise((resolve, reject) => {
+    http.request(url, { method, headers, signal }, resolve).once('error', reject).end(body);
+  });
 
 /**
  * A client for Refract's `/api/v1` HTTP contract on a loopback endpoint. Domain errors keep Refract's `code`,
@@ -8,36 +19,41 @@ const segment = (value) => encodeURIComponent(String(value));
  */
 export function refractClient(endpoint, { timeoutMs = 180_000 } = {}) {
   const origin = new URL(endpoint).origin;
-  // `timeoutMs` per call replaces the client default (a browser sign-in waits for a person); transport failures carry
-  // a code the UI can explain.
+  // `timeoutMs` per call replaces the client default, null removes it; transport failures carry a code the UI can
+  // explain.
   async function request(method, route, body, { signal, raw = false, timeoutMs: limit = timeoutMs } = {}) {
+    const signals = [signal, limit === null ? null : AbortSignal.timeout(limit)].filter(Boolean);
+    const payload = body === undefined ? undefined : JSON.stringify(body);
     let response;
+    let text;
     try {
-      response = await fetch(`${origin}/api/v1${route}`, {
+      response = await send(`${origin}/api/v1${route}`, {
         method,
-        headers: body === undefined ? { accept: 'application/json' } : { 'content-type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: 'error',
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(limit)]) : AbortSignal.timeout(limit),
+        headers: payload
+          ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }
+          : { accept: 'application/json' },
+        body: payload,
+        signal: signals.length ? AbortSignal.any(signals) : undefined,
       });
+      if (raw && response.statusCode === 200) return response;
+      text = await readText(response);
     } catch (error) {
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError')
         throw prismError('Refract did not answer in time.', 'refract_timeout', 504);
       throw prismError('Prism cannot reach Refract; it may have stopped.', 'refract_unreachable', 502);
     }
-    if (raw && response.ok) return response;
-    const text = await response.text();
+    const status = response.statusCode;
     let value;
     try {
       value = text ? JSON.parse(text) : null;
     } catch {
-      throw prismError(`Refract answered HTTP ${response.status} without JSON.`, 'refract_transport_error', 502);
+      throw prismError(`Refract answered HTTP ${status} without JSON.`, 'refract_transport_error', 502);
     }
-    if (!response.ok)
+    if (status < 200 || status > 299)
       throw prismError(
-        value?.message ?? `Refract refused the request (HTTP ${response.status}).`,
+        value?.message ?? `Refract refused the request (HTTP ${status}).`,
         value?.code ?? 'refract_error',
-        value?.status ?? response.status,
+        value?.status ?? status,
         value?.details ?? null,
       );
     return value;
@@ -92,13 +108,13 @@ export function refractClient(endpoint, { timeoutMs = 180_000 } = {}) {
     },
     sessions: {
       list: (options) => get('/sessions', options),
-      open: (body, options) => post('/sessions', body, options),
-      state: (id, options) => get(session(id), options),
-      load: (id, options) => post(`${session(id)}/load`, {}, options),
-      event: (id, action, options) => post(`${session(id)}/actions/event`, action, options),
-      rebind: (id, body, options) => post(`${session(id)}/connection`, body, options),
-      duplicate: (id, body, options) => post(`${session(id)}/duplicate`, body, options),
-      message: (id, message, options) => post(`${session(id)}/messages`, message, options),
+      open: (body, options) => post('/sessions', body, { ...ATTENDED, ...options }),
+      state: (id, options) => get(session(id), { ...ATTENDED, ...options }),
+      load: (id, options) => post(`${session(id)}/load`, {}, { ...ATTENDED, ...options }),
+      event: (id, action, options) => post(`${session(id)}/actions/event`, action, { ...ATTENDED, ...options }),
+      rebind: (id, body, options) => post(`${session(id)}/connection`, body, { ...ATTENDED, ...options }),
+      duplicate: (id, body, options) => post(`${session(id)}/duplicate`, body, { ...ATTENDED, ...options }),
+      message: (id, message, options) => post(`${session(id)}/messages`, message, { ...ATTENDED, ...options }),
       rows: (id, controlId, { offset = 0, limit = 100 } = {}, options) =>
         get(`${control(id, controlId)}/rows${query({ offset, limit })}`, options),
       gridImage: (id, controlId, { column, row }, options) =>
@@ -119,12 +135,12 @@ export function refractClient(endpoint, { timeoutMs = 180_000 } = {}) {
           ...options,
           raw: true,
         }),
-      requestClose: (id, body = {}, options) => post(`${session(id)}/request-close`, body, options),
+      requestClose: (id, body = {}, options) => post(`${session(id)}/request-close`, body, { ...ATTENDED, ...options }),
       close: (id, options) => request('DELETE', session(id), undefined, options),
     },
     legacy: {
       parse: (body, options) => post('/legacy/parse', body, options),
-      launch: (body, options) => post('/legacy/launch', body, options),
+      launch: (body, options) => post('/legacy/launch', body, { ...ATTENDED, ...options }),
     },
   };
 }

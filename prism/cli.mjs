@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseOptions } from '../lense/cli-options.mjs';
 import { failureDocument } from '../lense/cli-envelope.mjs';
-import { isAlive, processIdentity } from '../lense/process-identity.mjs';
+import { endRecordedWindowsProcess, isAlive, processIdentity } from '../lense/process-identity.mjs';
 import { detectContainer } from '../mirage/lib/runtime-identity.mjs';
 
 const PRISM_HELP = `Usage: paqvilo prism <command> [options]
@@ -82,14 +83,22 @@ async function runningSession(paths) {
   return session && sameProcess(session.pid, session.identity) ? session : null;
 }
 
-// A Prism that was killed outright leaves its Refract daemon running; the next start ends that daemon.
+async function waitForExit(pid, milliseconds) {
+  for (let waited = 0; waited < milliseconds && isAlive(pid); waited += 100) await delay(100);
+}
+
+// The Refract daemon of a Prism that was killed outright ends by itself; one that does not would hold its data folder.
 async function stopOrphanedDaemon(paths) {
   const { readJson } = await import('./state.mjs');
   const session = await readJson(paths.session, null);
   if (!session || sameProcess(session.pid, session.identity)) return;
-  if (session.refractIdentity != null && sameProcess(session.refractPid, session.refractIdentity))
-    process.kill(session.refractPid, 'SIGTERM');
+  if (!sameProcess(session.refractPid, session.refractIdentity)) return;
+  await waitForExit(session.refractPid, 10_000);
+  if (sameProcess(session.refractPid, session.refractIdentity)) process.kill(session.refractPid, 'SIGKILL');
 }
+
+// SIGHUP is a closed terminal (on Windows a closed console window), SIGBREAK is Ctrl+Break.
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])];
 
 async function dev(values, paths) {
   if (detectContainer()?.image)
@@ -121,8 +130,8 @@ async function dev(values, paths) {
     starting.abort();
     stop(signal);
   };
-  process.once('SIGINT', interrupt);
-  process.once('SIGTERM', interrupt);
+  for (const name of STOP_SIGNALS) process.once(name, interrupt);
+  const ignoreSignals = () => STOP_SIGNALS.forEach((name) => process.off(name, interrupt));
   let prism;
   try {
     prism = await startPrism({
@@ -134,12 +143,12 @@ async function dev(values, paths) {
       signal: starting.signal,
     });
   } catch (error) {
-    process.off('SIGINT', interrupt);
-    process.off('SIGTERM', interrupt);
+    ignoreSignals();
     if (starting.signal.aborted) return 130;
     throw error;
   }
   void prism.daemonExit.then(() => stop('refract-exited'));
+  void prism.stopRequested.then(() => stop('requested'));
   try {
     print(
       values.json,
@@ -153,8 +162,7 @@ async function dev(values, paths) {
       return 1;
     }
   } finally {
-    process.off('SIGINT', interrupt);
-    process.off('SIGTERM', interrupt);
+    ignoreSignals();
     await prism.close();
   }
   return 0;
@@ -174,13 +182,34 @@ async function status(values, paths) {
   return 0;
 }
 
+// Asks the running Prism to stop, signed in with the address it recorded for this user.
+async function requestStop({ url }) {
+  const { origin } = new URL(url);
+  const signal = AbortSignal.timeout(10_000);
+  const signIn = await fetch(url, { redirect: 'manual', signal });
+  const headers = { cookie: signIn.headers.get('set-cookie')?.split(';')[0] ?? '', origin };
+  const { csrf } = await (await fetch(`${origin}/api/prism/status`, { headers, signal })).json();
+  const response = await fetch(`${origin}/api/prism/stop`, {
+    method: 'POST',
+    headers: { ...headers, 'x-paqvilo-prism-csrf': csrf },
+    signal,
+  });
+  if (!response.ok) throw new Error(`Prism answered HTTP ${response.status}.`);
+}
+
 async function stop(values, paths) {
   const session = await runningSession(paths);
   if (session) {
-    process.kill(session.pid, 'SIGTERM');
+    try {
+      await requestStop(session);
+    } catch {
+      // A Prism that is already stopping refuses requests; one that cannot answer is ended, and its daemon with it.
+      await waitForExit(session.pid, 10_000);
+      if (process.platform === 'win32') await endRecordedWindowsProcess(session.pid, session.identity);
+      else if (sameProcess(session.pid, session.identity)) process.kill(session.pid, 'SIGTERM');
+    }
     // Prism stops its Refract daemon on the way out; wait for that so a following start finds a clean state.
-    const { setTimeout: delay } = await import('node:timers/promises');
-    for (let waited = 0; waited < 30_000 && isAlive(session.pid); waited += 200) await delay(200);
+    await waitForExit(session.pid, 30_000);
   }
   print(values.json, { stopped: Boolean(session) }, stopMessage(session));
   return 0;

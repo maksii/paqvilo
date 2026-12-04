@@ -2,7 +2,6 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -14,7 +13,7 @@ import { SecretVault, tokenBroker } from './token-broker.mjs';
 import { REFRACT_KIT_FILES, startRefract } from './refract-runtime.mjs';
 import { refractClient } from './refract-client.mjs';
 import { prismError, writeJson } from './state.mjs';
-import { processIdentity } from '../lense/process-identity.mjs';
+import { processIdentityAsync } from '../lense/process-identity.mjs';
 
 const UI_ROOT = fileURLToPath(new URL('./ui/', import.meta.url));
 const { version: VERSION } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -131,7 +130,8 @@ async function staticFile(res, file, method) {
 
 /**
  * Starts Prism: its loopback server, then the Refract daemon it owns, then synchronizes every stored connection into
- * Refract. Returns the URL, the runtime facts and `close()`, which revokes issued Mirage secrets and stops Refract.
+ * Refract. Returns the URL, the runtime facts, `stopRequested` (an authorized stop request arrived) and `close()`, which
+ * revokes issued Mirage secrets and stops Refract.
  * `startDaemon` replaces the Refract launcher (tests use a loopback stand-in with the same contract).
  */
 export async function startPrism({
@@ -154,6 +154,10 @@ export async function startPrism({
   const accessKey = randomBytes(32).toString('base64url');
   const cookieValue = randomBytes(32).toString('base64url');
   let closing = false;
+  let requestStop;
+  const stopRequested = new Promise((resolve) => {
+    requestStop = resolve;
+  });
   const broker = tokenBroker({ store, vault, key: brokerKey, env });
   let daemon = null;
   let client = null;
@@ -282,6 +286,14 @@ export async function startPrism({
         ];
       },
     },
+    // `paqvilo prism stop` asks here, because Windows can only end another process, not ask it to clean up.
+    'POST /api/prism/stop': {
+      verify: true,
+      run: async (_req, res) => {
+        res.once('close', requestStop);
+        return [202, { stopping: true }];
+      },
+    },
     'POST /api/refract/rpc': {
       verify: true,
       run: async (req) => {
@@ -337,7 +349,7 @@ export async function startPrism({
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
-    await pipeline(Readable.fromWeb(upstream.body), res).catch(() => res.destroy());
+    await pipeline(upstream, res).catch(() => res.destroy());
   }
 
   async function handle(req, res) {
@@ -364,7 +376,7 @@ export async function startPrism({
     const route = apiRoutes[`${req.method} ${pathname}`];
     if (route) {
       if (route.verify) verified(req, own);
-      const [status, body] = await route.run(req);
+      const [status, body] = await route.run(req, res);
       return respond(res, status, body);
     }
     const connection = CONNECTION_PATH.exec(pathname);
@@ -398,13 +410,16 @@ export async function startPrism({
     methods = refractMethods({ client, approvals });
     connections = connectionService({ store, vault, client, brokerOrigin: origin, paths, directories, env, log });
     await connections.start();
+    const [identity, refractIdentity] = await Promise.all(
+      [process.pid, daemon.pid].map((pid) => processIdentityAsync(pid)),
+    );
     await writeJson(paths.session, {
       schemaVersion: 1,
       pid: process.pid,
-      identity: processIdentity(process.pid),
+      identity,
       url: `${origin}/?key=${accessKey}`,
       refractPid: daemon.pid,
-      refractIdentity: processIdentity(daemon.pid),
+      refractIdentity,
       startedAt: new Date().toISOString(),
     });
   } catch (error) {
@@ -416,6 +431,7 @@ export async function startPrism({
     origin,
     refract: { endpoint: daemon.endpoint, pid: daemon.pid, status: daemon.status },
     daemonExit: daemon.exited,
+    stopRequested,
     close,
   };
 }

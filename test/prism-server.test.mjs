@@ -224,6 +224,19 @@ test('state-changing requests need the CSRF token, the own origin and a loopback
   assert.equal((await call('/api/refract/rpc', { body: { method: 'refract/sessions/__proto__' } })).status, 404);
 });
 
+test('only the signed-in owner can stop Prism', async (t) => {
+  const { origin, call, cookie, csrf, stopRequested } = await prism(t);
+  let stopped = false;
+  void stopRequested.then(() => (stopped = true));
+  const post = (headers) => fetch(`${origin}/api/prism/stop`, { method: 'POST', headers });
+  assert.equal((await post({ origin, 'x-paqvilo-prism-csrf': csrf })).status, 401);
+  assert.equal((await post({ origin, cookie })).status, 403);
+  assert.equal((await post({ origin: 'http://127.0.0.1:1', cookie, 'x-paqvilo-prism-csrf': csrf })).status, 403);
+  assert.equal(stopped, false);
+  assert.equal((await call('/api/prism/stop')).status, 202);
+  await stopRequested;
+});
+
 test('only allowlisted UI files are served, with a restrictive policy', async (t) => {
   const { origin } = await prism(t);
   const index = await fetch(`${origin}/`);

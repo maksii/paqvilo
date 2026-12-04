@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { renameThroughSharingHoldsAsync } from '../mirage/lib/record-file-lease.mjs';
 
 /** Prism's local state folders: `.paqvilo/prism` in the working directory unless `state` names another folder. */
 export function prismPaths({ state, cwd = process.cwd() } = {}) {
@@ -40,7 +41,7 @@ export async function writeJson(file, value) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    await fs.rename(temporary, file);
+    await renameThroughSharingHoldsAsync(fs, temporary, file);
   } catch (error) {
     await fs.rm(temporary, { force: true });
     throw error;

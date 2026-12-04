@@ -124,7 +124,8 @@ async function readReady(file) {
 /**
  * Starts an API-only Refract daemon on an ephemeral loopback port and waits until it reports its status. `env` is
  * added to Prism's environment for the daemon (the token broker key). Returns the endpoint, the status document and
- * `stop()`, which ends the daemon with SIGTERM and waits for it to exit.
+ * `stop()`, which ends the daemon and waits for it to exit. The daemon runs while its standard input is open, so it also
+ * ends, after closing its tool sessions, when Prism itself ends in any way; Windows has no SIGTERM to ask for that.
  */
 const exitReason = (exited) => exited.error?.message ?? `code ${exited.code ?? exited.signal}`;
 
@@ -144,16 +145,19 @@ export async function startRefract({ refract, data, run, logs, env = {}, timeout
     refract.hostDirectory,
     'serve',
     '--api-only',
+    '--stop-with-stdin',
     '--no-message-auto-start',
     '--port',
     '0',
   ];
   const child = spawn(program, [...args, '--ready-file', readyFile], {
     env: { ...daemonEnvironment(process.env), ...env, DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
-    stdio: ['ignore', log, log],
-    windowsHide: true,
+    stdio: ['pipe', log, log],
+    // Detached, so neither a terminal interrupt nor (on Windows) the end of Prism ends the daemon before its clean-up.
+    detached: true,
   });
   fs.closeSync(log);
+  child.stdin.on('error', () => {}); // a daemon that has already exited
   let exited = null;
   const exit = new Promise((resolve) => {
     const settle = (outcome) => {
@@ -165,8 +169,8 @@ export async function startRefract({ refract, data, run, logs, env = {}, timeout
   });
   const stop = async () => {
     if (!exited) {
-      child.kill('SIGTERM');
-      const outcome = await Promise.race([exit, delay(10_000).then(() => null)]);
+      child.stdin.end();
+      const outcome = await Promise.race([exit, delay(10_000, null, { ref: false })]);
       if (!outcome) {
         child.kill('SIGKILL');
         await exit;

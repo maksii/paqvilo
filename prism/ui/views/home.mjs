@@ -27,7 +27,7 @@ export async function homeView(ctx) {
       'div',
       { class: 'prism-home-grid' },
       connectionCard(ctx, active, connections),
-      setupCard(ctx, { connections, installed, waiting }),
+      setupCard(ctx, { connections, installed }),
     ),
     waiting.length
       ? h(
@@ -155,9 +155,9 @@ function connectionCard(ctx, active, connections) {
   );
 }
 
-function setupCard(ctx, { connections, installed, waiting }) {
+function setupCard(ctx, { connections, installed }) {
   const steps = [
-    { done: connections.length > 0 || waiting.length > 0, text: 'Connect an organization', href: '#connections' },
+    { done: connections.length > 0, text: 'Connect an organization', href: '#connections' },
     { done: installed.length > 0, text: 'Install a tool', href: '#tools' },
     { done: installed.some((item) => item.approved), text: 'Open it in the workbench', href: '#workbench' },
   ];

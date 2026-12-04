@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
@@ -13,6 +15,7 @@ import { writePptbPackage } from '../prism/pptb-package.mjs';
 
 const run = promisify(execFile);
 const CLI = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
+const PRISM = fileURLToPath(new URL('../prism/cli.mjs', import.meta.url));
 const paqvilo = (args, env = {}) =>
   run(process.execPath, [CLI, ...args], { env: { ...process.env, PAQVILO_REFRACT: '', ...env } }).then(
     (result) => ({ code: 0, ...result }),
@@ -67,6 +70,14 @@ test('a Refract checkout resolves to its publish output, staged host and rendere
   assert.equal(refract.hostDirectory, path.join(root, 'artifacts', 'local-ui', 'host'));
   assert.equal(refract.hostStaged, false);
   assert.equal(refract.kitDirectory, path.join(root, 'artifacts', 'refract', 'wwwroot'));
+  const executable = path.join(
+    root,
+    'artifacts',
+    'refract',
+    process.platform === 'win32' ? 'xrm-bridge.exe' : 'xrm-bridge',
+  );
+  await fs.writeFile(executable, '');
+  assert.deepEqual(resolveRefract({ refract: root, env: {} }).command, [executable]);
   const unpublished = await folder(t, 'paqvilo-prism-unpublished-');
   await fs.writeFile(path.join(unpublished, 'Refract.slnx'), '');
   assert.throws(() => resolveRefract({ refract: unpublished, env: {} }), { code: 'refract_not_built' });
@@ -122,58 +133,110 @@ server.listen(0, '127.0.0.1', () => {
   const endpoint = 'http://127.0.0.1:' + server.address().port;
   fs.writeFileSync(option('--ready-file'), JSON.stringify({ schemaVersion: 1, endpoint, pid: process.pid }));
 });
-process.on('SIGTERM', () => process.exit(0));
+// Like Refract's --stop-with-stdin: the daemon ends when its standard input closes.
+process.stdin.resume().on('end', () => {
+  fs.writeFileSync(require('node:path').join(option('--data'), 'ended'), '');
+  process.exit(0);
+});
 `;
 
 // @test-kind security: Prism starts Refract without auto-started tools and without Prism's own secrets in its environment
-test(
-  'Refract starts without message auto-start and without Prism’s secrets',
-  { skip: process.platform === 'win32' },
-  async (t) => {
-    const root = await fakeCheckout(t);
-    const executable = path.join(root, 'artifacts', 'refract', 'xrm-bridge');
-    await fs.writeFile(executable, FAKE_BRIDGE, { mode: 0o755 });
-    const state = await folder(t, 'paqvilo-prism-daemon-');
-    const refract = resolveRefract({ refract: root, env: {} });
-    assert.deepEqual(refract.command, [executable]);
-    const previous = process.env.PRISM_TEST_UPSTREAM_SECRET;
-    process.env.PRISM_TEST_UPSTREAM_SECRET = 's3cret';
-    let daemon;
-    try {
-      daemon = await startRefract({
-        refract,
-        data: path.join(state, 'data'),
-        run: path.join(state, 'run'),
-        logs: path.join(state, 'logs'),
-        env: { PAQVILO_PRISM_BROKER_KEY: 'broker' },
-      });
-    } finally {
-      if (previous === undefined) delete process.env.PRISM_TEST_UPSTREAM_SECRET;
-      else process.env.PRISM_TEST_UPSTREAM_SECRET = previous;
-    }
-    assert.equal(daemon.status.runtime, '.NET test');
-    const launch = JSON.parse(await fs.readFile(path.join(state, 'data', 'launch.json'), 'utf8'));
-    assert.ok(launch.args.includes('--no-message-auto-start'));
-    assert.deepEqual(launch.args.slice(launch.args.indexOf('serve'), launch.args.indexOf('serve') + 2), [
-      'serve',
-      '--api-only',
-    ]);
-    assert.equal(launch.env.PAQVILO_PRISM_BROKER_KEY, 'broker');
-    assert.equal(launch.env.PRISM_TEST_UPSTREAM_SECRET, undefined, 'an upstream secret stays with Prism');
-    assert.ok(launch.env.PATH);
-    await daemon.stop();
-    assert.deepEqual(await daemon.exited.then((exit) => exit.code ?? exit.signal), 0);
-    assert.deepEqual(await fs.readdir(path.join(state, 'run')), [], 'the readiness file is removed');
-  },
-);
+test('Refract starts without message auto-start and without Prism’s secrets', async (t) => {
+  const root = await fakeCheckout(t);
+  const script = path.join(root, 'bridge.cjs');
+  await fs.writeFile(script, FAKE_BRIDGE);
+  const state = await folder(t, 'paqvilo-prism-daemon-');
+  const refract = { ...resolveRefract({ refract: root, env: {} }), command: [process.execPath, script] };
+  const previous = process.env.PRISM_TEST_UPSTREAM_SECRET;
+  process.env.PRISM_TEST_UPSTREAM_SECRET = 's3cret';
+  let daemon;
+  try {
+    daemon = await startRefract({
+      refract,
+      data: path.join(state, 'data'),
+      run: path.join(state, 'run'),
+      logs: path.join(state, 'logs'),
+      env: { PAQVILO_PRISM_BROKER_KEY: 'broker' },
+    });
+  } finally {
+    if (previous === undefined) delete process.env.PRISM_TEST_UPSTREAM_SECRET;
+    else process.env.PRISM_TEST_UPSTREAM_SECRET = previous;
+  }
+  assert.equal(daemon.status.runtime, '.NET test');
+  const launch = JSON.parse(await fs.readFile(path.join(state, 'data', 'launch.json'), 'utf8'));
+  assert.ok(launch.args.includes('--no-message-auto-start'));
+  assert.deepEqual(launch.args.slice(launch.args.indexOf('serve'), launch.args.indexOf('serve') + 2), [
+    'serve',
+    '--api-only',
+  ]);
+  assert.equal(launch.env.PAQVILO_PRISM_BROKER_KEY, 'broker');
+  assert.equal(launch.env.PRISM_TEST_UPSTREAM_SECRET, undefined, 'an upstream secret stays with Prism');
+  assert.ok(Object.keys(launch.env).some((name) => name.toUpperCase() === 'PATH'));
+  assert.ok(launch.args.includes('--stop-with-stdin'));
+  await daemon.stop();
+  assert.deepEqual(await daemon.exited.then((exit) => exit.code ?? exit.signal), 0);
+  assert.deepEqual(await fs.readdir(path.join(state, 'run')), [], 'the readiness file is removed');
+});
 
-// @test-kind contract: transport failures reach the UI as stable codes, and a call can wait longer than the default
+/** Starts `prism dev` against the stand-in daemon, which a Node copy named dotnet runs as `dotnet xrm-bridge.dll`. */
+async function startDev(t) {
+  const root = await fakeCheckout(t);
+  await fs.writeFile(path.join(root, 'artifacts', 'refract', 'xrm-bridge.dll'), FAKE_BRIDGE);
+  const tools = path.join(root, 'tools');
+  await fs.mkdir(tools);
+  if (process.platform === 'win32') await fs.copyFile(process.execPath, path.join(tools, 'dotnet.exe'));
+  else await fs.symlink(process.execPath, path.join(tools, 'dotnet'));
+  const state = path.join(root, 'state');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'));
+  const child = spawn(
+    process.execPath,
+    [PRISM, 'dev', '--refract', root, '--state', state, '--mirage-dir', root, '--port', '0', '--json'],
+    {
+      cwd: root,
+      env: { ...env, PATH: tools + path.delimiter + process.env.PATH },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    },
+  );
+  ownedFixture(t).add(() => child.kill('SIGKILL'));
+  const exited = once(child, 'exit');
+  const started = JSON.parse(String((await once(child.stdout, 'data'))[0]));
+  return { child, exited, started, state, daemonEnded: path.join(state, 'refract', 'ended') };
+}
+
+// @test-kind contract: `prism stop` ends Prism and its daemon with their clean-up on every platform
+test('prism stop asks the running instance to clean up', async (t) => {
+  const { exited, started, state, daemonEnded } = await startDev(t);
+  const status = JSON.parse((await paqvilo(['prism', 'status', '--state', state, '--json'])).stdout);
+  assert.equal(status.running, true);
+  assert.equal(status.url, started.url);
+  const stopped = JSON.parse((await paqvilo(['prism', 'stop', '--state', state, '--json'])).stdout);
+  assert.equal(stopped.stopped, true);
+  assert.deepEqual(await exited, [0, null]);
+  await fs.access(daemonEnded);
+  await assert.rejects(fs.access(path.join(state, 'session.json')), { code: 'ENOENT' });
+});
+
+// @test-kind contract: a Prism that is killed outright leaves no Refract daemon behind
+test('the Refract daemon ends with a killed Prism', async (t) => {
+  const { child, exited, daemonEnded } = await startDev(t);
+  child.kill('SIGKILL');
+  await exited;
+  while (
+    !(await fs.access(daemonEnded).then(
+      () => true,
+      () => false,
+    ))
+  )
+    await delay(50);
+});
+
+// @test-kind contract: transport failures reach the UI as stable codes, and only calls that no person holds open have a limit
 test('the Refract client reports timeouts and an unreachable daemon with their own codes', async (t) => {
   const http = await import('node:http');
   const { once } = await import('node:events');
   const { refractClient } = await import('../prism/refract-client.mjs');
   const server = http.createServer((req, res) => {
-    if (req.url.endsWith('/slow')) setTimeout(() => res.end('{}'), 300);
+    if (/\/(?:slow|load)$/.test(req.url)) setTimeout(() => res.end('{}'), 300);
     else res.end('{}');
   });
   server.listen(0, '127.0.0.1');
@@ -182,6 +245,8 @@ test('the Refract client reports timeouts and an unreachable daemon with their o
   const client = refractClient(`http://127.0.0.1:${server.address().port}`, { timeoutMs: 100 });
   await assert.rejects(client.request('GET', '/slow'), { code: 'refract_timeout', status: 504 });
   assert.deepEqual(await client.request('GET', '/slow', undefined, { timeoutMs: 2_000 }), {});
+  // The original tool may be showing a dialog: giving up on it would end the tool.
+  assert.deepEqual(await client.sessions.load('open-dialog'), {});
   const closed = refractClient('http://127.0.0.1:9', { timeoutMs: 2_000 });
   await assert.rejects(closed.status(), { code: 'refract_unreachable', status: 502 });
 });
