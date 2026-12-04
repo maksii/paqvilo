@@ -163,7 +163,11 @@ async function connectTarget(ctx, target) {
 }
 
 function watchFolder(ctx) {
-  const input = h('input', { required: true, placeholder: '/path/to/project', 'aria-describedby': 'watch-help' });
+  const input = h('input', {
+    required: true,
+    placeholder: 'Full path of the folder',
+    'aria-describedby': 'watch-help',
+  });
   const error = h('p', { class: 'prism-field-error', role: 'alert', hidden: true });
   const dialog = ctx.editor(
     'Watch a folder for Mirage runtimes',
@@ -400,17 +404,16 @@ async function environments(ctx, connection) {
                   ? badge('Added', 'ok', 'check')
                   : button(
                       'Add',
-                      async () => {
-                        await ctx.api('POST', '/api/prism/connections', {
-                          name: item.friendlyName ?? item.uniqueName,
-                          kind: 'dataverse',
-                          url: item.organizationUrl,
-                          environment: connection.environment,
-                          auth: connection.auth,
-                        });
-                        await ctx.loadConnections();
-                        ctx.notify({ title: `Added ${item.friendlyName ?? item.uniqueName}.`, type: 'success' });
-                      },
+                      // The form asks for the environment type, which decides whether tools ask before they write.
+                      () =>
+                        connectionForm(ctx, {
+                          mode: modeOf(connection),
+                          draft: {
+                            name: item.friendlyName ?? item.uniqueName,
+                            url: item.organizationUrl,
+                            auth: connection.auth,
+                          },
+                        }),
                       { onError: ctx.failed },
                     ),
               ),
@@ -718,18 +721,25 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
     ...authInputs(kind, mode, auth),
     browserSelect: mode === 'browser' ? await browserChoices(ctx, auth.browser) : h('select', {}),
   };
-  const error = h('div', { class: 'prism-callout', 'data-tone': 'bad', role: 'alert', hidden: true });
   const progress = h('ol', { class: 'prism-progress', hidden: true, 'aria-live': 'polite' });
   const step = (text, tone = 'info') =>
     progress.append(
       h('li', { 'data-tone': tone }, icon(STEP_ICONS[tone] ?? 'refresh', { size: 14 }), h('span', { text })),
     );
-  // Saves, then signs in when the connection needs it; every step shows in the progress list.
+  // Saves, then signs in when the connection needs it; every step shows in the progress list. A second attempt after a
+  // failed sign-in changes the connection the first one saved.
+  let savedId = existing?.id;
+  const fixLater = h(
+    'div',
+    { class: 'prism-form-actions' },
+    button('Close and fix later', () => dialog.close()),
+  );
   async function save(type, body) {
-    step(existing ? 'Saving changes…' : 'Saving the connection…');
-    const saved = existing
-      ? await ctx.api('PATCH', `/api/prism/connections/${existing.id}`, body)
+    step(savedId ? 'Saving changes…' : 'Saving the connection…');
+    const saved = savedId
+      ? await ctx.api('PATCH', `/api/prism/connections/${savedId}`, body)
       : await ctx.api('POST', '/api/prism/connections', body);
+    savedId = saved.id;
     if (!ctx.activeConnection()) ctx.setActive(saved.id);
     if (saved.health.state === 'ready') return finish(saved);
     if (type === 'browser') {
@@ -751,7 +761,6 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
         novalidate: true,
         onsubmit: async (event) => {
           event.preventDefault();
-          error.hidden = true;
           if (!event.target.reportValidity()) return;
           const type = authTypeFor(mode, existing);
           const body = {
@@ -767,6 +776,7 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
             await save(type, body);
           } catch (error_) {
             step(error_.message, 'bad');
+            await ctx.render();
           }
         },
       },
@@ -795,7 +805,6 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
           })
         : null,
       managed ? null : advancedSettings(mode, inputs),
-      error,
       progress,
       formActions(submitLabelFor(mode, existing), { back: existing ? null : () => newConnection(ctx) }),
     ),
@@ -809,22 +818,11 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
         : (connection.health.message ?? 'The connection was saved but did not connect yet.'),
       ok ? 'ok' : 'bad',
     );
-    await ctx.loadConnections();
     if (ok) {
       ctx.notify({ title: `${connection.name} is ready.`, type: 'success' });
       setTimeout(() => dialog.close(), 700);
-      await ctx.render();
-    } else {
-      const actions = h(
-        'div',
-        { class: 'prism-form-actions' },
-        button('Close and fix later', () => {
-          dialog.close();
-          return ctx.render();
-        }),
-      );
-      progress.after(actions);
-    }
+    } else progress.after(fixLater);
+    await ctx.render();
   }
   return dialog;
 }
@@ -945,8 +943,10 @@ function advancedSettings(mode, { tenant, clientId, loginHint, browserSelect }) 
   );
 }
 
+const modeOf = (connection) => MODE_FOR_AUTH[connection.auth.type] ?? 'secret';
+
 function editConnection(ctx, connection) {
-  return connectionForm(ctx, { mode: MODE_FOR_AUTH[connection.auth.type] ?? 'secret', existing: connection });
+  return connectionForm(ctx, { mode: modeOf(connection), existing: connection });
 }
 
 // The Home page offers the same entry points.

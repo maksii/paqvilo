@@ -1516,6 +1516,8 @@ function nativeScalarODataRead(p, paging, options) {
   return p.$count === undefined || ['true', 'false'].includes(p.$count);
 }
 
+const dataverseFields = (options) => (options.dataverseWebApi ? options.metadata : null);
+
 export class DataStore {
   static {
     for (const name of storeOperationFields)
@@ -5769,7 +5771,8 @@ export class DataStore {
       Object.defineProperty(answer, 'sdkRootIds', { value: rows.map((row) => row[m.idColumn]) });
     return answer;
   }
-  /* NOSONAR */ normalizeRecord(mapping, data, identity = {}) {
+  // `metadata` are the column definitions of a Dataverse write, the standard columns included.
+  /* NOSONAR */ normalizeRecord(mapping, data, identity = {}, metadata = null) {
     const SYSTEM_BIND_NAVIGATIONS = new Set([
       'ownerid',
       'owninguser',
@@ -5802,6 +5805,7 @@ export class DataStore {
               mapping.fields?.[navigation]?.dataverseType ?? mapping.fields?.[navigation]?.type ?? '',
             ).toLowerCase(),
           ) ||
+            fieldKind(metadata?.(mapping.logicalName)?.[navigation]) === 'lookup' ||
             Object.values(this.state.mappings ?? {}).some((other) =>
               Object.values(other?.relationships ?? {}).some(
                 (rel) =>
@@ -6329,7 +6333,8 @@ export class DataStore {
   }
   validateBindings(mapping, input, row, identity, previous = null, nativeContactAssociation = null) {
     const relationships = this.relationshipsFor(mapping, identity);
-    if (this.associationEnforced())
+    // A portal rule: a Dataverse write has already refused the binds its tables do not have.
+    if (this.associationEnforced() && !identity?.dataverse)
       for (const key of Object.keys(input).filter((key) => key.endsWith('@odata.bind')))
         if (!relationships[key.slice(0, -11)])
           throw new DataError('Lookup binding requires a known navigation relationship', 400, 'MissingRelationship');
@@ -6682,7 +6687,7 @@ export class DataStore {
     this.assertWritable(m.logicalName);
     const rows = (this.state.tables[m.logicalName] ??= []);
     const { input, nested, collectionBinds } = this.splitDeepInsert(m, data, identity);
-    const row = { ...this.normalizeRecord(m, input, identity) };
+    const row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options)) };
     const blanks = blankTextColumns(this, m, row, options, 'create');
     if (options.coerce) this.coerceRecord(m, row, options);
     const pluginTarget = clone(row);
@@ -7049,7 +7054,7 @@ export class DataStore {
     const relationships = this.relationshipsFor(m, identity);
     for (const [name, value] of Object.entries(data))
       if (own(relationships, name)) assertRelatedRecords(m, name, relationships[name], value, { update: true });
-    const changes = this.normalizeRecord(m, data, identity);
+    const changes = this.normalizeRecord(m, data, identity, dataverseFields(options));
     if (isElastic(m) && own(changes, 'partitionid') && !samePartition(changes.partitionid, rows[index].partitionid))
       throw new DataError('The partitionid value of an elastic table row cannot be changed.', 400, 'InvalidRequest');
     const blanks = blankTextColumns(this, m, changes, options, 'update');
@@ -7355,7 +7360,7 @@ export class DataStore {
     const previous = index < 0 ? null : rows[index];
     this.assertPrecondition(mapping, previous, options);
     this.assertAllowed(mapping.logicalName, previous ? 'update' : 'create', previous ?? data, identity);
-    const row = this.normalizeRecord(mapping, data, identity);
+    const row = this.normalizeRecord(mapping, data, identity, dataverseFields(options));
     row[mapping.idColumn] = previous?.[mapping.idColumn] ?? parseKeySegment(id)?.[mapping.idColumn] ?? id;
     row.partitionid ??= previous?.partitionid ?? options.partitionId ?? null;
     if (previous && !samePartition(row.partitionid, previous.partitionid))

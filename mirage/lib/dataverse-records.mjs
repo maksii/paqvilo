@@ -1079,7 +1079,7 @@ export function createRecordHandlers({
   // A nav@odata.bind names a navigation (case-sensitive), never a column; the system lookups bind on their column name.
   // ponytail: as data.mjs normalizeRecord, a lookup column no relationship covers binds on its exact name.
   const undeclaredLookup = (mapping, nav) =>
-    fieldKind(mapping.fields?.[nav]) === 'lookup' &&
+    fieldKind(fieldsOf(mapping.logicalName)[nav] ?? mapping.fields?.[nav]) === 'lookup' &&
     !Object.values(mapping.relationships ?? {}).some((rel) => rel?.from === nav);
   const isBindable = (mapping, nav) =>
     Boolean(navigationOf(mapping, nav)) ||
@@ -2531,7 +2531,7 @@ export function createRecordHandlers({
     for (const [name, value] of Object.entries(submitted))
       if (name.endsWith(BIND) && value !== null)
         for (const reference of Array.isArray(value) ? value : [value]) refOf(reference);
-    const input = store.normalizeRecord(mapping, submitted);
+    const input = store.normalizeRecord(mapping, submitted, {}, fieldsOf);
     // HTTP primitives must pass the HTTP reader before the existence pipeline
     // constructs an SDK Target. Invalid Double/choice inputs otherwise escape
     // as unsupported SDK values instead of the native payload validation fault.
@@ -3274,7 +3274,7 @@ export function createRecordHandlers({
       mapping = store.resolveMapping(logical),
       now = store.recordStamp();
     return targets.map((target) => {
-      const data = store.normalizeRecord(mapping, sdkValueToRecord(target), context.identity),
+      const data = store.normalizeRecord(mapping, sdkValueToRecord(target), context.identity, fieldsOf),
         created = {};
       if (!update && !('statecode' in data) && hasStateColumns(mapping)) created.statecode = 0;
       if (!update && !('statuscode' in data) && hasStateColumns(mapping)) {
@@ -3318,7 +3318,7 @@ export function createRecordHandlers({
       // and the column defaults at PreValidation; the derived state and the audit/ownership stamps from PreOperation on
       // (native bulk: CreateMultiple/10 Targets carry the key and the boolean default, /20 the stamps).
       const created = update ? {} : (derivedCreateColumns.get(data) ?? {});
-      const input = store.normalizeRecord(mapping, data, c.identity);
+      const input = store.normalizeRecord(mapping, data, c.identity, fieldsOf);
       for (const name of Object.keys(created)) delete input[name];
       if (!update)
         for (const [name, value] of Object.entries(mapping.recordDefaults ?? {}))

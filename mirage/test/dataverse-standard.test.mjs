@@ -1,7 +1,9 @@
 // Standard table runtime: insert-only seeding of stand-in mappings, Solution mappings left alone,
 // idempotence, activity flags and the field merge.
+// @test-kind contract: how the standard table catalogue is seeded into a local organization and merged with Solutions
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import {
   mergeFields,
@@ -159,4 +161,27 @@ test('plug-in and process tables carry the relationships their registration uses
   // The documented column table names sdkmessagefilter for plugintypeid; the relationship names plugintype, and targets follow relationships.
   assert.deepEqual(schema.targets['sdkmessageprocessingstep/plugintypeid'], ['plugintype']);
   assert.deepEqual(schema.targets['asyncoperation/workflowactivationid'], ['workflow']);
+});
+
+// @test-kind unproven: SDK writes reach the store as binds; the local schema has no relationship for account.slaid
+test('a standard lookup without a relationship is cleared by its column name', async (t) => {
+  const mappings = {
+    account: { logicalName: 'account', entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name', fields: {} },
+  };
+  const { request, json } = await contractModuleFixture(t, {
+    mappings,
+    extension: {
+      name: 'enforced',
+      // Portal table permissions do not apply to Dataverse writes.
+      install: ({ store }) => (store.state.settings.associationPermissions = 'enforce'),
+    },
+  });
+  const { accountid } = await json(
+    await request('POST', '/accounts', { name: 'Adatum', 'slaid@odata.bind': null }),
+    201,
+  );
+  const answer = await request('PATCH', `/accounts(${accountid})`, { name: 'Adatum 2', 'slaid@odata.bind': null });
+  assert.ok([200, 204].includes(answer.status), String(answer.status));
+  const refused = await request('PATCH', `/accounts(${accountid})`, { 'nosuchid@odata.bind': null });
+  assert.equal(refused.status, 400);
 });

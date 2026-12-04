@@ -57,7 +57,7 @@ export async function settingsView(ctx) {
       return option;
     }),
   );
-  const folder = h('input', { id: 'watch-folder', placeholder: '/path/to/project' });
+  const folder = h('input', { id: 'watch-folder', placeholder: 'Full path of a project folder' });
   return h(
     'div',
     { class: 'prism-page prism-page-narrow' },

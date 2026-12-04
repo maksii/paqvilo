@@ -302,7 +302,7 @@ function catalogue(ctx) {
   };
   return section(
     'Catalogue',
-    { text: 'Every tool published for XrmToolBox. Tools outside the featured ten have not been tested with Refract.' },
+    { text: 'Every tool published for XrmToolBox. Most of them have not been tested with Refract.' },
     h(
       'form',
       {
