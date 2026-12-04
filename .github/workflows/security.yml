@@ -6,7 +6,7 @@ on:
   pull_request:
     branches:
       - main
-      - 0.9.8
+      - 0.9.9
   schedule:
     - cron: 19 6 * * 1
   workflow_dispatch: null
@@ -50,7 +50,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.codeql == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       security-events: write

@@ -1,6 +1,6 @@
-import { parseFetchXml, DataError } from './data.mjs';
+import { assertRelatedRecords, parseFetchXml, DataError } from './data.mjs';
 import { portalField } from './importer.mjs';
-import { planFetch } from './fetchxml-engine.mjs';
+import { planFetch, SEMI_JOIN_TYPES } from './fetchxml-engine.mjs';
 import {
   fieldKind,
   GUID_PATTERN,
@@ -11,6 +11,7 @@ import {
   dateTimeRangeError,
 } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { standardTableDef } from './dataverse-standard.mjs';
 import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
 import {
   applyPaths,
@@ -141,7 +142,7 @@ export const POWER_PAGES_TABLES = new Map(
   ].map((logical) => [logical === 'mspp_websiteaccess' ? 'mspp_websiteaccesses' : `${logical}s`, logical]),
 );
 
-/* NOSONAR */ function configuredWebApiFields(portal, mapping, prefix, settings, columnType) {
+/* NOSONAR */ function configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt) {
   if (
     WEBAPI_UNSUPPORTED_TABLES.has(mapping.logicalName) ||
     String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() !== 'true'
@@ -171,7 +172,7 @@ export const POWER_PAGES_TABLES = new Map(
         if (['lookup', 'customer', 'owner'].includes(columnType(field.name))) fields.add(`_${field.name}_value`);
       }
   }
-  if (fields.has('*') && portal.observed?.webApiWildcard !== 'exempt')
+  if (fields.has('*') && !wildcardExempt)
     denied(
       `Webapi/${mapping.logicalName}/fields uses the deprecated wildcard value (*); requests for this table fail until explicit columns are configured.`,
       'WebApiWildcardDeprecated',
@@ -181,8 +182,12 @@ export const POWER_PAGES_TABLES = new Map(
   return fields;
 }
 
+// A list enables a lookup's wire property (_x_value) only when it names it (hosted session F1, 2026-11-26, two runs:
+// _x_value in $select, $filter and $orderby, /$count, $apply and every select-less read answered 403 90040101 while the
+// list held only the logical name, on a Contact- and a Parent-scope table, before any backend query).
+// `observed.webApiLookupFields: logical-aliases` keeps the former local model that derives it from the logical name.
 function addWebApiLookupAliases(fields, portal, mapping, columnType) {
-  for (const field of portal.observed?.webApiLookupFields === 'explicit-wire' ? [] : fields)
+  for (const field of portal.observed?.webApiLookupFields === 'logical-aliases' ? fields : [])
     if (
       ['lookup', 'customer', 'owner'].includes(columnType(field)) ||
       Object.values(mapping.relationships ?? {}).some(
@@ -202,6 +207,65 @@ function addWebApiLookupAliases(fields, portal, mapping, columnType) {
       fields.add(match[1]);
   }
 }
+
+/** The custom activity table's inherited activitypointer columns, or null when the table is not a custom activity. */
+function customActivityColumns(portal, mapping, wildcardExempt) {
+  const activity = portal.webApiEntities?.[mapping.logicalName];
+  if (wildcardExempt || activity?.isActivity !== true || standardTableDef(mapping.logicalName)) return null;
+  return standardTableDef('activitypointer').attributes;
+}
+
+/** Whether `fields` names a column the custom activity table declares itself (not one it inherits from activitypointer). */
+function namesTableColumn(fields, mapping, portal, inherited) {
+  const activity = portal.webApiEntities?.[mapping.logicalName];
+  const declarations = [activity.fields, mapping.fields, mapping.fieldMetadata].filter(Boolean);
+  const declared = (name) => declarations.find((attributes) => Object.hasOwn(attributes, name))?.[name];
+  return fields.some((name) => {
+    const relationship = mapping.relationships?.[name];
+    const lookup = /^_(.+)_value$/.exec(name)?.[1];
+    const physical = lookup && fieldKind(declared(lookup)) === 'lookup' ? lookup : name;
+    const column = relationship?.many === false ? relationship.from : physical;
+    return Boolean(declared(column)) && !Object.hasOwn(inherited, column);
+  });
+}
+
+// A custom activity's configured columns need one the table defines itself (Microsoft Learn, Power Pages Web API
+// limitations): a list or Web API view without one refuses the table as All Columns. One exception is evidenced: a fields
+// list naming only inherited activitypointer columns is checked per request (hosted session F1, API-01c phase A, two runs:
+// each column answered its own 90040101). A list with other entries (a typo, a navigation or an alias of a column that is no
+// lookup) or a view is not, and stays refused (no capture shows hosted accepting it).
+function assertActivityList(fields, mapping, portal, inherited, { fromView }) {
+  if (!fields.length || !inherited) return;
+  if (!fromView && fields.every((name) => Object.hasOwn(inherited, name))) return;
+  if (!namesTableColumn(fields, mapping, portal, inherited))
+    denied('Attribute All Columns is not enabled for Web Api.', 'WebApiWildcardDeprecated', 403, {
+      table: mapping.logicalName,
+    });
+}
+
+// A custom activity selection that names only inherited activitypointer columns reads as All Columns (hosted session F1,
+// API-01c, two runs: 403 90040101 "Attribute All Columns in table <table> is not enabled for Web Api." once each column
+// passed its own check).
+function assertActivityColumns(fields, mapping, portal, inherited) {
+  if (!fields.length || !inherited) return;
+  if (!namesTableColumn(fields, mapping, portal, inherited)) allColumnsDenied(mapping);
+}
+const allColumnsDenied = (mapping) =>
+  denied(
+    `Attribute All Columns in table ${mapping.logicalName} is not enabled for Web Api.`,
+    'WebApiFieldNotEnabled',
+    403,
+    {
+      attribute: 'All Columns',
+      table: mapping.logicalName,
+    },
+  );
+
+const listedNames = (value) =>
+  String(value ?? '')
+    .split(',')
+    .map((field) => field.trim())
+    .filter(Boolean);
 
 function webApiPermissionProfiles(portal, store, mapping) {
   // The simulator section alone: a whole snapshot copied every table to read one identity.
@@ -243,7 +307,22 @@ export function webApiPolicy(portal, store, entity) {
   // admin exemption applies (troubleshoot: migrate-web-api-wildcard), so requests for
   // such a table fail by default. A site observed with an exemption
   // (observed.webApiWildcard "exempt") keeps exposing every column.
-  const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType);
+  const expiry = portal.observed?.webApiWildcardExpiresAt;
+  const wildcardExempt =
+    portal.observed?.webApiWildcard === 'exempt' &&
+    (expiry === undefined || Date.parse(expiry) > Number(store.clock?.now() ?? Date.now()));
+  const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt);
+  // The configured list in its own order: a select-less read reads these columns (selectLessColumns).
+  const listed = [...fields];
+  // A custom activity's inherited columns (activityid, subject, description, ...) are checked against
+  // Webapi/activitypointer/fields, never the table's own list, and Webapi/activitypointer/enabled is not needed (hosted
+  // session F1, API-01c phases A to E, two runs: 403 90040101 "Attribute subject in table activitypointer is not
+  // enabled for Web Api." although the table's own list named subject).
+  const inherited = customActivityColumns(portal, mapping, wildcardExempt);
+  const pointerFields = inherited ? new Set(listedNames(settings['Webapi/activitypointer/fields'])) : null;
+  assertActivityList(listed, mapping, portal, inherited, {
+    fromView: String(settings[prefix + 'UseFieldsFromView'] ?? 'false').toLowerCase() === 'true',
+  });
   const writeFields = new Set(fields);
   // Some sites require the wire property to be explicitly enabled.
   // Keep the usual metadata-derived aliases unless that site observation opts in.
@@ -263,8 +342,15 @@ export function webApiPolicy(portal, store, entity) {
             .split(',')
             .filter(Boolean)
             .map(Number);
+  // Every cell of every row asks, so each column's answer is resolved once.
+  const columnAnswers = new Map();
   const columnAllowed = (name, operation) => {
     if (!profiles.length || (name === mapping.idColumn && operation === 'read')) return true;
+    const key = `${operation}:${name}`;
+    if (!columnAnswers.has(key)) columnAnswers.set(key, columnPermitted(name, operation));
+    return columnAnswers.get(key);
+  };
+  const columnPermitted = (name, operation) => {
     const physical = mapping.relationships?.[name]?.from ?? (/^_.*_value$/.test(name) ? name.slice(1, -6) : name);
     return profiles.some((profile) => {
       const permissions = (portal.records ?? []).filter(
@@ -283,18 +369,38 @@ export function webApiPolicy(portal, store, entity) {
       return defaults.length === 0 || defaults.includes(operationValue[operation]);
     });
   };
-  const enabled = (name, configured) =>
-    configured.has('*') ||
-    configured.has(name) ||
-    Boolean(mapping.relationships?.[name]?.from && configured.has(mapping.relationships[name].from));
+  // A single-valued navigation is enabled by its lookup column. A collection-valued or many-to-many navigation must be
+  // listed by name: its `from` is the table's own key, and native refuses the $ref with 90040101 although the key is
+  // listed (captured 2026-11-23).
+  const enabled = (name, configured) => {
+    const rel = mapping.relationships?.[name];
+    return (
+      configured.has('*') || configured.has(name) || Boolean(rel?.from && rel.many !== true && configured.has(rel.from))
+    );
+  };
   const reserved = (name) => {
     const logical = String(name).replace(/@odata\.bind$/, '');
     const physical =
       mapping.relationships?.[logical]?.from ?? (/^_.*_value$/.test(logical) ? logical.slice(1, -6) : logical);
     return /^__sim/i.test(logical) || /^__sim/i.test(physical);
   };
+  const inheritedColumn = (name) => {
+    if (!inherited) return false;
+    const column = String(name);
+    const physical =
+      mapping.relationships?.[column]?.from ?? (/^_.*_value$/.test(column) ? column.slice(1, -6) : column);
+    return Object.hasOwn(inherited, physical);
+  };
+  // The list a column is checked against, and the table its refusal names.
+  const columnListed = (name) => (inheritedColumn(name) ? enabled(name, pointerFields) : enabled(name, fields));
+  const deniedTable = (name) => (inheritedColumn(name) ? 'activitypointer' : mapping.logicalName);
+  // A response always carries the primary key; a request that names a column needs it listed.
   const allowed = (name) =>
-    !reserved(name) && (name === mapping.idColumn || enabled(name, fields)) && columnAllowed(name, 'read');
+    !reserved(name) && (name === mapping.idColumn || columnListed(name)) && columnAllowed(name, 'read');
+  const readable = (name) =>
+    !reserved(name) &&
+    ((name === mapping.idColumn && !inheritedColumn(name)) || columnListed(name)) &&
+    columnAllowed(name, 'read');
   // Power Pages answers 400 InvalidAttribute (90040100) for a column the table
   // doesn't have and 403 AttributePermissionIsMissing (90040101) for a real but
   // disallowed column. A column is known from field metadata, relationships,
@@ -305,6 +411,8 @@ export function webApiPolicy(portal, store, entity) {
     mapping.fieldMetadata,
     portal.webApiEntities?.[mapping.logicalName]?.fields,
   ].filter((value) => value && typeof value === 'object');
+  const fetchLookup = (name) =>
+    store.fetchLookupDisplayField(mapping, name, (logical) => portal.webApiEntities?.[logical]?.fields);
   const hasField = (name) =>
     metadataFields.some(
       (definitions) =>
@@ -329,7 +437,7 @@ export function webApiPolicy(portal, store, entity) {
       hasField(physical) ||
       Boolean(relation(column)) ||
       Object.values(mapping.relationships ?? {}).some((item) => item.from === physical);
-    if (!known && mapping.schemaComplete !== true) {
+    if (!known && mapping.schemaComplete !== true && !(write && fetchLookup(physical))) {
       // A wildcard allow-list can't prove that a written column is absent:
       // the first row written to an empty table introduces its columns.
       if (write && fields.has('*')) return;
@@ -357,7 +465,39 @@ export function webApiPolicy(portal, store, entity) {
         table: mapping.logicalName,
       });
     assertExists(name);
-    if (!allowed(name)) notEnabled(name, mapping.logicalName);
+    if (!readable(name)) notEnabled(name, deniedTable(name));
+  };
+  // A select-less read (a collection, a key, /$count or $apply without $select) reads the configured columns in list
+  // order, each lookup as its wire property, and is refused at the first one the list does not enable (hosted session
+  // F1, two runs: "Attribute _pqf1_contact_value in table pqf1_item" for a list naming the lookup pqf1_contact; a custom
+  // activity's list served its columns once activitypointer enabled the inherited ones).
+  const selectLessColumns = () => {
+    const columns = [];
+    for (const name of listed) {
+      if (name === '*') continue;
+      const rel = relation(name);
+      // A navigation name is no column, unless it names its own lookup column.
+      if (rel && !(rel.many === false && rel.from === name)) continue;
+      const wire = lookupColumn(name) ? `_${name}_value` : name;
+      if (!columns.includes(wire)) columns.push(wire);
+    }
+    return columns;
+  };
+  const assertSelectLess = () => {
+    if (listed.includes('*')) return;
+    const columns = selectLessColumns();
+    // The list decides here; column permissions are checked as for any read (the F1 lists had none).
+    const listedColumn = (name) =>
+      !reserved(name) && ((name === mapping.idColumn && !inheritedColumn(name)) || columnListed(name));
+    for (const column of columns) if (!listedColumn(column)) notEnabled(column, deniedTable(column));
+    assertActivityColumns(columns, mapping, portal, inherited);
+  };
+  const allowedFetch = (name, generated = fetchLookup(name)) =>
+    allowed(name) && (!generated || columnAllowed(generated.column, 'read'));
+  const assertFetch = (name) => {
+    const generated = fetchLookup(name);
+    if (!generated) return assert(name);
+    if (!allowedFetch(name, generated)) notEnabled(name, deniedTable(name));
   };
   const relation = (name) => mapping.relationships?.[name];
   // A path segment before "/" must be a navigation property; the platform answers
@@ -367,14 +507,27 @@ export function webApiPolicy(portal, store, entity) {
       attribute: name,
       table: mapping.logicalName,
     });
-  const path = (name) => {
+  // A $filter lambda's collection-valued navigation needs no listing of its own, as a collection-valued $expand needs
+  // none; the columns its body reads are checked on the related table (hosted session F1, API-02b, two runs: any and all
+  // over a child collection the item list does not name answered 200).
+  const assertNotReserved = (name) => {
+    if (reserved(name))
+      denied('Private simulator columns are not available through the public Web API.', 'WebApiPrivateField', 403, {
+        attribute: name,
+        table: mapping.logicalName,
+      });
+  };
+  const path = (name, { lambda = false } = {}) => {
     const [first, ...rest] = Array.isArray(name) ? name : String(name).split('/');
+    const rel = relation(first);
+    const lambdaCollection = lambda && rel && rel.many !== false;
     if (rest.length) {
-      const rel = relation(first);
       if (!rel) throw notNavigation(first);
-      assert(first);
-      return webApiPolicy(portal, store, rel.entity).assertPath(rest);
+      if (lambdaCollection) assertNotReserved(first);
+      else assert(first);
+      return webApiPolicy(portal, store, rel.entity).assertPath(rest, { lambda });
     }
+    if (lambdaCollection) return assertNotReserved(first);
     assert(first);
   };
   // Lookup columns are read through _<name>_value; selecting the logical name
@@ -397,25 +550,16 @@ export function webApiPolicy(portal, store, entity) {
   // Every column a query reads must be enabled, including navigation paths,
   // lambda bodies, Dataverse query function PropertyName values and $apply.
   const query = (params, inheritedAliases) => {
-    // The portal Web API documents no predefined queries (Power Pages read operations); the Dataverse savedQuery and
-    // userQuery parameters are refused as an unsupported query option rather than ignored. The platform's answer is not
-    // captured.
-    for (const name of ['savedQuery', 'userQuery'])
-      if (params.has(name))
-        throw new DataError(
-          `The ${name} query option is not supported by the portal Web API.`,
-          400,
-          'UnsupportedQuery',
-          {
-            option: name,
-          },
-        );
     const aliases =
       inheritedAliases ?? Object.fromEntries([...params.entries()].filter(([key]) => key.startsWith('@')));
-    for (const field of (params.get('$select') ?? '')
+    const select = params.get('$select') ?? '';
+    // Blank, not empty: hosted demo portal, 2026-12-03 (?$select=%20 answered this 403).
+    if (select && !select.trim()) allColumnsDenied(mapping);
+    const selection = select
       .split(',')
       .map((item) => item.trim())
-      .filter(Boolean)) {
+      .filter(Boolean);
+    for (const field of selection) {
       if (!reserved(field) && lookupColumn(field))
         throw new DataError(
           `Select _${field}_value instead of the lookup or navigation property ${field}.`,
@@ -428,14 +572,15 @@ export function webApiPolicy(portal, store, entity) {
         );
       path(field);
     }
+    assertActivityColumns(selection, mapping, portal, inherited);
     for (const spec of parseOrderBy(params.get('$orderby'), { dialect: 'dataverse' })) path(spec.path);
     const filter = params.get('$filter');
-    if (filter)
-      for (const segments of expressionPaths(parseODataExpression(filter, { dialect: 'dataverse', aliases })))
-        path(segments);
+    const filterPaths = filter ? expressionPaths(parseODataExpression(filter, { dialect: 'dataverse', aliases })) : [];
+    for (const segments of filterPaths) path(segments, { lambda: true });
     const apply = params.get('$apply');
     if (apply) for (const segments of applyPaths(parseApply(apply, { dialect: 'dataverse', aliases }))) path(segments);
     for (const spec of parseExpand(params.get('$expand'))) expand(spec, aliases);
+    return filterPaths;
   };
   const expand = (spec, aliases) => {
     const rel = relation(spec.navigation);
@@ -543,6 +688,7 @@ export function webApiPolicy(portal, store, entity) {
     const dateDefinition = definitionOf(column) ?? store.fieldDefinition(mapping.logicalName, column);
     assertWriteDateValue(column, value, dateDefinition);
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object') {
+      assertRelatedRecords(mapping, column, rel, value);
       const target = webApiPolicy(portal, store, rel.entity);
       for (const row of Array.isArray(value) ? value : [value]) target.assertWrite(row, operation);
     }
@@ -562,7 +708,8 @@ export function webApiPolicy(portal, store, entity) {
       definitions[Object.keys(definitions).find((key) => key.toLowerCase() === physical.toLowerCase())];
     if (
       rel?.many !== true &&
-      (operation === 'create' ? definition?.validForCreate : definition?.validForUpdate) === false
+      ((operation === 'create' ? definition?.validForCreate : definition?.validForUpdate) === false ||
+        fetchLookup(physical))
     )
       return { skip: true };
     let written = value;
@@ -595,8 +742,13 @@ export function webApiPolicy(portal, store, entity) {
     }
     return result;
   };
-  const project = (row) => {
-    if (Array.isArray(row)) return row.map(project);
+  const relatedPolicies = new Map();
+  const relatedPolicy = (table) => {
+    if (!relatedPolicies.has(table)) relatedPolicies.set(table, webApiPolicy(portal, store, table));
+    return relatedPolicies.get(table);
+  };
+  const project = (row, allowedColumn) => {
+    if (Array.isArray(row)) return row.map((item) => project(item, allowedColumn));
     if (!row || typeof row !== 'object') return row;
     const result = {};
     for (const [name, value] of Object.entries(row)) {
@@ -609,26 +761,33 @@ export function webApiPolicy(portal, store, entity) {
       const rel = relation(column);
       // An expanded collection-valued navigation is projected by its own table.
       if (rel && rel.many !== false && name === column && value && typeof value === 'object' && !reserved(column)) {
-        result[name] = webApiPolicy(portal, store, rel.entity).project(value);
+        result[name] = relatedPolicy(rel.entity).project(value);
         continue;
       }
-      if (!allowed(column)) continue;
-      result[name] =
-        rel && value && typeof value === 'object' ? webApiPolicy(portal, store, rel.entity).project(value) : value;
+      if (!allowedColumn(column)) continue;
+      result[name] = rel && value && typeof value === 'object' ? relatedPolicy(rel.entity).project(value) : value;
     }
     return result;
   };
   return {
     mapping,
     fields: [...fields],
+    customActivity: Boolean(inherited),
     allowed,
+    allowedFetch,
+    readable,
     assert,
+    assertFetch,
+    assertSelectLess,
+    selectLessColumns,
+    deniedTable,
     assertPath: path,
     assertQuery: query,
     assertExpand: expand,
     assertWrite: write,
     prepareWrite,
-    project,
+    project: (row) => project(row, allowed),
+    projectFetch: (row) => project(row, allowedFetch),
   };
 }
 
@@ -667,12 +826,14 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       const columns = new Set([relationship.intersect.from, relationship.intersect.to]);
       const mapping = store.resolveMapping(node.attrs.name);
       columns.add(mapping.idColumn);
+      const assert = (name) => {
+        if (!columns.has(name)) notEnabled(name, node.attrs.name);
+      };
       return {
         mapping,
-        allowed: () => false,
-        assert: (name) => {
-          if (!columns.has(name)) notEnabled(name, node.attrs.name);
-        },
+        allowedFetch: () => false,
+        assert,
+        assertFetch: assert,
       };
     }
     return webApiPolicy(portal, store, node.attrs.name);
@@ -706,20 +867,17 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   };
   const assertCondition = (node, owner) => {
     const policy = policyFor(node.attrs.entityname, owner);
-    policy.assert(node.attrs.attribute);
+    policy.assertFetch(node.attrs.attribute);
     if (node.name === 'condition' && node.attrs.valueof) {
       const [other, column] = node.attrs.valueof.includes('.')
         ? node.attrs.valueof.split('.', 2)
         : [node.attrs.entityname, node.attrs.valueof];
-      policyFor(other, owner).assert(column);
+      policyFor(other, owner).assertFetch(column);
     }
   };
   function walkEntityChildren(node, policy) {
     for (const child of node.children) {
-      if (child.name === 'attribute') {
-        policy.assert(child.attrs.name);
-        if (child.attrs.alias) attributeAliases.add(child.attrs.alias);
-      }
+      if (child.name === 'attribute') policy.assertFetch(child.attrs.name);
       if (['condition', 'order'].includes(child.name) && child.attrs.attribute) assertCondition(child, policy);
       walk(child, policy);
     }
@@ -751,15 +909,30 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
     walkOtherChildren(node, parent);
   }
   walk(root, null);
+  // The evaluator returns no column of a semi-join link, so an alias there admits none.
+  const admitReturnedAliases = (node) => {
+    for (const child of node.children) {
+      if (child.name === 'attribute' && child.attrs.alias) attributeAliases.add(child.attrs.alias);
+      if (child.name === 'link-entity' && !SEMI_JOIN_TYPES.has(child.attrs['link-type'])) admitReturnedAliases(child);
+    }
+  };
+  admitReturnedAliases(plan.root);
   const policy = webApiPolicy(portal, store, rootEntity);
-  return (row) => {
-    const out = policy.project(row);
+  // `info` (the columns the evaluator answered with) names the link of a column returned without its link alias, as
+  // matchfirstrowusingcrossapply does.
+  return (row, info) => {
+    const out = policy.projectFetch(row);
+    const linked = (key) => {
+      const column = info?.columns.find((item) => item.key === key);
+      if (column?.alias == null || column.aliased) return false;
+      return aliases.get(column.alias)?.allowedFetch(column.attribute) === true;
+    };
     for (const [name, value] of Object.entries(row)) {
       const clean = name.split('@')[0],
         dot = clean.indexOf('.');
       if (
-        (dot > 0 && aliases.get(clean.slice(0, dot))?.allowed(clean.slice(dot + 1))) ||
-        (dot < 0 && attributeAliases.has(clean))
+        (dot > 0 && aliases.get(clean.slice(0, dot))?.allowedFetch(clean.slice(dot + 1))) ||
+        (dot < 0 && (attributeAliases.has(clean) || linked(clean)))
       )
         out[name] = value;
     }

@@ -83,6 +83,12 @@ version already on npm is skipped. Publishing uses npm provenance through the tr
 `maksii/paqvilo`, workflow `release.yml` and environment `npm`; keep these in step when changing the workflow identity.
 A dry run does not prove permission to write to the registry.
 
+After npm, the same run publishes the [Docker image](docker.md) `ghcr.io/maksii/paqvilo` with matching tags through
+the [Docker image workflow](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml), using the
+workflow token's `packages: write`. The first push creates the GHCR package as private and linked to this repository:
+make it public once in the package settings so consumers can pull it anonymously. Branch and preview images
+accumulate; delete old `branch-…`, `sha-…` and `preview-…` versions in the package settings.
+
 Before publishing, inspect CI and security findings, install the packed package into a separate project, and check the
 [release notes](release-notes.md). Afterwards, verify the exact npm version and dist-tag, then run the
 [preview cleanup](branch-packages.md#preview-retention).

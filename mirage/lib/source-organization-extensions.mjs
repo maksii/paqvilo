@@ -152,7 +152,11 @@ export async function sourceOrganizationExtensions({
   diagnostic = () => {},
   addonHandlers = new Map(),
   timeoutMs = () => 120000,
+  // clr or placeholder: whether a custom API main operation on uploaded assembly bytes runs them (organization-host).
+  uploadedAssemblies = 'clr',
   base = EXTENSIONS,
+  // The portal's own origin once it listens, or null: the Send Invitation email links to it.
+  portalOrigin = () => null,
 } = {}) {
   const layersOf = () => (typeof layers === 'function' ? layers() : layers) ?? [];
   const pluginsOf = () => (typeof plugins === 'function' ? plugins() : plugins);
@@ -246,6 +250,7 @@ export async function sourceOrganizationExtensions({
           runtimes: pluginRuntimeCache,
           prepareRuntime,
           timeoutMs: timeoutMs,
+          uploadedAssemblies,
         },
       );
       syncCustomApis = installation.sync;
@@ -267,8 +272,17 @@ export async function sourceOrganizationExtensions({
     overrides: workflowOverrides,
     cloudFlow,
     diagnostic,
+    portalOrigin,
   });
   const list = [...base, customApiExtension, plugin, workflow, addonHandlerExtension(addonHandlers)];
+  // Refuses custom API and duplicate rule sources that refresh() could not read; registers nothing.
+  Object.defineProperty(list, 'check', {
+    enumerable: false,
+    value: (candidates = []) => {
+      readSolutionCustomApis(candidates);
+      readSolutionDuplicateRules(candidates);
+    },
+  });
   Object.defineProperty(list, 'refresh', {
     enumerable: false,
     /** Re-registers the source modules from the current sources; null before install. A failure leaves the previous registrations. */
@@ -276,11 +290,18 @@ export async function sourceOrganizationExtensions({
       if (!installedApi) return null;
       const api = installedApi,
         next = await read();
-      const changes = await api.store.transact(() => ({
-        ...seedRows(api, next.rows),
-        ...plugin.sync(api),
-        ...workflow.sync(api, next.facts),
-      }));
+      const previous = sources;
+      const changes = await api.store.transact(() => {
+        // A caller's transaction can still fail after this one: what a later reset installs then follows the restored rows.
+        api.store.onRollback(() => {
+          sources = previous;
+          workflow.index(api);
+          prepareCustomApiRuntimes(api).catch((error) =>
+            diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', message: error.message }),
+          );
+        });
+        return { ...seedRows(api, next.rows), ...plugin.sync(api), ...workflow.sync(api, next.facts) };
+      });
       sources = next;
       syncCustomApis();
       await prepareCustomApiRuntimes(api, { refresh: true });

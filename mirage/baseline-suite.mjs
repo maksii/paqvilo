@@ -1,10 +1,11 @@
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import {
   validateScenarioId,
   validateCaptureLabel,
   boundedScenarioDirectory,
   ensureCaptureDestination,
 } from './baseline-paths.mjs';
-import { assertToolOptions, mirageToolHelp } from './tool-registry.mjs';
+import { assertToolOptions, mirageToolHelp, toolArguments } from './tool-registry.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
 /**
  * Baseline suite: capture every scenario of a matrix on one side into deterministic evidence
@@ -30,7 +31,6 @@ import http from 'node:http';
 import { assertToolPaths, parseToolCommand } from './tool-options.mjs';
 import { runMutatingHook, MUTATING_HOOK_FAILURE } from './baseline-hooks.mjs';
 import { randomBytes } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import {
   captureNetDecision,
   captureScenario,
@@ -79,19 +79,22 @@ export const list = (value) => {
   return ids;
 };
 
+function validateScenarioDefinition(scenario, personas, ids) {
+  validateScenarioId(scenario.id);
+  if (ids.has(scenario.id)) throw new Error(`Duplicate scenario id: ${scenario.id}`);
+  ids.add(scenario.id);
+  if (!Array.isArray(scenario.steps) || !scenario.steps.length) throw new Error(`Scenario ${scenario.id} needs steps.`);
+  if (scenario.persona && !personas?.[scenario.persona])
+    throw new Error(`Scenario ${scenario.id} uses unknown persona ${scenario.persona}.`);
+  if (scenario.compareScreenshot !== undefined && typeof scenario.compareScreenshot !== 'boolean')
+    throw new Error(`Scenario ${scenario.id} compareScreenshot must be a Boolean.`);
+}
+
 export function validateMatrix(matrix) {
   if (matrix?.version !== 1 || !Array.isArray(matrix.scenarios) || !matrix.scenarios.length)
     throw new Error('A version 1 matrix with scenarios is required.');
   const ids = new Set();
-  for (const scenario of matrix.scenarios) {
-    validateScenarioId(scenario.id);
-    if (ids.has(scenario.id)) throw new Error(`Duplicate scenario id: ${scenario.id}`);
-    ids.add(scenario.id);
-    if (!Array.isArray(scenario.steps) || !scenario.steps.length)
-      throw new Error(`Scenario ${scenario.id} needs steps.`);
-    if (scenario.persona && !matrix.personas?.[scenario.persona])
-      throw new Error(`Scenario ${scenario.id} uses unknown persona ${scenario.persona}.`);
-  }
+  for (const scenario of matrix.scenarios) validateScenarioDefinition(scenario, matrix.personas, ids);
   for (const pattern of matrix.writeScope?.paths ?? []) new RegExp(pattern); // NOSONAR: constructor validates the pattern or has side effects
   if (matrix.origin && !/^https:\/\/[^/?#]+$/.test(matrix.origin))
     throw new Error('matrix.origin must be a bare HTTPS origin.');
@@ -539,7 +542,9 @@ async function openSideBrowser(owned, launch) {
   try {
     browser = await launch();
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-    const status = await (await loopbackFetch(owned.url + '/__sim/api/state?summary=1')).json();
+    const status = await (
+      await loopbackFetch(owned.url + '/__sim/api/state?summary=1', { administration: true })
+    ).json();
     return { browser, context, status };
   } catch (error) {
     await browser?.close().catch(() => {});
@@ -615,7 +620,9 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
       : matrix.mirage?.identity?.contact;
     const rekey = Boolean(liveContact && presetContact && liveContact.toLowerCase() !== presetContact.toLowerCase());
     if (!fields && !rekey) return;
-    const exported = await (await loopbackFetch(owned.url + '/__sim/api/state/export')).json();
+    const exported = await (
+      await loopbackFetch(owned.url + '/__sim/api/state/export', { administration: true })
+    ).json();
     const state = rekey ? JSON.parse(JSON.stringify(exported).replaceAll(presetContact, liveContact)) : exported;
     const contactId = contactOf(presetContact);
     const row = (state.tables?.contact ?? []).find((record) => record.contactid === contactId);
@@ -629,6 +636,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     if (name) mirrorContactLookups(state.tables ?? {}, contactId, name);
     // Fixture fields go only to the disposable runtime started above, never matrix.origin.
     const response = await loopbackFetch(owned.url + '/__sim/api/state/import', {
+      administration: true,
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf() },
@@ -660,6 +668,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     },
     async reset() {
       const response = await loopbackFetch(owned.url + '/__sim/api/reset', {
+        administration: true,
         method: 'POST',
         headers: { 'x-sim-csrf': csrf() },
       });
@@ -667,6 +676,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
       if (preset) await owned.app.applyPreset(preset);
       await mirrorIdentityFields();
       const config = await loopbackFetch(owned.url + '/__sim/api/config', {
+        administration: true,
         method: 'PATCH',
         headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf() },
         body: JSON.stringify({ mode: 'local', pageMode: 'local', live: { allowWrites: false } }),
@@ -883,7 +893,9 @@ function assertKnownScenarioIds(matrix, only) {
 }
 
 async function main() {
-  const { values, positionals } = parseToolCommand('baseline-suite', process.argv.slice(2), { allowPositionals: true });
+  const { values, positionals } = parseToolCommand('baseline-suite', toolArguments('baseline-suite'), {
+    allowPositionals: true,
+  });
   const action = positionals[0];
   if (action !== undefined && !['capture', 'compare'].includes(action))
     throw new Error(
@@ -1029,6 +1041,7 @@ async function runCompareAction({ action, values, matrix, outDir, only }) {
       verdict: result.verdict,
       counts: result.counts,
       signatures: result.signatures,
+      ...(result.screenshot ? { screenshot: result.screenshot } : {}),
       reason: result.reason,
     });
     console.log(
@@ -1049,7 +1062,7 @@ async function runCompareAction({ action, values, matrix, outDir, only }) {
   process.exitCode = report.totals.fail || report.totals.error ? 1 : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

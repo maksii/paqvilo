@@ -1,0 +1,8 @@
+- adx_websitelanguageid: lang-en
+  adx_name: English
+  adx_languagecode: en-US
+  adx_lcid: 1033
+- adx_websitelanguageid: lang-de
+  adx_name: German
+  adx_languagecode: de-DE
+  adx_lcid: 1031

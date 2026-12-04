@@ -13,6 +13,10 @@ Never attach portal exports, bearer tokens, session discovery, cookies, credenti
 and personal configuration private. Lense browser interactions can affect live data; Mirage handlers and explicitly
 registered data packs are trusted local code. Use loopback fixtures for toolkit security tests.
 
+Plug-in assemblies in a Solution export are trusted code too: by default Mirage runs them under your own account, with
+your environment variables. `uploadedAssemblies: placeholder` turns that off, except for a step set to `clr` in `/_sim/`.
+Every local account, and every container on the same network, that can reach Mirage's ports can administer it.
+
 Ownership state directories and their parents must remain under trusted control while Paqvilo uses them. Cooperating
 Paqvilo publishers are supported; another actor replacing directories or entries during cleanup is outside this
 boundary. Descriptor, digest and pathname checks detect many stale or linked replacements, but Node's portable

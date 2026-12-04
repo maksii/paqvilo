@@ -146,7 +146,10 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
 - **Order of checks on Create.** The table-level grant gate precedes all handlers; then stages 10 and 20, declarative
   rules and their effects, the portal row-scope check (after stage 20, so local rules can establish a relationship
   first), then stage 40. A row-scope denial also revokes the request's independent PreValidation SDK writes. Scoped
-  denials report permission name, scope and relationship.
+  denials report permission name, scope and relationship. On Create and Update the Append/AppendTo check covers the
+  lookups the request sends: a lookup that only a server-side step sets or changes is not checked against the
+  visitor's table permissions, as natively (captured 2026-11-23 for Create and Update: the portal checks the request
+  before Dataverse runs the pipeline; the same lookup sent by the client is refused with 403 `90040106`).
 - **Transactions.** Top-level PreValidation runs outside the transaction (`IsInTransaction` false), and its SDK writes
   commit independently and survive a later rejection. Nested PreValidation and stages 20 and 40 join the caller's
   transaction. An SDK write that fails inside a synchronous plug-in invalidates the enclosing transaction; catching the
@@ -158,8 +161,9 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   because the workflow that started it included an infinite loop. ...", `LocalPluginDepth` for local callers) and the
   synchronous chain rolls back.
 - **Timeout.** A CLR invocation's deadline (`timeoutMs`, default and maximum 120 seconds, the native 2-minute limit)
-  includes its nested SDK calls and their plug-ins. Past it the step fails with 400 `0x80040224` and a
-  `System.TimeoutException` message naming the type (`LocalPluginTimeout`), as recorded natively.
+  starts when its host is ready to run plug-ins and includes its nested SDK calls and their plug-ins. Past it the step
+  fails with 400 `0x80040224` and a `System.TimeoutException` message naming the type (`LocalPluginTimeout`), as recorded
+  natively. A host that ends before it is ready answers 503 `LocalPluginHostUnavailable` with the reason it wrote.
 - **Faults.** An ordinary exception from `IPlugin.Execute` or a JavaScript step-id handler answers 400 `0x80040224` with
   its message. An `InvalidPluginExecutionException` answers `0x80040265` whatever code it authors. Its authored
   `errorCode`, or the SDK's default HRESULT `0x80131500`, is sent as the signed
@@ -317,7 +321,16 @@ dictionaries and `OrganizationRequest`/`Response` keep their SDK types; unknown 
 `LocalPluginStateMutationUnsupported`.
 
 **Portal context.** An explicit trusted portal transport supplies `IsPortalsClientCall` and `PortalsContactId` from the
-active local Contact; nested SDK operations clear both. Evidence-qualified `context.interfaceVersion: 7` supplies
+active local Contact; nested SDK operations clear both. A portal call (basic and multistep form writes, multistep
+session rows, Web API) reports `IsPortalsClientCall` true and `PortalsContactId` the signed-in contact, and its `UserId`
+and `InitiatingUserId` are the site's host application user when one exists, in its synchronous steps, its
+asynchronous jobs and its web hook contexts, with enhanced authorization enabled (state 3) or not (state 0), as both
+hosted captures show: the caller is the application user, not the visitor's mapped user. A real-time classic workflow
+that runs inside a portal call (an interpreted designer workflow triggered by the call's write) keeps
+`IsPortalsClientCall` true and `PortalsContactId` the contact on its writes at depth 2, while a plug-in's own SDK
+calls clear both; a background workflow job's operations report false and the empty GUID. The workflow's reads of
+its records do not reach the plug-in pipeline, and a trusted pack handler's writes are its own API calls, so neither
+carries the portal facts. Evidence-qualified `context.interfaceVersion: 7` supplies
 environment id, tenant id, application-user status and user-agent presence.
 
 ## SDK calls from plug-ins
@@ -442,6 +455,14 @@ trust step (mode `clr`; pack handlers, web hooks and a `/_sim/` choice keep prec
 registered plug-in. A custom API main operation whose type is in such an assembly runs the same way. This is a local
 contract: the host is the local CLR host described below, not the platform sandbox.
 
+A project that models this logic itself, or runs without the SDK, sets `uploadedAssemblies: placeholder` in the
+catalogue's `mirage` section or the project file ([configuration](../../docs/configuration.md)): such steps then start
+as placeholders in every state, `/_sim/api/operations` reports them with `defaultMode: "placeholder"` and
+`defaultModeSource: "uploadedAssemblies"`, and a `/_sim/` choice still selects `clr` for one step. Pack handlers and
+web hooks keep their precedence; preflight names the setting as each step's `resolution.modeSource` (`runtime state`
+once a `/_sim/` choice replaces it). A custom API main operation on such bytes answers as a custom API without a
+plug-in type: its registered steps run and it returns no output values of its own.
+
 On first run Mirage writes the stored bytes, with the package's other `lib/` assemblies of the same target framework,
 into an owned directory under the project's ignored `.paqvilo/plugin-assemblies`, and compiles the host there. Steps on
 the same content share it; changed content is prepared again; a deleted step, assembly or package closes its runtime and
@@ -454,9 +475,81 @@ the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet p
 `npm run ci:prepare`). A `Microsoft.Crm.Sdk.Proxy.dll` beside it is supplied too. Microsoft assemblies are not
 distributed with the toolkit.
 
-When the assembly cannot run (no SDK, not Windows .NET Framework, host compilation failure, a type that cannot load or
-construct) the step fails with 400 `0x80040224` naming the type and assembly (local wording), its operation rolls back,
-and `PLUGIN_CLR_LOAD_FAILED` records the cause. Choose mock or disabled in `/_sim/` to run without the CLR host.
+The host is a small C# program. On Windows the .NET Framework 4 compiler builds it and it runs on the .NET Framework, as
+Dataverse runs plug-ins. On macOS and Linux a [.NET SDK](https://dot.net) 10 or later builds it and it runs on .NET 10
+or any later runtime: the original .NET Framework assembly and `Microsoft.Xrm.Sdk.dll` load unchanged. The SDK is found
+through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack, the
+WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
+`System.Configuration.ConfigurationManager`, `System.Runtime.Caching`, `System.Runtime.Serialization.Formatters`,
+`System.CodeDom` and `System.Data.SqlClient` from NuGet, and later builds run offline. On Linux .NET also needs the ICU
+library (`libicu`, or `icu-libs` on Alpine): the host uses culture data, so it never runs in .NET's invariant
+globalization mode. Every host runs in UTC with the sandbox's en-US culture.
+
+A capability probe registered in a Dataverse environment showed that the sandbox runs plug-ins in full trust on the .NET
+Framework: `System.Web`, `BinaryFormatter`, code pages, `System.Drawing`, the file system, the registry and secondary
+`AppDomain`s all work there. On modern .NET the host supplies what modern .NET does not ship by itself, and answers as
+the sandbox does:
+
+| API                                                                                                    | On macOS and Linux                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `System.Web.Script.Serialization` (`JavaScriptSerializer`, converters, type resolvers, `ScriptIgnore`) | Paqvilo's `System.Web.Extensions`, built from source beside the host                                                                                  |
+| `HttpRuntime.Cache` (`System.Web.Caching.Cache`), `HttpContext.Current`, `HttpRuntime.AppDomainAppId`  | Paqvilo's `System.Web`: an in-memory cache with expirations, priorities, dependencies and callbacks; the context and the id are null                  |
+| `System.Web.HttpUtility`                                                                               | Paqvilo's `System.Web`, with the .NET Framework's query strings and path encoding; .NET itself for the rest                                           |
+| `ConfigurationManager` (`System.Configuration`)                                                        | Microsoft's `System.Configuration.ConfigurationManager` package; `AppSettings` is empty, as in the sandbox                                            |
+| `MemoryCache` (`System.Runtime.Caching`)                                                               | Microsoft's `System.Runtime.Caching` package                                                                                                          |
+| `BinaryFormatter`                                                                                      | Microsoft's `System.Runtime.Serialization.Formatters` package, switched on                                                                            |
+| `BasicHttpBinding`, `WSHttpBinding` and the other WCF HTTP bindings of a generated service client      | Microsoft's `System.ServiceModel.Http` package                                                                                                        |
+| `SignedXml`, `EncryptedXml` and the CMS classes of `System.Security`                                   | Microsoft's packages, which the WCF client already brings, through Paqvilo's `System.Security`                                                        |
+| `ProtectedData` and `ProtectedMemory` (`System.Security`)                                              | Paqvilo's own: AES, with a key in a private folder of the user (`paqvilo/protecteddata` in the local application data) or, for memory, of the process |
+| Windows code pages (`Encoding.GetEncoding(1252)`, `"shift_jis"`) and UTF-7                             | The code pages provider of .NET, registered by the host; UTF-7 switched on                                                                            |
+| `SqlConnection`, `SqlConnectionStringBuilder`, `SqlException` (`System.Data.SqlClient`)                | Microsoft's `System.Data.SqlClient` package                                                                                                           |
+| `CodeDomProvider` (`System.CodeDom`)                                                                   | Microsoft's `System.CodeDom` package; compiling code is not supported on modern .NET                                                                  |
+
+A plug-in's own copy of an assembly the host supplies is not loaded: its .NET Framework build only forwards to the
+framework. Its other dependencies are, unless modern .NET has an assembly of that name.
+
+Paqvilo's `JavaScriptSerializer` reproduces the .NET Framework 4.8 serializer: the JSON it writes and reads (`\/Date(…)\/`
+dates, `"R"` numbers, the characters it escapes, single-quoted strings and unquoted names), member order, conversions to
+the requested type, and the exception types and messages. It is compared with recorded .NET Framework runs (the
+`netfx-json` replay surface).
+
+Both hosts also answer the sandbox's culture data. A probe recorded every culture's number and date formats in the
+sandbox (858 cultures); modern .NET's ICU data differs in most of them (`N` writes three decimal digits there, two in the
+sandbox) and current Windows releases in about half. The current culture (en-US) and every culture from
+`CultureInfo.GetCultureInfo` (by name or LCID) take the sandbox's values. On macOS and Linux `new CultureInfo(...)` and
+`CultureInfo.CreateSpecificCulture` also take its date and time patterns, day and month names; on Windows the .NET
+Framework reads those from Windows for every new instance. A culture the local data lacks stays unknown, and a name the
+local data maps to another culture keeps the local answer.
+
+What a plug-in still sees differently on modern .NET:
+
+- **Not available:** `System.Drawing` images (GDI+ is Windows-only), secondary `AppDomain`s,
+  `NetDataContractSerializer`, the Windows registry, compiling code with `CodeDomProvider`,
+  `AppDomainSetup.ConfigurationFile` and the 192 and 256-bit blocks of `RijndaelManaged` (modern .NET has AES's 128 only).
+- **Number formatting of `double` and `float`:** modern .NET writes the shortest text that reads back
+  (`0.3333333333333333`, where the sandbox writes `0.333333333333333`), rounds the exact binary value (`(-0.125).ToString("N2")`
+  is `-0.12`, `-0.13` in the sandbox) and keeps the sign of negative zero (`-0`). `decimal` formats as in the sandbox.
+- **Number formats of a new culture instance:** `new CultureInfo("fr-FR")` (and `CreateSpecificCulture`) takes its
+  number formats from ICU every time (three decimal digits for `N`, other separators); `CultureInfo.GetCultureInfo`
+  answers the sandbox's. String comparison and sorting under a culture follow ICU collation (hyphens and apostrophes
+  count, `ß` sorts after `ss`).
+- **Text of .NET's own exceptions:** for example `"The input string 'abc' was not in a correct format."` where the
+  sandbox says `"Input string was not in a correct format."`, and `(Parameter 'value')` instead of a
+  `Parameter name:` line. A plug-in that shows `exception.Message` shows the modern text.
+- **Environment:** `Encoding.Default` (and `WebClient.Encoding`) is UTF-8, not Windows-1252; time zones use IANA data
+  (`FindSystemTimeZoneById` also accepts IANA ids, and display names differ); the Unicode tables are newer;
+  `ProtectedData` output cannot be read in the sandbox or the reverse, and `ProtectedMemory` only by the process that
+  protected it, whatever the scope. A truncated `ProtectedData` blob can raise another error text than DPAPI's.
+- **Cultures:** after a plug-in calls `CultureInfo.ClearCachedData()`, the rest of that execution formats with the local
+  culture data; the next execution has the sandbox's again.
+
+Run such plug-ins, and [debugging](#debug-original-c-in-vs-code), on Windows. The Windows host targets .NET Framework 4.7.2,
+as the sandbox worker does: HTTPS calls use the operating system's TLS versions (`SecurityProtocol` is `SystemDefault`).
+
+When the assembly cannot run (no SDK, neither .NET Framework nor a .NET 10 SDK, host compilation failure, a type that
+cannot load or construct) the step fails with 400 `0x80040224` naming the type and assembly (local wording), its
+operation rolls back, and `PLUGIN_CLR_LOAD_FAILED` records the cause. Choose mock or disabled in `/_sim/` to run without
+the CLR host.
 
 ## Original assembly registration
 
@@ -572,7 +665,7 @@ and SDK savepoint rollbacks; nothing else does. If saving the trace also fails, 
 | Context                 | Typed inputs, outputs, shared variables, images, formatted values, complete ParentContext, Depth, correlation | Locally generated ids and timestamps differ; image attribute order follows the stored row; equal-rank order follows step id               |
 | SDK                     | CRUD, reads, relationships, bulk, typed queries, ExecuteMultiple/Transaction, metadata reads, custom APIs     | Unsupported messages, query facets and value types fail with `LocalPluginSdkUnsupported`; fault codes without a capture use the Web API's |
 | Asynchronous            | Durable committed jobs, retry, cancellation, restart recovery                                                 | No cloud scheduling, service protection or back-off timing; fixed start delay                                                             |
-| Runtime                 | Original CLR on Windows .NET Framework, uploaded content by default, debugging                                | Not a security sandbox; flow Recurrence triggers run on the local scheduler ([operations](operations.md#execution-boundary))              |
+| Runtime                 | Original CLR on Windows .NET Framework or .NET 10+, uploaded content by default, debugging on Windows         | Not a security sandbox; flow Recurrence triggers run on the local scheduler ([operations](operations.md#execution-boundary))              |
 
 A passing local pipeline does not prove native parity: native system logic absent from the export (currency validation,
 server-side extensions) stays absent. Facts marked "as recorded natively" are `observation` evidence; only replay

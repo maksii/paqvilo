@@ -1,0 +1,47 @@
+# An allowlist: the build context holds only what the image packs (package.json "files", which a test keeps in step
+# with this list), the manifests and the container scripts. Everything else, local state and secrets included, stays
+# out of the context and so out of every layer.
+*
+!package.json
+!package-lock.json
+!paqvilo-lock.json
+!.npmrc
+!README.md
+!bin/
+!lense/
+!mirage/*.mjs
+!mirage/lib/
+!mirage/admin/
+!mirage/testing/
+!mirage/package.json
+!mirage/package-lock.json
+!mirage/README.md
+!mirage/docs/
+!scripts/ensure-dependencies.mjs
+!paqvilo.config.yml
+!.env.example
+!AGENTS.md
+!CONTRIBUTING.md
+!LICENSE
+!NOTICE
+!licenses/
+!docs/
+!examples/
+!templates/
+!docker/entrypoint.mjs
+!docker/loopback-relay.mjs
+!docker/healthcheck.mjs
+
+# Never from inside the allowed folders: installs, local state, build output, personal settings and secrets.
+**/node_modules
+**/.paqvilo
+**/bin/Debug
+**/bin/Release
+**/obj
+**/out
+**/.env
+**/.env.*
+!**/.env.example
+**/paqvilo.config.local.yml
+**/*.log
+**/.DS_Store

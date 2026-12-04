@@ -19,6 +19,7 @@ In a toolkit checkout, use `node bin/paqvilo.mjs`. Avoid `npm run` when parsing 
 | `paqvilo lense <command>`                       | `dev`, `list`, `use`, `map`, `status`, `verify`, `doctor`, `analyze`, `audit`, `resources`, `agent`, `model-driven inspect\|dev`                                                                                                                                                                                                              | [Lense](lense.md), [model-driven](model-driven-actions.md) |
 | `paqvilo mirage demo`                           | Copy the populated sample and open it                                                                                                                                                                                                                                                                                                         | [Demo](demo.md)                                            |
 | `paqvilo mirage init\|dev\|start\|status\|stop` | Catalogue-driven Mirage lifecycle; runs through the Lense CLI and shares its catalogue and browser options                                                                                                                                                                                                                                    | [Mirage](../mirage/README.md)                              |
+| `paqvilo mirage whoami`                         | Which Mirage serves a loopback address (`--url`, else the site's Mirage port or `--env`): version, instance and name, site, sources' Git branch, container; exits 1 when no Mirage answered                                                                                                                                                   | [Runtime identity](../mirage/docs/runtime-identity.md)     |
 | `paqvilo mirage <command>`                      | `serve`, `inspect`, `render`, `data generate\|scaffold`, `preflight`, `capture-stylesheets`, `capture-snippet-composition`                                                                                                                                                                                                                    | [Mirage](../mirage/README.md)                              |
 | `paqvilo mirage <tool>`                         | Public tools: `bootstrap-report`, `render-sweep`, `liquid-inventory`, `webapi-inventory`, `portal-matrix`, `parity-suite`, `baseline-suite`, `liquid-conformance`, `acceptance`, `enrich-reference`, `reference-parity`, `query-inventory`, `verify`, `verify-storage`, `capture-shell`, `trace`                                              | [Mirage reference](../mirage/docs/README.md)               |
 | `paqvilo init [dir]`                            | Generate an empty consumer project; `--check`, `--ready`, `--refresh-editor` maintain it                                                                                                                                                                                                                                                      | [Project scaffold](project-scaffold.md)                    |
@@ -133,6 +134,9 @@ workspace that creates that file. Other argument errors keep the code of their c
 
 A repeated single-value option is `invalid_argument` in every command.
 
+On a Node.js version older than 26.13.1, every command prints the found and the required version and exits 1 (code
+`unsupported_node` with `--json`). On a newer major version it prints one warning line on stderr and continues.
+
 ## Defaults and validation
 
 - Lense settings resolve from explicit flags, shell `PAQVILO_*`, `.env`, `paqvilo.config.local.yml`, then the catalogue
@@ -155,6 +159,7 @@ A repeated single-value option is `invalid_argument` in every command.
   the files it wrote in JSON `writesFiles`.
 - Which runtimes `mirage status` and `mirage stop` select:
   [Mirage in the Lense browser](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select).
+- `mirage whoami` asks only loopback addresses; `--url` cannot be combined with `--config`, `--site` or `--env`.
 - Output files must not overwrite inputs: Dataverse `--out` reports, journals and archives must differ from the
   manifest, catalogue and connection files (including links to them); `liquid-conformance --out` from its suite and
   rules; and Dataverse `connect` needs separate registration and secret files, also with `--consume-secret-file`.

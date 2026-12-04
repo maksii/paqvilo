@@ -1,6 +1,6 @@
 {
   "name": "paqvilo",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "description": "Local development toolkit for Microsoft Power Pages, Dataverse and Power Platform: a local simulator (Mirage) and live-portal source previews (Lense).",
   "keywords": [
     "power-pages",
@@ -83,6 +83,10 @@
     "benchmark": "node scripts/benchmark.mjs",
     "test": "node --test --test-concurrency=4 --test-timeout=180000 test/*.test.mjs",
     "test:browser": "node --test --import=./test/browser-bootstrap.mjs --test-concurrency=2 --test-timeout=300000 test-browser/*.test.mjs",
+    "test:lense:webkit": "node test/run-lense-rendering.mjs webkit",
+    "test:lense:firefox": "node test/run-lense-rendering.mjs firefox",
+    "probe:lense:bidi": "node --test --test-timeout=120000 test-browser/bidi/native-capabilities.test.mjs",
+    "probe:lense:firefox-transport": "node --test --test-timeout=60000 test-browser/firefox-transport/stream-filter.test.mjs",
     "test:example": "npm install --prefix examples/project --offline --ignore-scripts --no-audit --no-fund --package-lock=false && node --test --test-timeout=180000 examples/project/test/baseline-*.test.mjs examples/project/test/portal.test.mjs examples/project/test/plugins.test.mjs",
     "test:example:browser": "node --test --import=./test/browser-bootstrap.mjs --test-concurrency=2 --test-timeout=300000 examples/project/test/*-browser.test.mjs",
     "test:company": "npm ci --prefix examples/company-operations --offline --ignore-scripts --no-audit --no-fund && npm --prefix examples/company-operations test",
@@ -116,11 +120,11 @@
     "ci:sdk": "node scripts/ci.mjs sdk"
   },
   "engines": {
-    "node": "^26.13.1"
+    "node": ">=22"
   },
   "dependencies": {
     "chokidar": "6.0.0",
-    "dompurify": "3.4.18",
+    "dompurify": "3.5.0",
     "jquery": "3.7.1",
     "moment": "2.31.0",
     "parse5": "8.1.1",

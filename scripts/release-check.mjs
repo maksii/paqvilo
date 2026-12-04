@@ -1,10 +1,14 @@
 // Audit the distributable file list without creating an archive or contacting a registry.
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import { packedPackage } from './npm-pack.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
+
+// The C# sources the plug-in hosts compile at run time: the host and the compatible .NET Framework assemblies.
+const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|clr-compat-[a-z0-9-]+)\.cs$/;
 
 const DOCUMENTATION_ASSETS = new Set([
   'docs/assets/overview.svg',
@@ -263,6 +267,7 @@ export const REQUIRED_RELEASE_FILES = [
   'examples/company-operations/portal-harness/compile.mjs',
   'examples/company-operations/portal-harness/runtime.mjs',
   'examples/company-operations/portal-harness/deploy.mjs',
+  'examples/company-operations/portal-harness/shell-source.mjs',
   'examples/company-operations/plugins/registration.mjs',
   'examples/company-operations/plugins/deploy.mjs',
   'examples/company-operations/plugins/Shared/Lab.cs',
@@ -328,6 +333,12 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/sync-io-worker-entry.mjs',
   'mirage/lib/work-counter.mjs',
   'mirage/lib/plugin-clr-host.cs',
+  'mirage/lib/clr-compat.mjs',
+  'mirage/lib/clr-compat-system-web-extensions.cs',
+  'mirage/lib/clr-compat-system-web.cs',
+  'mirage/lib/clr-compat-system-security-cryptography-protecteddata.cs',
+  'mirage/lib/clr-compat-system-security.cs',
+  'mirage/lib/clr-sandbox-cultures.json',
   'mirage/lib/plugin-async.mjs',
   'mirage/lib/plugin-query.mjs',
   'mirage/lib/plugin-sdk-query.mjs',
@@ -447,7 +458,7 @@ export function validateReleaseFiles(files) {
     /^examples\/company-operations\/portal-security\/(?:README\.md|blueprint\.json|(?:blueprint|deploy|model-audit|role-variant|deep-variant)\.mjs)$/,
     /^examples\/company-operations\/portal-security\/(?:reference-projections|package|bind-tester|tester-overlay)\.mjs$/,
     /^examples\/company-operations\/portal-harness\/(?:README\.md|(?:browser|parity)\.test\.mjs)$/,
-    /^examples\/company-operations\/portal-harness\/(?:compile|core|deploy|runtime|test|browser-test|live-test|readiness|parity|compare-parity|replay|replay-parity)\.mjs$/,
+    /^examples\/company-operations\/portal-harness\/(?:compile|core|deploy|shell-source|runtime|test|browser-test|live-test|readiness|parity|compare-parity|replay|replay-parity)\.mjs$/,
     /^examples\/company-operations\/plugins\/(?:README\.md|LabPublicSigning\.snk|(?:registrations|secure-provisioning)\.json)$/,
     /^examples\/company-operations\/plugins\/test\/(?:collector|registration|deploy-plan|plugin-build)\.test\.mjs$/,
     /^examples\/company-operations\/(?:cli|paths)\.mjs$/,
@@ -462,6 +473,8 @@ export function validateReleaseFiles(files) {
     'docs/design/power-pages-permission-test-harness.md',
     'docs/design/dataverse-plugin-observation.md',
     'docs/design/dataverse-api.md',
+    'docs/design/lense-safari.md',
+    'docs/design/power-platform-toolbox-findings.md',
     'docs/design/tracing.md',
   ]);
   const demoSources =
@@ -520,7 +533,7 @@ export function validateReleaseFiles(files) {
       !provisioningSources.some((pattern) => pattern.test(name)) &&
       !COMPANY_QUALIFICATION_SOURCES.has(name) &&
       !designDocuments.has(name) &&
-      name !== 'mirage/lib/plugin-clr-host.cs' &&
+      !CLR_SOURCES.test(name) &&
       name !== 'mirage/lib/code-apps-sdk.d.ts' &&
       name !== 'mirage/lib/code-apps-client.d.ts' &&
       name !== 'mirage/lib/code-apps-vite.d.ts' &&
@@ -686,7 +699,7 @@ function checkLockConsistency(root) {
   if (packageLock !== shrinkwrap) throw new Error('paqvilo-lock.json must match package-lock.json');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   const [arg] = process.argv.slice(2);
   if (arg === '--help' || arg === '-h') {
     console.log(`Usage: npm run release:check   (node scripts/release-check.mjs under npm)

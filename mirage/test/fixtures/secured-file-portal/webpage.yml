@@ -1,0 +1,11 @@
+- adx_webpageid: home
+  adx_name: Home
+  adx_partialurl: /
+  adx_isroot: true
+  adx_pagetemplateid: form
+- adx_webpageid: liquid
+  adx_name: Liquid
+  adx_partialurl: liquid
+  adx_parentpageid: home
+  adx_isroot: true
+  adx_pagetemplateid: liquid

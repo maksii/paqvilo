@@ -333,8 +333,8 @@ export class LiveBridge {
   }
   configure(config = {}) {
     if (config.origin) {
-      const url = new URL(config.origin);
-      if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
+      const url = URL.parse(config.origin);
+      if (url?.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
         throw fail('Live origin must be an HTTPS origin without credentials or a path.', 400);
       this.origin = url.origin;
     } else this.origin = null;

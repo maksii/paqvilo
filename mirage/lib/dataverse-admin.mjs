@@ -32,6 +32,8 @@ export function createDataverseAdmin({
     ...(store.state.dataverse?.managedIdentities ?? []),
   ],
   environmentValue = (key, fallback) => store.state.dataverse?.environment?.[key] ?? fallback,
+  // The https listener's CA certificate PEM (never its key), or null without TLS.
+  trustCertificate = () => null,
   json,
   jsonObjectBody,
   change,
@@ -195,6 +197,20 @@ export function createDataverseAdmin({
         workflows: classicWorkflowsView(store, store.state.dataverse.workflowOverrides ?? {}),
         requests: dataverse.requests().slice(-50),
       });
+    // The CA certificate alone, for a client's CA bundle setting; a dry run has no file, so this is its only copy.
+    if (method === 'GET' && relative === '/dataverse/certificate') {
+      const pem = trustCertificate();
+      if (!pem)
+        throw error('The Dataverse API has no https listener: set dataverse.tls.', 404, 'DATAVERSE_TLS_DISABLED');
+      res.writeHead(200, {
+        'content-type': 'application/x-pem-file',
+        'content-disposition': 'attachment; filename="mirage-dataverse-ca.crt"',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(pem); // Node writes no body for a HEAD
+      return;
+    }
     if (method === 'GET' && relative === '/dataverse/requests')
       return json(res, 200, { requests: dataverse.requests() });
     if (method === 'POST' && relative === '/dataverse/token')
