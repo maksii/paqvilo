@@ -618,16 +618,6 @@ function snapshotClrOriginals(directory, originals, nameOf) {
     };
   });
 }
-// VS Code attaches its .NET Framework debugger to the Windows host process; the .NET host on macOS and Linux has no such
-// attach configuration yet.
-function refuseClrDebugOffWindows(descriptor, toolchain) {
-  if (descriptor.debug === true && toolchain.kind !== 'netfx')
-    fail(
-      'CLR plug-in debugging needs Windows; run the step without debug on macOS and Linux.',
-      'LocalPluginClrUnavailable',
-      501,
-    );
-}
 /**
  * The plug-in's dependencies without those the .NET toolchain supplies itself (macOS, Linux): its package assemblies and
  * the compatible .NET Framework ones. A plug-in's .NET Framework build of them does not work on modern .NET
@@ -810,7 +800,6 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
   } = options;
   const nameOf = (file) => file.name ?? path.basename(file.path);
   validateClrSymbolFiles(descriptor, symbols);
-  refuseClrDebugOffWindows(descriptor, toolchain);
   const names = [assembly, sdk, ...dependencies, ...symbols].map((f) => nameOf(f).toLowerCase());
   if (new Set(names).size !== names.length) fail('CLR dependency filenames must be unique.');
   // An injected compiler or run replaces the host compilation only; the .NET build inputs are always resolved.

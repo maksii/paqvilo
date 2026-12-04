@@ -358,6 +358,26 @@ export function catalogueNotFound(file, { explicit = false, alternatives = '--co
 }
 
 /**
+ * The path with the letter case its folders store. macOS and Windows open any spelling; the paths a catalogue leads to are
+ * compared with those of a running session. Links stay as given.
+ */
+function storedCase(file) {
+  if (process.platform === 'linux') return file;
+  const { root } = path.parse(file);
+  let stored = root;
+  for (const name of file.slice(root.length).split(path.sep)) {
+    let real = name;
+    try {
+      real = path.basename(fs.realpathSync.native(path.join(stored, name)));
+    } catch {
+      // A name that does not exist stays as typed.
+    }
+    stored = path.join(stored, real.toLowerCase() === name.toLowerCase() ? real : name);
+  }
+  return fs.existsSync(stored) ? stored : file;
+}
+
+/**
  * Reads the catalogue (all sites and environments) without selecting one: --config, else `cwd`/paqvilo.config.yml;
  * without either only a --source or --project selection without --site runs, on the sample catalogue's site defaults.
  * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string}} opts `cwd` is the working directory relative
@@ -365,10 +385,10 @@ export function catalogueNotFound(file, { explicit = false, alternatives = '--co
  */
 export function loadCatalogue(opts = {}, processEnv = process.env) {
   const cwd = path.resolve(opts.cwd ?? process.cwd());
-  const localConfig = path.join(cwd, 'paqvilo.config.yml');
+  const localConfig = storedCase(path.join(cwd, 'paqvilo.config.yml'));
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
   // else is refused.
-  let configFile = opts.config ? path.resolve(opts.config) : localConfig;
+  let configFile = opts.config ? storedCase(path.resolve(opts.config)) : localConfig;
   if (!opts.config && !fs.existsSync(localConfig)) {
     if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(localConfig);
     configFile = SAMPLE_CATALOGUE;

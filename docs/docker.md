@@ -70,8 +70,9 @@ and every address Mirage prints works on the host.
 - **Publish on `127.0.0.1` only.** Containers on the same Docker network can reach relayed ports, a development
   browser's debugging port included, and every local account and container that reaches Mirage's ports can administer
   it. `PAQVILO_CONTAINER_RELAY_PORTS` limits the relay to the ports you list.
-- **Host network.** With `--network host` (a Linux host) the runtimes listen on the host's own `127.0.0.1`: open them
-  there. Nothing is relayed, so Mirage stays unreachable from other machines, and no port needs publishing.
+- **Host network.** With `--network host` the runtimes listen on the host's own `127.0.0.1`: open them there. A Linux
+  host needs no setup; Docker Desktop needs **Settings > Resources > Network > Enable host networking**, which is off at
+  first. Nothing is relayed, so Mirage stays unreachable from other machines, and no port needs publishing.
 - **Two containers** need different fixed ports and different ranges ([several instances](#several-instances)).
 
 ## Operate the container

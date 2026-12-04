@@ -7,6 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import {
   containerAddresses,
   hostNetwork,
@@ -25,6 +26,7 @@ import {
 import { answers, health, socketOwners } from '../docker/healthcheck.mjs';
 import { isForeignHost } from '../lense/process-identity.mjs';
 import { branchSlug, imageTags, VARIANTS } from '../scripts/docker-image.mjs';
+import { tempDirSync } from './fixture.mjs';
 
 // An invented /proc/net/tcp table: header, then local address, remote address and state columns.
 const procTable = (...rows) =>
@@ -600,3 +602,48 @@ test('the build context admits every packed file, the container scripts and noth
   for (const excluded of ['**/node_modules', '**/.paqvilo', '**/.env', '**/.env.*', '**/paqvilo.config.local.yml'])
     assert.ok(rules.indexOf(excluded) > lastAdmitted, excluded);
 });
+
+test(
+  'the image smoke test removes its container when Docker cannot start it',
+  { skip: process.platform === 'win32' && 'the stand-in docker command is a POSIX script' },
+  (t) => {
+    const bin = tempDirSync('paqvilo-docker-smoke-');
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const calls = path.join(bin, 'calls');
+    const image = {
+      Config: {
+        User: 'node',
+        Entrypoint: ['tini'],
+        Healthcheck: { Test: ['healthcheck.mjs'] },
+        ExposedPorts: { '8787/tcp': {} },
+        Labels: { 'org.opencontainers.image.source': 'https://github.com/invented/invented' },
+        Env: [],
+      },
+    };
+    // Starts every short command; refuses the demo container as Docker does when a published port is taken.
+    const script = `#!/bin/sh
+echo "$*" >> '${calls}'
+case "$*" in
+  'image inspect'*) echo '${JSON.stringify([image])}' ;;
+  *--version) echo 1.2.3 ;;
+  *'touch /workspace'*) exit 1 ;;
+  'run -d'*) echo 'ports are not available' >&2; exit 125 ;;
+esac
+`;
+    fs.writeFileSync(path.join(bin, 'docker'), script, { mode: 0o755 });
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/docker-smoke.mjs', '--image', 'invented', '--variant', 'slim', '--version', '1.2.3'],
+      {
+        cwd: path.resolve(import.meta.dirname, '..'),
+        env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /ports are not available/);
+    const commands = fs.readFileSync(calls, 'utf8').split('\n');
+    const name = /--name (\S+)/.exec(commands.find((command) => command.startsWith('run -d')))[1];
+    assert.ok(commands.includes(`rm -f ${name}`), commands.join('\n'));
+  },
+);

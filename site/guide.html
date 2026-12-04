@@ -1407,8 +1407,8 @@ curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"<
                 <code>&lt;origin&gt;/&lt;tenantId&gt;</code> and the scope <code>&lt;origin&gt;/.default</code>. MSAL
                 needs <code>tls: true</code> and trust of the local CA file, which exists only above the
                 <code>dry-run</code> level (use <code>simulation</code>); the .NET <code>ServiceClient</code> needs
-                <code>port: 80</code>. Beside a portal, enable the endpoint with
-                <code>mirage.dataverse.enabled: true</code> in the catalogue.
+                <code>http_proxy</code> set to that origin, or <code>port: 80</code>. Beside a portal, enable the
+                endpoint with <code>mirage.dataverse.enabled: true</code> in the catalogue.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/dataverse-api.md"
@@ -1433,7 +1433,7 @@ curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"<
                 </li>
                 <li>
                   Choose how a step runs: the original assembly (Windows, or .NET 10+ on macOS and Linux;
-                  <a href="#plugin-debug">debugging on Windows</a>), a project handler, a JSON mock, a placeholder or
+                  <a href="#plugin-debug">debugging in VS Code</a>), a project handler, a JSON mock, a placeholder or
                   disabled.
                 </li>
                 <li>
@@ -1479,8 +1479,8 @@ export default {
               </p>
               <ol>
                 <li>
-                  Prerequisites: Windows x64 with .NET Framework 4.x (part of Windows), the Dataverse SDK assemblies
-                  (the
+                  Prerequisites: Windows x64 with .NET Framework 4.x (part of Windows), or macOS or Linux with the .NET
+                  10 SDK or later; the Dataverse SDK assemblies (the
                   <code>Microsoft.CrmSdk.CoreAssemblies</code> NuGet package), VS Code with the C# extension, and a
                   Debug build with <code>&lt;DebugType&gt;portable&lt;/DebugType&gt;</code>.
                 </li>
@@ -1501,8 +1501,8 @@ export default {
                   process id of <code>paqvilo-plugin-host.exe</code>, which waits for a debugger.
                 </li>
                 <li>
-                  Run the launch configuration <b>&lt;Project&gt;: Mirage plug-in: attach .NET Framework</b> and pick
-                  that process.
+                  Run the launch configuration <b>&lt;Project&gt;: Mirage plug-in: attach .NET Framework</b> (on macOS
+                  and Linux <b>attach .NET</b>) and pick that process.
                 </li>
               </ol>
               <p class="result">

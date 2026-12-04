@@ -860,3 +860,17 @@ test('resolved catalogue reports effective paths and shell, env, local and catal
   resolved = await resolveCatalogue({ config }, { PAQVILO_REPO: root });
   assert.equal(resolved.provenance.sourceRoot, 'shell');
 });
+
+test('a --config path typed in another letter case names the catalogue as its folder stores it', (t) => {
+  const root = tempDirSync('paqvilo-config-case-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, 'Project', 'paqvilo.config.yml');
+  fs.mkdirSync(path.dirname(config));
+  fs.writeFileSync(config, CATALOGUE);
+  const typed = path.join(root, 'PROJECT', 'paqvilo.config.yml');
+  if (!fs.existsSync(typed)) return t.skip('this file system tells letter cases apart');
+  const catalogue = loadCatalogue({ config: typed }, {});
+  assert.equal(catalogue.configFile, config);
+  assert.equal(catalogue.configDir, path.dirname(config));
+  assert.equal(loadCatalogue({ cwd: path.dirname(typed) }, {}).configFile, config, 'the same without --config');
+});

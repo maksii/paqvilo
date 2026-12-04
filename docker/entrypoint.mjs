@@ -304,7 +304,10 @@ async function main(argv) {
   else if (range && serving) log(`ephemeral ports ${range.replace(' ', '-')}`);
   // On the machine's own network the runtimes' 127.0.0.1 is the machine's: nothing needs a relay, and one would publish
   // them on its network addresses.
-  if (shared) log('host network: open the runtimes on 127.0.0.1; nothing is relayed');
+  if (shared)
+    log(
+      'host network: open the runtimes on 127.0.0.1; nothing is relayed. Docker Desktop needs "Enable host networking" in its settings',
+    );
   const relay = startLoopbackRelay({
     accept: portFilter(process.env.PAQVILO_CONTAINER_RELAY_PORTS),
     log,

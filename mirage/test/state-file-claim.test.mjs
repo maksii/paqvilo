@@ -59,6 +59,21 @@ test('every spelling of one state file is the same claim, and another file is an
   await other.release();
 });
 
+test('on a file system that ignores letter case, another spelling of an existing state file is the same claim', async (t) => {
+  const stateFile = path.join(await folder(t), 'state.json');
+  await fs.writeFile(stateFile, '{}');
+  const spelled = path.join(path.dirname(stateFile), 'STATE.json');
+  const sameFile = await fs.access(spelled).then(
+    () => true,
+    () => false,
+  );
+  const held = await claimStateFile(stateFile);
+  ownedFixture(t).add(() => held.release());
+  // macOS and Windows open the same file; on Linux the other spelling is another file.
+  if (sameFile) await assert.rejects(claimStateFile(spelled), { code: 'StateFileInUse' });
+  else await (await claimStateFile(spelled)).release();
+});
+
 test('runtimes with different temporary folders claim the same file, and one of Mirage 0.9.8 is seen', async (t) => {
   const stateFile = path.join(await folder(t), 'state.json');
   const own = '/tmp/paqvilo-1000';

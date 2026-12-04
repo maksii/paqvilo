@@ -137,8 +137,8 @@ archives at pinned commits, verifies each SHA-256 and extracts only the needed s
 `.paqvilo/ci/ecosystem/`; `ci:verify` sets `PAQ_TEST_ECOSYSTEM_FIXTURES` for `mirage/test/short-key-fixtures.test.mjs`.
 A direct `npm --prefix mirage test` without it skips those checks. CI preparation may read registry metadata for the
 example project's exact dependency pins (it has no lockfile); the example install and package smoke stay offline.
-`npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; the ServiceClient gate needs
-loopback port 80 free.
+`npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; on Windows and Linux the
+ServiceClient gate needs loopback port 80 free.
 
 ### Dependency audit
 

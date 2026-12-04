@@ -279,7 +279,10 @@
                 Off by default beside a portal: enable <code>mirage.dataverse</code>. A <code>dataverse-api</code>
                 runtime has it on.
               </li>
-              <li>The .NET SDK clients need the endpoint on port 80; MSAL clients need TLS and the local CA file.</li>
+              <li>
+                The .NET SDK clients need <code>http_proxy</code> set to the endpoint, or port 80; MSAL clients need TLS
+                and the local CA file.
+              </li>
               <li>
                 Search is a simple token matcher, TDS refuses CTEs, window functions and writes, and metadata writes
                 need the <code>deep</code> simulation level.
@@ -724,9 +727,9 @@
             Dataverse actions use local data; for the rest you supply a provider or a mock.
           </li>
           <li>
-            <strong>Windows, macOS and Linux; C# debugging on Windows.</strong> The toolkit needs Node.js 26.13.1 or
-            later in the 26.x line and Edge or Chrome. Original .NET Framework plug-in assemblies load on Windows x64,
-            or on macOS and Linux with the .NET 10 SDK or later.
+            <strong>Windows, macOS and Linux.</strong> The toolkit needs Node.js 26.13.1 or later in the 26.x line and
+            Edge or Chrome. Original .NET Framework plug-in assemblies load on Windows x64, or on macOS and Linux with
+            the .NET 10 SDK or later.
           </li>
           <li>
             <strong>Deployment and licensing are unchanged.</strong> Mirage and Lense do not deploy or host production

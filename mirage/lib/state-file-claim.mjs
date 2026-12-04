@@ -38,6 +38,16 @@ async function claimFolder(tmpdir, shared) {
 }
 
 /**
+ * The file name as the folder stores it. macOS opens `STATE.json` for `state.json` too, and a save keeps the stored name.
+ * Only the letter case is taken over: a link keeps its own name.
+ */
+async function storedName(file) {
+  const name = path.basename(file);
+  const stored = path.basename(await fs.realpath(file).catch(() => name));
+  return stored.toLowerCase() === name.toLowerCase() ? stored : name;
+}
+
+/**
  * The endpoints of the claim on `stateFile`: the same for every spelling of the path that names the same file. Outside
  * Windows the first is the account's own; Mirage 0.9.8 and earlier, and runtimes of other accounts, meet in the temporary
  * folder, so the one there is claimed as well.
@@ -49,7 +59,7 @@ export async function stateFileEndpoints(
   const resolved = path.resolve(stateFile);
   // The folder may be reached through a link or another letter case; the file itself may not exist yet.
   const folder = await fs.realpath(path.dirname(resolved)).catch(() => path.dirname(resolved));
-  const real = path.join(folder, path.basename(resolved));
+  const real = path.join(folder, await storedName(resolved));
   const key = crypto
     .createHash('sha256')
     .update(platform === 'win32' ? real.toLowerCase() : real)

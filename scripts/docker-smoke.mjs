@@ -183,29 +183,30 @@ export async function smoke(options) {
 
   const name = `paqvilo-smoke-${process.pid}`;
   const [first, last] = options.range.split('-');
-  docker([
-    'run',
-    '-d',
-    '--name',
-    name,
-    '--cap-drop',
-    'ALL',
-    '--security-opt',
-    'no-new-privileges:true',
-    '--sysctl',
-    `net.ipv4.ip_local_port_range=${first} ${last}`,
-    '-p',
-    `127.0.0.1:${options.port}:${options.port}`,
-    '-p',
-    `127.0.0.1:${options.range}:${options.range}`,
-    '-e',
-    'PAQVILO_MIRAGE_NAME=smoke test',
-    image,
-    'demo',
-    '--port',
-    options.port,
-  ]);
   try {
+    // Docker keeps a container it created but could not start, such as one whose port is taken.
+    docker([
+      'run',
+      '-d',
+      '--name',
+      name,
+      '--cap-drop',
+      'ALL',
+      '--security-opt',
+      'no-new-privileges:true',
+      '--sysctl',
+      `net.ipv4.ip_local_port_range=${first} ${last}`,
+      '-p',
+      `127.0.0.1:${options.port}:${options.port}`,
+      '-p',
+      `127.0.0.1:${options.range}:${options.range}`,
+      '-e',
+      'PAQVILO_MIRAGE_NAME=smoke test',
+      image,
+      'demo',
+      '--port',
+      options.port,
+    ]);
     const status = await waitFor('a healthy demo', () => {
       const state = docker(['inspect', '-f', '{{.State.Status}} {{.State.Health.Status}}', name]).stdout.trim();
       if (state.startsWith('exited')) throw new Error(`The demo exited: ${docker(['logs', name]).stderr}`);

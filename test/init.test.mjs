@@ -134,7 +134,7 @@ test('multiple sites/packs, chrome, custom paths and dependency specification ar
       assert.equal(task.args[task.args.indexOf('--browser') + 1], 'chrome');
     }
   }
-  const browserLaunches = launches.configurations.filter((launch) => launch.type !== 'clr');
+  const browserLaunches = launches.configurations.filter((launch) => !['clr', 'coreclr'].includes(launch.type));
   for (const launch of browserLaunches) {
     assert.equal(launch.type, 'chrome');
     assert.ok(labels.has(launch.preLaunchTask));
@@ -142,8 +142,9 @@ test('multiple sites/packs, chrome, custom paths and dependency specification ar
   }
   // A debugger launch per site for Lense and Mirage, and the project-wide Lense and Mirage launches.
   assert.equal(browserLaunches.length, 2 * options.sites.length + 2);
-  assert.equal(launches.configurations.filter((launch) => launch.type === 'clr').length, 1);
-  assert.equal(launches.configurations.length, browserLaunches.length + 1);
+  for (const type of ['clr', 'coreclr'])
+    assert.equal(launches.configurations.filter((launch) => launch.type === type).length, 1);
+  assert.equal(launches.configurations.length, browserLaunches.length + 2);
   assert.ok(new RegExp(DEV_BACKGROUND.endsPattern).test(DEV_READY));
   const context = await createMirageContext({ config: pathToFileURL(path.join(first, 'paqvilo.config.yml')) });
   assert.deepEqual(
@@ -222,9 +223,9 @@ test('site IDs that resemble workflow names preserve project-wide picker and deb
   // A debugger launch per site for Lense and Mirage, and the project-wide Lense and Mirage launches.
   const browserLaunches = launches.configurations.filter((launch) => launch.type === 'msedge');
   assert.equal(browserLaunches.length, 2 * 3 + 2);
-  const clrLaunches = launches.configurations.filter((launch) => launch.type === 'clr');
-  assert.equal(clrLaunches.length, 1);
-  assert.equal(clrLaunches[0].processId, '${command:pickProcess}');
+  const clrLaunches = launches.configurations.filter((launch) => ['clr', 'coreclr'].includes(launch.type));
+  assert.equal(clrLaunches.length, 2);
+  for (const launch of clrLaunches) assert.equal(launch.processId, '${command:pickProcess}');
   assert.equal(launches.configurations.length, browserLaunches.length + clrLaunches.length);
   for (const launch of browserLaunches) {
     const task = tasks.tasks.find((task) => task.label === launch.preLaunchTask);

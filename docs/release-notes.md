@@ -11,11 +11,11 @@ plug-ins and requests from Power Platform ToolBox tools.
 
 ### New
 
-- **macOS support.** Mirage, Lense and the toolkit scripts now work on macOS. Scaffolding accepts system paths such
-  as `/tmp`, Mirage uses socket paths that fit macOS limits, and Lense can find the CLI inside an installed Visual
-  Studio Code app. Mirage runs original .NET Framework plug-in assemblies on macOS and Linux with the .NET SDK 10
-  or later and a compatible runtime. Debugging original C# plug-ins in VS Code uses the Windows host.
-  [Getting started](getting-started.md), [Dataverse plug-ins](../mirage/docs/dataverse-plugins.md).
+- **macOS support.** Mirage, Lense and the toolkit scripts now work on macOS. Scaffolding accepts system paths such as
+  `/tmp`, Mirage uses socket paths that fit macOS limits, and Lense can find the CLI inside an installed Visual Studio
+  Code app. Mirage runs original .NET Framework plug-in assemblies on macOS and Linux with the .NET SDK 10 or later and
+  a compatible runtime. You can debug them in VS Code there too. `paqvilo dataverse` stores its credentials with the
+  macOS Keychain. [Getting started](getting-started.md), [Dataverse plug-ins](../mirage/docs/dataverse-plugins.md).
 - **Docker image.** `ghcr.io/maksii/paqvilo` (amd64 and arm64) holds the toolkit, Node, Git and a headless
   Chromium; `-slim` has no browser and `-msedge` adds Edge. It serves the demo, or your project mounted with its
   exports, to your own browser through published `127.0.0.1` ports, while Mirage still binds and answers loopback
@@ -479,8 +479,12 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Streams in Lense.** With local changes active, Lense passes `EventSource` streams and streamed text on as they
   arrive; a page received them only when the stream ended. `debugger` statements no longer freeze pages in acceptance
   runs.
-- **One runtime per state file on macOS and Linux.** Runtimes that start together over a killed one's leftover socket, or
-  with different `TMPDIR` values, can no longer hold the same state file.
+- **ServiceClient on any port.** Microsoft's `Microsoft.PowerPlatform.Dataverse.Client` reaches the Dataverse API
+  without port 80: start its application with `http_proxy` set to the API's address. See
+  [Dataverse API](../mirage/docs/dataverse-api.md).
+- **One runtime per state file on macOS and Linux.** Runtimes that start together over a killed one's leftover socket,
+  or with different `TMPDIR` values, can no longer hold the same state file. On macOS that includes a `--state` name
+  typed in another letter case, and a `--config` path in another letter case finds the session it started.
 - **State of a newer release.** Mirage refuses a state file, journal or imported state written by a newer Paqvilo with
   one clear message, and leaves the file unchanged.
 - **Hidden columns in the portal.** The name of a secured file column, its image companions and columns reached through
