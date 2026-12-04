@@ -13,6 +13,8 @@ import { createInspectionProvenanceTransport } from './inspection-provenance-tra
 import { refreshUrl } from './navigation.mjs';
 import { pageKey } from './html-rewriter.mjs';
 import { browserProfileInfo, validateBrowserProfile, validateDebuggerMode } from './browser-profile.mjs';
+import { ATTACH_CHANNELS } from './config-schema.mjs';
+import { holdsPlainCookies, openCookies, prepareCookies, sealCookies } from './session-protection.mjs';
 export { browserProfileDir } from './browser-profile.mjs';
 
 // BROWSER_HANG_GUARD_MS (mirage/lib/browser-launch.mjs) bounds each browser start-up wait in place of Playwright's own
@@ -43,8 +45,10 @@ export async function openBrowser(cfg, overrides = {}) {
         `Expected one browser context at the CDP endpoint, found ${contexts.length}. Attach to the debugging endpoint of the intended profile.`,
       );
     }
+    const profile = browserProfileInfo(cfg);
+    const page = await selectedProfilePage(browser, context, profile.profileDirectory, guardMs);
     // closing only detaches: the browser belongs to the user
-    return { context, attached: true, profile: browserProfileInfo(cfg), close: () => browser.close() };
+    return { context, attached: true, profile, page, close: () => browser.close() };
   }
   const profile = browserProfileInfo(cfg, overrides.profileDir);
   validateBrowserProfile(profile);
@@ -60,6 +64,8 @@ export async function openBrowser(cfg, overrides = {}) {
       `Debugger port ${debugPort} is already in use. Choose another --debug-port (0 disables debugging), or attach to the intended browser with --cdp-url.`,
     );
   appendDebuggerArgs(args, debugPort);
+  const cookieOrigins = overrides.cookieOrigins ?? [cfg.origin].filter(Boolean);
+  prepareOwnedSession(profile, profileDir, cookieOrigins);
   let context;
   try {
     context = await chromium.launchPersistentContext(profileDir, launchOptions(b, headless, args, guardMs));
@@ -90,12 +96,7 @@ export async function openBrowser(cfg, overrides = {}) {
   const stopKeeping =
     profile.kind === 'external'
       ? async () => {}
-      : await restoreOwnedSession(
-          context,
-          profileDir,
-          overrides.cookieOrigins ?? [cfg.origin].filter(Boolean),
-          guardMs,
-        );
+      : await restoreOwnedSession(context, profileDir, cookieOrigins, guardMs);
   keepHeadedDownloads(context, headless);
   return {
     context,
@@ -106,8 +107,22 @@ export async function openBrowser(cfg, overrides = {}) {
   };
 }
 
+// Without a named profile directory no tab is opened here. A failed selection detaches from the user's browser.
+async function selectedProfilePage(browser, context, profileDirectory, guardMs) {
+  if (!profileDirectory) return undefined;
+  try {
+    return await openAttachedProfilePage(browser, context, profileDirectory, guardMs);
+  } catch (error) {
+    await bounded(browser.close(), guardMs).catch(() => {});
+    throw stepHangGuardError(error, 'Selecting the profile of the attached browser', guardMs);
+  }
+}
+
 function ensureOwnedProfileDirectory(profile, profileDir) {
   if (profile.kind !== 'external') fs.mkdirSync(profileDir, { recursive: true });
+}
+function prepareOwnedSession(profile, profileDir, cookieOrigins) {
+  if (profile.kind !== 'external') prepareCookies(sessionFileFor(profileDir, cookieOrigins));
 }
 function browserWindowSettings(profile, profileDir, headless) {
   // A headless viewport otherwise becomes the next headed window's saved size.
@@ -151,7 +166,29 @@ function keepHeadedDownloads(context, headless) {
 async function keepOwnedSession(context, profileDir, origins, signal) {
   if (!portalHosts(origins).size) return async () => {};
   removeLegacySessionFile(`${profileDir}.session.json`);
-  return keepSessionCookies(context, sessionFileFor(profileDir, origins), { origins, signal });
+  const stopKeeping = await keepSessionCookies(context, sessionFileFor(profileDir, origins), { origins, signal });
+  await sealEarlierSessions(profileDir);
+  return stopKeeping;
+}
+
+// Earlier versions wrote readable cookies on Windows, also for the other portals of this profile. They are encrypted in
+// place once the open portal's cookies are back in the browser, so the user stays signed in, or else deleted.
+async function sealEarlierSessions(profileDir) {
+  const directory = path.dirname(profileDir);
+  const prefix = `${path.basename(profileDir)}.session.`;
+  const names = process.platform === 'win32' ? fs.readdirSync(directory) : [];
+  for (const name of names.filter((entry) => entry.startsWith(prefix) && /\.[0-9a-f]{16}\.json$/.test(entry))) {
+    const file = path.join(directory, name);
+    try {
+      const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!holdsPlainCookies(stored)) continue;
+      const text = await sealCookies(stored);
+      if (text === null) fs.rmSync(file, { force: true });
+      else replaceSessionFile(file, text);
+    } catch (error) {
+      console.error(`Could not protect the session file ${file}: ${error.message.split('\n')[0]}. Delete it.`);
+    }
+  }
 }
 
 // The session step of the open: it ends at the hang guard, and a step that failed or was given up on keeps nothing
@@ -383,18 +420,99 @@ function hangGuardMessage(what, guardMs, cause) {
   );
 }
 
+const REMOTE_DEBUGGING_SWITCH =
+  '"Allow remote debugging for this browser instance" at edge://inspect/#remote-debugging (chrome://inspect/#remote-debugging in Chrome)';
+
+// The endpoint file outlives the endpoint: it stays after the browser closes or the setting is turned off. A missing
+// file means the browser has not served yet; a refused connection means it is closed, the setting is off, or the
+// browser's own prompt was answered with Cancel.
+function channelAttachError(channel, reason, cause) {
+  const advice = /DevToolsActivePort file not found/.test(reason)
+    ? `That browser has not served a remote debugging endpoint: start it, tick ${REMOTE_DEBUGGING_SWITCH}, and start again. Its page shows "Server running at:" with an address once it serves, and stays at "starting…" while the Edge flag edge-devtools-wdp-remote-debugging (edge://flags) is Enabled.`
+    : `The browser is closed, its setting ${REMOTE_DEBUGGING_SWITCH} is off, or its "Allow remote debugging?" prompt was answered with Cancel. Start it, check that the setting's page shows "Server running at:" with an address, and answer the prompt with Allow.`;
+  return new Error(`Cannot attach to the running ${channel} named by --cdp-url (${reason}). ${advice}`, { cause });
+}
+
 async function connectAttachedBrowser(endpoint, guardMs) {
+  // A channel name stands for the running everyday browser: Playwright reads its endpoint from DevToolsActivePort.
+  const channel = ATTACH_CHANNELS.includes(endpoint) ? endpoint : null;
   try {
     return await chromium.connectOverCDP(endpoint, { timeout: guardMs });
   } catch (error) {
-    if (error?.name === 'TimeoutError') throw hangGuardError(error, 'Attaching to the debugging endpoint', guardMs); // One line with the cause, without Playwright's API prefix, call log or the endpoint itself.
+    if (error?.name === 'TimeoutError')
+      throw hangGuardError(
+        error,
+        channel
+          ? `Attaching to the running ${channel} (it waits until the remote debugging prompt in that browser is allowed)`
+          : 'Attaching to the debugging endpoint',
+        guardMs,
+      ); // One line with the cause, without Playwright's API prefix, call log or the endpoint itself.
     const reason = String(error?.message ?? error)
       .split('\n')[0]
       .replace(/^browserType\.connectOverCDP:\s*/, '');
+    if (channel) throw channelAttachError(channel, stripTrailingCharacters(reason, '.'), error);
     throw new Error(
-      `Cannot attach to the --cdp-url browser debugging endpoint (${reason}). Start the browser with a remote debugging port and pass that endpoint to --cdp-url.`,
+      `Cannot attach to the --cdp-url browser debugging endpoint (${reason}). Start the browser with a remote debugging port and pass that endpoint to --cdp-url. For a running everyday browser, tick ${REMOTE_DEBUGGING_SWITCH} and pass its channel instead, such as --cdp-url msedge: that endpoint has no HTTP discovery.`,
       { cause: error },
     );
+  }
+}
+
+const profileDirectoryOf = (profilePath) => profilePath.trim().split(/[\\/]/).findLast(Boolean) ?? '';
+const sameProfileDirectory = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+// A new tab of an attached browser opens in the profile whose window was active last. Its profile is read from the
+// browser's own version page, in a tab opened for the session.
+async function openProfileProbe(context, guardMs) {
+  const page = await bounded(context.newPage(), guardMs);
+  try {
+    const cdp = await bounded(context.newCDPSession(page), guardMs);
+    const { targetInfo } = await bounded(cdp.send('Target.getTargetInfo'), guardMs);
+    await bounded(cdp.detach(), guardMs);
+    await page.goto('chrome://version', { timeout: guardMs });
+    const profilePath = await page.locator('#profile_path').innerText({ timeout: guardMs });
+    return { page, browserContextId: targetInfo.browserContextId, directory: profileDirectoryOf(profilePath) };
+  } catch (error) {
+    await bounded(page.close(), guardMs).catch(() => {});
+    throw new Error(
+      `Cannot read which profile the attached browser opens tabs in (${String(error?.message ?? error).split('\n')[0]}). --profile-directory needs a Chromium-based browser that serves chrome://version.`,
+      { cause: error },
+    );
+  }
+}
+
+/**
+ * The tab of an attached session in the profile directory the selection names. When a new tab opens in another
+ * profile, a tab of each other open profile is activated in turn, which makes that profile the one new tabs open in.
+ * Nothing is launched and no profile data is read: a profile without an open window cannot be selected.
+ */
+export async function openAttachedProfilePage(browser, context, wanted, guardMs = BROWSER_HANG_GUARD_MS) {
+  const session = await bounded(browser.newBrowserCDPSession(), guardMs);
+  try {
+    const tried = new Set();
+    const open = new Set();
+    const settle = async (probe) => {
+      if (sameProfileDirectory(probe.directory, wanted)) return probe.page;
+      tried.add(probe.browserContextId);
+      open.add(probe.directory);
+      await bounded(probe.page.close(), guardMs);
+      return null;
+    };
+    let page = await settle(await openProfileProbe(context, guardMs));
+    if (page) return page;
+    const { targetInfos } = await bounded(session.send('Target.getTargets'), guardMs);
+    for (const target of targetInfos) {
+      if (target.type !== 'page' || tried.has(target.browserContextId)) continue;
+      tried.add(target.browserContextId);
+      await bounded(session.send('Target.activateTarget', { targetId: target.targetId }), guardMs);
+      page = await settle(await openProfileProbe(context, guardMs));
+      if (page) return page;
+    }
+    throw new Error(
+      `The attached browser has no open window of the profile directory "${wanted}" (open: ${[...open].join(', ')}). Open a window of that profile in the attached browser and start again. edge://version or chrome://version shows the directory as the last part of Profile path.`,
+    );
+  } finally {
+    await bounded(session.detach(), guardMs).catch(() => {});
   }
 }
 
@@ -519,6 +637,18 @@ function portalHosts(origins) {
   );
 }
 
+// Preserves the last complete cookie file if a write fails midway; the caller reports the error.
+function replaceSessionFile(file, text) {
+  const temporary = `${file}.tmp`;
+  try {
+    fs.writeFileSync(temporary, text, { mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    removeTemporaryFile(temporary);
+    throw error;
+  }
+}
+
 function removeTemporaryFile(temporary) {
   try {
     fs.rmSync(temporary, { force: true });
@@ -578,7 +708,7 @@ export async function keepSessionCookies(context, file, { origins = [], signal }
     if (stale(cookie)) await context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path });
   let lastSaved = null;
   try {
-    const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const stored = await openCookies(JSON.parse(fs.readFileSync(file, 'utf8')));
     const saved = Array.isArray(stored) ? stored.filter(keep) : stored;
     if (Array.isArray(saved)) {
       if (saved.length) await context.addCookies(saved);
@@ -595,16 +725,10 @@ export async function keepSessionCookies(context, file, { origins = [], signal }
     const session = (await context.cookies()).filter((c) => c.expires === -1 && keep(c));
     const serialized = JSON.stringify(session);
     if (serialized === lastSaved) return;
-    const temporary = `${file}.tmp`;
-    try {
-      fs.writeFileSync(temporary, serialized, { mode: 0o600 });
-      fs.renameSync(temporary, file);
-      lastSaved = serialized;
-    } catch (error) {
-      // Preserve the last complete cookie file if a write fails midway; the caller reports the error.
-      removeTemporaryFile(temporary);
-      throw error;
-    }
+    const text = await sealCookies(session);
+    if (text === null) return;
+    replaceSessionFile(file, text);
+    lastSaved = serialized;
   };
   const save = async () => {
     if (closed) return;
@@ -636,6 +760,10 @@ export async function attachSession(context, session) {
   const provenance = createInspectionProvenanceTransport(context, [session.cfg]);
   session.provenanceSlot = provenance.slot;
   session.domProvenanceSlot = provenance.domSlot;
+  // Inspect hands the closed shadow roots it read through the DevTools protocol to the page's registry (dom-pierce.mjs).
+  session.admitSealed = provenance.admitSealed;
+  // A script the page runs that is byte for byte a script of the export is followed to that file, whoever served it.
+  provenance.registerScriptSources?.(session.cfg.origin, (route) => session.sourceInspector?.sourceIndexFor(route));
   return interceptOrigin(context, session.cfg.origin, session.route, {
     bypassCSP: Boolean(session.cfg.browser?.bypassCSP),
     onAttach: provenance.onAttach,

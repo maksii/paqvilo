@@ -37,6 +37,18 @@ export const MIRAGE_DATA_USAGE = `paqvilo mirage data generate --pack PACK_ID [-
   paqvilo mirage data scaffold [--profile smoke|dev] --state FILE [--rows N] [--seed S] [--out FILE]
     portal for scaffold or membership materialization: [--site SITE --env ENV --repo PATH] | --project FILE [--portal ID] | --source PORTAL_DIR [--solution-root DIR ...]`;
 export const mirageToolHelp = (name) => `Usage: paqvilo mirage ${name} ${MIRAGE_TOOLS[name]}\n`;
+/**
+ * The arguments of a tool started as its own script (node mirage/<name>.mjs); --help prints its usage and ends it, except
+ * after a `--`, which ends the options.
+ */
+export function toolArguments(name) {
+  const args = process.argv.slice(2);
+  const end = args.indexOf('--');
+  const options = end < 0 ? args : args.slice(0, end);
+  if (!options.includes('--help') && !options.includes('-h')) return args;
+  process.stdout.write(mirageToolHelp(name));
+  return process.exit(0);
+}
 const stripBracketGroups = (text) => {
   const stripped = text.replaceAll(/\[[^[\]]*\]/g, '');
   return stripped === text ? text : stripBracketGroups(stripped);
@@ -53,7 +65,7 @@ export function assertToolOptions(name, values, urlOptions = [], { paths = true 
   // Then every input file or directory the options name must exist (paths: false: the tool checks them later itself).
   if (paths) assertToolPaths(name, values);
 }
-export const MIRAGE_LIFECYCLE = Object.freeze(['init', 'dev', 'start', 'status', 'stop']);
+export const MIRAGE_LIFECYCLE = Object.freeze(['init', 'dev', 'start', 'status', 'whoami', 'stop']);
 export const MIRAGE_CORE_COMMANDS = Object.freeze([
   'serve',
   'inspect',

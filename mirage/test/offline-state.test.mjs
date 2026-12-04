@@ -55,4 +55,12 @@ test('a runtime discovered with another host stamp counts as using its state, wh
     await fs.writeFile(file, JSON.stringify({ pid: 123, host, stateFile: state }));
     await assertOfflineState(state, { directory, isRunning, host: 'win32/this-runner' });
   }
+  // Of a container that ended nothing runs, also when another process has its PID now.
+  await fs.writeFile(file, JSON.stringify({ pid: 1, host: 'linux/ended-container', stateFile: state }));
+  await assertOfflineState(state, {
+    directory,
+    isRunning: () => true,
+    host: 'linux/this-container',
+    isForeign: () => false,
+  });
 });

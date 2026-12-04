@@ -2,6 +2,7 @@
 // $expand, Liquid fetchxml) masks secured columns through one rule (portal-authorization.mjs maskRow): column security of the
 // reading principal, which is the site's application user in the standard model and the visitor's mapped Dataverse user in the
 // enhanced model, with masking rules applied because a portal read never sends UnMaskedData.
+// @test-kind security: no portal read path returns a secured column the reading principal cannot read, or its unmasked value
 import test from 'node:test';
 import { simulatorFixture } from './fixtures/source-site.mjs';
 import assert from 'node:assert/strict';
@@ -18,7 +19,8 @@ const text = { dataverseType: 'nvarchar' },
 const FETCH =
   '<fetch><entity name="x_item"><attribute name="x_name"/><attribute name="x_secret"/><attribute name="x_code"/>' +
   '<link-entity name="x_parent" from="x_parentid" to="x_parentid" alias="p"><attribute name="x_name"/></link-entity></entity></fetch>';
-// The exact query the notes control and the attachment count run (native-services.mjs annotationRows, platform.mjs).
+// A notes read of every note column regarding the item (the notes control's own read, native-services.mjs annotationRows,
+// selects only the columns it shows), so the masking of notetext is checked on a full-row read.
 const NOTES = `<fetch><entity name="annotation"><all-attributes/><filter type="and"><condition attribute="objectid" operator="eq" value="${ITEM}"/></filter><order attribute="createdon"/></entity></fetch>`;
 const CONDITION =
   '<fetch><entity name="x_item"><attribute name="x_name"/><filter><condition attribute="x_secret" operator="eq" value="XS-1234"/></filter></entity></fetch>';
@@ -264,4 +266,55 @@ test('enhanced model: every portal read path masks through the mapped user; a co
   // masked column stays refused as an operand; the profile's clear secured column filters.
   assert.deepEqual(await reads(), every(['***1234', 'C-77'], '<li>***1234|C-77</li>', null));
   assert.deepEqual(await operands(), refused);
+});
+
+// Counted by the field lists read, never by time.
+// @test-kind contract: a portal read resolves the secured columns of each table once for its result, not once for every row
+test('a portal read resolves the secured columns of its tables once, whatever the number of rows', async (t) => {
+  const { sim } = await site(t, 0);
+  const identity = { id: 'alex', contactId: 'alex', roles: ['Member'] };
+  const portalRead = { portalRequest: true };
+  const id = (index) => `78787878-7878-4787-8787-7878787890${index + 10}`;
+  await sim.store.transact(() => {
+    const [item] = sim.store.state.tables.x_item;
+    for (let index = 0; index < 40; index++)
+      sim.store.state.tables.x_item.push({ ...item, x_itemid: id(index), x_secret: `XS-${index + 1000}` });
+  });
+  const params = { $select: 'x_secret,x_code', $expand: 'x_parentid($select=x_name)' };
+  const reads = {
+    query: (top) => sim.store.query('x_item', { ...params, $top: top }, identity, undefined, portalRead).value,
+    fetchXml: (top) =>
+      sim.store.fetchXml(FETCH.replace('<fetch>', `<fetch top="${top}">`), identity, portalRead).entities,
+  };
+  const mappings = sim.store.state.mappings;
+  for (const [name, read] of Object.entries(reads)) {
+    let listed = 0;
+    const counted = (fields) =>
+      new Proxy(fields, {
+        ownKeys(target) {
+          listed++;
+          return Reflect.ownKeys(target);
+        },
+      });
+    const plain = [mappings.x_item.fields, mappings.x_parent.fields];
+    [mappings.x_item.fields, mappings.x_parent.fields] = plain.map(counted);
+    const work = (top) => {
+      listed = 0;
+      assert.equal(read(top).length, top);
+      return listed;
+    };
+    work(1); // Also fills the caches that outlive one read.
+    const one = work(1);
+    assert.ok(one > 0, name);
+    assert.equal(work(40), one, name);
+    [mappings.x_item.fields, mappings.x_parent.fields] = plain;
+  }
+  assert.deepEqual(
+    reads.query(41),
+    ['1234', ...Array.from({ length: 40 }, (_, index) => String(index + 1000))].map((digits) => ({
+      x_secret: `***${digits}`,
+      x_code: 'C-77',
+      x_parentid: { x_name: 'North parent' },
+    })),
+  );
 });

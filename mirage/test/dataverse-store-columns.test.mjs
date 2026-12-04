@@ -1,5 +1,6 @@
 // The additive systemColumns store option used by the Dataverse layer: merged after coercion,
 // on create and update, and absent from every write that does not pass it.
+// @test-kind contract: options and lookups of the store's own API.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -19,6 +20,25 @@ async function store() {
   state.tables.widget = [];
   return new DataStore({ state }).init();
 }
+
+test('a column that is bound to no global choice is read without the choices', async () => {
+  const s = await store();
+  s.state.mappings.widget.fields.color = {
+    dataverseType: 'picklist',
+    optionSetType: 'global',
+    optionSetName: 'xx_color',
+    options: [{ value: 1, label: 'Red' }],
+  };
+  const choices = { xx_color: { name: 'xx_color', edited: true, options: [{ value: 2, label: 'Blue' }] } };
+  let reads = 0;
+  s.state.dataverse = {
+    globalOptionSets: new Proxy(choices, { ownKeys: (target) => (reads += 1) && Reflect.ownKeys(target) }),
+  };
+  assert.equal(s.fieldDefinition('widget', 'name').dataverseType, 'nvarchar');
+  assert.equal(reads, 0);
+  assert.deepEqual(s.fieldDefinition('widget', 'color').options, choices.xx_color.options);
+  assert.equal(reads, 1);
+});
 
 test('createRecord without systemColumns writes only the payload and defaults', async () => {
   const s = await store();

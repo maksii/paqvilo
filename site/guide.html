@@ -83,6 +83,7 @@
                 <ol>
                   <li><a href="#install">Install</a></li>
                   <li><a href="#demo">Run the demo</a></li>
+                  <li><a href="#docker">Run in Docker</a></li>
                   <li><a href="#project">Set up a project</a></li>
                   <li><a href="#sources">Point at your sources</a></li>
                   <li><a href="#scaffold">Generate a full project</a></li>
@@ -141,7 +142,8 @@
               <ol>
                 <li>
                   Install <a href="https://nodejs.org/en/download">Node.js 26.13.1 or later in the 26.x line</a>, Edge
-                  or Chrome, and <a href="https://git-scm.com/downloads">Git</a>. Windows and Linux are supported.
+                  or Chrome, and <a href="https://git-scm.com/downloads">Git</a>. Windows, macOS and Linux are
+                  supported.
                 </li>
                 <li>
                   In a project folder (skip <code>npm init</code> when it already has a <code>package.json</code>):
@@ -196,6 +198,30 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                 Rerunning keeps your source edits and restores the sample data. <code>--scaffold</code> prepares the
                 folder as a VS Code workspace without starting it.
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/demo.md">Demo walkthrough ↗</a>
+              </p>
+            </article>
+
+            <article class="task" id="docker">
+              <h3>Run in Docker</h3>
+              <p class="what">
+                One image with Node, Git, the toolkit and a headless Chromium, for amd64 and arm64. Your own browser
+                opens the portal through ports published on <code>127.0.0.1</code>; nothing else is installed.
+              </p>
+              <div class="cmd">
+                <pre><code>docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
+  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo</code></pre>
+              </div>
+              <p class="result">
+                <b>Result</b> The demo runs at <code>http://127.0.0.1:8787/</code>, with the administration address in
+                the terminal. Use <code>127.0.0.1</code>, not <code>localhost</code>.
+              </p>
+              <p class="more">
+                For your own project, copy <code>docker/compose.example.yml</code> beside your catalogue as
+                <code>compose.yaml</code>, mount your exports and run <code>docker compose up</code>. Pick the image tag
+                your <code>package.json</code> pins; <code>-slim</code> has no browser, <code>-msedge</code> adds Edge.
+                Running several, one per branch or test run? Name each with <code>PAQVILO_MIRAGE_NAME</code> and ask any
+                address which one it is with <code>paqvilo mirage whoami --url http://127.0.0.1:8787</code>.
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/docker.md">Docker guide ↗</a>
               </p>
             </article>
 
@@ -1406,8 +1432,9 @@ curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"<
                   exported step is listed with its message, table and stage.
                 </li>
                 <li>
-                  Choose how a step runs: the original assembly (<a href="#plugin-debug">Windows</a>), a project
-                  handler, a JSON mock, a placeholder or disabled.
+                  Choose how a step runs: the original assembly (Windows, or .NET 10+ on macOS and Linux;
+                  <a href="#plugin-debug">debugging on Windows</a>), a project handler, a JSON mock, a placeholder or
+                  disabled.
                 </li>
                 <li>
                   A project handler is a synchronous JavaScript function in the default export of your
@@ -1683,9 +1710,10 @@ codeApps:
                   Solution roots.
                 </li>
                 <li>
-                  On a portal page, use the Liquid tag; on a form, keep the control binding from the form designer:
+                  On a portal page, use the Liquid tag; on a form field, list or subgrid, keep the control binding from
+                  the designer:
                   <div class="cmd file">
-                    <pre><code>{% codecomponent name:'vendor.Controls.RecordGrid', Records:'&lt;view id&gt;' %}</code></pre>
+                    <pre><code>{% codecomponent name:vendor_Controls.RatingInput maxValue:5 %}</code></pre>
                   </div>
                 </li>
                 <li>
@@ -1694,12 +1722,13 @@ codeApps:
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> The control renders in place, reads its bound column or view from local rows and writes
-                through <code>context.webAPI</code>.
+                <b>Result</b> The control renders in place, reads its column or its list rows from local data and saves
+                through the form, the list or <code>context.webAPI</code>.
               </p>
               <p class="note">
-                <b>Note</b> Model-driven forms need <a href="#model-driven">trusted extensions</a>. Portal pages do not
-                host virtual (React) controls or PCF inside native lists and subgrids.
+                <b>Note</b> Write the control name unquoted, as Power Pages reads it. Model-driven forms need
+                <a href="#model-driven">trusted extensions</a>. React and virtual controls need the React, ReactDOM and
+                Fluent UI files in <code>pcf.platformLibraries</code>.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/code-components.md">PCF reference ↗</a>

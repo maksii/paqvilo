@@ -405,6 +405,15 @@ const nodeKey = (node) => {
     savedquery: ['savedqueryid'],
     Workflow: ['WorkflowId'],
     AppModule: ['AppModuleId', 'UniqueName'],
+    forms: ['type'],
+    WebResource: ['WebResourceId', 'Name'],
+    CanvasApp: ['Name'],
+    CustomControl: ['Name'],
+    AppModuleSiteMap: ['SiteMapUniqueName'],
+    EntityMap: ['EntitySource'],
+    PluginAssembly: ['PluginAssemblyId'],
+    SdkMessageProcessingStep: ['SdkMessageProcessingStepId'],
+    connectionreference: ['connectionreferencelogicalname'],
   };
   const id =
     (node.name === 'Entity' ? child(child(node, 'EntityInfo'), 'entity')?.attrs.Name : undefined) ??
@@ -417,17 +426,37 @@ const nodeKey = (node) => {
     node.attrs.value;
   return `${node.name}|${lower(id)}`;
 };
-function mergeSolutionXml(earlier, later) {
-  const out = structuredClone(earlier);
+export const mergeSolutionXml = (earlier, later) => mergeXmlInto(structuredClone(earlier), later);
+const OPTION_LISTS = new Set(['options', 'statuses', 'states']);
+function repeatedKeys(children, keyOf) {
+  const seen = new Set();
+  return children.map(keyOf).filter((key) => seen.has(key) || !seen.add(key));
+}
+function mergeXmlContent(out, later) {
   Object.assign(out.attrs, later.attrs);
-  if (later.text.trim()) out.text = later.text;
-  if (!later.children.length && later.text.trim()) out.children = [];
+  if (!later.text.trim()) return;
+  out.text = later.text;
+  if (!later.children.length) out.children = [];
+}
+// current: later has the live definitions, so its option lists are complete.
+function mergeXmlInto(out, later, current = false) {
+  mergeXmlContent(out, later);
+  const keyOf = out.name === 'attribute' ? (node) => node.name : nodeKey; // a column has one option set, named or not
+  const known = new Map(out.children.map((node) => [keyOf(node), node]));
+  // Elements without an identity of their own (the roles of a relationship, the filters of a view) are replaced together.
+  const lists = new Set([out, later].flatMap(({ children }) => repeatedKeys(children, keyOf)));
+  const replaced = new Set(later.children.map(keyOf).filter((key) => lists.has(key)));
+  if (replaced.size) out.children = out.children.filter((node) => !replaced.has(keyOf(node)));
   for (const node of later.children) {
-    const key = nodeKey(node),
-      index = out.children.findIndex((old) => nodeKey(old) === key);
-    if (index < 0) out.children.push(structuredClone(node));
-    else out.children[index] = mergeSolutionXml(out.children[index], node);
+    const key = keyOf(node);
+    if (replaced.has(key)) out.children.push(structuredClone(node));
+    else if (known.has(key)) mergeXmlInto(known.get(key), node, current);
+    else {
+      known.set(key, structuredClone(node));
+      out.children.push(known.get(key));
+    }
   }
+  if (current && OPTION_LISTS.has(out.name)) out.children = later.children.map((node) => known.get(keyOf(node)));
   return out;
 }
 
@@ -555,7 +584,9 @@ function reflectPayloadNode(source, state, bag) {
   if (shape) {
     const [table, idName] = shape,
       key = guid(value(node, idName));
-    if (bag[key]) {
+    // A form, view or app of a Solution source has a row of its own; only an edited or deleted one differs from its file.
+    const edited = state.dataverse?.sourceSolutionComponents?.overlays?.[`${table}/${key}`] !== undefined;
+    if (bag[key] || edited) {
       const row = state.tables?.[table]?.find(
         (row) => guid(row[table === 'systemform' ? 'formid' : `${table}id`]) === key,
       );
@@ -591,6 +622,22 @@ function retainNonSchemaEntry(entry, state, retained) {
   } else retained.set(lower(entry.name), entry);
 }
 
+// An import creates the row of each security role and field security profile it brings, so one without a row was deleted since.
+const SECURITY_ROWS = { 20: ['role', 'roleid'], 70: ['fieldsecurityprofile', 'fieldsecurityprofileid'] };
+export function isDeletedSecurity(state, type, id) {
+  const [table, idColumn] = SECURITY_ROWS[type] ?? [];
+  return Boolean(table && id) && !state.tables?.[table]?.some((row) => guid(row[idColumn]) === guid(id));
+}
+function dropDeletedSecurity(root, state) {
+  for (const list of root.children)
+    if (list.name === 'Roles')
+      list.children = list.children.filter((node) => !isDeletedSecurity(state, 20, node.attrs.id));
+    else if (list.name === 'FieldSecurityProfiles')
+      list.children = list.children.filter(
+        (node) => !isDeletedSecurity(state, 70, value(node, 'fieldsecurityprofileid')),
+      );
+}
+
 function filterCustomizationEntities(root, state) {
   const entities = child(root, 'Entities');
   if (!entities) return;
@@ -602,7 +649,9 @@ function filterCustomizationEntities(root, state) {
     const attributes = child(header, 'attributes');
     if (attributes)
       attributes.children = attributes.children.filter(
-        (attribute) => mapping.fields?.[lower(value(attribute, 'LogicalName', 'Name'))],
+        (attribute) =>
+          value(attribute, 'IsCustomField') === '0' || // a system column is not deleted, and not on the mapping
+          mapping.fields?.[lower(value(attribute, 'LogicalName', 'Name'))],
       );
     const keys = child(header, 'EntityKeys');
     if (keys)
@@ -615,7 +664,8 @@ function filterCustomizationEntities(root, state) {
   });
 }
 
-export function mergeSolutionCustomizationEntries(entries, generatedXml, state) {
+/** sourceRoot: the customizations of the Solution source the solution was loaded from; the entries and changes go on top. */
+export function mergeSolutionCustomizationEntries(entries, generatedXml, state, sourceRoot = null) {
   let root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
   const retained = new Map();
   for (const entry of entries) {
@@ -649,8 +699,10 @@ export function mergeSolutionCustomizationEntries(entries, generatedXml, state) 
       };
     root = mergeSolutionXml(root, doc);
   }
-  root = mergeSolutionXml(root, parseSolutionXml(generatedXml));
+  mergeXmlInto(root, parseSolutionXml(generatedXml), true);
   filterCustomizationEntities(root, state);
+  dropDeletedSecurity(root, state);
+  if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
   return [
     ...retained.values(),
     { name: 'customizations.xml', data: Buffer.from(serializeXml(reflectSolutionPayloadRows(root, state))) },

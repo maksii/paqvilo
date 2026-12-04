@@ -20,6 +20,9 @@ import { cloneStateData } from './state-clone.mjs';
 
 const MAGIC = '{"$paqvilo":"mirage-state-journal-v1"}\n';
 const RECORD_MAGIC = '{"$paqvilo":"mirage-state-journal-v2"}\n';
+// A journal header of a later format: v3 and above.
+const NEWER_MAGIC = /^\{"\$paqvilo":"mirage-state-journal-v([3-9]|[1-9]\d+)"/;
+const STATE_VERSION = 1;
 const DEFAULT_JOURNAL_THRESHOLD = 16 * 1024 * 1024;
 const REPLAY_BUFFER_ENTRIES = 4096;
 const REPLAY_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -30,6 +33,19 @@ const conflict = () =>
     409,
     'StateConflict',
   );
+const newerState = (format, file) =>
+  new DataError(
+    file
+      ? `The local state file ${file} was written by a newer Paqvilo (${format}); this release cannot read it. It is left as it is. Open it with that Paqvilo release, or pass --state <other file>.`
+      : `The state was written by a newer Paqvilo (${format}); this release cannot read it. Use that Paqvilo release.`,
+    400,
+    'StateVersion',
+  );
+/** Refuses a state of a later version than this release writes. A state without a version is an ordinary state. */
+export function assertStateVersion(state, file) {
+  const version = state?.version;
+  if (typeof version === 'number' && version > STATE_VERSION) throw newerState(`state version ${version}`, file);
+}
 // NTFS updates ChangeTime on the first read/open when last-access updates are
 // enabled. That is not a content change. Retain inode, size and nanosecond mtime
 // checks on Windows. Reload verifies journal checksums; the signature does not
@@ -247,7 +263,8 @@ export class StateStorage {
     this.streamedReplayTransactions = 0;
     const retainText = createJsonTextCoalescer();
     const selected = sections ? new Set(sections) : null;
-    const wanted = (entry) => !selected || selected.has(entry.key ?? 'tables');
+    // The version is always read: it decides whether the sections can be.
+    const wanted = (entry) => !selected || entry.key === 'version' || selected.has(entry.key ?? 'tables');
     // The writer puts a table operation's name first. Without the tables section
     // those lines are checksummed but not parsed.
     const skipTables = selected && !selected.has('tables');
@@ -261,6 +278,8 @@ export class StateStorage {
     } finally {
       await handle.close();
     }
+    const newer = NEWER_MAGIC.exec(prefix);
+    if (newer) throw newerState(`state journal v${newer[1]}`, this.file);
     let state;
     this.recordReferences = prefix === RECORD_MAGIC;
     if (prefix === MAGIC || this.recordReferences) {
@@ -437,6 +456,7 @@ export class StateStorage {
     }
     this.signature = await fileSignature(this.file);
     if (before !== this.signature) throw conflict();
+    assertStateVersion(state, this.file);
     if (this.recordReferences) {
       let restored;
       try {

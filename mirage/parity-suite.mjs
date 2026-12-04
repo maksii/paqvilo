@@ -5,6 +5,7 @@
  * browser (signed-in identity) or a cookie-free request/owned headless browser
  * (anonymous). Every saved value passes through normalisation and redaction.
  */
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { observeDocumentCommits } from './lib/document-commits.mjs';
@@ -12,7 +13,7 @@ import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
-import { mirageToolHelp } from './tool-registry.mjs';
+import { mirageToolHelp, toolArguments } from './tool-registry.mjs';
 import { fileURLToPath } from 'node:url';
 import { CDP_CONNECT_FAILURE, validateLivePath, decodePagingCookie } from './lib/live.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
@@ -5410,7 +5411,7 @@ async function main() {
 }
 
 function parseMainArgs() {
-  const values = parseToolArgs('parity-suite', process.argv.slice(2));
+  const values = parseToolArgs('parity-suite', toolArguments('parity-suite'));
   return values;
 }
 
@@ -5794,7 +5795,7 @@ async function cleanupMainResources(identity, live, anonymousCdp, browser, owned
   if (owned?.workspace) await fs.rm(owned.workspace, { recursive: true, force: true }).catch(() => {});
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     console.error(cliMessage(error));
     process.exitCode = error.exitCode ?? 1;

@@ -153,6 +153,7 @@ const isLookupValue = (value) =>
 // navigation read (single false; c.url carries the query options) or a single record, property or $value read (single true,
 // id the addressed primary key, null for an alternate key). A hook may refresh the rows the read then answers from (the
 // virtual-table providers do); a throw answers the read with its error.
+// deleted (c, mapping) runs, awaited, after the transaction of a Web API or SOAP delete, before its answer.
 // external (c, mapping, { operation, id }) is the main-operation stage (native stage 30): it runs after the store write has
 // passed every check (ETag, alternate keys, required columns, store plug-ins) and before the afterWrite hooks, inside the
 // write's transaction, so a write refused locally never reaches it and its throw rolls the local write back. The hooks share
@@ -592,6 +593,15 @@ function refuseBulkTargets(mapping, message, targets) {
   }
 }
 
+// The more-records annotation (when included) and the paging cookie of a FetchXML page.
+function addFetchPagingAnnotations(c, body, fetched, info) {
+  if (fetched.more_records && c.include?.(MORE_RECORDS)) body[`@${MORE_RECORDS}`] = true;
+  // The paging cookie is answered without a Prefer header.
+  if (fetched.more_records && fetched.paging_cookie) {
+    body[`@${PAGING_COOKIE}`] = webApiPagingCookie(fetched.paging_cookie, Number(info.page ?? 1));
+  }
+}
+
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
 // and an undefined flag keeps tracking allowed.
 // fieldSecurity is a getter for api.fieldSecurity (dataverse-fls): the extension installs after the handlers exist. Absent or
@@ -856,14 +866,17 @@ export function createRecordHandlers({
   };
   const readDefinition = (mapping, name) => {
     const fields = metadata?.recordFields ? readFieldsOf(mapping.logicalName) : null;
-    return fields
-      ? fields[/^_(.+)_value$/.exec(name)?.[1] ?? name]
-      : store.fieldDefinition(mapping.logicalName, name, fieldsOf);
+    const column = /^_(.+)_value$/.exec(name)?.[1] ?? name;
+    if (fields) return Object.hasOwn(fields, column) ? fields[column] : undefined;
+    return store.fieldDefinition(mapping.logicalName, name, fieldsOf);
   };
   const queryOptions = (extra = {}) => ({ dialect: 'dataverse', metadata: readFieldsOf, includeKeys: true, ...extra });
   // dataverseWebApi: the Dataverse Web API's stricter value rules (lib/data.mjs coerceValue); the portal /_api never sets it.
   const writeOptions = (extra = {}) => ({ coerce: true, metadata: fieldsOf, dataverseWebApi: true, ...extra });
   const runWrite = (fn) => change(() => store.transact(fn, { incremental: true }));
+  // Deleting a managed solution uninstalls it: its definitions go with the row, so that delete covers the whole state.
+  const runDelete = (logical, fn) =>
+    logical === 'solution' ? change(() => store.transact(fn, { isolated: true })) : runWrite(fn);
   const contextFor = (c, suffix) => contextUrl(c.origin, c.version, suffix);
   // The context lists the $select columns (a repeated one once) then each expanded navigation with its own columns and nested expansions.
   const navContext = (item) => {
@@ -995,7 +1008,8 @@ export function createRecordHandlers({
 
   // A standard table's navigations come from the standard file where the mapping does not name them (read time only).
   const navigationOf = (mapping, segment) =>
-    mapping.relationships?.[segment] ?? standardNavigation(store, mapping.logicalName, segment);
+    (Object.hasOwn(mapping.relationships ?? {}, segment) ? mapping.relationships[segment] : null) ??
+    standardNavigation(store, mapping.logicalName, segment);
   // The facts assertExpand reads: many-valued unless many is false, the N:N intersect and the target mapping.
   const relationshipOf = (mapping, navigation) => {
     const rel = navigationOf(mapping, navigation);
@@ -2037,6 +2051,19 @@ export function createRecordHandlers({
     }
     assertFetchOperands(c, xml);
   }
+  // A FetchXML page's count annotations, in the order Dataverse answers them; a platform service collection
+  // (`service`) answers the total -1 and the limit flag false. The metadata version sits after the count.
+  function addFetchCountAnnotations(c, body, xml, fetched, service) {
+    // returntotalrecordcount="true" answers the count (capped like $count) and, when included, the total and its limit flag.
+    const counted =
+      /<fetch\b[^>]*?\breturntotalrecordcount\s*=\s*["']true["']/i.test(xml) && fetched.total_record_count >= 0;
+    if (counted) body['@odata.count'] = Math.min(fetched.total_record_count, PAGE_CAP);
+    addMetadataVersion(c, body);
+    if ((counted || service) && c.include?.(RECORD_COUNT))
+      body[`@${RECORD_COUNT}`] = counted ? fetched.total_record_count : -1;
+    if ((counted || service) && c.include?.(RECORD_LIMIT))
+      body[`@${RECORD_LIMIT}`] = counted && Boolean(fetched.total_record_count_limit_exceeded);
+  }
   function fetchXmlProjectedPage(c, mapping, xml, { order = 'sorted' } = {}) {
     validateFetchXmlRequest(c, mapping, xml);
     const fetched = store.fetchXml(xml, c.identity, { metadata: readFieldsOf, ...rowsOptionsOf(c) });
@@ -2049,16 +2076,13 @@ export function createRecordHandlers({
     // A saved query's columns keep the saved attribute order; the id stays last when it is not listed.
     const ordered =
       order === 'attribute' ? columns : [...columns].sort(/* NOSONAR: preserve default string coercion */);
-    const listed = columns.length ? `(${ordered.join(',')})` : '';
+    // A table whose RetrieveMultiple a platform service answers (mapping.serviceCollectionAnswer) answers FetchXML as a
+    // collection: no column list in the context and the total record count annotations -1 and false (hosted session
+    // F7, dv-reads documents-fetch-plain, sharepointdocument).
+    const service = mapping.serviceCollectionAnswer === true;
+    const listed = columns.length && !service ? `(${ordered.join(',')})` : '';
     const body = { '@odata.context': contextFor(c, `${mapping.entitySet}${listed}`) };
-    // returntotalrecordcount="true" answers the count (capped like $count) and, when included, the total and its limit flag.
-    const counted =
-      /<fetch\b[^>]*?\breturntotalrecordcount\s*=\s*["']true["']/i.test(xml) && fetched.total_record_count >= 0;
-    if (counted) body['@odata.count'] = Math.min(fetched.total_record_count, PAGE_CAP);
-    addMetadataVersion(c, body);
-    if (counted && c.include?.(RECORD_COUNT)) body[`@${RECORD_COUNT}`] = fetched.total_record_count;
-    if (counted && c.include?.(RECORD_LIMIT))
-      body[`@${RECORD_LIMIT}`] = Boolean(fetched.total_record_count_limit_exceeded);
+    addFetchCountAnnotations(c, body, xml, fetched, service);
     body.value = fetched.entities.map((row) =>
       withoutNulls(
         keepAnnotations(
@@ -2067,11 +2091,7 @@ export function createRecordHandlers({
         ),
       ),
     );
-    if (fetched.more_records && c.include?.(MORE_RECORDS)) body[`@${MORE_RECORDS}`] = true;
-    // The paging cookie is answered without a Prefer header.
-    if (fetched.more_records && fetched.paging_cookie) {
-      body[`@${PAGING_COOKIE}`] = webApiPagingCookie(fetched.paging_cookie, Number(info.page ?? 1));
-    }
+    addFetchPagingAnnotations(c, body, fetched, info);
     // Only a FetchXML with a link-entity answers its JSON type with charset=utf-8.
     const joined = /<link-entity\b/i.test(xml);
     return {
@@ -2138,6 +2158,9 @@ export function createRecordHandlers({
     const { mapping, url } = c;
     authorize(c, mapping.logicalName, 'read', mapping);
     await source(c, mapping, { single: false, id: null });
+    // A table whose count the platform answers itself (sharepoint-document-table.mjs).
+    const counted = await firstAnswer('count', c, mapping);
+    if (counted !== undefined) return counted;
     if (url.searchParams.has('$deltatoken')) {
       assertTableTracking(c, mapping, filterOf(c, mapping));
       const { changed, deleted } = await deltaChanges(c, mapping);
@@ -2711,7 +2734,7 @@ export function createRecordHandlers({
   async function deleteEntity(c) {
     const { mapping } = c;
     // Resolved and authorized inside the write slot, against the row as earlier queued writes left it.
-    await runWrite(async () => {
+    await runDelete(mapping.logicalName, async () => {
       const key = lookupKey(c, mapping, c.route.key);
       if (!key.row) throw notFoundRecord(mapping.logicalName, key.text);
       authorize(c, mapping.logicalName, 'delete', mapping, key.row);
@@ -2727,6 +2750,7 @@ export function createRecordHandlers({
       );
       await afterWrite(c, mapping, { operation: 'delete', id: key.row[mapping.idColumn] });
     });
+    await runWriteHooks('deleted', c, mapping);
     return { status: 204 };
   }
 
@@ -2910,7 +2934,7 @@ export function createRecordHandlers({
           route.segment,
           [child[target.idColumn]],
           true,
-          { authorized: true, writeOptions: { partitionId: c.partitionId } },
+          { authorized: true, writeOptions: { partitionId: c.partitionId }, relatedPartitionId: child.partitionid },
         ),
       ),
     );
@@ -2982,7 +3006,7 @@ export function createRecordHandlers({
           route.segment,
           [child[target.idColumn]],
           false,
-          { authorized: true, writeOptions: { partitionId: c.partitionId } },
+          { authorized: true, writeOptions: { partitionId: c.partitionId }, relatedPartitionId: child.partitionid },
         ),
       ),
     );
@@ -3693,9 +3717,8 @@ export function createRecordHandlers({
   /** Deletes one row through the Web API delete rules: delete authorization, the hooks, updateOptions (cascaded rows). */
   function removeInternal(c, logical, id, options = {}) {
     const context = internalContext(c);
-    return traced(context, 'delete', logical, id, options, undefined, () =>
-      drive(removeSteps(context, logical, id, options), options),
-    );
+    const remove = () => drive(removeSteps(context, logical, id, options), options);
+    return traced(context, 'delete', logical, id, options, undefined, remove);
   }
   function* removeSteps(c, logical, id, { authorized = false, writeOptions: extra = {}, partitionId, sync = false }) {
     const mapping = store.resolveMapping(logical);
@@ -3772,6 +3795,8 @@ export function createRecordHandlers({
       sync = false,
       effectiveAssociation,
       associationParameters: suppliedParameters,
+      // The partition of the related elastic row: a plug-in's entity reference holds its id only.
+      relatedPartitionId,
     },
   ) {
     let mapping = store.resolveMapping(logical);
@@ -3790,7 +3815,7 @@ export function createRecordHandlers({
           'InvalidAssociation',
         );
       target = store.resolveMapping(rel.entity);
-      const related = relatedIds.map((relatedId) => existingRow(target, relatedId));
+      const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
       if (c.user && !authorized) {
         authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
         for (const row of related)
@@ -3940,7 +3965,7 @@ export function createRecordHandlers({
         relatedIds = effective.related.values.map((reference) => reference.id);
         existing = existingRow(mapping, rowId, partitionId ?? undefined);
         target = store.resolveMapping(rel.entity);
-        const related = relatedIds.map((relatedId) => existingRow(target, relatedId));
+        const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
         if (c.user && !authorized) {
           authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
           for (const row of related)
@@ -3952,7 +3977,12 @@ export function createRecordHandlers({
         let writeMapping = mapping,
           writeId = rowId,
           writeNavigation = navigation,
-          writeRelated = relatedIds;
+          writeRelated =
+            relatedPartitionId == null
+              ? relatedIds
+              : relatedIds.map((relatedId) =>
+                  recordKey(target, { [target.idColumn]: relatedId, partitionid: relatedPartitionId }),
+                );
         if (rel.many === false) {
           const reverse = Object.entries(store.relationshipsFor(target, c.identity ?? {})).filter(
             ([name, candidate]) =>
@@ -4164,67 +4194,71 @@ export function createRecordHandlers({
     projectInternal,
     projectFetchedInternal,
     secureInternal,
-    async handle(ctx) {
-      checkQuery(ctx.url, { nativeSyntax: Boolean(ctx.dataverseHttpReader) });
-      const mapping = mappingForSet(ctx.route.set);
-      const c = {
-        ...ctx,
-        mapping,
-        unmasked: ctx.url.searchParams.get('UnMaskedData') === 'true',
-        include: ctx.prefer.annotations == null ? null : annotationMatcher(ctx.prefer.annotations),
-        // Money formatted values carry the organization currency symbol, "$" when none is configured.
-        formatter: createWebApiFormatter({
-          store,
-          identity: ctx.identity,
-          metadata: readFieldsOf,
-          formatting: {
-            ...store.state.settings,
-            currencySymbol: baseCurrency()?.currencysymbol ?? store.state.settings.currencySymbol ?? '$',
-          },
-        }),
-      };
-      if (isElastic(mapping)) {
-        const alternate = ctx.route.key == null ? null : parseKey(ctx.route.key)?.alternate;
-        const raw = ctx.url.searchParams.get('partitionId');
-        const parameter = raw?.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1).replaceAll("''", "'") : raw;
-        c.partitionId =
-          alternate?.partitionid ??
-          (ctx.method === 'GET' || ctx.method === 'DELETE' ? parameter : ctx.body?.partitionid) ??
-          null;
-      }
-      const operation = WEB_API_OPERATION[c.route.kind]?.[ctx.method] ?? String(ctx.method).toLowerCase();
-      const tracing = store.traces?.enabled === true;
-      const response = await traced(
-        c,
-        operation,
-        mapping.logicalName,
-        tracing ? routeRecordId(c.route) : null,
-        { dispatch: true },
-        tracing ? () => dispatchInput(c) : undefined,
-        async (span) => {
-          bypassEvents(span, c);
-          // A read whose Retrieve or RetrieveMultiple steps run gets a read-operation boundary: a step's SDK write commits
-          // on its own even when the read later fails (recorded native readNested), as the portal's reads do. An independent
-          // read never waits behind, or borrows, another operation's transaction: while one is open the read runs at once
-          // and a step's SDK write commits in a transaction of its own, queued behind the open ones (data.mjs openReadLane).
-          const readSteps =
-            ctx.method === 'GET' &&
-            typeof store.readOperation === 'function' &&
-            !store.transactionPending?.() &&
-            ['retrieve', 'retrievemultiple'].some((operation) =>
-              store.pluginPipelineActive?.({ entity: mapping.logicalName, operation }),
-            );
-          const answer = await (readSteps ? store.readOperation(() => dispatch(c)) : dispatch(c));
-          dispatchAnswer(span, c, mapping, answer);
-          return answer;
-        },
-      );
-      if (isElastic(mapping) && ctx.method !== 'GET' && ctx.method !== 'DELETE' && response?.status < 400)
-        response.headers = {
-          ...response.headers,
-          'x-ms-session-token': `mirage:${mapping.logicalName}:${store.state.rowVersion ?? 0}`,
+    // Each request reads in its own row scope (data.mjs withRequestRows): rows a source hook lists stay with it.
+    handle(ctx) {
+      const run = async () => {
+        checkQuery(ctx.url, { nativeSyntax: Boolean(ctx.dataverseHttpReader) });
+        const mapping = mappingForSet(ctx.route.set);
+        const c = {
+          ...ctx,
+          mapping,
+          unmasked: ctx.url.searchParams.get('UnMaskedData') === 'true',
+          include: ctx.prefer.annotations == null ? null : annotationMatcher(ctx.prefer.annotations),
+          // Money formatted values carry the organization currency symbol, "$" when none is configured.
+          formatter: createWebApiFormatter({
+            store,
+            identity: ctx.identity,
+            metadata: readFieldsOf,
+            formatting: {
+              ...store.state.settings,
+              currencySymbol: baseCurrency()?.currencysymbol ?? store.state.settings.currencySymbol ?? '$',
+            },
+          }),
         };
-      return response;
+        if (isElastic(mapping)) {
+          const alternate = ctx.route.key == null ? null : parseKey(ctx.route.key)?.alternate;
+          const raw = ctx.url.searchParams.get('partitionId');
+          const parameter = raw?.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1).replaceAll("''", "'") : raw;
+          c.partitionId =
+            alternate?.partitionid ??
+            (ctx.method === 'GET' || ctx.method === 'DELETE' ? parameter : ctx.body?.partitionid) ??
+            null;
+        }
+        const operation = WEB_API_OPERATION[c.route.kind]?.[ctx.method] ?? String(ctx.method).toLowerCase();
+        const tracing = store.traces?.enabled === true;
+        const response = await traced(
+          c,
+          operation,
+          mapping.logicalName,
+          tracing ? routeRecordId(c.route) : null,
+          { dispatch: true },
+          tracing ? () => dispatchInput(c) : undefined,
+          async (span) => {
+            bypassEvents(span, c);
+            // A read whose Retrieve or RetrieveMultiple steps run gets a read-operation boundary: a step's SDK write commits
+            // on its own even when the read later fails (recorded native readNested), as the portal's reads do. An independent
+            // read never waits behind, or borrows, another operation's transaction: while one is open the read runs at once
+            // and a step's SDK write commits in a transaction of its own, queued behind the open ones (data.mjs openReadLane).
+            const readSteps =
+              ctx.method === 'GET' &&
+              typeof store.readOperation === 'function' &&
+              !store.transactionPending?.() &&
+              ['retrieve', 'retrievemultiple'].some((operation) =>
+                store.pluginPipelineActive?.({ entity: mapping.logicalName, operation }),
+              );
+            const answer = await (readSteps ? store.readOperation(() => dispatch(c)) : dispatch(c));
+            dispatchAnswer(span, c, mapping, answer);
+            return answer;
+          },
+        );
+        if (isElastic(mapping) && ctx.method !== 'GET' && ctx.method !== 'DELETE' && response?.status < 400)
+          response.headers = {
+            ...response.headers,
+            'x-ms-session-token': `mirage:${mapping.logicalName}:${store.state.rowVersion ?? 0}`,
+          };
+        return response;
+      };
+      return typeof store.withRequestRows === 'function' ? store.withRequestRows(run) : run();
     },
     // Unsubscribes the change log from the store; the API calls it when it closes.
     close: () => {

@@ -3,22 +3,49 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
 
 /*
  * One runtime writes a state file. The writer lock beside the file is held only while a save runs, and the ownership
  * records of `mirage start` are per project folder and unknown to `mirage serve`, so two runtimes could open one state
  * file and overwrite each other's saves without either being told. A runtime that persists its state therefore claims
  * the file for as long as it runs: it listens on a local endpoint named after the file (a named pipe on Windows, a
- * socket in the temporary folder elsewhere). The operating system releases the endpoint when the process ends, however
- * it ends, so a claim never outlives its runtime and no process number has to be judged. A second runtime finds the
- * endpoint taken, reads from it who holds the file, and refuses to start.
+ * socket elsewhere). The operating system releases the endpoint when the process ends, however it ends, so a
+ * claim never outlives its runtime and no process number has to be judged. A second runtime finds the endpoint taken,
+ * reads from it who holds the file, and refuses to start.
+ *
+ * A killed process leaves the file of its socket behind, which the next claim removes. Between seeing that nobody
+ * listens and listening itself, another claim could do the same and lose its new socket, so claims of one account take
+ * turns under a kernel lock (`inTurn`), which also ends with the process that holds it.
  */
 
 /** The option under which createSimulator hands a host the claim it took, for the host's close to release. */
 export const STATE_CLAIM = Symbol('state file claim');
 
-/** The endpoint of the claim on `stateFile`: the same for every spelling of the path that names the same file. */
-export async function stateFileEndpoint(stateFile, { platform = process.platform, tmpdir = os.tmpdir() } = {}) {
+/**
+ * The folder of this account's claims: its private folder in /tmp, which does not depend on TMPDIR (two runtimes may have
+ * set it differently) and which no other account can enter. Where /tmp cannot be used, the temporary folder.
+ */
+async function claimFolder(tmpdir, shared) {
+  try {
+    return shared();
+  } catch (error) {
+    if ((await fs.realpath(tmpdir).catch(() => tmpdir)) === (await fs.realpath('/tmp').catch(() => '/tmp')))
+      throw error;
+    return tmpdir;
+  }
+}
+
+/**
+ * The endpoints of the claim on `stateFile`: the same for every spelling of the path that names the same file. Outside
+ * Windows the first is the account's own; Mirage 0.9.8 and earlier, and runtimes of other accounts, meet in the temporary
+ * folder, so the one there is claimed as well.
+ */
+export async function stateFileEndpoints(
+  stateFile,
+  { platform = process.platform, tmpdir = os.tmpdir(), shared = privateSocketFolder } = {},
+) {
   const resolved = path.resolve(stateFile);
   // The folder may be reached through a link or another letter case; the file itself may not exist yet.
   const folder = await fs.realpath(path.dirname(resolved)).catch(() => path.dirname(resolved));
@@ -28,9 +55,11 @@ export async function stateFileEndpoint(stateFile, { platform = process.platform
     .update(platform === 'win32' ? real.toLowerCase() : real)
     .digest('hex')
     .slice(0, 32);
-  return platform === 'win32'
-    ? String.raw`\\.\pipe\paqvilo-state-` + key
-    : path.join(tmpdir, `paqvilo-state-${key}.sock`);
+  if (platform === 'win32') return [String.raw`\\.\pipe\paqvilo-state-` + key];
+  const name = `paqvilo-state-${key}.sock`;
+  const own = path.posix.join(await claimFolder(tmpdir, shared), name);
+  const earlier = path.posix.join(tmpdir, name);
+  return [...new Set([own, ...(unixSocketFits(earlier, platform) ? [earlier] : [])])];
 }
 
 /** " (pid N, url)" of the runtime that holds a claim, as far as it said who it is. */
@@ -76,14 +105,60 @@ function askHolder(endpoint, { connect = net.connect, timeoutMs = 2000 } = {}) {
   });
 }
 
+/** Whether nobody listens on the socket `address`. Any answer but a refusal (another account's socket) is somebody. */
+const abandoned = (address) =>
+  new Promise((resolve) => {
+    const socket = net.connect(address);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once('error', (error) => resolve(['ECONNREFUSED', 'ENOENT', 'ENOTSOCK'].includes(error.code)));
+  });
+
+/**
+ * Runs `work` while no other process of this account runs one. SQLite holds a kernel lock on the file for it (Node has
+ * no call for that, and macOS no command), and the kernel releases the lock of a process that is killed.
+ */
+async function inTurn(work) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const lock = new DatabaseSync(
+    path.posix.join(await claimFolder(os.tmpdir(), privateSocketFolder), 'state-claims.lock'),
+  );
+  const SQLITE_BUSY = 5;
+  // A turn takes milliseconds; only a suspended process keeps one this long.
+  const stuck = Date.now() + 60_000;
+  try {
+    for (let held = false; !held;) {
+      try {
+        lock.exec('BEGIN EXCLUSIVE');
+        held = true;
+      } catch (error) {
+        if (error.errcode !== SQLITE_BUSY) throw error;
+        if (Date.now() > stuck)
+          throw new Error(
+            'Another Mirage of this account is suspended while it starts; end it, then start this one again.',
+            {
+              cause: error,
+            },
+          );
+        await delay(5);
+      }
+    }
+    return await work();
+  } finally {
+    lock.close();
+  }
+}
+
 /**
  * Claims `stateFile` for this process until `release()`. Rejects with 409 `StateFileInUse`, naming the holder, when
  * another runtime holds it. `describe(info)` sets what this holder tells a later claimant (`{ pid, url }`).
  */
-export async function claimStateFile(stateFile, { platform = process.platform, endpoint } = {}) {
-  const address = endpoint ?? (await stateFileEndpoint(stateFile, { platform }));
+export async function claimStateFile(stateFile) {
+  const addresses = await stateFileEndpoints(stateFile);
   let info = { pid: process.pid };
-  const listen = () =>
+  const listen = (address) =>
     new Promise((resolve, reject) => {
       const server = net.createServer((socket) => {
         socket.on('error', () => {});
@@ -97,29 +172,38 @@ export async function claimStateFile(stateFile, { platform = process.platform, e
         resolve(server);
       });
     });
-  let server;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      server = await listen();
-      break;
-    } catch (error) {
-      if (error.code !== 'EADDRINUSE') throw error;
-      const holder = await askHolder(address);
-      if (holder) throw inUse(stateFile, holder);
-      // Nobody answers: a socket file left by a process that was killed (never a named pipe). It is removed once.
-      if (attempt > 1 || platform === 'win32') throw inUse(stateFile, null);
-      await fs.rm(address, { force: true });
+  const servers = [];
+  const release = () =>
+    Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(() => resolve()))));
+  /** Listens on every address, or returns the one that somebody else holds. */
+  const take = async () => {
+    for (const address of addresses) {
+      try {
+        // A named pipe ends with its process; a socket leaves its file.
+        if (process.platform !== 'win32' && (await abandoned(address))) {
+          const removed = await fs.rm(address, { force: true }).then(
+            () => true,
+            () => false,
+          );
+          // Another account's leftover in the shared temporary folder: nobody holds the file through it.
+          if (!removed && servers.length) continue;
+        }
+        servers.push(await listen(address));
+      } catch (error) {
+        await release();
+        if (error.code === 'EADDRINUSE') return address;
+        throw error;
+      }
     }
-  }
+    return null;
+  };
+  const held = await (process.platform === 'win32' ? take() : inTurn(take));
+  if (held) throw inUse(stateFile, await askHolder(held));
   return {
-    endpoint: address,
     describe: (next) => {
       info = { pid: process.pid, ...next };
     },
-    release: () =>
-      new Promise((resolve) => {
-        server.close(() => resolve());
-      }),
+    release,
   };
 }
 

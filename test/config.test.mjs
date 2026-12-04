@@ -264,7 +264,13 @@ test('tool variables read by scripts, Mirage and Code Apps are not settings, and
     PAQVILO_GIT_EXECUTABLE: 'git',
     PAQVILO_TOOL_CACHE: 'cache',
     PAQVILO_MIRAGE_URL: 'http://127.0.0.1:8787',
+    PAQVILO_MIRAGE_NAME: 'regression feature/login',
     PAQVILO_CODE_APP: 'alpha-app',
+    PAQVILO_CONTAINER_IMAGE: 'paqvilo:latest',
+    PAQVILO_CONTAINER_PORT_FIRST: '8800',
+    PAQVILO_CONTAINER_PORT_LAST: '8899',
+    PAQVILO_CONTAINER_RELAY_PORTS: '8787,8800-8899',
+    PAQVILO_CONTAINER_RELAY_LOG: '0',
   };
   assert.equal((await load({}, toolVariables)).siteName, 'alpha');
   await assert.rejects(load({}, { PAQVILO_SCOPEE: 'all' }), /Unknown setting PAQVILO_SCOPEE/);
@@ -680,6 +686,18 @@ test('profile fields are schema checked and CDP attachment cannot ignore a resol
     await assert.rejects(load(selector), /browser.cdpUrl.*cannot be combined/);
   }
   await assert.rejects(load({ 'cdp-url': 'https://user:secret@example.com' }), /credentials/);
+  // A channel names the running everyday browser, and a profile directory names the open profile to use in it.
+  const everyday = await load({ 'cdp-url': 'msedge', 'profile-directory': 'Profile 5' });
+  assert.equal(everyday.browser.cdpUrl, 'msedge');
+  assert.equal(everyday.browser.profileDirectory, 'Profile 5');
+  assert.equal(everyday.browser.userDataDir, null);
+  write('.env', '');
+  write('paqvilo.config.local.yml', 'browser: { cdpUrl: chrome, profileDirectory: Default, debugPort: null }');
+  const personal = await load();
+  assert.equal(personal.browser.cdpUrl, 'chrome');
+  assert.equal(personal.browser.profileDirectory, 'Default');
+  for (const unknown of ['firefox', 'edge', 'MSEDGE'])
+    await assert.rejects(load({ 'cdp-url': unknown }), /browser.cdpUrl is not a URL/);
 });
 
 test('CDP selection cannot silently ignore an inherited or explicit launch debugger port', async () => {
