@@ -195,6 +195,10 @@ function lintOptions(cwd, profile) {
         plugins: { sonarjs, unicorn, '@typescript-eslint': tseslint.plugin },
         rules,
       },
+      // S2187 applies to test cases only, not to their helpers, so the plugin's recommended rules leave it out.
+      ...(profile === 'tests'
+        ? [{ files: ['**/*.test.{mjs,cjs,js}'], rules: { 'sonarjs/no-empty-test-file': 'error' } }]
+        : []),
     ],
   };
 }
