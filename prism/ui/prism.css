@@ -108,6 +108,8 @@
   --live-hover-bg: #212b40;
   --live-option-hover-bg: #212b40;
   --live-muted-bg: #182031;
+  /* Original icons are drawn for a light toolbar. */
+  --live-image-filter: drop-shadow(0 0 0.5px #fff);
   --live-success-bg: #12291e;
   --live-warning-bg: #2d2312;
   --live-error-bg: #331a1e;
@@ -1646,7 +1648,9 @@ body[data-view='workbench'] .prism-shell main {
   color: var(--p-ink);
   font: inherit;
 }
+/* The original tool fills its tab, as in XrmToolBox, and scrolls only when its content needs more room. */
 .prism-live-surface.live-surface {
+  --live-least-height: auto;
   flex: 1;
   min-height: 0;
   margin: 0;
@@ -1683,40 +1687,6 @@ body[data-view='workbench'] .prism-shell main {
   color: var(--p-placeholder) !important;
   font-style: italic;
   opacity: 1;
-}
-/* The original tool fills its tab, as in XrmToolBox: the root, the layout frames, the controls docked to fill, tab
-   controls and grids grow with the tab; grids lose the reference client's 365px cap and scroll inside. Layouts that
-   place their own children (docking panels, split containers, positioned controls) keep the renderer's layout. */
-.prism-live-surface.live-surface {
-  display: flex;
-  flex-direction: column;
-}
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) > *,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-layout,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-layout-middle,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-layout-main,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-layout-main > *,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-tab-panel > .live-container,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-tabs,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-tab-panel,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-grid-wrap {
-  flex: 1 1 0;
-  min-height: 0;
-}
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) > .live-container,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split))
-  :is(.live-layout-main, .live-tab-panel)
-  > .live-container,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-tabs,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-tab-panel,
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-grid-wrap {
-  display: flex;
-  flex-direction: column;
-}
-.prism-live-surface:not(:has(.live-docking, .live-positioned, .live-split)) .live-grid-scroll {
-  flex: 1 1 auto;
-  max-height: none;
-  min-height: 160px;
 }
 .prism-live-surface ::-webkit-scrollbar {
   width: 12px;
