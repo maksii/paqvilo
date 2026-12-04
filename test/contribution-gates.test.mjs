@@ -1664,7 +1664,7 @@ test('every third-party workflow action is allowed by the repository admin polic
   ].filter((file) => /\.ya?ml$/.test(file));
   for (const file of definitions) collectUses(YAML.parse(fs.readFileSync(file, 'utf8')));
   const thirdParty = uses.filter((reference) => !/^(\.\/|actions\/|github\/)/.test(reference));
-  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4'));
+  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16'));
   assert.deepEqual(
     thirdParty.filter((reference) => !allowed.some((pattern) => matches(pattern, reference))),
     [],
