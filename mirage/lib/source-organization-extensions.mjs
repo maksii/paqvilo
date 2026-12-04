@@ -275,6 +275,14 @@ export async function sourceOrganizationExtensions({
     portalOrigin,
   });
   const list = [...base, customApiExtension, plugin, workflow, addonHandlerExtension(addonHandlers)];
+  // Refuses custom API and duplicate rule sources that refresh() could not read; registers nothing.
+  Object.defineProperty(list, 'check', {
+    enumerable: false,
+    value: (candidates = []) => {
+      readSolutionCustomApis(candidates);
+      readSolutionDuplicateRules(candidates);
+    },
+  });
   Object.defineProperty(list, 'refresh', {
     enumerable: false,
     /** Re-registers the source modules from the current sources; null before install. A failure leaves the previous registrations. */

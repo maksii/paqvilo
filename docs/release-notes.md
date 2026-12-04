@@ -500,7 +500,7 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Forms.** Values posted in an insert form win over defaults after a validation message, a posted lookup keeps its
   name on every step, and choices, quick views and dialogs show their labels.
 - **Elastic tables.** Updates, deletes and associations use the partition of the row they name.
-- **Reloads.** A rejected reload keeps the earlier permissions and custom APIs.
+- **Reloads.** A rejected reload keeps the earlier site settings, permissions and custom APIs.
 - **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
   `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
   rows. Before, `$select=Privileges` returned nothing and the path answered 404.
