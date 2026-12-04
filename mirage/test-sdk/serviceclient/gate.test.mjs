@@ -1,9 +1,11 @@
 // @test-kind compatibility: Microsoft Dataverse SDK wire contracts (https://learn.microsoft.com/power-apps/developer/data-platform/webapi/overview) and OAuth client assertions (RFC 7523).
 // SDK verification gate: Microsoft.PowerPlatform.Dataverse.Client 1.2.27 (ServiceClient) against the simulated
-// Dataverse API. ServiceClient drops the port from the URL, so the simulator listens on a per-run loopback address at :80.
+// Dataverse API. ServiceClient drops the port from the URL, so the simulator listens on a per-run loopback address at :80,
+// or on any port that the client reaches through http_proxy (the only route on macOS, which has 127.0.0.1 alone and
+// reserves its port 80 for administrators).
 // Two passes over one simulator: "soap" (UseWebApi=false, CRUD and messages on /XRMServices/2011/Organization.svc/web)
 // and "webapi" (UseWebApi=true, CRUD on the Web API, RetrieveEntityRequest still on SOAP).
-// Runs in the full Windows verification gate (`node scripts/ci.mjs sdk`), or alone with
+// Runs in the full verification gate (`node scripts/ci.mjs sdk`), or alone with
 // `node --test --test-timeout=600000 mirage/test-sdk/serviceclient/gate.test.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,6 +54,8 @@ const PASSES = [
   { name: 'soap', useWebApi: 'false', steps: SOAP_STEPS },
   { name: 'webapi', useWebApi: 'true', steps: WEBAPI_STEPS },
 ];
+
+const ONE_LOOPBACK = process.platform === 'darwin' && 'macOS has no loopback address besides 127.0.0.1';
 
 const dotnet = spawnSync('dotnet', ['--version'], { encoding: 'utf8' });
 const dotnetSkip =
@@ -106,28 +110,32 @@ function runGate(env) {
   });
 }
 
-test('SDK gate binds an alternate loopback address while the default address is occupied', async (t) => {
-  const listener = net.createServer((socket) => socket.end('default-listener'));
-  await new Promise((resolve, reject) => {
-    listener.once('error', reject);
-    listener.listen(0, '127.0.0.1', resolve);
-  });
-  t.after(() => new Promise((resolve) => listener.close(resolve)));
-  const host = '127.0.0.2';
-  const gate = await startGate({ host, port: listener.address().port });
-  t.after(() => gate.close());
-  assert.equal(new URL(gate.origin).hostname, host);
-  assert.equal(new URL(gate.origin).port, String(listener.address().port));
-  const response = await fetch(`${gate.origin}/${gate.tenantId}/.well-known/openid-configuration`);
-  assert.equal(response.status, 200);
-  assert.equal(typeof (await clientCredentialsToken(gate)), 'string');
-  const received = await new Promise((resolve, reject) => {
-    const socket = net.connect(listener.address().port, '127.0.0.1');
-    socket.once('data', (chunk) => resolve(chunk.toString()));
-    socket.once('error', reject);
-  });
-  assert.equal(received, 'default-listener');
-});
+test(
+  'SDK gate binds an alternate loopback address while the default address is occupied',
+  { skip: ONE_LOOPBACK },
+  async (t) => {
+    const listener = net.createServer((socket) => socket.end('default-listener'));
+    await new Promise((resolve, reject) => {
+      listener.once('error', reject);
+      listener.listen(0, '127.0.0.1', resolve);
+    });
+    t.after(() => new Promise((resolve) => listener.close(resolve)));
+    const host = '127.0.0.2';
+    const gate = await startGate({ host, port: listener.address().port });
+    t.after(() => gate.close());
+    assert.equal(new URL(gate.origin).hostname, host);
+    assert.equal(new URL(gate.origin).port, String(listener.address().port));
+    const response = await fetch(`${gate.origin}/${gate.tenantId}/.well-known/openid-configuration`);
+    assert.equal(response.status, 200);
+    assert.equal(typeof (await clientCredentialsToken(gate)), 'string');
+    const received = await new Promise((resolve, reject) => {
+      const socket = net.connect(listener.address().port, '127.0.0.1');
+      socket.once('data', (chunk) => resolve(chunk.toString()));
+      socket.once('error', reject);
+    });
+    assert.equal(received, 'default-listener');
+  },
+);
 
 test(
   'an exclusive Windows wildcard listener blocks SDK loopback until its owner releases it',
@@ -178,9 +186,97 @@ test(
   },
 );
 
+/** Runs both passes of the built client, with `clientEnvironment` deciding how it reaches the simulator. */
+async function runPasses(t, gate, clientEnvironment) {
+  const buildStarted = Date.now();
+  const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo'], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const buildMs = Date.now() - buildStarted;
+  assert.equal(build.status, 0, `dotnet build failed:\n${`${build.stdout}${build.stderr}`.slice(-4000)}`);
+  assert.ok(fs.existsSync(exe), `built executable not found: ${exe}`);
+  t.diagnostic(`dotnet build: ${buildMs} ms`);
+
+  const token = await clientCredentialsToken(gate);
+
+  // CallerId target: an extra systemuser beside the application user the simulator already holds, so impersonation resolves a real principal.
+  const impersonatedId = randomUUID();
+  await gate.store.transact(() => {
+    (gate.store.state.tables.systemuser ??= []).push({
+      systemuserid: impersonatedId,
+      fullname: 'Gate Impersonated User',
+      domainname: 'impersonated@sdkgate.test',
+      isdisabled: false,
+    });
+  });
+
+  const failures = [];
+  for (const pass of PASSES) {
+    const before = gate.requests().length;
+    const runStarted = Date.now();
+    const run = await runGate({
+      ...clientEnvironment,
+      SIM_ORG: gate.origin,
+      SIM_ORG_ID: gate.organizationId,
+      SIM_TOKEN: token,
+      SIM_IMPERSONATE_ID: impersonatedId,
+      SIM_USE_WEBAPI: pass.useWebApi,
+    });
+    t.diagnostic(`${pass.name} pass: ${Date.now() - runStarted} ms, exit ${run.status}`);
+
+    const steps = run.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('{'))
+      .map((line) => JSON.parse(line));
+    t.diagnostic(
+      `${pass.name} pass steps:\n${steps.map((s) => `${s.step}: ${s.ok ? 'ok' : 'FAIL'} ${s.detail}`).join('\n')}`,
+    );
+
+    const passRequests = gate
+      .requests()
+      .slice(before)
+      .map((entry) => `${entry.method} ${entry.path} ${entry.status}`);
+    t.diagnostic(`${pass.name} pass simulator requests (${passRequests.length}):\n${passRequests.join('\n')}`);
+
+    for (const name of pass.steps)
+      assert.ok(
+        steps.some((s) => s.step === name && s.pass === pass.name),
+        `${pass.name}: step "${name}" missing; exit ${run.status}\n${run.stderr.slice(-2000)}`,
+      );
+
+    for (const step of steps.filter((s) => !s.ok)) failures.push({ pass: pass.name, ...step });
+
+    const paths = passRequests.map((line) => line.split(' ')[1]);
+    assert.ok(
+      paths.includes(SOAP_PATH),
+      `${pass.name}: simulator should record the SOAP request ${SOAP_PATH}; saw ${JSON.stringify(paths)}`,
+    );
+    if (pass.useWebApi === 'true') {
+      assert.ok(
+        passRequests.some((line) => WIDGET_WEB_API.test(line)),
+        `webapi pass: CRUD should reach the Web API for widgets; saw ${JSON.stringify(passRequests)}`,
+      );
+    }
+    // The executable exits 1 when any step reports a failure.
+    assert.equal(
+      run.status,
+      steps.some((s) => !s.ok) ? 1 : 0,
+      `${pass.name}: Gate exit code ${run.status}\n${run.stderr.slice(-2000)}`,
+    );
+  }
+
+  assert.deepEqual(failures, [], 'every ServiceClient step must succeed');
+  const paths = gate.requests().map((entry) => entry.path);
+  assert.ok(
+    paths.some((p) => ORG_CURRENT.includes(p)),
+    `simulator should record RetrieveCurrentOrganization; saw ${JSON.stringify(paths)}`,
+  );
+}
+
 test(
   'Microsoft.PowerPlatform.Dataverse.Client (ServiceClient) gate against the simulator',
-  { timeout: 600_000, skip: dotnetSkip },
+  { timeout: 600_000, skip: ONE_LOOPBACK || dotnetSkip },
   async (t) => {
     const host = gateHost();
     let gate;
@@ -201,91 +297,18 @@ test(
     t.after(() => gate.close());
     assert.equal(gate.origin, `http://${host}`, `simulator origin must carry no port, got ${gate.origin}`);
 
-    const buildStarted = Date.now();
-    const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo'], {
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    const buildMs = Date.now() - buildStarted;
-    assert.equal(build.status, 0, `dotnet build failed:\n${`${build.stdout}${build.stderr}`.slice(-4000)}`);
-    assert.ok(fs.existsSync(exe), `built executable not found: ${exe}`);
-    t.diagnostic(`dotnet build: ${buildMs} ms`);
+    const noProxy = [process.env.no_proxy ?? process.env.NO_PROXY, host].filter(Boolean).join(',');
+    await runPasses(t, gate, { no_proxy: noProxy, NO_PROXY: noProxy });
+  },
+);
 
-    const token = await clientCredentialsToken(gate);
-
-    // CallerId target: an extra systemuser beside the application user the simulator already holds, so impersonation resolves a real principal.
-    const impersonatedId = randomUUID();
-    await gate.store.transact(() => {
-      (gate.store.state.tables.systemuser ??= []).push({
-        systemuserid: impersonatedId,
-        fullname: 'Gate Impersonated User',
-        domainname: 'impersonated@sdkgate.test',
-        isdisabled: false,
-      });
-    });
-
-    const failures = [];
-    for (const pass of PASSES) {
-      const before = gate.requests().length;
-      const runStarted = Date.now();
-      const noProxy = [process.env.no_proxy ?? process.env.NO_PROXY, host].filter(Boolean).join(',');
-      const run = await runGate({
-        no_proxy: noProxy,
-        NO_PROXY: noProxy,
-        SIM_ORG: gate.origin,
-        SIM_ORG_ID: gate.organizationId,
-        SIM_TOKEN: token,
-        SIM_IMPERSONATE_ID: impersonatedId,
-        SIM_USE_WEBAPI: pass.useWebApi,
-      });
-      t.diagnostic(`${pass.name} pass: ${Date.now() - runStarted} ms, exit ${run.status}`);
-
-      const steps = run.stdout
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith('{'))
-        .map((line) => JSON.parse(line));
-      t.diagnostic(
-        `${pass.name} pass steps:\n${steps.map((s) => `${s.step}: ${s.ok ? 'ok' : 'FAIL'} ${s.detail}`).join('\n')}`,
-      );
-
-      const passRequests = gate
-        .requests()
-        .slice(before)
-        .map((entry) => `${entry.method} ${entry.path} ${entry.status}`);
-      t.diagnostic(`${pass.name} pass simulator requests (${passRequests.length}):\n${passRequests.join('\n')}`);
-
-      for (const name of pass.steps)
-        assert.ok(
-          steps.some((s) => s.step === name && s.pass === pass.name),
-          `${pass.name}: step "${name}" missing; exit ${run.status}\n${run.stderr.slice(-2000)}`,
-        );
-
-      for (const step of steps.filter((s) => !s.ok)) failures.push({ pass: pass.name, ...step });
-
-      const paths = passRequests.map((line) => line.split(' ')[1]);
-      assert.ok(
-        paths.includes(SOAP_PATH),
-        `${pass.name}: simulator should record the SOAP request ${SOAP_PATH}; saw ${JSON.stringify(paths)}`,
-      );
-      if (pass.useWebApi === 'true') {
-        assert.ok(
-          passRequests.some((line) => WIDGET_WEB_API.test(line)),
-          `webapi pass: CRUD should reach the Web API for widgets; saw ${JSON.stringify(passRequests)}`,
-        );
-      }
-      // The executable exits 1 when any step reports a failure.
-      assert.equal(
-        run.status,
-        steps.some((s) => !s.ok) ? 1 : 0,
-        `${pass.name}: Gate exit code ${run.status}\n${run.stderr.slice(-2000)}`,
-      );
-    }
-
-    assert.deepEqual(failures, [], 'every ServiceClient step must succeed');
-    const paths = gate.requests().map((entry) => entry.path);
-    assert.ok(
-      paths.some((p) => ORG_CURRENT.includes(p)),
-      `simulator should record RetrieveCurrentOrganization; saw ${JSON.stringify(paths)}`,
-    );
+test(
+  'ServiceClient reaches a simulator on any port through http_proxy',
+  { timeout: 600_000, skip: dotnetSkip },
+  async (t) => {
+    const gate = await startGate();
+    t.after(() => gate.close());
+    assert.notEqual(new URL(gate.origin).port, '', 'the simulator must listen on a port ServiceClient drops');
+    await runPasses(t, gate, { http_proxy: gate.origin, no_proxy: '', NO_PROXY: '' });
   },
 );

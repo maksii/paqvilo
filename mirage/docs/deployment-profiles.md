@@ -169,7 +169,7 @@ secrets:
     allow: [77777777-7777-4777-8777-777777777777] # principal ids; absent means nobody (fail closed)
     disabled: false
   fx-vault/other:
-    source: protected # a Windows DPAPI blob for the current user
+    source: protected # protected for the current user (Windows DPAPI or macOS Keychain)
     protectedValue: AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA # base64; validated as base64 at load
 ```
 

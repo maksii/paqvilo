@@ -358,6 +358,19 @@ export function catalogueNotFound(file, { explicit = false, alternatives = '--co
 }
 
 /**
+ * The path with the letter case its folders store. macOS and Windows open any spelling; the paths a catalogue leads to are
+ * compared with those of a running session. Links stay as given.
+ */
+function storedCase(file) {
+  try {
+    const stored = fs.realpathSync.native(file);
+    return stored.toLowerCase() === file.toLowerCase() ? stored : file;
+  } catch {
+    return file;
+  }
+}
+
+/**
  * Reads the catalogue (all sites and environments) without selecting one: --config, else `cwd`/paqvilo.config.yml;
  * without either only a --source or --project selection without --site runs, on the sample catalogue's site defaults.
  * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string}} opts `cwd` is the working directory relative
@@ -368,7 +381,7 @@ export function loadCatalogue(opts = {}, processEnv = process.env) {
   const localConfig = path.join(cwd, 'paqvilo.config.yml');
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
   // else is refused.
-  let configFile = opts.config ? path.resolve(opts.config) : localConfig;
+  let configFile = opts.config ? storedCase(path.resolve(opts.config)) : localConfig;
   if (!opts.config && !fs.existsSync(localConfig)) {
     if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(localConfig);
     configFile = SAMPLE_CATALOGUE;

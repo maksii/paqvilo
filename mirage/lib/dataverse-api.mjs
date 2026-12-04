@@ -225,17 +225,29 @@ const BUILT_IN_FUNCTIONS = new Set([
 export const isBuiltInFunction = (name) => BUILT_IN_FUNCTIONS.has(name);
 const BULK_MESSAGES = new Set(['CreateMultiple', 'UpdateMultiple', 'UpsertMultiple', 'DeleteMultiple']);
 
-function originOf(req, fallbackHost) {
+// A client told to use this listener as its HTTP proxy (http_proxy) sends the whole URL. The request then continues as
+// one for that path.
+const PROXY_FORM = /^http:\/\/[^/?#]*/i;
+function acceptProxyForm(req) {
+  if (req.socket?.encrypted || !PROXY_FORM.test(req.url ?? '')) return false;
+  const target = req.url.replace(PROXY_FORM, '');
+  req.url = target.startsWith('/') ? target : `/${target}`;
+  return true;
+}
+
+function originOf(req, fallbackHost, proxied = false) {
   const encrypted = Boolean(req.socket?.encrypted);
   const proto = encrypted ? 'https' : 'http';
   const defaultPort = encrypted ? 443 : 80;
   const host = String(req.headers.host ?? '');
-  if (host && /^[a-z0-9.:[\]-]+$/i.test(host)) {
-    const hostPart = host.replace(new RegExp(`:${defaultPort}$`), '');
-    return `${proto}://${hostPart}`;
-  }
   const port = req.socket?.localPort;
   const portPart = port && port !== defaultPort ? `:${port}` : '';
+  if (host && /^[a-z0-9.:[\]-]+$/i.test(host)) {
+    const hostPart = host.replace(new RegExp(`:${defaultPort}$`), '');
+    // Microsoft's ServiceClient drops the port from the organization URL: through the proxy setting it still means this
+    // listener, whose origin the tokens carry.
+    return `${proto}://${hostPart}${proxied && !/:\d+$/.test(hostPart) ? portPart : ''}`;
+  }
   return `${proto}://${fallbackHost}${portPart}`;
 }
 
@@ -2070,7 +2082,8 @@ export function createDataverseHandler(deps) {
     const requestId = randomUUID();
     const started = d.clock();
     const clientRequestId = req.headers['x-ms-client-request-id'];
-    const origin = originOf(req, d.host);
+    const proxied = acceptProxyForm(req);
+    const origin = originOf(req, d.host, proxied);
     const meta = { appId: null, userId: null, grant: null, kind: 'data' };
     const prefer = parsePrefer(req.headers.prefer);
     // The http span of this handler (docs/design/tracing.md). On its own listener it is a root whose parent comes from the
@@ -2249,6 +2262,16 @@ function listen(server, port, host) {
   });
 }
 
+// macOS and Linux let only an administrator open a port below 1024 on a loopback address. Port 80 is configured for
+// ServiceClient, which reaches any port through http_proxy.
+function explainPrivilegedPort(error, host) {
+  if (error.code === 'EACCES' && process.platform !== 'win32' && error.port < 1024)
+    error.message +=
+      `. Port ${error.port} needs administrator rights on this computer: set another dataverse.port and start the ` +
+      `ServiceClient application with http_proxy=http://${host}:<that port>.`;
+  return error;
+}
+
 function closeServer(server) {
   return new Promise((resolve) => {
     server.closeAllConnections();
@@ -2371,7 +2394,9 @@ export async function startDataverseApi({
     await beforeListen?.(organization);
     const httpServer = keepIdleConnections(http.createServer({ maxHeaderSize: MAX_HEADER_SIZE }, handle));
     servers.push(httpServer);
-    await listen(httpServer, settings.port ?? 0, host);
+    await listen(httpServer, settings.port ?? 0, host).catch((error) => {
+      throw explainPrivilegedPort(error, host);
+    });
     const origin = listenerOrigin('http', host, httpServer.address().port);
     let tlsOrigin = null;
     if (tls) {

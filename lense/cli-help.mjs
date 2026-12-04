@@ -196,7 +196,7 @@ const dataverseCommands = {
   register: {
     summary: 'register a provisioning application with the active PAC administrator profile',
     access: writesLive(
-      'creates an Entra application and its Dataverse application user through PAC, then saves its DPAPI-protected connection',
+      'creates an Entra application and its Dataverse application user through PAC, then saves its protected connection',
     ),
     notes:
       'Refused with REGISTRATION_EXISTS when a *.json file beside --connection records this environment or name, or when\nthe tenant already lists an application with this name; reuse it with inspect or verify.',

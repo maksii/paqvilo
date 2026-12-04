@@ -68,15 +68,21 @@ test('debugging requires explicit opt-in and declared portable symbol paths; edi
     sourceRoot: '${workspaceFolder}',
     scripts: {},
   });
-  const launch = JSON.parse(files['.vscode/launch.json']).configurations.find((item) => item.type === 'clr');
-  assert.deepEqual(launch, {
-    name: 'Invented: Mirage plug-in: attach .NET Framework',
-    type: 'clr',
-    request: 'attach',
-    processId: '${command:pickProcess}',
-    justMyCode: true,
-    requireExactSource: true,
-  });
+  for (const [type, name] of [
+    ['clr', 'Invented: Mirage plug-in: attach .NET Framework'],
+    ['coreclr', 'Invented: Mirage plug-in: attach .NET (macOS, Linux)'],
+  ])
+    assert.deepEqual(
+      JSON.parse(files['.vscode/launch.json']).configurations.find((item) => item.type === type),
+      {
+        name,
+        type,
+        request: 'attach',
+        processId: '${command:pickProcess}',
+        justMyCode: true,
+        requireExactSource: true,
+      },
+    );
   assert.deepEqual(JSON.parse(files['.vscode/extensions.json']).recommendations, ['ms-dotnettools.csharp']);
   const normal = { ...base, debug: false };
   const descriptors = pluginRuntimeDescriptors([
@@ -188,6 +194,17 @@ test(
     assert.deepEqual(traces(rebuilt), ['edited-source-executed']);
   },
 );
+
+// @test-kind contract: a debugging step prepares its own host on every system that runs original plug-ins
+test('a step that only debugs is prepared, with its symbols beside the assembly', { skip: CLR_SKIP }, async (t) => {
+  const fx = await fixture(t);
+  const runtime = await prepareClrRuntime({ ...fx.descriptor, debug: true });
+  assert.equal(runtime.descriptor.debug, true);
+  const folders = ['Original.dll', 'Original.pdb'].map((name) =>
+    path.dirname(runtime.files.find((file) => path.basename(file.path) === name).path),
+  );
+  assert.equal(folders[0], folders[1]);
+});
 
 test(
   'normal and debugging steps share an assembly host; the gate waits beyond the ordinary budget and an orphan still exits',

@@ -82,14 +82,19 @@ export function editorFiles({
       });
     }
   }
-  configurations.push({
-    name: label('Mirage plug-in: attach .NET Framework'),
-    type: 'clr',
-    request: 'attach',
-    processId: '${command:pickProcess}',
-    justMyCode: true,
-    requireExactSource: true,
-  });
+  // Plug-ins run on the .NET Framework on Windows and on .NET on macOS and Linux; a project may be opened on any of them.
+  for (const [runtime, type] of [
+    ['.NET Framework', 'clr'],
+    ['.NET (macOS, Linux)', 'coreclr'],
+  ])
+    configurations.push({
+      name: label(`Mirage plug-in: attach ${runtime}`),
+      type,
+      request: 'attach',
+      processId: '${command:pickProcess}',
+      justMyCode: true,
+      requireExactSource: true,
+    });
   return {
     '.vscode/tasks.json': owned({ version: '2.0.0', tasks }),
     '.vscode/launch.json': owned({ version: '0.2.0', configurations }),

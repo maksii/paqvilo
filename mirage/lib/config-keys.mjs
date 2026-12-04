@@ -474,7 +474,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
     identity: true,
     redact: true,
     pending: 'secret-resolver.mjs',
-    doc: 'Secrets by <vault>/<secret>: an environment variable or a DPAPI-protected value, never a literal.',
+    doc: 'Secrets by <vault>/<secret>: an environment variable or a protected value, never a literal.',
     parse: lazy('secrets', 'secret-resolver.mjs'),
   },
   localServices: {

@@ -1112,6 +1112,7 @@ test('full and applicable scoped PR runs require locked SDK clients on Windows a
   const { fullSdkGate } = await import('../scripts/ci.mjs');
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'win32'), true);
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'linux'), true);
+  assert.equal(fullSdkGate(completeScope([], { full: true }), 'darwin'), true);
   assert.equal(fullSdkGate(completeScope(['lense/panel-ui.mjs']), 'win32'), false);
   assert.equal(fullSdkGate(completeScope(['package.json']), 'win32'), true);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));

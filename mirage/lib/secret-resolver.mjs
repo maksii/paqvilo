@@ -28,7 +28,7 @@ export function parseSecretReference(reference) {
 // The `secrets` contract lives in secret-settings.mjs, so the config-load path validates it without this module.
 export { secretSettings };
 
-// Windows DPAPI, loaded only when a protected secret is read (lense/dataverse/connection.mjs refuses other hosts).
+// Windows DPAPI or the macOS Keychain, loaded only when a protected secret is read (lense/dataverse/connection.mjs refuses other hosts).
 const dpapi = {
   unprotect: async (blob) => (await import('../../lense/dataverse/connection.mjs')).protectSecret(blob, true),
 };
@@ -139,7 +139,7 @@ export function createSecretResolver({
             {
               ...state,
               status: 'missing',
-              reason: `The protected value of ${state.parsed.key} could not be read (Windows DPAPI, same user).`,
+              reason: `The protected value of ${state.parsed.key} could not be read (protected for the same user on the same computer).`,
             },
             purpose,
           );

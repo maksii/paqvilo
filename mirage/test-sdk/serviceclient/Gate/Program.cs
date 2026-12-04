@@ -1,5 +1,5 @@
 // SDK gate: Microsoft.PowerPlatform.Dataverse.Client 1.2.27 (ServiceClient) against the simulated Dataverse API.
-// Connects through the token-provider constructor on http://127.0.0.1 (port 80: ServiceClient drops the port).
+// Connects through the token-provider constructor (ServiceClient drops the port: port 80, or http_proxy for another one).
 // Two passes, chosen by SIM_USE_WEBAPI. "false" (default) runs CRUD, queries and messages over SOAP
 // (/XRMServices/2011/Organization.svc/web) after the raw Web API probes. "true" sets UseWebApi, so CRUD goes over the
 // Web API while RetrieveEntityRequest stays on SOAP.

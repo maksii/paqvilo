@@ -3,7 +3,9 @@
 // the token round trip and WhoAmI on the Dataverse origin, and isolation from the portal origin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import tls from 'node:tls';
 import { once } from 'node:events';
 import { X509Certificate, createHash, generateKeyPairSync } from 'node:crypto';
@@ -104,6 +106,53 @@ test('a client-credentials token authenticates WhoAmI as the created application
       false,
     );
   assert.equal(JSON.stringify(body).includes(issued.body.access_token), false);
+});
+
+// One request as an HTTP proxy client sends it: the whole URL in the request line, and that URL's host in Host.
+async function throughProxy(origin, url, headers = {}) {
+  const { hostname, port } = new URL(origin);
+  const request = http.request({ hostname, port, path: url, headers: { host: new URL(url).host, ...headers } }).end();
+  const [response] = await once(request, 'response');
+  let text = '';
+  for await (const chunk of response) text += chunk;
+  return { status: response.statusCode, text };
+}
+
+// @test-kind contract+security: a client whose http_proxy is the listener keeps the listener's origin when it drops the port, and reaches no other host
+test('a request sent through http_proxy without a port is answered as one for the listener, and another host is refused', async (t) => {
+  const { app, admin } = await start(t, { dataverse: { enabled: true } });
+  const { secret } = await createApplication(admin);
+  const token = (await clientCredentials(app.dataverse, secret)).body.access_token;
+  const { origin } = app.dataverse;
+  const authorization = `Bearer ${token}`;
+  for (const base of ['http://127.0.0.1', 'http://127.0.0.1:80', origin]) {
+    const answer = await throughProxy(origin, `${base}/api/data/v9.2/WhoAmI`, { authorization });
+    assert.equal(answer.status, 200, base);
+    assert.ok(JSON.parse(answer.text)['@odata.context'].startsWith(`${origin}/`), base);
+  }
+  const other = await throughProxy(origin, 'http://portal.example.com/api/data/v9.2/WhoAmI', { authorization });
+  assert.equal(other.status, 403);
+  // Only the proxy form means the listener: a plain request that names port 80 is for another origin than the token's.
+  const direct = http
+    .request(`${origin}/api/data/v9.2/WhoAmI`, { headers: { host: '127.0.0.1', authorization } })
+    .end();
+  const [response] = await once(direct, 'response');
+  response.resume();
+  assert.equal(response.statusCode, 401);
+});
+
+// @test-kind contract: a port this account may not open names the setting that avoids it
+test('a Dataverse port that needs administrator rights is refused with the http_proxy alternative', async (t) => {
+  const probe = net.createServer();
+  const refusal = await new Promise((resolve) => {
+    probe.once('error', (error) => resolve(error.code));
+    probe.listen(80, '127.0.0.1', () => probe.close(() => resolve(null)));
+  });
+  if (process.platform === 'win32' || refusal !== 'EACCES') return t.skip('this account may open port 80');
+  await assert.rejects(start(t, { dataverse: { enabled: true, port: 80 } }), {
+    code: 'EACCES',
+    message: /Port 80 needs administrator rights.+http_proxy=http:\/\/127\.0\.0\.1:<that port>/,
+  });
 });
 
 test('users are created with an integer accessmode only, then disabled and given new roles', async (t) => {

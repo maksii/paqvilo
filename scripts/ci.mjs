@@ -600,7 +600,7 @@ export function runnerTemporaryDirectory({ platform = process.platform, env = pr
 }
 
 export function fullSdkGate(scope, platform = process.platform) {
-  return Boolean(scope.full || scope.sdk) && ['win32', 'linux'].includes(platform);
+  return Boolean(scope.full || scope.sdk) && ['win32', 'linux', 'darwin'].includes(platform);
 }
 
 async function verifySdkGates() {

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { existingPathError, protectSecret } from './connection.mjs';
+import { credentialStore, existingPathError, protectSecret } from './connection.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 const limit = 256 * 1024;
@@ -39,7 +39,7 @@ function plaintext(value, purpose) {
   if (Buffer.byteLength(text) > limit) throw new Error('Protected state exceeds its plaintext size bound.');
   return text;
 }
-/** Encrypt caller-owned JSON with the Windows user's DPAPI key. No plaintext
+/** Encrypt caller-owned JSON for this user (Windows DPAPI, macOS Keychain). No plaintext
  * file or fallback is created. Save before an external operation consumes the
  * generated credential; exclusive mode prevents accidental credential rotation. */
 export async function saveProtectedState(
@@ -59,7 +59,7 @@ export async function saveProtectedState(
     kind: 'PaqviloProtectedState',
     schemaVersion: 1,
     purpose,
-    protection: 'Windows DPAPI CurrentUser',
+    protection: credentialStore().protection,
     createdAt,
   };
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -93,7 +93,7 @@ export async function saveProtectedState(
   }
   return { ...metadata, file };
 }
-/** Decrypt into memory only. Purpose is checked inside the authenticated DPAPI
+/** Decrypt into memory only. Purpose is checked inside the authenticated
  * payload as well as public metadata; never log the returned caller-owned value. */
 export async function loadProtectedState(
   file = requiredArgument('loadProtectedState(file, { purpose })', 'a protected state file path under .paqvilo/'),
@@ -128,7 +128,7 @@ export async function loadProtectedState(
     record.kind !== 'PaqviloProtectedState' ||
     record.schemaVersion !== 1 ||
     record.purpose !== purpose ||
-    record.protection !== 'Windows DPAPI CurrentUser' ||
+    record.protection !== credentialStore().protection ||
     typeof record.protectedValue !== 'string' ||
     !record.protectedValue
   )

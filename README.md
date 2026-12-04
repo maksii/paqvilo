@@ -95,8 +95,8 @@ command for its options.
   run on local data; other connectors need a local provider, a project handler or a mock.
 - **Some features are opt-in or platform-bound.** The Dataverse API endpoint needs configuration, model-driven scripts,
   ribbon commands and PCF need `modelDriven.trustedExtensions`, original .NET plug-in assemblies need the Dataverse SDK
-  assemblies and the .NET Framework on Windows or the .NET 10 SDK or later on macOS and Linux (debugging them is
-  Windows-only), and React (virtual) PCF controls run only with React, ReactDOM and Fluent UI files your project supplies.
+  assemblies and the .NET Framework on Windows or the .NET 10 SDK or later on macOS and Linux, and React (virtual) PCF
+  controls run only with React, ReactDOM and Fluent UI files your project supplies.
 - **Lense works on a live portal.** Liquid and Dataverse still run online, and browser actions change live data.
 - **No deployment.** Paqvilo does not download, upload or deploy a site; that stays with the
   [Power Platform CLI](https://learn.microsoft.com/en-us/power-platform/developer/cli/reference/pages). The separate
