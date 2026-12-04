@@ -1840,6 +1840,11 @@ export function createRecordHandlers({
       frames: frames.filter((frame) => frame.entity),
     };
   }
+  // all-attributes names the columns a read can return.
+  const readableColumns = (logical) =>
+    Object.entries(readFieldsOf(logical))
+      .filter(([, field]) => field.validForRead !== false)
+      .map(([name]) => name);
   // A FetchXML document's column-security operand rule, for the Web API and SDK reads alike. Aggregates read raw columns: a
   // hidden secured one is refused (403) and a masked one too (400 0x80041155), on the root or any link-entity, as $apply is.
   // A condition or order on a masked column is refused, as $filter and $orderby are, and so is distinct="true" over one (it
@@ -1859,7 +1864,7 @@ export function createRecordHandlers({
         assertUnmasked(
           c,
           target.logicalName,
-          (frame.all ? Object.keys(readFieldsOf(target.logicalName)) : frame.attributes.map((item) => item.column)).map(
+          (frame.all ? readableColumns(target.logicalName) : frame.attributes.map((item) => item.column)).map(
             (name) => [name],
           ),
         );
@@ -2098,6 +2103,7 @@ export function createRecordHandlers({
       status: 200,
       headers: joined ? { 'Content-Type': 'application/json; odata.metadata=minimal; charset=utf-8' } : undefined,
       body,
+      fetchColumns: info, // the Organization Service types linked, aliased and aggregate columns with them
     };
   }
 

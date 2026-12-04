@@ -392,7 +392,8 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 answers a SOAP fault (HTTP 500):
 
 - Body operations: `Create`, `Retrieve`, `RetrieveMultiple`, `Update`, `Delete`, `Associate`, `Disassociate`.
-- Execute messages: `Upsert`, `Assign`, `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`,
+- Execute messages: `Upsert`, `UpdateMultiple`, `Assign`, `SetState`, `WhoAmI`, `RetrieveVersion`,
+  `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`, `RetrieveUserPrivileges`, `ExecuteFetch`,
   `ExecuteMultiple`, `ExecuteTransaction`.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,

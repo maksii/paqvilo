@@ -78,11 +78,13 @@ const contractOf = (object, hint) => {
   if ('ManagedPropertyLogicalName' in object) return 'ManagedProperty';
   return null;
 };
+const CONSTANTS = new Set(['AttributeTypeName', 'DateTimeBehavior', 'FormatName']);
 // Contract hints for member objects that carry no @odata.type.
 const hintFor = (name) => {
   if (name === 'CascadeConfiguration') return 'CascadeConfiguration';
   if (name.endsWith('AssociatedMenuConfiguration')) return 'AssociatedMenuConfiguration';
   if (name === 'OptionSet') return 'OptionSetMetadata';
+  if (CONSTANTS.has(name)) return 'ConstantsBase';
   return undefined;
 };
 const typeAttribute = (type) =>
@@ -101,7 +103,7 @@ function orderedMembers(object, type) {
     return { level: chain.length, index: 0, ns: DATA_CONTRACTS[type]?.ns ?? '2011/Metadata' }; // unknown: last, SDK ignores
   };
   return Object.keys(object)
-    .filter((n) => n !== '@odata.type')
+    .filter((n) => n !== '@odata.type' && n !== 'ExtensionData')
     .map((name) => ({ name, ...place(name) }))
     .sort((a, b) => a.level - b.level || a.index - b.index || Number(a.name > b.name) - Number(a.name < b.name));
 }
@@ -119,10 +121,22 @@ const memberValue = (type, name, value) => {
   return typeof value === 'number' && names?.[value] !== undefined ? names[value] : value;
 };
 
+// State and status options are derived contracts; the Web API JSON names them only by their option set's type.
+const OPTION_TYPES = { State: 'StateOptionMetadata', Status: 'StatusOptionMetadata' };
+const optionsOf = (object) => {
+  const type = OPTION_TYPES[memberValue('OptionSetMetadata', 'OptionSetType', object.OptionSetType)];
+  return type && object.Options
+    ? object.Options.map((option) => ({ '@odata.type': `#Microsoft.Dynamics.CRM.${type}`, ...option }))
+    : object.Options;
+};
+
 function childrenXml(object, hint) {
   const type = contractOf(object, hint);
   return orderedMembers(object, type)
-    .map(({ name, ns }) => memberXml(name, memberValue(type, name, object[name]), PREFIX[ns]))
+    .map(({ name, ns }) => {
+      const value = name === 'Options' ? optionsOf(object) : object[name];
+      return memberXml(name, memberValue(type, name, value), PREFIX[ns]);
+    })
     .join('');
 }
 
@@ -146,8 +160,8 @@ function itemXml(name, item) {
     return `<${elementPrefix(element)}:${element} i:nil="true"/>`;
   }
   if (typeof item !== 'object') {
-    const scalar = typeof item === 'boolean' ? 'boolean' : 'string';
-    return `<c:${scalar}>${esc(item)}</c:${scalar}>`;
+    const scalar = { boolean: 'boolean', number: 'int' }[typeof item] ?? 'string';
+    return `<f:${scalar}>${esc(item)}</f:${scalar}>`;
   }
   const type = typeOf(item);
   const element = ITEM_ELEMENT[name] ?? type ?? 'Item';
