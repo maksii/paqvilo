@@ -1,7 +1,8 @@
-// @test-kind contract: Mirage's loopback listeners leave closing an idle connection to the client and to close(); a timed close resets the request a client writes on that pooled connection after a busy stretch. No native behaviour is claimed.
+// @test-kind contract: Mirage's loopback listeners and the setup server leave closing an idle connection to the client and to close(); a timed close resets the request a client writes on that pooled connection after a busy stretch. No native behaviour is claimed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { startSetupServer } from '../../lense/setup/server.mjs';
 import { startIdentityProvider } from '../lib/identity-provider.mjs';
 import { createSharePointFixtureServer } from '../lib/sharepoint-contract.mjs';
 import { startAzuriteFake } from '../testing/azurite-fake.mjs';
@@ -41,6 +42,13 @@ test('the standalone runtime keeps idle connections on its main and administrati
   const sim = await startDryRunSimulator(t, root, { runtime: { kind: 'model-driven' } });
   assert.notEqual(new URL(sim.adminOrigin).port, new URL(sim.url).port);
   for (const origin of [sim.url, sim.adminOrigin]) await assertKeepsIdleConnections(`${origin}/_sim/`);
+});
+
+test('the setup server keeps idle connections, so a save is not sent on a connection it is closing', async (t) => {
+  const directory = await makeFixtureDirectory(t, 'idle-connections-setup-');
+  const setup = await startSetupServer({ directory, processEnv: {} });
+  ownedFixture(t).add(() => setup.close());
+  await assertKeepsIdleConnections(setup.url);
 });
 
 test('the identity provider, SharePoint fixture and Azurite fake listeners keep idle connections', async (t) => {

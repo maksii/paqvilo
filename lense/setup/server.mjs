@@ -15,6 +15,7 @@ import {
 } from './preview.mjs';
 import path from 'node:path';
 import { paqviloCommand, paqviloPrefix } from '../command-hint.mjs';
+import { keepIdleConnections } from '../../mirage/lib/idle-connections.mjs';
 import { CONTENT_REQUEST_HEADER } from '../../mirage/lib/loopback-url.mjs';
 
 /** `count` local ports from 8787 upward that are free on this computer and not in `taken`, so addresses stay readable. */
@@ -424,15 +425,17 @@ export async function createSetupHandler(options = {}) {
 export async function startSetupServer({ port = 0, ...options } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw setupError('Setup port must be 0–65535.');
   const handler = await createSetupHandler(options);
-  const server = http.createServer((req, res) => {
-    handler(req, res)
-      .then((handled) => {
-        if (!handled) respond(res, 404, { error: { message: 'Open /_setup/.' } });
-      })
-      .catch(() => {
-        if (!res.headersSent) respond(res, 500, { error: { message: 'Setup request failed.' } });
-      });
-  });
+  const server = keepIdleConnections(
+    http.createServer((req, res) => {
+      handler(req, res)
+        .then((handled) => {
+          if (!handled) respond(res, 404, { error: { message: 'Open /_setup/.' } });
+        })
+        .catch(() => {
+          if (!res.headersSent) respond(res, 500, { error: { message: 'Setup request failed.' } });
+        });
+    }),
+  );
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
