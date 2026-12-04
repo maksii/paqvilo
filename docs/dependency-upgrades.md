@@ -19,7 +19,7 @@ Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 | PCF examples             | pcf-scripts and pcf-start 1.51.1, TypeScript 5.9.3, ESLint 9.39.5             | `examples/project/components/pcf-*/package.json`                      |
 | PCF/solution MSBuild     | Microsoft.PowerApps.MSBuild.Pcf and .Solution 2.15.1                          | `*.pcfproj`, `*.cdsproj`                                              |
 | Plug-in examples         | `net462`; Microsoft.CrmSdk.CoreAssemblies 9.0.2.60, ReferenceAssemblies 1.0.3 | `*.csproj`                                                            |
-| CodeQL                   | bundle 2.27.4 of the pinned `codeql-action`, verified by archive digest       | `.github/workflows/security.yml`, `scripts/codeql.mjs`                |
+| CodeQL                   | bundle 2.27.5 of the pinned `codeql-action`, verified by archive digest       | `.github/workflows/security.yml`, `scripts/codeql.mjs`                |
 | Workflow linters         | actionlint 1.7.12, ShellCheck 0.11.0, verified by archive digest              | `scripts/check-workflows.mjs`                                         |
 
 GitHub Actions are pinned to full commit SHAs (the repository requires it). Dependabot (`.github/dependabot.yml`)
