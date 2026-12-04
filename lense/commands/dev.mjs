@@ -308,15 +308,23 @@ export function servedVersionLine(snapshot) {
   return `${what}: no branch or tag${scope} holds what the portal serves`;
 }
 
+/**
+ * The site id this session's Mirage reports (runtime.site). A Mirage session's siteName is a display name ("portal
+ * Mirage"); its runtime reports the catalogue site it was started for, or the project's portal without a catalogue.
+ */
+function sessionSiteId(cfg) {
+  if (!cfg.mirage) return cfg.siteName;
+  return cfg.configFile ? (cfg.catalogueSite ?? cfg.mirageSite) : cfg.mirageSession?.portal;
+}
+
 /** Which Mirage serves the target (cfg.mirageIdentity), and a note when it reports another site. */
 export function logServedBy(cfg, log = console.log) {
   if (!cfg.mirageIdentity) return;
   log(`served by   ${cfg.siteName} @ ${cfg.envName}: ${describeMirage(cfg.mirageIdentity)}`);
   const servedSite = cfg.mirageIdentity.runtime.site;
-  if (servedSite && cfg.siteName && servedSite !== cfg.siteName)
-    log(
-      `  note: the Mirage at ${cfg.origin} reports site ${printable(servedSite)}; this session's site is ${cfg.siteName}.`,
-    );
+  const site = sessionSiteId(cfg);
+  if (servedSite && site && servedSite !== site)
+    log(`  note: the Mirage at ${cfg.origin} reports site ${printable(servedSite)}; this session's site is ${site}.`);
 }
 
 export function printSummary(session, log = console.log) {

@@ -8,7 +8,7 @@ agents also follow [AGENTS.md](AGENTS.md).
 
 | Tool          | Version                                                               | Pinned in                                                |
 | ------------- | --------------------------------------------------------------------- | -------------------------------------------------------- |
-| Node.js       | 26.13.1 (`engines`: `^26.13.1`)                                       | `.node-version`, `package.json`                          |
+| Node.js       | 26.13.1                                                               | `.node-version`, `package.json`                          |
 | npm           | 12.2.2                                                                | `packageManager`                                         |
 | .NET SDK      | 11.0.100, or a later 11.0.1xx patch (`rollForward: latestPatch`)      | `global.json`                                            |
 | Python        | 3.15 (Mirage TLS tests and the Python SDK gate)                       | `mirage/test-sdk/python-dataverse/requirements.lock.txt` |
