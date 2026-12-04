@@ -5,7 +5,7 @@
     "paqvilo/dataverse": [
       "DataverseClient", "connectedClient", "loadConnection", "publicConnection",
       "registerApplication", "connectExistingApplication", "saveProtectedState", "loadProtectedState",
-      "readPowerPagesSites", "readPowerPagesSite", "setPowerPagesSiteVisibility",
+      "readPowerPagesSites", "readPowerPagesSite", "readPowerPagesEdge", "setPowerPagesSiteVisibility",
       "readManifest", "validateManifest", "compileManifest", "planManifest", "applyManifest",
       "publishManifest", "checkKeys", "exportSolution", "completeLookupAuditing", "scopeSolutionRoots",
       "readCatalogue", "validateCatalogue", "planData", "applyData", "compareData", "runDataQueries", "retrieveFetchXml"
@@ -29,7 +29,7 @@
       "resolveSolutionRoots"
     ],
     "paqvilo/mirage/code-apps": ["createCodeAppSdkExecutor"],
-    "paqvilo/mirage/code-apps/vite": ["codeApps"],
+    "paqvilo/mirage/code-apps/vite": ["codeApps", "quietDependencySourcemaps"],
     "paqvilo/mirage/code-apps/client": ["configure", "getStatus", "getContext", "getToken", "dataClient"],
     "paqvilo/mirage/lib/code-apps-client.js": ["configure", "getStatus", "getContext", "getToken", "dataClient"],
     "paqvilo/mirage/acceptance": [
@@ -61,7 +61,18 @@
       "resolveRichTextMode",
       "settleHostModal",
       "editRichText",
-      "assertRichText"
+      "assertRichText",
+      "captureLaunchOptions",
+      "windowsLaunchOptions",
+      "BROWSER_HANG_GUARD_MS",
+      "CHROMIUM_DISABLED_FEATURES",
+      "CHROMIUM_DEFAULT_DISABLED_FEATURES",
+      "implementationSourceFingerprint",
+      "cachedImplementationSourceFingerprint",
+      "observeBrowserPolicyDiagnostics",
+      "extractManagedRichTextControls",
+      "findRichTextResource",
+      "validateRichTextConfiguration"
     ],
     "paqvilo/mirage/testing": [
       "createPersonaSession", "createPersonaBrowserContext",
@@ -74,14 +85,30 @@
       "replayParityDirectory", "replayParityCases", "buildParityCases", "validateParityCases", "loadParityCases",
       "diffParityOutput",
       "signInContext",
-      "signInHeaders"
+      "signInHeaders",
+      "compareVerificationWitnesses",
+      "captureCanvasDraftInputContract",
+      "captureCodeAppContextContract",
+      "captureCodeAppContextCacheContract",
+      "captureModelDrivenContract",
+      "captureModelDrivenControlContract",
+      "captureModelDrivenDirtyContract",
+      "captureModelDrivenPresentationContract",
+      "capturePowerPagesClientContract",
+      "capturePowerPagesControlContract",
+      "captureWebApiInputContract",
+      "webApiInputContractCases",
+      "webApiScalarReaderCases"
     ],
     "paqvilo/lense": [
       "loadCatalogue",
       "loadConfig",
       "loadDevTargets",
       "resolveCatalogue",
-      "resolveMirageConfig"
+      "resolveMirageConfig",
+      "analyzeProject",
+      "analysisRules",
+      "analysisCapabilities"
     ],
     "paqvilo/mirage/packs": [
       "validatePersonaCatalog", "mergePersonaCatalogs",

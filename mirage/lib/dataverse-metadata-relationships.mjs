@@ -11,19 +11,22 @@
 //   global bind:  fields[attr].globalOptionSet = name and fields[attr].columnMetadata.optionSet = { isGlobal: true, name }
 //   status/state: fields[attr].statuses / fields[attr].states (unchanged)
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
-import { privilegeDeniedError } from './dataverse-security.mjs';
+import { grantTablePrivileges, privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
 import { relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
 import { metadataComponentId } from './dataverse-metadata.mjs';
+import { cascadeAction } from './relationship-cascade.mjs';
+import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
+import { pickLabel } from './solution-xml.mjs';
 import { SCHEMA_NAME, schemaNameError } from './dataverse-metadata-tables.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
 const LCID = 1033; // assumed language code for labels without a LanguageCode
-const LIST_KEY = { picklist: 'options', status: 'statuses', state: 'states' };
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const bad = (message) => new DataError(message, 400, 'InvalidRequest');
@@ -65,6 +68,20 @@ export function logMetadataChange(api, op, kind, logical, name = null) {
   }
   const at = new Date(api.clock?.() ?? Date.now()).toISOString();
   log.push({ seq: (log.at(-1)?.seq ?? 0) + 1, at, op, kind, logical, name });
+  if (op === 'delete') leaveSolutions(api, [{ kind, logical, name }]);
+}
+
+// Deleted components leave the solutions they were in.
+export function leaveSolutions(api, entries) {
+  const { tables, dataverse } = api.store.state;
+  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api))));
+  const members = dataverse?.solutionComponents ?? {};
+  for (const [solution, list] of Object.entries(members))
+    members[solution] = list.filter(
+      (item) => SOLUTION_COMPONENT_TYPE[item.kind] === undefined || !gone.has(componentObjectId(item, orgId(api))),
+    );
+  const rows = tables?.solutioncomponent ?? [];
+  for (let at = rows.length - 1; at >= 0; at -= 1) if (gone.has(lower(rows[at].objectid))) rows.splice(at, 1);
 }
 
 // Managed layer stacks. state.dataverse.managedLayers is keyed by the component's
@@ -105,14 +122,16 @@ export function assertNotManaged(api, kind, logical, name, label) {
       key: 'EntityKey',
       optionset: 'OptionSet',
     }[kind] ?? kind;
-  // InvalidDeleteOnProtectedComponent; the HTTP status and the solution name in the text are guesses.
-  throw new DataError(
+  throw managedDeletion(noun, label, solution);
+}
+// InvalidDeleteOnProtectedComponent; the HTTP status and the solution name in the text are guesses.
+const managedDeletion = (noun, label, solution) =>
+  new DataError(
     `You cannot delete ${noun} ${label}. Deletion cannot be performed when ${noun} is managed (solution ${solution}).`,
     400,
     'ManagedComponentModification',
     { innerCode: '0x8004F013' },
   );
-}
 
 // True when an unmanaged customization sits on top of the managed stack: the import kept an existing definition (activeOnTop),
 // or a metadata change came after the layer's last managed write (seq).
@@ -220,6 +239,7 @@ export function solutionRowOf(store, uniquename, { create = false } = {}) {
     row = {
       solutionid: uniquename === DEFAULT_SOLUTION ? DEFAULT_SOLUTION_ID : randomUUID(),
       uniquename,
+      isvisible: true,
       friendlyname: uniquename === DEFAULT_SOLUTION ? 'Default Solution' : uniquename,
       version: '1.0',
       ismanaged: false,
@@ -323,11 +343,16 @@ export function requireMetadataPrivilege(api, c, privilege, entity) {
 }
 
 // Label blocks: the default-language text, and labels keyed by LanguageCode (the shape optionOf reads).
+const localizedOf = (block) => {
+  const labels = block?.LocalizedLabels ?? [];
+  if (!Array.isArray(labels)) throw bad('LocalizedLabels must be a collection of labels.');
+  return labels;
+};
 const textOf = (block) =>
-  block?.UserLocalizedLabel?.Label ?? block?.LocalizedLabels?.find((l) => l?.Label != null)?.Label ?? null;
+  block?.UserLocalizedLabel?.Label ?? localizedOf(block).find((l) => l?.Label != null)?.Label ?? null;
 const labelsOf = (block) =>
   Object.fromEntries(
-    (block?.LocalizedLabels ?? [])
+    localizedOf(block)
       .filter((l) => l?.Label != null)
       .map((l) => [String(l.LanguageCode ?? LCID), String(l.Label)]),
   );
@@ -340,9 +365,8 @@ const mergeLabelsHeader = (c) =>
 
 function tableOf(api, name) {
   const logical = lower(requiredText(name, 'Table logical name'));
-  const table = mappings(api)[logical];
-  if (!table) throw missing(`Table ${logical}`);
-  return table;
+  if (!Object.hasOwn(mappings(api), logical)) throw missing(`Table ${logical}`);
+  return mappings(api)[logical];
 }
 
 // Only tables this API created are changed here; seeded and Solution tables keep their mappings.
@@ -416,9 +440,34 @@ function lookupField(lookup, targets, dataverseType) {
   };
 }
 
+// A parental relationship: any one of Assign, Delete, Reparent, Share or Unshare cascades. Learn "Microsoft Dataverse table
+// relationships" (Parental table relationships): "any 1:N table relationship where one of the cascading options in the
+// Parental column ... is true" (Cascade All, Active or User-owned; Delete: Cascade All), and no new relationship may
+// have such an action when its related table is already related through one. The hosted probe covers only a second
+// relationship with every action Cascade; a single cascading action follows Learn.
+const PARENTAL_ACTIONS = ['assign', 'delete', 'reparent', 'share', 'unshare'];
+const CASCADING = new Set(['Cascade', 'Active', 'UserOwned']);
+const parental = (cascade) => PARENTAL_ACTIONS.some((action) => CASCADING.has(cascadeAction(cascade, action)));
+
+// A table has one parental relationship: a second one through another lookup is refused (native, hosted probe 2026-11-26:
+// 400 0x80047007 MultipleParentsNotSupported with this text, naming the existing parent table by its MetadataId). The
+// lookups of one polymorphic or customer column are one relationship each and may all be parental (Learn).
+function assertSingleParent(api, referencingLogical, referencedLogical, lookupName, cascade) {
+  if (!parental(cascade)) return;
+  for (const [parent, references] of api.store.referencesByTable({ admin: true }))
+    for (const reference of references)
+      if (reference.entity === referencingLogical && reference.column !== lookupName && parental(reference.cascade))
+        throw new DataError(
+          `Entity: ${referencingLogical} is parented to Entity with id: ${metadataComponentId(orgId(api), 'entity', parent)} and name ${parent}. Cannot create another parental relation with Entity: ${referencedLogical}`,
+          400,
+          'MultipleParentsNotSupported',
+          { innerCode: '0x80047007' },
+        );
+}
+
 // Validates one 1:N relationship and returns the plan. Nothing is written here. The lookup lands on the referencing table,
 // so that table must be writable; the referenced table may be any table.
-function planOneToMany(api, body, { lookupName, referencingNav }) {
+function planOneToMany(api, body, { lookupName, referencingNav, extend = false }) {
   const schemaName = requiredText(body.SchemaName, 'SchemaName');
   const referencedLogical = lower(requiredText(body.ReferencedEntity, 'ReferencedEntity'));
   const referencingLogical = lower(requiredText(body.ReferencingEntity, 'ReferencingEntity'));
@@ -430,9 +479,10 @@ function planOneToMany(api, body, { lookupName, referencingNav }) {
   const referencedAttribute = lower(body.ReferencedAttribute ?? referenced.idColumn); // assumed default: the key
   const referencedNav = identifierOf(body.ReferencedEntityNavigationPropertyName ?? schemaName, 'Navigation property');
   if (entriesOf(api, schemaName).length) throw bad(`A relationship named ${schemaName} already exists.`);
+  assertSingleParent(api, referencingLogical, referencedLogical, lookupName, cascade ?? body.CascadeConfiguration);
   if (!hasField(referenced, referencedAttribute))
     throw missing(`Attribute ${referencedLogical}.${referencedAttribute}`);
-  if (hasField(referencing, lookupName)) throw bad(`${referencingLogical}.${lookupName} already exists.`);
+  if (!extend && hasField(referencing, lookupName)) throw bad(`${referencingLogical}.${lookupName} already exists.`);
   if (navTaken(api, referenced, referencedNav))
     throw bad(`${referencedLogical} already has navigation ${referencedNav}.`);
   if (navTaken(api, referencing, referencingNav))
@@ -514,18 +564,24 @@ function writeOneToMany(api, plan, field) {
   logMetadataChange(api, 'add', 'relationship', plan.referencingLogical, plan.schemaName);
 }
 
-export function createOneToMany(api, body) {
+// extend: an imported relationship of a polymorphic lookup adds its table to the column an earlier one created.
+export function createOneToMany(api, body, { extend = false } = {}) {
   const lookupName = lookupNameOf(body.Lookup);
   const plan = planOneToMany(api, body, {
     lookupName,
     referencingNav: identifierOf(body.ReferencingEntityNavigationPropertyName ?? lookupName, 'Navigation property'),
+    extend,
   });
-  writeOneToMany(api, plan, lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
+  writeOneToMany(api, plan, extend ? null : lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
+  if (extend) {
+    const field = mappings(api)[plan.referencingLogical].fields[lookupName];
+    if (!field.targets.includes(plan.referencedLogical)) field.targets.push(plan.referencedLogical);
+  }
   return plan.schemaName;
 }
 
 // A lookup whose targets are the referenced tables of one-to-many relationships; the first relationship creates the column.
-function createPolymorphic(api, body) {
+function createPolymorphic(api, body, type = 'lookup') {
   const pairs = body.OneToManyRelationships ?? [];
   if (!Array.isArray(pairs) || !pairs.length)
     throw bad('A multi-table lookup needs at least one OneToManyRelationships entry.');
@@ -549,7 +605,7 @@ function createPolymorphic(api, body) {
     throw bad('The relationships must have distinct schema names.');
   if (new Set(plans.map((p) => p.referencingNav)).size !== plans.length)
     throw bad('The relationships must have distinct navigation names.');
-  writeOneToMany(api, first, lookupField(body.Lookup, targets, 'customer'));
+  writeOneToMany(api, first, lookupField(body.Lookup, targets, type));
   for (const plan of plans.slice(1)) writeOneToMany(api, plan, null);
   return {
     RelationshipIds: plans.map((plan) => relationshipId(api, plan.schemaName)),
@@ -560,7 +616,7 @@ function createPolymorphic(api, body) {
 function createCustomerRelationships(api, body) {
   if ((body.OneToManyRelationships ?? []).length !== 2)
     throw bad('CreateCustomerRelationships needs exactly two OneToManyRelationships.');
-  return createPolymorphic(api, body);
+  return createPolymorphic(api, body, 'customer');
 }
 
 export function createManyToMany(api, body) {
@@ -605,6 +661,8 @@ export function createManyToMany(api, body) {
     relationships: {},
   };
   api.store.state.tables[intersect] ??= [];
+  // The intersect table's privileges, as a Solution-defined N:N gets them when the security tables are seeded.
+  grantTablePrivileges(api.store, orgId(api), intersect);
   let relationships1 = e1.relationships;
   if (relationships1 == null) {
     relationships1 = {};
@@ -642,13 +700,14 @@ export function createManyToMany(api, body) {
   return schemaName;
 }
 
-// Key of a PUT or DELETE: the MetadataId the create response named.
+// Key of a PUT or DELETE: the MetadataId the create response named, or the SchemaName alternate key (SchemaName='x').
 function schemaByKey(api, key) {
-  const wanted = lower(key);
+  const named = /^SchemaName=['"]?([^'"]+)['"]?$/i.exec(String(key ?? ''))?.[1];
+  const wanted = lower(named ?? key);
   for (const [logical, table] of Object.entries(mappings(api))) {
     for (const [nav, rel] of Object.entries(table.relationships ?? {})) {
       const schema = schemaOf(logical, nav, rel);
-      if (lower(relationshipId(api, schema)) === wanted) return schema;
+      if (lower(named ? schema : relationshipId(api, schema)) === wanted) return schema;
     }
   }
   throw missing(`Relationship ${key}`);
@@ -680,6 +739,7 @@ export function dropRelationship(api, schema) {
   for (const { logical, nav } of hits) delete mappings(api)[logical].relationships[nav];
   logMetadataChange(api, 'delete', 'relationship', primaryHit(hits).logical, schema);
   if (intersect) {
+    revokeTablePrivileges(api.store, orgId(api), intersect);
     delete mappings(api)[intersect];
     delete api.store.state.tables?.[intersect];
     logMetadataChange(api, 'delete', 'entity', intersect);
@@ -725,11 +785,49 @@ function findSet(api, name) {
   return Object.values(globalSets(api)).find((set) => lower(set.name) === wanted) ?? null;
 }
 
+const schemaOfApi = (api) => (typeof api.schema === 'function' ? api.schema() : api.schema);
+// The declared choices deleted here, by lower-case name: their source still holds them.
+const deletedChoices = (api) => api.store.state.dataverse?.deletedChoices ?? [];
+
+/** The global choices the standard catalogue and the Solution sources declare, by lower-case name. */
+export function declaredSets(api) {
+  const sets = new Map(
+    [standardGlobalOptionSets(), schemaOfApi(api)?.optionSets ?? {}]
+      .flatMap((sets) => Object.values(sets))
+      .map((set) => [lower(set.name), set]),
+  );
+  for (const name of deletedChoices(api)) sets.delete(name);
+  return sets;
+}
+
+/** Whether a file belongs to a Solution source: a file of its folder, or of its zip (path!/name). */
+export const inSource = (file, layer) =>
+  String(file).startsWith(layer.dir) && ['', '/', '\\', '!'].includes(String(file).charAt(layer.dir.length));
+
+// The global choice a write changes. The first change to a declared one starts from the list it has, as the organization's own
+// copy (edited), which the choice and every column bound to it are served from (column-options.mjs withEditedOptions).
+function writableSet(api, name) {
+  const stored = findSet(api, name);
+  const declared = declaredSets(api).get(lower(name));
+  if (!declared || stored?.edited) return stored;
+  if (declared.type && declared.type !== 'picklist') throw bad(`${declared.name} is not a picklist choice.`);
+  if (stored) delete globalSets(api)[stored.name];
+  const { source, sources, states, statuses, ...facts } = structuredClone(declared); // NOSONAR: the rest is the choice itself
+  const copy = {
+    ...facts,
+    options: copyOptions(facts, 'options'),
+    ...(stored?.managedLayer ? { managedLayer: true } : {}),
+    edited: true,
+  };
+  globalSets(api)[declared.name] = copy;
+  return copy;
+}
+
 function setByKey(api, key) {
   const named = /^Name=['"]?([^'"]+)['"]?$/i.exec(String(key ?? ''));
-  const set = named
-    ? findSet(api, named[1])
-    : Object.values(globalSets(api)).find((s) => lower(globalId(api, s.name)) === lower(key));
+  const names = [...Object.keys(globalSets(api)), ...[...declaredSets(api).values()].map((set) => set.name)];
+  const name = named ? named[1] : names.find((item) => lower(globalId(api, item)) === lower(key));
+  const set = name && writableSet(api, name);
   if (!set) throw missing(`Global option set ${key}`);
   return set;
 }
@@ -748,23 +846,46 @@ export function boundFields(api, setName) {
   );
 }
 
-export function createGlobalSet(api, body) {
+// The Solution and standard columns bound to a global set: their definition is not on the mapping.
+const declaredFields = (api, setName) =>
+  Object.keys(mappings(api)).flatMap((logical) =>
+    Object.entries(api.store.platformFields?.(logical) ?? {})
+      .filter(([, field]) => field.optionSetType === 'global' && lower(field.optionSetName) === lower(setName))
+      .map(([attr]) => [logical, attr]),
+  );
+
+/** Every [table, column] bound to a global choice, whatever defines the column. */
+export const choiceColumns = (api, setName) =>
+  [
+    ...new Map(
+      [...boundFields(api, setName), ...declaredFields(api, setName)].map((column) => [column.join('.'), column]),
+    ),
+  ].map(([, column]) => column);
+
+// imported: a Solution import keeps the name its source gives a set.
+export function createGlobalSet(api, body, { imported = false } = {}) {
   const name = requiredText(body.Name, 'Name');
-  // A standard global option set (the standard file) is taken too, by name, whatever the case.
-  const standard = Object.keys(standardGlobalOptionSets()).some((set) => lower(set) === lower(name));
-  if (findSet(api, name) || standard) throw bad(`A global option set named ${name} already exists.`);
+  // A choice that the standard catalogue or a Solution source declares is taken too, by name, whatever the case. An import
+  // brings its own definition of a Solution's choice.
+  const taken = imported ? Object.keys(standardGlobalOptionSets()) : [...declaredSets(api).keys()];
+  if (findSet(api, name) || taken.some((set) => lower(set) === lower(name)))
+    throw bad(`A global option set named ${name} already exists.`);
+  if (!imported && !SCHEMA_NAME.test(name)) throw schemaNameError(name, 'OptionSet');
   if (body.OptionSetType !== undefined && lower(body.OptionSetType) !== 'picklist') {
     throw bad('Only Picklist global option sets are supported.');
   }
-  const options = [];
-  for (const item of body.Options ?? []) options.push(optionFrom(item, assignValue(options, item.Value)));
+  const options = optionsFrom(body.Options ?? []);
+  const replaces = deletedChoices(api).includes(lower(name)); // a deleted choice its source still declares
   globalSets(api)[name] = {
     name,
     type: 'picklist',
     displayLabels: labelsOf(body.DisplayName),
     descriptionLabels: labelsOf(body.Description),
     options,
+    ...(replaces ? { edited: true } : {}),
   };
+  if (replaces)
+    api.store.state.dataverse.deletedChoices = deletedChoices(api).filter((deleted) => deleted !== lower(name));
   logMetadataChange(api, 'add', 'optionset', name);
   return globalId(api, name);
 }
@@ -783,12 +904,29 @@ function updateGlobalSet(api, c, key) {
   return { status: 204 };
 }
 
+// Refusals: CannotDeleteOptionSet, InvalidDeleteOnProtectedComponent and CannotDeleteInUseComponent of Learn's web service
+// error codes. That a system choice is refused with the first one is inferred from its text.
 function deleteGlobalSet(api, key) {
-  const set = setByKey(api, key);
-  assertNotManaged(api, 'optionset', set.name, null, set.name);
-  const users = boundFields(api, set.name).map(([logical, attr]) => `${logical}.${attr}`);
-  if (users.length) throw bad(`Global option set ${set.name} is used by ${users.join(', ')}.`);
-  dropGlobalSet(api, set.name);
+  const { name } = setByKey(api, key);
+  const refuse = (message, innerCode) => new DataError(message, 400, 'InvalidRequest', { innerCode });
+  if (Object.values(standardGlobalOptionSets()).some((set) => lower(set.name) === lower(name)))
+    throw refuse('The selected OptionSet cannot be deleted', '0x80048404');
+  assertNotManaged(api, 'optionset', name, null, name);
+  const declared = declaredSets(api).get(lower(name));
+  const owner = (schemaOfApi(api)?.layers ?? []).find(
+    (layer) =>
+      String(layer.managed) === '1' &&
+      (declared?.sources ?? [declared?.source]).some((file) => file && inSource(file, layer)),
+  );
+  if (owner) throw managedDeletion('OptionSet', name, owner.solution);
+  const users = choiceColumns(api, name);
+  if (users.length)
+    throw refuse(
+      `The OptionSet(${globalId(api, name)}) component cannot be deleted because it is referenced by ${users.length} other components. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest.`,
+      '0x8004F01F',
+    );
+  dropGlobalSet(api, name);
+  if (declared) api.store.state.dataverse.deletedChoices = [...deletedChoices(api), lower(name)];
   return { status: 204 };
 }
 
@@ -799,7 +937,7 @@ export function dropGlobalSet(api, name) {
 }
 
 // Option values: a requested value must be unused; a null value takes the next value after the list's highest.
-export function assignValue(list, requested) {
+function assignValue(list, requested) {
   if (requested == null) return Math.max(FIRST_VALUE - 1, ...list.map((o) => o.value)) + 1;
   const value = Number(requested);
   if (!Number.isInteger(value)) throw bad('Value must be an integer.');
@@ -819,35 +957,163 @@ export function optionFrom(item, value, extra = {}) {
   };
 }
 
+/** The option list of a create body: each item's value must be free, and a missing one takes the next value. */
+export function optionsFrom(items) {
+  const options = [];
+  if (!Array.isArray(items) || items.some((item) => item === null || typeof item !== 'object'))
+    throw bad('Options must be a collection of options.');
+  for (const item of items) options.push(optionFrom(item, assignValue(options, item.Value)));
+  return options;
+}
+
 // The option list a choice action edits: a global set, or a local column (picklist, status or state).
 function choiceHolder(api, body, types) {
   if (body.OptionSetName && types.includes('picklist')) {
-    const set = findSet(api, body.OptionSetName);
+    const set = writableSet(api, body.OptionSetName);
     if (!set) throw missing(`Global option set ${body.OptionSetName}`);
-    return { holder: set, key: 'options', users: boundFields(api, set.name) };
+    return { holder: set, key: 'options', users: choiceColumns(api, set.name) };
   }
   const logical = lower(requiredText(body.EntityLogicalName, 'EntityLogicalName'));
   const table = tableOf(api, logical);
   const attr = lower(requiredText(body.AttributeLogicalName, 'AttributeLogicalName'));
-  const field = table.fields?.[attr];
+  const own = Object.hasOwn(table.fields ?? {}, attr) ? table.fields[attr] : undefined;
+  const field = servedField(api, logical, attr);
   if (!field) throw missing(`Attribute ${logical}.${attr}`);
   const type = lower(field.dataverseType);
   if (!types.includes(type)) throw bad(`${attr} is not a ${types.join(' or ')} column.`);
   const users = [[logical, attr]];
-  const optionSet = field.columnMetadata?.optionSet;
-  if (optionSet?.isGlobal) throw bad(`${attr} uses a global choice; change it with OptionSetName.`);
-  if (type === 'picklist' && optionSet) return { holder: optionSet, key: 'options', users };
-  return {
-    holder: field,
-    key: type !== 'picklist' && Array.isArray(field[LIST_KEY[type]]) ? LIST_KEY[type] : 'options',
-    users,
-  };
+  if (boundSetOf(field) || field.optionSetType === 'global')
+    throw bad(`${attr} uses a global choice; change it with OptionSetName.`);
+  if (isCreatedColumn(own) && own.columnMetadata.optionSet)
+    return { holder: own.columnMetadata.optionSet, key: 'options', users };
+  return { holder: editedOptionsOf(api, logical, attr, field, OPTION_LIST[type]), key: OPTION_LIST[type], users };
+}
+
+// The definition the organization serves: a Solution or standard column keeps its options there, not on the mapping.
+function servedField(api, logical, attr) {
+  const own = mappings(api)[logical]?.fields ?? {};
+  const served = api.store.platformFields?.(logical) ?? {};
+  return [served, own].find((fields) => Object.hasOwn(fields, attr))?.[attr];
+}
+
+// A column the metadata API created carries this origin pair; its definition is the API's to change.
+const isCreatedColumn = (field) =>
+  field?.columnMetadata?.isManaged === false && field.columnMetadata.isCustomizable === true;
+
+// The edited option list of a column whose definition comes from a Solution, the standard tables or the table itself
+// (status and status reason): the first edit starts from the list the column has.
+function editedOptionsOf(api, logical, attr, field, key) {
+  const { state } = api.store;
+  state.dataverse ??= {};
+  state.dataverse.editedOptions ??= {};
+  const table = (state.dataverse.editedOptions[logical] ??= {});
+  table[attr] ??= { [key]: copyOptions(field, key) };
+  return table[attr];
+}
+
+// The definitions that hold a copy of an edited list: the stored column of an API-created one, the mapping otherwise.
+function applyChoice(api, logical, attr) {
+  const { state } = api.store;
+  const table = mappings(api)[logical];
+  const field = table.fields?.[attr];
+  if (isCreatedColumn(field)) {
+    const bucket = state.dataverse?.customColumns?.[logical];
+    if (bucket?.[attr]) bucket[attr] = structuredClone(field);
+    return;
+  }
+  const edit = state.dataverse.editedOptions[logical][attr];
+  table.editedOptions = { ...table.editedOptions, [attr]: structuredClone(edit) };
+  for (const [key, list] of Object.entries(edit))
+    if (Array.isArray(field?.[key])) table.fields[attr] = { ...field, [key]: structuredClone(list) };
+  if (attr === 'statecode') applyStateDefaults(table, edit.states);
 }
 
 // The change log entry for an option action: the global set, or the local column the action edits.
 function logChoice(api, body) {
   if (body.OptionSetName) logMetadataChange(api, 'change', 'optionset', findSet(api, body.OptionSetName).name);
-  else logMetadataChange(api, 'change', 'attribute', lower(body.EntityLogicalName), lower(body.AttributeLogicalName));
+  else {
+    const logical = lower(body.EntityLogicalName).trim();
+    const attr = lower(body.AttributeLogicalName).trim();
+    applyChoice(api, logical, attr);
+    logMetadataChange(api, 'change', 'attribute', logical, attr);
+  }
+}
+
+// ---- Options a solution import brings to a choice that exists. The managed layer keeps its options, and the layer record the
+// list the choice had before its first layer (base): removing a layer takes back what nothing below it has.
+const LIST_TYPES = ['picklist', 'multiselectpicklist', 'status', 'state'];
+const choiceBody = ({ kind, logical, name }) =>
+  kind === 'optionset' ? { OptionSetName: logical } : { EntityLogicalName: logical, AttributeLogicalName: name };
+
+/** The options of a choice, status or status reason column with a list of its own, else null. */
+export function localOptions(api, logical, name) {
+  const own = lower(mappings(api)[logical]?.fields?.[name]?.dataverseType);
+  if (own && !LIST_TYPES.includes(own)) return null;
+  const field = servedField(api, logical, name);
+  const type = lower(field?.dataverseType);
+  if (!LIST_TYPES.includes(type) || boundSetOf(field) || field.optionSetType === 'global') return null;
+  return copyOptions(withEditedOptions(mappings(api)[logical], name, field), OPTION_LIST[type]);
+}
+
+/**
+ * Brings an import's options to a choice: new ones are added, the ones it has are replaced only with replace, and none is
+ * deleted. before is the list it had, when the import has already replaced the column. Returns what the managed layer keeps.
+ */
+export function addImportedOptions(api, component, options, { before, replace }) {
+  const { logical } = component;
+  const pristine =
+    component.kind === 'optionset' && !findSet(api, logical)?.edited && declaredSets(api).has(lower(logical));
+  const body = choiceBody(component);
+  const { holder, key } = choiceHolder(api, body, LIST_TYPES);
+  const base = before ?? structuredClone(holder[key] ?? []);
+  const known = new Map(base.map((option) => [option.value, option]));
+  const own = options.map((option) =>
+    known.has(option.value) && !replace
+      ? known.get(option.value)
+      : { ...known.get(option.value), ...option, label: pickLabel(option.labels) ?? String(option.value) },
+  );
+  const values = new Set(own.map((option) => option.value));
+  const list = replace
+    ? [...own, ...base.filter((option) => !values.has(option.value))]
+    : [...base, ...own.filter((option) => !known.has(option.value))];
+  if (!isDeepStrictEqual(list, holder[key])) {
+    holder[key] = structuredClone(list);
+    logChoice(api, body);
+  } else if (pristine) delete globalSets(api)[holder.name];
+  else if (component.kind === 'attribute' && !mappings(api)[logical].editedOptions?.[component.name])
+    delete api.store.state.dataverse.editedOptions?.[logical]?.[component.name]; // nothing changed
+  return { base, options: structuredClone(own), pristine };
+}
+
+/** Takes the options of removed managed layers (gone) out of a choice, unless a layer that stays or the base has them. */
+export function takeBackOptions(api, layer, gone) {
+  const removed = new Map(gone.flatMap((entry) => entry.options ?? []).map((option) => [option.value, option]));
+  const { kind, logical, name } = layer;
+  const exists =
+    kind === 'optionset'
+      ? findSet(api, logical) || declaredSets(api).has(lower(logical))
+      : kind === 'attribute' && localOptions(api, logical, name);
+  if (!removed.size || !exists) return;
+  const customized = activeOnTop(api, layer);
+  if (layer.pristine && !layer.stack.length && !customized) {
+    delete globalSets(api)[findSet(api, logical)?.name]; // the choice is served from its source again
+    logMetadataChange(api, 'change', 'optionset', logical);
+    return;
+  }
+  const below = new Map(
+    [layer.base ?? [], ...layer.stack.map((entry) => entry.options ?? [])]
+      .flat()
+      .map((option) => [option.value, option]),
+  );
+  const body = choiceBody(layer);
+  const { holder, key } = choiceHolder(api, body, LIST_TYPES);
+  holder[key] = (holder[key] ?? [])
+    .filter((option) => !removed.has(option.value) || below.has(option.value))
+    .map((option) =>
+      isDeepStrictEqual(option, removed.get(option.value)) ? structuredClone(below.get(option.value)) : option,
+    );
+  logChoice(api, body);
+  if (!customized) layer.seq = lastMetadataSeq(api);
 }
 
 function findOption(list, value) {
@@ -948,7 +1214,7 @@ function updateState(api, c) {
   const { holder, key } = choiceHolder(api, body, ['state']);
   const option = findOption(holder[key] ?? [], body.Value);
   applyLabels(option, body, mergeLabelsHeader(c));
-  if (body.DefaultStatusCode != null) option.defaultStatusCode = Number(body.DefaultStatusCode);
+  if (body.DefaultStatusCode != null) option.defaultStatus = Number(body.DefaultStatusCode);
   logChoice(api, body);
   return { status: 204 };
 }
@@ -969,7 +1235,14 @@ export function metadataWriteRoutes(api) {
     if (!m || m[1].toLowerCase() !== set.toLowerCase()) return false;
     return (keyed ? m[2] !== undefined : m[2] === undefined) && (keyed ? ['PUT', 'DELETE'] : ['POST']).includes(method);
   };
-  const keyOf = (c) => decodeURIComponent(ROUTE.exec(pathOf(c))?.[2] ?? '');
+  const keyOf = (c) => {
+    const key = ROUTE.exec(pathOf(c))?.[2] ?? '';
+    try {
+      return decodeURIComponent(key);
+    } catch {
+      throw bad(`The key ${key} is not valid percent-encoded text.`);
+    }
+  };
   const run = (fn) => async (c) => runMetadataWrite(api, c, privilegeOf(c.method), fn);
   return [
     { match: is('RelationshipDefinitions', false), handle: run((c) => relationshipCreate(api, c)) },

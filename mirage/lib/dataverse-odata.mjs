@@ -3,6 +3,7 @@ import { DataError } from './data-error.mjs';
 import { dataverseReaderMessage } from './dataverse-reader-details.mjs';
 import { appendObservedDataverseErrorTemplate } from './dataverse-error-templates.mjs';
 import { annotationMatcher } from './webapi-handler.mjs';
+import { ROUTE_KEY } from './dataverse-url.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 
 export { annotationMatcher };
@@ -13,9 +14,7 @@ export const JSON_CONTENT_TYPE = 'application/json; odata.metadata=minimal';
 const SOAP_PATH = '/XRMServices/2011/Organization.svc/web';
 const DISCOVERY = /^\/api\/discovery\/v2\.0\/Instances(?:\((.*)\))?$/;
 const DATA_PATH = /^\/api\/data\/(v[\d.]+)(?:\/(.*))?$/;
-// Same key grammar as webapi-handler.mjs (not exported there).
-const KEY = "((?:'(?:[^']|'')*'|[^()'/])*)";
-const SEGMENT = new RegExp(String.raw`^([^()]+)(?:\(${KEY}\))?$`);
+const SEGMENT = new RegExp(String.raw`^([^()]+)(?:\(${ROUTE_KEY}\))?$`);
 const IDENT = /^[A-Za-z_]\w*$/;
 // Built-in names are capitalised; publisher-prefixed custom names (Pub_Fn) may contain underscores.
 const FUNCTION_NAME = /^(?:Microsoft\.Dynamics\.CRM\.)?[A-Z]\w*$/;
@@ -29,6 +28,8 @@ const METADATA_SEGMENTS = new Set([
   'OneToManyRelationships',
   'ManyToOneRelationships',
   'ManyToManyRelationships',
+  // A structural collection (SecurityPrivilegeMetadata), addressed as a property path: it takes no key or further segment.
+  'Privileges',
 ]);
 const GUID = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/i;
 const HEAD_ANNOTATIONS = ['@odata.context', '@odata.count', '@odata.etag', '@odata.type'];
@@ -185,6 +186,7 @@ function keyProblem(text) {
   };
   if (parts.length === 1) return result;
   if (!METADATA_SEGMENTS.has(second.name)) return unknown;
+  if (second.name === 'Privileges' && (second.args !== undefined || parts.length > 2)) return unknown;
   const segmentProblem = second.args === undefined ? null : keyProblem(second.args);
   if (segmentProblem) return invalid(segmentProblem);
   result.segment = second.name;
@@ -526,7 +528,8 @@ const XML_ATTRIBUTE = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 /**
  * Raw paging cookie: the pagingcookie attribute is percent-encoded twice, with lowercase escapes.
  * orderColumns ([{ name, last, first }], optional; orderColumn for one): the $orderby columns' values, in order, which
- * come before the id element, as the paging cookie carries them (data about the first and last record).
+ * come before the id element, as the paging cookie carries them (data about the first and last record). lastEmpty marks an
+ * empty text, which Dataverse never stores and the cookie otherwise writes like null.
  * A column whose name is not an XML name (a navigation path) is left out.
  */
 export function encodeSkipToken({
@@ -542,7 +545,10 @@ export function encodeSkipToken({
   const attribute = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => XML_ATTRIBUTE[ch]);
   const order = orderColumns
     .filter((column) => /^[A-Za-z_][\w.-]*$/.test(column.name) && column.name !== idColumn)
-    .map((column) => `<${column.name} last="${attribute(column.last)}" first="${attribute(column.first)}" />`)
+    .map(
+      (column) =>
+        `<${column.name} last="${attribute(column.last)}" first="${attribute(column.first)}"${column.lastEmpty ? ' lastempty="1"' : ''} />`,
+    )
     .join('');
   const inner = `<cookie page="${pageNumber - 1}"${count}>${order}<${idColumn} last="{${upperGuid(lastId)}}" first="{${upperGuid(firstId)}}" /></cookie>`;
   const paging = encodeURIComponent(encodeURIComponent(inner)).replace(
@@ -575,7 +581,9 @@ export function decodeSkipToken(text) {
   const inner = decode(decode(outer[2]) ?? '');
   const head = inner && /<cookie\s+page="\d+"([^>]*)>/.exec(inner);
   // The id element is the last one: the $orderby column elements (see encodeSkipToken) come before it.
-  const elements = head ? [...inner.matchAll(/<([\w.-]+)\s+last="([^"]*)"\s+first="([^"]*)"/g)] : [];
+  const elements = head
+    ? [...inner.matchAll(/<([\w.-]+)\s+last="([^"]*)"\s+first="([^"]*)"(?:\s+lastempty="(1)")?/g)]
+    : [];
   const element = elements.at(-1);
   if (!element) return null;
   const count = /countOfRecords="(\d+)"/.exec(head[1]);
@@ -589,7 +597,11 @@ export function decodeSkipToken(text) {
     idColumn: element[1],
     // The order-column values by name ({ name: last }); keysetPage resumes after them and the id.
     ...(elements.length > 1
-      ? { orderValues: Object.fromEntries(elements.slice(0, -1).map((item) => [item[1], xmlText(item[2])])) }
+      ? {
+          orderValues: Object.fromEntries(
+            elements.slice(0, -1).map((item) => [item[1], item[4] ? { empty: true } : xmlText(item[2])]),
+          ),
+        }
       : {}),
     ...(count ? { countOfRecords: Number(count[1]) } : {}),
   };
@@ -625,7 +637,13 @@ const API_ERRORS = {
   '0x80044330': ['DecimalValueOutOfRange', VALIDATION_PLUGIN],
   '0x8004431a': ['PicklistValueOutOfRange', VALIDATION_PLUGIN],
   '0x8004432f': ['IntegerValueOutOfRange', VALIDATION_PLUGIN],
+  // A sharepointdocument read with a regarding condition while the SharePoint integration is off (hosted session F7,
+  // dv-reads documents-by-regarding, runs a and b).
+  '0x80071017': ['SharePointS2SIsDisabled', 'Microsoft.Crm.ObjectModel.SharePointDocumentService'],
 };
+// Tables whose Retrieve and RetrieveMultiple a platform service plug-in answers instead of CustomBusinessEntityService
+// (hosted session F7, dv-reads documents-by-id: 404 0x80040217 raised by SharePointDocumentService).
+const TABLE_SERVICE_PLUGINS = { sharepointdocument: 'Microsoft.Crm.ObjectModel.SharePointDocumentService' };
 const ERROR_NAMESPACE = '6ba7b811-9dad-11d1-80b4-00c04fd430c8';
 // Stable generated step ids, so no real organization's step ids are reproduced.
 const validationStep = (method) =>
@@ -643,7 +661,10 @@ function platformAnnotations({ code, message, status, method, logical, requestId
   if (api && (method === 'POST' || method === 'GET')) {
     // A plug-in step is stable per operation; a service step is an org-specific id, so it is derived from the table and message.
     const step = validation ? validationStep('POST') : uuidV5(ERROR_NAMESPACE, `${logical ?? ''}:${message}`);
-    named('ApiExceptionSourceKey', `Plugin/${api[1]}`);
+    // A missing row names its table in the message only.
+    const table = logical ?? /^Entity '([a-z_][a-z0-9_]*)' With Id = /.exec(message)?.[1];
+    const plugin = api[1] === SERVICE_PLUGIN ? (TABLE_SERVICE_PLUGINS[table] ?? api[1]) : api[1];
+    named('ApiExceptionSourceKey', `Plugin/${plugin}`);
     named('ApiStepKey', step);
     named('ApiDepthKey', '1');
     named('ApiActivityIdKey', requestId);

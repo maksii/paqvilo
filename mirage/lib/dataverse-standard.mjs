@@ -307,7 +307,8 @@ export function customerAddressColumns(logical) {
 /** The navigation a standard table has under segment, when its other table exists in the store (read time; nothing is stored). */
 export function standardNavigation(store, logical, segment) {
   const exists = (name) => Boolean(store.state.mappings?.[name]);
-  return standardRelationshipsFor(logical, exists)[segment] ?? null;
+  const navigations = standardRelationshipsFor(logical, exists);
+  return Object.hasOwn(navigations, segment) ? navigations[segment] : null;
 }
 
 // Standard navigations per store mappings object and table, rebuilt when the number of mappings changes (tables are only added).

@@ -268,3 +268,12 @@ test('committed catalogues are byte-identical to the output of their generator s
     'data/stress-catalogue.json differs from prepare-stress-data.mjs output; run npm run stress:prepare',
   );
 });
+test('every scenario expectation names the stored record it is checked against', async () => {
+  for (const file of ['catalogue.json', 'stress-catalogue.json']) {
+    const { records, scenarios } = JSON.parse(await fs.readFile(new URL('../data/' + file, import.meta.url), 'utf8'));
+    const idOf = new Map(records.map((record) => [record.key, record.id]));
+    for (const { id, expected } of scenarios)
+      for (const expectation of expected)
+        assert.equal(expectation.id, idOf.get(expectation.target), `${file}: ${id} ${expectation.target}`);
+  }
+});

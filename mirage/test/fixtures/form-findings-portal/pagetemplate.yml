@@ -1,0 +1,9 @@
+- adx_pagetemplateid: new
+  adx_webtemplateid: new
+  adx_usewebsiteheaderandfooter: true
+- adx_pagetemplateid: stepped
+  adx_webtemplateid: stepped
+  adx_usewebsiteheaderandfooter: true
+- adx_pagetemplateid: wizard
+  adx_webtemplateid: wizard
+  adx_usewebsiteheaderandfooter: true

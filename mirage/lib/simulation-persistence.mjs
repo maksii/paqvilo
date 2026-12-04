@@ -91,7 +91,9 @@ const runtimeTables = new Set([
 ]);
 const metadataKeys = Object.freeze([
   'globalOptionSets',
+  'deletedChoices',
   'customColumns',
+  'editedOptions',
   'metadataLog',
   'solutionComponents',
   'managedLayers',
@@ -454,6 +456,15 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
       let state = initial;
       if (!memory) {
         await io.mkdir(path.dirname(runtimeFile), { recursive: true });
+        // Recovery rewrites the files its journal names: the state of a newer release is refused before it.
+        const pending = await fs.access(journalFile).then(
+          () => true,
+          () => false,
+        );
+        if (pending)
+          await readStateFile(runtimeFile, { sections: [] }).catch((error) => {
+            if (error.code === 'StateVersion') throw error;
+          });
         await recoverTransactionalFiles({ journalFile, files: allFiles, io, onReclaim: diagnostic });
         try {
           state = await readStateFile(runtimeFile);

@@ -32,7 +32,7 @@ import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { bridgeTargetInputs, multipleMessage } from './plugin-single-multiple.mjs';
 import { exactNumeric, stringifyExactJson } from './exact-numeric.mjs';
-import { isLoopbackUrl } from './loopback-url.mjs';
+import { CONTENT_REQUEST_HEADER, isLoopbackUrl } from './loopback-url.mjs';
 
 const WEBHOOK_CONTRACT = 8;
 const MAX_BODY = 256 * 1024; // above 256 KB four optional properties are removed and the size header is sent
@@ -71,11 +71,14 @@ export async function loopbackAddresses(text, lookup) {
  * Every request opens a connection of its own (Connection: close): a request written to a pooled connection that the
  * receiver's idle timeout is closing at that moment is reset without an answer, and a POST cannot be repeated safely, so a
  * web hook or connector call would fail although its receiver is up.
+ * Every request says that exported content may have caused it, so Mirage's administration refuses it (admin-origin.mjs);
+ * `administration: true` is for the toolkit's own calls to a Mirage it started.
  * `lookup` (default dns.promises.lookup) is injectable for tests. */
-export function loopbackFetch(url, { lookup = dns.promises.lookup, ...init } = {}) {
+export function loopbackFetch(url, { lookup = dns.promises.lookup, administration = false, ...init } = {}) {
   if (!isLoopbackUrl(url)) throw unavailable();
   const headers = new Headers(init.headers);
   headers.set('connection', 'close');
+  if (!administration) headers.set(CONTENT_REQUEST_HEADER, '1');
   const request = { ...init, headers };
   return loopbackAddresses(String(url), lookup).then((addresses) =>
     addresses ? fetchAtAddresses(url, request, addresses) : fetchRefusingRedirects(url, request),
@@ -513,7 +516,8 @@ function asyncRecordContext(store, facts, initiating) {
       ? frame.preValidationContext
       : null;
   const org = organizationRecord(store) ?? {};
-  const initiating = identity?.systemUserId ?? identity?.id ?? null;
+  // A portal request runs as the site's host application user (plugin-portal-caller.mjs).
+  const initiating = facts.portalCaller ?? identity?.systemUserId ?? identity?.id ?? null;
   if (asyncExecution && facts.initialFrame && !facts.customApi && ['create', 'update', 'delete'].includes(operation))
     return asyncRecordContext(store, facts, initiating);
   const user = store.tableRows('systemuser').find((row) => same(row.systemuserid, initiating));
