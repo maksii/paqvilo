@@ -138,7 +138,7 @@ archives at pinned commits, verifies each SHA-256 and extracts only the needed s
 A direct `npm --prefix mirage test` without it skips those checks. CI preparation may read registry metadata for the
 example project's exact dependency pins (it has no lockfile); the example install and package smoke stay offline.
 `npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; the ServiceClient gate needs
-loopback port 80 free.
+loopback port 80 free and runs on Windows and Linux only: macOS has no loopback address besides `127.0.0.1`.
 
 ### Dependency audit
 

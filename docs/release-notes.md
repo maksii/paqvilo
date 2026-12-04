@@ -480,7 +480,8 @@ plug-ins and requests from Power Platform ToolBox tools.
   arrive; a page received them only when the stream ended. `debugger` statements no longer freeze pages in acceptance
   runs.
 - **One runtime per state file on macOS and Linux.** Runtimes that start together over a killed one's leftover socket, or
-  with different `TMPDIR` values, can no longer hold the same state file.
+  with different `TMPDIR` values, can no longer hold the same state file. On macOS that includes a `--state` name typed
+  in another letter case.
 - **State of a newer release.** Mirage refuses a state file, journal or imported state written by a newer Paqvilo with
   one clear message, and leaves the file unchanged.
 - **Hidden columns in the portal.** The name of a secured file column, its image companions and columns reached through
