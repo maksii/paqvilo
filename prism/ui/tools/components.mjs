@@ -144,7 +144,7 @@ export function closePopover() {
  * Shows `content` in a popover anchored under `anchor`. Escape, an outside click or `close()` dismisses it and returns
  * focus to the anchor. Only one popover is open at a time.
  */
-export function popover(anchor, content, { label = 'Details', align = 'start', className = '' } = {}) {
+export function popover(anchor, content, { label = 'Details', align = 'start', className = '', onClose } = {}) {
   closePopover();
   const panel = h('div', { class: `prism-popover ${className}`, role: 'dialog', 'aria-label': label }, content);
   document.body.append(panel);
@@ -173,6 +173,7 @@ export function popover(anchor, content, { label = 'Details', align = 'start', c
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
     if (focus) anchor.focus();
+    onClose?.();
   }
   const onResize = () => close();
   const handle = { close, panel };

@@ -38,7 +38,7 @@ export const FEATURED_TOOLS = Object.freeze(
       factory: 'Cinteros.XTB.PluginTraceViewer.PluginTraceViewerPlugin',
       writes: true,
       summary: 'Filter, read and delete plug-in trace logs.',
-      openCoverage: 'Hosted Dataverse and desktop Excel are unverified.',
+      openCoverage: 'Trace rows from online Dataverse and desktop Excel are unverified.',
       evidence: 'rank-03-plugin-trace-viewer.md',
     },
     {
@@ -52,7 +52,7 @@ export const FEATURED_TOOLS = Object.freeze(
       requiresLicense: true,
       embeddedBrowser: true,
       summary: 'Edit command bars and ribbons of a solution and publish them.',
-      openCoverage: 'Hosted Dataverse and alternate publication job states are unverified.',
+      openCoverage: 'Online Dataverse and alternate publication job states are unverified.',
       evidence: 'rank-04-ribbon-workbench.md',
     },
     {
@@ -76,7 +76,7 @@ export const FEATURED_TOOLS = Object.freeze(
       factory: 'Cinteros.XTB.BulkDataUpdater.BulkDataUpdaterTool',
       writes: true,
       summary: 'Update, assign, change state of or delete many records at once.',
-      openCoverage: 'Hosted Dataverse and the broader range of field types are unverified.',
+      openCoverage: 'Updates to online Dataverse and the broader range of field types are unverified.',
       evidence: 'rank-06-bulk-data-updater.md',
     },
     {
@@ -88,7 +88,7 @@ export const FEATURED_TOOLS = Object.freeze(
       factory: 'MarkMpn.Sql4Cds.Plugin',
       writes: true,
       summary: 'Query and change Dataverse data with SQL.',
-      openCoverage: 'Hosted Dataverse, direct TDS and live Copilot are unverified.',
+      openCoverage: 'Changes to online Dataverse, direct TDS and live Copilot are unverified.',
       evidence: 'rank-07-sql4cds.md',
     },
     {
@@ -112,7 +112,7 @@ export const FEATURED_TOOLS = Object.freeze(
       factory: 'Colso.DataTransporter.Plugin',
       writes: true,
       summary: 'Copy records between two organizations with mappings and filters.',
-      openCoverage: 'Hosted Dataverse, bulk delete and relationship changes are unverified.',
+      openCoverage: 'Transfers to online Dataverse, bulk delete and relationship changes are unverified.',
       evidence: 'rank-09-data-transporter.md',
     },
     {
@@ -124,14 +124,14 @@ export const FEATURED_TOOLS = Object.freeze(
       factory: 'MsCrmTools.MetadataBrowser.Plugin',
       writes: false,
       summary: 'Browse tables, columns, relationships and choices; export them.',
-      openCoverage: 'Hosted Dataverse and desktop spreadsheet launch are unverified.',
+      openCoverage: 'Desktop spreadsheet launch is unverified.',
       evidence: 'rank-10-metadata-browser.md',
     },
   ].map((tool) =>
     Object.freeze({
       requiresLicense: false,
       embeddedBrowser: false,
-      // Refract's checkpoint qualifies named workflows; none of the ten is verified across hosted Dataverse yet.
+      // Refract's checkpoint qualifies named workflows, so every tool has open ones.
       fullyVerified: false,
       ...tool,
       evidenceUrl: QUALIFICATION + tool.evidence,

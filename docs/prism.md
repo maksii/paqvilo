@@ -1,20 +1,21 @@
 # Prism
 
-Prism runs original XrmToolBox tools on macOS and Linux, against Mirage organizations and online Dataverse
+Prism runs original XrmToolBox tools on Windows, macOS and Linux, against Mirage organizations and online Dataverse
 environments, through [Paqvilo Refract](https://github.com/maksii/paqvilo-refract). Refract loads the published tool
 package unchanged in a .NET 11 worker; Prism manages connections, asks for consent and renders the tool's live controls
 in its workbench. The same tool views can be packaged as Power Platform ToolBox (PPTB) tools.
 
-Prism is a preview. The ten featured tools are the releases Refract qualified on Apple Silicon macOS against local
-fixtures; hosted Dataverse, Linux, Windows and the rest of the catalogue are not qualified. Each tool card links to its
-evidence and lists what is still open.
+Prism is a preview. The ten featured tools are pinned to the releases that Refract's
+[qualification tests](https://github.com/maksii/paqvilo-refract/blob/main/docs/qualification/README.md) run, against
+local fixtures. Most of their workflows are not verified against online Dataverse, and the rest of the catalogue is not
+tested. Each tool card links to its evidence and lists what is still open.
 
 The design and its decisions are in [Prism design](design/prism.md).
 
 ## Requirements
 
 - A Refract build: a [paqvilo-refract](https://github.com/maksii/paqvilo-refract) checkout where you ran its
-  [publish and stage steps](https://github.com/maksii/paqvilo-refract#run-on-macos), or a Refract publish folder.
+  [publish and stage steps](https://github.com/maksii/paqvilo-refract#run), or a Refract publish folder.
 - The staged XrmToolBox host Refract reports in `doctor` (`originalHostAvailable`).
 
 ```sh
@@ -25,9 +26,6 @@ Set `PAQVILO_REFRACT` instead of passing `--refract` each time. `--refract-host`
 another staged host folder.
 
 ## Start
-
-Run the workbench on the host when using the Paqvilo Docker image for Mirage. Refract relies on its loopback
-listener staying private, and the image relays loopback listeners to the container network.
 
 ```sh
 paqvilo prism dev --refract ../paqvilo-refract --open
@@ -51,6 +49,8 @@ is back. Keep `.paqvilo/` out of Git.
 | Connections | Mirage runtimes found on this computer and your connections, each with the status Prism last observed       |
 | Workbench   | One tab per open tool, each with its own connection                                                         |
 | Settings    | Versions, state folder, theme, the folders Prism watches for Mirage, diagnostics to copy                    |
+
+To run Prism in a container, see [Docker](docker.md#prism).
 
 ## Connections
 
@@ -134,5 +134,4 @@ Not yet usable in PPTB Desktop as is:
 | `paqvilo prism pptb`        | Write a PPTB tool package for one featured tool (`--tool`, `--out`)     |
 
 Every command accepts `--json`. Failures print `{ ok: false, error: { code, message } }` and exit 1; codes include
-`refract_not_configured`, `refract_not_built`, `refract_start_failed`, `prism_running`, `prism_container_not_supported`,
-`unknown_command`, `unsupported_option` and `invalid_argument`.
+`refract_not_configured`, `refract_not_built`, `refract_start_failed`, `prism_running`, `unknown_command`, `unsupported_option` and `invalid_argument`.

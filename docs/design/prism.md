@@ -1,9 +1,10 @@
 # Prism design
 
 Prism is the Paqvilo module that connects tools to Dataverse organizations. Its first job is to run original
-XrmToolBox tools on macOS and Linux, through [Paqvilo Refract](https://github.com/maksii/paqvilo-refract), against
-local Mirage organizations and online environments alike. Power Platform ToolBox (PPTB) tools are the second target;
-the tool views are written so that they can move into PPTB tool packages unchanged.
+XrmToolBox tools on Windows, macOS and Linux, through
+[Paqvilo Refract](https://github.com/maksii/paqvilo-refract), against local Mirage organizations and online environments
+alike. Power Platform ToolBox (PPTB) tools are the second target; the tool views are written so that they can move into
+PPTB tool packages unchanged.
 
 This page records the architecture and the decisions behind it. The user guide is [Prism](../prism.md).
 

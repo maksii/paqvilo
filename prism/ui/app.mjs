@@ -94,23 +94,27 @@ function ask({ title, body = '', details = [], confirm: label = 'Continue', dang
   );
 }
 
+// Ends the use of the shared editor dialog. The browser reports a close later, when another use may have begun.
+let settleEditor = () => {};
+$('editor').addEventListener('close', () => {
+  if (!$('editor').open) settleEditor();
+});
+
 /** Shows `body` in the shared editor dialog; `onClose` runs when that dialog closes, however it closes. */
 function editor(title, body, { wide = true, onClose } = {}) {
   const dialog = $('editor');
   if (dialog.open) dialog.close();
+  settleEditor();
   dialog.classList.toggle('prism-editor-wide', wide);
   $('editor-title').textContent = title;
   fill($('editor-body'), body);
   dialog.showModal();
   const controller = new AbortController();
-  dialog.addEventListener(
-    'close',
-    () => {
-      controller.abort();
-      onClose?.();
-    },
-    { once: true },
-  );
+  settleEditor = () => {
+    settleEditor = () => {};
+    controller.abort();
+    onClose?.();
+  };
   return {
     close: () => dialog.close(),
     dialog,
@@ -379,7 +383,7 @@ function pickConnection(title) {
 function chooseConnectionFor(anchor, current) {
   return new Promise((resolve) => {
     let picked = null;
-    const handle = popover(
+    popover(
       anchor,
       h(
         'div',
@@ -398,13 +402,8 @@ function chooseConnectionFor(anchor, current) {
           { current: current?.id },
         ),
       ),
-      { label: 'Switch connection', className: 'prism-popover-wide' },
+      { label: 'Switch connection', className: 'prism-popover-wide', onClose: () => resolve(picked) },
     );
-    const close = handle.close;
-    handle.close = (...args) => {
-      close(...args);
-      resolve(picked);
-    };
   });
 }
 
