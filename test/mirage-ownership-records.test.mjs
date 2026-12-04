@@ -1076,7 +1076,7 @@ test('a Linux start time is converted at the tick rate that gives this process i
   assert.equal(await processStartTimeMs(9, unreadable), null);
 });
 
-test('a ps start time is read only in its unambiguous C-locale form', async (t) => {
+test('a ps start time is read as UTC, whatever the local time zone, and only in its C-locale form', async (t) => {
   const zone = process.env.TZ;
   t.after(() => {
     if (zone === undefined) delete process.env.TZ;
@@ -1084,10 +1084,11 @@ test('a ps start time is read only in its unambiguous C-locale form', async (t) 
   });
   process.env.TZ = 'Europe/Berlin';
   const ps = (text) => processStartTimeMs(9, { platform: 'darwin', identityOf: identity(text) });
-  assert.equal(await ps('Fri Nov 13 18:03:05 2026'), new Date(2026, 10, 13, 18, 3, 5).getTime());
-  assert.equal(await ps('Fri Nov  6 08:03:05 2026'), new Date(2026, 10, 6, 8, 3, 5).getTime());
+  assert.equal(await ps('Fri Nov 13 18:03:05 2026'), Date.UTC(2026, 10, 13, 18, 3, 5));
+  assert.equal(await ps('Fri Nov  6 08:03:05 2026'), Date.UTC(2026, 10, 6, 8, 3, 5));
   assert.equal(await ps('Fr 13 Nov 18:03:05 2026'), null, 'another locale');
   assert.equal(await ps('Mon Feb 30 10:00:00 2026'), null, 'no such day');
-  assert.equal(await ps('Sun Mar 29 02:30:00 2026'), null, 'a skipped hour');
-  assert.equal(await ps('Sun Oct 25 02:30:00 2026'), null, 'a repeated hour');
+  // Berlin skips this hour and repeats the next one.
+  assert.equal(await ps('Sun Mar 29 02:30:00 2026'), Date.UTC(2026, 2, 29, 2, 30));
+  assert.equal(await ps('Sun Oct 25 02:30:00 2026'), Date.UTC(2026, 9, 25, 2, 30));
 });

@@ -408,6 +408,8 @@ export function dataverseHostStatus(settings, runtime, { organizationAvailable, 
     ...dataverseStatus(settings, runtime),
     organizationAvailable: Boolean(organizationAvailable),
     certificateFile: certificate?.file ?? null,
+    // The CA certificate without its key: the file to give a client's CA bundle setting (null without a state file).
+    trustCertificateFile: certificate?.trustFile ?? null,
     certificateFingerprint: certificate?.fingerprint256 ?? null,
     managedIdentity,
   };

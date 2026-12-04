@@ -10,6 +10,7 @@ import {
   decimalParts,
   parseNumericLiteral,
 } from './exact-numeric.mjs';
+import { offsetAt, wallToUtc } from './portal-query-time-zone.mjs';
 import { FISCAL_OPERATORS, fiscalCalendar, fiscalOperatorPredicate, fiscalPeriodOf } from './fiscal-calendar.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 
@@ -45,7 +46,7 @@ const DIACRITICS = /[̀-ͯ]/g;
 /** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation. */
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
-  if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '');
+  if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
   return text.toLowerCase();
 }
 /**
@@ -249,7 +250,7 @@ const matchesCalendar = (ms, match) => {
     if (+match[2] < 1 || +match[2] > 12 || +match[3] < 1 || +match[3] > 31) return null;
     const ms = calendarUtc(+match[1], +match[2] - 1, +match[3]);
     if (!matchesCalendar(ms, match)) return null;
-    return { ms: ms - timeZoneOffsetMinutes * 60000, dateOnly: true };
+    return { ms: wallToUtc(ms, timeZoneOffsetMinutes), dateOnly: true };
   }
   match = ISO_DATETIME.exec(text);
   if (!match) return null;
@@ -299,7 +300,7 @@ export const looksLikeDate = (value) =>
 
 /** Dataverse Web API returns UTC instants with second precision. */
 export function isoUtc(ms, { dateOnly = false, timeZoneOffsetMinutes = 0 } = {}) {
-  const date = new Date(dateOnly ? ms + timeZoneOffsetMinutes * 60000 : ms);
+  const date = new Date(dateOnly ? ms + offsetAt(timeZoneOffsetMinutes, ms) * 60000 : ms);
   const iso = date.toISOString();
   return dateOnly ? iso.slice(0, 10) : iso.replace(/\.\d{3}Z$/, 'Z');
 }
@@ -519,6 +520,7 @@ function primitiveSortKey(value, kind, definition, rawChoice, lookupName, timeZo
   }
   if (typeof value === 'number') return { t: 'n', v: value };
   if (typeof value === 'boolean') return { t: 'n', v: Number(value) };
+  if (kind === 'string') return { t: 's', v: String(value) };
   const guid = sqlGuidSortKey(value);
   if (guid) return { t: 'g', v: guid };
   if (kind === 'datetime' || looksLikeDate(value)) {
@@ -782,12 +784,13 @@ function stepStarts(tokens, best, char) {
 }
 
 const DAY = 86400000;
+export { wallToUtc };
 const startOfLocalDay = (ms, offset) => {
-  const local = ms + offset * 60000;
-  return local - (((local % DAY) + DAY) % DAY) - offset * 60000;
+  const local = ms + offsetAt(offset, ms) * 60000;
+  return wallToUtc(local - (((local % DAY) + DAY) % DAY), offset);
 };
 const localParts = (ms, offset) => {
-  const d = new Date(ms + offset * 60000);
+  const d = new Date(ms + offsetAt(offset, ms) * 60000);
   return {
     year: d.getUTCFullYear(),
     month: d.getUTCMonth(),
@@ -795,7 +798,11 @@ const localParts = (ms, offset) => {
     weekday: d.getUTCDay(),
   };
 };
-const localMidnight = (year, month, day, offset) => Date.UTC(year, month, day) - offset * 60000;
+const localMidnight = (year, month, day, offset) => wallToUtc(Date.UTC(year, month, day), offset);
+const endOfLocalDay = (ms, offset) => {
+  const p = localParts(ms, offset);
+  return localMidnight(p.year, p.month, p.day + 1, offset) - 1;
+};
 const addMonths = (ms, months, offset) => {
   const p = localParts(ms, offset);
   const time = ms - localMidnight(p.year, p.month, p.day, offset);
@@ -828,45 +835,47 @@ export function dateOperatorPredicate(
       offset,
       calendar: fiscalCalendar(fiscal ?? { fiscalPeriodsPerYear: fiscalPeriods }),
     });
-  const sod = startOfLocalDay(now, offset);
   const parts = localParts(now, offset);
+  // The start of the local day k days from today (a local day can be 23 or 25 hours long under daylight saving time).
+  const dayStart = (k) => localMidnight(parts.year, parts.month, parts.day + k, offset);
+  const sod = dayStart(0);
   const range = (start, end) => (ms) => ms >= start && ms < end;
   const upTo = (start, end) => (ms) => ms >= start && ms <= end;
   const n = () => positiveInteger(values[0], operator);
-  const weekStart = sod - parts.weekday * DAY;
+  const weekStart = dayStart(-parts.weekday);
   const monthStart = localMidnight(parts.year, parts.month, 1, offset);
   const yearStart = localMidnight(parts.year, 0, 1, offset);
   switch (operator) {
     case 'today':
-      return range(sod, sod + DAY);
+      return range(sod, dayStart(1));
     case 'yesterday':
-      return range(sod - DAY, sod);
+      return range(dayStart(-1), sod);
     case 'tomorrow':
-      return range(sod + DAY, sod + 2 * DAY);
+      return range(dayStart(1), dayStart(2));
     case 'last-seven-days':
-      return upTo(sod - 7 * DAY, now);
+      return upTo(dayStart(-7), now);
     case 'next-seven-days':
-      return upTo(now, sod + 8 * DAY - 1);
+      return upTo(now, dayStart(8) - 1);
     case 'last-x-hours':
       return upTo(now - n() * 3600000, now);
     case 'next-x-hours':
       return upTo(now, now + n() * 3600000);
     case 'last-x-days':
-      return upTo(sod - n() * DAY, now);
+      return upTo(dayStart(-n()), now);
     case 'next-x-days':
-      return upTo(now, sod + (n() + 1) * DAY - 1);
+      return upTo(now, dayStart(n() + 1) - 1);
     case 'last-x-weeks':
-      return upTo(sod - 7 * n() * DAY, now);
+      return upTo(dayStart(-7 * n()), now);
     case 'next-x-weeks':
-      return upTo(now, sod + (7 * n() + 1) * DAY - 1);
+      return upTo(now, dayStart(7 * n() + 1) - 1);
     case 'last-x-months':
       return upTo(addMonths(sod, -n(), offset), now);
     case 'next-x-months':
-      return upTo(now, addMonths(sod, n(), offset) + DAY - 1);
+      return upTo(now, endOfLocalDay(addMonths(sod, n(), offset), offset));
     case 'last-x-years':
       return upTo(addMonths(sod, -12 * n(), offset), now);
     case 'next-x-years':
-      return upTo(now, addMonths(sod, 12 * n(), offset) + DAY - 1);
+      return upTo(now, endOfLocalDay(addMonths(sod, 12 * n(), offset), offset));
     case 'olderthan-x-minutes':
       return (
         (limit) => (ms) =>
@@ -898,11 +907,11 @@ export function dateOperatorPredicate(
           ms < limit
       )(addMonths(now, -12 * n(), offset));
     case 'this-week':
-      return range(weekStart, weekStart + 7 * DAY);
+      return range(weekStart, dayStart(7 - parts.weekday));
     case 'last-week':
-      return range(weekStart - 7 * DAY, weekStart);
+      return range(dayStart(-7 - parts.weekday), weekStart);
     case 'next-week':
-      return range(weekStart + 7 * DAY, weekStart + 14 * DAY);
+      return range(dayStart(7 - parts.weekday), dayStart(14 - parts.weekday));
     case 'this-month':
       return range(monthStart, addMonths(monthStart, 1, offset));
     case 'last-month':
@@ -1129,6 +1138,26 @@ const formatNumber = (value, digits) => {
 };
 const optionLabel = (definition, value) => choiceLabelOf(definition, value);
 
+/** A published choice's translation or the label already selected by the metadata catalog. */
+export function optionMetadataLabel(option, lcid) {
+  const label = option?.Label;
+  return (
+    label?.LocalizedLabels?.find((item) => item.LanguageCode === Number(lcid))?.Label ??
+    label?.UserLocalizedLabel?.Label
+  );
+}
+
+/** Existing authored options take precedence over a column's published global binding. */
+export function choiceFieldOptions(field, globalChoices, lcid) {
+  if (field?.options != null) return field.options;
+  if (!field?.globalOptionSet || !globalChoices) return [];
+  const catalog = globalChoices(field.globalOptionSet);
+  if (catalog?.OptionSetType !== 'Picklist') return [];
+  return (catalog.Options ?? [])
+    .filter((option) => Number.isSafeInteger(option.Value))
+    .map((option) => ({ value: option.Value, label: optionMetadataLabel(option, lcid) }));
+}
+
 /**
  * Formatted values follow Dataverse's defaults for the calling user (en-US),
  * optionally overridden by explicit simulator formatting settings.
@@ -1150,10 +1179,14 @@ function formattedExactNumeric(value, definition, settings) {
   if (kind === 'integer') digits = 0;
   else if (Number.isInteger(definition?.precision)) digits = definition.precision;
   else digits = 2;
-  return (
-    (kind === 'money' ? (settings.currencySymbol ?? definition?.currencySymbol ?? '') : '') +
-    formatExactNumeric(value, digits)
-  );
+  const text = formatExactNumeric(value, digits);
+  return kind === 'money' ? moneyText(text, definition, settings) : text;
+}
+
+// Dataverse writes a negative amount in parentheses, with the currency symbol inside them.
+function moneyText(text, definition, settings) {
+  const symbol = settings.currencySymbol ?? definition?.currencySymbol ?? '';
+  return text.startsWith('-') ? `(${symbol}${text.slice(1)})` : symbol + text;
 }
 
 /* NOSONAR */ function formattedByKind(value, definition, settings, kind) {
@@ -1182,7 +1215,7 @@ function formattedExactNumeric(value, definition, settings) {
     case 'money': {
       if (typeof value !== 'number') return undefined;
       const digits = Number.isInteger(definition?.precision) ? definition.precision : 2;
-      return `${settings.currencySymbol ?? definition?.currencySymbol ?? ''}${formatNumber(value, digits)}`;
+      return moneyText(formatNumber(value, digits), definition, settings);
     }
     case 'datetime': {
       return formattedDateTime(value, definition, settings);
@@ -1215,13 +1248,15 @@ function formattedDateTime(value, definition, settings) {
 /**
  * Primary name column of a table: the mapping's nameColumn, the metadata
  * column flagged isPrimaryName, Dataverse's <prefix>_name convention for
- * custom and portal tables, then "name". Values fall back to name/fullname.
+ * custom and portal tables, then "name". A caller with a known standard
+ * primary name can use it before the naming convention.
  */
-function primaryNameColumn(mapping, logicalName = mapping?.logicalName) {
+export function primaryNameColumn(mapping, logicalName = mapping?.logicalName, defaultColumn) {
   if (mapping?.nameColumn) return mapping.nameColumn;
   for (const fields of [mapping?.fields, mapping?.fieldMetadata])
     if (fields && typeof fields === 'object')
       for (const [name, definition] of Object.entries(fields)) if (definition?.isPrimaryName) return name;
+  if (defaultColumn) return defaultColumn;
   const prefix = /^([a-z][a-z0-9]*)_/i.exec(String(logicalName ?? ''))?.[1];
   return prefix ? `${prefix}_name` : 'name';
 }

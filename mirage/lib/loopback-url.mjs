@@ -11,3 +11,6 @@ export function isLoopbackUrl(text) {
     return false;
   }
 }
+
+/** Marks every request exported content may have caused (loopbackFetch): the administration, the apps and setup refuse it. */
+export const CONTENT_REQUEST_HEADER = 'x-mirage-content-request';

@@ -665,6 +665,9 @@ function builtInFunction(d, c, route, common) {
 // RetrieveMetadataChanges(Query=@p1, ClientVersionStamp=@p2, DeletedMetadataFilters=@p3).
 function metadataChanges(d, c, route) {
   const params = parseFunctionParameters(route.params, c.url.searchParams);
+  // A value that is not a JSON object is no EntityQueryExpression; reading it as an absent query would answer every table.
+  if (params.Query != null && (typeof params.Query !== 'object' || Array.isArray(params.Query)))
+    throw new DataError('The Query parameter must be an EntityQueryExpression.', 400, 'InvalidRequest');
   const changes = d.metadata.retrieveMetadataChanges(params.Query ?? null, {
     clientVersionStamp: params.ClientVersionStamp ?? null,
     deletedMetadataFilters: params.DeletedMetadataFilters ?? null,
@@ -1045,7 +1048,7 @@ export function metadataRead(c, metadata, route) {
   if (set === 'GlobalOptionSetDefinitions') return globalOptionSetMetadata(c, contextState);
   if (set === 'RelationshipDefinitions') return relationshipMetadata(contextState);
   if (key == null) {
-    let entities = metadata.entities();
+    let entities = metadata.entities({ http: true });
     if (expand.length)
       entities = entities.map((entity) =>
         expandedEntity(metadata, metadata.entity(entity.LogicalName, { expand, http: true }), parsedExpand),
@@ -1064,7 +1067,8 @@ function globalOptionSetMetadata(c, { set, key, select, metadata, collection, si
     );
   if (key == null) return collection(shape(metadata.globalOptionSets()), set);
   const name = /^Name=['"]?([^'")]+)/i.exec(key)?.[1];
-  const found = name ? metadata.globalOptionSet(name) : null;
+  const reference = name ?? (GUID_TEXT.test(key) ? key : null);
+  const found = reference ? metadata.globalOptionSet(reference) : null;
   // A global option set is typed OptionSetMetadata in the context URL.
   return found
     ? single(metadata.selectMetadata(found, select), `${set}/Microsoft.Dynamics.CRM.OptionSetMetadata/$entity`)
@@ -1197,6 +1201,11 @@ function entityMetadataSegment({
         keyedContext(set, key) + `/Keys${selectContext(select)}`,
       );
     }
+    case 'Privileges':
+      return collection(
+        filterItems(metadata, metadata.privileges(key) ?? missing('Privileges'), filter).map(projected),
+        keyedContext(set, key) + `/Privileges${selectContext(select)}`,
+      );
     case 'OneToManyRelationships':
       return relationshipSegment(metadata.oneToMany(logical), segmentArgs);
     case 'ManyToOneRelationships':

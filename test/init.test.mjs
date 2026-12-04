@@ -17,6 +17,7 @@ import { withProcessSlot } from '../mirage/test/process-slots.mjs';
 import { boundedCommand, COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { operationBudget, countOperations } from './helpers/operation-budget.mjs';
 import { tempDir } from './fixture.mjs';
+import { MINIMUM_NODE } from '../scripts/ensure-dependencies.mjs';
 import { ownedChildren } from './helpers/owned-children.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
@@ -68,8 +69,8 @@ test('defaults generate a complete empty project, valid catalogue and bound offl
   const manifest = await readJson(directory, 'package.json');
   const toolkit = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.devDependencies.paqvilo, `^${toolkit.version}`);
-  assert.equal(manifest.engines.node, toolkit.engines.node);
-  assert.equal((await read(directory, '.node-version')).trim(), toolkit.engines.node.match(/\d+\.\d+\.\d+/)[0]);
+  assert.equal(manifest.engines.node, `^${MINIMUM_NODE}`);
+  assert.equal((await read(directory, '.node-version')).trim(), MINIMUM_NODE);
   assert.equal(manifest.private, true);
   assert.equal(manifest.paqvilo.scaffold, 1);
   assert.match(manifest.scripts.dev, /--profile lense --portals all/);

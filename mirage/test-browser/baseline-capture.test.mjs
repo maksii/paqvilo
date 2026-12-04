@@ -193,6 +193,84 @@ test('baseline capture records, guards writes, redacts tokens and compares captu
   assert.ok(diff.signatures.every((group) => !group.allowed));
 });
 
+// The gate plays a host that is slow to start the process of a browser error page. Playwright ends every click with a
+// Page.enable command, which the browser answers only once a page it is loading runs. The gate lets that command go out
+// after the refusal, and holds what the browser reports from an error page on until the capture gives up on the click.
+function holdErrorPage(browser) {
+  const transport = browser._connection.toImpl(browser)._connection._transport;
+  const { send, onmessage } = transport;
+  const gate = { refused: 0, errorPages: 0 };
+  let clicked = false;
+  const late = [];
+  let held = null;
+  transport.send = (message) => {
+    if (message.method === 'Input.dispatchMouseEvent' && message.params.type === 'mouseReleased') clicked = true;
+    if (clicked && !gate.refused && message.method === 'Page.enable') {
+      late.push(message);
+      return;
+    }
+    send.call(transport, message);
+    if (message.method === 'Fetch.failRequest') {
+      gate.refused++;
+      for (const command of late.splice(0)) send.call(transport, command);
+    } else if (held) {
+      const messages = held;
+      held = null;
+      setImmediate(() => messages.forEach((item) => onmessage.call(transport, item)));
+    }
+  };
+  transport.onmessage = (message) => {
+    if (message.method === 'Page.frameNavigated' && message.params.frame.url.startsWith('chrome-error:')) {
+      gate.errorPages++;
+      held ??= [];
+    }
+    if (held) held.push(message);
+    else onmessage.call(transport, message);
+  };
+  return gate;
+}
+
+// @test-kind security: a refused form POST is a failed capture, not an execution error, however late the browser could load an error page for it
+test('a refused form POST ends the click without waiting for a browser error page', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-baseline-refused-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  let posts = 0;
+  const server = http.createServer((req, res) => {
+    if (req.method === 'POST') posts++;
+    req.resume();
+    res
+      .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      .end(
+        '<!doctype html><html><head><title>Refused</title><link rel="icon" href="data:,"></head><body>' +
+          '<form method="post" action="/write"><button id="save" type="submit">Save</button></form></body></html>',
+      );
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  ownedFixture(t).add(() => closeServer(server));
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const page = await (await browser.newContext()).newPage();
+  const gate = holdErrorPage(browser);
+  const meta = await captureScenario(
+    page,
+    { id: 'refused', steps: [{ goto: '/form' }, { click: '#save' }], expect: { present: ['#save'] } },
+    {
+      origin: `http://127.0.0.1:${server.address().port}`,
+      outDir: path.join(directory, 'refused'),
+      side: 'refused',
+      matrix: { settle: { quietMs: 300 }, writeScope: { paths: ['^/write$'] } },
+      allowWrites: false,
+    },
+  );
+  assert.equal(gate.refused, 1, 'the guard refused the submission');
+  assert.equal(posts, 0, 'the POST reached the portal');
+  assert.deepEqual(meta.blockedWrites, [{ method: 'POST', path: '/write' }]);
+  assert.equal(meta.status, 'failed', meta.problems.join('; '));
+  assert.deepEqual(meta.problems, ['page submission refused: POST /write']);
+  assert.equal(gate.errorPages, 0, 'the browser loaded an error page');
+});
+
 // Serves a portal page whose body is `body`, captures it with `steps`, and counts the POSTs the portal receives.
 async function captureWritesFromPopup(t, { body, steps }) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-baseline-popup-'));

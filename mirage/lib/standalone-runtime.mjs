@@ -17,7 +17,7 @@ import { createSimulationPersistence } from './simulation-persistence.mjs';
 import { discoverPacks } from './preset-registry.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
-import { assertReloadableScan } from './solution-schema.mjs';
+import { assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
 import { solutionWatchFilter } from './solution-roots.mjs';
 import {
   dataverseHostStatus,
@@ -96,6 +96,7 @@ import {
 import { docsLinks } from './docs-links.mjs';
 import { writeJsonChunks } from './json-response.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
+import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import {
   STANDALONE_ROUTES,
   adminServes,
@@ -244,6 +245,14 @@ function profileDefaultLocation({ setup, project }) {
   if (!['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('The simulator binds only to loopback.');
   const projectRoot = options.projectRoot ?? process.cwd(),
     solutionRoots = options.solutionRoots ?? [];
+  // Which Mirage this is (GET /.well-known/paqvilo, runtime-identity.mjs): its sources are the Solution roots.
+  const runtimeIdentity = createRuntimeIdentity({
+    kind: runtime.kind,
+    site: options.setup?.site ?? options.project?.portal ?? null,
+    sourceDir: solutionRoots[0] ?? null,
+    projectRoot,
+    configFile: options.setup?.config ?? options.setup?.project ?? options.project?.configFile ?? null,
+  });
   const watchedRoots = [...new Set([...solutionRoots, ...(modelDriven.clientSources ?? [])])];
   // The configured canvas.sources folders are watched too: their edits reload the Canvas apps (organization-host.mjs loadCanvas).
   const canvasWatch = canvasSourceWatch(options.canvas?.sources, projectRoot);
@@ -279,15 +288,18 @@ function profileDefaultLocation({ setup, project }) {
   // Resource import diagnostics reach the runtime diagnostics once the sink exists (sourceDiagnostic below).
   const early = [];
   let sourceDiagnostic = (entry) => early.push(entry);
-  let sources = await loadOrganizationSources({
-    solutionRoots,
-    solutionOrder: options.solutionOrder,
-    modelDriven,
-    lcid,
-    cacheFile: sourceCacheFile,
-    projectRoot,
-    diagnostic: (entry) => sourceDiagnostic(entry),
-  });
+  const readSources = (uninstalled) =>
+    loadOrganizationSources({
+      solutionRoots,
+      solutionOrder: options.solutionOrder,
+      modelDriven,
+      lcid,
+      cacheFile: sourceCacheFile,
+      projectRoot,
+      diagnostic: (entry) => sourceDiagnostic(entry),
+      uninstalled,
+    });
+  let sources = await readSources();
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
   bootstrapTimings.solutionCache = { ...sources.scan.cache?.stats, processHits: sources.scan.cache?.processHits };
   seedStarted = performance.now();
@@ -400,6 +412,7 @@ function profileDefaultLocation({ setup, project }) {
     codeApps: () => codeAppRecords,
     projectRoot,
     config: {
+      uploadedAssemblies: options.uploadedAssemblies,
       connections: options.connections,
       secrets: options.secrets,
       providers: options.providers,
@@ -494,6 +507,7 @@ function profileDefaultLocation({ setup, project }) {
   const status = ({ reuseCapabilities = false } = {}) => ({
     csrf: adminToken,
     runtime,
+    instance: runtimeIdentity.instance(),
     ...organizationHost.capabilityStatus({ reuse: reuseCapabilities }),
     links: links(),
     adminUrl: `${adminOrigin}/_sim/`,
@@ -638,6 +652,8 @@ function profileDefaultLocation({ setup, project }) {
       journal: store.storage?.journal ?? false,
       bytes: stateFile ? ((await fs.stat(stateFile).catch(() => null))?.size ?? 0) : 0,
     };
+    // The state names the Solution sources that were uninstalled: they are known only now.
+    if (uninstalledSources(store.state).length) sources = await readSources(uninstalledSources(store.state));
     startupPhase('state-composition');
     profile = await loadProfile();
     await organizationHost.loadCanvas();
@@ -668,6 +684,7 @@ function profileDefaultLocation({ setup, project }) {
       schema: () => sources.schema,
       metadataFields: (logical) => metadata().entities?.[logical]?.fields,
       metadataSnapshot: () => metadata().entities,
+      reloadSources: (options) => reload(options),
       log: options.log,
     });
     bootstrapTimings.organizationMs = Math.round(performance.now() - stageAt);
@@ -805,6 +822,7 @@ function profileDefaultLocation({ setup, project }) {
       dataverseSummary: dvSummary,
       managedIdentitySummary,
       managedIdentityList,
+      trustCertificate: () => dataverseCertificate?.cert ?? null,
       json,
       jsonObjectBody: readBody,
       change,
@@ -1054,7 +1072,46 @@ function profileDefaultLocation({ setup, project }) {
       standaloneAdminAssetHeaders(res, file, index);
       res.end(req.method === 'HEAD' ? undefined : await fs.readFile(source));
     };
+    const identityDocument = (listener) =>
+      runtimeIdentity.document({
+        listener,
+        origins: {
+          portal: null,
+          administration: adminOrigin,
+          apps: localOrigin,
+          identityProvider: null,
+          dataverseApi: dataverse?.origin ?? null,
+        },
+        runtime: {
+          website: null,
+          pages: 0,
+          simulation: simulation?.level ?? null,
+          preset: startupPreset.name,
+          features: {
+            powerPages: false,
+            modelDriven: Boolean(caps.modelDriven),
+            canvas: Boolean(organizationHost.canvas.enabled && organizationHost.canvasApps().length),
+            dataverseApi: Boolean(dataverse),
+          },
+        },
+      });
+    // Which Mirage this is, on both listeners of its own address: answered before any route, and never traced.
+    const answeredIdentity = (req, res) => {
+      if (!identityRequest(req)) return false;
+      const onAdminListener = onAdmin(req);
+      try {
+        validateStandaloneRequest(req, res, closing, onAdminListener ? adminOrigin : localOrigin);
+      } catch (error) {
+        void json(res, error.status, { error: { code: error.code, message: error.message } });
+        return true;
+      }
+      answerIdentity(req, res, () => identityDocument(onAdminListener ? 'administration' : 'apps')).catch((error) =>
+        res.destroy(error),
+      );
+      return true;
+    };
     const onRequest = (req, res) => {
+      if (answeredIdentity(req, res)) return;
       const handle = async () => {
         const onAdminListener = onAdmin(req),
           origin = onAdminListener ? adminOrigin : localOrigin;
@@ -1198,18 +1255,13 @@ function profileDefaultLocation({ setup, project }) {
     // Backend work settles before the host queue is taken, as server.mjs does: a job that calls api.change would otherwise
     // wait on the queue this reload holds while the reload waits on the job. The adapter's async publication context
     // excludes unrelated store writers from the policy bypass.
-    const reload = async () => {
-      await backend?.settle();
+    // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
+    const reload = async ({ settle = true } = {}) => {
+      if (closing) return undefined;
+      if (settle) await backend?.settle();
       return change(async () => {
-        const next = await loadOrganizationSources({
-          solutionRoots,
-          solutionOrder: options.solutionOrder,
-          modelDriven,
-          lcid,
-          cacheFile: sourceCacheFile,
-          projectRoot,
-          diagnostic,
-        });
+        if (closing) return;
+        const next = await readSources(uninstalledSources(store.state));
         assertReloadableScan(sources.scan, next.scan);
         const nextProfile = await loadProfile(next.solutionData);
         const apply = async () => {
@@ -1336,6 +1388,9 @@ function profileDefaultLocation({ setup, project }) {
     return {
       url: localOrigin,
       origin: localOrigin,
+      // This runtime's instance and its identity document (GET /.well-known/paqvilo).
+      instance: runtimeIdentity.instance(),
+      identity: () => identityDocument('apps'),
       adminUrl: `${adminOrigin}/_sim/`,
       setupUrl: `${adminOrigin}/_setup/`,
       adminOrigin,

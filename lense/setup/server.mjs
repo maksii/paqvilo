@@ -15,6 +15,7 @@ import {
 } from './preview.mjs';
 import path from 'node:path';
 import { paqviloCommand, paqviloPrefix } from '../command-hint.mjs';
+import { CONTENT_REQUEST_HEADER } from '../../mirage/lib/loopback-url.mjs';
 
 /** `count` local ports from 8787 upward that are free on this computer and not in `taken`, so addresses stay readable. */
 async function localPorts(count, taken = []) {
@@ -175,6 +176,8 @@ function requestOrigin(req) {
   if (Number(origin.port || 80) !== req.socket.localPort) throw setupError('Incorrect setup port.', 403);
   if (req.headers.origin && req.headers.origin !== origin.origin)
     throw setupError('Cross-origin setup requests are refused.', 403);
+  if (req.headers[CONTENT_REQUEST_HEADER] !== undefined)
+    throw setupError('Setup requests from exported content are refused.', 403);
   const navigation =
     ['GET', 'HEAD'].includes(req.method) &&
     ['/\u005fsetup', '/\u005fsetup/'].includes(req.url?.split('?')[0]) &&

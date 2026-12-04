@@ -1,0 +1,6 @@
+- adx_sitesettingid: api-enabled
+  adx_name: Webapi/x_item/enabled
+  adx_value: "true"
+- adx_sitesettingid: api-fields
+  adx_name: Webapi/x_item/fields
+  adx_value: "x_itemid,x_name,x_doc,x_doc_name"

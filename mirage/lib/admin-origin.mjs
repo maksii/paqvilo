@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
+import { CONTENT_REQUEST_HEADER } from './loopback-url.mjs';
 
 // Admin family: /_sim (before the rewrite to /__sim), /__sim and /_setup, with any subpath.
 const ADMIN_FAMILY = /^\/(?:_sim|__sim|_setup)(?:\/|$)/;
@@ -31,6 +32,7 @@ const MESSAGES = {
   CrossSiteAdminRequest: 'The administration accepts requests only from its own site.',
   CrossOriginAppsRequest: 'The apps accept requests only from their own origin.',
   CrossSiteAppsRequest: 'The apps accept requests only from their own site.',
+  ContentRequestRefused: 'Flows, web hooks and connectors cannot call the administration, the apps or setup.',
 };
 
 // Route entries are { methods: Set | null (any), test(pathname, url) }.
@@ -121,6 +123,12 @@ function portalRefusal(req, url, family, { adminOrigin, appsOrigin }) {
   return redirect(family === 'apps' ? appsOrigin : adminOrigin, url, code);
 }
 
+// A request exported content may have caused (loopbackFetch) reaches a flow's signed callback URL only, on every listener.
+function contentRefusal(req, url) {
+  if (req.headers[CONTENT_REQUEST_HEADER] === undefined || FLOW_INVOKE.test(canonicalPath(url.pathname))) return null;
+  return refuse(403, 'ContentRequestRefused');
+}
+
 // isPackEndpoint(pathname, method) answers true for a pack endpoint path; a missing callback means no pack endpoints.
 // The Host header is checked by the server, not here.
 export function portalVerdict(
@@ -128,11 +136,13 @@ export function portalVerdict(
   url,
   { adminOrigin, appsOrigin = null, routes, isPackEndpoint = NO_PACK_ENDPOINTS },
 ) {
-  if (!browserRequest(req)) return null;
   const family = familyOf(url.pathname);
   if (family === null) return null;
-  if (family === 'apps' && appsOrigin === null) return null;
   const path = canonicalPath(url.pathname);
+  const content = contentRefusal(req, url);
+  if (content !== null) return isPackEndpoint(path, req.method) ? null : content;
+  if (!browserRequest(req)) return null;
+  if (family === 'apps' && appsOrigin === null) return null;
   if (routes.some((route) => routeAllows(req, url, route)) || isPackEndpoint(path, req.method)) return null;
   return portalRefusal(req, url, family, { adminOrigin, appsOrigin });
 }
@@ -153,7 +163,7 @@ function servesPath(serves, pathname) {
 }
 
 export function listenerVerdict(req, url, { origin, fallbackOrigin, serves, kind }) {
-  const refused = listenerRefusal(req, origin, kind);
+  const refused = contentRefusal(req, url) ?? listenerRefusal(req, origin, kind);
   if (refused !== null) return refused;
   if (servesPath(serves, canonicalPath(url.pathname))) return null;
   if (GET_OR_HEAD.has(req.method)) return redirect(fallbackOrigin, url, 'PortalOriginRequired');

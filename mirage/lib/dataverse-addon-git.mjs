@@ -125,11 +125,11 @@ function solutionOf(api, name) {
 }
 
 // Local zips of a solution, from the ExportSolution handler.
-function exportZips(c, api, name) {
-  const exportOne = (managed) =>
-    handlerOf(api, 'ExportSolution').handle({ ...c, body: { SolutionName: name, Managed: managed } }).body
+async function exportZips(c, api, name) {
+  const exportOne = async (managed) =>
+    (await handlerOf(api, 'ExportSolution').handle({ ...c, body: { SolutionName: name, Managed: managed } })).body
       .ExportSolutionFile;
-  return { unmanaged: exportOne(false), managed: exportOne(true) };
+  return { unmanaged: await exportOne(false), managed: await exportOne(true) };
 }
 
 // The remote zip of a commit's solution, for ImportSolution (it overwrites the unmanaged solution).
@@ -312,6 +312,7 @@ function installGit(api) {
       const a = argsOf(c);
       const solution = solutionOf(api, a.SolutionUniqueName);
       const { branch, repo } = connectionOf(api, a.SolutionUniqueName);
+      const zips = await exportZips(c, api, solution.uniquename); // before the head is read: the commit is one synchronous step
       const { head } = commitOf(repo, branch.branchname);
       if ((head ?? null) !== (branch.branchsyncedcommitid ?? null)) {
         throw gitError(
@@ -322,7 +323,6 @@ function installGit(api) {
         ); // status is a guess
       }
       const parent = head ? readCommit(repo, head) : null;
-      const zips = exportZips(c, api, solution.uniquename);
       const id = writeCommit(repo, {
         parent: head,
         message: a.CommitMessage,
@@ -375,7 +375,7 @@ function installGit(api) {
       const syncedZips = branch.branchsyncedcommitid
         ? zipsOf(readCommit(repo, branch.branchsyncedcommitid), solution.uniquename)
         : undefined;
-      const localChanged = exportZips(c, api, solution.uniquename).unmanaged !== syncedZips?.unmanaged;
+      const localChanged = (await exportZips(c, api, solution.uniquename)).unmanaged !== syncedZips?.unmanaged;
       const members = new Set(
         rowsOf(api, 'solutioncomponent')
           .filter((r) => lower(r.solutionid) === lower(solution.solutionid))

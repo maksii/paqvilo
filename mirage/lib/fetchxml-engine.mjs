@@ -8,6 +8,8 @@ import { isExactNumeric, sumNumeric, averageNumeric, decimalParts, parseNumericL
 import {
   fieldKind,
   compareSortKeys,
+  dateTimeRangeError,
+  isDateOnlyField,
   dateGroupValue,
   equalityKey,
   foldText,
@@ -37,6 +39,7 @@ const FETCH_LIMITS = Object.freeze({
   top: 5000,
   totalRecordCount: 5000,
   aggregateRecords: 50000,
+  simplePagingRecords: 50000,
   // Local bound on intermediate joined rows (not a Dataverse limit).
   joinRows: 250000,
   xmlDepth: 64,
@@ -54,7 +57,7 @@ export const FETCH_LINK_TYPES = new Set([
   'matchfirstrowusingcrossapply',
 ]);
 const FILTER_LINK_TYPES = new Set(['any', 'not any', 'all', 'not all']);
-const SEMI_JOIN_TYPES = new Set(['any', 'not any', 'all', 'not all', 'exists', 'in']);
+export const SEMI_JOIN_TYPES = new Set(['any', 'not any', 'all', 'not all', 'exists', 'in']);
 export const FETCH_AGGREGATES = new Set(['count', 'countcolumn', 'sum', 'avg', 'min', 'max']);
 export const FETCH_DATE_GROUPINGS = new Set([
   'day',
@@ -178,13 +181,23 @@ const fail = (message, status = 400, code = 'InvalidFetchXml', details) => {
 };
 const children = (node, name) => node.children.filter((child) => child.name === name);
 const bool = (value) => /^(?:true|1)$/i.test(String(value ?? '').trim());
+const unsignedInteger = (raw) => {
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : null;
+};
+
+export function hasValidFetchTop(fetch) {
+  const value = unsignedInteger(fetch.attrs.top);
+  return value !== null && value >= 1 && value <= FETCH_LIMITS.top;
+}
+
 const integerAttribute = (fetch, name, { min = 1, max } = {}) => {
   const raw = fetch.attrs[name];
   if (raw == null) return null;
-  const text = String(raw).trim();
-  if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)))
-    fail(`The '${name}' attribute value '${raw}' is not a valid integer.`, 400, 'InvalidFetchXml');
-  const value = Number(text);
+  const value = unsignedInteger(raw);
+  if (value === null) fail(`The '${name}' attribute value '${raw}' is not a valid integer.`, 400, 'InvalidFetchXml');
   if (value < min) fail(`The '${name}' attribute must be at least ${min}.`, 400, 'InvalidFetchXml');
   if (max != null && value > max) fail(`The '${name}' attribute can't exceed ${max}.`, 400, 'InvalidFetchXml');
   return value;
@@ -400,6 +413,11 @@ function reportFilterHint(node, state) {
     );
 }
 
+// The business-unit operators: a portal query evaluates them against the site's application user (observed
+// portalFetchIdentityOperators "application-user", dataverse-conditions.mjs), so their local-support refusal is made when
+// the condition is compiled, after the Web API column checks (hosted F1 DATA-02b: owningbusinessunit outside the Web API
+// fields answered 403 90040101 for eq-businessid). The team and user-hierarchy operators stay refused here.
+const PORTAL_APPLICATION_USER_OPERATORS = new Set(['eq-businessid', 'ne-businessid']);
 function validateConditionNode(node, state) {
   state.conditions++;
   if (!node.attrs.attribute) fail('FetchXML condition requires attribute', 400, 'InvalidFetchXml');
@@ -407,7 +425,8 @@ function validateConditionNode(node, state) {
   if (operator == null)
     fail(`The required attribute 'operator' is missing on condition ${node.attrs.attribute}.`, 400, 'InvalidFetchXml');
   const identityOperator =
-    UNSUPPORTED_FETCH_OPERATORS.has(operator) && (state.dataverseIdentity || HIERARCHY_OPERATORS.has(operator));
+    UNSUPPORTED_FETCH_OPERATORS.has(operator) &&
+    (state.dataverseIdentity || HIERARCHY_OPERATORS.has(operator) || PORTAL_APPLICATION_USER_OPERATORS.has(operator));
   if (UNSUPPORTED_FETCH_OPERATORS.has(operator) && !identityOperator)
     fail(
       `FetchXML operator ${operator} is not supported locally: ${UNSUPPORTED_FETCH_OPERATORS.get(operator)}.`,
@@ -493,6 +512,7 @@ export function planFetch(
     generatedAnyAllAliases = [],
     linkBudgetError = 'documented',
     dataverseIdentity = false,
+    zeroCountUsesDefault = false,
   } = {},
 ) {
   const limits = { ...FETCH_LIMITS, ...overrides };
@@ -590,7 +610,7 @@ export function planFetch(
   indexParents(root, root);
   const aggregate = bool(fetch.attrs.aggregate);
   const top = integerAttribute(fetch, 'top', { min: 1, max: FETCH_LIMITS.top });
-  const count = integerAttribute(fetch, 'count', { min: 1 });
+  const count = integerAttribute(fetch, 'count', { min: zeroCountUsesDefault ? 0 : 1 });
   const page = integerAttribute(fetch, 'page', { min: 1 });
   const returnTotal = bool(fetch.attrs.returntotalrecordcount);
   if (top != null && (count != null || page != null || returnTotal))
@@ -619,7 +639,7 @@ export function planFetch(
     diagnostics,
     distinct: bool(fetch.attrs.distinct),
     top,
-    pageSize: count != null ? Math.min(count, limits.pageSize) : limits.pageSize,
+    pageSize: count ? Math.min(count, limits.pageSize) : limits.pageSize,
     totalRecordCountLimit: limits.totalRecordCount,
     page: page ?? 1,
     pagingCookie: fetch.attrs['paging-cookie'] ?? null,
@@ -656,7 +676,13 @@ function parsePagingCookie(value) {
   const page = Number(node.attrs.page);
   return {
     page: Number.isSafeInteger(page) && page > 0 ? page : null,
-    values: new Map(node.children.map((child) => [child.name, { last: child.attrs.last, first: child.attrs.first }])),
+    // `empty` is Mirage's marker of an empty text, which `last` alone writes like null (Dataverse stores it as null).
+    values: new Map(
+      node.children.map((child) => [
+        child.name,
+        { last: child.attrs.last, first: child.attrs.first, empty: child.attrs.lastempty === '1' },
+      ]),
+    ),
   };
 }
 
@@ -674,6 +700,12 @@ export function webApiPagingCookie(cookie, page) {
 export function fieldValue(row, attribute) {
   return lookupColumnValue(row, attribute);
 }
+
+function readSelectedColumn(row, column) {
+  const source = column.alias == null ? row.base : row.aliases[column.alias];
+  return source == null ? undefined : column.read(source);
+}
+
 const isEmpty = (value) => value == null || value === '' || (Array.isArray(value) && !value.length);
 const joinKey = (value) => {
   const raw = scalar(value);
@@ -747,6 +779,14 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
   return structural;
 }
 
+function validatePortalDateOnlyIn(operator, definition, values) {
+  if (operator !== 'in' || !isDateOnlyField(definition)) return;
+  // A long decimal integer is neither a date literal nor a compact calendar date.
+  // Keep the other date spellings and operand families on their existing parser.
+  const invalid = values.find((value) => /^[+-]?\d{9,}$/.test(String(value).trim()));
+  if (invalid !== undefined) throw dateTimeRangeError(invalid, null);
+}
+
 /**
  * Execute a planned FetchXML query.
  * ctx: { mapping(name), readableRows(logical), tableRows(logical),
@@ -770,6 +810,8 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
   const rootMapping = mappingOf.get(root);
   const aliasNode = (alias) => (alias == null ? root : plan.byAlias.get(alias));
   const definition = (node, attribute) => ctx.definition?.(mappingOf.get(node).logicalName, attribute);
+  const readColumn = (node, attribute) =>
+    ctx.lookupDisplayField?.(mappingOf.get(node), attribute) ?? ((row) => fieldValue(row, attribute));
   // An order the platform ignores (a calculated column over a parent or another calculated column) is dropped silently.
   const sortable = (node, attribute) =>
     attribute == null || node == null || ctx.sortable?.(mappingOf.get(node).logicalName, attribute) !== false;
@@ -944,8 +986,12 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     } else if (structural.has(link)) {
       const { relation, columns } = structural.get(link);
       const endpoint = ctx.mapping(relation.entity);
+      // Structural validation proves every authored child is this exact endpoint.
+      // Classic Liquid may use that node's backend context. A bare intersect
+      // has no authored endpoint context, and the API still checks row grants.
+      const endpointLink = ctx.nativeLiquidStructuralEndpoints ? children(link, 'link-entity')[0] : undefined;
       const readable = new Set(
-        ctx.readableRows(endpoint.logicalName).map((row) => joinKey(fieldValue(row, relation.to))),
+        ctx.readableRows(endpoint.logicalName, endpointLink).map((row) => joinKey(fieldValue(row, relation.to))),
       );
       rows = (ctx.tableRows(lm.logicalName) ?? [])
         .filter((edge) => readable.has(joinKey(fieldValue(edge, relation.intersect.to))))
@@ -961,20 +1007,29 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     if (items.length) return items;
     return own(condition.attrs, 'value') ? [condition.attrs.value] : [];
   };
-  const referencesOtherAlias = (node, ownerAlias) =>
-    (node.name === 'condition' &&
-      ((node.attrs.entityname != null && resolveEntityName(node.attrs.entityname) !== ownerAlias) ||
-        (node.attrs.valueof ?? '').includes('.'))) ||
-    (node.name !== 'link-entity' && node.children.some((child) => referencesOtherAlias(child, ownerAlias)));
+  // Whether a condition reads an alias outside `scope`: the filter's own alias, plus those of the semi-joins around it.
+  const readsOutside = (node, scope) => {
+    const outside = (name) => !scope.includes(resolveEntityName(name));
+    if (
+      node.name === 'condition' &&
+      ((node.attrs.entityname != null && outside(node.attrs.entityname)) ||
+        (node.attrs.valueof?.includes('.') && outside(node.attrs.valueof.split('.', 1)[0])))
+    )
+      return true;
+    const inner = node.name === 'link-entity' ? [...scope, plan.aliasOf.get(node)] : scope;
+    return node.children.some((child) => readsOutside(child, inner));
+  };
+  const referencesOtherAlias = (node, ownerAlias) => readsOutside(node, [ownerAlias]);
   const compileCondition = (condition, ownerAlias) => {
     const targetAlias = condition.attrs.entityname != null ? resolveEntityName(condition.attrs.entityname) : ownerAlias;
     const targetNode = aliasNode(targetAlias);
     const attribute = condition.attrs.attribute;
     assertStructural(targetAlias, attribute, 'condition');
     const columnDefinition = definition(targetNode, attribute);
+    const targetValue = readColumn(targetNode, attribute);
     const read = (item) => {
       const source = targetAlias == null ? item.base : item.aliases[targetAlias];
-      return source == null ? undefined : fieldValue(source, attribute);
+      return source == null ? undefined : targetValue(source);
     };
     const qualified = `${mappingOf.get(targetNode).logicalName}.${attribute}`;
     if (condition.attrs.valueof != null) {
@@ -983,6 +1038,7 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
         : [undefined, condition.attrs.valueof];
       const otherAlias = otherAliasRaw === undefined ? targetAlias : resolveEntityName(otherAliasRaw);
       assertStructural(otherAlias, otherAttribute, 'condition');
+      const otherValue = readColumn(aliasNode(otherAlias), otherAttribute);
       const compare = compileColumnComparison(condition.attrs.operator, {
         attribute: qualified,
         definition: columnDefinition,
@@ -990,27 +1046,46 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       });
       return (item) => {
         const other = otherAlias == null ? item.base : item.aliases[otherAlias];
-        return compare(read(item), other == null ? undefined : fieldValue(other, otherAttribute));
+        return compare(read(item), other == null ? undefined : otherValue(other));
       };
     }
+    const values = valuesOf(condition);
+    if (plan.profile === 'portal' && !plan.dataverseIdentity && !ctx.noBackendAdmission)
+      validatePortalDateOnlyIn(condition.attrs.operator, columnDefinition, values);
     // Identity operators get the bare column (the hierarchy lookup's column) and the table.
     const predicate = compileOperator(condition.attrs.operator, {
       attribute: UNSUPPORTED_FETCH_OPERATORS.has(condition.attrs.operator) ? attribute : qualified,
-      values: valuesOf(condition),
+      values,
       definition: columnDefinition,
       identity: ctx.identity,
       settings,
       now,
       table: mappingOf.get(targetNode).logicalName,
     });
+    if (
+      ctx.canMatchExplicitNullText &&
+      ['ne', 'neq'].includes(condition.attrs.operator) &&
+      fieldKind(columnDefinition) === 'string'
+    )
+      return (item) => {
+        const row = targetAlias == null ? item.base : item.aliases[targetAlias];
+        const value = read(item);
+        return (
+          (value === null &&
+            own(row, attribute) &&
+            ctx.canMatchExplicitNullText(mappingOf.get(targetNode), row, attribute)) ||
+          predicate(value)
+        );
+      };
     return (item) => predicate(read(item));
   };
+  const compileFilterPart = (child, ownerAlias) => {
+    if (child.name === 'filter') return compileFilter(child, ownerAlias);
+    if (child.name === 'condition') return compileCondition(child, ownerAlias);
+    return compileSemiJoin(child, ownerAlias);
+  };
   const compileFilter = (filter, ownerAlias) => {
-    const parts = filter.children.map((child) => {
-      if (child.name === 'filter') return compileFilter(child, ownerAlias);
-      if (child.name === 'condition') return compileCondition(child, ownerAlias);
-      return compileSemiJoin(child, ownerAlias);
-    });
+    const parts = filter.children.map((child) => compileFilterPart(child, ownerAlias));
     if (!parts.length) return () => true;
     return (filter.attrs.type ?? 'and') === 'or'
       ? (item) => parts.some((part) => part(item))
@@ -1020,6 +1095,14 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     const parts = children(node, 'filter').map((filter) => compileFilter(filter, ownerAlias));
     return parts.length ? (item) => parts.every((part) => part(item)) : null;
   };
+  const conjuncts = (node) => {
+    if (node.name === 'filter' && (node.attrs.type ?? 'and') === 'and') return node.children.flatMap(conjuncts);
+    return [node];
+  };
+  const readsOnlyRootColumns = (node) =>
+    node.name === 'condition'
+      ? !referencesOtherAlias(node, null)
+      : node.name === 'filter' && node.children.every(readsOnlyRootColumns);
 
   // Distinct permission unions only project authored columns. Restrict their
   // private paths before materializing alternatives, rather than multiplying
@@ -1133,31 +1216,36 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     linkPlans.set(link, result);
     return result;
   };
-  const matchesFor = (row, link, parentAlias, unfiltered = false) => {
-    const linked = linkPlan(link),
-      { alias, filter } = linked;
-    const index = unfiltered ? linked.unfiltered : linked.index;
+  const candidatesOf = (row, link, parentAlias, unfiltered) => {
+    const linked = linkPlan(link);
     const parent = parentAlias == null ? row.base : row.aliases[parentAlias];
     const key = parent == null ? null : joinKey(fieldValue(parent, link.attrs.to));
-    const candidatesForRow = key == null ? [] : (index.get(key) ?? []);
-    const items = candidatesForRow.map((candidate) => ({
-      base: row.base,
-      aliases: { ...row.aliases, [alias]: candidate },
-    }));
-    return filter && !unfiltered ? items.filter(filter) : items;
+    if (key == null) return [];
+    const index = unfiltered ? linked.unfiltered : linked.index;
+    return index.get(key) ?? [];
+  };
+  const withLink = (row, alias, candidate) => ({ base: row.base, aliases: { ...row.aliases, [alias]: candidate } });
+  const matchesFor = (row, link, parentAlias) => {
+    const { alias, filter } = linkPlan(link);
+    const items = candidatesOf(row, link, parentAlias).map((candidate) => withLink(row, alias, candidate));
+    return filter ? items.filter(filter) : items;
   };
   const semiJoinTest = (link, ownerAlias) => {
     const type = link.attrs['link-type'] ?? 'inner';
+    // Existence needs one candidate that survives the link's predicates and its descendant joins.
+    const exists = (row, unfiltered = false) => {
+      const { alias, filter } = linkPlan(link);
+      return candidatesOf(row, link, ownerAlias, unfiltered).some((candidate) => {
+        const item = withLink(row, alias, candidate);
+        return (unfiltered || !filter || filter(item)) && joinTree([item], link).length > 0;
+      });
+    };
     return (row) => {
-      const items = joinTree(matchesFor(row, link, ownerAlias), link);
-      const exists = items.length > 0;
-      if (type === 'not any') return !exists;
-      if (type === 'all') {
-        // Existence excludes this link's predicates but retains its descendant
-        // joins. A child removed by an inner descendant is no ALL candidate.
-        return !exists && joinTree(matchesFor(row, link, ownerAlias, true), link).length > 0;
-      }
-      return exists;
+      if (type === 'not any') return !exists(row);
+      // Existence excludes this link's predicates but retains its descendant
+      // joins. A child removed by an inner descendant is no ALL candidate.
+      if (type === 'all') return !exists(row) && exists(row, true);
+      return exists(row);
     };
   };
   function compileSemiJoin(link, ownerAlias) {
@@ -1296,13 +1384,27 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     base,
     aliases: {},
   }));
-  const rootFilter = compileFilters(root, null);
-  const pushdown = rootFilter && !children(root, 'filter').some((f) => referencesOtherAlias(f, null));
-  if (pushdown) rows = rows.filter(rootFilter);
+  const filters = children(root, 'filter');
+  const afterJoin = [];
+  if (filters.some((filter) => referencesOtherAlias(filter, null))) {
+    // Conditions on AND paths constrain every satisfying row. Move root-only
+    // expressions as a unit, preserving the alternatives of each OR filter.
+    const beforeJoin = [];
+    for (const part of filters.flatMap(conjuncts)) {
+      const predicate = compileFilterPart(part, null);
+      if (readsOnlyRootColumns(part)) beforeJoin.push(predicate);
+      else afterJoin.push(predicate);
+    }
+    if (beforeJoin.length) rows = rows.filter((row) => beforeJoin.every((predicate) => predicate(row)));
+  } else {
+    const rootFilter = compileFilters(root, null);
+    if (rootFilter) rows = rows.filter(rootFilter);
+  }
+  const applyJoinedFilters = (joined) =>
+    afterJoin.length ? joined.filter((row) => afterJoin.every((predicate) => predicate(row))) : joined;
   const limit = earlyLimit();
   if (limit == null) {
-    rows = joinTree(rows, root);
-    if (rootFilter && !pushdown) rows = rows.filter(rootFilter);
+    rows = applyJoinedFilters(joinTree(rows, root));
   } else {
     // Rows of one root stay together and roots keep the final order, so joining roots
     // in that order and stopping once `limit` rows exist gives the same first rows.
@@ -1312,11 +1414,12 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
         attribute: order.attrs.attribute,
         descending: bool(order.attrs.descending),
         definition: definition(root, order.attrs.attribute),
+        read: readColumn(root, order.attrs.attribute),
       }));
     const keyed = rows.map((row, index) => ({
       row,
       index,
-      keys: specs.map((spec) => sortKeyOf(fieldValue(row.base, spec.attribute), spec.definition)),
+      keys: specs.map((spec) => sortKeyOf(spec.read(row.base), spec.definition)),
       pk: makeSortKey(row.base[rootMapping.idColumn], { definition: { dataverseType: 'primarykey' } }),
     }));
     keyed.sort((a, b) => {
@@ -1328,8 +1431,7 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     });
     const collected = [];
     for (const { row } of keyed) {
-      let joined = joinTree([row], root);
-      if (rootFilter && !pushdown) joined = joined.filter(rootFilter);
+      const joined = applyJoinedFilters(joinTree([row], root));
       for (const row of joined) collected.push(row);
       if (collected.length >= limit) break;
     }
@@ -1386,6 +1488,7 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       distinct: bool(attribute.attrs.distinct),
       usertimezone: attribute.attrs.usertimezone == null ? true : bool(attribute.attrs.usertimezone),
       definition: columnDefinition,
+      read: readColumn(node, name),
     };
     if (plan.aggregate) {
       if (!attribute.attrs.alias)
@@ -1461,15 +1564,14 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
           attribute: order.attrs.attribute,
           descending: bool(order.attrs.descending),
           definition: definition(node, order.attrs.attribute),
+          read: readColumn(node, order.attrs.attribute),
         };
       });
     const pk = rootMapping.idColumn;
     const keyed = rows.map((row, index) => ({
       row,
       index,
-      keys: specs.map((spec) =>
-        sortKeyOf(fieldValue(spec.alias == null ? row.base : row.aliases[spec.alias], spec.attribute), spec.definition),
-      ),
+      keys: specs.map((spec) => sortKeyOf(readSelectedColumn(row, spec), spec.definition)),
       pk: plan.distinct ? null : makeSortKey(row.base[pk], { definition: { dataverseType: 'primarykey' } }),
     }));
     keyed.sort((a, b) => {
@@ -1534,10 +1636,16 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       const seek = seekIndex(cookie, keys);
       if (seek != null) start = seek;
     }
-    end = Math.min(start + plan.pageSize, entities.length);
-    more = entities.length > start + plan.pageSize;
+    // Queries without cookie support fall back to Dataverse's bounded simple paging.
+    const rowLimit = cookieSupported ? entities.length : Math.min(entities.length, FETCH_LIMITS.simplePagingRecords);
+    end = Math.min(start + plan.pageSize, rowLimit);
+    more = end < rowLimit;
   }
   const pageEntities = deferredProjection ? entities.slice(start, end).map(project) : entities.slice(start, end);
+  if (ctx.omitLookupDisplayProjection && !plan.aggregate) {
+    const omitted = columns.filter(({ entity, attribute }) => ctx.lookupDisplayField(ctx.mapping(entity), attribute));
+    for (const row of pageEntities) for (const { key } of omitted) delete row[key];
+  }
   if (plan.top == null && cookieSupported && pageEntities.length)
     pagingCookie = buildCookie(plan.page, keys.slice(start, end));
   else if (
@@ -1567,7 +1675,7 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       aggregate: plan.aggregate,
       distinct: plan.distinct,
       page: plan.page,
-      columns: columns.map(({ definition: _definition, ...column }) => column),
+      columns: columns.map(({ definition: _definition, read: _read, ...column }) => column),
       aliases: Object.fromEntries(plan.links.map((link) => [plan.aliasOf.get(link), mappingOf.get(link).logicalName])),
       allAttributeAliases,
     },
@@ -1594,8 +1702,7 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     // Distinct queries don't add the primary key implicitly; an explicitly
     // selected key (attribute element or all-attributes) is an ordinary column.
     for (const column of columns) {
-      const source = column.alias == null ? row.base : row.aliases[column.alias];
-      const value = fieldValue(source, column.attribute);
+      const value = readSelectedColumn(row, column);
       if (!isEmpty(value)) out[column.key] = copyValue(value);
       else delete out[column.key];
     }
@@ -1662,12 +1769,14 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
   }
 
   function sortAggregateRows(out) {
-    const specs = children(root, 'order').map((order) => {
+    const specs = orderSpecs.map(({ order, alias: table }) => {
       const alias = order.attrs.alias;
       const column =
         (alias && columns.find((item) => item.key === alias)) ||
         (!alias &&
-          columns.find((item) => item.groupby && item.alias == null && item.attribute === order.attrs.attribute));
+          columns.find(
+            (item) => item.groupby && (item.alias ?? null) === table && item.attribute === order.attrs.attribute,
+          ));
       if (!column)
         fail(
           'An order element in an aggregate query must reference a groupby or aggregate alias.',
@@ -1708,8 +1817,7 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       });
     const groups = columns.filter((column) => column.groupby);
     const aggregates = columns.filter((column) => column.aggregate);
-    const read = (row, column) =>
-      fieldValue(column.alias == null ? row.base : row.aliases[column.alias], column.attribute);
+    const read = readSelectedColumn;
     let fiscal;
     const groupValue = (row, column) => {
       const value = read(row, column);
@@ -1761,15 +1869,20 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       // the cookie (an extra attribute read here) is the upgrade.
       if (['lookup', 'customer', 'owner', 'picklist', 'state', 'status', 'multiselectpicklist'].includes(kind))
         return null;
-      // An empty last is the null marker (cookieValue(null)), as the OData skip token reads it (data.mjs cursorValue):
+      // An empty last is the null marker (cookieValue(null)) unless the entry says it was an empty text, as the OData skip
+      // token reads it (data.mjs cursorValue):
       // makeSortKey(null) orders it first ascending, as compareSortKeys orders every null (keysetPage's compare).
-      const key = cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
+      const key = entry.empty
+        ? makeSortKey('', { definition: spec.definition })
+        : cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
       if (mixesKeyTypes(keyed, index, key)) return null;
       lastValues.push(key);
     }
     const pkEntry = cookie.values.get(pk);
     if (!pkEntry?.last) return null;
     const lastPk = makeSortKey(pkEntry.last, { definition: { dataverseType: 'primarykey' } });
+    // A joined root has several rows with one key: the cookie cannot say how many of them the last page returned.
+    if (keyed.filter((item) => compareSortKeys(item.pk, lastPk, collation) === 0).length > 1) return null;
     for (let index = 0; index < keyed.length; index++) {
       if (compareCookiePosition(keyed[index], specs, lastValues, lastPk) > 0) return index;
     }
@@ -1781,16 +1894,20 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       last = keyed.at(-1);
     const parts = [];
     const pk = rootMapping.idColumn;
+    // A distinct query that projects the primary key still ends its cookie with it (hosted session F1, DATA-02b: the
+    // portal's permission-compiled Liquid queries are distinct, and their cookies list the order columns, then the key).
+    const withKey =
+      !plan.distinct || columns.some((column) => column.alias == null && column.attribute === pk && !column.aliased);
     const seen = new Set();
     for (const spec of first.specs) {
-      if (spec.alias != null || seen.has(spec.attribute) || (spec.attribute === pk && !plan.distinct)) continue;
+      if (spec.alias != null || seen.has(spec.attribute) || (spec.attribute === pk && withKey)) continue;
       seen.add(spec.attribute);
-      const read = (item) => fieldValue(item.row.base, spec.attribute);
+      const read = (item) => spec.read(item.row.base);
       parts.push(
-        `<${spec.attribute} last="${xmlEscapeAttribute(cookieValue(read(last)))}" first="${xmlEscapeAttribute(cookieValue(read(first)))}" />`,
+        `<${spec.attribute} last="${xmlEscapeAttribute(cookieValue(read(last)))}" first="${xmlEscapeAttribute(cookieValue(read(first)))}"${read(last) === '' ? ' lastempty="1"' : ''} />`,
       );
     }
-    if (!plan.distinct)
+    if (withKey)
       parts.push(
         `<${pk} last="${xmlEscapeAttribute(cookieValue(last.row.base[pk]))}" first="${xmlEscapeAttribute(cookieValue(first.row.base[pk]))}" />`,
       );

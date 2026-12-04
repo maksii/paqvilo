@@ -449,6 +449,8 @@ function redactHeaders(headers, origin = null) {
   // The guard covers the captured origin: its writes are blocked unless the run allows them. Identity navigations are
   // recorded wherever they go, and every other request to another origin is left to the browser.
   let contextClosed = false;
+  // The write the owned page was last refused to navigate with; a later goto replaces the page and clears it.
+  let refusedNavigation = null;
   // A route answer can fail because its page or popup closed while the request was in flight. That failure is ignored
   // only when the route's page reports that it is closed, or the context has closed; the decision never reads the
   // error's text. A page that cannot be reached is not treated as closed. Defined here because pageRunner is
@@ -475,7 +477,12 @@ function redactHeaders(headers, origin = null) {
     }
     if (url.origin !== origin || allowWrite(method, url.pathname)) return answerRoute(route, route.fallback());
     raw.blockedWrites.push({ method, path: url.pathname });
-    return answerRoute(route, route.abort('blockedbyclient'));
+    // Only a submission that navigates the owned page itself is refused with 'aborted', which keeps the page. Otherwise the
+    // browser loads an error page, and answers the click only once the process of that page runs: late on a busy host.
+    if (pageOf(route) !== owned || !request.isNavigationRequest() || !isTopLevel(request))
+      return answerRoute(route, route.abort('blockedbyclient'));
+    refusedNavigation = method + ' ' + url.pathname;
+    return answerRoute(route, route.abort('aborted'));
   };
   // Persistent streams (a local runtime's /__sim/events, EventSource, WebSocket) never finish: not in-flight work, and
   // their bodies are never read to the end.
@@ -740,6 +747,7 @@ function redactHeaders(headers, origin = null) {
     if (step.goto !== undefined) {
       const target = new URL(resolve(step.goto), origin);
       if (target.origin !== origin) throw new Error('Step navigates outside the portal origin');
+      refusedNavigation = null;
       // Commit the document, then let the quiet-network settle decide: a browser bridge can hold the
       // window load event open on third-party telemetry long after the portal page is complete.
       await owned.goto(target.href, { waitUntil: 'domcontentloaded', timeout: Math.max(timeout, 45000) });
@@ -863,6 +871,7 @@ function redactHeaders(headers, origin = null) {
   };
   const started = Date.now();
   let urlBeforeHarness = null;
+  let refusedBeforeHarness = null;
   summary.timeline = [];
   summary.stepOutcomes = [];
   const mark = (name) => summary.timeline.push({ at: Date.now() - started, name });
@@ -879,6 +888,7 @@ function redactHeaders(headers, origin = null) {
             dialogs: raw.dialogs.length,
             seq,
             url: owned.url(),
+            refusedNavigation,
           }
         : null;
       await observeStep(step, summary.steps + 1, () => runStep(step));
@@ -889,6 +899,7 @@ function redactHeaders(headers, origin = null) {
         for (const [request, entry] of entries) if (entry.seq > before.seq) entries.delete(request);
         seq = before.seq;
         urlBeforeHarness = before.url;
+        refusedBeforeHarness = before.refusedNavigation;
       } else urlBeforeHarness = null;
     }
     await settle();
@@ -901,6 +912,8 @@ function redactHeaders(headers, origin = null) {
       if (expect.leavesOrigin) summary.leftOrigin = url.hostname;
       else summary.problems.push('page left the portal origin (' + url.hostname + ')');
     } else if (expect.leavesOrigin) summary.problems.push('page stayed on the portal origin');
+    const refused = urlBeforeHarness ? refusedBeforeHarness : refusedNavigation;
+    if (refused) summary.problems.push('page submission refused: ' + refused);
     for (const marker of signInMarkers)
       if (
         await owned

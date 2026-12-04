@@ -25,6 +25,7 @@
   "overrides": {
     "minimatch": "11.0.8",
     "applicationinsights": "3.17.1",
-    "@opentelemetry/instrumentation-http": "0.223.2"
+    "@opentelemetry/instrumentation-http": "0.223.2",
+    "ws": "8.23.1"
   }
 }
