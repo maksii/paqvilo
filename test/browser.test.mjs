@@ -18,6 +18,7 @@ import {
 } from '../lense/browser.mjs';
 import { refreshUrl } from '../lense/navigation.mjs';
 import { defaultEdgeDataDirs, validateBrowserProfile } from '../lense/browser-profile.mjs';
+import { openCookies, sealCookies } from '../lense/session-protection.mjs';
 import { tempDirSync } from './fixture.mjs';
 import { calledFrom } from '../mirage/test/support/timer-origin.mjs';
 
@@ -1029,12 +1030,14 @@ test('closing waits for a slow session cookie save and still writes the cookie f
   const fixture = closeFixture(t);
   const cookie = { name: 'session', value: 'kept', domain: 'portal.example.com', path: '/', expires: -1 };
   const opened = await openBrowser(fixture.cfg, { profileDir: fixture.profileDir });
+  // Windows creates the encryption key in a process of its own, which the mocked clock does not wait for
+  await sealCookies([cookie]);
   // the save reads the cookies only at close, and that read takes 10 s of mocked time
   fixture.context.cookies = () => new Promise((resolve) => setTimeout(() => resolve([cookie]), 10_000));
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const error = t.mock.method(console, 'error', () => {});
   await settleWhileTicking(t, opened.close(), 1000);
-  assert.deepEqual(JSON.parse(fs.readFileSync(fixture.file, 'utf8')), [cookie]);
+  assert.deepEqual(await openCookies(JSON.parse(fs.readFileSync(fixture.file, 'utf8'))), [cookie]);
   assert.equal(error.mock.callCount(), 0);
 });
 

@@ -42,8 +42,10 @@ reload alone does not mean an edit was applied.
 
 - The dedicated profile keeps the portal's cookies in `<profile>.session.<hash>.json` beside the profile folder, one
   file per set of portal hosts. Only cookies of those hosts are kept (identity providers on other hosts are not), and
-  Mirage staff-selection cookies never are. Removing a profile means deleting its folder and its `.session.*.json`
-  files.
+  Mirage staff-selection cookies never are. On Windows the cookies are encrypted for your Windows account (DPAPI), so
+  another account or computer cannot use the file; macOS and Linux keep a file that only your account can read. When
+  Windows cannot encrypt them, Lense says so, saves nothing and asks for a sign-in at the next start. Removing a profile
+  means deleting its folder and its `.session.*.json` files.
 - A new tab can load before interception attaches. Lense then repairs a clean initial document with one GET, never
   replaying a form submission. Edited controls or rich-text edits keep the document and raise a reload-needed warning.
   An older repair never replaces a newer navigation.
@@ -585,10 +587,11 @@ Live Lense selection uses the portal's own sign-in flow; it never issues native 
 Mirage, scenarios open isolated local setups. **Apply scenario** asks for confirmation in the panel. Keep live identity
 mappings and scenario tests in the project.
 
-Agent discovery files contain bearer tokens and stay under ignored `.paqvilo/agents`; never print or share them. A
-session removes its file when it stops or its process ends on SIGINT, SIGTERM or SIGHUP. A file left by a killed process
-names its owner process: agent commands reject it as `session_stale` without contacting its endpoint, `agent sessions`
-lists it as unreachable, and the next session start in that state folder removes it.
+Agent discovery files contain bearer tokens and stay under ignored `.paqvilo/agents`, readable only by your account on a
+volume that supports file permissions; never print or share them. A session removes its file when it stops or its
+process ends on SIGINT, SIGTERM or SIGHUP. A file left by a killed process names its owner process: agent commands
+reject it as `session_stale` without contacting its endpoint, `agent sessions` lists it as unreachable, and the next
+session start in that state folder removes it.
 
 After a refresh, inspect applied resources, unmatched markup patches, deployment requirements, errors and failed
 requests. Contributors can measure X-ray latency on synthetic exports with

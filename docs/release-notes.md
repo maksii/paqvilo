@@ -536,6 +536,8 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **The local CA's private key on Windows.** `dataverse-ca.pem` is readable by the current user only; it took the
   permissions of its folder. Mirage warns when it cannot change the permissions.
 - Malformed metadata requests and damaged Solution files answer 400; they answered 500.
+- **Saved portal sign-ins on Windows.** Lense encrypts them for your Windows account, and only your account can read
+  agent discovery files. Existing sign-in files are converted the next time their profile is opened.
 - **Many-to-many relationships made through the Web API.** The relationship grants its intersect table's privileges,
   as a Solution-defined one gets them, so System Administrator can read through it in FetchXML; deleting it revokes
   them.
