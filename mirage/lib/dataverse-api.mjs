@@ -477,9 +477,21 @@ async function stsAuthorize(d, c, tenantSegment) {
   };
   return stsReply(d.authority.handleAuthorize(request));
 }
+// ServiceClient also gives its token provider the organization URL without the port. A scope or resource built from it
+// means the listener the request was sent through.
+function withListenerPort(value, origin) {
+  const portless = origin.replace(/:\d+$/, '');
+  return value
+    .split(' ')
+    .map((item) => (item === portless || item.startsWith(`${portless}/`) ? origin + item.slice(portless.length) : item))
+    .join(' ');
+}
 async function stsToken(d, c, tenantSegment, lower) {
   const { req, origin, meta } = c;
   const form = await readForm(req);
+  if (c.proxied)
+    for (const name of ['scope', 'resource'])
+      if (typeof form[name] === 'string') form[name] = withListenerPort(form[name], origin);
   meta.grant = typeof form.grant_type === 'string' ? form.grant_type : null;
   const version = lower.includes('v2.0') ? 'v2.0' : 'v1.0';
   const browserOrigin = browserOriginOf(req, origin);
@@ -2120,6 +2132,7 @@ export function createDataverseHandler(deps) {
       req,
       url: null,
       origin,
+      proxied,
       requestId,
       meta,
       prefer,

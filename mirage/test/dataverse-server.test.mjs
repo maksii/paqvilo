@@ -109,9 +109,12 @@ test('a client-credentials token authenticates WhoAmI as the created application
 });
 
 // One request as an HTTP proxy client sends it: the whole URL in the request line, and that URL's host in Host.
-async function throughProxy(origin, url, headers = {}) {
+async function throughProxy(origin, url, headers = {}, body = undefined) {
   const { hostname, port } = new URL(origin);
-  const request = http.request({ hostname, port, path: url, headers: { host: new URL(url).host, ...headers } }).end();
+  const method = body === undefined ? 'GET' : 'POST';
+  const request = http
+    .request({ hostname, port, method, path: url, headers: { host: new URL(url).host, ...headers } })
+    .end(body);
   const [response] = await once(request, 'response');
   let text = '';
   for await (const chunk of response) text += chunk;
@@ -129,6 +132,24 @@ test('a request sent through http_proxy without a port is answered as one for th
     const answer = await throughProxy(origin, `${base}/api/data/v9.2/WhoAmI`, { authorization });
     assert.equal(answer.status, 200, base);
     assert.ok(JSON.parse(answer.text)['@odata.context'].startsWith(`${origin}/`), base);
+  }
+  // ServiceClient hands its token provider the URL without the port: a scope built from it names the listener too.
+  for (const scope of ['http://127.0.0.1/.default', `${origin}/.default`]) {
+    const issued = await throughProxy(
+      origin,
+      `${app.dataverse.authority}/oauth2/v2.0/token`,
+      { 'content-type': 'application/x-www-form-urlencoded' },
+      new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: APP_ID,
+        client_secret: secret,
+        scope,
+      }).toString(),
+    );
+    assert.equal(issued.status, 200, scope);
+    const bearer = `Bearer ${JSON.parse(issued.text).access_token}`;
+    const answer = await throughProxy(origin, 'http://127.0.0.1/api/data/v9.2/WhoAmI', { authorization: bearer });
+    assert.equal(answer.status, 200, scope);
   }
   const other = await throughProxy(origin, 'http://portal.example.com/api/data/v9.2/WhoAmI', { authorization });
   assert.equal(other.status, 403);

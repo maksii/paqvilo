@@ -862,7 +862,7 @@ test('resolved catalogue reports effective paths and shell, env, local and catal
 });
 
 test('a --config path typed in another letter case names the catalogue as its folder stores it', (t) => {
-  const root = fs.realpathSync.native(tempDirSync('paqvilo-config-case-'));
+  const root = tempDirSync('paqvilo-config-case-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const config = path.join(root, 'Project', 'paqvilo.config.yml');
   fs.mkdirSync(path.dirname(config));
@@ -872,4 +872,5 @@ test('a --config path typed in another letter case names the catalogue as its fo
   const catalogue = loadCatalogue({ config: typed }, {});
   assert.equal(catalogue.configFile, config);
   assert.equal(catalogue.configDir, path.dirname(config));
+  assert.equal(loadCatalogue({ cwd: path.dirname(typed) }, {}).configFile, config, 'the same without --config');
 });

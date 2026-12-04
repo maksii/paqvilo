@@ -362,12 +362,19 @@ export function catalogueNotFound(file, { explicit = false, alternatives = '--co
  * compared with those of a running session. Links stay as given.
  */
 function storedCase(file) {
-  try {
-    const stored = fs.realpathSync.native(file);
-    return stored.toLowerCase() === file.toLowerCase() ? stored : file;
-  } catch {
-    return file;
+  if (process.platform === 'linux') return file;
+  const { root } = path.parse(file);
+  let stored = root;
+  for (const name of file.slice(root.length).split(path.sep)) {
+    let real = name;
+    try {
+      real = path.basename(fs.realpathSync.native(path.join(stored, name)));
+    } catch {
+      // A name that does not exist stays as typed.
+    }
+    stored = path.join(stored, real.toLowerCase() === name.toLowerCase() ? real : name);
   }
+  return fs.existsSync(stored) ? stored : file;
 }
 
 /**
@@ -378,7 +385,7 @@ function storedCase(file) {
  */
 export function loadCatalogue(opts = {}, processEnv = process.env) {
   const cwd = path.resolve(opts.cwd ?? process.cwd());
-  const localConfig = path.join(cwd, 'paqvilo.config.yml');
+  const localConfig = storedCase(path.join(cwd, 'paqvilo.config.yml'));
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
   // else is refused.
   let configFile = opts.config ? storedCase(path.resolve(opts.config)) : localConfig;

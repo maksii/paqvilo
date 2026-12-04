@@ -128,10 +128,11 @@ Client notes:
   `GET /_sim/api/dataverse/certificate` in dry run) with `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE`; .NET clients that read only the OS store need their own trust
   configuration. Microsoft's Python Dataverse SDK takes `tlsOrigin` as `base_url`.
 - **`Microsoft.PowerPlatform.Dataverse.Client`** drops the port from the org URL. Start the application with
-  `http_proxy=http://127.0.0.1:<port>`, where `<port>` is the Dataverse API's, and it reaches Mirage on any port (.NET
-  also sends the application's other `http://` requests there, except to hosts in `no_proxy`). Or set `port: 80`, which
-  must be free and on macOS and Linux needs administrator rights. Use the constructor that takes a token provider.
-  `IOrganizationService` calls go to the [SOAP endpoint](#soap-organization-service).
+  `http_proxy=http://127.0.0.1:<port>`, where `<port>` is the Dataverse API's, and it reaches Mirage on any port. .NET
+  then also sends the application's other `http://` requests there, except to hosts in `no_proxy`. .NET Framework
+  ignores `http_proxy`: set `port: 80` for it, which must be free and on macOS and Linux needs administrator rights. Use
+  the constructor that takes a token provider. `IOrganizationService` calls go to the
+  [SOAP endpoint](#soap-organization-service).
 - **`Microsoft.CrmSdk.XrmTooling.CoreAssembly`** (`CrmServiceClient`, .NET Framework, used by XrmToolBox) lets Entra
   validate the authority of its own authentication types, so it cannot use the local authority. Set `port: 80`, register
   an `IOverrideAuthHookWrapper` in `CrmServiceClient.AuthOverrideHook` and construct
@@ -882,7 +883,7 @@ labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](..
 Real clients from `mirage/test-sdk/` run against a local organization. `toolkit-client` runs in the first Mirage unit
 lane of `npm run validate`. `npm run ci:sdk:prepare` prepares the other clients (a pinned Python environment and a clone
 of Microsoft's samples under `.paqvilo/sdk-gates/`), and `npm run ci:sdk` runs all gates and fails when a client is
-missing; full validation runs it on Windows and Linux. `npm run test:sdk` runs the gates directly and skips one whose
+missing; full validation runs it. `npm run test:sdk` runs the gates directly and skips one whose
 client is not prepared.
 
 | Gate               | Client                                                    | Exercises                                                                                                                       |

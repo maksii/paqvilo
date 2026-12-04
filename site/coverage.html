@@ -279,7 +279,10 @@
                 Off by default beside a portal: enable <code>mirage.dataverse</code>. A <code>dataverse-api</code>
                 runtime has it on.
               </li>
-              <li>The .NET SDK clients need the endpoint on port 80; MSAL clients need TLS and the local CA file.</li>
+              <li>
+                The .NET SDK clients need <code>http_proxy</code> set to the endpoint, or port 80; MSAL clients need TLS
+                and the local CA file.
+              </li>
               <li>
                 Search is a simple token matcher, TDS refuses CTEs, window functions and writes, and metadata writes
                 need the <code>deep</code> simulation level.

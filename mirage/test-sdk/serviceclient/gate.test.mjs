@@ -309,6 +309,15 @@ test(
     const gate = await startGate();
     t.after(() => gate.close());
     assert.notEqual(new URL(gate.origin).port, '', 'the simulator must listen on a port ServiceClient drops');
-    await runPasses(t, gate, { http_proxy: gate.origin, no_proxy: '', NO_PROXY: '' });
+    // Both names: Windows keeps one of them.
+    await runPasses(t, gate, {
+      http_proxy: gate.origin,
+      HTTP_PROXY: gate.origin,
+      no_proxy: '',
+      NO_PROXY: '',
+      SIM_TOKEN_ENDPOINT: `${gate.origin}/${gate.tenantId}/oauth2/v2.0/token`,
+      SIM_CLIENT_ID: gate.clientId,
+      SIM_CLIENT_SECRET: gate.clientSecret,
+    });
   },
 );
