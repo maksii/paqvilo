@@ -41,7 +41,7 @@ import { customerAddressColumns, relationshipsOf, standardFields, standardTableD
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ownershipOf, traceDecision } from './dataverse-security.mjs';
 import { countWork, trackWork, workOf } from './work-counter.mjs';
-import { StateStorage } from './state-storage.mjs';
+import { StateStorage, assertStateVersion } from './state-storage.mjs';
 import {
   lockCompanion,
   recoverWriterLock,
@@ -1134,6 +1134,7 @@ function normalizeState(
   platform = state?.simulator?.platformDefaults,
   owned = false,
 ) {
+  assertStateVersion(state);
   const result = {
     ...emptyState(),
     ...(owned ? (value) => value : cloneInternal)(
