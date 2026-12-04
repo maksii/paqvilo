@@ -66,6 +66,11 @@ async function setupFixture(t, prefix, hash = '') {
     recursive: true,
   });
   const config = path.join(directory, 'paqvilo.config.yml');
+  let page;
+  // A wait ended by the hang guard does not say what the page showed instead. Read before the cleanup below changes it.
+  ownedFixture(t).add(async () => {
+    if (page && !t.passed) t.diagnostic(`The page showed: ${await page.locator('body').innerText()}`);
+  });
   // Whatever the run leaves behind, the preview this test may have started is stopped.
   ownedFixture(t).add(async () => {
     const runtimes = recordedRuntimeOwner(path.join(directory, '.paqvilo', 'mirage', 'sessions.json'), {
@@ -84,7 +89,7 @@ async function setupFixture(t, prefix, hash = '') {
   ownedFixture(t).add(() => server.close());
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   ownedFixture(t).add(() => context.close());
-  const page = await context.newPage();
+  page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(server.url + hash);
