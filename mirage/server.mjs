@@ -322,6 +322,7 @@ import {
 } from './lib/external-login.mjs';
 import { dataverseHostStatus, dataverseSettings, managedIdentityStatusReader } from './lib/dataverse-settings.mjs';
 import { uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
+import { portalApplicationUserName } from './lib/plugin-portal-caller.mjs';
 import { ensureCertificate } from './lib/dataverse-tls.mjs';
 // The RadCaptcha challenge resources (lib/platform.mjs captchaChallenge): a placeholder image and
 // half a second of silent 8 kHz audio. No readable challenge is simulated, so CAPTCHA saves fail closed.
@@ -2728,7 +2729,7 @@ export async function createSimulator(options) {
     if (!recordId) throw error('Live form write succeeded without returning a record identifier.', 502, 'LIVE_BRIDGE');
     return { [mapping.idColumn]: recordId };
   };
-  // The site's application user ("# Portals-<site name>"), which server logic's InvokeCustomApi runs as: the observed one
+  // The site's application user ("# Portals-<site name>", plugin-portal-caller.mjs portalApplicationUserName), which server logic's InvokeCustomApi runs as: the observed one
   // (observed.portalApplicationUserId) when the organization has it, else a local application user for this site, created
   // once. The native Portal Application User, Service Writer and Service Deleter roles are not seeded locally, so System
   // Administrator stands in for them.
@@ -2758,7 +2759,7 @@ export async function createSimulator(options) {
     await createApplicationUser(
       store,
       { organizationId: organization.organizationId, tenantId: organization.tenantId ?? 'local' },
-      { appId, displayName: `# Portals-${portal.website?.name ?? 'site'}`, roles: ['System Administrator'] },
+      { appId, displayName: portalApplicationUserName(portal.website?.name), roles: ['System Administrator'] },
     );
     return uuidV5(organization.organizationId, `systemuser:app:${appId}`);
   };

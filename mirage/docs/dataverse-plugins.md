@@ -341,9 +341,9 @@ session rows, Web API) reports `IsPortalsClientCall` true and `PortalsContactId`
 and `InitiatingUserId` are the site's host application user, in its synchronous steps, its
 asynchronous jobs and its web hook contexts, with enhanced authorization enabled (state 3) or not (state 0), as both
 hosted captures show: the caller is the application user, not the visitor's mapped user. A local runtime creates that
-user (`# Portals-<site>`, unless `observed.portalApplicationUserId` names an existing one) before the first portal
-write (any non-GET portal request); with standard authorization a portal read creates none and, before any write,
-reports the visitor's contact. A real-time classic workflow
+user (`# Portals-<site>`, the website record's name without a trailing ` - <subdomain>`, unless
+`observed.portalApplicationUserId` names an existing one) before the first portal write (any non-GET portal request);
+with standard authorization a portal read creates none and, before any write, reports the visitor's contact. A real-time classic workflow
 that runs inside a portal call (an interpreted designer workflow triggered by the call's write) keeps
 `IsPortalsClientCall` true and `PortalsContactId` the contact on its writes at depth 2, while a plug-in's own SDK
 calls clear both; a background workflow job's operations report false and the empty GUID. The workflow's reads of

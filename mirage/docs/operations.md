@@ -70,8 +70,8 @@ request headers with credential values redacted.
 - `InvokeCustomApi` never runs as SYSTEM. Under enhanced authorization it runs as the visitor's mapped Dataverse user
   when there is one; otherwise as the site's application user: the observed one
   (`observed.portalApplicationUserId`) when that row exists, else a local application user `# Portals-<site name>`
-  created once with System Administrator standing in for the native Portal Application User, Service Writer and
-  Service Deleter roles.
+  (the website record's name without a trailing ` - <subdomain>`) created once with System Administrator standing in
+  for the native Portal Application User, Service Writer and Service Deleter roles.
 - The capability record `serverLogic` lists Dataverse, InvokeCustomApi, CloudFlow, Logger, EnvironmentVariable and
   site settings at `behaviour`, HttpClient at `contract`.
 

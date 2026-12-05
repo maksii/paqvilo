@@ -1,4 +1,4 @@
-// @test-kind observation: hosted F2 session (paqvilo-developer hosted-f2; state 3 runs a/b and e/f, state 0 re-runs s0n/s0q, callers.json): every portal Web API and form write reached the plug-in pipeline with UserId and InitiatingUserId the site's host application user ("# Portals-<site>"), which natively exists with the site; here the local one is created with the site when the runtime starts
+// @test-kind observation: hosted F2 session (paqvilo-developer hosted-f2; state 3 runs a/b and e/f, state 0 re-runs s0n/s0q, callers.json): every portal Web API and form write reached the plug-in pipeline with UserId and InitiatingUserId the site's host application user ("# Portals-<site>"), which natively exists with the site; here the local one is created with the site when the runtime starts. Its name: one hosted environment's inventory, 2026-12-05, five website records each named "<site> - <subdomain>" (the subdomain in lowercase letters, digits and hyphens, for two of them no longer the site's current subdomain) and each with an application user "# Portals-<site>"; the rule is the narrowest those five satisfy (a trailing " - " followed only by such characters is dropped), no website name without that suffix was measured, so such a name is kept whole as before
 // Invented schema and loopback fixture: a trusted pack's pluginSteps handler writes through its organization service
 // on a Web API create and on a basic form create of a signed-in contact.
 import test from 'node:test';
@@ -9,6 +9,7 @@ import path from 'node:path';
 import { signInHeaders } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { assemblyXml, pluginId, stepXml, packSiteSimulator } from './plugin-fixture.mjs';
+import { portalApplicationUserName } from '../lib/plugin-portal-caller.mjs';
 
 const CONTACT = 'c0a00000-0000-4000-8000-000000000001',
   FORM = 'f0a00000-0000-4000-8000-000000000001';
@@ -18,7 +19,7 @@ async function site(t) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-app-user-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const files = {
-    'portal/website.yml': 'adx_websiteid: invented-site\nadx_name: Invented widgets',
+    'portal/website.yml': 'adx_websiteid: invented-site\nadx_name: Invented widgets - invented-widgets-7',
     'portal/Editor.webrole.yml': 'adx_webroleid: editor-role\nadx_name: Editor',
     'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
     'portal/Home.webpage.copy.html': '<p>Invented widgets</p>',
@@ -117,7 +118,16 @@ test("a portal Web API and form write run their pack handler as the site's host 
   const [appUser] = applicationUsers(app);
   assert.ok(appUser, 'the host application user exists after a portal write');
   assert.equal(applicationUsers(app).length, 1, 'the writes created no second application user');
-  assert.equal(appUser.fullname, '# Portals-Invented widgets');
+  assert.equal(appUser.fullname, '# Portals-Invented widgets', 'the website name without its " - <subdomain>"');
+  for (const [website, user] of [
+    ['Invented widgets', '# Portals-Invented widgets'],
+    ['Invented - widgets - invented-site', '# Portals-Invented - widgets'],
+    ['Invented - Widgets', '# Portals-Invented - Widgets'],
+    ['Invented - two words', '# Portals-Invented - two words'],
+    ['Invented-widgets', '# Portals-Invented-widgets'],
+    [' - invented', '# Portals- - invented'],
+  ])
+    assert.equal(portalApplicationUserName(website), user);
   assert.deepEqual(
     seen.map((call) => call.title),
     ['From the Web API', 'From the form'],
