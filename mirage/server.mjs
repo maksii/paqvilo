@@ -158,6 +158,7 @@ import {
   injectRuntimeCompatibility,
   isHtmlDocument,
   LEGACY_JQUERY_UI_SCRIPT,
+  emptyLegacyJqueryUi,
   runtimeCompatibilityEdits,
 } from './lib/source-dependencies.mjs';
 import { resolveLocalOverrides, injectLocalHead } from './lib/local-overrides.mjs';
@@ -9089,22 +9090,30 @@ export async function createSimulator(options) {
     ]);
     const fontName = /^\/fonts\/(glyphicons-halflings-regular\.(?:eot|svg|ttf|woff2?))$/i.exec(url.pathname)?.[1];
     const fontRuntimeAsset = fontName ? new URL(`./lib/bootstrap-fonts/${fontName}`, import.meta.url) : null;
-    const legacyJqueryUiEmpty = (config().observed ?? portal.observed)?.legacyJqueryUiScript === 'empty';
+    const legacyJqueryUiObserved =
+      (config().observed ?? portal.observed)?.legacyJqueryUiScript === 'empty' &&
+      LEGACY_JQUERY_UI_SCRIPT.test(url.pathname);
+    // The observed empty answer never replaces a file the platform serves under that name: a captured platform file
+    // with a body is served from the asset cache below, and the one name hosted sites serve as a file is answered as
+    // by default.
+    const legacyJqueryUiCaptured =
+      legacyJqueryUiObserved && cache
+        ? Boolean((await cache.get(url.pathname + url.search, { origin: live.origin }))?.body?.length)
+        : false;
+    const legacyJqueryUiEmpty = legacyJqueryUiObserved && !legacyJqueryUiCaptured && emptyLegacyJqueryUi(url.pathname);
     // By default the legacy jQuery UI include is Mirage's dialog adapter when the sources open dialogs.
     const runtimeAsset =
       localRuntimeAssets.get(url.pathname) ??
-      (!legacyJqueryUiEmpty && sourceDependencies.jqueryUiDialog && LEGACY_JQUERY_UI_SCRIPT.test(url.pathname)
+      (!legacyJqueryUiEmpty &&
+      !legacyJqueryUiCaptured &&
+      sourceDependencies.jqueryUiDialog &&
+      LEGACY_JQUERY_UI_SCRIPT.test(url.pathname)
         ? new URL('./lib/jqueryui-dialog-compat.js', import.meta.url)
         : fontRuntimeAsset);
     // With observed.legacyJqueryUiScript empty, the include answers as one hosted site did: 200, an empty body and no
     // content type, which a browser refuses to run under nosniff. Pages get jQuery UI from the preform bundle; a document
     // without it gets the local dialog adapter instead (lib/source-dependencies.mjs runtimeCompatibilityPaths).
-    if (
-      legacyJqueryUiEmpty &&
-      !runtimeAsset &&
-      LEGACY_JQUERY_UI_SCRIPT.test(url.pathname) &&
-      ['GET', 'HEAD'].includes(req.method)
-    ) {
+    if (legacyJqueryUiEmpty && !runtimeAsset && ['GET', 'HEAD'].includes(req.method)) {
       res.writeHead(200, { ...PAGE_HEADERS, ...siteHeaders(portal, { kind: 'page' }), 'content-length': 0 });
       return res.end();
     }

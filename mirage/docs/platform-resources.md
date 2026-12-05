@@ -38,7 +38,9 @@ styles still control the authored layout. None of this establishes visual parity
     answers it as any other path.
   - `observed.legacyJqueryUiScript: empty`: `/xrm-adx/js/jquery-ui[-<version>][.min].js` answers 200 with an empty body
     and no content type, and a document without the platform bundles gets the dialog adapter instead. By default that
-    path serves the dialog adapter when the sources open dialogs.
+    path serves the dialog adapter when the sources open dialogs. The setting leaves out a name the platform serves as
+    a file: `jquery-ui-1.13.2.min.js` keeps the default answer, and a captured platform file of such a name that has a
+    body is served from the capture.
 - **CRM MDL2 font.** `AssetCache.capturePublicAlias()` can supply the observed CRM MDL2 font URLs from Microsoft's
   public WOFF asset after verifying its family, PostScript name and glyph coverage. A `.woff2` target served this way
   still sends the WOFF bytes as `font/woff` with the source format recorded. Captured native bytes win; ordinary font
