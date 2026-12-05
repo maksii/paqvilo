@@ -1910,7 +1910,9 @@ function sameJsonValue(a, b) {
     bk = Object.keys(b);
   return ak.length === bk.length && ak.every((k) => own(b, k) && sameJsonValue(a[k], b[k]));
 }
-// union(): arrays answer every distinct item in order of first appearance; objects merge, a later property winning.
+// union(): arrays answer every distinct item in order of first appearance, as its last equal instance (the key order of an
+// object item is the last one's); objects merge, a later property winning. A hosted flow also keeps an integer and a float
+// of the same value apart (1 and 1.0): a JSON number here is one value, so they are one item.
 const isUnionObject = (c) => c && typeof c === 'object' && !Array.isArray(c) && !isExactNumeric(c);
 function mergeUnionObjects(collections) {
   const merged = {};
@@ -1924,7 +1926,11 @@ function mergeUnionObjects(collections) {
 function evaluateUnion(collections) {
   if (collections.every(Array.isArray)) {
     const items = [];
-    for (const item of collections.flat()) if (!items.some((kept) => sameJsonValue(kept, item))) items.push(item);
+    for (const item of collections.flat()) {
+      const at = items.findIndex((kept) => sameJsonValue(kept, item));
+      if (at < 0) items.push(item);
+      else items[at] = item;
+    }
     return items;
   }
   if (collections.every(isUnionObject)) return mergeUnionObjects(collections);

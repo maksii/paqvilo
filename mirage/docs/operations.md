@@ -262,8 +262,11 @@ The interpreter implements these functions, and refuses an argument count outsid
 - **Decoding and union.** `base64ToString` and `decodeBase64` decode base64 (whitespace ignored, padding required) to
   UTF-8 text; `decodeUriComponent` decodes `%` escapes as UTF-8 and a `+` as a space; an invalid UTF-8 sequence becomes
   U+FFFD and a `%` that starts no escape stays (`'100%'`, the `%A` of `'%E0%A4%A'`), as measured on a hosted flow.
-  `union` answers the distinct items of arrays in order of first
-  appearance (deep JSON equality) or merges objects, a later property winning. Invalid base64, a non-string, null
+  `union` answers the distinct items of arrays in order of first appearance (deep JSON equality) or merges objects, a
+  later property winning. Of equal array items the last instance is kept, so an object item has the key order of its
+  last instance (measured for a single item; its position among several is not). A hosted flow keeps an integer and
+  a float of the same value apart (`union(createArray(1), createArray(1.0, '1'))` answers three items); locally a
+  JSON number is one value, so they are one item and that call answers `[1, "1"]`. Invalid base64, a non-string, null
   and mixed collection types fail `LocalFlowExpression`.
 - **`workflow()`** answers `id`, `name`, `type`, `location`, `run` (`id`, `name`, `type`) and `tags`
   (`flowDisplayName`, `environmentName`, `logicAppName`, `xrmWorkflowId`). `name` and `logicAppName` stand for the
