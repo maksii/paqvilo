@@ -72,7 +72,8 @@ const FETCH_ENTITY_CHILDREN = new Set(['attribute', 'all-attributes', 'order', '
 // ---- QueryExpression JSON
 
 const columnsOf = (set) => (set ? { allColumns: set.AllColumns === true, columns: set.Columns ?? [] } : undefined);
-const ordersOf = (orders = []) => orders.map((o) => ({ attributeName: o.AttributeName, orderType: o.OrderType }));
+const ordersOf = (orders = []) =>
+  orders.map((o) => ({ attributeName: o.AttributeName, entityName: o.EntityName, orderType: o.OrderType }));
 const filterOf = (filter = {}) => ({
   filterOperator: filter.FilterOperator ?? 'And',
   conditions: (filter.Conditions ?? []).map((c) => ({
@@ -83,6 +84,9 @@ const filterOf = (filter = {}) => ({
     compareColumns: c.CompareColumns === true,
   })),
   filters: (filter.Filters ?? []).map(filterOf),
+  filterHint: filter.FilterHint,
+  isQuickFindFilter: filter.IsQuickFindFilter === true,
+  anyAllFilterLinkEntity: filter.AnyAllFilterLinkEntity ? linkOf(filter.AnyAllFilterLinkEntity) : null,
 });
 const linkOf = (link) => ({
   linkToEntityName: link.LinkToEntityName,

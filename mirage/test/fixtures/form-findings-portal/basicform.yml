@@ -1,0 +1,9 @@
+- adx_entityformid: new
+  adx_name: New
+  adx_entityname: sample
+  adx_mode: 100000000
+- adx_entityformid: stepped
+  adx_name: Stepped
+  adx_entityname: sample
+  adx_mode: 100000000
+  adx_autogeneratesteps: true

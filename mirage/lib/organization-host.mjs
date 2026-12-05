@@ -11,13 +11,13 @@ import {
   releaseClrRuntime,
   settleClrReleases,
 } from './plugin-clr.mjs';
-import { releaseStaleUploadedRuntimes, releaseUploadedRuntime } from './plugin-uploaded.mjs';
+import { readSandboxAssemblies, releaseStaleUploadedRuntimes, releaseUploadedRuntime } from './plugin-uploaded.mjs';
 import { overlayRegisteredSteps } from './dataverse-plugin-registration.mjs';
 import { bulkMessageAvailabilityRecord } from './bulk-message-availability.mjs';
 import { pluginBypassOwnership } from './plugin-bypass.mjs';
 import { operationHandlers, describe as serverLogicDescribe } from './exported-operations.mjs';
 import { operationCatalogue } from './operation-catalogue.mjs';
-import { workflowHandlers, workflowsWithActivation } from './dataverse-workflows.mjs';
+import { classicWorkflowReadiness, workflowHandlers, workflowsWithActivation } from './dataverse-workflows.mjs';
 import { customApiHandlers, powerFxRequirements } from './dataverse-customapi.mjs';
 import { addonHandlers } from './dataverse-addon-common.mjs';
 import { sourceOrganizationExtensions } from './source-organization-extensions.mjs';
@@ -56,7 +56,7 @@ import { runWithQueryResolvers } from './dataverse-conditions.mjs';
 import { createCapabilityRegistry, describeExtension, packCapabilityRecords } from './capability-registry.mjs';
 import { buildPreflightReport } from './capability-report.mjs';
 import { attachmentBody as storedAttachmentBody } from './dataverse-storage-routing.mjs';
-import { ATTACHMENT_COLUMNS } from './dataverse-files.mjs';
+import { ATTACHMENT_COLUMNS, blobKeyOf } from './dataverse-files.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { clockFunction, systemClock, systemIds } from './runtime-clock.mjs';
@@ -311,6 +311,7 @@ function buildProviders(
     messaging: () => bus,
     stateDirectory,
     trustedScripts: config.connectorScripts ?? [],
+    outbox,
   });
   created.push({ name: 'connectors', item: connectors });
   const providers = Object.freeze({
@@ -758,6 +759,29 @@ async function runCloseSteps(c) {
   if (failures.length) throw new AggregateError(failures, 'Organization host cleanup failed.');
 }
 
+// The details the Dataverse API logs with a message (request path and status, the refused client id and its hint), as
+// diagnostic fields; the error text becomes `reason` so the message stays the logged one. The path is reported as
+// `requestPath`, because `path` names a portal page in the administration UI, and carries no query string. `reason` is
+// the error's own message, which may quote a query's filter text. Nothing logged here carries a token or secret.
+const DATAVERSE_LOG_FIELDS = {
+  requestId: 'requestId',
+  path: 'requestPath',
+  status: 'status',
+  clientId: 'clientId',
+  grant: 'grant',
+  hint: 'hint',
+};
+function dataverseLogDetail(detail) {
+  if (detail instanceof Error) return { reason: detail.message };
+  if (!detail || typeof detail !== 'object') return {};
+  const fields = Object.fromEntries(
+    Object.entries(DATAVERSE_LOG_FIELDS)
+      .filter(([key]) => detail[key] != null)
+      .map(([key, field]) => [field, detail[key]]),
+  );
+  return detail.message == null ? fields : { ...fields, reason: String(detail.message) };
+}
+
 /** Descriptors of a providers object for status payloads: what is configured and its level, never a value or secret. */
 export function providerDescriptors(providers) {
   if (!providers) return {};
@@ -1174,6 +1198,7 @@ function assembleOrganizationHost(c, options) {
     });
   options.store.traces = c.traces;
   hostCatalogues(c);
+  installPluginStepExecutes(c, options.store);
   c.registry = hostRegistry(c);
   const host = {
     // When this organization runtime started (epoch milliseconds on its clock): the dashboard's runtime.startedAt/uptimeMs.
@@ -1307,6 +1332,8 @@ async function hostContext({
     env,
     organizationUri: () => c.dataverse?.origin ?? localOrigin() ?? null,
   });
+  // The host's own origin once it listens (the Send Invitation email links to it).
+  c.localOrigin = localOrigin;
   // The composed providers are closed when the rest of the context fails to build, so a failed host leaks none.
   try {
     return hostContextRest(c, { store, clock, ids, scheduler, diagnostic, inventory });
@@ -1395,6 +1422,7 @@ function hostCatalogues(c) {
       runtimes: c.runtimes,
       descriptors: c.descriptors,
       overrides: overrides() ?? {},
+      uploadedAssemblies: c.config.uploadedAssemblies,
     });
     // A deleted step or assembly, or changed uploaded content, closes the uploaded runtime it prepared.
     if (!store.isolatedCount) releaseStaleUploadedRuntimes(store, c.runtimes, steps, c.diagnostic);
@@ -1430,6 +1458,35 @@ function hostCatalogues(c) {
       secrets: c.providers.secrets,
       connectionReferences: workflow.definition?.properties?.connectionReferences,
     };
+  };
+}
+
+/**
+ * The store hook declarative rules with `pluginSteps` ask (data.mjs applyPlugins): whether a registered step runs an
+ * implementation of its own now, that is enabled, supported and in a mode other than placeholder or disabled. Without an
+ * organization no step runs. The id set follows the memoised catalogue, so a /_sim/ mode choice counts at once.
+ */
+function installPluginStepExecutes(c, store) {
+  let cached = { steps: null, ids: null };
+  store.pluginStepExecutes = (id) => {
+    if (!c.organization) return false;
+    const steps = c.pluginSteps();
+    if (cached.steps !== steps)
+      cached = {
+        steps,
+        ids: new Set(
+          steps
+            .filter(
+              (item) =>
+                item.kind === 'plugin-step' &&
+                item.enabled &&
+                !item.unsupported &&
+                !['placeholder', 'disabled'].includes(item.mode),
+            )
+            .map((item) => canonical(item.id)),
+        ),
+      };
+    return cached.ids.has(canonical(id));
   };
 }
 
@@ -1567,6 +1624,13 @@ function registerRemainingCapabilities(c, add, providers, api, connectors) {
   for (const record of packCapabilityRecords(c.packs)) add(record);
 }
 
+/** The pluginSandboxAssemblies folder (relative to the project root when not absolute) and its diagnostics, reported. */
+function sandboxAssemblies(c) {
+  const sandbox = readSandboxAssemblies(path.resolve(c.projectRoot ?? process.cwd(), c.config.pluginSandboxAssemblies));
+  for (const entry of sandbox.diagnostics) c.diagnostic(entry);
+  return sandbox;
+}
+
 /** Step 4: the lifecycle methods: backend, extensions, canvas sources, source refresh, organization, API, overrides, close. */
 function hostLifecycle(c) {
   const { store, handlers, providers, diagnostic, runtimes } = c;
@@ -1579,8 +1643,12 @@ function hostLifecycle(c) {
         runtimes,
         descriptors: c.descriptors,
         prepareRuntime: c.prepareRuntime,
-        // Registered uploaded assemblies are prepared under the project's ignored .paqvilo cache (plugin-uploaded.mjs).
-        clrUploads: { cacheRoot: path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies') },
+        // Registered uploaded assemblies are prepared under the project's ignored .paqvilo cache (plugin-uploaded.mjs), with
+        // the pluginSandboxAssemblies folder read once here: a changed folder applies on the next start.
+        clrUploads: {
+          cacheRoot: path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies'),
+          ...(c.config.pluginSandboxAssemblies ? { sandbox: sandboxAssemblies(c) } : {}),
+        },
         operations: c.operations,
         workflows: c.workflows,
         identities: () => handlers.operations.flowIdentities,
@@ -1614,6 +1682,8 @@ function hostLifecycle(c) {
         diagnostic,
         addonHandlers: handlers.addons,
         timeoutMs: c.timeoutMs,
+        uploadedAssemblies: c.config.uploadedAssemblies,
+        portalOrigin: () => c.localOrigin?.() ?? null,
       });
       if (!c.organization) {
         c.installed = c.extensions;
@@ -1630,6 +1700,10 @@ function hostLifecycle(c) {
       for (const entry of result.diagnostics) diagnostic(entry);
       c.epoch++;
       return c.canvas;
+    },
+    /** Throws when refreshSources() could not read the custom APIs or duplicate rules of these Solution layers. */
+    checkSources(layers) {
+      if (c.organization) c.installed.check?.(layers);
     },
     /**
      * Re-registers the Solution source modules (custom APIs, duplicate rules, classic workflow definitions and activations,
@@ -1649,8 +1723,14 @@ function hostLifecycle(c) {
       schema,
       metadataFields,
       metadataSnapshot,
+      reloadSources,
       // The Dataverse API log (refused tokens, listener errors) becomes a DATAVERSE_API finding of this host on both hosts.
-      log = (...args) => diagnostic({ code: 'DATAVERSE_API', message: String(args[0]?.message ?? args[0]) }),
+      log = (...args) =>
+        diagnostic({
+          code: 'DATAVERSE_API',
+          ...dataverseLogDetail(args[1]),
+          message: String(args[0]?.message ?? args[0]),
+        }),
       initializing = false,
     }) {
       await lifecycle.loadExtensions();
@@ -1663,6 +1743,7 @@ function hostLifecycle(c) {
         schema,
         metadataFields,
         metadataSnapshot,
+        reloadSources,
         readMetadata: c.sources.readMetadata,
         log,
         extensions: c.extensions,
@@ -1837,6 +1918,12 @@ function closePreparedOverrides(prepared, runtimes, diagnostic) {
 function hostReports(c) {
   const { store, providers, canvas } = c;
   let statusRegistry, statusSnapshot;
+  const locateAttachmentRow = (row, logical) => {
+    const idColumn = `${logical}id`;
+    const id = guidKey(row[idColumn]);
+    return store.tableRows(logical).find((item) => guidKey(item[idColumn]) === id);
+  };
+  const storedAttachmentRow = (row, logical) => locateAttachmentRow(row, logical) ?? row;
   return {
     /**
      * A simulation report (simulation-persistence.mjs report) with the private blob directory listed as a target when an
@@ -1987,7 +2074,10 @@ function hostReports(c) {
         simulation: level,
         registry: c.registry(),
         graph: sourceGraph,
-        operations: c.operations(),
+        operations: [
+          ...c.operations(),
+          ...classicWorkflowReadiness(store, { handlers: c.handlers.workflows, overrides: c.workflowOverrides }),
+        ],
         packs: c.packs,
         localServices,
         portal,
@@ -2008,11 +2098,37 @@ function hostReports(c) {
     async attachmentBody(logical, row, options = {}) {
       const column = ATTACHMENT_COLUMNS[logical];
       if (!column || !row) return null;
-      const idColumn = logical === 'annotation' ? 'annotationid' : 'activitymimeattachmentid';
-      const stored = store.tableRows(logical).find((item) => guidKey(item[idColumn]) === guidKey(row[idColumn])) ?? row;
+      const stored = storedAttachmentRow(row, logical);
       return c.organization
         ? storedAttachmentBody(c.organization.api, logical, stored, options)
         : (stored[column] ?? null);
+    },
+    /** Capture the authorized version while its reader holds the store, then load its provider bytes outside that read. */
+    captureAttachmentBody(logical, row) {
+      const column = ATTACHMENT_COLUMNS[logical];
+      if (!column || !row) return null;
+      const idColumn = `${logical}id`;
+      const stored = storedAttachmentRow(row, logical);
+      const inline = stored[column];
+      if (inline != null) return () => inline;
+      const key = blobKeyOf(logical, stored);
+      if (!key || !c.organization) return null;
+      const snapshot = { [idColumn]: stored[idColumn], __blobkey: key };
+      const version = JSON.stringify(stored);
+      return async () => {
+        const body = await storedAttachmentBody(c.organization.api, logical, snapshot);
+        if (body == null) return null;
+        // A deleted and re-created row can reuse its provider key (annotations/<id>/1), and a lane commit rewrites a row in
+        // place. Keep the bytes only while the id still resolves to the admitted row object, key and content: writes to
+        // other rows of the table leave them valid.
+        const unchanged = () => {
+          const current = locateAttachmentRow(stored, logical);
+          return current === stored && blobKeyOf(logical, current) === key && JSON.stringify(current) === version;
+        };
+        // A read lease orders the check after earlier transactions without opening another audited read operation.
+        const current = store.inTransaction() ? unchanged() : await store.readLease(unchanged);
+        return current ? body : null;
+      };
     },
   };
 }

@@ -7,6 +7,7 @@ import { writeScaffold } from './scaffold.mjs';
 import { editorFiles } from './project-editor.mjs';
 import { identifier } from './config-schema.mjs';
 import { developmentScript, developmentWorkflows } from './project-workflows.mjs';
+import { MINIMUM_NODE } from '../scripts/ensure-dependencies.mjs';
 
 const TEMPLATE = new URL('../templates/project/', import.meta.url);
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
@@ -136,7 +137,7 @@ function projectScripts({ sites, packs, vscode }) {
       name,
       private: true,
       type: 'module',
-      engines: { node: metadata.engines.node },
+      engines: { node: `^${MINIMUM_NODE}` },
       scripts,
       devDependencies: { paqvilo: toolkit },
       paqvilo: { scaffold: 1, vscode },
@@ -145,13 +146,13 @@ function projectScripts({ sites, packs, vscode }) {
     '.gitignore': await template('gitignore.template'),
     '.gitattributes': await template('gitattributes.template'),
     '.editorconfig': await template('editorconfig.template'),
-    '.node-version': metadata.engines.node.match(/(?<!\d)\d+\.\d+\.\d+/)[0] + '\n',
+    '.node-version': MINIMUM_NODE + '\n',
     'README.md': await template('README.md', {
       name,
       docs,
       version,
-      node: metadata.engines.node.match(/(?<!\d)\d+\.\d+\.\d+/)[0],
-      nodeMajor: metadata.engines.node.match(/\d+/)[0],
+      node: MINIMUM_NODE,
+      nodeMajor: MINIMUM_NODE.split('.')[0],
       editorStep: vscode
         ? 'Run `npm run editor:refresh` after configuration changes; inspect any script proposals and edited-file alternatives.'
         : 'Editor generation is disabled; use `npx --no-install paqvilo init --refresh-editor --workspace-only` if you want an ignored workspace file.',

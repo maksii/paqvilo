@@ -359,7 +359,8 @@ test('query-conversion Execute requests remain read-only and retain named SDK re
   const typed = execute('FetchXmlToQueryExpression', {
     FetchXml: `<fetch><entity name="widget"><filter hint="union"><condition attribute="quantity" operator="eq" value="1"/><condition attribute="enabled" operator="eq" value="1"/><condition attribute="widgetid" operator="eq" value="${id}"/><condition attribute="happened" operator="on" value="2026-10-29"/></filter></entity></fetch>`,
   });
-  const criteria = typed.results.Query.criteria.filters[0];
+  // A single filter is the criteria itself (Organization Service capture, see dataverse-soap-native-answers.test.mjs).
+  const { criteria } = typed.results.Query;
   assert.equal(criteria.filterHint, 'union');
   assert.deepEqual(
     criteria.conditions.map((condition) => condition.values[0]),
@@ -397,7 +398,7 @@ test('query-conversion Execute requests remain read-only and retain named SDK re
       store.fetchXml(original, { admin: true }).entities.map((row) => row.widgetid),
       'A filter link must not disappear in conversion',
     );
-    assert.equal(converted.criteria.filters[0].filters[0].anyAllFilterLinkEntity.$type, 'LinkEntity');
+    assert.equal(converted.criteria.filters[0].anyAllFilterLinkEntity.$type, 'LinkEntity');
   }
 });
 

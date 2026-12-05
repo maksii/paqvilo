@@ -12,6 +12,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { saveProtectedState, loadProtectedState } from '../lense/dataverse/index.mjs';
 import { protectSecret } from '../lense/dataverse/connection.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { temporaryKeychain } from './helpers/temporary-keychain.mjs';
 test('protected JSON validates private location, bounded purpose and JSON without revealing values', async (t) => {
   // A private directory: a regressed validation would otherwise write into the shared temporary folder.
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'protected-json-invalid-'));
@@ -46,13 +47,15 @@ test(
         ],
       },
       purpose = 'native-test-identity';
-    if (process.platform !== 'win32') {
+    if (!['win32', 'darwin'].includes(process.platform)) {
       await assert.rejects(saveProtectedState(file, value, { purpose }), /Windows DPAPI/);
       await assert.rejects(fs.access(file), { code: 'ENOENT' });
       return;
     }
+    temporaryKeychain(t);
+    const store = process.platform === 'darwin' ? 'macOS Keychain' : 'Windows DPAPI CurrentUser';
     const metadata = await saveProtectedState(file, value, { purpose });
-    assert.equal(metadata.protection, 'Windows DPAPI CurrentUser');
+    assert.equal(metadata.protection, store);
     assert.equal(Object.hasOwn(metadata, 'protectedValue'), false);
     const bytes = await fs.readFile(file, 'utf8');
     assert.doesNotMatch(bytes, /InventedCredential|contacts|password/);
@@ -75,8 +78,45 @@ test(
       damaged.toString('base64'),
     ])
       await assert.rejects(protectSecret(ciphertext, true), {
-        message: 'Windows credential encryption/decryption failed; no plaintext fallback.',
+        message: `${process.platform === 'darwin' ? 'macOS Keychain' : 'Windows'} credential encryption/decryption failed; no plaintext fallback.`,
       });
+  },
+);
+
+// @test-kind security: the Keychain key stays out of process arguments, two first uses agree on one key, and another key opens nothing
+test(
+  'the macOS Keychain key is created once, never as an argument, and its loss leaves credentials unreadable',
+  { skip: process.platform !== 'darwin' && 'the Keychain is part of macOS' },
+  async (t) => {
+    temporaryKeychain(t);
+    const commands = [];
+    const spawn = childProcess.spawn;
+    const mock = t.mock.method(childProcess, 'spawn', (executable, args, options) => {
+      commands.push([executable, ...args].join(' '));
+      return spawn(executable, args, options);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const protectedValues = await Promise.all(['first', 'second'].map((value) => protectSecret(value)));
+    assert.deepEqual(await Promise.all(protectedValues.map((value) => protectSecret(value, true))), [
+      'first',
+      'second',
+    ]);
+    assert.ok(
+      commands.every((line) =>
+        /^\/usr\/bin\/security (-i|find-generic-password -s Paqvilo -a credentials -w)$/.test(line),
+      ),
+    );
+    childProcess.execFileSync('/usr/bin/security', ['delete-generic-password', '-s', 'Paqvilo', '-a', 'credentials'], {
+      stdio: 'ignore',
+    });
+    const lost = { message: 'macOS Keychain credential encryption/decryption failed; no plaintext fallback.' };
+    await assert.rejects(protectSecret(protectedValues[0], true), lost);
+    await protectSecret('a new key');
+    await assert.rejects(protectSecret(protectedValues[0], true), lost);
   },
 );
 

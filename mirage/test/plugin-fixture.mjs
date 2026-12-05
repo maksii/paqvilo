@@ -25,6 +25,26 @@ export const pluginStepsXml = [
   stepXml(11, { entity: 'fx_other' }),
 ];
 // `simulator: false` writes the portal and Solution sources only, for tests that read them without a running host.
+/**
+ * Write `files` (paths relative to `dir`) and start a simulator over dir/portal and dir/solution whose trusted data pack
+ * `packId` is dir/pack.mjs; `options` add to or replace the simulator options.
+ */
+export async function packSiteSimulator(dir, files, packId, options = {}) {
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(dir, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, body);
+  }
+  return createSimulator({
+    sourceDir: path.join(dir, 'portal'),
+    solutionRoots: [path.join(dir, 'solution')],
+    stateFile: path.join(dir, 'state.json'),
+    watch: false,
+    dataPacks: [{ id: packId, module: path.join(dir, 'pack.mjs') }],
+    ...options,
+  });
+}
+
 export async function pluginFixture(t, { simulator = true } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-plugins-')));
   const portal = path.join(dir, 'portal'),

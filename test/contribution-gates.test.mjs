@@ -184,7 +184,19 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   assert.equal(ci.jobs.gate.name, 'CI gate');
   assert.equal(ci.jobs.gate.if, 'always()');
-  assert.deepEqual(ci.jobs.gate.needs, ['changes', 'checks', 'test', 'browser', 'windows', 'sdk-linux', 'package']);
+  assert.deepEqual(ci.jobs.gate.needs, [
+    'changes',
+    'checks',
+    'test',
+    'browser',
+    'lense-rendering',
+    'windows',
+    'sdk-linux',
+    'package',
+  ]);
+  const rendering = ci.jobs['lense-rendering'];
+  assert.equal(rendering.if, "needs.changes.outputs.lense == 'true'");
+  assert.deepEqual(rendering.strategy.matrix.engine, ['webkit', 'firefox']);
   const command = ci.jobs.gate.steps.find((step) => step.name === 'Require every job to succeed').run;
   assert.match(command, /^node -e ".*"$/);
   const script = command.slice('node -e "'.length, -1);
@@ -193,11 +205,13 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
     QUALITY: 'true',
     PACKAGE: 'true',
     RUNTIME: 'true',
+    LENSE_REQUIRED: 'true',
     SMOKE_REQUIRED: 'true',
     SDK_REQUIRED: 'true',
     CHECKS: 'success',
     TESTS: 'success',
     BROWSER: 'success',
+    RENDERING: 'success',
     WINDOWS: 'success',
     SDK: 'success',
     SMOKE: 'success',
@@ -234,7 +248,7 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
   assert.equal(node(required), 0);
   assert.equal(node({ ...required, CHECKS: 'failure' }), 1);
   assert.equal(run(required), 0);
-  for (const lane of ['SCOPE_RESULT', 'CHECKS', 'TESTS', 'BROWSER', 'WINDOWS', 'SDK', 'SMOKE'])
+  for (const lane of ['SCOPE_RESULT', 'CHECKS', 'TESTS', 'BROWSER', 'RENDERING', 'WINDOWS', 'SDK', 'SMOKE'])
     for (const result of ['failure', 'cancelled', 'skipped'])
       assert.equal(run({ ...required, [lane]: result }), 1, `${lane} cannot qualify with ${result}`);
   assert.equal(
@@ -243,11 +257,13 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
       QUALITY: 'false',
       PACKAGE: 'false',
       RUNTIME: 'false',
+      LENSE_REQUIRED: 'false',
       SMOKE_REQUIRED: 'false',
       SDK_REQUIRED: 'false',
       CHECKS: 'skipped',
       TESTS: 'skipped',
       BROWSER: 'skipped',
+      RENDERING: 'skipped',
       WINDOWS: 'skipped',
       SDK: 'skipped',
       SMOKE: 'skipped',
@@ -255,6 +271,7 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
     0,
     'only inapplicable lanes may be skipped',
   );
+  assert.equal(run({ ...required, LENSE_REQUIRED: 'false', RENDERING: 'skipped' }), 0);
 });
 
 test('commits use fast quality checks before scoped pre-push validation', () => {
@@ -301,7 +318,7 @@ test('documentation CI retains required CodeQL configurations without scheduling
   for (const workflow of [ci, security]) {
     assert.equal(workflow.jobs.gate.if, 'always()');
     assert.equal(workflow.on.pull_request.paths, undefined, 'required gates must report on documentation PRs');
-    assert.ok(workflow.on.pull_request.branches.includes('0.9.8'), 'release PRs must receive both gates');
+    assert.ok(workflow.on.pull_request.branches.includes('0.9.9'), 'release PRs must receive both gates');
   }
 });
 
@@ -833,10 +850,10 @@ test('every PR retains all main CodeQL configurations regardless of changed lang
   assert.equal(analysis.with.category, '/language:${{ matrix.language }}');
 });
 
-test('CI and security run required gates for baseline PRs targeting 0.9.8', () => {
+test('CI and security run required gates for baseline PRs targeting 0.9.9', () => {
   for (const file of ['ci', 'security']) {
     const workflow = YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${file}.yml`, import.meta.url), 'utf8'));
-    assert.ok(workflow.on.pull_request.branches.includes('0.9.8'), file);
+    assert.ok(workflow.on.pull_request.branches.includes('0.9.9'), file);
     assert.ok(workflow.on.pull_request.branches.includes('main'), file);
   }
 });
@@ -1073,17 +1090,21 @@ test('staged fixture imports use staged toolkit sources and locked registry depe
   assertCleaned();
 });
 
-test('Windows examples require the verified CLR fixture independently of Mirage lanes', async () => {
+test('Mirage lanes on every platform and Windows examples require the verified CLR fixture', async () => {
   const { requiresClrFixture } = await import('../scripts/ci.mjs');
   for (const suite of ['mirage', 'examples', 'all']) assert.equal(requiresClrFixture(suite, 'win32'), true);
   for (const suite of ['lense', 'quality']) assert.equal(requiresClrFixture(suite, 'win32'), false);
-  for (const suite of ['mirage', 'examples', 'all']) assert.equal(requiresClrFixture(suite, 'linux'), false);
+  for (const suite of ['mirage', 'all']) assert.equal(requiresClrFixture(suite, 'linux'), true);
+  for (const suite of ['examples', 'lense', 'quality']) assert.equal(requiresClrFixture(suite, 'linux'), false);
   const source = fs.readFileSync(new URL('../scripts/ci.mjs', import.meta.url), 'utf8');
   assert.match(source, /if \(requiresClrFixture\(suite\)\) await clrFixture\(\)/);
-  assert.match(source, /if \(requiresClrFixture\(suite\)\) requireClrFixtureFile\(\);/);
   assert.match(
     source,
-    /function requireClrFixtureFile\(\) \{[\s\S]*?verifyClrSdk\(sdk\);[\s\S]*?environment\('PAQ_TEST_XRM_SDK', sdk\)/,
+    /if \(requiresClrFixture\(suite\)\) requireClrFixtureFile\(\{ required: process\.platform === 'win32' \}\);/,
+  );
+  assert.match(
+    source,
+    /function requireClrFixtureFile\(\{ required = true \} = \{\}\) \{[\s\S]*?if \(!required\) return;[\s\S]*?verifyClrSdk\(sdk\);[\s\S]*?environment\('PAQ_TEST_XRM_SDK', sdk\)/,
   );
 });
 
@@ -1091,6 +1112,7 @@ test('full and applicable scoped PR runs require locked SDK clients on Windows a
   const { fullSdkGate } = await import('../scripts/ci.mjs');
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'win32'), true);
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'linux'), true);
+  assert.equal(fullSdkGate(completeScope([], { full: true }), 'darwin'), true);
   assert.equal(fullSdkGate(completeScope(['lense/panel-ui.mjs']), 'win32'), false);
   assert.equal(fullSdkGate(completeScope(['package.json']), 'win32'), true);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
@@ -1558,7 +1580,8 @@ test('ci.mjs fixtures answers for every CI lane what prepare with the same argum
     (lane) => laneFixtures(['--suite', 'mirage', '--unit', '--shard', lane.shard], 'linux').ecosystem,
   );
   assert.equal(shardsWithEcosystem.length, 1, 'exactly one Mirage unit shard runs the ecosystem import checks');
-  assert.deepEqual(laneFixtures(['--suite', 'mirage', '--unit'], 'linux'), { ecosystem: true, sdk_reference: false });
+  // Linux Mirage lanes run the original plug-in DLLs on the .NET SDK they install, so they prepare the SDK fixture too.
+  assert.deepEqual(laneFixtures(['--suite', 'mirage', '--unit'], 'linux'), { ecosystem: true, sdk_reference: true });
   assert.deepEqual(laneFixtures(['--suite', 'mirage', '--browser', '--shard', '1/2'], 'win32'), {
     ecosystem: false,
     sdk_reference: true,
@@ -1642,7 +1665,7 @@ test('every third-party workflow action is allowed by the repository admin polic
   ].filter((file) => /\.ya?ml$/.test(file));
   for (const file of definitions) collectUses(YAML.parse(fs.readFileSync(file, 'utf8')));
   const thirdParty = uses.filter((reference) => !/^(\.\/|actions\/|github\/)/.test(reference));
-  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4'));
+  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16'));
   assert.deepEqual(
     thirdParty.filter((reference) => !allowed.some((pattern) => matches(pattern, reference))),
     [],
@@ -1663,7 +1686,7 @@ test('the repository admin plan takes the description, homepage and Pages domain
 
 test('the new hosted runner label remains linted and Windows npm script arguments use bash', () => {
   const config = YAML.parse(fs.readFileSync(new URL('../.github/actionlint.yaml', import.meta.url), 'utf8'));
-  assert.deepEqual(config, { 'self-hosted-runner': { labels: ['ubuntu-26.04'] } });
+  assert.deepEqual(config, { 'self-hosted-runner': { labels: ['ubuntu-26.04', 'ubuntu-26.04-arm'] } });
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   assert.equal(ci.defaults.run.shell, 'bash');
   const port = ci.jobs.windows.steps.find((step) => step.name === 'Release port 80 for the ServiceClient gate');
@@ -1709,7 +1732,7 @@ test('solution Release builds explicitly select the package type declared by the
   }
 });
 
-test('npm CLI resolution finds the bundled npm in Windows and POSIX Node layouts', async (t) => {
+test('npm CLI resolution finds the npm command in Windows and POSIX Node layouts', async (t) => {
   const ci = await import('../scripts/ci.mjs');
   const audit = await import('../scripts/audit-dependencies.mjs');
   const root = tempDirSync('paqvilo-npm-cli-');
@@ -1727,6 +1750,17 @@ test('npm CLI resolution finds the bundled npm in Windows and POSIX Node layouts
     assert.equal(npmCliPath(posixNode, {}), posixCli);
     assert.equal(npmCliPath(posixNode, { npm_execpath: '/custom/npm-cli.js' }), '/custom/npm-cli.js');
   }
+  // The `npm` command of a Windows install runs a global npm, such as the pinned one, instead of the bundled one.
+  const globalPrefix = path.join(root, 'global');
+  const globalCli = path.join(globalPrefix, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  fs.writeFileSync(
+    path.join(path.dirname(windowsCli), 'npm-prefix.js'),
+    `console.log(${JSON.stringify(globalPrefix)});`,
+  );
+  assert.equal(ci.npmCliPath(windowsNode, {}), windowsCli, 'no global npm is installed');
+  fs.mkdirSync(path.dirname(globalCli), { recursive: true });
+  fs.writeFileSync(globalCli, '');
+  assert.equal(ci.npmCliPath(windowsNode, {}), globalCli);
 });
 
 test('package smoke work directory is removed after success and failure without masking the outcome', async (t) => {

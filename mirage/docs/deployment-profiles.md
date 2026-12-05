@@ -42,6 +42,11 @@ and
 [Solution deployment settings](https://learn.microsoft.com/en-us/power-platform/alm/conn-ref-env-variables-build-tools);
 every mapped file may be JSON or YAML.
 
+**Supplied web file content (Mirage only).** A JSON `pages` profile may give an `adx_webfile` patch a `filecontent`
+path, relative to the profile's folder and below it. Mirage serves that file as the web file's content, for a record the
+export lists without its bytes (content the environment holds that the download omitted, captured from it into an
+ignored folder). A path outside the folder, a missing file or a YAML profile fails the import.
+
 **Paths.** A string resolves against the catalogue directory (also in personal overrides); absolute paths are accepted.
 `{ source: <path> }` resolves against the selected portal source folder and `{ sourceRoot: <path> }` against the
 resolved source root, so both follow `--repo` and worktrees. In a Mirage project, `deploymentProfiles` may sit at the
@@ -132,7 +137,11 @@ another key answers 400 `InvalidDeploymentProfile`. A successful `PUT` answers t
 - Active profile contents are part of the source fingerprint, and mapped files are watched even outside the source
   roots. A failed switch or reload keeps the last working portal, state and fingerprint. Changing the mapping itself
   needs a restart.
-- Bootstrap, inspection and project bootstrap read the configured default, never a runtime's pin.
+- Bootstrap, inspection and project bootstrap read the configured default, never a runtime's pin. Lense attached to a
+  live environment inspects with the export's own profile that the environment names
+  (`environments.<env>.deploymentProfile`, [configuration](../../docs/configuration.md)), else with the profile named
+  like that environment (case-insensitive), and reports `INSPECT_PROFILE_NOT_FOR_ENVIRONMENT` (info) when none is,
+  keeping the default. Name the export profile when a local profile adds patches that are never deployed.
 
 ## Environment variable types, effective values and secrets
 

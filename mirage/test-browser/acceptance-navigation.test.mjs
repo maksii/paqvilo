@@ -28,10 +28,12 @@ function fixtureApi(pathname, res, fallback) {
   return true;
 }
 
-// The product calls the hook as it creates a navigation hold. Only tests that release writes on the hold get one.
+// The product calls the hook for every document request it holds, the initial page's included: only the hold of the
+// submit releases the writes. Only tests that release writes on the hold get one.
 function navigationHoldHook(enabled, fixtureEvents, navigationHeld) {
   if (!enabled) return undefined;
-  return () => {
+  return ({ url }) => {
+    if (new URL(url).pathname !== '/submit') return;
     fixtureEvents.push('navigation-held');
     navigationHeld.resolve();
   };

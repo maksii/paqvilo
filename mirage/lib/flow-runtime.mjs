@@ -1,5 +1,6 @@
 import { DataError } from './data-error.mjs';
 import { randomUUID, createHash } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import {
   createConnectorRuntime,
@@ -32,6 +33,20 @@ import {
   divideNumeric,
   exactNumeric,
 } from './exact-numeric.mjs';
+const EMPTY_VARIABLE_VALUES = Object.freeze({
+  integer: () => 0,
+  float: () => 0,
+  boolean: () => false,
+  string: () => '',
+  array: () => [],
+  object: () => null,
+});
+const connectorAction = (action) => action?.type === 'OpenApiConnection' || action?.type === 'OpenApiConnectionWebhook';
+const withoutAuthentication = (inputs) => {
+  if (!inputs || typeof inputs !== 'object' || !Object.hasOwn(inputs, 'authentication')) return inputs;
+  const { authentication, ...rest } = inputs; // NOSONAR: authentication is dropped on purpose
+  return rest;
+};
 const own = (o, k) => o != null && Object.hasOwn(o, k),
   clone = (v) => (v === undefined ? null : structuredClone(v));
 const fail = (message, status = 501, code = 'LocalFlowUnsupported') => {
@@ -115,6 +130,35 @@ const foreachConcurrencyOk = (value) =>
   Number.isInteger(value.concurrency.repetitions) &&
   value.concurrency.repetitions >= 1 &&
   value.concurrency.repetitions <= 50;
+// A static result that is Disabled has no effect on the run: the action runs normally. Enabled static results (mocked
+// outputs) are not approximated.
+const disabledStaticResult = (value) =>
+  Boolean(value) &&
+  typeof value === 'object' &&
+  Object.keys(value).every((k) => ['staticResultOptions', 'name'].includes(k)) &&
+  value.staticResultOptions === 'Disabled' &&
+  typeof value.name === 'string';
+// An action's runtimeConfiguration without its Disabled staticResult; null when nothing else is left.
+const withoutDisabledStaticResult = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !disabledStaticResult(value.staticResult))
+    return value;
+  const rest = { ...value };
+  delete rest.staticResult;
+  return Object.keys(rest).length ? rest : null;
+};
+// A Dataverse row trigger's runtimeConfiguration.concurrency.runs (1-100,
+// https://learn.microsoft.com/azure/logic-apps/logic-apps-limits-and-config#looping-debatching-limits): committed-event
+// runs are durable jobs run one at a time, which satisfies any such limit.
+const triggerConcurrencyOk = (value) =>
+  Boolean(value) &&
+  typeof value === 'object' &&
+  Object.keys(value).length === 1 &&
+  value.concurrency &&
+  typeof value.concurrency === 'object' &&
+  Object.keys(value.concurrency).length === 1 &&
+  Number.isInteger(value.concurrency.runs) &&
+  value.concurrency.runs >= 1 &&
+  value.concurrency.runs <= 100;
 // operationOptions an action may carry locally: Sequential on a Foreach, DisableAsyncPattern on an HTTP or connector action
 // (https://learn.microsoft.com/azure/logic-apps/logic-apps-workflow-actions-triggers#operation-options).
 const operationOptionsOk = (action, connector) =>
@@ -156,13 +200,38 @@ const schemaValidationOption = (trigger) =>
   trigger.kind === 'Http' &&
   typeof trigger.operationOptions === 'string' &&
   trigger.operationOptions.split(',').every((option) => option.trim() === 'EnableSchemaValidation');
-// The schema's keywords are inspected for every Request trigger, so an unsupported schema fails whatever the body is. The body
-// of an Http trigger is checked against the schema only when Schema Validation is on.
-export function validateTriggerInput(trigger, input) {
+// The schema's keywords are inspected for every Request trigger, so an unsupported schema fails whatever the body is. The body of
+// an Http trigger is checked against the schema only when Schema Validation is on.
+// A Power Pages trigger's input is checked at its run's start as `powerPagesSchema` says (runExportedCloudFlow): "enforced" (the
+// default) checks the declared schema and reports FLOW_TRIGGER_SCHEMA_ENFORCED when it refuses; "not-enforced"
+// (observed.powerPagesFlowTriggerSchema) runs the flow with what was sent, as hosted session F8 (envelope group, two runs)
+// recorded for a missing required field, a string for a number, an undeclared property and {}. A resume (no value) does not
+// check it again.
+/**
+ * @param {object} trigger
+ * @param {unknown} input
+ * @param {{ powerPagesSchema?: 'enforced' | 'not-enforced' | null, diagnostic?: Function | null }} [options] without
+ *   powerPagesSchema (a resume, a direct call) a Power Pages trigger's input is not checked.
+ */
+export function validateTriggerInput(trigger, input, { powerPagesSchema, diagnostic = null } = {}) {
+  if (trigger.kind === 'powerpages' && powerPagesSchema !== 'enforced') return;
   const schema = trigger.inputs?.schema ?? {};
-  inspectSchema(schema, 0, { schemas: 0, checks: 0 });
-  if (trigger.kind === 'Http' && !schemaValidationOption(trigger)) return;
-  validateFlowInput(input, schema);
+  try {
+    inspectSchema(schema, 0, { schemas: 0, checks: 0 });
+    if (trigger.kind === 'Http' && !schemaValidationOption(trigger)) return;
+    validateFlowInput(input, schema);
+  } catch (error) {
+    if (trigger.kind === 'powerpages')
+      diagnostic?.({
+        code: 'FLOW_TRIGGER_SCHEMA_ENFORCED',
+        severity: 'warning',
+        message:
+          "A hosted site runs a Power Pages flow with whatever its caller sent and does not check the trigger's declared schema (paqvilo-developer hosted-f8 summary-F8 section 3). Mirage refused the input: " +
+          error.message +
+          ' Set observed.powerPagesFlowTriggerSchema to not-enforced, with evidence, to reproduce the hosted behaviour.',
+      });
+    throw error;
+  }
 }
 const responseStatus = (code) => Number.isInteger(code) && code >= 200 && code <= 599 && (code < 300 || code >= 400);
 // Recurrence (https://learn.microsoft.com/azure/connectors/connectors-native-recurrence#add-the-recurrence-trigger): frequency
@@ -486,7 +555,8 @@ export function inspectFlowTrigger(definition, { connectors } = {}) {
       (key) =>
         own(trigger, key) &&
         !(key === 'recurrence' && ownRecurrence) &&
-        !(key === 'operationOptions' && schemaValidationOption(trigger)),
+        !(key === 'operationOptions' && schemaValidationOption(trigger)) &&
+        !(key === 'runtimeConfiguration' && dataverse && triggerConcurrencyOk(trigger.runtimeConfiguration)),
     )
     .map((key) => 'Unsupported source trigger setting: ' + key);
   settingErrors.push(...inspectTriggerConditions(trigger));
@@ -868,13 +938,15 @@ export function inspectFlowDefinition(
     if (action.type === 'Response' && inLoop) errors.push('Response is not allowed within a loop: ' + key);
   };
   const inspectActionSettings = (action, key, connector, dataverse) => {
+    const configuration = withoutDisabledStaticResult(action.runtimeConfiguration);
     for (const setting of ['runtimeConfiguration', 'retryPolicy', 'operationOptions', 'limit', 'staticResults'])
       if (
         own(action, setting) &&
         !(
           setting === 'runtimeConfiguration' &&
-          ((connector && runtimeConfigurationOk(action.runtimeConfiguration, dataverse)) ||
-            (action.type === 'Foreach' && foreachConcurrencyOk(action.runtimeConfiguration)))
+          (configuration === null ||
+            (connector && runtimeConfigurationOk(configuration, dataverse)) ||
+            (action.type === 'Foreach' && foreachConcurrencyOk(configuration)))
         ) &&
         !(setting === 'operationOptions' && operationOptionsOk(action, connector)) &&
         !(setting === 'limit' && action.type === 'Until')
@@ -1800,9 +1872,185 @@ function evaluate(node, state) {
       return evaluateCollectionFunction(n, a, node);
     case 'createarray':
       return a;
+    case 'base64tostring':
+    case 'decodebase64':
+    case 'decodeuricomponent':
+      return evaluateDecode(n, a[0], node.name);
+    case 'union':
+      return evaluateUnion(a);
+    case 'workflow':
+      return evaluateWorkflow(state);
+    case 'result':
+      return evaluateScopeResult(a[0], state);
     default:
       unsupportedFunction(node.name);
   }
+}
+// base64ToString (decodeBase64 is its deprecated name): the UTF-8 text of base64 (whitespace ignored, padded to a multiple
+// of 4 characters, as .NET Convert.FromBase64String). decodeUriComponent decodes as .NET UrlDecode does: a plus is a space,
+// each run of %XX escapes is read as UTF-8 with U+FFFD for an invalid sequence, and a % that starts no escape stays.
+const BASE64 = /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/;
+function evaluateDecode(n, text, name) {
+  if (typeof text !== 'string') fail(name + '() requires a string.', 400, 'LocalFlowExpression');
+  if (n === 'decodeuricomponent')
+    return text
+      .replaceAll('+', ' ')
+      .replace(/(?:%[\da-f]{2})+/gi, (run) => Buffer.from(run.replaceAll('%', ''), 'hex').toString('utf8'));
+  const compact = text.replace(/\s+/g, '');
+  if (!BASE64.test(compact)) fail(name + '() requires a valid base64 string.', 400, 'LocalFlowExpression');
+  return Buffer.from(compact, 'base64').toString('utf8');
+}
+// Equality of two JSON values for union(): same type and the same members, exact numbers compared by value.
+function sameJsonValue(a, b) {
+  const numeric = (v) => isExactNumeric(v) || typeof v === 'number';
+  if (numeric(a) || numeric(b)) return numeric(a) && numeric(b) && compareNumeric(a, b) === 0;
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ak = Object.keys(a),
+    bk = Object.keys(b);
+  return ak.length === bk.length && ak.every((k) => own(b, k) && sameJsonValue(a[k], b[k]));
+}
+// union(): arrays answer every distinct item in order of first appearance, as its last equal instance (the key order of an
+// object item is the last one's); objects merge, a later property winning. A hosted flow also keeps an integer and a float
+// of the same value apart (1 and 1.0): a JSON number here is one value, so they are one item.
+const isUnionObject = (c) => c && typeof c === 'object' && !Array.isArray(c) && !isExactNumeric(c);
+function mergeUnionObjects(collections) {
+  const merged = {};
+  for (const collection of collections)
+    for (const [key, item] of Object.entries(collection)) {
+      if (unsafe(key)) fail('Unsafe flow property.');
+      merged[key] = item;
+    }
+  return merged;
+}
+function evaluateUnion(collections) {
+  if (collections.every(Array.isArray)) {
+    const items = [];
+    for (const item of collections.flat()) {
+      const at = items.findIndex((kept) => sameJsonValue(kept, item));
+      if (at < 0) items.push(item);
+      else items[at] = item;
+    }
+    return items;
+  }
+  if (collections.every(isUnionObject)) return mergeUnionObjects(collections);
+  return fail('union() requires arrays or objects, not both.', 400, 'LocalFlowExpression');
+}
+// workflow(): the run's flow (state.flow, set by executeFlowDefinition) in the documented shape. name stands for the flow's
+// resource id (locally the process id) and tags.logicAppName repeats it; tags.xrmWorkflowId is the process id; run.name is the
+// run's id and run.id a path that ends in it; flowDisplayName and environmentName are its Power Automate tags. id, type, location and
+// run.type are local values in the Logic Apps shape. The other tags of a hosted flow (licence, state, creation, trigger type)
+// cannot be derived from the sources and are left out.
+function evaluateWorkflow(state) {
+  const flow = state.flow;
+  if (!flow) fail('workflow() is available only while a flow runs.', 400, 'LocalFlowExpression');
+  const id = '/workflows/' + (flow.name ?? '');
+  return {
+    id,
+    name: flow.name,
+    type: 'Microsoft.Logic/workflows',
+    location: 'local',
+    run: { id: id + '/runs/' + flow.runId, name: flow.runId, type: 'Microsoft.Logic/workflows/runs' },
+    tags: {
+      flowDisplayName: flow.displayName,
+      environmentName: flow.environmentName,
+      logicAppName: flow.name,
+      xrmWorkflowId: flow.name,
+    },
+  };
+}
+// The run's flow for workflow() and result(): context.flow { processId, name } of a tracked run (runTrackedFlow), the local
+// environment id (store.state.dataverse.environmentId, else 'local'), every Scope/Foreach/Until by name, and the action timings only when the definition calls result(). name is the process id: a
+// Solution export carries no flow resource id. runId is the tracked run's id, else the correlation id, so every action of
+// one run reads the same value and two runs read different ones.
+function flowIdentity(definition, context, store, correlationId) {
+  const scopes = new Map();
+  const walk = (map) => {
+    for (const [name, action] of Object.entries(map ?? {})) {
+      if (!action || typeof action !== 'object') continue;
+      if (['Scope', 'Foreach', 'Until'].includes(action.type)) scopes.set(name, action);
+      walk(action.actions);
+      walk(action.else?.actions);
+      walk(action.default?.actions);
+      for (const branch of Object.values(action.cases ?? {})) walk(branch?.actions);
+    }
+  };
+  walk(definition?.actions);
+  return {
+    name: canonicalId(context.flow?.processId) || null,
+    displayName: context.flow?.name ?? null,
+    runId: context.runId ?? correlationId,
+    environmentName: store?.state?.dataverse?.environmentId ?? 'local',
+    scopes,
+    timings: /\bresult\s*\(/i.test(JSON.stringify(definition?.actions ?? {})) ? new WeakMap() : null,
+  };
+}
+// The run's failed action as its failure reports it: the action's path, and its iteration path inside a loop.
+const failedActionOf = ({ key, at, action, status, error }) => ({
+  action: key,
+  ...(at === key ? {} : { iteration: at }),
+  type: action.type ?? null,
+  status,
+  code: error?.code ?? null,
+  message: error?.message ?? null,
+});
+// The code of one action result: its error code, the reason phrase of its statusCode, or OK / ActionSkipped.
+function resultCode(entry) {
+  const error = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null);
+  if (error?.code) return error.code;
+  if (Number.isInteger(entry.outputs?.statusCode) && STATUS_CODES[entry.outputs.statusCode])
+    return STATUS_CODES[entry.outputs.statusCode].replace(/[^A-Za-z]/g, '');
+  if (entry.status === 'Skipped') return 'ActionSkipped';
+  return entry.status === 'Succeeded' ? 'OK' : entry.status;
+}
+// The error of a result() entry that its runAfter skipped: the first dependency whose status the action does not accept.
+// An action skipped for another reason (its whole scope or branch was skipped) reports no error.
+function skippedResultError(name, action, results) {
+  const [dependency, accepted] =
+    Object.entries(action.runAfter ?? {}).find(
+      ([key, statuses]) => hasResult(results, key) && !statuses.includes(results[key].status),
+    ) ?? [];
+  if (!dependency) return null;
+  return {
+    code: 'ActionConditionFailed',
+    message: `The execution of template action '${name}' is skipped: the 'runAfter' condition for action '${dependency}' is not satisfied. Expected status values '${accepted.join(', ')}' and actual value '${results[dependency].status}'.`,
+  };
+}
+// result(scope): the results of the actions directly inside a completed Scope of the run, in definition order, each
+// { name, outputs?, startTime, endTime, clientTrackingId, code, status, error? }. clientTrackingId is the run's id
+// (workflow().run.name). An action whose expression failed (LocalFlowExpression) reports code BadRequest and the error code
+// InvalidTemplate with the local message, and no outputs, as a hosted flow does; a skipped action reports no outputs either.
+// Inputs are not kept locally, and a secureData action reports no outputs. A loop's result() (one entry per iteration) is
+// not approximated.
+function evaluateScopeResult(name, state) {
+  const flow = state.flow,
+    scope = typeof name === 'string' && !unsafe(name) ? flow?.scopes.get(name) : null;
+  if (!scope) fail('result() requires the name of a scope action of this flow.', 400, 'LocalFlowExpression');
+  if (scope.type !== 'Scope') fail('result() of a ' + scope.type + ' action is not approximated locally.');
+  if (!hasResult(state.results, name) || ['Running', 'Waiting'].includes(state.results[name].status))
+    fail('result() requires a completed scope.', 400, 'LocalFlowExpression');
+  return Object.entries(scope.actions ?? {})
+    .filter(([child]) => hasResult(state.results, child))
+    .map(([child, action]) => {
+      const entry = state.results[child],
+        times = flow.timings.get(entry) ?? {},
+        skipped = entry.status === 'Skipped',
+        failure = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null),
+        template = failure?.code === 'LocalFlowExpression',
+        local = skipped ? skippedResultError(child, action, state.results) : failure,
+        error = template ? { code: 'InvalidTemplate', message: failure.message } : local,
+        secure = action.runtimeConfiguration?.secureData?.properties?.includes('outputs');
+      return {
+        name: child,
+        ...(secure || skipped || template ? {} : { outputs: clone(entry.outputs) }),
+        startTime: times.startTime ?? null,
+        endTime: times.endTime ?? null,
+        clientTrackingId: flow.runId,
+        code: template ? 'BadRequest' : resultCode(entry),
+        status: entry.status,
+        ...(error ? { error: clone(error) } : {}),
+      };
+    });
 }
 function flowInterpolationEnd(value, start) {
   let end = start + 2,
@@ -2113,7 +2361,7 @@ export function executeFlowDefinition({
   const triggers = Object.values(definition?.triggers ?? {});
   if (!input || typeof input !== 'object' || Array.isArray(input) || isExactNumeric(input))
     fail('The cloud-flow input must be an object.', 400, 'InvalidRequest');
-  validateTriggerInput(triggers[0], input);
+  validateTriggerInput(triggers[0], input, { powerPagesSchema: context?.powerPagesTriggerSchema ?? null, diagnostic });
   // A tracked run passes the non-secret parameter values frozen at its start (runTrackedFlow), so a resume replays them.
   const parameters = flowParameters(definition, store),
     state = {
@@ -2130,11 +2378,14 @@ export function executeFlowDefinition({
   if (serviceProfile) validateServiceProfile(serviceProfile);
   const runtime = connectors ?? createConnectorRuntime({ store }),
     correlationId = context.correlationId ?? randomUUID();
+  state.flow = flowIdentity(definition, context, store, correlationId);
   let budget = 0,
     response,
     terminated = false,
     terminatedFailure = null,
     terminatedCancelled = false,
+    // A Response that failed because its Power Pages caller no longer waits (context.responseClosed).
+    responseClosedFailed = false,
     cancelled = false,
     // The action that failed the run (D-R3-4): the latest Failed or TimedOut action, an enclosing action (Scope, If, loop)
     // keeping the inner action that failed it.
@@ -2294,14 +2545,32 @@ export function executeFlowDefinition({
     );
   };
   // An action result is recorded in its frame and, for the run's actions output, in the run's results (the last iteration's).
-  const record = (frame, name, result, local) => {
+  // With result() in the definition every action result keeps its start and end time (state.flow.timings). A tracked run
+  // keeps them on its volatile tape, so an action that a resume runs again reports the times of its first run.
+  const stamp = (at, kind) => {
+    const key = `${at}|${kind}|0`,
+      fresh = () => Math.trunc(runClock());
+    let ms;
+    if (volatileTape) {
+      if (!Object.hasOwn(volatileTape, key)) volatileTape[key] = fresh();
+      ms = volatileTape[key];
+    } else ms = fresh();
+    return new Date(ms).toISOString().replace(/Z$/, '0000Z');
+  };
+  const timed = (result, at, startTime) => {
+    if (state.flow.timings && at !== undefined)
+      state.flow.timings.set(result, { startTime: startTime ?? stamp(at, 'started'), endTime: stamp(at, 'ended') });
+    return result;
+  };
+  const record = (frame, name, result, local, at, startTime) => {
+    timed(result, at, startTime);
     if (local) local[name] = result;
     frame.results[name] = result;
     if (frame.results !== state.results) state.results[name] = result;
   };
   const skip = (map, prefix, frame) => {
     for (const [name, action] of Object.entries(map ?? {})) {
-      record(frame, name, { status: 'Skipped', outputs: {} });
+      record(frame, name, { status: 'Skipped', outputs: {} }, undefined, atOf(prefix + name, frame));
       trace(prefix + name, action, 'Skipped');
       skip(action.actions, prefix + name + '/', frame);
       skip(action.else?.actions, prefix + name + '/else/', frame);
@@ -2356,18 +2625,19 @@ export function executeFlowDefinition({
       trace(key + '/' + name, child, frame.results[name].status, undefined, span);
     }
   };
-  /* NOSONAR */ const finishStep = ({ name, key, at, action, frame, ctl, span, outputs, status, error, called }) => {
-    record(frame, name, { status, outputs, ...actionError(called, error) }, ctl.local);
+  const endActionSpan = (span, at, status, error, outputs) => {
+    if (capture()) span.output(() => outputs);
+    span.end({
+      status: actionSpanStatus(status),
+      ...(error ? { error } : {}),
+      attributes: { status, ...(attempts.has(at) ? { attempts: attempts.get(at).length } : {}) },
+    });
+  };
+  const finishStep = ({ name, key, at, action, frame, ctl, span, outputs, status, error, called, started }) => {
+    record(frame, name, { status, outputs, ...actionError(called, error) }, ctl.local, at, started);
     trace(key, action, status, error, span);
     if (['Failed', 'TimedOut'].includes(status) && !failedAction?.action.startsWith(key + '/'))
-      failedAction = {
-        action: key,
-        ...(at === key ? {} : { iteration: at }),
-        type: action.type ?? null,
-        status,
-        code: error?.code ?? null,
-        message: error?.message ?? null,
-      };
+      failedAction = failedActionOf({ key, at, action, status, error });
     if (action.type === 'ChangeSet') recordChangeSetResults(action, key, frame, span, status, outputs);
     if (called && journal && status !== 'Cancelled')
       journal(at, {
@@ -2377,14 +2647,7 @@ export function executeFlowDefinition({
         ...(attempts.has(at) ? { attempts: attempts.get(at) } : {}),
       });
     actionSpans.delete(at);
-    if (span) {
-      if (capture()) span.output(() => outputs);
-      span.end({
-        status: actionSpanStatus(status),
-        ...(error ? { error } : {}),
-        attributes: { status, ...(attempts.has(at) ? { attempts: attempts.get(at).length } : {}) },
-      });
-    }
+    if (span) endActionSpan(span, at, status, error, outputs);
     attempts.delete(at);
     if (Buffer.byteLength(JSON.stringify(state)) > 4 * 1024 * 1024)
       fail('Local flow state exceeds 4 MiB.', 413, 'LocalFlowLimit');
@@ -2401,7 +2664,7 @@ export function executeFlowDefinition({
       fail('Local flow execution limit exceeded.', 504, 'LocalFlowTimeout');
     const statuses = action.runAfter ?? {};
     if (Object.entries(statuses).some(([dep, allowed]) => !allowed.includes(ctl.local[dep]?.status))) {
-      record(frame, name, { status: 'Skipped', outputs: {} }, ctl.local);
+      record(frame, name, { status: 'Skipped', outputs: {} }, ctl.local, atOf(key, frame));
       trace(key, action, 'Skipped');
       skip(action.actions, key + '/', frame);
       skip(action.else?.actions, key + '/else/', frame);
@@ -2414,14 +2677,17 @@ export function executeFlowDefinition({
       ctl.held.add(name);
       return;
     }
-    const at = atOf(key, frame);
+    const at = atOf(key, frame),
+      started = state.flow.timings ? stamp(at, 'started') : undefined;
     const override = own(replayed, at)
       ? { mode: 'mock', status: replayed[at].status, outputs: replayed[at].outputs }
       : steps[key];
     // The action's resolved inputs, once: the span's full-level input and the Compose/provider cases share them.
     let resolvedInputs;
     const inputsOf = () => {
-      resolvedInputs ??= [resolve(action.inputs)];
+      // A connector action's `authentication` names the connection's key (`@parameters('$authentication')`, or a child
+      // flow's `X-MS-APIM-Tokens` trigger header); the local connection supplies identity, so it is not evaluated.
+      resolvedInputs ??= [resolve(connectorAction(action) ? withoutAuthentication(action.inputs) : action.inputs)];
       return resolvedInputs[0];
     };
     const span =
@@ -2482,7 +2748,10 @@ export function executeFlowDefinition({
               if (!['integer', 'float', 'boolean', 'string', 'array', 'object'].includes(v.type))
                 fail('Unsupported variable type.');
               state.variables[v.name] = { type: v.type, value: null };
-              variable(v.name, resolve(v.value));
+              // An empty Value box is left out of the definition: the variable starts as the type's empty value, and an
+              // object as null (measured on a hosted flow for every type).
+              if (own(v, 'value')) variable(v.name, resolve(v.value));
+              else state.variables[v.name].value = EMPTY_VARIABLE_VALUES[v.type]();
             }
             break;
           case 'SetVariable':
@@ -2568,6 +2837,11 @@ export function executeFlowDefinition({
             break;
           }
           case 'Response': {
+            // A Power Pages caller that no longer waits for the run (its request answered, or it never waited): the action fails.
+            if (context.responseClosed?.()) {
+              responseClosedFailed = true;
+              fail('The Power Pages request no longer waits for this Response.', 400, 'LocalFlowResponseClosed');
+            }
             const answer = resolve(action.inputs ?? {}),
               code = Number(answer.statusCode ?? 200);
             if (!responseStatus(code) || response) fail('Invalid or duplicate flow response.');
@@ -2697,7 +2971,7 @@ export function executeFlowDefinition({
       else status = 'Failed';
       outputs = { error: { code: cause.code ?? 'LocalFlowError', message: cause.message } };
     }
-    finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, called });
+    finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, called, started });
   };
   // The branch scheduler. Every action whose runAfter dependencies have all settled starts at once (concurrent branches run
   // together; a provider call that answers asynchronously leaves its sibling branches running) and a join waits for every
@@ -2826,9 +3100,13 @@ export function executeFlowDefinition({
       });
     return invokeConnector(request);
   };
-  // A row, recurrence, connector or on-demand (context.background) run completes without a Response; any other run must answer one.
+  // Power Pages request flows can omit the Response action entirely.
   const rowLike = ['dataverse', 'dataverse-action', 'recurrence', 'connector'].includes(trigger.kind),
-    answersWithout = rowLike || context.background || trigger.kind === 'http';
+    answersWithout =
+      rowLike ||
+      context.background ||
+      trigger.kind === 'http' ||
+      (trigger.kind === 'powerpages' && !contract.actions.some((action) => action.type === 'Response'));
   const resolveSecretParameters = function* () {
     for (const [name, secret] of parameters.secrets) {
       const answer = yield { secret, name };
@@ -2876,6 +3154,17 @@ export function executeFlowDefinition({
       if (!succeeded) throw flowFailure(failedAction);
       return { status: 'Succeeded', actions: clone(state.results) };
     }
+    // A Power Pages run that Terminate ends Succeeded before its Response stays Succeeded although its caller had no answer
+    // (hosted session F8, outcomes group and its flow-run rows): `unanswered` tells the caller.
+    if (terminated && outcome === 'Succeeded' && trigger.kind === 'powerpages')
+      return { status: 'Succeeded', actions: clone(state.results), unanswered: true };
+    // That run ends with the hosted run error of its failed Response (hosted session F8, flow-run rows of the delay and
+    // envelope groups); every other run without a Response keeps LocalFlowFailed.
+    if (responseClosedFailed)
+      throw named(
+        new DataError('An action failed. No dependent actions succeeded.', 400, 'ActionFailed'),
+        failedAction,
+      );
     fail('Local flow completed without a Response.', 400, 'LocalFlowFailed');
   };
   return drive(
@@ -3201,7 +3490,11 @@ function restoreTrackedFlowRun(resumed, { resume, sealed, args, processId, name,
       sealed ||= flowSealed(args.definition, flowParameters(args.definition, args.store));
     trace.span = flowRunSpan(args.store, { processId, name, trigger, depth, input: args.input, sealed, target });
     trace.sealed = sealed;
-    return wrap(() => within(args.store, trace.span, () => executeFlowDefinition({ ...args, sealed })));
+    return wrap(() =>
+      within(args.store, trace.span, () =>
+        executeFlowDefinition({ ...args, sealed, context: { ...args.context, flow: { processId, name } } }),
+      ),
+    );
   }
   const definitionHash = flowDefinitionHash(args.definition);
   let runId,
@@ -3304,7 +3597,10 @@ function restoreTrackedFlowRun(resumed, { resume, sealed, args, processId, name,
           },
           context: {
             ...args.context,
+            flow: { processId, name },
             ...(background ? { background } : {}),
+            // A Power Pages request that stopped waiting for this run (flow-runs.mjs closeResponse) fails its Response action.
+            ...(typeof runs.responseClosed === 'function' ? { responseClosed: () => runs.responseClosed(runId) } : {}),
             correlationId,
             runId,
             runChildFlow,

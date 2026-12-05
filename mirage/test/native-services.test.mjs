@@ -140,7 +140,7 @@ const ACCOUNTS = {
 const NOTE = 'e0000000-0000-4000-8000-000000000001';
 const INTERNAL_NOTE = 'e0000000-0000-4000-8000-000000000002';
 
-async function fixture(t, { roles = ['Editor'], siteSettings = '', accountList = '' } = {}) {
+async function fixture(t, { roles = ['Editor'], siteSettings = '', accountList = '', extend = null } = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'native-services-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const files = {
@@ -241,6 +241,7 @@ async function fixture(t, { roles = ['Editor'], siteSettings = '', accountList =
       },
     },
   };
+  extend?.(initial);
   const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
   ownedFixture(t).add(() => app.close());
   // Portal requests are signed in explicitly (paqvilo-mirage-auth session) as the persona.
@@ -376,6 +377,198 @@ test("lookup grid service serves the editable lookup's target view on demand", a
   assert.equal((await post('entity-grid-data.json', gridRequest(layout.Base64SecureConfiguration))).status, 403);
 });
 
+test('a lookup with related records filtering lists only rows related to the dependent column record', async (t) => {
+  const TAGS = { red: 'd0000000-0000-4000-8000-000000000001', blue: 'd0000000-0000-4000-8000-000000000002' };
+  const { post, get } = await fixture(t, {
+    extend(initial) {
+      const contact = initial.mappings.contact;
+      contact.relationships.sample_tag_contact = {
+        entity: 'sample_tag',
+        from: 'sample_tagid',
+        to: 'sample_tagid',
+        many: false,
+      };
+      contact.relationships.sample_secondaccount = {
+        entity: 'account',
+        from: 'sample_secondaccountid',
+        to: 'accountid',
+        many: false,
+      };
+      initial.mappings.sample_tag = {
+        entitySet: 'sample_tags',
+        idColumn: 'sample_tagid',
+        nameColumn: 'sample_name',
+        relationships: {
+          sample_tag_account: {
+            entity: 'account',
+            from: 'sample_tagid',
+            to: 'accountid',
+            many: true,
+            schemaName: 'sample_tag_account',
+            intersect: { entity: 'sample_tag_account', from: 'sample_tagid', to: 'accountid' },
+          },
+        },
+      };
+      initial.mappings.sample_tag_account = { entitySet: 'sample_tag_accounts', idColumn: 'sample_tag_accountid' };
+      // A self-referential N:N declares one navigation; its rows read sample_tagidone -> sample_tagidtwo.
+      initial.mappings.sample_tag.relationships.sample_tag_related = {
+        entity: 'sample_tag',
+        from: 'sample_tagid',
+        to: 'sample_tagid',
+        many: true,
+        schemaName: 'sample_tag_related',
+        intersect: { entity: 'sample_tag_related', from: 'sample_tagidone', to: 'sample_tagidtwo' },
+      };
+      initial.mappings.sample_tag_related = { entitySet: 'sample_tag_relateds', idColumn: 'sample_tag_relatedid' };
+      contact.relationships.sample_relatedtag = {
+        entity: 'sample_tag',
+        from: 'sample_relatedtagid',
+        to: 'sample_tagid',
+        many: false,
+      };
+      initial.mappings.account.relationships = {
+        sample_tag_account: {
+          entity: 'sample_tag',
+          from: 'accountid',
+          to: 'sample_tagid',
+          many: true,
+          schemaName: 'sample_tag_account',
+          intersect: { entity: 'sample_tag_account', from: 'accountid', to: 'sample_tagid' },
+        },
+        sample_regiontag: {
+          entity: 'sample_tag',
+          from: 'sample_regiontagid',
+          to: 'sample_tagid',
+          many: false,
+          schemaName: 'sample_tag_regionaccounts',
+        },
+      };
+      initial.tables.sample_tag = [
+        { sample_tagid: TAGS.red, sample_name: 'Red' },
+        { sample_tagid: TAGS.blue, sample_name: 'Blue' },
+      ];
+      initial.tables.sample_tag_account = [
+        {
+          sample_tag_accountid: 'f0000000-0000-4000-8000-000000000001',
+          sample_tagid: TAGS.red,
+          accountid: ACCOUNTS.alpha,
+        },
+        {
+          sample_tag_accountid: 'f0000000-0000-4000-8000-000000000002',
+          sample_tagid: TAGS.red,
+          accountid: ACCOUNTS.gamma,
+        },
+        {
+          sample_tag_accountid: 'f0000000-0000-4000-8000-000000000003',
+          sample_tagid: TAGS.blue,
+          accountid: ACCOUNTS.beta,
+        },
+      ];
+      initial.tables.sample_tag_related = [
+        {
+          sample_tag_relatedid: 'f1000000-0000-4000-8000-000000000001',
+          sample_tagidone: TAGS.red,
+          sample_tagidtwo: TAGS.blue,
+        },
+      ];
+      initial.tables.account[1].sample_regiontagid = { id: TAGS.blue, logical_name: 'sample_tag', name: 'Blue' };
+      initial.tables.contact[0].sample_tagid = { id: TAGS.red, logical_name: 'sample_tag', name: 'Red' };
+      initial.permissions.push({
+        id: 'editor-sample_tag',
+        entity: 'sample_tag',
+        scope: 'global',
+        roles: ['Editor'],
+        operations: ['read'],
+      });
+      const filter = (relationship) => ({
+        relationship,
+        entity: 'sample_tag',
+        attribute: 'sample_tagid',
+        allowFilterOff: false,
+      });
+      initial.simulator.componentSchemas['2b000000-0000-4000-8000-000000000001'].fields.push(
+        { name: 'sample_tagid', label: 'Tag', type: 'lookup' },
+        {
+          name: 'sample_secondaccountid',
+          label: 'Regional account',
+          type: 'lookup',
+          lookupRelatedFilter: filter('sample_tag_regionaccounts'),
+        },
+        {
+          name: 'sample_relatedtagid',
+          label: 'Related tag',
+          type: 'lookup',
+          lookupRelatedFilter: filter('sample_tag_related'),
+        },
+      );
+      initial.simulator.componentSchemas['2b000000-0000-4000-8000-000000000001'].fields[1].lookupRelatedFilter =
+        filter('sample_tag_account');
+    },
+  });
+  const page = await (await get(`/?id=${CONTACT}`)).text();
+  const grid = (marker) => /<div class="entity-grid"[^>]*>/.exec(page.slice(page.indexOf(marker)))[0];
+  const markup = grid('id="parentcustomerid_lookupmodal"');
+  assert.match(markup, /data-apply-related-record-filter="true"/);
+  assert.match(markup, /data-filter-attribute-name="sample_tagid"/);
+  assert.match(markup, /data-filter-entity-name="sample_tag"/);
+  assert.match(markup, /data-filter-relationship-name="sample_tag_account"/);
+  assert.match(
+    grid('id="sample_tagid_lookupmodal"'),
+    /data-apply-related-record-filter="false" [^>]*data-filter-relationship-name=""/,
+  );
+  const ids = async (marker, extra) => {
+    const [layout] = layoutsAfter(page, marker);
+    const response = await post(
+      'entity-lookup-grid-data.json',
+      gridRequest(layout.Base64SecureConfiguration, { pageSize: 10, ...extra }),
+    );
+    assert.equal(response.status, 200);
+    return (await response.json()).Records.map((record) => record.Id).sort();
+  };
+  const related = (relationship, value) => ({
+    applyRelatedRecordFilter: true,
+    filterRelationshipName: relationship,
+    filterEntityName: 'sample_tag',
+    filterAttributeName: 'sample_tagid',
+    filterValue: value,
+  });
+  const all = Object.values(ACCOUNTS).sort();
+  // N:N: the accounts the dependent tag is associated with.
+  assert.deepEqual(await ids('id="parentcustomerid_lookupmodal"', related('sample_tag_account', TAGS.red)), [
+    ACCOUNTS.alpha,
+    ACCOUNTS.gamma,
+  ]);
+  assert.deepEqual(await ids('id="parentcustomerid_lookupmodal"', related('sample_tag_account', TAGS.blue)), [
+    ACCOUNTS.beta,
+  ]);
+  // Only the relationship the control declares filters; no filter, or no dependent record, lists the whole view.
+  assert.deepEqual(await ids('id="parentcustomerid_lookupmodal"', related('other_relationship', TAGS.red)), all);
+  assert.deepEqual(await ids('id="parentcustomerid_lookupmodal"', related('sample_tag_account', '')), all);
+  assert.deepEqual(await ids('id="parentcustomerid_lookupmodal"', {}), all);
+  // 1:N: the accounts whose lookup column names the dependent tag.
+  assert.deepEqual(
+    await ids('id="sample_secondaccountid_lookupmodal"', related('sample_tag_regionaccounts', TAGS.blue)),
+    [ACCOUNTS.beta],
+  );
+  assert.deepEqual(
+    await ids('id="sample_secondaccountid_lookupmodal"', related('sample_tag_regionaccounts', TAGS.red)),
+    [],
+  );
+  // A self-referential N:N reads from the dependent record's side of the intersect (one -> two); its intersect needs
+  // no table permission of its own.
+  const tagIds = async (value) => {
+    const [layout] = layoutsAfter(page, 'id="sample_relatedtagid_lookupmodal"');
+    const response = await post(
+      'entity-lookup-grid-data.json',
+      gridRequest(layout.Base64SecureConfiguration, { pageSize: 10, ...related('sample_tag_related', value) }),
+    );
+    assert.equal(response.status, 200);
+    return (await response.json()).Records.map((record) => record.Id);
+  };
+  assert.deepEqual(await tagIds(TAGS.red), [TAGS.blue]);
+  assert.deepEqual(await tagIds(TAGS.blue), []);
+});
+
 // @test-kind security: a grid read is denied where table permissions deny it
 test('grid reads follow table permissions and report native access denial', async (t) => {
   const { app, post, get } = await fixture(t);
@@ -393,6 +586,7 @@ test('grid reads follow table permissions and report native access denial', asyn
   );
 });
 
+// @test-kind observation: hosted session F2 notes runs a and b (entity-notes lists only *WEB* notes; the /_entity/annotation download of a signed-in reader answers attachment;filename*=UTF-8''<name> and cache-control private, max-age=3600)
 test('notes service lists portal notes and annotation downloads stream the document body', async () => {
   const { post, get } = shared;
   const response = await post('entity-notes', {
@@ -423,7 +617,8 @@ test('notes service lists portal notes and annotation downloads stream the docum
   const download = await get(notes.Records[0].AttachmentUrl);
   assert.equal(download.status, 200);
   assert.equal(download.headers.get('content-type'), 'text/plain');
-  assert.match(download.headers.get('content-disposition'), /^attachment;filename="evidence\.txt"$/);
+  assert.equal(download.headers.get('content-disposition'), "attachment;filename*=UTF-8''evidence.txt");
+  assert.equal(download.headers.get('cache-control'), 'private, max-age=3600');
   assert.equal(await download.text(), 'evidence');
   assert.equal((await get(`/_entity/annotation/e0000000-0000-4000-8000-0000000000ff`)).status, 404);
   assert.equal((await post('entity-notes', { regarding: { LogicalName: 'contact', Id: CONTACT } }, {})).status, 403);
@@ -565,6 +760,83 @@ test('portal notes follow the KnowledgeManagement/NotesFilter site setting, *WEB
     portalNotes(rows, {}, '*PORTAL*').map((row) => row.notetext),
     ['*PORTAL*portal'],
   );
+});
+
+async function assertPrivateNoteAccess(t, hideSubject = false) {
+  const { app, get } = await fixture(t);
+  const state = app.store.snapshot();
+  const other = 'c0000000-0000-4000-8000-000000000002';
+  const privateId = 'e0000000-0000-4000-8000-000000000003';
+  const genericId = 'e0000000-0000-4000-8000-000000000004';
+  state.tables.contact.push({ contactid: other, fullname: 'Other Reader', statecode: 0 });
+  if (hideSubject) {
+    state.mappings.annotation.fields = {
+      ...state.mappings.annotation.fields,
+      subject: { dataverseType: 'nvarchar', validForRead: false },
+    };
+  }
+  const annotation = {
+    objecttypecode: 'contact',
+    objectid: { id: CONTACT, logical_name: 'contact' },
+    filename: 'fixture.txt',
+    mimetype: 'text/plain',
+    documentbody: Buffer.from('attachment bytes').toString('base64'),
+  };
+  state.tables.annotation.push(
+    {
+      ...annotation,
+      annotationid: privateId,
+      subject: `Note created on 1/2/2026 3:04 AM by Ada [contact:${CONTACT}] *PRIVATE*`,
+      notetext: '*WEB*Invented private note',
+    },
+    {
+      ...annotation,
+      annotationid: genericId,
+      subject: 'Invented generic attachment',
+      notetext: '',
+    },
+  );
+  state.permissions.find((rule) => rule.entity === 'annotation').roles = [];
+  await app.store.replaceState(state);
+
+  const otherHeaders = signInHeaders(app, other, { roles: ['Editor'] });
+  const list = async (headers) => {
+    const response = await fetch(`${app.url}/_services/entity-notes/${SITE}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...headers },
+      body: JSON.stringify({ regarding: { LogicalName: 'contact', Id: CONTACT } }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).Records;
+  };
+  const authorNotes = await list(signInHeaders(app, CONTACT, { roles: ['Editor'] }));
+  const privateNote = authorNotes.find((record) => record.Id === privateId);
+  assert.ok(privateNote);
+  if (hideSubject) assert.equal(privateNote.Subject, '');
+  const otherNotes = await list(otherHeaders);
+  assert.equal(
+    otherNotes.some((record) => record.Id === privateId || record.Id === genericId),
+    false,
+  );
+
+  const privateLink = `/_entity/annotation/${privateId}/${SITE}`;
+  const genericLink = `/_entity/annotation/${genericId}`;
+  assert.equal((await get(privateLink)).status, 200);
+  for (const headers of [{}, otherHeaders]) {
+    assert.equal((await fetch(app.url + privateLink, { headers })).status, 404);
+    assert.equal((await fetch(app.url + privateLink, { headers, method: 'HEAD' })).status, 404);
+    assert.equal((await fetch(app.url + genericLink, { headers })).status, 200);
+  }
+}
+
+// @test-kind security: native private note downloads use the same contact visibility as the notes listing.
+test('private native notes restrict their attachment links to the listed author', async (t) => {
+  await assertPrivateNoteAccess(t);
+});
+
+// @test-kind security: a hidden subject must preserve the independently enforced private note visibility rule.
+test('private native notes stay private when field security hides the subject marker', async (t) => {
+  await assertPrivateNoteAccess(t, true);
 });
 
 test("notes follow the request's createdon direction and keep creation order for notes of the same instant", async (t) => {

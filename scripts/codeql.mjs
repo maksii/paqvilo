@@ -1,5 +1,6 @@
 // Local CodeQL gate: the CLI bundle and security-extended suites the Security workflow runs, over the validated tree
 // as CI checks it out, failing on every result GitHub has not dismissed.
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -13,12 +14,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // The bundle github/codeql-action@<action> installs (its src/defaults.json), with the release asset digests.
 export const CODEQL_BUNDLE = {
-  action: '33d7b85da1a04171e211befe2c739303b9a4c066',
-  version: '2.27.4',
+  action: '1bd86f2fdb4b86187fa4059f16f31a3202acc9ea',
+  version: '2.27.5',
   assets: {
-    win32: ['codeql-bundle-win64.tar.gz', 'd67fead75936c55a241d26c25342747b07f94664b104f719dfe291b665508c4d'],
-    linux: ['codeql-bundle-linux64.tar.gz', '89ed56c8ec6bfccef6a0d2e7fe86da0469ca24b4db08b88016ec134b942c17a4'],
-    darwin: ['codeql-bundle-osx64.tar.gz', 'cfdf539260af57a18b50e56909ed94721844a99b195a1e492a9d901aae2899e5'],
+    win32: ['codeql-bundle-win64.tar.gz', '6d0befdb4a1d60906b05610e16ac9d00b3d083ab885bb005d934a3a43fae69b4'],
+    linux: ['codeql-bundle-linux64.tar.gz', 'a5f205466b976ea9b345957fc133eeea9021e71aeffc99243ec7b9e99b1d6ed5'],
+    darwin: ['codeql-bundle-osx64.tar.gz', 'e38052be1724adc048e28462b9792584278442c628fe0b94614e91daf705251c'],
   },
 };
 
@@ -428,7 +429,7 @@ export async function codeqlGate({
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   const [arg] = process.argv.slice(2);
   if (arg === '--help' || arg === '-h') {
     console.log(`Usage: node scripts/codeql.mjs

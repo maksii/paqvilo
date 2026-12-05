@@ -116,6 +116,19 @@ export async function loopbackServer(t, handler) {
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
+/**
+ * Answers the /__sim/api/ reads runAcceptance makes of a local runtime with a fixed local-mode state, for a fixture
+ * server that stands in for Mirage; true when it answered.
+ */
+export function answerAcceptanceStateStub(pathname, res) {
+  if (!pathname.startsWith('/__sim/api/')) return false;
+  const local = { mode: 'local', pageMode: 'local', endpoints: [] },
+    fingerprints = { sourceFingerprint: 'fixture', implementationFingerprint: 'fixture' };
+  const body = pathname.endsWith('/state') ? { config: local, status: fingerprints } : {};
+  res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+  return true;
+}
+
 // Modules of the admin app that live in mirage/lib instead of mirage/admin.
 const ADMIN_LIB_MODULES = new Set(['persona-search.mjs', 'persona-picker-view.mjs']);
 
@@ -306,17 +319,53 @@ export function accountListAccess(contact) {
  * A simulator over `initial`, whose state file lives in `dir`, and a page in a fresh context signed in as the Member
  * `contact`. The simulator and the context close with the test; `errors` collects the page's errors.
  */
-export async function signedInSimulatorPage(t, browser, { dir, initial, contact }) {
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+export async function signedInSimulatorPage(t, browser, { dir, initial, contact, identityProvider }) {
+  const app = await createSimulator({
+    sourceDir: dir,
+    stateFile: path.join(dir, 'state.json'),
+    initial,
+    watch: false,
+    ...(identityProvider ? { identityProvider } : {}),
+  });
   let context;
   ownedFixture(t).add(() => context?.close());
   ownedFixture(t).add(() => app.close());
   context = await browser.newContext();
-  await signInContext(context, app, contact, { roles: ['Member'] });
+  if (contact) await signInContext(context, app, contact, { roles: ['Member'] });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   return { app, page, errors };
+}
+
+/**
+ * A simulator over the portal sources in `root` and the state `state` (written to root/state.json), with `options`, and
+ * a page of its own browser. The simulator and the browser close with the test; `errors` collects the page's errors.
+ */
+export async function statefulSimulatorPage(t, { root, state, ...options }) {
+  const stateFile = path.join(root, 'state.json');
+  await fs.writeFile(stateFile, JSON.stringify(state));
+  const app = await createSimulator({ sourceDir: root, stateFile, watch: false, ...options });
+  ownedFixture(t).add(() => app.close());
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  return { app, page, errors };
+}
+
+/** Click `selector` for a native postback and wait for the new document: its response alone does not replace it. */
+export async function postBack(page, selector) {
+  const posted = page.waitForResponse(
+    (response) => response.request().isNavigationRequest() && response.request().method() === 'POST',
+  );
+  const committed = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame());
+  await page.locator(selector).click();
+  const response = await posted;
+  await committed;
+  await page.waitForLoadState('domcontentloaded');
+  return response;
 }
 
 /** The port in a DevToolsActivePort file once Chromium has written both of its lines, otherwise null. */

@@ -62,33 +62,33 @@ dataverse:
 
 Unknown keys are refused.
 
-| Key                                                            | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                                                      | A `dataverse` section (or `dataverse: true`) starts the listeners; `enabled` defaults to `true` inside it. No section, `dataverse: false` or `enabled: false` leaves the API off.                                                                                                                                                                                                                                                                                                                              |
-| `port`                                                         | HTTP port. `0` (default) picks an ephemeral port. Use `80` for `Microsoft.PowerPlatform.Dataverse.Client`, which drops the port.                                                                                                                                                                                                                                                                                                                                                                               |
-| `tls`, `tlsPort`                                               | `tls: true` adds an `https` listener on `tlsPort` (`0` is ephemeral). The certificate is a self-signed CA name-constrained to the loopback hosts, reused while valid for more than 7 days and regenerated when the hosts change, written to `dataverse-ca.pem` beside the state file under `.paqvilo/` and reported as `certificateFile`. Dry run has no state file, so the CA stays in memory and no file exists to trust. The file also holds the CA's private key. It is never installed into the OS store. |
-| `serviceProtection`                                            | `{ requestsPer300s, executionMsPer300s, concurrentRequests }` per user, in a sliding 300-second window. Over the request limit: 429 `0x80072322`; over the execution-time limit: 429 `0x80072321`; over the concurrency limit: 429 `0x80072326`; all with `Retry-After`. Unset limits do not apply. `executionTimeMsPer300s` is an alias of `executionMsPer300s`.                                                                                                                                              |
-| `tenantId`                                                     | Tenant in the authority. Defaults to a GUID derived from `uniqueName`.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `organizationId`, `uniqueName`, `friendlyName`                 | Organization identity returned by `WhoAmI` and `RetrieveCurrentOrganization`. `uniqueName` defaults to `orgsim`, `friendlyName` to `Simulated environment`.                                                                                                                                                                                                                                                                                                                                                    |
-| `version`                                                      | Four-part version reported by `RetrieveVersion` and the SOAP organization detail. Default `9.2.25041.00000`.                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `managedIdentity`                                              | `{ mode }`: `appservice` (default), `imds` or `arc`. See [managed identity](#managed-identity-and-federated-credentials).                                                                                                                                                                                                                                                                                                                                                                                      |
-| `managedIdentities`                                            | `{ clientId, principalId?, displayName, roles }`; `roles` defaults to `Basic User`. Each becomes an application user.                                                                                                                                                                                                                                                                                                                                                                                          |
-| `federatedIssuers`                                             | `{ issuer, jwks: { keys } }`, public keys only. They verify the RS256 client assertions of `applications[].federatedCredentials`.                                                                                                                                                                                                                                                                                                                                                                              |
-| `auditing`                                                     | Sets `organization.isauditenabled`. Tables and columns are audited by their own flags. Default `false`.                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `duplicateDetection`                                           | Sets `organization.isduplicatedetectionenabled`. Default `true`. See [duplicate detection](#duplicate-detection).                                                                                                                                                                                                                                                                                                                                                                                              |
-| `tds`                                                          | `{ enabled, port }`. Default `{ enabled: true, port: 0 }`. Port `1433` or `5558` is opt-in. See [SQL endpoint](#sql-tds-endpoint).                                                                                                                                                                                                                                                                                                                                                                             |
-| `pluginTimeoutSeconds`                                         | Execution limit of a custom API's trusted handler ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); past it the call fails with 400 `0x80040224` and its writes roll back. 1 to 3600, default `120` (the platform's 2-minute sandbox limit).                                                                                                                                                                                                                                      |
-| `asyncStartDelayMs`                                            | Delay before an asynchronous plug-in step or web hook job may start after its commit, 0 to 600000, default `1000`. See [asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs).                                                                                                                                                                                                                                                                                                          |
-| `maxUploadSessions`, `maxUploadBytes`                          | Memory bounds for in-flight uploads: open sessions (chunked `PATCH`, `Initialize*BlocksUpload`, SAS upload) and bytes held across them plus inline note and attachment SAS download copies. Exceeding either answers 400 naming the setting. Sessions expire after 15 minutes without a block. Defaults `32` and `268435456` (256 MiB).                                                                                                                                                                        |
-| `currencyCode`, `currencySymbol`                               | Base currency (`transactioncurrency` row). Defaults `USD` and `$`.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `localeId`                                                     | Organization LCID (`organization.localeid` and `languagecode`). Default `1033`.                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `gitRemoteDirectory`                                           | Local Git working directory standing in for the source-control remote. No organization URL or remote credential belongs here.                                                                                                                                                                                                                                                                                                                                                                                  |
-| `applications`                                                 | Application registrations `{ appId, displayName, ... }`. `roles` creates an application user with those roles (none by default).                                                                                                                                                                                                                                                                                                                                                                               |
-| `applications[].secretEnvironmentVariable`                     | Name of the environment variable holding the client secret. A `secret` or `clientSecret` key is refused.                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `applications[].publicClient`, `redirectUris`, `allowedGrants` | A public client may use only the authorization code, device code, refresh token and password grants. `redirectUris` are http(s) URLs. `allowedGrants` (`client_credentials`, `authorization_code`, `device_code`, `refresh_token`, `password`, `on_behalf_of`) limits the grants; default all.                                                                                                                                                                                                                 |
-| `applications[].spaRedirectUris`                               | Single-page application redirect URIs: http(s), no fragment or wildcard, public clients only. See [token behaviour](#token-behaviour).                                                                                                                                                                                                                                                                                                                                                                         |
-| `applications[].federatedCredentials`                          | `[{ issuer, subject, audiences }]`: trusts a client assertion from `issuer` with that `subject`. Exactly one audience; default `api://AzureADTokenExchange`.                                                                                                                                                                                                                                                                                                                                                   |
-| `users`                                                        | Interactive users `{ domainname, fullname, objectId?, roles? }`. `objectId` is the Entra object id (`azureactivedirectoryobjectid`); without it a deterministic id is derived from `domainname`. `roles` defaults to `Basic User`.                                                                                                                                                                                                                                                                             |
+| Key                                                            | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                                                      | A `dataverse` section (or `dataverse: true`) starts the listeners; `enabled` defaults to `true` inside it. No section, `dataverse: false` or `enabled: false` leaves the API off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `port`                                                         | HTTP port. `0` (default) picks an ephemeral port. `Microsoft.PowerPlatform.Dataverse.Client` drops the port: see the client notes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tls`, `tlsPort`                                               | `tls: true` adds an `https` listener on `tlsPort` (`0` is ephemeral). The certificate is a self-signed CA name-constrained to the loopback hosts, reused while valid for more than 7 days and regenerated when the hosts change, written to `dataverse-ca.pem` beside the state file under `.paqvilo/` and reported as `certificateFile`. That file also holds the CA's private key and only the current user may read it (on Windows through its own access list); the certificate alone is written beside it as `dataverse-ca.crt` and reported as `trustCertificateFile`, the file to give a client. Dry run has no state file, so the CA stays in memory, a new one is made at each start and no file is written; `GET /_sim/api/dataverse/certificate` serves its certificate at every level. It is never installed into the OS store. |
+| `serviceProtection`                                            | `{ requestsPer300s, executionMsPer300s, concurrentRequests }` per user, in a sliding 300-second window. Over the request limit: 429 `0x80072322`; over the execution-time limit: 429 `0x80072321`; over the concurrency limit: 429 `0x80072326`; all with `Retry-After`. Unset limits do not apply. `executionTimeMsPer300s` is an alias of `executionMsPer300s`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `tenantId`                                                     | Tenant in the authority. Defaults to a GUID derived from `uniqueName`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `organizationId`, `uniqueName`, `friendlyName`                 | Organization identity returned by `WhoAmI` and `RetrieveCurrentOrganization`. `uniqueName` defaults to `orgsim`, `friendlyName` to `Simulated environment`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `version`                                                      | Four-part version reported by `RetrieveVersion` and the SOAP organization detail. Default `9.2.25041.00000`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `managedIdentity`                                              | `{ mode }`: `appservice` (default), `imds` or `arc`. See [managed identity](#managed-identity-and-federated-credentials).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `managedIdentities`                                            | `{ clientId, principalId?, displayName, roles }`; `roles` defaults to `Basic User`. Each becomes an application user.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `federatedIssuers`                                             | `{ issuer, jwks: { keys } }`, public keys only. They verify the RS256 client assertions of `applications[].federatedCredentials`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `auditing`                                                     | Sets `organization.isauditenabled`. Tables and columns are audited by their own flags. Default `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `duplicateDetection`                                           | Sets `organization.isduplicatedetectionenabled`. Default `true`. See [duplicate detection](#duplicate-detection).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `tds`                                                          | `{ enabled, port }`. Default `{ enabled: true, port: 0 }`. Port `1433` or `5558` is opt-in. See [SQL endpoint](#sql-tds-endpoint).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `pluginTimeoutSeconds`                                         | Execution limit of a custom API's trusted handler ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); past it the call fails with 400 `0x80040224` and its writes roll back. 1 to 3600, default `120` (the platform's 2-minute sandbox limit).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `asyncStartDelayMs`                                            | Delay before an asynchronous plug-in step or web hook job may start after its commit, 0 to 600000, default `1000`. See [asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `maxUploadSessions`, `maxUploadBytes`                          | Memory bounds for in-flight uploads: open sessions (chunked `PATCH`, `Initialize*BlocksUpload`, SAS upload) and bytes held across them plus inline note and attachment SAS download copies. Exceeding either answers 400 naming the setting. Sessions expire after 15 minutes without a block. Defaults `32` and `268435456` (256 MiB).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `currencyCode`, `currencySymbol`                               | Base currency (`transactioncurrency` row). Defaults `USD` and `$`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `localeId`                                                     | Organization LCID (`organization.localeid` and `languagecode`). Default `1033`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `gitRemoteDirectory`                                           | Local Git working directory standing in for the source-control remote. No organization URL or remote credential belongs here.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `applications`                                                 | Application registrations `{ appId, displayName, ... }`. `roles` creates an application user with those roles (none by default).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `applications[].secretEnvironmentVariable`                     | Name of the environment variable holding the client secret. A `secret` or `clientSecret` key is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `applications[].publicClient`, `redirectUris`, `allowedGrants` | A public client may use only the authorization code, device code, refresh token and password grants. `redirectUris` are http(s) URLs. `allowedGrants` (`client_credentials`, `authorization_code`, `device_code`, `refresh_token`, `password`, `on_behalf_of`) limits the grants; default all.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `applications[].spaRedirectUris`                               | Single-page application redirect URIs: http(s), no fragment or wildcard, public clients only. See [token behaviour](#token-behaviour).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `applications[].federatedCredentials`                          | `[{ issuer, subject, audiences }]`: trusts a client assertion from `issuer` with that `subject`. Exactly one audience; default `api://AzureADTokenExchange`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `users`                                                        | Interactive users `{ domainname, fullname, objectId?, roles? }`. `objectId` is the Entra object id (`azureactivedirectoryobjectid`); without it a deterministic id is derived from `domainname`. `roles` defaults to `Basic User`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Secrets come only from named environment variables; Administration can also generate a secret and show it once. Secrets
 and user passwords are stored hashed, with private control-plane persistence selected by the
@@ -97,7 +97,7 @@ and user passwords are stored hashed, with private control-plane persistence sel
 `mirage status` prints the organization URL as `dataverse api <origin>` and the token authority as `authority
 <origin>/<tenantId>` (`links.dataverseApi` and `links.dataverseAuthority` with `--json`). `GET /_sim/api/dataverse`
 returns the origin, the token authority and the TDS port, with the same shape on the Power Pages host and a standalone
-runtime (see [endpoints](#endpoints)).
+runtime (see [endpoints](#endpoints)); the `serve --json` report carries the same values as `dataverse` on both hosts.
 
 ## Connect an SDK
 
@@ -124,16 +124,21 @@ Client notes:
 
 - **MSAL** needs an https authority: set `tls: true`, use `<tlsOrigin>/<tenantId>` and disable instance discovery
   (`@azure/msal-node`: `knownAuthorities` with the tlsOrigin host; MSAL Python: `validate_authority=False` and
-  `instance_discovery=False`; .NET: `WithInstanceDiscovery(false)`). Trust the CA file (`certificateFile`; none in dry
-  run) with `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE`; .NET clients that read only the OS store need their own trust
+  `instance_discovery=False`; .NET: `WithInstanceDiscovery(false)`). Trust the certificate (`trustCertificateFile`, or the PEM from
+  `GET /_sim/api/dataverse/certificate` in dry run) with `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE`; .NET clients that read only the OS store need their own trust
   configuration. Microsoft's Python Dataverse SDK takes `tlsOrigin` as `base_url`.
-- **`Microsoft.PowerPlatform.Dataverse.Client`** drops the port from the org URL: set `port: 80` (it must be free) and
-  use the constructor that takes a token provider. `IOrganizationService` calls go to the
+- **`Microsoft.PowerPlatform.Dataverse.Client`** drops the port from the org URL. Start the application with
+  `http_proxy=http://127.0.0.1:<port>`, where `<port>` is the Dataverse API's, and it reaches Mirage on any port. .NET
+  then also sends the application's other `http://` requests there, except to hosts in `no_proxy`. .NET Framework
+  ignores `http_proxy`: set `port: 80` for it, which must be free and on macOS and Linux needs administrator rights. Use
+  the constructor that takes a token provider. `IOrganizationService` calls go to the
   [SOAP endpoint](#soap-organization-service).
 - **`Microsoft.CrmSdk.XrmTooling.CoreAssembly`** (`CrmServiceClient`, .NET Framework, used by XrmToolBox) lets Entra
   validate the authority of its own authentication types, so it cannot use the local authority. Set `port: 80`, register
   an `IOverrideAuthHookWrapper` in `CrmServiceClient.AuthOverrideHook` and construct
   `CrmServiceClient(new Uri(origin), true)`. Its SOAP responses deserialize with `Microsoft.Xrm.Sdk` 9.0.
+- **Power Platform ToolBox** sends its tools' Web API requests itself and accepts only hosted organization URLs today;
+  see [Power Platform ToolBox](power-platform-toolbox.md) for what Mirage answers and what the app must change.
 
 ```csharp
 sealed class LocalToken : IOverrideAuthHookWrapper
@@ -151,8 +156,11 @@ the bare token, without `Bearer`.
 
 `ExternalTokenManagement Authentication Requested but not configured correctly. 003` after a restart means the
 application is unknown: the token request answered `AADSTS700016` and `GET /_sim/api/diagnostics` lists a
-`DATAVERSE_API` diagnostic `dataverse token refused: unknown application`. In dry run, applications registered in
-`/_sim/` live only in memory; declare the application in `dataverse.applications` or register it again.
+`DATAVERSE_API` diagnostic `dataverse token refused: unknown application` with the `clientId`, the `grant` and a
+`hint`. In dry run, applications registered in `/_sim/` live only in memory; declare the application in
+`dataverse.applications` or register it again. Every failed request is listed the same way as
+`dataverse request failed` with its `requestId`, `requestPath` (no query string), `status` and `reason` (the error message, which may quote a query's filter text); tokens and secrets are
+never listed.
 
 ## Token behaviour
 
@@ -165,7 +173,9 @@ served. Tokens, codes and refresh tokens live in memory, so they do not survive 
   `jti` is rejected as a replay.
 - Federated assertions (RS256) match a `federatedCredentials` entry by issuer, subject and audience and verify against
   the issuer's keys in `federatedIssuers`.
-- Public clients must send PKCE with `authorization_code`. An authorization request to a `spaRedirectUris` URI must
+- Public clients must send PKCE with `authorization_code`. This is stricter than Entra, which requires PKCE only for
+  single-page application redirect URIs and recommends it for desktop clients: a desktop client that omits it signs in
+  there but is refused here with AADSTS9002325. An authorization request to a `spaRedirectUris` URI must
   carry `code_challenge` with method `S256`, otherwise AADSTS9002325.
 - A browser origin other than the listener's may redeem a code or refresh token only when it was issued to a single-page
   redirect URI of that application, the request comes from that URI's origin and carries no client credential. The
@@ -341,6 +351,11 @@ true; omitted, it is off.
   `OrganizationDetail`, `RolePrivilege` and `RetrieveMetadataChanges` and a single `ownerid` navigation typed
   `principal`. `ownerid` and customer columns are `LookupAttributeMetadata` with `AttributeType` `Owner` or `Customer`.
   `OwnershipType` is `UserOwned`, `OrganizationOwned` or `BusinessOwned` (the security tables).
+- `EntityDefinitions` carries `Privileges` (`SecurityPrivilegeMetadata`: the table's rights as the seeded `privilege`
+  rows name them, with their `PrivilegeId`; `PrivilegeType` by member name), also under `$select` and as the property
+  path `EntityDefinitions(<key>)/Privileges` with `$select`. A user-owned table has eight rights at every depth; an
+  organization-owned one has no `Assign` or `Share` and Global depth only. The SDK messages (`RetrieveEntity`,
+  `RetrieveAllEntities`, `RetrieveMetadataChanges`) add them only when their filters ask.
   `GlobalOptionSetDefinitions` rejects `$filter`.
 - Operations are declared from a platform contract catalogue that keeps native action/function kinds, overloads,
   parameter order, nullability and nested types; project custom APIs keep their authored signatures. A declared
@@ -377,7 +392,8 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 answers a SOAP fault (HTTP 500):
 
 - Body operations: `Create`, `Retrieve`, `RetrieveMultiple`, `Update`, `Delete`, `Associate`, `Disassociate`.
-- Execute messages: `Upsert`, `Assign`, `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`,
+- Execute messages: `Upsert`, `UpdateMultiple`, `Assign`, `SetState`, `WhoAmI`, `RetrieveVersion`,
+  `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`, `RetrieveUserPrivileges`, `ExecuteFetch`,
   `ExecuteMultiple`, `ExecuteTransaction`.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
@@ -405,10 +421,19 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   pipeline's collation: unique values make it `Active`, duplicates make it `Failed` and fail the job naming them.
   `ReactivateEntityKey` reruns the job. Keys imported by `ImportSolution` get the same job; a seeded key whose rows
   already repeat starts Failed with an `ALTERNATE_KEY_DUPLICATES` diagnostic.
-- Relationships: `RelationshipDefinitions` POST (one-to-many, many-to-many), PUT and DELETE.
+- Relationships: `RelationshipDefinitions` POST (one-to-many, many-to-many), PUT and DELETE. GET, PUT and DELETE
+  address a relationship as `RelationshipDefinitions(<MetadataId>)` or `RelationshipDefinitions(SchemaName='…')`; a GET
+  may cast to `Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata` or `ManyToManyRelationshipMetadata`. A many-to-many
+  relationship grants its intersect table's privileges as a Solution one does, and deleting it revokes them.
 - Lookups: `CreateCustomerRelationships`, `CreatePolymorphicLookupAttribute`.
 - Choices: `GlobalOptionSetDefinitions` POST, PUT, DELETE; `InsertOptionValue`, `UpdateOptionValue`,
-  `DeleteOptionValue`, `OrderOption`, `InsertStatusValue`, `UpdateStateValue`.
+  `DeleteOptionValue`, `OrderOption`, `InsertStatusValue`, `UpdateStateValue`. The actions change the list of any choice
+  column and of any global choice, a standard or Solution one included; the change survives a restart and a source
+  reload, and is exported. A global choice of an unmanaged Solution source that no column uses can be deleted; a managed
+  one (`0x8004F013`), one in use (`0x8004F01F`) and a system one (`0x80048404`) cannot. A choice column created here or
+  by `ImportSolution` accepts only its options and writes its formatted value from them or from its global option set.
+- A table created here or imported has `statecode` and `statuscode` (Active and Inactive, or the imported lists); an
+  elastic table has neither.
 - `PublishXml` and `PublishAllXml` are accepted (writes already apply) and run the plug-in steps registered on the
   `Publish` and `PublishAll` messages; `PublishAllXmlAsync` is a type 204 system job.
 
@@ -431,8 +456,23 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 
 ### Solutions
 
+- Each Solution source with a manifest is listed at start as a `solution` row (unique and display name, version,
+  managed flag, `isvisible`) with its `publisher` row and a `solutioncomponent` row per root table. Solution and
+  publisher ids derive from the organization and the unique names, so a restart lists the same solutions; a component
+  row gets a new id each time it is written (each dry-run start). As in Dataverse, each table is also a component of
+  the `Default` solution (`Default Solution`, its fixed id). Rows follow a changed source at the next start, except
+  values changed through the API, root tables removed from the solution and solutions an import created.
+  Other root component types are not listed yet.
+- Deleting an unmanaged source solution leaves its tables; uninstalling a managed one (`UninstallSolutionAsync`, or a
+  `DELETE` of its row) removes its tables and global choices that no other source holds, and is refused while another
+  table depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
+  new state, brings it back.
 - `ExportSolution` (`prvExportCustomization`) returns the zip as `ExportSolutionFile`, including metadata written with
-  `MSCRM.SolutionUniqueName`. A base solution with child patches cannot be exported until they are removed or rolled up.
+  `MSCRM.SolutionUniqueName`. A solution listed from a source exports what the source holds (tables with their forms and
+  views, choices, relationships, workflows, plug-ins, web resources, apps and its other components) with the changes
+  made through the API since; one that several sources hold exports the files of all. A YAML file that is no component
+  is exported as it is. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
+  `ExportSolutionAsync`. A base solution with child patches cannot be exported until they are removed or rolled up.
   `ExportSolutionAsync` and `DownloadSolutionExportData` expose the job and download.
 - `ImportSolution` (`prvImportCustomization`) reads `CustomizationFile` (base64 zip): tables, supported columns, global
   choices, relationships and alternate keys, plus app, site-map, form, view and workflow definitions with their GUIDs
@@ -441,21 +481,25 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   `ImportSolutionAsync` answers `AsyncOperationId` and `ImportJobKey` and imports on a later tick.
 - Layers: each managed import adds a layer to the component's stack. The incoming definition becomes active when its
   layer is the top managed layer and no unmanaged customization is on top; `OverwriteUnmanagedCustomizations` only
-  decides whether such a customization is replaced. Managed tables, keys, relationships and global choices report
-  `IsManaged: true`, and so does every column of a managed table, its primary name and system columns included. A
-  metadata `DELETE` of one answers `0x8004F013` ("Deletion cannot be performed when … is managed (solution …)"; the
-  400 status is a local choice), and a `PUT` is accepted (as an unmanaged layer on top) only while the top managed
-  layer is customizable, else 400 `0x80047008` ("The specified attribute <table>.<column> is not customizable", or
-  "The specified entity <table> is not customizable" for a table). The archive's `IsCustomizable` on a table
-  (`<entity>`) and on a column decides it. `RemoveActiveCustomization`, `RemoveActiveCustomizations` (a function:
+  decides whether such a customization is replaced. An unmanaged import always overwrites the definitions it brings.
+  Managed tables, keys, relationships and global choices report `IsManaged: true`, and so does every column of a managed
+  table, its primary name and system columns included. A metadata `DELETE` of one answers `0x8004F013` ("Deletion cannot
+  be performed when … is managed (solution …)"; the 400 status is a local choice), and a `PUT` is accepted (as an
+  unmanaged layer on top) only while the top managed layer is customizable, else 400 `0x80047008` ("The specified
+  attribute <table>.<column> is not customizable", or "The specified entity <table> is not customizable" for a table).
+  The archive's `IsCustomizable` on a table (`<entity>`) and on a column decides it. `RemoveActiveCustomization`,
+  `RemoveActiveCustomizations` (a function:
   `RemoveActiveCustomizations(SolutionComponentName='attribute',ComponentId=…)`) and
   `BulkRemoveActiveCustomizationsAsync` restore the top managed definition.
   `RetrieveComponentLayers(ComponentId=…,SolutionComponentName='attribute')` lists the layers bottom first as
-  `msdyn_componentlayer`-style rows (empty for a component no managed solution carries); this function is Mirage's
-  own.
-- `CloneAsPatch`, `CloneAsSolution`, `StageSolution` (checks without importing), `StageAndUpgrade` (and async),
-  `DeleteAndPromote` and `UninstallSolutionAsync` (removes a managed solution's components after a dependency check and
-  restores the layer below). Failed imports and blocked removals keep the prior state.
+  `msdyn_componentlayer`-style rows (empty for a component no managed solution carries); this function is Mirage's own.
+- `CloneAsPatch`, `CloneAsSolution`, `StageSolution` (checks without importing), `StageAndUpgrade` (and async; imports
+  the new version and applies the upgrade), an import with `HoldingSolution` (leaves the upgrade pending),
+  `DeleteAndPromote` (applies it) and `UninstallSolutionAsync` (removes a managed solution's components after a
+  dependency check and restores the layer below). Failed imports and blocked removals keep the prior state.
+- Choice options: an import adds and updates options, those of status reasons and standard columns included, and deletes
+  none. Applying an upgrade removes the options the new version no longer has, and an uninstall takes back the ones the
+  solution brought, unless another layer or the choice itself has them.
 - `AddSolutionComponent`, `RemoveSolutionComponent`, `UpdateSolutionComponent` (stores its setting strings
   uninterpreted), dependency queries and async component additions share one membership model. A metadata component's
   id is its `MetadataId`, the one the metadata endpoints return; a relationship's derives from its lower-cased schema
@@ -463,8 +507,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 - Model-driven apps come from selected Solution sources or imported archives and share the API store: app, form and view
   edits, sitemap association, membership and deletion tombstones survive restart and export/re-import.
 - Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; persisted import layers to
-  256 and 256 MiB. Imported scripts, assemblies, controls and workflow XAML are retained but never executed by the
-  import; `PublishWorkflows` does not activate imported workflows; export-settings flags are not modelled.
+  256 and 256 MiB. Imported scripts, assemblies, controls and workflow XAML are retained and exported again but never
+  executed by the import, and an imported assembly or step adds no `pluginassembly` or `sdkmessageprocessingstep` row;
+  `PublishWorkflows` does not activate imported workflows; export-settings flags are not modelled.
 
 ### Custom APIs
 
@@ -486,6 +531,25 @@ else the default refusal. Several response shapes and error codes are local choi
   `gitRemoteDirectory`, without network or a git binary.
 - Power Automate desktop flows, Copilot Studio bots, Dynamics 365 application messages, feature controls and
   ALM/analytics probes: partly store-backed; the rest answer a feature-not-enabled or internal-only refusal.
+- Dynamics 365 Sales conversions, store-backed over the tables the project defines: `WinQuote` (an active quote
+  becomes Won with a `quoteclose` activity; Status -1 is the state's default status), `ConvertQuoteToSalesOrder` (an
+  active or won quote), `ConvertSalesOrderToInvoice` and `GenerateQuoteFromOpportunity` (an open opportunity) create
+  the new record from every column both tables have, copy the line items and link the new record to its source;
+  `CalculateActualValueOpportunity` (a won opportunity) answers the sum of its products' extended amounts, else its
+  estimated value, and writes it to `actualvalue`. The copied columns, the state checks' texts and the written value
+  are local choices.
+- `QualifyLead`, bound to a lead
+  ([Learn](https://learn.microsoft.com/dotnet/api/microsoft.crm.sdk.messages.qualifyleadrequest)): an open lead becomes
+  Qualified (state 1) with `Status` (-1 is the state's default status; a status of another state is refused) and, as
+  `CreateAccount`, `CreateContact` and `CreateOpportunity` ask, gets an account, a contact and an opportunity whose
+  `originatingleadid` is the lead. With both an account and a contact, the account is the contact's parent customer
+  and the contact the account's primary contact. The opportunity takes `OpportunityCurrencyId`, `SourceCampaignId`
+  and `OpportunityCustomerId` (else the new account, else the new contact), and the lead's
+  `qualifyingopportunityid`. The answer is the created records' references as a
+  `Collection(Microsoft.Dynamics.CRM.crmbaseentity)`. A closed lead is refused. Local choices: the copied columns
+  (every column the new table also has, the account name from `companyname`, the opportunity name from `subject`), no
+  account for a lead without a company name, no duplicate detection and the refusal texts. An organization without a lead table gets an insert-only stand-in (entity set `leads`, key `leadid`, the columns
+  QualifyLead uses and the documented lead states and status reasons), so `$metadata` declares the bound type.
 
 ### Duplicate detection
 
@@ -527,11 +591,15 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
 ### Async operations
 
 - `BulkDelete` (`prvBulkDelete`, System Administrator only) queues a system job and returns its `JobId`. The job runs
-  later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` postpones it;
-  `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
+  later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` is kept in
+  whole seconds as the job's `postponeuntil` and the operation row's `nextrun`, also when it is now or past; a later
+  one keeps both rows Suspended (1) / Waiting (10) until that time, then Ready, and the operation row reports the
+  job's `statecode` and `statuscode` throughout. `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
   form answers 501 `0x80040216` ("Only FREQ=HOURLY, DAILY, WEEKLY or MONTHLY with an INTERVAL is simulated for
   RecurrencePattern."). Each run writes a
-  `bulkdeleteoperation` row and a `bulkdeletefailure` row per row it could not delete. Jobs resume after a restart.
+  `bulkdeleteoperation` row and two `bulkdeletefailure` rows per row it could not delete: one with the row's own error
+  number and `1 record(s) failed to be deleted. Error: <message>`, one with `-2147187659` and the platform's "One or
+  more records consistently failed to be deleted" text; `failurecount` counts the row once. Jobs resume after a restart.
 - A custom API call with `Prefer: respond-async` answers 202 and runs as a background operation; its status monitor is
   `GET` or `DELETE` on `/api/backgroundoperation/<id>`, outside `/api/data`.
 
@@ -544,7 +612,14 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   and activating a Solution row whose `Type` is neither a definition (1) nor a template (3) `0x8004500D` ("Only
   workflow definition or draft workflow template can be published."). A Web API create with another `type` answers 400
   `0x8004431a` ("… The value 9 of 'type' on record of type 'workflow' is outside the valid range. Accepted Values:
-  1,2,3"), and creating a classic workflow with XAML through the Web API answers 400 `0x80040203`.
+  1,2,3"). A classic (category 0) definition created or updated through the Web API is accepted when its XAML is
+  designer-shaped: the supported subset below, without a Postpone (other than the non-blocking one a designer Timeout wait
+  holds) and with `xml:space="preserve"` on an empty
+  RetrieveCurrentTime parameter list; any other XAML answers 400 `0x80045040` ("This workflow cannot be created, updated
+  or published because it was created outside the Microsoft Dynamics 365 Web application. …"). Activation checks each
+  lookup literal of the XAML: a row that does not exist answers 400 `0x80048455` ("Error: This workflow has errors and
+  cannot be published. … ErrorMap Details: {CreateStep9: InvalidGuidReference ; ConditionBranchStep8: … ; WorkflowStep0:
+  InvalidGuidReference}", the steps around the reference, innermost first).
 - `POST workflows(<id>)/Microsoft.Dynamics.CRM.ExecuteWorkflow` with `{ "EntityId": "<id>" }` returns the
   `asyncoperationid` of a job of type 10 (Workflow). A background classic run and every cloud flow run is that job; a
   real-time classic run executes inside the request and answers the empty id. Refusals (400): no `EntityId`
@@ -552,17 +627,80 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   on-demand `0x80060479` or not Dataverse-triggered `0x80060476`.
 - `POST workflows(<template id>)/Microsoft.Dynamics.CRM.CreateWorkflowFromTemplate` with `{ "WorkflowName": "…" }`
   copies a template (type 3) into a new draft definition; another row type answers 400 `0x80040203`.
-- Classic XAML is never interpreted. A run uses a trusted pack handler
-  (`workflows: { '<workflowid or uniquename>': handler }`, see [project extensions](../../docs/project-extensions.md))
-  or a mode set in `/_sim/`; otherwise it is a placeholder: a background job ends Canceled with "Simulator: classic
-  workflow XAML is not executed; register a trusted pack workflow handler or a mock." and both kinds record a
-  `WORKFLOW_PLACEHOLDER` diagnostic. Handler and mock runs write a `workflowlog` row (a handler's `{ message }` is the
+- A run uses, in this order, a mode set in `/_sim/` (disabled, placeholder, mock), a trusted pack handler
+  (`workflows: { '<workflowid or uniquename>': handler }`, see [project extensions](../../docs/project-extensions.md)),
+  the definition's designer XAML when all of it is in the supported subset (`lib/classic-workflow-xaml.mjs`), or the
+  placeholder: a background job ends Canceled with "Simulator: classic workflow XAML is not executed; register a trusted
+  pack workflow handler or a mock." and both kinds record a `WORKFLOW_PLACEHOLDER` diagnostic.
+- The XAML subset: condition sequences with if / else-if / default branches and Then/Else composites,
+  EvaluateCondition (Equal, NotEqual, Null, NotNull, GreaterThan, GreaterEqual, LessThan, LessEqual, BeginsWith,
+  EndsWith, Contains and their negations) and EvaluateLogicalCondition And/Or; values from CreateCrmType literals
+  (Boolean, DateTime in ISO form, Decimal, Float, Integer, Money, OptionSetValue, EntityReference, Guid, String, null,
+  with or without the trailing attribute type), an EntityReference whose row id is a variable, Add (a text join),
+  RetrieveCurrentTime, SelectFirstNonNull and ConvertCrmXrmTypes; variables with defaults of their own type (GUID text,
+  numbers, `[Nothing]`) in sequences, composites and `mxswa:Workflow.Variables`; GetEntityProperty from the primary
+  row and N:1 related rows (`related_<lookup>#<table>`), SetEntityProperty on created entities, UpdateEntity,
+  CreateEntity and SetState; TerminateWorkflow is Stop workflow with Succeeded or Canceled, in the designer's form (the
+  status in a one-argument exception, the message in `Reason="[DirectCast(…, System.String)]"`) or with the message in
+  the exception. VB expressions are never evaluated beyond these literal forms, and XAML is bounded in length, element
+  count and nesting. XAML outside the subset keeps the placeholder and also records `WORKFLOW_XAML_UNSUPPORTED` naming the
+  first unsupported step.
+- Hosted behaviour (session F6, two runs; replayed by `mirage/test/parity/cases/classic-workflow/hosted-f6.json`):
+  - Real-time: the steps run after the operation, inside it. Stop Canceled refuses the write with 400 `0x80040265` and
+    the Stop message, and a failing step with 400 `0x80040265` and the step's own message; either rolls back. A
+    successful real-time run leaves no workflow log row.
+  - Run-as: a real-time run with run-as owner writes as the workflow owner; with run-as calling user it writes as the
+    request's user, on behalf of the principal that called (an impersonating application, `createdonbehalfby`). An
+    event-started background run writes as the owner whatever run-as says. Its system job is owned by the workflow owner
+    and created by SYSTEM. An on-demand run writes as the user who started it (Learn; not hosted-checked).
+  - A calling-user run started by a portal write runs as the identity the portal writes as (Learn "Power Pages
+    connectivity to a Microsoft Dataverse": the site's application user, an older site SYSTEM): under enhanced
+    authorization the visitor's mapped user; in the standard model the observed application user
+    (`observed.portalApplicationUserId`) when that user exists, else SYSTEM. It never falls back to the workflow owner:
+    a calling-user run without a calling user fails.
+  - Background: a run completes 3/30; Stop Succeeded 3/30 and Stop Canceled 3/32, without a message. A failing step
+    suspends the job 1/10 (Waiting) with error code -2147204303 (`0x80044331`), the step's message as `friendlymessage`
+    and in a plug-in trace `message`, and wait-until 9999-12-30; the writes of earlier steps stay. A Resume runs the
+    failing step again (local model): the failing designer step, else the innermost activity or condition evaluation
+    that failed, never the steps before it.
+  - Logs: one `workflowlog` row per executed designer step, `Step_<number>` with activity `<step>_step`: a condition
+    when it is evaluated, a branch when the body it ran completed, any other step when it completed; status 2, message
+    `''` for conditions, branches and Stop, null otherwise. A failing step and the conditions around it get status 3,
+    its error code and message; a Stop is logged status 2 even when it cancels.
+- Waits (Learn: a wait condition pauses a background workflow until its criteria are met, and it starts again
+  automatically; real-time workflows cannot use wait conditions). A ConditionSequence with `Wait` True holds wait
+  branches: the first whose condition holds runs; when none holds the run suspends: the job is 1/10 with wait-until
+  9999-12-30, the earlier writes commit, the steps run so far are logged. Only a later write of a column the wait's
+  conditions read wakes it (hosted: a write of another column did not, and a condition on the current time did not
+  wake when that time passed), inside the committing transaction; the run continues at the wait, which reads the
+  record again and suspends once more when no branch holds. A write that comes while the run still holds the job is
+  not lost: the job is woken once that run ends. A Web API Resume (`statecode` 0) runs it the same way; a Cancel ends
+  it. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
+  system job to the same runner. Waiting jobs survive a restart. A real-time definition that waits is not interpreted
+  ("A real-time workflow cannot use wait conditions or Postpone.").
+- Timeout waits, as the process designer saves them (hosted runs dc2wa/dc2wb, summary-F6 DATA-04c2): the branch condition
+  "Process Timeout equals {Due}" or "{N Minutes After Due}" (RetrieveLastExecutionTime, the date column, an optional
+  XrmTimeSpan offset added to it, an unset date read as never, the test `UtcNow >= due` and a non-blocking Postpone to
+  the due time as the branch's Else). The job waits 1/10 with wait-until the due time (with its offset) and completes
+  when that time comes; a parallel wait branch with a column condition waits until the earliest timeout, and a write of
+  a column a branch reads still wakes it before then (Ready: the branch runs, job Succeeded; the timeout: Stop workflow
+  Canceled, job 3/32). The Web API creates and activates these texts. A Yes/No condition value is the literal `"1"`.
+- Postpone is a local model: every Postpone form was refused at Web API create in the hosted session, so none ran there.
+  Postpone with `BlockExecution` True and `PostponeUntil` a DateTime variable suspends the run until that time on the
+  runtime clock (`postponeuntil`); BlockExecution False, or a time already passed, does not suspend.
+- Interpreted runs write through the records pipeline as the run-as user, in one transaction under the depth limit. The
+  first-branch choice when several wait branches hold, string comparison without case, and the Resume of a failed step
+  are a local model.
+- Handler and mock runs write one `workflowlog` row (a handler's `{ message }` is the
   job's and the log's `message`); a real-time failure with `syncworkflowlogonfailure` writes a `processsession` row. A
   failed real-time run, from a handler's error or a mock set to status 31, answers 400 `0x80040265` with its message
   (a handler's own Dataverse error keeps its code). A chain of runs that start one another runs 16 times; the 17th is
   cancelled (job status 32, `errorcode` `0x80044182`, which the Web API returns as the signed integer -2147204734,
   "This workflow job was canceled because the workflow that started it included an infinite loop. …"). Background runs
   are committed jobs ([asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs)).
+  Preflight lists active definitions as `classic-workflow:<workflowid>` requirements. A trusted handler
+  (`resolution.by: 'pack'`) or interpreted XAML (`resolution.by: 'xaml'`) satisfies the requirement and is reported as
+  registered. Placeholder, mock and disabled choices remain visible to a scenario that requires the workflow.
 
 ### Model-driven app customization
 
@@ -685,7 +823,8 @@ show `passwordSet`).
 
 | Method and path                                                             | Effect                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /_sim/api/dataverse`                                                   | Status: `enabled`, `organizationAvailable`, `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `uniqueName`, `version`, `tdsPort`, `managedIdentity`, `grantTypes`, applications, managed identities, `environment`, users (`passwordSet`), roles, workflows, recent requests, `certificateFile` and `certificateFingerprint`.                                     |
+| `GET /_sim/api/dataverse`                                                   | Status: `enabled`, `organizationAvailable`, `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `uniqueName`, `version`, `tdsPort`, `managedIdentity`, `grantTypes`, applications, managed identities, `environment`, users (`passwordSet`), roles, workflows, recent requests, `certificateFile`, `trustCertificateFile` and `certificateFingerprint`.             |
+| `GET /_sim/api/dataverse/certificate`                                       | The https listener's CA certificate (`application/x-pem-file`), never its key; the only copy in dry run. 404 `DATAVERSE_TLS_DISABLED` without `tls`.                                                                                                                                                                                                                              |
 | `GET /_sim/api/dataverse/requests`                                          | The newest 500 Web API requests. Tokens, secrets and bodies are never recorded.                                                                                                                                                                                                                                                                                                   |
 | `GET /_sim/api/dataverse/session`                                           | Current model-driven staff principal with roles, eligible users and the local-administrator option; `current.kind: "unavailable"` with a `message` when this runtime cannot verify the selection (data requests then answer 401).                                                                                                                                                 |
 | `POST /_sim/api/dataverse/session`                                          | `{ userId }`: select an enabled interactive user in this browser's signed, runtime-specific HttpOnly session cookie.                                                                                                                                                                                                                                                              |
@@ -749,18 +888,18 @@ labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](..
 Real clients from `mirage/test-sdk/` run against a local organization. `toolkit-client` runs in the first Mirage unit
 lane of `npm run validate`. `npm run ci:sdk:prepare` prepares the other clients (a pinned Python environment and a clone
 of Microsoft's samples under `.paqvilo/sdk-gates/`), and `npm run ci:sdk` runs all gates and fails when a client is
-missing; full validation runs it on Windows and Linux. `npm run test:sdk` runs the gates directly and skips one whose
+missing; full validation runs it. `npm run test:sdk` runs the gates directly and skips one whose
 client is not prepared.
 
-| Gate               | Client                                                    | Exercises                                                                                                       |
-| ------------------ | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                             |
-| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes        |
-| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`    | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details    |
-| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)          | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                            |
-| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)           | port 80, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults |
-| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)   | certificate client authentication over the TLS authority                                                        |
-| `tds`              | `tedious` (Node)                                          | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                       |
+| Gate               | Client                                                    | Exercises                                                                                                                       |
+| ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                                             |
+| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes                        |
+| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`    | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details                    |
+| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)          | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                                            |
+| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)           | port 80 or `http_proxy`, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults |
+| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)   | certificate client authentication over the TLS authority                                                                        |
+| `tds`              | `tedious` (Node)                                          | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                                       |
 
 A passing gate shows that the client authenticates and receives the documented shapes, not that every live environment
 behaves identically.

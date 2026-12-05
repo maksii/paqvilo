@@ -1,3 +1,4 @@
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import { simulatorBackgroundRequest } from './lib/simulator-background-requests.mjs';
@@ -6,14 +7,13 @@ import { observeDocumentCommits } from './lib/document-commits.mjs';
 import { navigationCommitBudget } from './lib/navigation-budget.mjs';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseToolArgs } from './tool-options.mjs';
-import { assertToolOptions } from './tool-registry.mjs';
+import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createCapabilityRegistry } from './lib/capability-registry.mjs';
 import { chromium } from 'playwright-core';
 import { BROWSER_HANG_GUARD_MS, windowsLaunchOptions } from './lib/browser-launch.mjs';
 import { editRichText, assertRichText } from './lib/richtext-actions.mjs';
-import { reconcileSupersededRead, correlateNetworkConsole } from './lib/request-evidence.mjs';
+import { reconcileSupersededRead, correlateNetworkConsole, recordCdpFailure } from './lib/request-evidence.mjs';
 import { auditQuery, hostMonotonicMs } from './lib/audit-log.mjs';
 import { redactUrl } from './parity-suite.mjs';
 import {
@@ -23,6 +23,15 @@ import {
   frameState,
 } from './lib/navigation-settle.mjs';
 import { classifyNativeNetworkFailures } from './lib/native-network-baseline.mjs';
+import { compareBrowserPolicyDiagnostics, observeBrowserPolicyDiagnostics } from './lib/browser-policy-diagnostics.mjs';
+import {
+  localQuickViewUrl,
+  observeQuickViewCompatibility,
+  observedQuickViewDocument,
+  quickViewRefreshCaller,
+  responseTimingKey,
+  reconcileQuickViewReplacement,
+} from './lib/quick-view-replacements.mjs';
 import { observeReadAborts, oneProofPerRecord, reconcileIntentionalReadAbort } from './lib/intentional-abort.mjs';
 import { answerRoute } from './lib/closed-route.mjs';
 import { openBrowserWriteNet, connectCdpTransport } from './lib/browser-write-net.mjs';
@@ -262,6 +271,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     outputDir,
     flows,
     nativeNetworkBaseline,
+    nativeBrowserDiagnosticBaseline,
     channel = process.env.PAQVILO_BROWSER || (process.platform === 'win32' ? 'msedge' : 'chromium'),
     timeout = 15000,
     navigationCommitReserveMs,
@@ -274,6 +284,16 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     // refuses before any browser starts when the simulator's preflight reports one below behaviour (CapabilityUnavailable).
     requires = null,
     strict = false,
+    // Console messages the run expects, each { message, evidence, id? }: an exact console text the reference site
+    // also logs, with the evidence that shows it. A matching message is reported under expectedConsole instead of
+    // failing its flow; an entry no flow matched fails the run (the expectation is stale).
+    expectedConsole = [],
+    // Uncaught page errors the run expects, each { message, script | sourceFile, page, evidence, flow?, id? }: the
+    // exact error message; the served path of the script in the error's top stack frame, or, when that frame names
+    // the script's exported source file (a file: sourceURL), a relative path that file ends with; the path of the
+    // top-level page; and the evidence for the expectation. `flow` limits the entry to the flow of that name. A match
+    // is reported under expectedPageErrors instead of failing its flow; an entry no flow matched fails the run.
+    expectedPageErrors = [],
   } = requiredArgument('runAcceptance(options)', 'an options object with localUrl, outputDir and flows'),
 ) {
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('timeout must be a positive finite number.');
@@ -293,6 +313,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
   )
     throw new Error('Live comparison requires a credential-free HTTPS origin.');
   if (!Array.isArray(flows) || !flows.length) throw new Error('Provide explicit acceptance flows.');
+  const expectedConsoleEntries = validateExpectedConsole(expectedConsole);
+  const expectedPageErrorEntries = validateExpectedPageErrors(expectedPageErrors);
   const startedAt = new Date();
   outputDir = await createRunDirectory(path.resolve(outputDir), startedAt);
   let observedIdentity;
@@ -306,6 +328,28 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     const state = await response.json();
     observedIdentity = state.status?.effectiveIdentity ?? state.config?.identity;
     return state;
+  };
+  // The stored rows of one table, page by page. A record step polls only its table: a full state read serializes every
+  // table, and polling it starves the runtime whose pages the flow is driving meanwhile. A host that serves the
+  // state only (its answer carries no items) is read from its state's data.
+  const stateRows = async (entity) => (await readState(true)).data?.[entity] ?? [];
+  const readTableRows = async (entity) => {
+    const rows = [];
+    for (let page = 1, pageCount = 1; page <= pageCount; page++) {
+      const url = new URL(`/__sim/api/records/${encodeURIComponent(entity)}`, local.origin);
+      url.search = new URLSearchParams({ page: String(page), pageSize: '100' }).toString();
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeout) }).catch((error) => {
+        throw localUnreachable(local.origin, error, timeout);
+      });
+      // A table the runtime does not hold has no rows, as in the state's data.
+      if (response.status === 404) return [];
+      if (!response.ok) throw new Error(`Simulator records of ${entity} returned HTTP ${response.status}`);
+      const body = await response.json().catch(() => null);
+      if (!Array.isArray(body?.items)) return stateRows(entity);
+      rows.push(...body.items);
+      pageCount = body.pageCount;
+    }
+    return rows;
   };
   const requireLocal = (state) => {
     if (
@@ -423,6 +467,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         responseObservations = [];
       const requestRecords = new Map(),
         frameDocuments = new WeakMap(),
+        cdpFrameIds = new WeakMap(),
+        quickViewFailures = new WeakMap(),
         navigationHolds = new Set(),
         navigationBudgets = new Map();
       let settlementDeadline = Infinity,
@@ -465,10 +511,28 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       const cdp = await context.newCDPSession(page),
         cdpRecords = new Map(),
         frameEvents = [];
+      const quickViewCompatibility = isLive ? null : observeQuickViewCompatibility(cdp, origin);
+      const recordQuickViewFailures = (frame) => {
+        const failures = quickViewFailures.get(frame);
+        if (!failures?.length) return;
+        const unmatched = failures.filter(({ record, error }) => {
+          const row = observedQuickViewDocument(record, cdpRecords.values());
+          if (!row) return true;
+          row.playwrightFailure = error;
+          return false;
+        });
+        quickViewFailures.set(frame, unmatched);
+      };
+      const policyObserver =
+        !isLive && nativeBrowserDiagnosticBaseline ? await observeBrowserPolicyDiagnostics(page, { origin }) : null;
       await cdp.send('Network.enable');
       await cdp.send('Page.enable');
       await observeDocumentCommits(page, cdp, {
         document: (frame, token) => frameDocuments.set(frame, token),
+        ready: (frame, _token, frameId) => {
+          cdpFrameIds.set(frame, frameId);
+          recordQuickViewFailures(frame);
+        },
         commit: (frame, token) =>
           cancelRequests(
             [...requestRecords.keys()].filter((request) => {
@@ -575,7 +639,15 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
                 }),
           }),
         );
+      if (!isLive)
+        cdp.on('Page.frameRequestedNavigation', ({ frameId, reason, url }) => {
+          const event = { event: 'frameRequestedNavigation', frameId, reason, observedTicks: performance.now() };
+          const quickView = localQuickViewUrl(url, origin);
+          Object.defineProperty(event, 'path', { value: quickView ? quickView.pathname + quickView.search : null });
+          frameEvents.push(event);
+        });
       cdp.on('Network.requestWillBeSent', (event) => {
+        if (event.type === 'Script') quickViewCompatibility?.consider(event.request.url);
         let url;
         try {
           url = new URL(event.request.url);
@@ -586,13 +658,14 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         const redirectTiming = event.redirectResponse?.timing;
         if (budget && redirectTiming?.sendStart >= 0 && redirectTiming.receiveHeadersEnd >= redirectTiming.sendStart)
           budget.responseMs += redirectTiming.receiveHeadersEnd - redirectTiming.sendStart;
-        cdpRecords.set(event.requestId, {
+        const record = {
           requestId: event.requestId,
           loaderId: event.loaderId,
           frameId: event.frameId,
           type: event.type,
           path: url.origin === local.origin ? url.pathname + url.search : url.href,
           method: event.request.method,
+          ...(event.redirectResponse ? { redirected: true } : {}),
           startedAt: new Date(event.wallTime * 1000).toISOString(),
           startedTimestamp: event.timestamp,
           // The runner's receipt on its monotonic clock, comparable with its Playwright request events (lib/request-evidence.mjs).
@@ -600,7 +673,11 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           parentTrace: Object.entries(event.request.headers ?? {}).find(
             ([name]) => name.toLowerCase() === 'x-sim-parent-trace',
           )?.[1],
+        };
+        Object.defineProperty(record, 'quickViewScriptId', {
+          value: !isLive && event.type === 'Document' ? quickViewRefreshCaller(event.initiator, origin) : null,
         });
+        cdpRecords.set(event.requestId, record);
       });
       cdp.on('Network.responseReceived', (event) => {
         const record = cdpRecords.get(event.requestId);
@@ -616,6 +693,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         if (record) {
           record.status = event.response.status;
           record.mimeType = event.response.mimeType;
+          if (!isLive && event.type === 'Document' && localQuickViewUrl(record.path, origin))
+            record.responseTiming = responseTimingKey(timing?.sendStart, timing?.receiveHeadersEnd);
           record.serverTraceId = Object.entries(event.response.headers ?? {}).find(
             ([name]) => name.toLowerCase() === 'x-sim-trace-id',
           )?.[1];
@@ -633,11 +712,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       cdp.on('Network.loadingFailed', (event) => {
         const record = cdpRecords.get(event.requestId);
         releaseNavigationBudget(event.requestId);
-        if (record) {
-          record.failure = event.errorText;
-          record.failedTimestamp = event.timestamp;
-          record.failedAt = Date.parse(record.startedAt) + (event.timestamp - record.startedTimestamp) * 1000;
-        }
+        recordCdpFailure(record, event);
       });
       page.on('console', (message) => {
         if (message.type() === 'error') {
@@ -647,6 +722,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             text: safeMessage(message.text()),
             argumentCount: message.args().length,
             url: message.location().url ? failureUrl(message.location().url, { isLive }) : null,
+            line: message.location().lineNumber,
           });
         }
       });
@@ -656,11 +732,22 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           name: safeMessage(error.name),
           message: safeMessage(error.message),
           stack: safeMessage(error.stack || ''),
+          page: urlPath(page.url()),
+          ...topStackScript(error.stack),
         });
       });
       page.on('requestfailed', (request) => {
         const record = requestRecords.get(request),
           requestKey = String(record?.order ?? '');
+        if (!isLive && record?.type === 'document' && localQuickViewUrl(record.path, origin)) {
+          const frame = requestFrame(request);
+          if (frame) {
+            const failures = quickViewFailures.get(frame) ?? [];
+            failures.push({ record, error: safeMessage(request.failure()?.errorText) });
+            quickViewFailures.set(frame, failures);
+            recordQuickViewFailures(frame);
+          }
+        }
         if (!isLive) {
           let target;
           try {
@@ -701,7 +788,19 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       });
       page.on('response', (response) => {
         const record = pending.get(response.request());
-        if (record) record.status = response.status();
+        if (record) {
+          record.status = response.status();
+          if (!isLive && record.type === 'document' && localQuickViewUrl(record.path, origin))
+            Object.defineProperties(record, {
+              responseTiming: {
+                value: responseTimingKey(
+                  response.request().timing().requestStart,
+                  response.request().timing().responseStart,
+                ),
+              },
+              serverTraceId: { value: response.headers()['x-sim-trace-id'] },
+            });
+        }
         // A 204/205 navigation keeps the current document. Chromium ends it with requestfailed (ERR_ABORTED) or
         // requestfinished depending on timing, so it is classified here, once, from its status.
         if (response.request().isNavigationRequest() && [204, 205].includes(response.status())) {
@@ -748,14 +847,17 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           started: Date.now(),
         };
         Object.defineProperty(record, 'documentToken', { value: frameDocuments.get(frame) });
+        Object.defineProperty(record, 'cdpFrameId', { get: () => cdpFrameIds.get(frame) });
         // The runner's monotonic clock, comparable with its receipt of the CDP send (lib/intentional-abort.mjs).
         Object.defineProperty(record, 'startedTicks', { value: performance.now() });
         pending.set(request, record);
         requestRecords.set(request, record);
         const url = new URL(request.url());
+        const requestPath = url.origin === local.origin ? url.pathname + url.search : url.href;
+        Object.defineProperty(record, 'path', { value: requestPath });
         proofInputs.set(request, {
           method: record.method,
-          path: url.origin === local.origin ? url.pathname + url.search : url.href,
+          path: requestPath,
           startedAt: new Date(record.started).toISOString(),
           startedTicks: record.startedTicks,
           // The host's monotonic clock, shared with the loopback server's audit entries (lib/audit-log.mjs).
@@ -845,7 +947,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         const quiet = await awaitNetworkQuiet(() => [...cdpRecords.values()], {
           frames: () => frameState(frameEvents),
           timeout: actionTimeout,
-          ignore: (row) => simulatorBackgroundRequest(row.url ?? row.path, origin),
+          ignore: (row) => row.playwrightFailure || simulatorBackgroundRequest(row.url ?? row.path, origin),
           roundTrip: pageTurn,
         });
         observation.loadWaits ??= [];
@@ -1066,12 +1168,12 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             await page.locator('#confirm').getByRole('button', { name: 'Apply preset', exact: true }).click();
             await page.locator('#confirm').waitFor({ state: 'hidden' });
           } else if (['record', 'rememberRecord', 'waitRecord'].includes(step.action)) {
-            let current, matches;
+            let matches;
+            const current = await readState();
+            requireLocal(current);
             const deadline = Date.now() + (step.action === 'waitRecord' ? actionTimeout : 0);
             for (;;) {
-              current = await readState(true);
-              requireLocal(current);
-              matches = (current.data?.[step.entity] ?? []).filter((record) =>
+              matches = (await readTableRows(step.entity)).filter((record) =>
                 expectedFields(record, step.fields, step.contains),
               );
               if (matches.length === (step.count ?? 1) || Date.now() >= deadline) break;
@@ -1089,6 +1191,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           } else if (step.action === 'screenshot') await capture(step.name ?? String(stepIndex + 1));
           else throw new Error(`Unsupported acceptance action ${step.action}`);
           actionDeadline = Infinity;
+          // Resolve policy queries for the current document before the next action can replace it.
+          await policyObserver?.report();
           entry.passed = true;
         }
         actionTimeout = timeout;
@@ -1102,24 +1206,46 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           (await page.locator('input[type=password]:visible').count())
         )
           throw new Error('Sign-in or origin redirect was observed.');
-        let unexpectedRequests = observation.failedRequests.filter(
-            (failure) =>
+        const isLocalQuickViewFailure = (failure) => {
+          const request = observation.resources[Number(failure.requestKey) - 1];
+          return !isLive && request?.type === 'document' && localQuickViewUrl(request.path, origin);
+        };
+        let unexpectedRequests = observation.failedRequests.filter((failure) => {
+            if (isLocalQuickViewFailure(failure)) return true;
+            return (
               !simulatorBackgroundRequest(failure.url, origin) &&
               !(
                 failure.errorText === 'net::ERR_ABORTED' &&
                 (observation.navigationCancelledRequests ?? []).some(
                   (cancelled) => cancelled.requestKey === failure.requestKey,
                 )
-              ),
-          ),
+              )
+            );
+          }),
           unexpectedResponses = observation.failedResponses;
         observation.sourceAborts = sourceAborts;
         observation.sourceCancelledReads = [];
         if (!isLive) {
+          const rows = [...cdpRecords.values()];
+          await quickViewCompatibility.verify(rows);
+          const quickViews = unexpectedRequests.filter(isLocalQuickViewFailure).map((failure) =>
+            reconcileQuickViewReplacement(failure, {
+              request: observation.resources[Number(failure.requestKey) - 1],
+              rows,
+              events: frameEvents,
+              origin,
+            }),
+          );
+          const quickViewProofs = oneProofPerRecord(quickViews.filter(Boolean));
+          if (quickViewProofs.length) {
+            observation.quickViewReplacements = quickViewProofs;
+            const provenKeys = new Set(quickViewProofs.map((proof) => proof.requestKey));
+            unexpectedRequests = unexpectedRequests.filter((failure) => !provenKeys.has(failure.requestKey));
+          }
           const proofs = unexpectedRequests.map((failure) =>
             reconcileIntentionalReadAbort(failure, {
               resources: observation.resources,
-              cdpRecords: [...cdpRecords.values()],
+              cdpRecords: rows,
               sourceAborts,
               origin: local.origin,
             }),
@@ -1144,7 +1270,36 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         }
         observation.duplicateNetworkConsole = [];
         observation.unexpectedConsoleErrors = [];
-        for (const message of observation.consoleMessages ?? []) {
+        const consoleMessages = observation.consoleMessages ?? [];
+        let expectedPolicyConsole = new Set();
+        if (policyObserver) {
+          const localPolicy = await policyObserver.report();
+          const policyComparison = compareBrowserPolicyDiagnostics(
+            consoleMessages,
+            localPolicy,
+            nativeBrowserDiagnosticBaseline,
+          );
+          expectedPolicyConsole = policyComparison.expected;
+          observation.nativeBrowserDiagnosticComparison = {
+            valid: policyComparison.valid,
+            local: localPolicy,
+            classified: policyComparison.proof,
+          };
+        }
+        for (const message of consoleMessages) {
+          if (expectedPolicyConsole.has(message)) continue;
+          const expectedEntry = expectedConsoleEntries.get(message.text);
+          if (expectedEntry) {
+            expectedEntry.matched += 1;
+            observation.expectedConsole ??= [];
+            observation.expectedConsole.push({
+              text: message.text,
+              url: message.url,
+              id: expectedEntry.id,
+              evidence: expectedEntry.evidence,
+            });
+            continue;
+          }
           const duplicate = correlateNetworkConsole(message, observation.failedResponses);
           if (duplicate) {
             observation.duplicateNetworkConsole.push(duplicate);
@@ -1168,7 +1323,27 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             observation.browserRequestConsole.push({ console: message, path: own.path, status });
           } else observation.unexpectedConsoleErrors.push(message);
         }
-        const failures = ['pageErrors', 'blockedRequests', 'popups'].filter((key) => observation[key]?.length);
+        observation.unexpectedPageErrors = [];
+        for (const [index, detail] of observation.pageErrorDetails.entries()) {
+          const candidates = expectedPageErrorEntries.filter((item) => pageErrorMatches(item, detail));
+          const entry =
+            candidates.find((item) => item.flow === flow.name) ?? candidates.find((item) => item.flow === undefined);
+          if (!entry) {
+            observation.unexpectedPageErrors.push(observation.pageErrors[index]);
+            continue;
+          }
+          entry.matched += 1;
+          observation.expectedPageErrors ??= [];
+          observation.expectedPageErrors.push({
+            message: detail.message,
+            script: detail.script,
+            page: detail.page,
+            id: entry.id,
+            evidence: entry.evidence,
+          });
+        }
+        const failures = ['blockedRequests', 'popups'].filter((key) => observation[key]?.length);
+        if (observation.unexpectedPageErrors.length) failures.unshift('pageErrors');
         if (observation.unexpectedConsoleErrors.length) failures.push('consoleErrors');
         if (unexpectedRequests.length) failures.push('failedRequests');
         if (unexpectedResponses.some((response) => !(flow.allowedHttpStatuses ?? []).includes(response.status)))
@@ -1213,6 +1388,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           } catch (error) {
             observation.auditError = safeMessage(error.message);
           }
+        await policyObserver?.dispose();
         await endFlowPage(page, stopGuardingPages, flowWriteNet);
       }
     }
@@ -1221,7 +1397,24 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     result.sourceChanged = result.sourceFingerprint !== result.sourceFingerprintAfter;
     result.implementationFingerprintAfter = final.status?.implementationFingerprint;
     result.implementationChanged = result.implementationFingerprint !== result.implementationFingerprintAfter;
-    result.passed = !result.sourceChanged && !result.implementationChanged && result.flows.every((flow) => flow.passed);
+    if (expectedConsoleEntries.size) {
+      result.expectedConsole = [...expectedConsoleEntries.values()];
+      result.unmatchedExpectedConsole = result.expectedConsole
+        .filter((entry) => !entry.matched)
+        .map((entry) => entry.id);
+    }
+    if (expectedPageErrorEntries.length) {
+      result.expectedPageErrors = expectedPageErrorEntries;
+      result.unmatchedExpectedPageErrors = result.expectedPageErrors
+        .filter((entry) => !entry.matched)
+        .map((entry) => entry.id);
+    }
+    result.passed =
+      !result.sourceChanged &&
+      !result.implementationChanged &&
+      result.flows.every((flow) => flow.passed) &&
+      !result.unmatchedExpectedConsole?.length &&
+      !result.unmatchedExpectedPageErrors?.length;
   } catch (error) {
     result.error = safeMessage(error.message);
   } finally {
@@ -1232,6 +1425,112 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     await fs.writeFile(result.report, JSON.stringify(result, null, 2));
   }
   return result;
+}
+
+const urlPath = (value) => {
+  try {
+    return new URL(value).pathname;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The script named by an error stack's first frame with an http(s) or file: URL: `script` is a served path;
+ * `scriptFile` is the file path of a script the runtime labels with its exported source file (a file: sourceURL).
+ */
+function topStackScript(stack) {
+  for (const line of String(stack ?? '').split('\n')) {
+    const url = /\b((?:https?|file):\/\/[^\s()]+?):\d+:\d+\)?\s*$/.exec(line)?.[1];
+    if (!url) continue;
+    if (url.startsWith('file:')) {
+      const file = urlPath(url);
+      return { script: null, scriptFile: file === null ? null : decodeURIComponent(file) };
+    }
+    return { script: urlPath(url) };
+  }
+  return { script: null };
+}
+
+const pageErrorMatches = (entry, detail) =>
+  entry.message === detail.message &&
+  entry.page === detail.page &&
+  (entry.script !== undefined
+    ? entry.script === detail.script
+    : typeof detail.scriptFile === 'string' && detail.scriptFile.endsWith(`/${entry.sourceFile}`));
+
+/** Throws unless an expectedPageErrors entry names the error: its message, page and one script reference. */
+function validateExpectedPageErrorTarget(index, { message, page, script, sourceFile }) {
+  if (typeof message !== 'string' || !message.trim())
+    throw new Error(`expectedPageErrors[${index}] needs the exact error message.`);
+  if (typeof page !== 'string' || !page.startsWith('/'))
+    throw new Error(`expectedPageErrors[${index}] needs the page path (starting with /).`);
+  if ((script === undefined) === (sourceFile === undefined))
+    throw new Error(`expectedPageErrors[${index}] needs either a script path or a sourceFile, not both.`);
+  if (script !== undefined && (typeof script !== 'string' || !script.startsWith('/')))
+    throw new Error(`expectedPageErrors[${index}] needs the script path (starting with /).`);
+  if (
+    sourceFile !== undefined &&
+    (typeof sourceFile !== 'string' || !sourceFile.trim() || sourceFile.startsWith('/') || sourceFile.includes('\\'))
+  )
+    throw new Error(`expectedPageErrors[${index}] sourceFile must be a relative path with / separators.`);
+}
+
+/** Throws unless an expectedPageErrors entry carries its evidence, a usable id and, when given, a flow name. */
+function validateExpectedPageErrorRecord(index, { evidence, id, flow }) {
+  if (typeof evidence !== 'string' || !evidence.trim())
+    throw new Error(`expectedPageErrors[${index}] needs the evidence for the expectation.`);
+  if (typeof id !== 'string' || !id.trim()) throw new Error(`expectedPageErrors[${index}] has an invalid id.`);
+  if (flow !== null && (typeof flow !== 'string' || !flow.trim()))
+    throw new Error(`expectedPageErrors[${index}] flow must be a flow name.`);
+}
+
+/** Validate runAcceptance expectedPageErrors entries; returns their match records. */
+function validateExpectedPageErrors(entries) {
+  if (!Array.isArray(entries)) throw new Error('expectedPageErrors must be an array.');
+  const byKey = new Map();
+  for (const [index, entry] of entries.entries()) {
+    const {
+      message,
+      script,
+      sourceFile,
+      page,
+      evidence,
+      flow = null,
+      id = `expected-page-error-${index + 1}`,
+    } = entry ?? {};
+    validateExpectedPageErrorTarget(index, { message, page, script, sourceFile });
+    validateExpectedPageErrorRecord(index, { evidence, id, flow });
+    const key = JSON.stringify([message, script ?? null, sourceFile ?? null, page, flow]);
+    if (byKey.has(key)) throw new Error(`expectedPageErrors lists the error of ${id} twice.`);
+    byKey.set(key, {
+      id,
+      message,
+      ...(script === undefined ? { sourceFile } : { script }),
+      page,
+      ...(flow === null ? {} : { flow }),
+      evidence,
+      matched: 0,
+    });
+  }
+  return [...byKey.values()];
+}
+
+/** Validate runAcceptance expectedConsole entries; returns a Map from the exact message to its match record. */
+function validateExpectedConsole(entries) {
+  if (!Array.isArray(entries)) throw new Error('expectedConsole must be an array.');
+  const byMessage = new Map();
+  for (const [index, entry] of entries.entries()) {
+    const { message, evidence, id = `expected-console-${index + 1}` } = entry ?? {};
+    if (typeof message !== 'string' || !message.trim())
+      throw new Error(`expectedConsole[${index}] needs the exact console message text.`);
+    if (typeof evidence !== 'string' || !evidence.trim())
+      throw new Error(`expectedConsole[${index}] needs the evidence that the reference site logs the same message.`);
+    if (typeof id !== 'string' || !id.trim()) throw new Error(`expectedConsole[${index}] has an invalid id.`);
+    if (byMessage.has(message)) throw new Error(`expectedConsole lists the message of ${id} twice.`);
+    byMessage.set(message, { id, message, evidence, matched: 0 });
+  }
+  return byMessage;
 }
 
 function reconcilePendingFrames({
@@ -1347,9 +1646,9 @@ export const __testing = {
   endFlowPage,
 };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   try {
-    const values = parseToolArgs('acceptance', process.argv.slice(2));
+    const values = parseToolArgs('acceptance', toolArguments('acceptance'));
     assertToolOptions('acceptance', values, ['local', 'origin', 'cdp']);
     const flows = await readJsonOption('plan', values.plan);
     const result = await runAcceptance({

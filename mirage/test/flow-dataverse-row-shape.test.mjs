@@ -1,0 +1,216 @@
+// @test-kind contract: Paqvilo answers Dataverse connector rows and row trigger bodies in the Dataverse Web API row shape (lookup properties _<name>_value with their annotations, choice integers with formatted values), the shape Microsoft Learn documents for Web API reads
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DataStore } from '../lib/data.mjs';
+import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
+import { createFlowTriggerRunner } from '../lib/flow-triggers.mjs';
+import { operationCatalogue } from '../lib/operation-catalogue.mjs';
+
+const FLOW = '10000000-0000-0000-0000-000000000001',
+  USER = '20000000-0000-0000-0000-000000000001',
+  PARENT = '30000000-0000-0000-0000-000000000001',
+  CHILD = '30000000-0000-0000-0000-000000000002';
+const API = '/apis/shared_commondataserviceforapps';
+const FORMATTED = '@OData.Community.Display.V1.FormattedValue',
+  LOGICAL = '@Microsoft.Dynamics.CRM.lookuplogicalname',
+  NAVIGATION = '@Microsoft.Dynamics.CRM.associatednavigationproperty';
+const profile = {
+  userId: USER,
+  evidence: 'Invented explicit flow owner',
+  grants: [
+    { entity: 'x_parent', operations: ['read'] },
+    { entity: 'x_child', operations: ['read', 'create', 'update'] },
+    { entity: 'x_note', operations: ['read', 'create'] },
+  ],
+};
+const store = (children = []) =>
+  new DataStore({
+    state: {
+      version: 1,
+      mappings: {
+        x_parent: {
+          entitySet: 'x_parents',
+          idColumn: 'x_parentid',
+          primaryNameColumn: 'x_name',
+          fields: { x_name: { type: 'string' } },
+        },
+        x_child: {
+          entitySet: 'x_children',
+          idColumn: 'x_childid',
+          fields: {
+            x_name: { type: 'string' },
+            x_parentid: { type: 'lookup', targets: ['x_parent'] },
+            statuscode: {
+              dataverseType: 'status',
+              options: [
+                { value: 1, label: 'Open' },
+                { value: 2, label: 'Closed' },
+              ],
+            },
+          },
+          relationships: { x_parentid: { entity: 'x_parent', from: 'x_parentid', to: 'x_parentid', many: false } },
+        },
+        x_note: { entitySet: 'x_notes', idColumn: 'x_noteid' },
+      },
+      tables: { x_parent: [{ x_parentid: PARENT, x_name: 'Invented parent' }], x_child: children, x_note: [] },
+      permissions: [],
+      plugins: [],
+      settings: { permissionMode: 'enforce' },
+    },
+  });
+const lookup = (id, name) => ({
+  [`_x_parentid_value${FORMATTED}`]: name,
+  [`_x_parentid_value${NAVIGATION}`]: 'x_parentid',
+  [`_x_parentid_value${LOGICAL}`]: 'x_parent',
+  _x_parentid_value: id,
+});
+const withoutEtag = ({ '@odata.etag': etag, ...row }) => {
+  assert.match(etag, /^W\/"\d+"$/);
+  return row;
+};
+
+test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateOnlyRecord rows as Web API rows; $select accepts _<lookup>_value', async () => {
+  const data = store([{ x_childid: CHILD, x_name: 'Invented child', x_parentid: PARENT, statuscode: 1 }]);
+  const connectors = createConnectorRuntime({ store: data });
+  const invoke = async (operationId, parameters) =>
+    (
+      await connectors.invoke({
+        connectorId: 'shared_commondataserviceforapps',
+        operationId,
+        parameters,
+        context: { principal: profile },
+      })
+    ).body;
+  const child = {
+    x_childid: CHILD,
+    x_name: 'Invented child',
+    ...lookup(PARENT, 'Invented parent'),
+    [`statuscode${FORMATTED}`]: 'Open',
+    statuscode: 1,
+  };
+  assert.deepEqual(withoutEtag(await invoke('GetItem', { entityName: 'x_children', recordId: CHILD })), child);
+  assert.deepEqual(
+    withoutEtag(
+      await invoke('GetItem', { entityName: 'x_children', recordId: CHILD, $select: '_x_parentid_value,statuscode' }),
+    ),
+    { ...lookup(PARENT, 'Invented parent'), [`statuscode${FORMATTED}`]: 'Open', statuscode: 1, x_childid: CHILD },
+  );
+  const listed = await invoke('ListRecords', { entityName: 'x_children', $select: '_x_parentid_value' });
+  assert.deepEqual(listed.value.map(withoutEtag), [{ ...lookup(PARENT, 'Invented parent'), x_childid: CHILD }]);
+  const fetched = await invoke('ListRecords', {
+    entityName: 'x_children',
+    fetchXml:
+      '<fetch><entity name="x_child"><attribute name="x_parentid"/><attribute name="statuscode"/></entity></fetch>',
+  });
+  assert.deepEqual(fetched.value.map(withoutEtag), [
+    { x_childid: CHILD, ...lookup(PARENT, 'Invented parent'), [`statuscode${FORMATTED}`]: 'Open', statuscode: 1 },
+  ]);
+  // Writes keep accepting @odata.bind and answer the written row in the same shape.
+  const created = withoutEtag(
+    await invoke('CreateRecord', {
+      entityName: 'x_children',
+      'item/x_name': 'Created child',
+      'item/x_parentid@odata.bind': `x_parents(${PARENT})`,
+    }),
+  );
+  assert.deepEqual(
+    [created._x_parentid_value, created[`_x_parentid_value${LOGICAL}`], created[`_x_parentid_value${FORMATTED}`]],
+    [PARENT, 'x_parent', 'Invented parent'],
+  );
+  assert.equal(Object.hasOwn(created, 'x_parentid'), false);
+  const updated = withoutEtag(
+    await invoke('UpdateOnlyRecord', { entityName: 'x_children', recordId: CHILD, 'item/statuscode': 2 }),
+  );
+  assert.deepEqual(
+    [updated.statuscode, updated[`statuscode${FORMATTED}`], updated._x_parentid_value],
+    [2, 'Closed', PARENT],
+  );
+});
+
+test('A row trigger body carries _<lookup>_value, choice integers, the id column and SdkMessage; GetItem reads the lookup id from it', async (t) => {
+  const data = store();
+  const action = (operationId, parameters, runAfter = {}) => ({
+    type: 'OpenApiConnection',
+    runAfter,
+    inputs: { host: { apiId: API, operationId }, parameters },
+  });
+  const workflow = {
+    file: '/invented/flow.json',
+    active: true,
+    activation: { sourceValue: 1 },
+    definition: {
+      properties: {
+        definition: {
+          triggers: {
+            row: {
+              type: 'OpenApiConnectionWebhook',
+              inputs: {
+                host: { apiId: API, operationId: 'SubscribeWebhookTrigger' },
+                parameters: {
+                  'subscriptionRequest/message': 1,
+                  'subscriptionRequest/entityname': 'x_child',
+                  'subscriptionRequest/scope': 4,
+                },
+              },
+            },
+          },
+          actions: {
+            parent: action('GetItem', {
+              entityName: 'x_parents',
+              recordId: "@triggerOutputs()?['body/_x_parentid_value']",
+            }),
+            note: action(
+              'CreateRecord',
+              {
+                entityName: 'x_notes',
+                'item/parentname': "@outputs('parent')?['body/x_name']",
+                'item/childid': "@triggerOutputs()?['body/x_childid']",
+                'item/status': "@add(triggerOutputs()?['body/statuscode'], 0)",
+                'item/statuslabel': "@triggerOutputs()?['body/statuscode@OData.Community.Display.V1.FormattedValue']",
+                'item/parenttable':
+                  "@triggerOutputs()?['body/_x_parentid_value@Microsoft.Dynamics.CRM.lookuplogicalname']",
+                'item/message': "@triggerOutputs()?['body/SdkMessage']",
+                'item/storedshape': "@string(triggerOutputs()?['body/x_parentid'])",
+              },
+              { parent: ['Succeeded'] },
+            ),
+          },
+        },
+      },
+    },
+  };
+  const workflows = new Map([[FLOW, workflow]]),
+    identities = new Map([[FLOW, profile]]),
+    notes = [];
+  const runner = createFlowTriggerRunner({
+    store: data,
+    workflows: () => workflows,
+    identities: () => identities,
+    items: () => operationCatalogue({ portal: {}, workflows, handlers: { flowIdentities: identities }, overrides: {} }),
+    diagnostic: (n) => notes.push(n),
+  });
+  t.after(() => runner.close());
+  await data.create(
+    'x_child',
+    { x_childid: CHILD, x_name: 'Triggered', x_parentid: PARENT, statuscode: 2 },
+    { admin: true },
+  );
+  await runner.drain();
+  assert.deepEqual(
+    notes.filter((n) => n.code === 'FLOW_TRIGGER_FAILED').map((n) => n.error?.message),
+    [],
+  );
+  const [note] = data.snapshot().tables.x_note;
+  assert.deepEqual(
+    [
+      note?.parentname,
+      note?.childid,
+      note?.status,
+      note?.statuslabel,
+      note?.parenttable,
+      note?.message,
+      note?.storedshape,
+    ],
+    ['Invented parent', CHILD, 2, 'Closed', 'x_parent', 'Create', ''],
+  );
+});

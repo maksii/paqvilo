@@ -893,20 +893,52 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     assert.deepEqual(complete.json.MissingComponents, [], 'a zip that brings its tables is complete');
   });
 
-  it('StageAndUpgrade stages a holding solution beside the base; DeleteAndPromote applies it and removes the base', async () => {
+  // Imports the upgrade without applying it; answers the id of the solution that holds it.
+  const stageUpgrade = async (target) => {
+    const staged = await target.request('POST', '/ImportSolution', {
+      CustomizationFile: base64(managedV2),
+      HoldingSolution: true,
+      OverwriteUnmanagedCustomizations: false,
+      PublishWorkflows: true,
+    });
+    assert.equal(staged.status, 204, JSON.stringify(staged.json));
+    return rowsOf(target.store, 'solution').find((s) => s.uniquename === `${SOLUTION}_Upgrade`).solutionid;
+  };
+
+  // Learn: StageAndUpgrade imports a solution, stages it for upgrade and applies the upgrade.
+  for (const operation of ['StageAndUpgrade', 'StageAndUpgradeAsync'])
+    it(`${operation} applies the upgrade it stages`, async () => {
+      const target = await open();
+      const base = solutionArchive({ managed: true, entities: [tableXml('new_alpha'), tableXml('new_beta')] });
+      const next = solutionArchive({ managed: true, version: '2.0.0.0', entities: [tableXml('new_beta')] });
+      assert.equal((await target.request('POST', '/ImportSolution', { CustomizationFile: base })).status, 204);
+      const upgraded = await target.request('POST', `/${operation}`, { CustomizationFile: next });
+      assert.equal(upgraded.status, 200, JSON.stringify(upgraded.json));
+      if (upgraded.json.AsyncOperationId) {
+        const job = await solutionImportJob(target.api, upgraded.json.AsyncOperationId);
+        assert.equal(job.statuscode, 30, job.message);
+      }
+      const named = rowsOf(target.store, 'solution').filter((s) => s.uniquename.startsWith(SOLUTION));
+      assert.deepEqual(
+        named.map((s) => [s.uniquename, s.version]),
+        [[SOLUTION, '2.0.0.0']],
+      );
+      if (upgraded.json.SolutionId) assert.equal(upgraded.json.SolutionId, named[0].solutionid);
+      assert.equal(target.store.state.mappings.new_alpha, undefined, 'the table the new version drops is removed');
+      assert.ok(target.store.state.mappings.new_beta, 'the table it keeps stays');
+      const again = await target.request('POST', '/DeleteAndPromote', { UniqueName: SOLUTION });
+      assert.equal(again.json.error.code, '0x8004853b', 'no upgrade is left to apply');
+    });
+
+  it('a holding import stages a solution beside the base; DeleteAndPromote applies it and removes the base', async () => {
     const target = await open();
     assert.equal(
       (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
       204,
     );
-    const staged = await target.request('POST', '/StageAndUpgrade', {
-      CustomizationFile: base64(managedV2),
-      OverwriteUnmanagedCustomizations: false,
-      PublishWorkflows: true,
-    });
-    assert.equal(staged.status, 200, JSON.stringify(staged.json));
+    const holdingId = await stageUpgrade(target);
     const holding = rowsOf(target.store, 'solution').find((s) => s.uniquename === `${SOLUTION}_Upgrade`);
-    assert.equal(holding.solutionid, staged.json.SolutionId);
+    assert.equal(holding.solutionid, holdingId);
     assert.equal(holding.version, '1.1.0.0');
     assert.equal(baseRow(target.store).version, '1.0.0.0', 'the base solution stays until the upgrade is applied');
     assert.ok(target.store.state.mappings.new_loose, "the holding solution's table exists");
@@ -931,7 +963,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     assert.equal(again.json.error.code, '0x8004853b');
   });
 
-  it('StageAndUpgradeAsync and DeleteAndPromoteAsync return an AsyncOperationId and complete', async () => {
+  it('a holding ImportSolutionAsync and DeleteAndPromoteAsync return an AsyncOperationId and complete', async () => {
     const target = await open();
     assert.equal(
       (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
@@ -940,8 +972,9 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const early = await target.request('POST', '/DeleteAndPromoteAsync', { UniqueName: SOLUTION });
     assert.equal(early.status, 400, 'no holding solution to promote');
     assert.equal(early.json.error.code, '0x8004853b');
-    const staged = await target.request('POST', '/StageAndUpgradeAsync', {
+    const staged = await target.request('POST', '/ImportSolutionAsync', {
       CustomizationFile: base64(managedV2),
+      HoldingSolution: true,
       OverwriteUnmanagedCustomizations: false,
       PublishWorkflows: true,
     });
@@ -999,8 +1032,8 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const base = solutionArchive({ managed: true, entities: [tableXml('new_alpha'), tableXml('new_beta')] });
     const next = solutionArchive({ managed: true, version: '2.0.0.0', entities: [tableXml('new_beta')] });
     assert.equal((await target.request('POST', '/ImportSolution', { CustomizationFile: base })).status, 204);
-    const staged = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: next });
-    assert.equal(staged.status, 200, JSON.stringify(staged.json));
+    const staged = await target.request('POST', '/ImportSolution', { CustomizationFile: next, HoldingSolution: true });
+    assert.equal(staged.status, 204, JSON.stringify(staged.json));
     const promoted = await target.request('POST', '/DeleteAndPromote', { UniqueName: SOLUTION });
     assert.equal(promoted.status, 200, JSON.stringify(promoted.json));
     assert.equal(target.store.state.mappings.new_alpha, undefined, 'the dropped table is removed');
@@ -1059,20 +1092,19 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       (await saving.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
       204,
     );
-    const staged = await saving.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
-    assert.equal(staged.status, 200, JSON.stringify(staged.json));
+    const holdingId = await stageUpgrade(saving);
     const saved = structuredClone(saving.store.state);
     delete saved.dataverse.holdingSolutions;
     delete saved.dataverse.holdingMarkersMigrated;
     const loaded = await open({ state: saved });
     assert.equal(
-      loaded.store.state.dataverse.holdingSolutions[staged.json.SolutionId],
+      loaded.store.state.dataverse.holdingSolutions[holdingId],
       baseRow(loaded.store).solutionid,
       'loading records the marker',
     );
     const promoted = await loaded.request('POST', '/DeleteAndPromote', { UniqueName: SOLUTION });
     assert.equal(promoted.status, 200, JSON.stringify(promoted.json));
-    assert.equal(promoted.json.SolutionId, staged.json.SolutionId);
+    assert.equal(promoted.json.SolutionId, holdingId);
   });
 
   it('an ordinary solution with the holding name stays ordinary after a restart and after a reset', async () => {
@@ -1106,15 +1138,13 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     );
   });
 
-  it('uninstalling a staged holding solution removes its marker, and a new StageAndUpgrade stages again', async () => {
+  it('uninstalling a staged holding solution removes its marker, and the upgrade can be staged again', async () => {
     const target = await open();
     assert.equal(
       (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
       204,
     );
-    const staged = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
-    assert.equal(staged.status, 200, JSON.stringify(staged.json));
-    const holdingId = staged.json.SolutionId;
+    const holdingId = await stageUpgrade(target);
     const removed = await target.request('POST', '/UninstallSolutionAsync', {
       SolutionUniqueName: `${SOLUTION}_Upgrade`,
     });
@@ -1130,24 +1160,18 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       false,
       'the marker goes with the holding solution',
     );
-    const again = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
-    assert.equal(again.status, 200, JSON.stringify(again.json));
-    assert.equal(
-      target.store.state.dataverse.holdingSolutions[again.json.SolutionId],
-      baseRow(target.store).solutionid,
-    );
+    const again = await stageUpgrade(target);
+    assert.equal(target.store.state.dataverse.holdingSolutions[again], baseRow(target.store).solutionid);
   });
 
   // @test-kind contract: a solution row removed through the Web API takes the holding marker that names it (or is named by it) with it
-  it('a generic DELETE of the holding solution drops its marker, and a new StageAndUpgrade for the same base stages again', async () => {
+  it('a generic DELETE of the holding solution drops its marker, and the upgrade can be staged again', async () => {
     const target = await open();
     assert.equal(
       (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
       204,
     );
-    const staged = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
-    assert.equal(staged.status, 200, JSON.stringify(staged.json));
-    const holdingId = staged.json.SolutionId;
+    const holdingId = await stageUpgrade(target);
     const deleted = await target.request('DELETE', `/solutions(${holdingId})`);
     assert.equal(deleted.status, 204, JSON.stringify(deleted.json));
     assert.equal(
@@ -1159,12 +1183,8 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       false,
       'the marker goes',
     );
-    const again = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
-    assert.equal(again.status, 200, JSON.stringify(again.json));
-    assert.equal(
-      target.store.state.dataverse.holdingSolutions[again.json.SolutionId],
-      baseRow(target.store).solutionid,
-    );
+    const again = await stageUpgrade(target);
+    assert.equal(target.store.state.dataverse.holdingSolutions[again], baseRow(target.store).solutionid);
   });
 
   // @test-kind contract: a solution row removed through the Web API takes the holding marker that names it (or is named by it) with it
@@ -1174,9 +1194,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
       204,
     );
-    const staged = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
-    assert.equal(staged.status, 200, JSON.stringify(staged.json));
-    const holdingId = staged.json.SolutionId;
+    const holdingId = await stageUpgrade(target);
     const baseId = baseRow(target.store).solutionid;
     const deleted = await target.request('DELETE', `/solutions(${baseId})`);
     assert.equal(deleted.status, 204, JSON.stringify(deleted.json));
@@ -1199,9 +1217,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
       204,
     );
-    const staged = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
-    assert.equal(staged.status, 200, JSON.stringify(staged.json));
-    const holdingId = staged.json.SolutionId;
+    const holdingId = await stageUpgrade(target);
     const drop = { id: 'drop', method: 'DELETE', url: `/api/data/v9.2/solutions(${holdingId})`, atomicityGroup: 'g' };
     const failing = await target.batch([
       drop,

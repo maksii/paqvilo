@@ -242,6 +242,28 @@ test(
   },
 );
 
+test('a profile selected while a reload reads the sources stays in force after it', async (t) => {
+  const fixture = await profileFixture(t);
+  const app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+  const readFile = fs.readFile;
+  let selected = null;
+  // The Solution is read after the profile and the portal sources of this pass.
+  t.mock.method(fs, 'readFile', async (file, ...options) => {
+    if (!selected && String(file).startsWith(path.join(fixture.root, 'solution'))) {
+      selected = fetch(`${app.adminOrigin}/_sim/api/environment/profiles`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+        body: JSON.stringify({ profile: 'test' }),
+      });
+      assert.equal((await selected).status, 200);
+    }
+    return readFile.call(fs, file, ...options);
+  });
+  await app.reload();
+  assert.ok(selected, 'the profile is selected during the reload');
+  assert.equal(app.portal.snippets.Greeting, 'Test');
+});
+
 test('optional sections disable cleanly, project variables win case-insensitively, and bootstrap reports apply defaults', async (t) => {
   const fixture = await profileFixture(t);
   const app = await createSimulator({ ...fixture, environmentVariables: { SAMPLE_URL: 'Project' }, watch: false });

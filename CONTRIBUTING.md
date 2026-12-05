@@ -8,7 +8,7 @@ agents also follow [AGENTS.md](AGENTS.md).
 
 | Tool          | Version                                                               | Pinned in                                                |
 | ------------- | --------------------------------------------------------------------- | -------------------------------------------------------- |
-| Node.js       | 26.13.1 (`engines`: `^26.13.1`)                                       | `.node-version`, `package.json`                          |
+| Node.js       | 26.13.1                                                               | `.node-version`, `package.json`                          |
 | npm           | 12.2.2                                                                | `packageManager`                                         |
 | .NET SDK      | 11.0.100, or a later 11.0.1xx patch (`rollForward: latestPatch`)      | `global.json`                                            |
 | Python        | 3.15 (Mirage TLS tests and the Python SDK gate)                       | `mirage/test-sdk/python-dataverse/requirements.lock.txt` |
@@ -28,6 +28,8 @@ arguments after `--`.
 
 Mirage unit lanes fail when Python or OpenSSL is missing. On Linux, CI installs matching Chromium with
 `node node_modules/playwright-core/cli.js install --with-deps chromium`.
+For the macOS WebKit and Firefox rendering lanes and native protocol probes, see
+[Lense browser compatibility](docs/design/lense-safari.md).
 
 ## Commits and pull requests
 
@@ -115,10 +117,10 @@ while a push validates: a changed tree fails the run.
   `.paqvilo/ci/codeql-runs/<run>/`. It runs alone before the other steps because it uses every CPU.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
-  the unicorn and typed rules that matched server findings on sources. It fails only on findings the change adds (a
-  moved line is not new). Data-flow rules stay server-only; the hosted gate is authoritative. The rule that requires an
-  assertion in every test follows a helper only when it is a function declaration in the same file. Justify a deliberate
-  finding with `// NOSONAR: <reason>` on its line.
+  the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the
+  change adds (a moved line is not new). Data-flow rules stay server-only; the hosted gate is authoritative. The rule
+  that requires an assertion in every test follows a helper only when it is a function declaration in the same file.
+  Justify a deliberate finding with `// NOSONAR: <reason>` on its line.
 - **Test kinds** against the default branch (`check-test-tags.mjs --base origin/main`).
 - **Browser channels.** On Windows every browser lane runs in Chromium and Edge, as the hosted Windows matrix does.
 - **Runner environment.** Windows lanes see `TEMP` through an 8.3 short alias, as hosted runners do
@@ -135,8 +137,8 @@ archives at pinned commits, verifies each SHA-256 and extracts only the needed s
 `.paqvilo/ci/ecosystem/`; `ci:verify` sets `PAQ_TEST_ECOSYSTEM_FIXTURES` for `mirage/test/short-key-fixtures.test.mjs`.
 A direct `npm --prefix mirage test` without it skips those checks. CI preparation may read registry metadata for the
 example project's exact dependency pins (it has no lockfile); the example install and package smoke stay offline.
-`npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; the ServiceClient gate needs
-loopback port 80 free.
+`npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; on Windows and Linux the
+ServiceClient gate needs loopback port 80 free.
 
 ### Dependency audit
 
@@ -179,11 +181,12 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 
 | Workflow                                                                                 | Runs on                                              | Required gate   |
 | ---------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------- |
-| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`; PRs to `main` and `0.9.8`; release | `CI gate`       |
+| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`; PRs to `main` and `0.9.9`; release | `CI gate`       |
 | [Security](https://github.com/maksii/paqvilo/blob/main/.github/workflows/security.yml)   | Same pushes and PRs; weekly                          | `Security gate` |
-| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes to `main` and `0.9.8`; PRs to them            | none            |
+| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes to `main` and `0.9.9`; PRs to them            | none            |
 | [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes; deploys only from `main`               | none            |
 | [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch           | none            |
+| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes in pushes and PRs; release; dispatch   | none            |
 
 - PR runs select Lense, Mirage and example suites from the complete base-to-head diff and literal import consumers.
   Pushes to `main`, manual runs and release calls run every suite and the package smoke.
@@ -201,6 +204,16 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   head to equal your checked-out `HEAD`, both gates successful, no pending or failed checks, and merge state `CLEAN`;
   `BLOCKED` or `UNKNOWN` is not ready. A matrix job cancelled by an edit right after a push counts as replaced once a
   newer run of that workflow reports on the head.
+
+### Docker image
+
+The Docker image workflow builds the `browser`, `slim` and `msedge` variants natively on amd64 and arm64 runners and
+runs `node scripts/docker-smoke.mjs` on each ([Docker](docs/docker.md)); run the same script locally after
+`docker build`. Pull requests and pushes that change the image only build and test. The Release workflow calls it after
+npm publishing: `ghcr.io/maksii/paqvilo` then gets the dist-tag's tags (`0.9.9`, `0.9`, `latest`; `next`; or the
+branch's `preview-…`) with SBOM, provenance and a GitHub attestation, and a dry run builds and tests without pushing.
+For an image of any branch, run the workflow on that branch (`gh workflow run docker.yml --ref <branch>`): it pushes
+`branch-<name>` and `sha-<12>` tags. Tags are planned by `scripts/docker-image.mjs`.
 
 Repository settings, CodeQL triage and publishing: [repository maintenance](docs/repository-admin.md). Pre-merge
 packages: [branch packages](docs/branch-packages.md). Toolchain pins: [toolchain versions](docs/dependency-upgrades.md).

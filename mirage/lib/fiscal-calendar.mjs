@@ -1,4 +1,5 @@
 import { DataError } from './data-error.mjs';
+import { offsetAt, wallToUtc } from './portal-query-time-zone.mjs';
 
 /*
  * The organisation fiscal calendar behind the fiscal FetchXML operators, the matching Web API
@@ -37,7 +38,6 @@ export const FISCAL_PERIOD_TYPES = Object.freeze({
   2004: Object.freeze({ name: 'fourweekly', periods: 13, days: 28 }),
 });
 
-const DAY = 86400000;
 const BY_NAME = new Map(Object.entries(FISCAL_PERIOD_TYPES).map(([code, type]) => [type.name, Number(code)]));
 // The earlier simulator setting (periods per year) mapped onto the period types.
 const BY_PERIOD_COUNT = new Map([
@@ -99,7 +99,7 @@ export function fiscalCalendar(settings = {}) {
   return Object.freeze({ startMonth: start.month, startDay: start.day, type: code, ...FISCAL_PERIOD_TYPES[code] });
 }
 
-const localMidnight = (year, month, day, offset) => Date.UTC(year, month, day) - offset * 60000;
+const localMidnight = (year, month, day, offset) => wallToUtc(Date.UTC(year, month, day), offset);
 
 /** Start (local midnight, as an instant) of fiscal year `year`: its start day in that calendar year. */
 function fiscalYearStart(calendar, year, offset = 0) {
@@ -113,7 +113,10 @@ function fiscalYearStart(calendar, year, offset = 0) {
 
 // Start of period `period` (1 to periods) of fiscal year `year`, counted from the year's start.
 function periodStart(calendar, year, period, offset) {
-  if (calendar.days) return fiscalYearStart(calendar, year, offset) + (period - 1) * calendar.days * DAY;
+  if (calendar.days) {
+    const day = Math.min(calendar.startDay, daysIn(year, calendar.startMonth)) + (period - 1) * calendar.days;
+    return localMidnight(year, calendar.startMonth, day, offset);
+  }
   const total = calendar.startMonth + (period - 1) * calendar.months;
   const y = year + Math.floor(total / 12),
     m = total % 12;
@@ -133,7 +136,7 @@ export function fiscalPeriodBounds(calendar, year, period, offset = 0) {
 
 /** { year, period } of the fiscal period that contains the instant `ms`. */
 export function fiscalPeriodOf(calendar, ms, offset = 0) {
-  let year = new Date(ms + offset * 60000).getUTCFullYear();
+  let year = new Date(ms + offsetAt(offset, ms) * 60000).getUTCFullYear();
   if (ms < fiscalYearStart(calendar, year, offset)) year -= 1;
   let period = 1;
   while (period < calendar.periods && ms >= periodStart(calendar, year, period + 1, offset)) period++;
@@ -176,7 +179,7 @@ export const FISCAL_OPERATORS = new Set([
 
 /**
  * Predicate over instants for a fiscal operator, or null for any other operator. `now` is
- * the query's clock, `offset` the user's time zone offset in minutes.
+ * the query's clock, `offset` the user's time zone offset (minutes, or a function of the instant).
  */
 export function fiscalOperatorPredicate(
   operator,

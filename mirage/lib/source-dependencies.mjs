@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { adapterEnabled } from './local-overrides.mjs';
 import { hasPlatformBundles } from './platform-manifest.mjs';
+import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
 
 function strings(value, output = []) {
   if (typeof value === 'string') output.push(value);
@@ -24,6 +25,14 @@ export const JQUERY_CORE_SCRIPT = Object.freeze({ test: (value) => coreScript(va
 export const BOOTSTRAP_CORE_SCRIPT = Object.freeze({
   test: (value) => coreScript(value, 'bootstrap', ['bundle', 'min']),
 });
+/** The legacy jQuery UI include of portal templates (/xrm-adx/js/jquery-ui[-<version>][.min].js). The platform answers
+ * it 200 with an empty body and no content type (hosted observation), so it provides no jQuery UI. */
+export const LEGACY_JQUERY_UI_SCRIPT = /(?:^|\/\/[^/]+)\/xrm-adx\/js\/jquery-ui(?:-[\d.]+)?(?:\.min)?\.js(?:[?#]|$)/i;
+/** The one name of that pattern the platform serves as a file: three hosted sites answered it with jQuery UI 1.13.2
+ * (application/javascript), while the unversioned, 1.12.1 and unminified 1.13.2 names answered empty. */
+const HOSTED_JQUERY_UI_SCRIPT = /(?:^|\/\/[^/]+)\/xrm-adx\/js\/jquery-ui-1\.13\.2\.min\.js(?:[?#]|$)/i;
+/** Whether observed.legacyJqueryUiScript empty covers this include: a legacy name the platform serves no file for. */
+export const emptyLegacyJqueryUi = (src) => LEGACY_JQUERY_UI_SCRIPT.test(src) && !HOSTED_JQUERY_UI_SCRIPT.test(src);
 
 // Scan the basename once. Version components may contain dots, so a repeated
 // regular expression with a dot-containing version alternative backtracks exponentially.
@@ -167,8 +176,12 @@ export function runtimeDependencyPaths(dependencies, configuredScripts = []) {
  * verbatim by the portal and must stay byte-identical. */
 export const isHtmlDocument = (html) => /<(?:!doctype|html|head|body)\b/i.test(String(html ?? ''));
 
-/** Put source-detected fallback libraries before authored page/form scripts. */
-export function injectRuntimeDependencies(html, dependencies, configuredScripts = []) {
+/**
+ * Put source-detected fallback libraries before authored page/form scripts: after the head start tag, else before the
+ * first script, else before the body end tag, else after the body start tag (the document's real elements,
+ * lib/document-injection.mjs). `injectedScripts` is the response's injected-script marker under a nonce policy.
+ */
+export function injectRuntimeDependencies(html, dependencies, configuredScripts = [], { injectedScripts = null } = {}) {
   if (!isHtmlDocument(html)) return html;
   // Documents with the platform bundles get jQuery, moment and Datejs from them.
   if (hasPlatformBundles(html)) return html;
@@ -177,22 +190,11 @@ export function injectRuntimeDependencies(html, dependencies, configuredScripts 
     existing.push(match[2]);
   const paths = runtimeDependencyPaths(dependencies, existing);
   if (!paths.length) return html;
-  const tags = paths.map((src) => `<script src="${src}"></script>`).join('');
-  const head = /<head\b[^>]*>/i.exec(html);
-  if (head) {
-    const at = head.index + head[0].length;
-    return `${html.slice(0, at)}${tags}${html.slice(at)}`;
-  }
-  const firstScript = /<script\b/i.exec(html);
-  if (firstScript) return `${html.slice(0, firstScript.index)}${tags}${html.slice(firstScript.index)}`;
-  const bodyEnd = html.toLowerCase().lastIndexOf('</body>');
-  if (bodyEnd >= 0) return `${html.slice(0, bodyEnd)}${tags}${html.slice(bodyEnd)}`;
-  const bodyStart = /<body\b[^>]*>/i.exec(html);
-  if (bodyStart) {
-    const at = bodyStart.index + bodyStart[0].length;
-    return `${html.slice(0, at)}${tags}${html.slice(at)}`;
-  }
-  return html;
+  const mark = scriptMarker(injectedScripts);
+  const tags = paths.map((src) => `<script${mark} src="${src}"></script>`).join('');
+  const anchors = documentAnchors(html, { scripts: true });
+  const at = [anchors.headStart, anchors.firstScript, anchors.bodyEnd, anchors.bodyStart].find((offset) => offset >= 0);
+  return at === undefined ? html : insertAt(html, at, tags);
 }
 
 export function runtimeCompatibilityPaths(dependencies, configuredScripts = []) {
@@ -207,8 +209,15 @@ export function runtimeCompatibilityPaths(dependencies, configuredScripts = []) 
     paths.push(dependencies.bootstrapSourcePath);
   else if (dependencies.bootstrapPlugins && !hasConfigured(BOOTSTRAP_CORE_SCRIPT))
     paths.push('/__sim-static/vendor/bootstrap-plugins-compat.js');
-  // A document that includes jQuery UI keeps its own dialog widget.
-  if (dependencies.jqueryUiDialog && !hasConfigured(/(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i))
+  // A document that includes jQuery UI keeps its own dialog widget. The legacy platform path counts only while it serves
+  // the dialog adapter (observed.legacyJqueryUiScript dialog-adapter): otherwise it answers empty and does not count,
+  // except under the name the platform serves as a file.
+  const jqueryUi = /(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i;
+  const legacyEmpty = dependencies.legacyJqueryUiScript !== 'dialog-adapter';
+  if (
+    dependencies.jqueryUiDialog &&
+    !hasConfigured({ test: (src) => jqueryUi.test(src) && !(legacyEmpty && emptyLegacyJqueryUi(src)) })
+  )
     paths.push('/__sim-static/vendor/jqueryui-dialog-compat.js');
   return paths.filter((src) => adapterEnabled(src.slice(src.lastIndexOf('/') + 1), dependencies.compat));
 }
@@ -218,38 +227,63 @@ export function runtimeCompatibilityPaths(dependencies, configuredScripts = []) 
  * replaces $.fn plugins; the adapters re-attach themselves to a replaced jQuery,
  * so they are never repeated. A document that already references Bootstrap
  * (any core, bundle or hashed platform build) keeps its own plugins. */
-export function injectRuntimeCompatibility(html, dependencies, configuredScripts = []) {
-  if (!isHtmlDocument(html)) return html;
+export function injectRuntimeCompatibility(html, dependencies, configuredScripts = [], options = {}) {
+  const edits = runtimeCompatibilityEdits(html, dependencies, configuredScripts, options);
+  if (!edits.length) return html;
+  let output = '',
+    cursor = 0;
+  for (const edit of edits) {
+    output += html.slice(cursor, edit.start) + edit.text;
+    cursor = edit.end;
+  }
+  return output + html.slice(cursor);
+}
+
+/**
+ * The insertions injectRuntimeCompatibility makes, in document order and in the coordinates of `html`
+ * ({ start, end: start, text }), so a caller that tracks render provenance can apply them precisely. The anchors are
+ * the document's real elements (a jQuery include that is a script element, the body end tag), never the same text in
+ * an attribute value. `injectedScripts` is the response's injected-script marker under a nonce policy.
+ */
+export function runtimeCompatibilityEdits(html, dependencies, configuredScripts = [], { injectedScripts = null } = {}) {
+  if (!isHtmlDocument(html)) return [];
   // The platform bundles' local equivalents include these adapters (lib/platform-manifest.mjs).
-  if (hasPlatformBundles(html)) return html;
+  if (hasPlatformBundles(html)) return [];
   // Idempotent: the renderer and the HTTP layer may both prepare the same document.
   const sources = scriptSources(html);
   const present = new Set(sources);
   const paths = runtimeCompatibilityPaths(dependencies, [...configuredScripts, ...sources]).filter(
     (src) => src && !present.has(src),
   );
-  let output = html;
+  const edits = [];
+  const mark = scriptMarker(injectedScripts);
+  let anchors = null;
+  const documentAnchorsOnce = () => (anchors ??= documentAnchors(html, { scripts: true }));
   if (paths.length) {
     const includes = [
       ...String(html).matchAll(/<script\b[^>]*\bsrc\s*=\s*(["'])([^"']+)\1[^>]*>\s*<\/script>/gi),
     ].filter((match) => JQUERY_CORE_SCRIPT.test(match[2]));
-    const last = includes.at(-1);
+    const last = includes.findLast((match) => documentAnchorsOnce().scriptStarts.has(match.index));
     if (last) {
       const at = last.index + last[0].length;
-      const tags = paths.map((src) => `<script src="${src}"></script>`).join('');
-      output = `${html.slice(0, at)}${tags}${html.slice(at)}`;
+      edits.push({ start: at, end: at, text: paths.map((src) => `<script${mark} src="${src}"></script>`).join('') });
     }
   }
   // Inline page templates can contain a semantic footer even when source
   // dependency scanning only sees external files and shared metadata.
   if (
     dependencies.compat?.footerSpacing !== false &&
-    (dependencies.footerSpacing || /<footer\b|\brole\s*=\s*["']contentinfo["']/i.test(output)) &&
+    (dependencies.footerSpacing || /<footer\b|\brole\s*=\s*["']contentinfo["']/i.test(html)) &&
     !present.has('/__sim-static/vendor/footer-spacing-compat.js')
   ) {
-    const closingBody = output.toLowerCase().lastIndexOf('</body>');
+    // The inserted adapters contain no closing body tag: the body end tag of the document is the same.
+    const closingBody = documentAnchorsOnce().bodyEnd;
     if (closingBody >= 0)
-      output = `${output.slice(0, closingBody)}<script src="/__sim-static/vendor/footer-spacing-compat.js"></script>${output.slice(closingBody)}`;
+      edits.push({
+        start: closingBody,
+        end: closingBody,
+        text: `<script${mark} src="/__sim-static/vendor/footer-spacing-compat.js"></script>`,
+      });
   }
-  return output;
+  return edits.sort((a, b) => a.start - b.start);
 }

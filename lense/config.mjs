@@ -23,6 +23,7 @@ import {
   validateCatalogue,
   normalizeCatalogue,
   httpUrl,
+  validateCdpUrl,
   startPath,
   debugPort,
   browserProfile,
@@ -61,7 +62,7 @@ export const CONFIGURATION_ERROR_CODES = new Set([
  * @typedef {object} SiteConfig
  * @property {string} source
  * @property {string} [defaultEnv]
- * @property {Record<string, {url: string, baseline?: string, scope?: string, startPath?: string, caution?: boolean}>} environments
+ * @property {Record<string, {url: string, baseline?: string, scope?: string, startPath?: string, caution?: boolean, deploymentProfile?: string}>} environments
  * @property {string} startPath
  * @property {{enabled: boolean, exclude: string[]}} webFiles
  * @property {{enabled: boolean, kinds: string[], minSimilarity: number, injectMissingPageBlocks: boolean}} inline
@@ -180,6 +181,8 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_GIT_EXECUTABLE',
   'PAQVILO_TOOL_CACHE',
   'PAQVILO_MIRAGE_URL',
+  // The instance name a Mirage runtime reports (mirage/lib/runtime-identity.mjs).
+  'PAQVILO_MIRAGE_NAME',
   'PAQVILO_CODE_APP',
   'PAQVILO_ACTIVITY_SCREENSHOTS',
   'PAQVILO_EVIDENCE_DIR',
@@ -187,6 +190,12 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_MIRAGE_EVIDENCE_DIR',
   'PAQVILO_REVIEW_SCOPE',
   'PAQVILO_UI_SCREENSHOTS',
+  // The Docker image's entrypoint and the compose file (docs/docker.md); compose reads them from the same .env.
+  'PAQVILO_CONTAINER_IMAGE',
+  'PAQVILO_CONTAINER_PORT_FIRST',
+  'PAQVILO_CONTAINER_PORT_LAST',
+  'PAQVILO_CONTAINER_RELAY_PORTS',
+  'PAQVILO_CONTAINER_RELAY_LOG',
 ]);
 
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */
@@ -349,6 +358,26 @@ export function catalogueNotFound(file, { explicit = false, alternatives = '--co
 }
 
 /**
+ * The path with the letter case its folders store. macOS and Windows open any spelling; the paths a catalogue leads to are
+ * compared with those of a running session. Links stay as given.
+ */
+function storedCase(file) {
+  if (process.platform === 'linux') return file;
+  const { root } = path.parse(file);
+  let stored = root;
+  for (const name of file.slice(root.length).split(path.sep)) {
+    let real = name;
+    try {
+      real = path.basename(fs.realpathSync.native(path.join(stored, name)));
+    } catch {
+      // A name that does not exist stays as typed.
+    }
+    stored = path.join(stored, real.toLowerCase() === name.toLowerCase() ? real : name);
+  }
+  return fs.existsSync(stored) ? stored : file;
+}
+
+/**
  * Reads the catalogue (all sites and environments) without selecting one: --config, else `cwd`/paqvilo.config.yml;
  * without either only a --source or --project selection without --site runs, on the sample catalogue's site defaults.
  * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string}} opts `cwd` is the working directory relative
@@ -356,10 +385,10 @@ export function catalogueNotFound(file, { explicit = false, alternatives = '--co
  */
 export function loadCatalogue(opts = {}, processEnv = process.env) {
   const cwd = path.resolve(opts.cwd ?? process.cwd());
-  const localConfig = path.join(cwd, 'paqvilo.config.yml');
+  const localConfig = storedCase(path.join(cwd, 'paqvilo.config.yml'));
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
   // else is refused.
-  let configFile = opts.config ? path.resolve(opts.config) : localConfig;
+  let configFile = opts.config ? storedCase(path.resolve(opts.config)) : localConfig;
   if (!opts.config && !fs.existsSync(localConfig)) {
     if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(localConfig);
     configFile = SAMPLE_CATALOGUE;
@@ -562,7 +591,7 @@ function selectedConfigSource(siteName, site, opts, settings, configDir, { valid
     const layout = unsupportedSourceLayout(sourceDir);
     if (layout)
       throw configurationError(
-        `"${sourceDir}" (source of site "${siteName}") is ${layout.label}, which the toolkit does not treat as a portal: use a PAC YAML export with adx_ keys, a .powerpages-site export or the site's unpacked Solution (powerpagecomponents/)`,
+        `"${sourceDir}" (source of site "${siteName}") is ${layout.label}, which the toolkit does not treat as a portal: use a PAC YAML export, a .powerpages-site export or the site's unpacked Solution (powerpagecomponents/)`,
         'source_unsupported_layout',
       );
     throw configurationError(
@@ -630,6 +659,8 @@ function resolveConfig(catalogue, opts, { initial = true, validSources = new Set
     site: resolvedSite,
     // a real system with real users' data: the summary and the dev panel say so
     caution: Boolean(env.caution),
+    /** the export's Pages deployment profile this environment is uploaded with (live inspection baseline), or null */
+    environmentDeploymentProfile: env.deploymentProfile ?? null,
     browser,
     agent: { enabled: s.PAQVILO_AGENT ? bool(s.PAQVILO_AGENT, 'PAQVILO_AGENT') : root.agent.enabled },
     liveReload: s.PAQVILO_LIVE_RELOAD ? bool(s.PAQVILO_LIVE_RELOAD, 'PAQVILO_LIVE_RELOAD') : root.liveReload,
@@ -769,16 +800,13 @@ function validateBrowserProfileCombination(browser) {
     throw configurationError(
       'browser.profile (--profile / PAQVILO_PROFILE) cannot be combined with browser.userDataDir (--user-data-dir / PAQVILO_USER_DATA_DIR); choose a named toolkit profile or an existing browser root',
     );
-  if (browser.profileDirectory !== null && browser.userDataDir === null)
+  if (browser.profileDirectory !== null && browser.userDataDir === null && !browser.cdpUrl)
     throw configurationError(
-      'browser.profileDirectory (--profile-directory / PAQVILO_PROFILE_DIRECTORY) requires browser.userDataDir (--user-data-dir / PAQVILO_USER_DATA_DIR)',
+      'browser.profileDirectory (--profile-directory / PAQVILO_PROFILE_DIRECTORY) requires browser.userDataDir (--user-data-dir / PAQVILO_USER_DATA_DIR) to launch that profile, or browser.cdpUrl (--cdp-url / PAQVILO_CDP_URL) to use it in an attached browser',
     );
-  if (
-    browser.cdpUrl &&
-    [browser.profile, browser.userDataDir, browser.profileDirectory].some((value) => value !== null)
-  )
+  if (browser.cdpUrl && [browser.profile, browser.userDataDir].some((value) => value !== null))
     throw configurationError(
-      'browser.cdpUrl (--cdp-url / PAQVILO_CDP_URL) cannot be combined with browser.profile, browser.userDataDir or browser.profileDirectory; an attached browser already owns its profile',
+      'browser.cdpUrl (--cdp-url / PAQVILO_CDP_URL) cannot be combined with browser.profile or browser.userDataDir; an attached browser already owns its user-data directory. browser.profileDirectory (--profile-directory) selects one of its open profiles',
     );
 }
 
@@ -810,7 +838,7 @@ export function browserSettings({
   resolveBrowserProfilePaths(browser, opts, configDir);
   validateBrowserProfileCombination(browser);
   resolveBrowserDebugPort(browser, opts, s);
-  if (browser.cdpUrl) httpUrl(browser.cdpUrl, 'browser.cdpUrl', ['http:', 'https:', 'ws:', 'wss:']);
+  if (browser.cdpUrl) validateCdpUrl(browser.cdpUrl);
   validateDebuggerMode(browser.cdpUrl, browser.debugPort);
   return browser;
 }

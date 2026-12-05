@@ -11,6 +11,7 @@ import {
   inspectRenderedPage,
 } from '../lense/source-inspection.mjs';
 import { inspectionFixture, addNativeInspectionFixture } from './source-inspection-fixture.mjs';
+import { resolveDeploymentProfiles } from '../mirage/lib/deployment-profiles.mjs';
 import { settleFileTimes } from '../mirage/test/support/file-times.mjs';
 import { assemblyXml, stepXml, pluginId } from '../mirage/test/plugin-fixture.mjs';
 
@@ -33,11 +34,14 @@ test('the route observer records entity sets and server logic routes from reques
   observer.record('not a url', document);
   const rendered = { assets: [], controls: [], apiSets: ['x_fromPage'] };
   const merged = observer.merge(rendered);
+  // requestPaths (C27): every same-origin request path, pathname only, so web files, server logic and cloud-flow
+  // endpoints the session requested are marked; the query value of the first request is not kept.
   assert.deepEqual(merged, {
     assets: [],
     controls: [],
     apiSets: ['x_fromPage', 'x_things', 'serverlogics'],
     serverLogicPaths: ['/_api/serverlogics/x_logic'],
+    requestPaths: ['/_api/x_things(1)', '/_api/serverlogics/x_logic', '/other'],
   });
   assert.deepEqual(rendered, { assets: [], controls: [], apiSets: ['x_fromPage'] });
   observer.navigationRequested(document);
@@ -240,7 +244,7 @@ test('repeated enrichment keeps unresolved diagnostics stable and rejects absent
   t.after(fx.cleanup);
   fs.appendFileSync(
     path.join(fx.portal, 'web-pages/home/Home.webpage.copy.html'),
-    '{% codecomponent name: "unknown.Control" %}',
+    '{% codecomponent name: unknown.Control %}',
   );
   const inspector = createSourceInspector({ sourceDir: fx.portal }),
     { report } = await inspector.inspect('/');
@@ -467,7 +471,7 @@ test('PCF schema-name references trace literal dataset tables, views and columns
   );
   fs.writeFileSync(
     path.join(fx.portal, 'web-pages/home/Home.webpage.copy.html'),
-    `{% codecomponent name:'fx_Example.Grid', Rows:'child-view' %}{% codecomponent name:'fx_Example.Grid', Rows:page.view %}{% codecomponent name:'fx_example.grid', Rows:'fx_child' %}{% codecomponent name:'fx_Example.Grid', Rows:'Related children' %}`,
+    `{% codecomponent name:fx_Example.Grid, Rows:'child-view' %}{% codecomponent name:fx_Example.Grid, Rows:page.view %}{% codecomponent name:fx_example.grid, Rows:'fx_child' %}{% codecomponent name:fx_Example.Grid, Rows:'Related children' %}`,
   );
   const controlDir = path.join(fx.solution, 'Controls/fx_Example.Grid');
   fs.mkdirSync(controlDir, { recursive: true });
@@ -602,6 +606,12 @@ test('project-selected Solution metadata provides exact FormXml and field paths;
     report.forms[0].formXml.sourceFile,
     path.join(fx.solution, 'Entities/fx_widget/FormXml/main/widget-form.xml'),
   );
+  // The FormXml tabs and sections, by name, for the node observer to prove a rendered tab or section.
+  assert.deepEqual(report.forms[0].formXml.layout, [{ name: 'GENERAL', sections: ['main'] }]);
+  assert.deepEqual(report.componentIndex.forms.find((form) => form.formXml?.id === 'widget-form')?.formXml.layout, [
+    { name: 'GENERAL', sections: ['main'] },
+  ]);
+  assert.equal(report.page.webFormId, null, 'the home page renders no multistep form');
   assert.equal(report.columns[0].name, 'fx_title');
   assert.equal(report.renderedControls[0].field, 'fx_widget.fx_title');
   assert.equal(report.renderedControls[0].sourceFile, path.join(fx.solution, 'Entities/fx_widget/Entity.xml'));
@@ -641,22 +651,25 @@ test('the rendered-page reader runs self-contained in a page realm and keeps onl
       ],
     },
   };
+  // requestPaths (C27) keeps the same-origin request path without its query; the foreign request stays excluded.
   assert.deepEqual(structuredClone(vm.runInNewContext(`(${inspectRenderedPage})()`, page)), {
     assets: [],
     controls: [],
     apiSets: ['fx_widgets'],
+    requestPaths: ['/_api/fx_widgets'],
     ids: [],
     markupTokens: [],
     truncated: false,
   });
 });
 
+// @test-kind observation: Power Pages reads an unquoted codecomponent name as the literal control name (paqvilo-developer pcf-parity summary-D, r1 lq-* pages)
 test('displayed Liquid code and component manifests do not produce component or operation bindings while emitted raw assets remain discoverable', async (t) => {
   const fx = inspectionFixture();
   t.after(fx.cleanup);
   fs.writeFileSync(
     path.join(fx.portal, 'web-pages/home/Home.webpage.copy.html'),
-    `{% raw %}{% codecomponent name:'missing.Raw' %}/_api/hidden_raw {% serverlogic name:'HiddenOperation' %}<script src="/widget.js"></script>{% endraw %}{% comment %}{% codecomponent name:'missing.Comment' %}/_api/hidden_comment{% endcomment %}{% manifest %}{"description":"{% codecomponent name:'missing.Manifest' %}"}{% endmanifest %}{% codecomponent name:page.actual_component %}{% serverlogic name:'VisibleOperation' %}`,
+    `{% raw %}{% codecomponent name:missing.Raw %}/_api/hidden_raw {% serverlogic name:'HiddenOperation' %}<script src="/widget.js"></script>{% endraw %}{% comment %}{% codecomponent name:missing.Comment %}/_api/hidden_comment{% endcomment %}{% manifest %}{"description":"{% codecomponent name:missing.Manifest %}"}{% endmanifest %}{% codecomponent name:page.actual_component %}{% serverlogic name:'VisibleOperation' %}`,
   );
   const logicDir = path.join(fx.portal, 'server-logic');
   fs.mkdirSync(logicDir);
@@ -677,7 +690,8 @@ test('displayed Liquid code and component manifests do not produce component or 
     ['VisibleOperation'],
   );
   assert.equal(report.codeComponents.length, 1);
-  assert.equal(report.codeComponents[0].dynamic, true);
+  // Power Pages reads an unquoted name as the control's literal name (paqvilo-developer pcf-parity summary-D, r1).
+  assert.equal(report.codeComponents[0].dynamic, false);
   assert.equal(
     report.assets.some((row) => row.url === '/widget.js'),
     true,
@@ -685,7 +699,8 @@ test('displayed Liquid code and component manifests do not produce component or 
   assert.equal(report.unresolved.filter((row) => row.kind === 'code-component').length, 1);
 });
 
-test('unquoted literal PCF IDs open declared manifest/resources, while dynamic component expressions stay unresolved', async (t) => {
+// @test-kind observation: Power Pages reads an unquoted codecomponent name as the literal control name (paqvilo-developer pcf-parity summary-D, r1 lq-* pages)
+test('unquoted literal PCF IDs open declared manifest/resources, and an unquoted name that matches no control stays unresolved', async (t) => {
   const fx = inspectionFixture();
   t.after(fx.cleanup);
   const componentId = '10000000-0000-4000-8000-000000000001';
@@ -715,10 +730,12 @@ test('unquoted literal PCF IDs open declared manifest/resources, while dynamic c
   assert.equal(report.codeComponents[0].schemaName, 'fx_Example.Widget');
   assert.equal(report.codeComponents[0].sourceFile, path.join(controlDir, 'ControlManifest.xml'));
   assert.equal(report.codeComponents[0].resources[0].sourceFile, path.join(controlDir, 'bundle.js'));
-  assert.equal(report.codeComponents[1].dynamic, true);
+  // An unquoted name is the literal control name on Power Pages, never a variable (paqvilo-developer pcf-parity summary-D, r1).
+  assert.equal(report.codeComponents[1].dynamic, false);
+  assert.equal(report.codeComponents[1].name, 'page.component');
   assert.equal(report.codeComponents[1].sourceFile, undefined);
   assert.equal(
-    report.unresolved.some((row) => row.kind === 'code-component' && /set at run time/.test(row.reason)),
+    report.unresolved.some((row) => row.kind === 'code-component' && /No code component/.test(row.reason)),
     true,
   );
 });
@@ -816,4 +833,113 @@ test('observed Web API entity sets resolve selected metadata without inventing m
     'observed-api-request',
   );
   assert.equal(withSolution.report.apiReferences.find((row) => row.name === 'unexported_sets').entity, null);
+});
+
+// @test-kind observation: pcf-parity summary-F section 3, live Power Pages capture of unquoted GUID codecomponent names: a braced id halts and cuts off the rest of the page, upper-case and hyphenless ids render
+test('inspection reports a braced code component id as a tag that ends the template', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const id = '0a0a0a0a-3333-4333-8333-000000000001';
+  fs.writeFileSync(
+    path.join(fx.portal, 'web-pages/home/Home.webpage.copy.html'),
+    `{% codecomponent name:${id.replaceAll('-', '').toUpperCase()} %}{% codecomponent name:{${id}} %}`,
+  );
+  const controlDir = path.join(fx.solution, 'Controls/fx_Example.Probe');
+  fs.mkdirSync(controlDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(controlDir, 'ControlManifest.xml'),
+    '<manifest><control namespace="Example" constructor="Probe" control-type="standard"><resources><code path="bundle.js" order="1"/></resources></control></manifest>',
+  );
+  fs.writeFileSync(
+    path.join(controlDir, 'ControlManifest.xml.data.xml'),
+    '<CustomControl><Name>fx_Example.Probe</Name></CustomControl>',
+  );
+  fs.writeFileSync(path.join(controlDir, 'bundle.js'), 'window.Example = {};');
+  const { report } = await createSourceInspector({
+    sourceDir: fx.portal,
+    mirageConfig: { solutionRoots: [fx.solution], observed: { codeComponents: { [id]: 'fx_Example.Probe' } } },
+  }).inspect('/');
+  assert.deepEqual(
+    report.codeComponents.map((row) => [row.schemaName, row.refused]),
+    [
+      ['fx_Example.Probe', undefined],
+      ['fx_Example.Probe', 'PCF_LIQUID_NAME_BRACED'],
+    ],
+  );
+  assert.deepEqual(
+    report.unresolved.filter((row) => row.kind === 'code-component').map((row) => [row.expression, row.reason]),
+    [
+      [
+        `{% codecomponent name:{${id}} %}`,
+        'Power Pages renders nothing for a control id in braces and ends the rest of the template: write the id without braces.',
+      ],
+    ],
+  );
+});
+
+// @test-kind contract: live inspection reads the deployment profile named for the live environment; Mirage keeps its default
+test('live inspection reads the deployment profile of the selected live environment, Mirage keeps the configured default', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const page = (name) =>
+    `adx_webpage:\n  - adx_webpageid: 11111111-2222-3333-4444-555555555555\n    adx_customjavascript: 'window.${name}=1;'\n`;
+  fs.writeFileSync(path.join(fx.work, 'alpha.yml'), page('alpha'));
+  fs.writeFileSync(path.join(fx.work, 'beta.yml'), page('beta'));
+  const deploymentProfiles = resolveDeploymentProfiles(
+    { default: 'alpha', profiles: { alpha: { pages: 'alpha.yml' }, beta: { pages: 'beta.yml' } } },
+    fx.work,
+  );
+  const of = (extra) => inspectionSources({ sourceDir: fx.portal, mirageConfig: { deploymentProfiles }, ...extra });
+  const live = await of({ envName: 'beta' });
+  assert.equal(live.deploymentProfile, 'beta');
+  assert.equal(path.basename(live.deploymentProfileFile ?? ''), 'beta.yml');
+  assert.equal(
+    (await of({ envName: 'Beta' })).deploymentProfile,
+    'beta',
+    'environment names compare case-insensitively',
+  );
+  assert.equal((await of({ envName: 'beta', mirage: true })).deploymentProfile, 'alpha', 'Mirage keeps its default');
+  const unmatched = await of({ envName: 'gamma' });
+  assert.equal(unmatched.deploymentProfile, 'alpha', 'no profile for the environment: the configured default, stated');
+  assert.ok(unmatched.diagnostics.some((row) => row.code === 'INSPECT_PROFILE_NOT_FOR_ENVIRONMENT'));
+});
+
+// @test-kind contract: an environment that names the export's Pages profile it is uploaded with is compared with the export and that profile only, never with a Mirage profile holding local-only patches
+test("a live environment's own export deployment profile is its baseline; a Mirage profile's local-only patch is not", async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  fs.mkdirSync(path.join(fx.portal, 'deployment-profiles'), { recursive: true });
+  fs.writeFileSync(
+    path.join(fx.portal, 'deployment-profiles', 'beta.deployment.yml'),
+    'adx_contentsnippet:\n  - adx_contentsnippetid: banner\n    adx_value: Deployed banner\n',
+  );
+  // The Mirage profile named like the environment: the deployed patch plus a local-only adapter.
+  fs.writeFileSync(
+    path.join(fx.work, 'beta-local.json'),
+    JSON.stringify({ adx_contentsnippet: [{ adx_contentsnippetid: 'banner', adx_value: 'Local adapter banner' }] }),
+  );
+  const deploymentProfiles = resolveDeploymentProfiles(
+    { default: 'beta', profiles: { beta: { pages: 'beta-local.json' } } },
+    fx.work,
+  );
+  const cfg = (extra) => ({ sourceDir: fx.portal, mirageConfig: { deploymentProfiles }, envName: 'beta', ...extra });
+  const banner = async (extra) => {
+    const index = await createSourceInspector(cfg(extra)).sourceIndexFor('/');
+    return [...index.sources.values()].find((row) => row.kind === 'contentsnippet' && row.fieldPath?.[0] === 'value')
+      ?.text;
+  };
+  const live = await inspectionSources(cfg({ environmentDeploymentProfile: 'beta' }));
+  assert.equal(live.deploymentProfile, 'beta');
+  assert.equal(live.deploymentProfileFile, null, 'the profile is read from the export, not from a Mirage mapping');
+  assert.equal(await banner({ environmentDeploymentProfile: 'beta' }), 'Deployed banner');
+  assert.equal(
+    await banner({}),
+    'Local adapter banner',
+    'without the setting: the Mirage profile named like the environment',
+  );
+  assert.equal(
+    await banner({ environmentDeploymentProfile: 'beta', mirage: true }),
+    'Local adapter banner',
+    'in front of Mirage the local profile is what Mirage serves',
+  );
 });

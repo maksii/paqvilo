@@ -5,6 +5,7 @@ import { renderComponent } from '../lib/platform.mjs';
 import { webFormsForm } from '../lib/platform-manifest.mjs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { boundedMarkup } from './support/bounded-markup.mjs';
 
 // A contact form exercising one control of each kind.
 const ID = 'c0000000-0000-4000-8000-000000000001';
@@ -84,7 +85,11 @@ const layout = [
     ],
   },
 ];
-async function render(mode) {
+async function render(
+  mode,
+  schema = { entity: 'contact', title: 'Contact', fields, layout },
+  { settings, args, modal } = {},
+) {
   const store = {
     resolveMapping: (entity) =>
       entity === 'account'
@@ -97,20 +102,79 @@ async function render(mode) {
     get: async () => record,
     query: async () => ({ value: [] }),
   };
-  const portal = { forms: [{ id: 'form', name: 'Contact', mode }], records: [], website: { id: 'site' }, pages: [] };
-  const schemas = { form: { entity: 'contact', title: 'Contact', fields, layout } };
+  const portal = {
+    forms: [{ id: 'form', name: 'Contact', mode }],
+    records: [],
+    website: { id: 'site' },
+    pages: [],
+    settings,
+  };
+  const schemas = { form: schema };
   return renderComponent(
     'entityform',
     'form',
     { user: { id: 'current' }, request: { params: { id: ID } } },
-    { portal, store, schemas },
+    { portal, store, schemas, args, modal },
   );
 }
 const element = (html, pattern) => {
-  const match = html.match(pattern);
+  const match = boundedMarkup(html).match(pattern);
   assert.ok(match, `missing ${pattern}`);
   return match[0];
 };
+
+// @test-kind contract: attached forms, modal forms and Bootstrap 5 keep their field-level read-only markup.
+test('display-only lookup class handling stays scoped to an inline Bootstrap 3 edit form', async () => {
+  const lookup = { name: 'relatedrecordid', label: 'Related record', dataverseType: 'lookup', readOnly: true };
+  const schema = {
+    entity: 'contact',
+    title: 'Contact',
+    fields: [lookup],
+    layout: [{ name: 'general', columns: [{ sections: [{ name: 'details', rows: [[lookup]] }] }] }],
+  };
+  for (const options of [
+    { args: { pp_page_control: true } },
+    { modal: true },
+    { settings: { 'Site/BootstrapV5Enabled': 'true' } },
+  ]) {
+    const html = await render(100000001, schema, options);
+    assert.match(element(html, /<input [^>]*id="relatedrecordid_name"[^>]*>/), /class="[^"]+ readonly" readonly=""/);
+  }
+});
+
+test('configured FormXml honors an authored one-row textarea while keeping its other default heights', async () => {
+  const cells = [
+    ['description', ' rowspan="1"'],
+    ['notes', ' rowspan="3"'],
+    ['extra', ''],
+  ];
+  const formXml = `<form>${cells.map(([name, attrs]) => `<cell${attrs}><control datafieldname="${name}"/></cell>`).join('')}</form>`;
+  const html = await render(100000001, {
+    entity: 'contact',
+    formXml,
+    fieldTypes: { description: { dataverseType: 'memo' }, notes: 'textarea', extra: 'textarea' },
+  });
+  assert.match(element(html, /<textarea [^>]*id="description"[^>]*>/), / rows="1"/);
+  assert.match(element(html, /<textarea [^>]*id="notes"[^>]*>/), / rows="4"/);
+  assert.match(element(html, /<textarea [^>]*id="extra"[^>]*>/), / rows="4"/);
+});
+
+test('an explicit layout cell supplies the one-row textarea span in a read-only Basic Form', async () => {
+  const html = await render(100000002, {
+    entity: 'contact',
+    fields: [
+      { name: 'description', format: 'TextArea' },
+      { name: 'notes', type: 'textarea', rowspan: 1 },
+    ],
+    layout: [
+      {
+        columns: [{ sections: [{ rows: [[{ name: 'description', rowspan: 1 }], [{ name: 'notes', rowspan: 3 }]] }] }],
+      },
+    ],
+  });
+  assert.match(element(html, /<textarea [^>]*id="description"[^>]*>/), / rows="1"[^>]*readonly="readonly"/);
+  assert.match(element(html, /<textarea [^>]*id="notes"[^>]*>/), / rows="4"[^>]*readonly="readonly"/);
+});
 
 test('edit form: string, e-mail, phone and memo boxes carry the platform handlers and required-field labels', async () => {
   const html = await render(100000001);
@@ -124,9 +188,9 @@ test('edit form: string, e-mail, phone and memo boxes carry the platform handler
   const phone = element(html, /<input [^>]*id="telephone1"[^>]*>/);
   assert.match(phone, / type="text"/);
   assert.match(phone, / placeholder="Provide a telephone number"/);
-  // MemoControlTemplate rows: a one-row cell keeps a four-line box (rowspan * 3 - 2 from two rows), with the LimitInput/LimitPaste handlers.
+  // Bootstrap 3 memo boxes honor an authored one-row cell and keep the LimitInput/LimitPaste handlers.
   const memo = element(html, /<textarea [^>]*id="description"[^>]*>/);
-  assert.match(memo, / rows="4"/);
+  assert.match(memo, / rows="1"/);
   assert.match(
     memo,
     / onkeydown="javascript:return LimitInput\(this, event\);" oninput="javascript:return LimitInput\(this, event\);" onpaste="javascript:return LimitPaste\(this, event\);"/,
@@ -199,6 +263,7 @@ test('multi-select choice: the PCF host, its configuration and the JSON value; t
   assert.equal(JSON.parse(/pcf-controlcontext="([^"]+)"/.exec(readOnly)[1].replace(/&quot;/g, '"')).IsDisabled, true);
 });
 
+// @test-kind unproven+observation: the read-only markup is a local model; the lookup name box of a hosted Bootstrap 3 read-only basic form with enabled cells (2026-12 capture, raw server markup) carried readonly="readonly" without the readonly class.
 test('read-only form: MakeControlsReadonly marks labels, validators, summary and controls; lists are disabled', async () => {
   const html = await render(100000002);
   assert.match(
@@ -237,11 +302,12 @@ test('read-only form: MakeControlsReadonly marks labels, validators, summary and
     bool,
     /class="aspNetDisabled form-control boolean-dropdown " onchange="setIsDirty\(this.id\);" disabled="disabled" readonly="readonly">/,
   );
-  // The lookup name box is readonly="readonly"; the server leaves the containers unfocusable
+  // The lookup name box is readonly="readonly" without the field-level "readonly" class (hosted Bootstrap 3
+  // read-only basic form, cells not disabled); the server leaves the containers unfocusable
   // (the app bundle adds their tabindex for read-only lookups and option sets).
   assert.match(
     html,
-    /<div class="control" data-logical-name="parentcustomerid"><div><input [^>]*class="text form-control lookup form-control {2}readonly" readonly="readonly"/,
+    /<div class="control" data-logical-name="parentcustomerid"><div><input [^>]*class="text form-control lookup form-control " readonly="readonly"/,
   );
   assert.match(
     html,
@@ -258,6 +324,20 @@ test('read-only form: MakeControlsReadonly marks labels, validators, summary and
   // No default button: no keypress handler, and an empty actions container.
   assert.doesNotMatch(html, /WebForm_FireDefaultButton/);
   assert.match(html, /<\/div><div class="actions"><\/div><\/div>/);
+});
+
+// @test-kind observation: a hosted Bootstrap 3 read-only basic form (2026-12 capture, raw server markup) rendered the name box of a lookup whose FormXml control is disabled="true" as class="text form-control lookup form-control " with readonly="readonly".
+test('read-only form: a lookup its FormXml disables keeps only the readonly attribute', async () => {
+  const original = fields.find((field) => field.name === 'parentcustomerid');
+  original.readOnly = true;
+  try {
+    const html = await render(100000002);
+    const nameBox = element(html, /<input [^>]*id="parentcustomerid_name"[^>]*>/);
+    assert.match(nameBox, / class="text form-control lookup form-control " readonly="readonly"/);
+    assert.doesNotMatch(nameBox, /class="[^"]*\breadonly\b/);
+  } finally {
+    delete original.readOnly;
+  }
 });
 
 test('field-level read-only option set in an edit form keeps every option, aria-disabled and its value field', async () => {

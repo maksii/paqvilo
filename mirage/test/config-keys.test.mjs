@@ -45,10 +45,15 @@ const NEW_KEYS = [
   'localServices',
   'providers',
   'canvas',
+  'pcf',
   'codeApps',
   'sourceMaps',
   'trace',
   'logs',
+  'uploadedAssemblies',
+  'pluginAssemblyBuilds',
+  'pluginSandboxAssemblies',
+  'implicitGrant',
 ];
 const PRE_MIGRATION_CATALOGUE = [
   'project',

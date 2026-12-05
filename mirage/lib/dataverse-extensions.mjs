@@ -74,8 +74,12 @@ import { EXTENSION as addonGit } from './dataverse-addon-git.mjs';
 import { EXTENSION as addonFeatureControl } from './dataverse-addon-featurecontrol.mjs';
 import { EXTENSION as addonFlows } from './dataverse-addon-flows.mjs';
 import { EXTENSION as addonPva } from './dataverse-addon-pva.mjs';
+import { EXTENSION as entityTable } from './dataverse-entity-table.mjs';
+import { EXTENSION as messageTables } from './dataverse-message-tables.mjs';
+import { EXTENSION as webResourceContent } from './dataverse-web-resource-content.mjs';
 import { EXTENSION as hierarchy } from './dataverse-hierarchy.mjs';
 import { EXTENSION as sharepointDocuments } from './sharepoint-documents.mjs';
+import { EXTENSION as sharepointDocumentTable } from './sharepoint-document-table.mjs';
 import { EXTENSION as storageRouting } from './dataverse-storage-routing.mjs';
 import { EXTENSION as calculated } from './dataverse-calculated.mjs';
 import { EXTENSION as formula } from './dataverse-formula.mjs';
@@ -152,12 +156,17 @@ export const EXTENSIONS = [
   { name: 'dataverse-standard', install: installStandard, reset: resetStandard, describe: describeStandard },
   // After the standard tables and their relationships: hierarchical tables are read from the seeded metadata.
   hierarchy,
+  entityTable,
+  messageTables,
+  webResourceContent,
   activityPointer,
   { name: 'dataverse-files', install: installFiles, reset: resetFiles, describe: describeFiles },
   // Directly after the files module: file, image, note and attachment bytes move to the host storage routes (api.providers.storage).
   storageRouting,
   // Document locations keep their bytes in the storage provider the files module routes.
   sharepointDocuments,
+  // The sharepointdocument rows of those locations (reads only).
+  sharepointDocumentTable,
   { name: 'dataverse-predefined', install: installPredefined, reset: resetPredefined, describe: describePredefined },
   { name: 'dataverse-audit', install: installAudit, reset: resetAudit, describe: describeAudit },
   {

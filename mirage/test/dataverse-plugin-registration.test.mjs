@@ -510,6 +510,16 @@ describe('plug-in registration over HTTP', () => {
     );
   });
 
+  // @test-kind observation: one read-only Organization Service capture of native steps (2026-12-04): plugintypeid holds the id of the plug-in type in eventhandler
+  it('names the plug-in type of a step written with its event handler only', async () => {
+    const created = await createStep({ 'plugintypeid@odata.bind': undefined });
+    assert.equal(created.status, 204);
+    const id = idFromLocation(created);
+    const step = await read(`sdkmessageprocessingsteps(${id})?$select=_plugintypeid_value,_eventhandler_value`);
+    assert.deepEqual([step._plugintypeid_value, step._eventhandler_value], [TYPE, TYPE]);
+    assert.equal((await call(`sdkmessageprocessingsteps(${id})`, { method: 'DELETE' })).status, 204);
+  });
+
   // Evidence: native registration round 2 (_registration-probes-2.json) "step without event handler": 0x80040200 "plugintypeid is missing."
   it('refuses a step without its handler (the eventhandler is required)', async () => {
     const error = await errorOf(

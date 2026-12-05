@@ -2,14 +2,16 @@
 // differs between the merge base and the working tree (untracked files included) is linted with the
 // eslint-plugin-sonarjs recommended rules whose SonarJS scope covers it: the scope each rule declares in the package's
 // generated metadata (Main for sources, Tests for test files, All for both), as the server applies a rule only to the
-// files of its scope. Sources also get the eslint-plugin-unicorn rules, a `typeof` check for S7764 and the typed
-// promise and optional-chain rules that matched server findings on sources. Only findings that exist in the current
-// version alone are reported; the base version (the renamed-from path for a rename) is linted only when the current
-// version has findings. A finding is keyed by its rule and the trimmed text of its line, so a moved line is not new.
+// files of its scope. Sources also get the eslint-plugin-unicorn rules, a `typeof` check for S7764, the parameter limit
+// of S107 and the typed promise and optional-chain rules that matched server findings on sources. Only findings that
+// exist in the current version alone are reported; the base version (the renamed-from path for a rename) is linted only
+// when the current version has findings. A finding is keyed by its rule and the trimmed text of its line, so a moved
+// line is not new.
 // A line carrying NOSONAR is skipped, as the server skips it. Rules that need the server's data-flow analysis have no
 // ESLint counterpart and stay server-only.
 //   node scripts/sonar-rules.mjs [--base <rev>]   the repository of the working directory against <rev> (merge base;
 //                                                 default origin/main)
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -42,15 +44,19 @@ const sonarKey = (name) =>
     ? /\/(S\d+)\//.exec(sonarjs.rules[name.slice('sonarjs/'.length)]?.meta?.docs?.url ?? '')?.[1]
     : undefined;
 
-/** The recommended sonarjs rules whose SonarJS scope covers `scope` ('Main' or 'Tests'), less the excluded ones. */
-function sonarjsRules(scope) {
+/**
+ * The recommended sonarjs rules whose SonarJS scope covers `scope` ('Main' or 'Tests'). `typed` selects only the rules that
+ * declare a need for type information (true), as most report nothing without it, or only the others (false).
+ */
+function sonarjsRules(scope, typed) {
   return Object.fromEntries(
     Object.entries(sonarjs.configs.recommended.rules).filter(([name]) => {
       const key = sonarKey(name);
       if (!key) throw new Error(`No SonarJS rule key for ${name}.`);
       const declared = require(`eslint-plugin-sonarjs/cjs/${key}/generated-meta.js`).scope;
       if (!['Main', 'Tests', 'All'].includes(declared)) throw new Error(`Unknown scope ${declared} of ${name}.`);
-      return declared === scope || declared === 'All';
+      const needsTypes = Boolean(sonarjs.rules[name.slice('sonarjs/'.length)].meta.docs.requiresTypeChecking);
+      return (typed === undefined || needsTypes === typed) && (declared === scope || declared === 'All');
     }),
   );
 }
@@ -141,8 +147,9 @@ function lintOptions(cwd, profile) {
   const rules = {
     tests: () => sonarjsRules('Tests'),
     main: () => ({
-      ...sonarjsRules('Main'),
+      ...sonarjsRules('Main', false),
       ...Object.fromEntries(UNICORN_RULES.map((rule) => [`unicorn/${rule}`, 'error'])),
+      'max-params': ['error', 7], // S107
       // unicorn/prefer-global-this leaves `typeof window` alone; SonarQube S7764 reports it.
       // ponytail: selector is scope-blind (a local named window/self/global is reported too); a scope-aware rule if that ever happens.
       'no-restricted-syntax': [
@@ -154,6 +161,7 @@ function lintOptions(cwd, profile) {
       ],
     }),
     typed: () => ({
+      ...sonarjsRules('Main', true),
       '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/prefer-optional-chain': 'error',
     }),
@@ -187,6 +195,10 @@ function lintOptions(cwd, profile) {
         plugins: { sonarjs, unicorn, '@typescript-eslint': tseslint.plugin },
         rules,
       },
+      // S2187 applies to test cases only, not to their helpers, so the plugin's recommended rules leave it out.
+      ...(profile === 'tests'
+        ? [{ files: ['**/*.test.{mjs,cjs,js}'], rules: { 'sonarjs/no-empty-test-file': 'error' } }]
+        : []),
     ],
   };
 }
@@ -308,5 +320,4 @@ Reports new findings of the local SonarQube rule approximation; exits 1 when the
 }
 
 // The options module instances that ESLint imports carry a profile and never run the command.
-if (!profile && process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-  process.exitCode = await main(process.argv.slice(2));
+if (!profile && isEntryPoint(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

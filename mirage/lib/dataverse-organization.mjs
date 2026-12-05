@@ -1,6 +1,6 @@
 // Organization services independent of HTTP, portal rendering and transport authentication.
 import { randomUUID } from 'node:crypto';
-import { createPrincipals, ensureSecurityModel, uuidV5 } from './dataverse-security.mjs';
+import { createPrincipals, ensureSecurityModel, stampSeededOwnership, uuidV5 } from './dataverse-security.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch } from './metadata-version.mjs';
 import { createChangeLog } from './dataverse-changes.mjs';
@@ -207,6 +207,7 @@ async function composeOrganizationRuntime({
   schema = () => null,
   metadataFields = () => undefined,
   metadataSnapshot,
+  reloadSources = async () => {},
   readMetadata = (fn) => fn(),
   clock: clockOption,
   ids: idsOption,
@@ -240,7 +241,13 @@ async function composeOrganizationRuntime({
       seedRegistrations(store, settings, { tenantId, organizationId, environmentId }, clock);
       seedManagedIdentityRows(store, { tenantId, identities: settings.managedIdentities ?? [] });
     });
-  const seedSecurity = () => ensureSecurityModel(store, securitySettings, { schema });
+  // Seeded rows get the creator and owner columns a create records (stampSeededOwnership), once SYSTEM exists.
+  const stampSeededRows = () => stampSeededOwnership(store, securitySettings, { schema });
+  const seedSecurity = async () => {
+    const seeded = await ensureSecurityModel(store, securitySettings, { schema });
+    await stampSeededRows();
+    return seeded;
+  };
   await change(registerApplications);
   await change(() => store.transact(() => composeInternalTables(store)));
   await change(seedSecurity);
@@ -271,6 +278,7 @@ async function composeOrganizationRuntime({
     },
     virtualTables: () => store.virtualTables?.() ?? {},
     globalOptionSets: () => ({ ...standardGlobalOptionSets(), ...store.state.dataverse?.globalOptionSets }),
+    deletedChoices: () => store.state.dataverse?.deletedChoices ?? [],
     changeLog: () => store.state.dataverse?.metadataLog ?? [],
     extraCsdl: () => operations.csdlFragments(),
     // Commits advance dataRevision; a replaced state or a table added outside a commit changes the other parts.
@@ -309,6 +317,7 @@ async function composeOrganizationRuntime({
     metadata,
     metadataFields,
     metadataSnapshot,
+    reloadSources,
     readMetadata,
     records: recordHandlers,
     recordHooks,
@@ -445,6 +454,15 @@ async function composeOrganizationRuntime({
   // Plug-in SDK values type the platform columns a Solution export omits (createdon, transactioncurrencyid,
   // exchangerate, <money>_base) from the organization's attribute metadata.
   store.platformFields = (logical) => metadata.recordFields(logical, { includeNonOData: true });
+  // The options of a global choice only a Solution source declares.
+  store.platformOptions = (name) =>
+    metadata.globalOptionSet(name)?.Options?.map((option) => ({
+      value: option.Value,
+      label: option.Label?.UserLocalizedLabel?.Label,
+    }));
+  // The platform's error texts name a table's object type code (data.mjs restrictedDeleteError); the store has no
+  // metadata of its own, so the organization's metadata service answers it.
+  store.objectTypeCode = (logical) => metadata.objectTypeCode(logical);
   // The organization's row-version counter starts above every stored row version, so the first write through the pipeline
   // (nextRowVersion) never stamps a row with a version at or below the one it carries (a seeded or restored state).
   store.state.rowVersion = Math.max(Number(store.state.rowVersion ?? 0), maxRowVersion(store.state));
@@ -482,6 +500,8 @@ async function composeOrganizationRuntime({
     runAtomic: (fn, options) => runAtomic(api, fn, options),
     read: (fn) =>
       store.transact(fn, { nested: true, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true }),
+    // A preset applied to a running organization (its rows bypass the create pipeline).
+    stampSeededRows,
     reseed: async () => {
       await registerApplications();
       await store.transact(() => composeInternalTables(store));

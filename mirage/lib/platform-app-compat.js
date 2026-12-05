@@ -236,6 +236,7 @@
   };
 
   const addEmptyReadOnlyBoxDashes = () => {
+    const bootstrap5 = Boolean(document.querySelector('script[src*=".BootstrapV5."]'));
     for (const box of all(
       ".crmEntityFormView input[readonly]:not([type='hidden']):not([type='file']):not([data-composite-control]), .crmEntityFormView textarea[readonly]:not([data-composite-control])",
     )) {
@@ -245,7 +246,9 @@
       dash.__ppEmptyDash = true;
       dash.className = 'text-muted';
       dash.setAttribute('aria-hidden', 'true');
-      dash.setAttribute('style', 'position: absolute; top: 4px; left: 1px;');
+      // The Bootstrap 5 platform bundle writes an inline left; on a Bootstrap 3 site (whatever its page loads
+      // itself) there is none and a site stylesheet's left rule places the dash (hosted read-only form captures).
+      dash.setAttribute('style', `position: absolute; top: 4px;${bootstrap5 ? ' left: 1px;' : ''}`);
       dash.textContent = '—';
       box.parentElement.style.position = 'relative';
       box.after(dash);

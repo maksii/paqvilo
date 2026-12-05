@@ -1,3 +1,4 @@
+// @test-kind contract: what API clients get for the standard tables, per the Microsoft Learn table reference and Web API reads of a live organization; no recorded capture backs the cases.
 // Standard tables through the Dataverse Web API: the seeded account stand-in (reads, creates with the standard defaults,
 // unknown columns), a Solution-mapped account that keeps its own mapping while standard columns still resolve, and the
 // standard navigations of a polymorphic lookup (email.acceptingentityid).
@@ -75,6 +76,29 @@ describe('standard tables through the Dataverse Web API', () => {
     response = await dv.call(`accounts?$select=accountid&$filter=accountid eq ${MISSING}&$top=1`);
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).value, []);
+  });
+
+  it('creates a solution component that is published, customizable, deletable and visible', async () => {
+    const webresourceid = '7c1f7a1e-52cf-4a0e-9f0c-0d6c7f3c2b11';
+    const body = { webresourceid, name: 'xx_hello.js', displayname: 'Hello', webresourcetype: 3, content: 'Ly8=' };
+    assert.equal((await dv.call('webresourceset', { method: 'POST', body })).status, 204);
+    const columns = 'componentstate,canbedeleted,iscustomizable,ishidden';
+    const fetchXml = encodeURIComponent(
+      `<fetch><entity name="webresource">${columns.replace(/\w+/g, '<attribute name="$&"/>').replaceAll(',', '')}<filter><condition attribute="ishidden" operator="eq" value="0"/></filter></entity></fetch>`,
+    );
+    const flag = (name, Value) => ({ Value, CanBeChanged: true, ManagedPropertyLogicalName: name });
+    for (const query of [`$select=${columns}&$filter=ishidden/Value eq false`, `fetchXml=${fetchXml}`]) {
+      const response = await dv.call(`webresourceset?${query}`);
+      const { value } = await response.json();
+      const [{ '@odata.etag': _etag, ...row }] = value ?? [{}];
+      assert.deepEqual(row, {
+        webresourceid,
+        componentstate: 0,
+        canbedeleted: flag('canbedeleted', true),
+        iscustomizable: flag('iscustomizableanddeletable', true),
+        ishidden: flag('ishidden', false),
+      });
+    }
   });
 
   it('names the entity set with its case and refuses a column the table does not have', async () => {

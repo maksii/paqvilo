@@ -1,4 +1,5 @@
 import { portalField } from './importer.mjs';
+import { formMetadataApplies } from './portal-field.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 
@@ -30,9 +31,36 @@ function formMetadataRows(portal, definition, stepId) {
   return (portal.records ?? []).filter(
     (row) =>
       ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&
+      formMetadataApplies(row) &&
       ((definition && canonicalId(fieldOf(row, 'entityform')) === canonicalId(definition.id)) ||
         (stepId && canonicalId(fieldOf(row, 'webformstep')) === canonicalId(stepId))),
   );
+}
+
+function reportApproximatedForm({ definition, step, diagnostic, entity, names, systemForm }) {
+  const subject = step
+    ? `Advanced form step '${step.name ?? step.id}' of '${definition.name}'`
+    : `Basic form '${definition.name}'`;
+  const systemFormId = systemForm?.id ?? (canonicalId(fieldOf(definition.metadata, 'formid')).trim() || null);
+  const formName = definition.formName ?? systemForm?.name ?? null;
+  const reference =
+    [formName && `'${formName}'`, systemFormId && `(ID ${systemFormId})`].filter(Boolean).join(' ') || '(unnamed)';
+  const problem = systemForm
+    ? 'matches an exported systemform whose portal layout could not be mapped'
+    : 'does not match an active systemform in the configured solutions';
+  diagnostic({
+    code: 'COMPONENT_SCHEMA_REQUIRED',
+    severity: 'warning',
+    component: step ? 'webform' : 'entityform',
+    form: definition.name,
+    formName,
+    systemFormId,
+    reason: systemForm ? 'SYSTEMFORM_MAPPING_UNRESOLVED' : 'SYSTEMFORM_UNRESOLVED',
+    entity,
+    fields: names,
+    ...(step ? { step: step.name ?? step.id } : {}),
+    message: `${subject}: form reference ${reference} for table ${entity} ${problem}; the local layout is approximated as one section with ${names.length} field(s).`,
+  });
 }
 
 /**
@@ -44,9 +72,10 @@ function formMetadataRows(portal, definition, stepId) {
  */
 export function approximateFormSchema({ definition, portal, metadata, diagnostic, step = null }) {
   const matches = matchingSystemForms(definition, metadata?.forms);
+  const systemForm = matches.find(portalFormEligible);
   // An absent layout can be approximated; an explicitly ineligible exported
   // layout must not silently become an editable invented form.
-  if (matches.length && !matches.some(portalFormEligible)) {
+  if (matches.length && !systemForm) {
     diagnostic?.({
       code: 'SYSTEMFORM_INELIGIBLE_TYPE',
       component: step ? 'webform' : 'entityform',
@@ -78,20 +107,7 @@ export function approximateFormSchema({ definition, portal, metadata, diagnostic
     label: known[attribute]?.label ?? attribute,
     readOnly: known[attribute] ? !usable(known[attribute]) : false,
   }));
-  const subject = step
-    ? `Advanced form step '${step.name ?? step.id}' of '${definition.name}'`
-    : `Basic form '${definition.name}'`;
-  diagnostic?.({
-    code: 'COMPONENT_SCHEMA_REQUIRED',
-    severity: 'warning',
-    component: step ? 'webform' : 'entityform',
-    form: definition.name,
-    formName: definition.formName ?? null,
-    entity,
-    fields: names,
-    ...(step ? { step: step.name ?? step.id } : {}),
-    message: `${subject} uses form '${definition.formName ?? '(unnamed)'}' of table ${entity}, which is absent in the configured solutions; the local layout is approximated as one section with ${names.length} field(s).`,
-  });
+  if (diagnostic) reportApproximatedForm({ definition, step, diagnostic, entity, names, systemForm });
   return {
     entity,
     mode,

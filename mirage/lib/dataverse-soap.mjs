@@ -14,6 +14,8 @@ const SOAP_UNPIPELINED = new Set([
   'RetrieveCurrentOrganization',
   'ExecuteMultiple',
   'ExecuteTransaction',
+  'RetrieveTotalRecordCount',
+  'RetrieveUserPrivileges',
 ]);
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import {
@@ -34,7 +36,11 @@ import { fieldKind } from './dataverse-values.mjs';
 import { decimalParts, isExactNumeric, parseNumericLiteral } from './exact-numeric.mjs';
 import { FORMATTED } from './webapi-format.mjs';
 import { metadataRequests } from './dataverse-soap-metadata.mjs';
-import { relationshipsOf } from './dataverse-standard.mjs';
+import { objectTypeCode } from './dataverse-metadata.mjs';
+import { tableTypeCode } from './record-filter.mjs';
+import { convertSdkQuery } from './plugin-query-conversion.mjs';
+import { queryExpressionXml, recordCountsXml, resultsetXml, rolePrivilegesXml } from './dataverse-soap-query-xml.mjs';
+import { managedPropertyName, relationshipsOf } from './dataverse-standard.mjs';
 import { resultsOf } from './dataverse-soap-registry.mjs';
 import { associationRequestBinding } from './plugin-association.mjs';
 import { captureSdkResponseAsync } from './plugin-response.mjs';
@@ -75,6 +81,10 @@ export const SOAP_MESSAGES = Object.freeze([
   'RetrieveCurrentOrganization',
   'ExecuteMultiple',
   'ExecuteTransaction',
+  'ExecuteFetch',
+  'UpdateMultiple',
+  'RetrieveTotalRecordCount',
+  'RetrieveUserPrivileges',
 ]);
 // Messages whose Target is the declared Entity member (an untyped one is decoded by its shape).
 const ENTITY_TARGET_MESSAGES = new Set(['Create', 'Update']);
@@ -91,6 +101,7 @@ const plain = (name, text) => `<${name}>${esc(text)}</${name}>`;
 const refOf = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
 const intOrNull = (text) => (text == null ? null : Number(text));
 const num = (value) => (value == null ? null : Number(value));
+const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
 const guid = (value) => ({ type: 'guid', value: value ?? null });
 const setOf = (api, logical) => api.store.resolveMapping(logical).entitySet;
 const mappingOf = (api, logical) => api.store.resolveMapping(logical);
@@ -524,6 +535,14 @@ function typedNumber(value, kind) {
   return value >= INT_MIN && value <= INT_MAX ? { type: 'int', value } : { type: 'long', value: String(value) };
 }
 
+// A managed property column: the stored flag, or the Web API's { Value, CanBeChanged, ManagedPropertyLogicalName }.
+const managedProperty = (key, value) => ({
+  type: 'BooleanManagedProperty',
+  value: typeof value === 'object' ? value.Value : value === true,
+  canBeChanged: value.CanBeChanged ?? true,
+  logicalName: value.ManagedPropertyLogicalName ?? managedPropertyName(key),
+});
+
 function typedValue(s, logical, key, value) {
   if (value == null) return null;
   if (isExactNumeric(value)) {
@@ -534,53 +553,84 @@ function typedValue(s, logical, key, value) {
       value: value.lexeme ?? value.value,
     };
   }
-  const kind = fieldKind(s.api.store.fieldDefinition(logical, key, s.api.metadataFields));
+  const definition = s.api.store.fieldDefinition(logical, key, s.api.metadataFields);
+  const kind = fieldKind(definition);
+  if (definition?.dataverseType === 'managedproperty') return managedProperty(key, value);
   if (typeof value === 'boolean') return { type: 'boolean', value };
   if (typeof value === 'number') return typedNumber(value, kind);
   if (value instanceof Date) return { type: 'dateTime', value }; // encoded by dateText, which rejects an invalid Date as a fault
   if (typeof value === 'string') {
-    if (key === mappingOf(s.api, logical).idColumn && GUID.test(value)) return { type: 'guid', value };
+    if ((kind === 'guid' || key === mappingOf(s.api, logical).idColumn) && GUID.test(value))
+      return { type: 'guid', value };
     if (/date/.test(String(kind)) && /^\d{4}-\d{2}-\d{2}T/.test(value)) return { type: 'dateTime', value };
     return { type: 'string', value };
   }
   return { type: 'string', value: String(value) };
 }
 
-// A Web API row (annotations requested) as an SDK Entity.
-function entityFrom(s, logical, row) {
+// The table and column behind a FetchXML result key, when the SDK returns it as an AliasedValue: a linked, aliased,
+// grouped or aggregated column (`columns` describes the fetch, see fetchxml-engine.mjs). Null for a plain root column.
+function aliasedColumn(columns, key) {
+  const column = columns?.columns.find((item) => item.key === key);
+  if (column) return column.aliased || column.alias != null ? column : null;
+  const dot = key.indexOf('.');
+  return dot < 0 ? null : { entity: columns?.aliases[key.slice(0, dot)], attribute: key.slice(dot + 1) };
+}
+
+// A column that holds a record, and the column name it has in the SDK; null for every other column.
+function referenceOf(row, key, value) {
+  const lookupName = /^_.+_value$/.test(key) ? key.slice(1, -6) : null;
+  const target = row[`${key}${LOOKUP_NAME}`];
+  if (lookupName == null && target === undefined) return null;
+  const name = row[`${key}${FORMATTED}`] ?? null;
+  return {
+    lookupName,
+    typed: value == null ? null : { type: 'EntityReference', logicalName: target ?? null, id: value, name },
+  };
+}
+
+// A Web API row (annotations requested) as an SDK Entity. `columns` are the column descriptors of a FetchXML page.
+function entityFrom(s, logical, row, columns) {
   const attributes = new Map();
   const formattedValues = new Map();
+  const { idColumn } = mappingOf(s.api, logical);
   for (const [key, value] of Object.entries(row)) {
     if (key.includes('@')) continue;
-    const lookupName = /^_.+_value$/.test(key) ? key.slice(1, -6) : null;
-    const target = row[`${key}${LOOKUP_NAME}`];
-    if (lookupName != null || target !== undefined) {
-      const text = row[`${key}${FORMATTED}`];
+    const reference = referenceOf(row, key, value);
+    const lookupName = reference?.lookupName ?? null;
+    const aliased = lookupName == null ? aliasedColumn(columns, key) : null;
+    const set = (typed) =>
       attributes.set(
         lookupName ?? key,
-        value == null ? null : { type: 'EntityReference', logicalName: target ?? null, id: value, name: text ?? null },
+        aliased && typed
+          ? { type: 'AliasedValue', entity: aliased.entity, attribute: aliased.attribute, value: typed }
+          : typed,
       );
+    if (reference) {
+      set(reference.typed);
       continue;
     }
-    attributes.set(key, typedValue(s, logical, key, value));
+    // A count is a number whatever the column it counts; every other value keeps the type of its own column.
+    const counted = aliased?.aggregate && typeof value === 'number';
+    set(counted ? typedNumber(value) : typedValue(s, aliased?.entity ?? logical, aliased?.attribute ?? key, value));
     const text = row[`${key}${FORMATTED}`];
     if (text !== undefined) formattedValues.set(key, text);
   }
   return {
     type: 'Entity',
     logicalName: logical,
-    id: row[mappingOf(s.api, logical).idColumn] ?? null,
+    id: (aliasedColumn(columns, idColumn) ? null : row[idColumn]) ?? (columns ? EMPTY_GUID : null),
     attributes,
     formattedValues,
   };
 }
 
-function collectionFrom(s, logical, body) {
+function collectionFrom(s, logical, body, columns) {
   const annotation = (term) => body[ANNOTATION(term)];
   return {
     type: 'EntityCollection',
     entityName: logical,
-    entities: (body.value ?? []).map((row) => entityFrom(s, logical, row)),
+    entities: (body.value ?? []).map((row) => entityFrom(s, logical, row, columns)),
     moreRecords: annotation('morerecords') === true,
     pagingCookie: annotation('fetchxmlpagingcookie') ?? null,
     totalRecordCount: annotation('totalrecordcount') ?? -1,
@@ -592,7 +642,7 @@ function collectionFrom(s, logical, body) {
 // The row id: the SDK Entity.Id, else the primary-key attribute the Target carries (SDK clients often set only that).
 // The record id an entity or reference names: its Id, else its primary-key attribute.
 const idOf = (api, entity) =>
-  entity?.id ??
+  (entity?.id === EMPTY_GUID ? null : entity?.id) ??
   (entity?.logicalName ? entity.attributes?.get?.(mappingOf(api, entity.logicalName).idColumn)?.value : null);
 const requireId = (api, entity, what) => {
   const id = idOf(api, entity);
@@ -662,7 +712,7 @@ async function retrieveMany(s, query) {
     sdkOperation: 'retrievemultiple',
     sdkEntity: logical,
   });
-  return collectionFrom(s, logical, result.body);
+  return collectionFrom(s, logical, result.body, result.fetchColumns);
 }
 
 async function updateRow(s, entity) {
@@ -673,6 +723,27 @@ async function updateRow(s, entity) {
     sdkEntity: entity.logicalName,
   });
 }
+
+async function updateRows(s, entities) {
+  const tables = new Set(entities.map((entity) => entity.logicalName));
+  if (tables.size !== 1) throw invalid('UpdateMultiple requires the parameter Targets with the rows of one table.');
+  const mapping = mappingOf(s.api, entities[0].logicalName);
+  await web(s, 'POST', `${mapping.entitySet}/Microsoft.Dynamics.CRM.UpdateMultiple`, {
+    body: {
+      Targets: entities.map((entity) => ({
+        ...plainOf(s, entity),
+        [mapping.idColumn]: requireId(s.api, entity, 'UpdateMultiple'),
+      })),
+    },
+  });
+}
+
+const fetchResultset = (s, rows) =>
+  resultsetXml(rows, {
+    typeCodeOf: (table) => tableTypeCode(s.api.store, table) ?? objectTypeCode(table),
+    isTableName: (table, column) =>
+      s.api.store.fieldDefinition(table, column, s.api.metadataFields)?.dataverseType === 'entityname',
+  });
 
 async function deleteRow(s, target) {
   await web(s, 'DELETE', `${setOf(s.api, target.logicalName)}(${recordKey(s.api, target, 'Delete')})`, {
@@ -897,6 +968,10 @@ const REQUIRED_INPUTS = {
   SetState: ['EntityMoniker', 'State'],
   ExecuteMultiple: ['Requests'],
   ExecuteTransaction: ['Requests'],
+  ExecuteFetch: ['FetchXml'],
+  UpdateMultiple: ['Targets'],
+  RetrieveTotalRecordCount: ['EntityNames'],
+  RetrieveUserPrivileges: ['UserId'],
   RetrieveEntity: [['LogicalName', 'MetadataId']],
   RetrieveAttribute: ['EntityLogicalName', ['LogicalName', 'MetadataId']],
   RetrieveOptionSet: [['Name', 'MetadataId']],
@@ -907,6 +982,7 @@ const REQUIRED_TYPES = {
   Create: { Target: 'Entity' },
   Retrieve: { Target: 'EntityReference' },
   RetrieveMultiple: { Query: ['QueryExpression', 'QueryByAttribute', 'Fetch'] },
+  UpdateMultiple: { Targets: 'EntityCollection' },
 };
 
 function validateRequiredInputs(name, params) {
@@ -1113,6 +1189,26 @@ async function runRequestCore(base, { name, params }) {
     case 'Delete':
       await deleteRow(s, p('Target'));
       return emptyMessageReply(name, s.sdkResults);
+    case 'UpdateMultiple':
+      await updateRows(s, p('Targets').entities);
+      return reply(name);
+    case 'ExecuteFetch': {
+      // Deprecated: a RetrieveMultiple answered as resultset text.
+      const rows = await retrieveMany(s, { type: 'Fetch', xml: p('FetchXml').value });
+      return reply(name, new Map([['FetchXmlResult', { type: 'string', value: fetchResultset(s, rows) }]]), NS.g);
+    }
+    case 'RetrieveTotalRecordCount': {
+      const counts = p('EntityNames').values.map((entity) => {
+        const { logicalName } = mappingOf(s.api, entity);
+        s.api.principals.authorize({ user: s.user, entity: logicalName, operation: 'read' });
+        return [logicalName, s.api.store.tableRows(logicalName).length];
+      });
+      return reply(name, new Map([['EntityRecordCountCollection', recordCountsXml(counts)]]), NS.g);
+    }
+    case 'RetrieveUserPrivileges': {
+      const privileges = s.api.principals.retrieveUserPrivileges(p('UserId').value);
+      return reply(name, new Map([['RolePrivileges', rolePrivilegesXml(privileges)]]), NS.g);
+    }
     case 'Associate':
     case 'Disassociate':
       await relate(s, p('Target'), p('Relationship'), p('RelatedEntities'), name === 'Disassociate');
@@ -1271,6 +1367,11 @@ async function registryRequest(s, name, params) {
     systemParameters: s.systemParameters,
     api: s.api,
   });
+  // The Web API's QueryExpression JSON has no SDK value types, so the SDK result is converted from the same FetchXML.
+  if (name === 'FetchXmlToQueryExpression') {
+    const { Query } = convertSdkQuery(s.api.store, name, values);
+    return reply(name, new Map([['Query', queryExpressionXml(Query)]]), NS.g);
+  }
   const { results, responseName } = resultsOf({
     api: s.api,
     registry,
@@ -1325,8 +1426,20 @@ function plainOf(s, value) {
     return { ...attributesJson(s, value), '@odata.type': `Microsoft.Dynamics.CRM.${value.logicalName}` };
   if (value?.type === 'EntityCollection') return { value: value.entities.map((e) => plainOf(s, e)) };
   if (value?.type === 'Array') return value.values;
+  if (value?.type === 'QueryExpression') return queryJson(s, value.model);
+  if (value?.type === 'QueryByAttribute') return queryJson(s, fromQueryByAttribute(value.model));
   if (value?.type === 'Raw') return rawPlain(value.node);
   return value?.value ?? null;
+}
+
+// A decoded query as the Web API's QueryExpression JSON: the same members under their SDK names.
+function queryJson(s, value) {
+  if (Array.isArray(value)) return value.map((item) => queryJson(s, item));
+  if (value === null || typeof value !== 'object') return value;
+  if (value.type && value.type !== 'ColumnSet') return plainOf(s, value);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key[0].toUpperCase() + key.slice(1), queryJson(s, item)]),
+  );
 }
 
 // A complex request value this simulator has no typed decoder for: its children by name (repeated names are an array).
