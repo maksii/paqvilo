@@ -1887,17 +1887,15 @@ function evaluate(node, state) {
   }
 }
 // base64ToString (decodeBase64 is its deprecated name): the UTF-8 text of base64 (whitespace ignored, padded to a multiple
-// of 4 characters, as .NET Convert.FromBase64String). decodeUriComponent: JavaScript decodeURIComponent.
+// of 4 characters, as .NET Convert.FromBase64String). decodeUriComponent decodes as .NET UrlDecode does: a plus is a space,
+// each run of %XX escapes is read as UTF-8 with U+FFFD for an invalid sequence, and a % that starts no escape stays.
 const BASE64 = /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/;
 function evaluateDecode(n, text, name) {
   if (typeof text !== 'string') fail(name + '() requires a string.', 400, 'LocalFlowExpression');
-  if (n === 'decodeuricomponent') {
-    try {
-      return decodeURIComponent(text);
-    } catch {
-      return fail('decodeUriComponent() requires valid escape sequences.', 400, 'LocalFlowExpression');
-    }
-  }
+  if (n === 'decodeuricomponent')
+    return text
+      .replaceAll('+', ' ')
+      .replace(/(?:%[\da-f]{2})+/gi, (run) => Buffer.from(run.replaceAll('%', ''), 'hex').toString('utf8'));
   const compact = text.replace(/\s+/g, '');
   if (!BASE64.test(compact)) fail(name + '() requires a valid base64 string.', 400, 'LocalFlowExpression');
   return Buffer.from(compact, 'base64').toString('utf8');

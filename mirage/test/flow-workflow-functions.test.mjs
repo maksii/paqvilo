@@ -36,11 +36,16 @@ test('base64ToString and decodeBase64 decode base64 text as UTF-8 and refuse inv
   invalid('@base64ToString(12)');
 });
 
-test('decodeUriComponent decodes escape sequences and refuses malformed ones', () => {
+// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: decodeUriComponent answered 'a b c' for 'a+b%20c', '100%' for '100%', U+FFFD followed by '%A' for '%E0%A4%A' and U+FFFD for '%FF', all Succeeded, and failed for a null and for a number argument.
+test('decodeUriComponent decodes escape sequences, keeps malformed ones and refuses a non-string', () => {
   assert.equal(value("@decodeUriComponent('https%3A%2F%2Fcontoso.com')"), 'https://contoso.com');
   assert.equal(value("@decodeUriComponent('a%20b%C3%A9')"), 'a bé');
-  invalid("@decodeUriComponent('%E0%A4%A')");
+  assert.equal(value("@decodeUriComponent('a+b%20c')"), 'a b c');
+  assert.equal(value("@decodeUriComponent('100%')"), '100%');
+  assert.equal(value("@decodeUriComponent('%E0%A4%A')"), '�%A');
+  assert.equal(value("@decodeUriComponent('%FF')"), '�');
   invalid('@decodeUriComponent(null)');
+  invalid('@decodeUriComponent(5)');
 });
 
 test('union keeps the first appearance of equal array items and merges objects with the later value winning', () => {

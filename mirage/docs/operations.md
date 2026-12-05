@@ -260,8 +260,10 @@ The interpreter implements these functions, and refuses an argument count outsid
   are case-insensitive and need two strings (null fails: use `coalesce(item()?['x_name'], '')`); `contains` is
   case-sensitive.
 - **Decoding and union.** `base64ToString` and `decodeBase64` decode base64 (whitespace ignored, padding required) to
-  UTF-8 text; `decodeUriComponent` decodes `%` escapes. `union` answers the distinct items of arrays in order of first
-  appearance (deep JSON equality) or merges objects, a later property winning. Invalid base64, malformed escapes, null
+  UTF-8 text; `decodeUriComponent` decodes `%` escapes as UTF-8 and a `+` as a space; an invalid UTF-8 sequence becomes
+  U+FFFD and a `%` that starts no escape stays (`'100%'`, the `%A` of `'%E0%A4%A'`), as measured on a hosted flow.
+  `union` answers the distinct items of arrays in order of first
+  appearance (deep JSON equality) or merges objects, a later property winning. Invalid base64, a non-string, null
   and mixed collection types fail `LocalFlowExpression`.
 - **`workflow()`** answers `id`, `name`, `type`, `location`, `run` (`id`, `name`, `type`) and `tags`
   (`flowDisplayName`, `environmentName`, `logicAppName`, `xrmWorkflowId`). `name` and `logicAppName` stand for the
