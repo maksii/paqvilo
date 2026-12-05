@@ -910,8 +910,15 @@ const metadataFor = (rows, type, predicate) =>
   }
   const id = params[queryName] ?? (modal ? params.id : undefined) ?? (kind === 'webform' ? params.id : undefined);
   // An advanced form step whose own parameter is absent binds the page's `id` (the step reached by Next keeps it).
-  const fallback = kind === 'webform' && params[queryName] == null && id != null;
-  return { mode, id: id ?? null, queryName, ...(fallback ? { idFallback: true } : {}) };
+  const own = params[queryName] != null;
+  const fallback = kind === 'webform' && !own && id != null;
+  return {
+    mode,
+    id: id ?? null,
+    queryName,
+    ...(fallback ? { idFallback: true } : {}),
+    ...(kind === 'webform' && own ? { ownParameter: true } : {}),
+  };
 }
 
 // The static arguments of a native field component. The bound value is not an argument: the host reads it from the
@@ -3116,6 +3123,8 @@ function prepopulateValue(row, identity, now) {
   let advancedSteps = null;
   let session = null;
   let completedSuccessGet = false;
+  // The form's start step, loaded before its session has saved a step (not reached by Next).
+  let directStart = false;
   if (kind === 'webform' && schema.steps) {
     await activeSessionRead({ portal, store, readProvider, definition, identity, context, options });
     const startNew = truthy(fieldOf(definition?.metadata ?? {}, 'startnewsessiononload'));
@@ -3329,6 +3338,7 @@ function prepopulateValue(row, identity, now) {
       };
     }
     advancedSteps = schema.steps;
+    directStart = canonicalId(selected.stepId) === canonicalId(schema.initialStepId) && !session?.history?.length;
     schema = selected;
     if (completedGetSession) {
       completedSuccessGet = true;
@@ -3428,18 +3438,22 @@ function prepopulateValue(row, identity, now) {
         session,
       });
   let mode = source.mode;
-  const id = mode === FORM_MODE.insert ? null : source.id;
+  // A directly loaded start step reads only its own Query String parameter (hosted captures): without it the step has
+  // no source record, whatever the page's `id` names. A step reached through the session binds the page's `id`.
+  const id = mode === FORM_MODE.insert || (directStart && source.idFallback) ? null : source.id;
+  const recordNotFound = () =>
+    formLabel(fieldOf(componentMetadata, 'recordnotfoundmessage'), "The record you are looking for couldn't be found.");
   let record = {};
   let notFound = null;
+  // The source-invalid redirect of an advanced form step without a source record (below).
+  let sourceInvalid = false;
   let accessDenied = false;
   let absentFallback = false;
   if (mode !== FORM_MODE.insert) {
-    if (!id)
-      notFound = formLabel(
-        fieldOf(componentMetadata, 'recordnotfoundmessage'),
-        "The record you are looking for couldn't be found.",
-      );
-    else {
+    if (!id) {
+      notFound = recordNotFound();
+      sourceInvalid = true;
+    } else {
       try {
         record = await formRecordReads({
           kind,
@@ -3457,6 +3471,10 @@ function prepopulateValue(row, identity, now) {
         if (!record && source.idFallback) {
           record = {};
           absentFallback = true;
+        } else if (!record && directStart && source.ownParameter) {
+          // Hosted: a directly loaded start step whose own parameter names no row has no source record either.
+          notFound = recordNotFound();
+          sourceInvalid = true;
         } else if (!record) notFound = `Entity '${schema.entity}' With Id = ${canonicalId(id)} Does Not Exist`;
       } catch (error) {
         // A local table-permission denial is the native in-form message; a live
@@ -3502,7 +3520,7 @@ function prepopulateValue(row, identity, now) {
     // A multistep step without its source record sends the visitor to ?msg=source-invalid&stepid=<step>
     // (a 302), which renders the step's
     // not-found message alone: no close button, no step script.
-    if (!id && params.msg !== 'source-invalid') {
+    if (sourceInvalid && params.msg !== 'source-invalid') {
       const target = new URL(context.request?.url ?? 'http://localhost/');
       for (const key of ['msg', 'stepid']) target.searchParams.delete(key);
       target.searchParams.set('msg', 'source-invalid');

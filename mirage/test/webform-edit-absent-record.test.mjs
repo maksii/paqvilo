@@ -1,4 +1,4 @@
-// @test-kind observation: one hosted capture (signed in): an advanced form Edit step whose Query String parameter is absent from the URL renders its form empty, editable and with its step actions, with EntityName/EntityID bound to the page's id when no row has that id, without the record-not-found message
+// @test-kind observation: hosted captures of advanced form Edit steps with a Query String source named by their own parameter (not `id`). (1) A Bootstrap 5 site, signed in, 2026-12-05, two runs each: a START step loaded directly answers 302 to the same page with msg=source-invalid and stepid appended, then shows only "The record you are looking for couldn't be found." (no form boxes, no step buttons, no step script, no "Does Not Exist") for ?id=<no row>, ?id=<existing row>, ?<own parameter>=<missing row> and no query, and renders the editable form with Next for ?<own parameter>=<existing row>; a step REACHED BY NEXT (the request carries stepid and sessionid) whose own parameter is absent renders its form editable with Previous and Next and EntityID bound to the page's id, which names no row of its table. (2) One earlier capture of a Bootstrap 3 site showed the empty editable form bound to the page's id without recording whether its step was loaded directly or reached by Next.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderComponent } from '../lib/platform.mjs';
@@ -7,6 +7,7 @@ import { surveySchemas } from './support/form-fixtures.mjs';
 
 const ABSENT = '0f0f0f0f-0000-4000-8000-000000000001',
   PRESENT = '0f0f0f0f-0000-4000-8000-000000000002';
+const NOT_FOUND = 'The record you are looking for couldn&#39;t be found.';
 const portal = {
   website: { id: 'site' },
   forms: [],
@@ -38,27 +39,44 @@ const store = {
   get: async (_entity, id) => (id === PRESENT ? { answerid: PRESENT, note: 'Saved note' } : null),
   query: async () => ({ value: [] }),
 };
-const render = (params, schemas = surveySchemas(step)) =>
-  renderComponent(
+const render = async (params, { sessions = createWebFormSessions(), schemas = surveySchemas(step) } = {}) => {
+  const diagnostics = [];
+  const query = new URLSearchParams(params).toString();
+  const html = await renderComponent(
     'webform',
     'Survey Wizard',
-    { request: { url: 'http://localhost/survey/', params } },
+    { request: { url: `http://localhost/survey/${query ? '?' + query : ''}`, params }, __diagnostics: diagnostics },
     {
       portal,
       store,
       schemas,
       renderLiquid: async (s) => s,
-      webFormSessions: createWebFormSessions(),
+      webFormSessions: sessions,
       webFormOwner: () => 'visitor:a',
     },
   );
+  return {
+    html,
+    redirect: diagnostics.find((entry) => entry.code === 'ADVANCEDFORM_SOURCE_INVALID')?.redirect ?? null,
+  };
+};
+// The second step as Next reaches it: the session saved the first step and the request names the step and session.
+const reachedByNext = async (params) => {
+  const sessions = createWebFormSessions();
+  const session = sessions.create('survey', 'visitor:a');
+  session.history.push({ stepId: 'one', recordId: PRESENT, entity: 'answer' });
+  session.current = 'two';
+  return render({ ...params, stepid: 'two', sessionid: session.id }, { sessions });
+};
 const hiddenValue = (html, name) => new RegExp(`id="[^"]*_${name}"[^>]*value="([^"]*)"`).exec(html)?.[1] ?? null;
 
-test('an Edit step bound to the page id because its own parameter is absent renders empty with that EntityID', async () => {
-  const html = await render({ id: ABSENT });
+test('a step reached by Next whose own parameter is absent renders empty, bound to the page id', async () => {
+  const { html, redirect } = await reachedByNext({ id: ABSENT });
+  assert.equal(redirect, null);
   assert.doesNotMatch(html, /Does Not Exist/);
   assert.match(html, /<input[^>]*id="note"/);
   assert.doesNotMatch(html, /<input[^>]*id="note"[^>]*readonly/, 'the empty form is editable, as for an existing row');
+  assert.match(html, /id="PreviousButton"/);
   assert.match(html, /id="NextButton"/, "the step's actions render");
   assert.doesNotMatch(html, /Saved note/);
   assert.equal(hiddenValue(html, 'EntityName'), 'answer');
@@ -66,20 +84,51 @@ test('an Edit step bound to the page id because its own parameter is absent rend
   assert.match(html, /window\.stepScript=1;/);
 });
 
-test('an Edit step whose record exists still renders its values', async () => {
-  const html = await render({ id: PRESENT });
+// @test-kind unproven: not captured: a step reached by Next whose page id names a row of its own table keeps rendering that row, and one whose own parameter names a missing row keeps the earlier not-found text
+test('a step reached by Next keeps its record and its not-found message', async () => {
+  const existing = await reachedByNext({ id: PRESENT });
+  assert.match(existing.html, /Saved note/);
+  assert.doesNotMatch(existing.html, /<input[^>]*id="note"[^>]*readonly/);
+  assert.match(existing.html, /id="NextButton"/);
+  assert.equal(hiddenValue(existing.html, 'EntityID'), PRESENT);
+  const missing = await reachedByNext({ fid: ABSENT });
+  assert.equal(missing.redirect, null);
+  assert.match(missing.html, new RegExp(`Entity &#39;answer&#39; With Id = ${ABSENT} Does Not Exist`));
+  assert.doesNotMatch(missing.html, /<input[^>]*id="note"/);
+});
+
+for (const [name, params] of [
+  ['the page id names no row', { id: ABSENT }],
+  ['the page id names an existing row', { id: PRESENT }],
+  ['its own parameter names a missing row', { fid: ABSENT }],
+  ['the request has no query', {}],
+])
+  test(`a directly loaded start step redirects to source-invalid and shows the record-not-found message: ${name}`, async () => {
+    const first = await render(params);
+    const query = new URLSearchParams({ ...params, msg: 'source-invalid', stepid: 'one' }).toString();
+    assert.equal(first.redirect, `/survey/?${query}`);
+    assert.doesNotMatch(first.html, /<input[^>]*id="note"/);
+    const second = await render({ ...params, msg: 'source-invalid', stepid: 'one' });
+    assert.equal(second.redirect, null);
+    assert.match(second.html, new RegExp(`<span id="MessageLabel">${NOT_FOUND}</span>`));
+    assert.doesNotMatch(second.html, /Does Not Exist/);
+    assert.doesNotMatch(second.html, /<input[^>]*id="note"/);
+    assert.doesNotMatch(second.html, /id="NextButton"/);
+    assert.doesNotMatch(second.html, /Saved note/);
+    assert.doesNotMatch(second.html, /window\.stepScript=1;/);
+  });
+
+test('a directly loaded start step whose own parameter names an existing row renders its values', async () => {
+  const { html, redirect } = await render({ fid: PRESENT });
+  assert.equal(redirect, null);
   assert.match(html, /Saved note/);
   assert.doesNotMatch(html, /<input[^>]*id="note"[^>]*readonly/);
   assert.match(html, /id="NextButton"/);
   assert.equal(hiddenValue(html, 'EntityID'), PRESENT);
+  assert.match(html, /window\.stepScript=1;/);
 });
 
-test('an Edit step whose own parameter names a missing record keeps the not-found message', async () => {
-  const html = await render({ fid: ABSENT });
-  assert.match(html, new RegExp(`Entity &#39;answer&#39; With Id = ${ABSENT} Does Not Exist`));
-  assert.doesNotMatch(html, /<input[^>]*id="note"/);
-});
-
+// @test-kind unproven: a basic form with an unknown id was not part of these captures; its earlier not-found text is kept
 test('a basic form Edit with an unknown id keeps its not-found message', async () => {
   const html = await renderComponent(
     'entityform',

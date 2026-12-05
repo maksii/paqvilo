@@ -449,6 +449,11 @@ later one; a Rewrite page renders no tag from its copy and keeps its attached ba
 - The progress indicator and the Previous button follow the path that leads to the rendered step, the step a condition
   leads to otherwise included. A `stepid` that names a Condition step renders the first step, as an unknown one does
   (`ADVANCEDFORM_STEP_UNRESOLVED`).
+- An Edit step with a Query String source reads the record its own parameter names. Loaded directly, the start step
+  without that parameter, or with one that names no row, answers a 302 to the same page with
+  `msg=source-invalid&stepid=<step>` and then shows only the record-not-found message, whatever the page's `id` names
+  (`ADVANCEDFORM_SOURCE_INVALID`). A step reached through the session whose own parameter is absent binds the page's
+  `id` and renders an empty editable form when no row of its table has that id.
 - The forward path rejects an already visited load step. Previous opens an earlier step and allows a new forward path
   from it. Each condition can read its named earlier step, query record, current contact, or associated contact
   record. The preceding step provides the default record.
