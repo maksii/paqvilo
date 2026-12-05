@@ -55,7 +55,7 @@ import {
   unknownPropertyError,
 } from './dataverse-fls.mjs';
 import { createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
-import { standardNavigation, standardTableDef } from './dataverse-standard.mjs';
+import { componentDefaults, managedPropertyName, standardNavigation, standardTableDef } from './dataverse-standard.mjs';
 import {
   annotationMatcher,
   skipTokenQueryValue,
@@ -1079,7 +1079,7 @@ export function createRecordHandlers({
   // A nav@odata.bind names a navigation (case-sensitive), never a column; the system lookups bind on their column name.
   // ponytail: as data.mjs normalizeRecord, a lookup column no relationship covers binds on its exact name.
   const undeclaredLookup = (mapping, nav) =>
-    fieldKind(mapping.fields?.[nav]) === 'lookup' &&
+    fieldKind(fieldsOf(mapping.logicalName)[nav] ?? mapping.fields?.[nav]) === 'lookup' &&
     !Object.values(mapping.relationships ?? {}).some((rel) => rel?.from === nav);
   const isBindable = (mapping, nav) =>
     Boolean(navigationOf(mapping, nav)) ||
@@ -1185,6 +1185,15 @@ export function createRecordHandlers({
         formatted[`${key}${FORMATTED}`] = null;
     }
   }
+  // A managed property column answers as an object, as the Web API's BooleanManagedProperty.
+  function shapeManagedProperties(mapping, formatted) {
+    for (const [name, Value] of Object.entries(formatted)) {
+      if (typeof Value !== 'boolean' || readDefinition(mapping, name)?.dataverseType !== 'managedproperty') continue;
+      formatted[name] = { Value, CanBeChanged: true, ManagedPropertyLogicalName: managedPropertyName(name) };
+      delete formatted[`${name}${FORMATTED}`];
+    }
+    return formatted;
+  }
   function shapeMissingCurrency(c, mapping, formatted, held) {
     if (
       !held &&
@@ -1212,6 +1221,7 @@ export function createRecordHandlers({
     shapeOrganizationLookup(c, mapping, formatted, options?.single === true);
     // A picklist value with no option still answers its FormattedValue, as null (a value of -1, for example).
     shapeChoiceFormatted(mapping, formatted);
+    shapeManagedProperties(mapping, formatted);
     const named = options?.single === true && moneyNamed(c, mapping);
     // The base currency lookup is answered only for a row that holds one (currencyOnWrite). A selected lookup the row does not hold is null.
     const held = currencyHeld(c, mapping, row[mapping.idColumn]);
@@ -1840,6 +1850,11 @@ export function createRecordHandlers({
       frames: frames.filter((frame) => frame.entity),
     };
   }
+  // all-attributes names the columns a read can return.
+  const readableColumns = (logical) =>
+    Object.entries(readFieldsOf(logical))
+      .filter(([, field]) => field.validForRead !== false)
+      .map(([name]) => name);
   // A FetchXML document's column-security operand rule, for the Web API and SDK reads alike. Aggregates read raw columns: a
   // hidden secured one is refused (403) and a masked one too (400 0x80041155), on the root or any link-entity, as $apply is.
   // A condition or order on a masked column is refused, as $filter and $orderby are, and so is distinct="true" over one (it
@@ -1859,7 +1874,7 @@ export function createRecordHandlers({
         assertUnmasked(
           c,
           target.logicalName,
-          (frame.all ? Object.keys(readFieldsOf(target.logicalName)) : frame.attributes.map((item) => item.column)).map(
+          (frame.all ? readableColumns(target.logicalName) : frame.attributes.map((item) => item.column)).map(
             (name) => [name],
           ),
         );
@@ -2086,7 +2101,10 @@ export function createRecordHandlers({
     body.value = fetched.entities.map((row) =>
       withoutNulls(
         keepAnnotations(
-          shapeMoney(mapping, maskFetched(c, mapping, c.formatter.formatFetchRow(row, info), info)),
+          shapeManagedProperties(
+            mapping,
+            shapeMoney(mapping, maskFetched(c, mapping, c.formatter.formatFetchRow(row, info), info)),
+          ),
           c.include,
         ),
       ),
@@ -2098,6 +2116,7 @@ export function createRecordHandlers({
       status: 200,
       headers: joined ? { 'Content-Type': 'application/json; odata.metadata=minimal; charset=utf-8' } : undefined,
       body,
+      fetchColumns: info, // the Organization Service types linked, aliased and aggregate columns with them
     };
   }
 
@@ -2386,6 +2405,7 @@ export function createRecordHandlers({
     ...currencyOnWrite(mapping, input),
     ...timeZoneOnWrite(mapping, input),
     ...organizationOnCreate(mapping, create),
+    ...(create ? componentDefaults(mapping.logicalName, input) : {}),
   });
   // An organization-owned row records its organization when created (native PreOperation Create Target: organizationid).
   function organizationOnCreate(mapping, create) {
@@ -2525,7 +2545,7 @@ export function createRecordHandlers({
     for (const [name, value] of Object.entries(submitted))
       if (name.endsWith(BIND) && value !== null)
         for (const reference of Array.isArray(value) ? value : [value]) refOf(reference);
-    const input = store.normalizeRecord(mapping, submitted);
+    const input = store.normalizeRecord(mapping, submitted, {}, fieldsOf);
     // HTTP primitives must pass the HTTP reader before the existence pipeline
     // constructs an SDK Target. Invalid Double/choice inputs otherwise escape
     // as unsupported SDK values instead of the native payload validation fault.
@@ -3268,7 +3288,7 @@ export function createRecordHandlers({
       mapping = store.resolveMapping(logical),
       now = store.recordStamp();
     return targets.map((target) => {
-      const data = store.normalizeRecord(mapping, sdkValueToRecord(target), context.identity),
+      const data = store.normalizeRecord(mapping, sdkValueToRecord(target), context.identity, fieldsOf),
         created = {};
       if (!update && !('statecode' in data) && hasStateColumns(mapping)) created.statecode = 0;
       if (!update && !('statuscode' in data) && hasStateColumns(mapping)) {
@@ -3312,7 +3332,7 @@ export function createRecordHandlers({
       // and the column defaults at PreValidation; the derived state and the audit/ownership stamps from PreOperation on
       // (native bulk: CreateMultiple/10 Targets carry the key and the boolean default, /20 the stamps).
       const created = update ? {} : (derivedCreateColumns.get(data) ?? {});
-      const input = store.normalizeRecord(mapping, data, c.identity);
+      const input = store.normalizeRecord(mapping, data, c.identity, fieldsOf);
       for (const name of Object.keys(created)) delete input[name];
       if (!update)
         for (const [name, value] of Object.entries(mapping.recordDefaults ?? {}))

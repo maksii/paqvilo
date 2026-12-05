@@ -1093,9 +1093,8 @@ function globalOptionSetMetadata(c, { set, key, select, metadata, collection, si
   const name = /^Name=['"]?([^'")]+)/i.exec(key)?.[1];
   const reference = name ?? (GUID_TEXT.test(key) ? key : null);
   const found = reference ? metadata.globalOptionSet(reference) : null;
-  // A global option set is typed OptionSetMetadata in the context URL.
   return found
-    ? single(metadata.selectMetadata(found, select), `${set}/Microsoft.Dynamics.CRM.OptionSetMetadata/$entity`)
+    ? single(metadata.selectMetadata(found, select), `${set}/${found['@odata.type'].slice(1)}/$entity`)
     : missing(set);
 }
 

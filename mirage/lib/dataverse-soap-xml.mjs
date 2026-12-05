@@ -491,6 +491,17 @@ const ENCODERS = new Map([
   ['EntityReference', encodeReference],
   ['OptionSetValue', (name, v) => typed(name, 'a:OptionSetValue', plainOrNil('a:Value', v.value))],
   [
+    'BooleanManagedProperty',
+    (name, v) =>
+      typed(
+        name,
+        'a:BooleanManagedProperty',
+        plain('a:CanBeChanged', String(v.canBeChanged)) +
+          plain('a:ManagedPropertyLogicalName', v.logicalName) +
+          plain('a:Value', String(v.value)),
+      ),
+  ],
+  [
     'Money',
     (name, v) =>
       typed(

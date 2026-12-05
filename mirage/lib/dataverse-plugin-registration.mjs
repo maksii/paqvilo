@@ -9,6 +9,7 @@ import { ownershipTypeName, uuidV5 } from './dataverse-security.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { SDK_MESSAGES, pluginUnsupported } from './exported-plugins.mjs';
 import {
+  CUSTOMIZED_PLATFORM_MESSAGES,
   PLATFORM_MESSAGES_UNRECORDED,
   PLATFORM_SDK_MESSAGES,
   PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
@@ -355,12 +356,9 @@ function assemblyFacts(assembly) {
 function messageRows(store, org, names, availability) {
   const apis = store.state.tables.customapi ?? [];
   const privateApis = new Set(apis.filter((api) => api.isprivate === true).map((api) => api.uniquename));
-  const all = new Set([
-    ...Object.keys(PLATFORM_MESSAGES),
-    ...UNRECORDED_MESSAGES,
-    ...names,
-    ...apis.map((api) => api.uniquename).filter(Boolean),
-  ]);
+  const apiNames = new Set(apis.map((api) => api.uniquename));
+  const platformNames = new Set([...Object.keys(PLATFORM_MESSAGES), ...UNRECORDED_MESSAGES]);
+  const all = new Set([...platformNames, ...names, ...apis.map((api) => api.uniquename).filter(Boolean)]);
   return [...all].map((name) => {
     const platform = platformMessage(name);
     return {
@@ -371,6 +369,8 @@ function messageRows(store, org, names, availability) {
       isprivate: privateApis.has(name) || platform?.isprivate === true || PRIVATE_UNRECORDED.has(name),
       workflowsdkstepenabled: platform?.workflowsdkstepenabled === true,
       autotransact: platform?.autotransact ?? true,
+      customizationlevel: platformNames.has(name) && !CUSTOMIZED_PLATFORM_MESSAGES.has(name) ? 0 : 1,
+      categoryname: apiNames.has(name) ? 'CustomAPI' : null,
       organizationid: org,
     };
   });
@@ -1351,6 +1351,10 @@ function validateStepCore({ store, data, existing, operation, val }) {
       existing?.sdkmessageprocessingstepid ?? (data.sdkmessageprocessingstepid ??= store.ids.uuid()),
     ).toLowerCase();
   const handler = handlerOf(data, existing);
+  // plugintypeid holds the plug-in type the event handler names, as the solution import writes it.
+  const named = handlerOf(data, null);
+  if (named.id != null && data.plugintypeid == null && data['plugintypeid@odata.bind'] === undefined)
+    data.plugintypeid = rowById(store, 'plugintype', 'plugintypeid', named.id)?.plugintypeid ?? null;
   if (operation === 'create' && data.rank === undefined) data.rank = 1; // the Plug-in Registration Tool sends rank; the default is 1
   // Native accepts a step without a stage (registration round 2); when such a step runs is not captured.
   for (const [column, present] of [

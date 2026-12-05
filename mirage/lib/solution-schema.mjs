@@ -77,7 +77,7 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', 'bin', 'obj', '.paqvilo']);
 // Directories of an unpacked solution tree that carry table metadata.
 // Inventory folders (solution-inventory.mjs) are listed, not imported.
 const TREE_DIRS = new RegExp(
-  `^(?:appmodules|appmodulesitemaps|sitemaps|workflows|entities|formulas|entityrelationships|other|optionsets|environmentvariabledefinitions|pluginassemblies|plugintypes|sdkmessageprocessingsteps|sdkmessages|${INVENTORY_TREE_DIRS.join('|')})$`,
+  `^(?:appmodules|appmodulesitemaps|sitemaps|workflows|entities|formulas|entityrelationships|other|optionsets|environmentvariabledefinitions|pluginassemblies|plugintypes|sdkmessageprocessingsteps|sdkmessages|webresources|${INVENTORY_TREE_DIRS.join('|')})$`,
   'i',
 );
 // Every standard Dataverse table owns these columns; a definition that exports its
@@ -208,6 +208,9 @@ function classifyOtherMetadataPath(parts, file, parent, xml) {
   if (file === 'customizations.xml' || (parent === 'other' && file === 'fieldsecurityprofiles.xml'))
     return { kind: 'customizations' };
   if ((parent === 'other' || parts.length === 1) && file === 'solution.xml') return { kind: 'solution' };
+  // An unpacked web resource: its definition next to the file. The file itself is read when its content is asked for.
+  if (file.endsWith('.data.xml') && parts.some((part) => part.toLowerCase() === 'webresources'))
+    return { kind: 'webresource' };
 }
 
 function classifyEnvironmentPath(parts, lower, file) {
@@ -246,6 +249,7 @@ const SCHEMA_KINDS = new Set([
   'envvalue',
   'xml',
   'plugin',
+  'webresource',
   'inventory',
 ]);
 

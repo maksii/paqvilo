@@ -313,6 +313,18 @@ export const PLATFORM_MESSAGES_UNRECORDED = Object.freeze([
 ]);
 export const PRIVATE_PLATFORM_MESSAGES_UNRECORDED = Object.freeze(['InviteUser', 'PromoteToAdmin', 'SetDevErrors']);
 
+/** The platform messages whose sdkmessage row has customizationlevel 1 (FetchXML read of a live organization, 2026-12-04). */
+export const CUSTOMIZED_PLATFORM_MESSAGES = new Set(
+  `AppendRelatedParty Archive BulkArchive BulkRetain CreateAndSendNewEmail CreateMultiple DeleteAndPromoteAsync
+  DeleteMultiple DownloadSolutionExportData ExportSolutionAsync GenerateSharedLink GetFileSasUrl GetPreferredSolution
+  GrantAccessUsingSharedLink ImportTranslationAsync PreferredSolutionUsedBy PurgeArchivedContent PurgeRetainedContent
+  ReplicateAssign ReplicateAssociate ReplicateCreate ReplicateDelete ReplicateDisassociate ReplicateGrantAccess
+  ReplicateModifyAccess ReplicateRevokeAccess ReplicateUpdate Restore Retain RetrieveFeatureControlSetting
+  RetrieveFeatureControlSettings RetrieveFeatureControlSettingsByNamespace RetrieveSharedLinks RevokeSharedLink
+  RollbackRetain SetPreferredSolution UninstallSolutionAsync UpdateMultiple UpsertMultiple ValidateArchiveConfig
+  ValidateRetentionConfig`.split(/\s+/),
+);
+
 // Requests (OrganizationRequest.RequestName, the Web API action name) whose sdkmessage has another name: the native filter
 // catalogues list AddMembers, RemoveMembers, SetParent, SetBusiness, RetrieveAllChildUsers, ReassignObjects, Publish,
 // PublishAll, Send, DeliverIncoming and DeliverPromote, and no row for the request name. Steps register on the sdkmessage and
