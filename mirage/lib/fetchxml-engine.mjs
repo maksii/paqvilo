@@ -1068,17 +1068,19 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       now,
       table: mappingOf.get(targetNode).logicalName,
     });
+    // Dataverse answers a literal `ne` on a text column, a lookup or a lookup's name column with the rows whose column
+    // is null as well (measured with FetchXML against its Web API and through the portal Web API).
     if (
-      ctx.canMatchExplicitNullText &&
+      ctx.canMatchStoredNull &&
       ['ne', 'neq'].includes(condition.attrs.operator) &&
-      fieldKind(columnDefinition) === 'string'
+      ['string', 'lookup'].includes(fieldKind(columnDefinition))
     )
       return (item) => {
         const row = targetAlias == null ? item.base : item.aliases[targetAlias];
         const value = read(item);
         // A declared column a stored row never received is null in Dataverse (no unset state), as one nulled explicitly.
         return (
-          (value == null && row != null && ctx.canMatchExplicitNullText(mappingOf.get(targetNode), row, attribute)) ||
+          (value == null && row != null && ctx.canMatchStoredNull(mappingOf.get(targetNode), row, attribute)) ||
           predicate(value)
         );
       };

@@ -5031,6 +5031,19 @@ export class DataStore {
     return {
       dialect: options.dialect ?? 'extended',
       odataNullEquality: options.odataNullEquality === true,
+      // A portal Web API text `ne` also matches a stored null (odata-query.mjs compare), not one that a computed column
+      // or Dataverse field security produced.
+      textInequalityMatchesNull:
+        options.portalRequest === true
+          ? (mapping, row, column) =>
+              !this.computedColumns(mapping.logicalName)?.has(column) &&
+              this.portalAuthorization?.canReadRawColumn(
+                identity,
+                mapping.logicalName,
+                column,
+                row[mapping.idColumn],
+              ) !== false
+          : undefined,
       // A portal Web API all lambda is false over an empty collection (odata-query.mjs lambda).
       lambdaAllNeedsRows: options.portalRequest === true,
       readRows,
@@ -8424,8 +8437,6 @@ export class DataStore {
       options.portalRequest === true &&
       (options.liquidTag === true || options.authoredPortalFetchXml === true) &&
       !plan.dataverseIdentity;
-    const explicitNullTextInequality =
-      portalAuthoredFetch && this.observed?.portalFetchTextInequality === 'include-explicit-null';
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
     // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current primary name, in
     // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
@@ -8450,16 +8461,11 @@ export class DataStore {
         portalAuthoredFetch && nativeBackend && options.liquidTag === true && profile === 'portal',
       omitLookupDisplayProjection:
         portalAuthoredFetch && this.observed?.portalFetchLookupDisplayProjection === 'omit-scalars',
-      canMatchExplicitNullText: explicitNullTextInequality
-        ? (mapping, row, attribute) =>
-            !this.computedColumns(mapping.logicalName)?.has(attribute) &&
-            this.portalAuthorization?.canReadRawColumn(
-              identity,
-              mapping.logicalName,
-              attribute,
-              row[mapping.idColumn],
-            ) !== false
-        : undefined,
+      // A null that a computed column or Dataverse field security produced is not a stored null (fetchxml-engine.mjs ne).
+      canMatchStoredNull: (mapping, row, attribute) =>
+        !this.computedColumns(mapping.logicalName)?.has(attribute) &&
+        this.portalAuthorization?.canReadRawColumn(identity, mapping.logicalName, attribute, row[mapping.idColumn]) !==
+          false,
       permissionLink: (node) => permissionLinkNodes.has(node),
       permissionTerminalConditions: options.permissionQuery?.generatedTerminalConditions ?? [],
       nativePagingCookies:

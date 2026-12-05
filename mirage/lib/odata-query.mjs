@@ -788,6 +788,18 @@ export function compileODataPredicate(ast, mapping, ctx) {
             return !(leftNull && rightNull);
           if (ctx.odataNullEquality && (leftNull || rightNull) && ['eq', 'ne'].includes(node.op))
             return node.op === 'eq' ? leftNull && rightNull : !(leftNull && rightNull);
+          // The portal Web API answers a text column `ne` a text literal with the rows whose column is null as well.
+          if (
+            ctx.textInequalityMatchesNull &&
+            node.op === 'ne' &&
+            (node.left.type === 'literal' || node.right.type === 'literal') &&
+            (leftNull || rightNull) &&
+            pathSide?.segments.length === 1 &&
+            !scope.has(pathSide.segments[0]) &&
+            fieldKind(definition) === 'string' &&
+            ctx.textInequalityMatchesNull(rowMapping, row, pathSide.segments[0])
+          )
+            return true;
           // SQL semantics: a comparison with a null operand is unknown, so neither it
           // nor its negation matches.
           if (leftNull || rightNull) return null;
