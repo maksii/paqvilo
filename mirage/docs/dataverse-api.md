@@ -591,8 +591,10 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
 ### Async operations
 
 - `BulkDelete` (`prvBulkDelete`, System Administrator only) queues a system job and returns its `JobId`. The job runs
-  later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` postpones it;
-  `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
+  later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` is kept in
+  whole seconds as the job's `postponeuntil` and the operation row's `nextrun`, also when it is now or past; a later
+  one keeps both rows Suspended (1) / Waiting (10) until that time, then Ready, and the operation row reports the
+  job's `statecode` and `statuscode` throughout. `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
   form answers 501 `0x80040216` ("Only FREQ=HOURLY, DAILY, WEEKLY or MONTHLY with an INTERVAL is simulated for
   RecurrencePattern."). Each run writes a
   `bulkdeleteoperation` row and a `bulkdeletefailure` row per row it could not delete. Jobs resume after a restart.

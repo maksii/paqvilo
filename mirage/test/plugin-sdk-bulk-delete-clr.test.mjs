@@ -28,6 +28,7 @@ var response=(BulkDeleteResponse)s.Execute(new BulkDeleteRequest{QuerySet=new[]{
 SendEmailNotification=false,JobName="Invented cleanup",ToRecipients=new Guid[0],CCRecipients=new Guid[0]});
 var update=new Entity("x_trigger",target.Id);update["x_job"]=response.JobId.ToString();s.Update(update);}}}`;
 
+// @test-kind observation: one hosted Dataverse environment, 2026-12-05, a plug-in step that sent BulkDeleteRequest and read its job rows back, each case run twice: a StartDateTime 120 s ahead gave asyncoperation.postponeuntil and bulkdeleteoperation.nextrun equal to StartDateTime truncated to whole seconds with both rows statecode 1 / statuscode 10, and the job then went 0/0, 2/20, 3/30 once due; a StartDateTime of now gave the same truncated time with both rows 0/0; no StartDateTime gave null in both columns and 0/0
 test(
   'an original asynchronous step sends BulkDeleteRequest, gets its JobId and the job deletes the matches',
   { skip: CLR_SKIP },
@@ -59,9 +60,9 @@ test(
       };
       state.tables[table] = [];
     }
-    // The step sends StartDateTime = DateTime.Now (wall time), so the fixed clock starts at the wall time: the job is
-    // postponed by the milliseconds the test has taken since, and runs once the clock passes them.
-    const clock = fixedClock(Date.now());
+    // The step sends StartDateTime = DateTime.Now (wall time) and the job keeps it in whole seconds, so the fixed clock
+    // starts a second before the wall time: the job's time is later than the clock, and it runs once the clock passes it.
+    const clock = fixedClock(Date.now() - 1000);
     const store = await new DataStore({ state, clock }).init();
     const scheduler = createScheduler({ clock, manual: true });
     organization = await createOrganizationRuntime({
@@ -145,7 +146,8 @@ test(
     assert.ok(bulk, 'the answered JobId names the Bulk Delete system job');
     assert.equal(bulk.operationtype, 13);
     assert.equal(bulk.name, 'Invented cleanup');
-    assert.equal(bulk.statecode, 0, 'the job waits for its StartDateTime');
+    assert.deepEqual([bulk.statecode, bulk.statuscode], [1, 10], 'the job waits for its StartDateTime');
+    assert.match(bulk.postponeuntil, /:\d\d\.000Z$/, 'StartDateTime in whole seconds');
     assert.equal(store.tableRows('x_item').length, 3, 'the request only queues the job');
     await scheduler.advance(60_000);
     await backend.settle();

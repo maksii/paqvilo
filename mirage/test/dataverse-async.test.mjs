@@ -295,6 +295,7 @@ test('cancel ends a queued job before it runs, and a completed job cannot change
   assert.equal(cancelled.status, 204);
   assert.equal(job(t, JobId).statecode, 3);
   assert.equal(job(t, JobId).statuscode, 32);
+  assert.equal(operation(t, JobId).statuscode, 32, 'the operation row reports the state of its job');
   await t.flush();
   assert.equal(widgetNames(t).length, 1, 'a cancelled job deletes nothing');
   assert.equal((await failure(t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 0 } }))).status, 400);
@@ -338,18 +339,37 @@ test('the operation row is read-only through the Web API', async () => {
   assert.equal(operation(t, JobId).successcount, 0);
 });
 
+// @test-kind observation: one hosted Dataverse environment, 2026-12-05, a plug-in step that sent BulkDeleteRequest and read its job rows back, each case run twice: a StartDateTime 120 s ahead gave asyncoperation.postponeuntil and bulkdeleteoperation.nextrun equal to StartDateTime truncated to whole seconds with both rows statecode 1 / statuscode 10, and the job then went 0/0, 2/20, 3/30 once due; a StartDateTime of now gave the same truncated time with both rows 0/0; no StartDateTime gave null in both columns and 0/0; the restart in between is the local model
 test('StartDateTime postpones a job until that time', async () => {
-  const t = await setup();
-  await t.widget('Old A', 2);
-  const startAt = new Date(t.time.now + 3600e3).toISOString();
-  const { JobId } = (await t.submit({ QuerySet: [retire(2)], StartDateTime: startAt })).body;
-  assert.equal(job(t, JobId).postponeuntil, startAt);
+  const first = await setup();
+  await first.widget('Old A', 2);
+  const startAt = new Date(first.time.now + 3600e3).toISOString();
+  const { JobId } = (
+    await first.submit({ QuerySet: [retire(2)], StartDateTime: new Date(first.time.now + 3600e3 + 400).toISOString() })
+  ).body;
+  const states = (t) => [job(t, JobId), operation(t, JobId)].map((row) => [row.statecode, row.statuscode]);
+  assert.equal(job(first, JobId).postponeuntil, startAt, 'whole seconds');
+  assert.equal(operation(first, JobId).nextrun, startAt);
+  await first.flush();
+  assert.deepEqual(
+    states(first),
+    [
+      [1, 10],
+      [1, 10],
+    ],
+    'Suspended and Waiting, not before StartDateTime',
+  );
+  assert.equal(widgetNames(first).length, 1);
+  // The process stops while the job waits: a new api over the same persisted state queues it for its time again.
+  const t = await setup({ state: first.store.state });
   await t.flush();
-  assert.equal(job(t, JobId).statecode, 0, 'not before StartDateTime');
-  assert.equal(widgetNames(t).length, 1);
+  assert.equal(job(t, JobId).statecode, 1);
   t.time.now += 3600e3;
   await t.flush();
-  assert.equal(job(t, JobId).statecode, 3);
+  assert.deepEqual(states(t), [
+    [3, 30],
+    [3, 30],
+  ]);
   assert.deepEqual(widgetNames(t), []);
 });
 

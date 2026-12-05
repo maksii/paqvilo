@@ -1,8 +1,9 @@
 // Simulated Dataverse asynchronous service. Its state lives in the store, so it survives a restart (install resumes it).
 //  - BulkDelete queues a system job (asyncoperation) and returns its JobId. The job runs on a later tick under the
 //    submitter's identity: it collects the QuerySet ids through FetchXML, then deletes active rows through the record
-//    handlers or retained snapshots from their own store, with privileges and row access checked. StartDateTime postpones it and RecurrencePattern queues the next
-//    occurrence. Each job has one bulkdeleteoperation row with the counts, and one bulkdeletefailure row per row it could
+//    handlers or retained snapshots from their own store, with privileges and row access checked. StartDateTime is kept on the
+//    job (postponeuntil) and its operation row (nextrun), a later one makes both wait (Suspended, Waiting) until then, and
+//    RecurrencePattern queues the next occurrence. Each job has one bulkdeleteoperation row with the counts, and one bulkdeletefailure row per row it could
 //    not delete.
 //  - A custom API call with Prefer: respond-async is a background operation (backgroundoperations row): 202 with its
 //    status monitor location. The status monitor, GET or DELETE on /api/backgroundoperation/<id>, is outside /api/data.
@@ -165,6 +166,9 @@ function seedMappings(store) {
         successcount: { dataverseType: 'int' },
         failurecount: { dataverseType: 'int' },
         isrecurring: { dataverseType: 'bit' },
+        nextrun: { dataverseType: 'datetime' },
+        statecode: { dataverseType: 'state', options: STATE_OPTIONS },
+        statuscode: { dataverseType: 'status', statuses: STATUS_OPTIONS },
         ...user,
       },
     },
@@ -454,6 +458,21 @@ export function close(api) {
 }
 // Milliseconds until a postponed job's time; 0 when it is not postponed or already due.
 const waitFor = (now, postponeuntil) => (postponeuntil ? Math.max(0, Date.parse(postponeuntil) - now) : 0);
+// A BulkDelete request's StartDateTime as its job keeps it: truncated to whole seconds, also when it is now or already
+// past; `waits` when that time is still to come. Without a StartDateTime the job has no time.
+function startTimeOf(body, now) {
+  const at = body.StartDateTime ? Date.parse(body.StartDateTime) : Number.NaN;
+  if (!Number.isFinite(at)) return { postponeuntil: null, waits: false };
+  const second = Math.floor(at / 1000) * 1000;
+  return { postponeuntil: new Date(second).toISOString(), waits: second > now };
+}
+// A bulk delete job that has never run and waits (Suspended, Waiting) for the StartDateTime of its request. A paused job
+// has run (startedon), so it stays Suspended until it is resumed.
+const awaitsStart = (row) =>
+  row?.statecode === STATE.Suspended &&
+  row.statuscode === STATUS.Waiting &&
+  Boolean(row.submission && row.postponeuntil) &&
+  row.startedon == null;
 // ponytail: a plain POST with no retry; a failed callback is logged and the operation keeps its result.
 const postCallback = (traces, url, body) =>
   tracedFetch(traces, {
@@ -664,10 +683,16 @@ export async function install(
     settleAfterCommit(store);
     return result;
   };
+  // A bulk delete job's operation row reports the job's state and status.
+  const mirrorState = (job) => {
+    const op = jobOperation(store, job.asyncoperationid);
+    if (op) Object.assign(op, { statecode: job.statecode, statuscode: job.statuscode });
+  };
   const setRow = (logical, id, patch) =>
     write(() => {
       const row = rowOf(store, logical, id);
       if (row) Object.assign(row, patch);
+      if (row && logical === 'asyncoperation' && 'statecode' in patch) mirrorState(row);
     });
   const bumpCount = (jobId, field) =>
     write(() => {
@@ -686,17 +711,18 @@ export async function install(
   const systemStarts = new Map(); // jobId -> the task that starts a system job; kept until the job completes, for a resume
   const liveRuns = new Map(); // requestId of a run's deletes -> its live check, read by the delete hook (see beforeWrite)
 
-  // One Ready bulk delete job and its operation row. The submission (QuerySet and submitter ids, no tokens) is kept on the
+  // One bulk delete job and its operation row, Ready or waiting for a later StartDateTime (`waits`). The submission (QuerySet and submitter ids, no tokens) is kept on the
   // job row, so the job runs again after a restart. The submitting span stages the job; a recurring job's next occurrence
   // (enqueued by the occurrence before it, staged: false) is a new root, so a recurrence never keeps joining the first trace.
   async function enqueue(
     submission,
-    { name, postponeuntil = null, recurrencepattern = null, recurrencestarttime = null, staged = true },
+    { name, postponeuntil = null, waits = false, recurrencepattern = null, recurrencestarttime = null, staged = true },
   ) {
     const jobId = uuid();
     const [job, operation] = bulkDeleteRows(jobId, submission, {
       name,
       postponeuntil,
+      waits,
       recurrencepattern,
       recurrencestarttime,
     });
@@ -709,16 +735,19 @@ export async function install(
     return jobId;
   }
 
-  // The Ready asyncoperation row of a bulk delete job and its bulkdeleteoperation row.
-  function bulkDeleteRows(jobId, submission, { name, postponeuntil, recurrencepattern, recurrencestarttime }) {
+  // The asyncoperation row of a bulk delete job and its bulkdeleteoperation row: Ready, or Suspended (Waiting) while the
+  // request's StartDateTime is still to come. Both rows carry that time and the same state.
+  function bulkDeleteRows(jobId, submission, { name, postponeuntil, waits, recurrencepattern, recurrencestarttime }) {
     const owner = ownerColumns(store, { id: submission.callerId, logical_name: 'systemuser' });
+    const state = waits
+      ? { statecode: STATE.Suspended, statuscode: STATUS.Waiting }
+      : { statecode: STATE.Ready, statuscode: STATUS.WaitingForResources };
     return [
       {
         asyncoperationid: jobId,
         name,
         operationtype: BULK_DELETE_TYPE,
-        statecode: STATE.Ready,
-        statuscode: STATUS.WaitingForResources,
+        ...state,
         postponeuntil,
         recurrencepattern,
         recurrencestarttime,
@@ -732,6 +761,8 @@ export async function install(
         successcount: 0,
         failurecount: 0,
         isrecurring: Boolean(recurrencepattern),
+        nextrun: postponeuntil,
+        ...state,
         ...owner,
       },
     ];
@@ -954,12 +985,16 @@ export async function install(
   }
 
   // Runs a queued job. A job that is no longer Ready (cancelled or paused) does not start; a postponed job waits for its
-  // time. A run stops at its next row when the job leaves Locked or another run has taken over.
+  // time, and one that waited for its StartDateTime turns Ready when that time comes. A run stops at its next row when the
+  // job leaves Locked or another run has taken over.
   async function start(jobId) {
     const row = rowOf(store, 'asyncoperation', jobId);
-    if (row?.statecode !== STATE.Ready) return;
+    const waited = awaitsStart(row);
+    if (row?.statecode !== STATE.Ready && !waited) return;
     const wait = waitFor(api.clock(), row.postponeuntil);
     if (wait > 0) return defer(() => start(jobId), wait);
+    if (waited)
+      await setRow('asyncoperation', jobId, { statecode: STATE.Ready, statuscode: STATUS.WaitingForResources });
     const submission = JSON.parse(row.submission);
     const tables = [...new Set(submission.querySet.map((item) => String(item.EntityName ?? '').toLowerCase()))];
     return runJob(
@@ -1127,6 +1162,19 @@ export async function install(
     }
   }
 
+  // The times of a BulkDelete request's job. RecurrenceStartTime is the start of the pattern: a StartDateTime still to
+  // come, else the submission time.
+  const jobTimes = (body, recurrence) => {
+    const { postponeuntil, waits } = startTimeOf(body, api.clock());
+    if (!recurrence) return { postponeuntil, waits, recurrencepattern: null, recurrencestarttime: null };
+    return {
+      postponeuntil,
+      waits,
+      recurrencepattern: body.RecurrencePattern,
+      recurrencestarttime: waits ? postponeuntil : stamp(),
+    };
+  };
+
   api.registry.register({
     name: 'BulkDelete',
     kind: 'action',
@@ -1151,20 +1199,10 @@ export async function install(
         api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'read', mapping });
         api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'delete', mapping });
       }
-      const startAt = body.StartDateTime ? Date.parse(body.StartDateTime) : Number.NaN;
-      const postponeuntil = Number.isFinite(startAt) && startAt > api.clock() ? new Date(startAt).toISOString() : null;
       const name = typeof body.JobName === 'string' && body.JobName ? body.JobName : 'Bulk Delete';
-      // RecurrenceStartTime is the start of the pattern: StartDateTime, or the submission time when there is none.
       const jobId = await enqueue(
         { querySet: body.QuerySet, callerId: ctx.caller.systemuserid, origin: ctx.origin, version: ctx.version },
-        {
-          name,
-          postponeuntil,
-          recurrencepattern: recurrence ? body.RecurrencePattern : null,
-          recurrencestarttime: recurrence
-            ? (postponeuntil ?? new Date(stampMs(api.store, api.clock)).toISOString())
-            : null,
-        },
+        { name, ...jobTimes(body, recurrence) },
       );
       return { status: 200, body: { JobId: jobId } };
     },
@@ -1185,18 +1223,12 @@ export async function install(
         api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'delete', mapping });
         return item;
       });
-      const startAt = body.StartDateTime ? Date.parse(body.StartDateTime) : Number.NaN;
-      const postponeuntil = Number.isFinite(startAt) && startAt > api.clock() ? new Date(startAt).toISOString() : null;
       const jobId = enqueueInTransaction(
         ctx.sdkWrite,
         { querySet, callerId: ctx.caller.systemuserid, origin: ctx.origin, version: ctx.version },
         {
           name: typeof body.JobName === 'string' && body.JobName ? body.JobName : 'Bulk Delete',
-          postponeuntil,
-          recurrencepattern: recurrence ? body.RecurrencePattern : null,
-          recurrencestarttime: recurrence
-            ? (postponeuntil ?? new Date(stampMs(api.store, api.clock)).toISOString())
-            : null,
+          ...jobTimes(body, recurrence),
         },
       );
       return { status: 200, body: { JobId: jobId } };
@@ -1505,17 +1537,23 @@ export async function install(
   // start task of a job it completed. Inside a transaction both wait for the commit of its outermost transaction.
   api.recordHooks.add('afterWrite', (c, mapping, { id }) => {
     if (mapping.logicalName !== 'asyncoperation') return;
+    // A cancel, pause or resume of a bulk delete job shows on its operation row too.
+    const row = rowOf(store, 'asyncoperation', id);
+    if (row?.submission) mirrorState(row);
     settleAfterCommit(store);
     afterCommit(store, () => forgetIfDone(id));
   });
 
-  // A restart. A bulk delete still Ready or Locked runs again, since its submission is on its row. A system job still Ready or
+  // A restart. A bulk delete still Ready or Locked runs again, since its submission is on its row; one that waits for its
+  // StartDateTime is queued for it again. A system job still Ready or
   // Locked without a submission is failed: its work is not kept, so it cannot run again. A background operation still in
   // flight is failed for the same reason: its request was not kept. ponytail: no re-run of background work.
   const resumed = [];
   await write(() => {
-    for (const row of store.state.tables.asyncoperation)
-      if (recoverAsyncOperation(row, stamp)) resumed.push(row.asyncoperationid);
+    for (const row of store.state.tables.asyncoperation) {
+      if (recoverAsyncOperation(row, stamp) || awaitsStart(row)) resumed.push(row.asyncoperationid);
+      if (row.submission) mirrorState(row);
+    }
     for (const row of store.state.tables.backgroundoperation) failInterruptedBackgroundOperation(row, stamp);
   });
   for (const id of resumed) defer(() => start(id));

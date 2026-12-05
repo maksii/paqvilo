@@ -144,17 +144,46 @@ test('a plug-in SDK BulkDeleteRequest answers its JobId and deletes the matches 
   assert.equal(operation.failurecount, 0);
 });
 
-test('a plug-in SDK BulkDeleteRequest with a later StartDateTime waits for it', async (t) => {
+// @test-kind observation: one hosted Dataverse environment, 2026-12-05, a plug-in step that sent BulkDeleteRequest and read its job rows back, each case run twice: a StartDateTime 120 s ahead gave asyncoperation.postponeuntil and bulkdeleteoperation.nextrun equal to StartDateTime truncated to whole seconds with both rows statecode 1 / statuscode 10, and the job then went 0/0, 2/20, 3/30 once due; a StartDateTime of now gave the same truncated time with both rows 0/0; no StartDateTime gave null in both columns and 0/0
+test('a plug-in SDK BulkDeleteRequest keeps its StartDateTime on both job rows, and a later one waits for it', async (t) => {
   const { store, scheduler, backend, userId, bulkDelete, names } = await organization(t);
-  const response = await bulkDelete(userId('Invented admin'), { start: new Date(START + 60_000).toISOString() });
-  const job = store.tableRows('asyncoperation').find((row) => row.asyncoperationid === response.results.JobId.value);
-  assert.equal(job.postponeuntil, new Date(START + 60_000).toISOString());
+  const admin = userId('Invented admin');
+  const rows = (response) => {
+    const jobId = response.results.JobId.value;
+    const job = store.tableRows('asyncoperation').find((row) => row.asyncoperationid === jobId);
+    const operation = store.tableRows('bulkdeleteoperation').find((row) => row.asyncoperationid === jobId);
+    return [
+      [job.postponeuntil, job.statecode, job.statuscode],
+      [operation.nextrun, operation.statecode, operation.statuscode],
+    ];
+  };
+  const whole = (ms) => new Date(ms).toISOString();
+  const later = await bulkDelete(admin, { start: new Date(START + 60_750).toISOString() });
+  const waiting = [whole(START + 60_000), 1, 10];
+  assert.deepEqual(rows(later), [waiting, waiting], 'whole seconds, Suspended and Waiting until then');
+  // Queries that match nothing: only the rows of these two jobs are read.
+  const now = await bulkDelete(admin, { group: 'none', start: new Date(START + 250).toISOString() });
+  assert.deepEqual(rows(now), [
+    [whole(START), 0, 0],
+    [whole(START), 0, 0],
+  ]);
+  const past = await bulkDelete(admin, { group: 'none', start: new Date(START - 3_600_000).toISOString() });
+  assert.deepEqual(rows(past)[0], [whole(START - 3_600_000), 0, 0], 'a time already past is kept as well');
+  const none = await bulkDelete(admin, { group: 'none' });
+  assert.deepEqual(rows(none), [
+    [null, 0, 0],
+    [null, 0, 0],
+  ]);
   await scheduler.runDue();
   await backend.settle();
   assert.equal(names().length, 4);
+  assert.deepEqual(rows(later), [waiting, waiting], 'not before its StartDateTime');
+  assert.deepEqual(rows(now)[0].slice(1), [3, 30]);
   await scheduler.advance(60_000);
   await backend.settle();
   assert.deepEqual(names(), ['kept']);
+  const done = [whole(START + 60_000), 3, 30];
+  assert.deepEqual(rows(later), [done, done]);
 });
 
 test('a row the job cannot delete is recorded as a failure and the other matches are still deleted', async (t) => {
