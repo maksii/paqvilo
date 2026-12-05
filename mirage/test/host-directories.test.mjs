@@ -55,9 +55,10 @@ const initial = {
   },
 };
 
-const HOST_ANSWERS = { hostDirectories: 'host-answers', evidence: 'Invented hosted folder capture' };
+const PORTAL_ANSWERS = { hostDirectories: 'portal', evidence: 'Invented site that answers its host folders' };
 
-async function simulator(t, observed = HOST_ANSWERS) {
+// Without an observed setting the host answers its folders.
+async function simulator(t, observed = null) {
   const dir = await makeFixtureDirectory(t, 'pp-host-directories-');
   await writeFixtureFiles(dir, portalFiles);
   const app = await createSimulator({
@@ -75,8 +76,8 @@ async function simulator(t, observed = HOST_ANSWERS) {
 
 const FOLDERS = ['/scripts', '/Scripts', '/css', '/js', '/Areas', '/content', '/xrm-adx'];
 
-test('by default the site answers host folder paths as any other: its page, its 404, never a host answer', async (t) => {
-  const { app, request } = await simulator(t, null);
+test('with observed.hostDirectories portal the site answers host folder paths as any other: its page, its 404, never a host answer', async (t) => {
+  const { app, request } = await simulator(t, PORTAL_ANSWERS);
   const headers = signInHeaders(app, 'alex');
   for (const [target, extra] of [
     ['/scripts/', {}],

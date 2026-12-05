@@ -29,15 +29,16 @@ styles still control the authored layout. None of this establishes visual parity
 - **Bootstrap stylesheet.** A `Head/Bootstrap` content snippet wins. Otherwise the layout links the site's
   `bootstrap.min.css` web file when the home page has one, else the platform's `/css/bootstrap.min.css`. A site
   observed to differ sets `observed.bootstrapStylesheet: platform | web-file` with evidence.
-- **Hosting-platform paths.** By default a site answers every path itself. Settings for answers one hosted site gave
-  (each needs evidence from the site being modelled):
-  - `observed.hostDirectories: host-answers`: `/scripts`, `/css`, `/content`, `/xrm-adx`, `/js` and `/areas`
-    (any case) answer before any portal page: 301 to the folder with `/` without it; with it, the sign-in redirect for
-    an anonymous visitor and 403 for a signed-in one. `/bin/` answers an empty 404.
+- **Hosting-platform paths.** The host answers some paths before the site, as hosted sites did. An observed setting
+  (with evidence from the site being modelled) selects the other answer:
+  - `/scripts`, `/css`, `/content`, `/xrm-adx`, `/js` and `/areas` (any case) answer before any portal page: 301 to the
+    folder with `/` without it; with it, the sign-in redirect for an anonymous visitor and 403 for a signed-in one.
+    `/bin/` answers an empty 404. With `observed.hostDirectories: portal` the site answers these paths as any other.
+  - `/_services/about` answers the platform's fixed status page. With `observed.servicesAbout: not-served` the site
+    answers it as any other path.
   - `observed.legacyJqueryUiScript: empty`: `/xrm-adx/js/jquery-ui[-<version>][.min].js` answers 200 with an empty body
     and no content type, and a document without the platform bundles gets the dialog adapter instead. By default that
     path serves the dialog adapter when the sources open dialogs.
-  - `observed.servicesAbout: status-page`: `/_services/about` answers the platform's fixed status page.
 - **CRM MDL2 font.** `AssetCache.capturePublicAlias()` can supply the observed CRM MDL2 font URLs from Microsoft's
   public WOFF asset after verifying its family, PostScript name and glyph coverage. A `.woff2` target served this way
   still sends the WOFF bytes as `font/woff` with the source format recorded. Captured native bytes win; ordinary font

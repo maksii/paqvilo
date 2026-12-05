@@ -139,14 +139,14 @@ test('rich text editor changes preserve native JSON binding, authored observers 
   assert.deepEqual(errors, []);
 });
 
-// The empty value: by default the JSON string of empty HTML (""); with observed.richTextEmptyValue absent, no value
-// (test/richtext-empty-hidden-value-observation.test.mjs), and an emptied column stores null.
+// The empty value: by default no value (test/richtext-empty-hidden-value-observation.test.mjs), and an emptied column
+// stores null; with observed.richTextEmptyValue json-string, the JSON string of empty HTML ("").
 for (const emptyValue of ['json-string', 'absent'])
   test(`compatibility HTML survives repeated edit/postback/reopen cycles with authored jQuery observers and bounded events (${emptyValue} empty value)`, async (t) => {
     const { app, page, errors } = await fixture(t, {
       compatibility: true,
       mode: 100000001,
-      observed: emptyValue === 'absent' ? { richTextEmptyValue: 'absent' } : null,
+      observed: emptyValue === 'absent' ? null : { richTextEmptyValue: 'json-string' },
     });
     const bound = (html) => (html || emptyValue !== 'absent' ? JSON.stringify(html) : '');
     const url = app.url + '/?id=11111111-1111-4111-8111-111111111111';

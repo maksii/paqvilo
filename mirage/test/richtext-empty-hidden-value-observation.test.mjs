@@ -49,15 +49,17 @@ const hidden = (html) => {
   return start < 0 ? undefined : html.slice(start, html.indexOf('>', start) + 1);
 };
 
-// @test-kind unproven: without the observed setting the hidden value keeps the JSON string of the empty HTML, as before
-test('by default an empty rich text column renders its hidden value as an empty JSON string', async () => {
-  const markup = hidden(await render());
+// @test-kind contract: json-string keeps the JSON string of the empty HTML
+test('observed json-string: an empty rich text column renders its hidden value as an empty JSON string', async () => {
+  const markup = hidden(await render({ richTextEmptyValue: 'json-string', evidence: 'Invented observation' }));
   assert.match(markup, / value="&quot;&quot;"/);
   assert.doesNotMatch(markup, /data-sim-richtext-empty/);
 });
 
-test('observed absent: an empty rich text column renders its hidden value input without a value attribute', async () => {
-  const markup = hidden(await render({ richTextEmptyValue: 'absent', evidence: 'Invented observation' }));
-  assert.ok(markup, 'the hidden value input renders');
-  assert.doesNotMatch(markup, /\bvalue=/);
+test('by default and with observed absent an empty rich text column renders its hidden value input without a value attribute', async () => {
+  for (const observed of [undefined, { richTextEmptyValue: 'absent', evidence: 'Invented observation' }]) {
+    const markup = hidden(await render(observed));
+    assert.ok(markup, 'the hidden value input renders');
+    assert.doesNotMatch(markup, /\bvalue=/);
+  }
 });

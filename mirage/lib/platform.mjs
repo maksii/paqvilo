@@ -6635,12 +6635,12 @@ function fileColumnInput(field, { id, entity, record, scalar, nameAttr, readOnly
   return `${validator}<div class="file-control-container"><div${readOnly ? '' : ' class="container-file-input"'}><div><input type="file" name="${nameAttr(field, '_input_file')}"${readOnly ? ' disabled="disabled" class="aspNetDisabled"' : ''} id="${attr(fieldId)}_input_file" aria-label="${attr(field.label)}" onchange="fileLoad(this, '${attr(jsText(fieldId))}', '${FILE_CONTROL_MAX_KB}', '1');"${readOnly ? ' value=" " readonly="readonly"' : ''} style="display:none"><button id="${attr(fieldId)}" type="button" class="btn btn-default btn-for-file-input " onclick="chooseFile(this, '${attr(jsText(fieldId))}');" aria-labelledby="Choose File" aria-label="Choose File for ${attr(field.label)}"${hide}>${fileName ? 'Change File' : 'Choose File'}</button></div></div><div class="container-filelink-delete file-link-and-delete"><div class="break-file-name file-name-container">${fileNameMarkup(fileName, download, fieldId, none)}</div>${fileDeleteMarkup(fileName, fieldId, hide, trash)}</div></div>${hidden}`;
 }
 
-// The hidden value is the editor's HTML as a JSON string (an empty column: ""). With observed.richTextEmptyValue absent
-// an empty column leaves it without a value, as one hosted RichTextEditorControl rendered it
-// (test/richtext-empty-hidden-value-observation.test.mjs); the marker tells the local editor to keep an emptied value so.
+// The hidden value is the editor's HTML as a JSON string. An empty column leaves it without a value, as hosted
+// RichTextEditorControls rendered it (test/richtext-empty-hidden-value-observation.test.mjs); the marker tells the local
+// editor to keep an emptied value so. observed.richTextEmptyValue: json-string writes the empty JSON string instead.
 const richTextHiddenValue = (valueText, emptyValue) => {
   const valueAttribute = ` value="${attr(JSON.stringify(valueText))}"`;
-  if (emptyValue !== 'absent') return valueAttribute;
+  if (emptyValue === 'json-string') return valueAttribute;
   return `${valueText === '' ? '' : valueAttribute} data-sim-richtext-empty="absent"`;
 };
 

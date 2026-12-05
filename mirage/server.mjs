@@ -7720,13 +7720,13 @@ export async function createSimulator(options) {
       config().pageMode !== 'live'
     )
       return json(res, 200, []);
-    // With observed.servicesAbout status-page, the platform status page (lib/platform-fixed-answers.mjs); an endpoint
-    // mock above answers instead. By default the site answers the path as any other.
+    // The platform status page (lib/platform-fixed-answers.mjs); an endpoint mock above answers instead. With
+    // observed.servicesAbout not-served the site answers the path as any other.
     if (
       isServicesAbout(url.pathname) &&
       ['GET', 'HEAD'].includes(req.method) &&
       config().pageMode !== 'live' &&
-      (config().observed ?? portal.observed)?.servicesAbout === 'status-page'
+      (config().observed ?? portal.observed)?.servicesAbout !== 'not-served'
     ) {
       const body = Buffer.from(SERVICES_ABOUT_DOCUMENT, 'utf8');
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.byteLength });
@@ -9128,11 +9128,11 @@ export async function createSimulator(options) {
       languageCode: selectedLanguage?.code,
       returnUrl: originalPagePath + url.search,
     };
-    // With observed.hostDirectories host-answers, the host's own folders answer before any portal page
-    // (lib/host-directories.mjs HOST_DIRECTORIES); an anonymous visitor at a folder gets the denied-page sign-in
-    // redirect below. Only GET and HEAD were captured. By default the site answers these paths as any other.
+    // The host's own folders answer before any portal page (lib/host-directories.mjs HOST_DIRECTORIES); an anonymous
+    // visitor at a folder gets the denied-page sign-in redirect below. Only GET and HEAD were captured. With
+    // observed.hostDirectories portal the site answers these paths as any other.
     const hostDirectory =
-      ['GET', 'HEAD'].includes(req.method) && (config().observed ?? portal.observed)?.hostDirectories === 'host-answers'
+      ['GET', 'HEAD'].includes(req.method) && (config().observed ?? portal.observed)?.hostDirectories !== 'portal'
         ? hostDirectoryOf(originalPagePath)
         : null;
     const hostDirectoryIdentity = hostDirectory ? currentIdentity() : null;

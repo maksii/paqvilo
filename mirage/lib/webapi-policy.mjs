@@ -826,8 +826,8 @@ export function webApiPolicy(portal, store, entity) {
 
 /** Validate every FetchXML table/column and project aliased output explicitly. */
 export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJoinFields = false } = {}) {
-  // observed.webApiFetchJoinFields: structural — join keys need no Web API listing (also the native-classic lane).
-  structuralJoinFields ||= store.observed?.webApiFetchJoinFields === 'structural';
+  // Join keys need no Web API listing (also the native-classic lane); observed.webApiFetchJoinFields: listed checks them.
+  structuralJoinFields ||= store.observed?.webApiFetchJoinFields !== 'listed';
   // observed.webApiFetchNameAttributes: ignored — a virtual name column in <attribute> needs no listing and is not returned.
   const ignoredNames = store.observed?.webApiFetchNameAttributes === 'ignored';
   const root = parseFetchXml(xml),

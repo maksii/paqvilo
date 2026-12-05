@@ -22,8 +22,8 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       document.head.append(script);
     }));
   const syncValue = (input, html, inputEvent = false) => {
-    // The value is the editor's HTML as a JSON string. With observed.richTextEmptyValue absent (the server marks the
-    // input) an empty editor leaves it empty, as one hosted control did.
+    // The value is the editor's HTML as a JSON string. An empty editor leaves it empty (the server marks the input),
+    // as hosted controls did; with observed.richTextEmptyValue json-string the input is not marked.
     const encoded = html === '' && input.dataset.simRichtextEmpty === 'absent' ? '' : JSON.stringify(html);
     const attribute = input.getAttribute('value') ?? '';
     if (input.value === encoded && attribute === encoded) return false;

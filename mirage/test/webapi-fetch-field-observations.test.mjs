@@ -74,11 +74,18 @@ async function portal(t, observed) {
 const join =
   '<link-entity name="deck" from="deckid" to="boxid" link-type="inner" alias="b"><attribute name="label"/></link-entity>';
 
-test('by default an unlisted join key and an unlisted virtual name attribute are refused', async (t) => {
+test('by default an unlisted join key is admitted and an unlisted virtual name attribute is refused', async (t) => {
   const query = await portal(t);
-  assert.equal((await query(join)).status, 403);
+  const joined = await query(join);
+  assert.equal(joined.status, 200);
+  assert.equal(joined.row['b.label'], 'Main');
   assert.equal((await query('<attribute name="deckidname"/>')).status, 403);
   assert.ok((await query('<attribute name="statecodename"/>')).status >= 400);
+});
+
+test('observed listed join keys are checked as columns', async (t) => {
+  const query = await portal(t, { webApiFetchJoinFields: 'listed' });
+  assert.equal((await query(join)).status, 403);
 });
 
 test('observed structural join keys and ignored name attributes admit what the hosted portal admitted', async (t) => {

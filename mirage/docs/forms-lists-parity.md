@@ -170,9 +170,9 @@ takes its marks from the locale data (uncaptured).
     that reach the editing body through the frames, readiness checks that read the first frame's text, and Lense (which
     then names the chrome and body as the host column) work unchanged. What stays local: the toolbar is Mirage's
     five formatting commands plus Image, not CKEditor's; the hosted frame's `src` and its scripts were not captured.
-  - The hidden input holds the HTML as one JSON string (an empty column: `""`). With
-    `observed.richTextEmptyValue: absent` (with evidence) an empty column renders the input without a `value` and posts
-    it empty, as one hosted capture showed. Every line sits in a block: text or
+  - The hidden input holds the HTML as one JSON string. An empty column renders the input without a `value` and posts
+    it empty, as hosted sites showed; `observed.richTextEmptyValue: json-string` (with evidence) writes `""` instead.
+    Every line sits in a block: text or
     inline markup beside a block becomes a paragraph, so the value always starts with a tag, as the hosted editor's
     does. The hosted value wraps the HTML in `<div data-wrapper="true" style=...>` (live note only; the style text was
     not captured), which Mirage does not add.

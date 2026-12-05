@@ -103,19 +103,20 @@ test('with registration disabled, /Account/Login/Register answers a plain-text 4
   assert.equal(await response.text(), 'Not found.');
 });
 
-test('with observed.servicesAbout status-page, /_services/about answers the platform status page', async (t) => {
-  const request = await simulator(t, {
-    observed: { servicesAbout: 'status-page', evidence: 'Invented hosted status page capture' },
-  });
-  const response = await request('/_services/about');
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
-  assert.equal(await response.text(), ABOUT);
+test('/_services/about answers the platform status page, by default and with observed.servicesAbout status-page', async (t) => {
+  for (const observed of [null, { servicesAbout: 'status-page', evidence: 'Invented hosted status page capture' }]) {
+    const response = await (await simulator(t, { observed }))('/_services/about');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+    assert.equal(await response.text(), ABOUT);
+  }
 });
 
-// @test-kind contract: without the observation /_services/about is the site's own answer, as for any unknown path
-test('by default /_services/about is answered by the site, not the platform status page', async (t) => {
-  const request = await simulator(t);
+// @test-kind contract: with not-served /_services/about is the site's own answer, as for any unknown path
+test('with observed.servicesAbout not-served, /_services/about is answered by the site', async (t) => {
+  const request = await simulator(t, {
+    observed: { servicesAbout: 'not-served', evidence: 'Invented site without the status page' },
+  });
   const response = await request('/_services/about');
   assert.equal(response.status, 404);
   assert.match(await response.text(), /<h1 id="title">Page Not Found<\/h1>/);
