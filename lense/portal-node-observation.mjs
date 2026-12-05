@@ -439,9 +439,11 @@ import { definitionQuery } from './definition-query.mjs';
       result.availability.push({ reason: 'invalid-rendered-form-layout' });
       break;
     }
-    // A list row names its table (tr[data-entity]); Mirage's own renderers also write data-entityname.
+    // A list row names its table (tr[data-entity]); Mirage's own renderers also write data-entityname. A quick-view
+    // frame's data-entityname is the platform's attribute on both targets and names the framed form's table, not the
+    // table of the form the frame stands in.
     const tableNames = [
-      mirage ? attribute(current, 'data-entityname') : '',
+      mirage && get(current, 'localName') !== 'iframe' ? attribute(current, 'data-entityname') : '',
       attribute(current, 'data-entity'),
       attribute(current, 'data-paqvilo-table'),
       ...layouts.map((layout) => layout.EntityName),
@@ -784,12 +786,17 @@ import { definitionQuery } from './definition-query.mjs';
   if (!boundary) {
     // Editor documents do not repeat their host's component/column IDs. Follow
     // only an accessible same-origin frame chain to a known attribute host,
-    // never through an independent inner form or an unresolved component.
-    const editor = ancestors.some((item) =>
-      call(item, 'matches', 'textarea,[contenteditable="true"],[contenteditable=""],[role="textbox"]'),
-    );
+    // never through an independent inner form or an unresolved component. The
+    // whole frame belongs to the host's control: its editable body and the
+    // editor chrome (toolbar, nested editing frame) that the control writes.
+    let inFrame = false;
+    try {
+      inFrame = Boolean(get(doc, 'defaultView')?.frameElement);
+    } catch {
+      /* A frame whose parent cannot be read has no host to inherit from. */
+    }
     if (
-      editor &&
+      inFrame &&
       !result.availability.length &&
       !ancestors.some((item) => call(item, 'matches', 'form,[data-form-layout]') || genericNativeId(get(item, 'id')))
     ) {
@@ -1098,11 +1105,12 @@ import { definitionQuery } from './definition-query.mjs';
       headerName = column.LogicalName;
   }
   // Composite parts of one control carry the column with a suffix; the base must be the column's own (hidden)
-  // input in the same control or cell.
+  // input in the same control or cell. The platform's scripts build some of these parts in the browser (a date
+  // picker's description input), so they are read the same way on Mirage pages, whose render registry never saw them.
   const SUFFIX =
     /_(?:name|entityname|datepicker_description|datepicker|timepicker_description|timepicker|i\d+|option_\d+|\d+|selected|value|container)$/i;
   const controlNames = control ? [get(control, 'id'), attribute(control, 'name')].filter(Boolean) : [];
-  if (live && get(control, 'id') && SUFFIX.test(get(control, 'id'))) {
+  if (get(control, 'id') && SUFFIX.test(get(control, 'id'))) {
     const base = get(control, 'id').replace(SUFFIX, '');
     const scopeOf = call(control, 'closest', '.control,td.cell,.form-group') ?? get(control, 'parentElement');
     if ([...(call(scopeOf, 'querySelectorAll', '[id]') ?? [])].slice(0, 200).some((item) => get(item, 'id') === base))
@@ -1147,6 +1155,75 @@ import { definitionQuery } from './definition-query.mjs';
       field.entity?.toLowerCase() === declaredTable &&
       names.some((name) => name.toLowerCase() === field.name?.toLowerCase()),
   );
+  // A lookup's dialog renders the grid of the view its column shows (the dialog's .entity-grid data-selected-view,
+  // else its only layout): when that view is in the sources and is a view of the grid's table, the lookup dialog
+  // (.modal-lookup) is that lookup view of the column, as Mirage's render registry names it; the column encloses it.
+  // The host's wrappers and the other dialogs it holds (a create form) stay the column's. A dialog that offers
+  // several views shows one at a time, and a script may switch it after the portal rendered another: only the
+  // table of rows is the view shown; the dialog and the grid's frame around it stay the column's.
+  const lookupView = (() => {
+    if (!lookupHost || !lookupName) return null;
+    const dialog = ancestors.find(
+      (item) => call(item, 'matches', '.modal') && (item === lookupHost || call(lookupHost, 'contains', item)),
+    );
+    if (!dialog || !call(dialog, 'matches', '.modal-lookup')) return null;
+    const grid = call(dialog, 'querySelector', '.entity-grid');
+    const layouts = grid ? (viewLayouts(grid) ?? []) : [];
+    const viewId = grid ? gridView(grid, layouts) : '';
+    if (!viewId) return null;
+    if (
+      layouts.length > 1 &&
+      !ancestors.some((item) => get(item, 'localName') === 'table' && call(grid, 'contains', item))
+    )
+      return null;
+    const layoutTable = tableName(layouts.find((item) => norm(item.Id) === norm(viewId))?.Configuration?.EntityName);
+    const matched = views.filter(
+      (view) =>
+        componentId(view) === norm(viewId) &&
+        (!layoutTable || !tableName(view.entity) || tableName(view.entity) === layoutTable),
+    );
+    const columns = (bindings.columns ?? bindings.fields ?? []).filter(
+      (field) =>
+        field.entity?.toLowerCase() === declaredTable && field.name?.toLowerCase() === lookupName.toLowerCase(),
+    );
+    if (matched.length !== 1 || columns.length !== 1) return null;
+    return { view: matched[0], viewId: String(viewId).replace(/[{}]/g, '').toLowerCase(), field: columns[0] };
+  })();
+  if (lookupView) {
+    const { view, viewId, field } = lookupView;
+    add(
+      {
+        kind: 'column',
+        key: 'column:' + declaredTable + ':' + field.name.toLowerCase(),
+        entity: declaredTable,
+        field: field.name,
+        name: field.name,
+        label: field.label,
+      },
+      'enclosing',
+      'contains',
+      'native-field-id',
+      { label: 'Column of this lookup dialog' },
+    );
+    add(
+      {
+        kind: 'lookup-view',
+        key: 'view:' + viewId,
+        id: view.id ?? view.recordId,
+        viewId,
+        name: view.name,
+        entity: declaredTable,
+        field: field.name,
+        label: field.label,
+      },
+      ownRole,
+      'identity',
+      'native-component-id',
+      { label: 'Lookup view of this column' },
+    );
+    result.sourceRefs = [...new Map(result.sourceRefs.map((ref) => [ref.id, ref])).values()];
+    return result;
+  }
   // What part of the column's control the selection is, in the words of the Component row.
   const partLabel = () => {
     if (!live) return '';

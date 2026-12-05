@@ -65,6 +65,8 @@ const MIRAGE = {
     stage: 9,
     example: 'uploadedAssemblies: placeholder\n',
   },
+  pluginAssemblyBuilds: { kind: 'string', stage: 9, example: 'pluginAssemblyBuilds: ./build/plugins\n' },
+  pluginSandboxAssemblies: { kind: 'string', stage: 9, example: 'pluginSandboxAssemblies: ./sandbox-assemblies\n' },
   dataverse: {
     kind: 'object',
     stage: 9,

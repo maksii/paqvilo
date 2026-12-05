@@ -389,7 +389,7 @@ test(
 
 // @test-kind contract: an admitted render that uses source-dependent form bindings retries on a source publication.
 test(
-  'HTTP: a source refresh during an entity form render returns a retryable conflict',
+  'HTTP: a source refresh during an entity form render answers the visitor from the refreshed source',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const { app, call, dir } = await setup(t);
@@ -436,8 +436,8 @@ test(
       release.resolve();
     }
     const raced = await pending;
-    assert.equal(raced.status, 409);
-    assert.match(await raced.text(), /Portal sources changed while resolving this page/);
+    assert.equal(raced.status, 200);
+    assert.match(await raced.text(), /Replacement source/);
     const current = await fetch(url);
     assert.equal(current.status, 200);
     assert.match(await current.text(), /Replacement source/);
@@ -499,8 +499,9 @@ test('HTTP: an admitted Liquid read survives a profile write and detects a real 
     assert.equal(current.status, 200);
     assert.match(await current.text(), /<h1>Published<\/h1><output>1<\/output>/);
   });
-  assert.equal(stale.status, 409);
-  assert.match(await stale.text(), /Portal sources changed while resolving this page/);
+  // The admitted read met the publication: the visitor page is rendered again, wholly from the published source.
+  assert.equal(stale.status, 200);
+  assert.match(await stale.text(), /<h1>Published<\/h1><output>1<\/output>/);
 });
 
 test('HTTP: source application-relative links redirect locally, retaining parameters and access checks', async (t) => {

@@ -170,11 +170,15 @@ test('Admin rejects mock result shape or stage mismatches before changing saved 
 test('On an enhanced-authorization site a refused admin mock leaves no side effect: no application user or role is provisioned', async (t) => {
   const { app, admin } = await fixture(t, { enhanced: true }),
     before = app.store.snapshot();
+  // The site's host application user exists with the site from start (server.mjs); the refusal adds none.
+  const hostUsers = () =>
+    app.store.tableRows('systemuser').filter((row) => /^# Portals-/.test(row.fullname ?? '')).length;
+  const hostUsersBefore = hostUsers();
   assert.equal(app.store.portalAuthorization.describe().model, 'enhanced');
   assert.equal((await admin(20, { target: { fx_title: 'Wrong read output' } })).status, 400);
   assert.equal((await fetch(app.url + '/__sim/api/operations')).status, 200);
   assert.deepEqual(app.store.snapshot(), before);
-  assert.ok(!app.store.tableRows('systemuser').some((row) => /^# Portals-/.test(row.fullname ?? '')));
+  assert.equal(hostUsers(), hostUsersBefore, 'the refused mock provisions no application user');
 });
 
 test('Plugin mock Double values admit invariant finite wire text and reject invalid values', () => {

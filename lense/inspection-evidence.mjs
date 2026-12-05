@@ -136,8 +136,12 @@ export function inspectionEvidenceRuntime() {
   // A column is one component whether a producer calls it a field (Mirage's render registry) or a column (the node
   // observation): the same column key is the same column, never two owners.
   // The same goes for the view a list shows: 'list-view' in the render registry, 'view' in the node observation.
+  // And a subgrid named by the view it shows (the render registry keys it view:<id>) is that view.
   const kindAliases = { field: 'column', 'list-view': 'view' };
-  const componentKey = (value) => (value ? (kindAliases[value.kind] ?? value.kind) + '\0' + value.key : '');
+  const aliasOf = (value) =>
+    kindAliases[value?.kind] ??
+    (value?.kind === 'subgrid' && String(value.key ?? '').startsWith('view:') ? 'view' : undefined);
+  const componentKey = (value) => (value ? (aliasOf(value) ?? value.kind) + '\0' + value.key : '');
   const refKey = (value) =>
     JSON.stringify([
       value.sourceKey ?? value.key ?? value.id,
@@ -318,6 +322,9 @@ export function inspectionEvidenceRuntime() {
   const LIQUID_FLOW_TAGS = new Set([
     'if',
     'elsif',
+    // Not in the documented Liquid tags (Learn lists only `elsif`), but observed: a live portal renders a site's
+    // Breadcrumbs web template, which branches with `{% elseif %}`, and serves each branch's markup.
+    'elseif',
     'else',
     'endif',
     'unless',
@@ -369,7 +376,7 @@ export function inspectionEvidenceRuntime() {
     } else if (exactOwners.length) {
       // One component named by several producers under alias kinds (a Mirage field, an observed column) is named by
       // its canonical kind, with what each producer adds about it.
-      const canonical = (fact) => !kindAliases[fact.binding.kind];
+      const canonical = (fact) => !aliasOf(fact.binding);
       const selected = exactOwners.find(canonical) ?? exactOwners[0];
       const component =
         exactOwners.length > 1

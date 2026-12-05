@@ -16,6 +16,16 @@ const visitorOf = (identity) => {
   return visitor;
 };
 
+/**
+ * The name of a site's host application user: "# Portals-<site>", where <site> is the website record's name without a
+ * trailing " - <subdomain>" (lowercase letters, digits and hyphens after the last " - "). Any other name is kept whole.
+ */
+export function portalApplicationUserName(websiteName) {
+  const name = String(websiteName ?? 'site'),
+    at = name.lastIndexOf(' - ');
+  return `# Portals-${at > 0 && /^[a-z0-9-]+$/.test(name.slice(at + 3)) ? name.slice(0, at) : name}`;
+}
+
 /** Whether a root operation of `identity` is a portal call (IsPortalsClientCall, PortalsContactId). */
 export function portalCall(store, identity, portalRequest) {
   return portalRequest === true && !store?.pluginParentContext && !visitorOf(identity)?.admin;

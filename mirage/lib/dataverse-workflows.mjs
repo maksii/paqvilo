@@ -143,10 +143,13 @@ function fieldOf(node, name) {
   return element ? element.text.trim() : null;
 }
 
+const companionFile = (files, fileName) =>
+  fileName ? (files.get(path.basename(String(fileName).replaceAll('\\', '/')).toLowerCase()) ?? null) : null;
+
 // One companion file of a Workflows folder, matched by base name without case, as text within the size limit.
 function companionText(files, fileName) {
-  if (!fileName) return null;
-  const file = files.get(path.basename(String(fileName).replaceAll('\\', '/')).toLowerCase());
+  const file = companionFile(files, fileName);
+  if (!file) return null;
   try {
     return file ? file.read(FILE_LIMIT).toString('utf8') : null;
   } catch {
@@ -176,10 +179,13 @@ function workflowFact(file, byName) {
   const id = bare(fieldOf(node, 'WorkflowId'));
   if (!isGuid(id)) return null;
   const stem = name.replace(/\.data\.xml$/i, '');
-  const xaml = companionText(byName, fieldOf(node, 'XamlFileName') ?? (/\.json$/i.test(stem) ? null : stem));
+  const xamlName = fieldOf(node, 'XamlFileName') ?? (/\.json$/i.test(stem) ? null : stem);
+  const xaml = companionText(byName, xamlName);
   const json = companionText(byName, fieldOf(node, 'JsonFileName') ?? (/\.json$/i.test(stem) ? stem : null));
   return {
     id,
+    // The definition's file in its Solution (its XAML, else its data.xml; the same in a folder or a ZIP), for reports.
+    sourceFile: ((xaml !== null && companionFile(byName, xamlName)) || file).name,
     name: fieldOf(node, 'Name') ?? fieldOf(node, 'UniqueName') ?? id,
     uniquename: fieldOf(node, 'UniqueName'),
     customizationLevel: numeric(fieldOf(node, 'CustomizationLevel'), null),
@@ -516,15 +522,19 @@ export function classicWorkflowReadiness(store, config) {
         Number(row.statecode) === STATE_ACTIVATED,
     )
     .map((row) => {
-      const { mode } = classicChoice(config, row);
+      const { mode, unsupported } = classicChoice(config, row);
       // A trusted handler and interpreted XAML both run the workflow: each names what resolves it (pack or xaml).
       const resolver = { handler: 'pack', xaml: 'xaml' }[mode] ?? null;
+      const sourceFile = workflowBypassFacts.get(store)?.get(bare(row.workflowid))?.sourceFile ?? null;
       return {
         key: `classic-workflow:${bare(row.workflowid)}`,
         kind: 'classic-workflow',
         mode,
         registered: resolver !== null,
         ...(resolver ? { resolver } : {}),
+        // A placeholder names why its XAML is not interpreted (the first step outside the subset) and where it is.
+        ...(mode === 'placeholder' && unsupported ? { reason: unsupported } : {}),
+        ...(sourceFile ? { sourceFile } : {}),
       };
     });
 }
@@ -555,7 +565,7 @@ async function runClassic(api, config, run) {
   store.flowChain = { id: outer?.id ?? (api.ids ?? systemIds).uuid(), depth: (outer?.depth ?? 0) + 1 };
   let outcome;
   try {
-    outcome = await executeChoice(api, run, choice);
+    outcome = await executeChoice(api, config, run, choice);
   } finally {
     store.flowChain = previous;
   }
@@ -617,14 +627,14 @@ function placeholderRun(config, run, choice, id) {
 
 // A handler or interpreted run inside the run's flow chain: { status: 'succeeded' | 'canceled', message }. Each trace() line
 // is also a trace event on the run's workflow span (current here; tracedRun), so it reads in the trace.
-async function executeChoice(api, run, choice) {
+async function executeChoice(api, config, run, choice) {
   const trace = [];
   const span = api.store.traces?.enabled ? api.store.traces.current() : null;
   const traced = (text) => {
     trace.push(String(text));
     span?.event('trace', { message: String(text) });
   };
-  if (choice.mode === 'xaml') return interpretXaml(api, run, choice.program, traced);
+  if (choice.mode === 'xaml') return interpretXaml(api, config, run, choice.program, traced);
   const result = await invokeTrustedHandler(
     api,
     choice.handler,
@@ -698,7 +708,7 @@ const storedRowOf = (store, mapping, id) => {
 
 // One interpreted run (classic-workflow-xaml.mjs) over the primary row as stored now (the trigger's row when it is gone, as for
 // a delete). Each write gets its own copy of the run-as context: the record hooks key per-write state on the context object.
-function interpretXaml(api, run, program, trace) {
+function interpretXaml(api, config, run, program, trace) {
   const { store } = api;
   const context = runAsContext(api, run);
   const write = () => ({ ...context });
@@ -744,6 +754,7 @@ function interpretXaml(api, run, program, trace) {
       },
       create: (table, data) => api.records.createInternal(write(), table, data, portalWrite),
       update: (table, id, data) => api.records.updateInternal(write(), table, id, data, portalWrite),
+      startChild: (request) => startChildWorkflow(api, config, run, context, request),
       trace,
     },
     { resume: run.resume ?? null, suspendOnFailure: !run.realtime },
@@ -753,6 +764,72 @@ function interpretXaml(api, run, program, trace) {
     if (run.realtime && error?.details?.innerCode !== '0x80044182') throw native('0x80040265', error.message);
     throw error;
   });
+}
+
+// Start child workflow (Learn "Configure real-time workflow stages and steps": it starts a workflow configured as a child;
+// Learn "Create real-time workflows": the activities of a workflow and its child workflows, except asynchronous ones, are
+// part of a single transaction, and asynchronous child workflows are queued and execute in a separate transaction).
+// The child is an activated classic definition marked as a child (subprocess) for the row's table. A real-time child runs
+// now, inside the parent's transaction and flow chain (its failure fails the parent's step); its calling user is the
+// parent's run-as user. A background child is a Ready job staged in the parent's transaction, so it commits or rolls back
+// with the parent's writes, and queued once that transaction commits; it runs as the child definition's owner, as an
+// event-started job does. Local model: the refusal of a missing, inactive or non-child definition is not hosted-checked.
+async function startChildWorkflow(api, config, run, context, { workflowId, table, id }) {
+  const { store } = api;
+  const definition = workflowRow(store, workflowId);
+  if (
+    !definition ||
+    Number(definition.type) !== TYPE.definition ||
+    Number(definition.category) !== CATEGORY_WORKFLOW ||
+    Number(definition.statecode) !== STATE_ACTIVATED ||
+    !definition.subprocess
+  )
+    throw failure(`StartChildWorkflow: workflow ${workflowId} is not an activated child workflow.`);
+  const mapping = store.resolveMapping(table);
+  if (String(definition.primaryentity ?? '').toLowerCase() !== mapping.logicalName)
+    throw failure(`StartChildWorkflow: workflow ${workflowId} does not run on ${mapping.logicalName} rows.`);
+  const row = storedRowOf(store, mapping, bare(id));
+  if (!row) throw failure(`StartChildWorkflow: ${mapping.logicalName}(${bare(id)}) does not exist.`);
+  if (Number(definition.mode) === 1) {
+    await runClassic(api, config, {
+      row: definition,
+      target: { logicalName: mapping.logicalName, id: bare(id), row },
+      caller: run.caller,
+      user: context.user,
+      inputs: {},
+      regarding: { logicalName: mapping.logicalName, id: bare(id) },
+      realtime: true,
+      ...(run.realtime && run.portal ? { portal: run.portal } : {}),
+      ...(run.realtime && run.portalCall ? { portalCall: run.portalCall } : {}),
+    });
+    return { queued: false };
+  }
+  const callerId = definitionOwnerId(store, definition);
+  const activation = activationOf(store, definition.workflowid);
+  const systemUser = idOf(store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM')?.systemuserid);
+  const start = stageCommittedJobs(store, {
+    kind: JOB_KIND,
+    entries: [
+      {
+        definitionId: bare(definition.workflowid),
+        callerId,
+        chain: store.flowChain ?? null,
+        event: { entity: mapping.logicalName, row: structuredClone(row), operation: 'execute' },
+        columns: {
+          name: definition.name,
+          operationtype: JOB_TYPE,
+          regardingobjectid: lookup(mapping.logicalName, bare(id)),
+          primaryentitytype: mapping.logicalName,
+          workflowactivationid: activation ? lookup('workflow', activation.workflowid) : null,
+          ...ownerColumns(store, { id: callerId, logical_name: 'systemuser' }),
+          ...(systemUser ? { createdby: lookup('systemuser', systemUser) } : {}),
+        },
+      },
+    ],
+  });
+  if (store.inTransaction()) store.onCommit(start);
+  else start();
+  return { queued: true };
 }
 
 // ---- Waiting runs (Learn "Configure workflow stages and steps": a wait condition pauses a background workflow until its

@@ -594,7 +594,8 @@ test('json writes request values verbatim and serialises other values like the l
     await render('[{{ s | json }}]|[{{ e | json }}]|[{{ q | json }}]', { s: ' \r\n\t', e: '', q: ' a"b ' }),
     '[""]|[""]|["a"b"]',
   );
-  // Booleans, numbers, nil, arrays, hashes and dates keep the Json.NET-style serialisation.
+  // Booleans, numbers, nil, arrays and hashes keep the Json.NET-style serialisation; a DateTime input writes its plain
+  // output (observed hosted: liquid-json-datetime.test.mjs), one inside a hash stays an ISO date.
   assert.equal(
     await render('{{ t | json }}|{{ f | json }}|{{ nil | json }}|{{ 1.5 | json }}', { t: true, f: false }),
     'true|false|null|1.5',
@@ -602,10 +603,10 @@ test('json writes request values verbatim and serialises other values like the l
   assert.equal(
     await render('{{ list | json }}|{{ hash | json }}|{{ d | json }}', {
       list: [1, 'a', null],
-      hash: { a: 1, b: [true] },
+      hash: { a: 1, b: [true], d: new Date(Date.UTC(2024, 4, 7, 7, 20, 46)) },
       d: new Date(Date.UTC(2024, 4, 7, 7, 20, 46)),
     }),
-    '[1,"a",null]|{"a":1,"b":[true]}|"2024-05-07T07:20:46Z"',
+    '[1,"a",null]|{"a":1,"b":[true],"d":"2024-05-07T07:20:46Z"}|5/7/2024 7:20:46 AM',
   );
   const loop = { name: 'x' };
   loop.self = loop;

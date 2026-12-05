@@ -9,11 +9,14 @@
 //   ActivityReference of Microsoft.Crm.Workflow.Activities:
 //     ConditionSequence (Wait False): its ConditionBranch children are an if / else-if / default chain, the first branch
 //       whose condition holds runs and the later ones are skipped
-//     ConditionBranch (Condition [var], [True] or [False]; Then and Else Composite or x:Null), Composite
+//     ConditionBranch (Condition [var], [True], [False] or the XAML literal True or False; Then and Else Composite or
+//       x:Null), Composite
 //     EvaluateExpression: CreateCrmType with a WorkflowPropertyType literal (Boolean, DateTime, Decimal, Float, Integer,
 //       EntityReference, Money, OptionSetValue, Guid, String, or the type alone for null), SelectFirstNonNull of variables
 //     EvaluateCondition: Equal, NotEqual, Null, NotNull, GreaterThan, GreaterEqual, LessThan, LessEqual, BeginsWith,
-//       DoesNotBeginWith, EndsWith, DoesNotEndWith, Contains, DoesNotContain
+//       DoesNotBeginWith, EndsWith, DoesNotEndWith, Contains, DoesNotContain, In and NotIn (the designer's "equals one
+//       of" / "does not equal any of" over its listed values; Learn ConditionOperator: "The value exists in a list of
+//       values" / "is not matched to a value in ... a list"; an empty operand matches no listed value, as for NotEqual)
 //     EvaluateLogicalCondition And / Or, ConvertCrmXrmTypes
 //   GetEntityProperty / SetEntityProperty on InputEntities("primaryEntity"), InputEntities("related_<lookup>#<table>")
 //     (the N:1 row the primary row's lookup names, read once) or CreatedEntities("<key>")
@@ -22,6 +25,9 @@
 //   UpdateEntity and CreateEntity of a CreatedEntities entity (the attributes SetEntityProperty set), SetState with literal
 //     State and Status OptionSetValues, TerminateWorkflow with InvalidPluginExecutionException(OperationStatus.Succeeded or
 //     Canceled, <variable>) as Stop workflow with its status and message
+//   StartChildWorkflow with a literal WorkflowId, an entity's Id and the designer's empty InputParameters dictionary: the
+//     host starts the child on that row (Learn "Create real-time workflows": a real-time child is part of the parent's
+//     transaction; a background child is queued and runs in its own transaction)
 //   Waits (Learn "Configure workflow stages and steps": Wait conditions, Parallel wait branch; SDK Postpone):
 //     ConditionSequence Wait True: its branches are wait branches; the first whose condition holds runs, and when none
 //       holds the run suspends until a later change of the record makes one hold (each later write re-evaluates them)
@@ -71,6 +77,8 @@ const REASON = /^\[(?:DirectCast\(([A-Za-z_]\w{0,127}), System\.String\)|([A-Za-
 // A designer step: its DisplayName is <kind>Step<number>, optionally followed by ": <label>". Logs name it Step_<number>.
 const STEP_NAME = /^([A-Za-z]{1,64}Step)(\d{1,6})(?::[\s\S]*)?$/;
 const MAX_DEFAULT = 4000;
+const CHILD_PARAMETERS_TYPE = /^(?:\w+:)?Dictionary\(x:String, x:Object\)$/;
+const CHILD_PARAMETERS_DEFAULT = '[New Dictionary(Of System.String, System.Object)]';
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]{5,16}(?:Z|[+-]\d{2}:\d{2})$/;
 const RELATED = /^related_([a-z0-9_]{1,128})#([a-z0-9_]{1,128})$/i;
@@ -90,6 +98,8 @@ const CONDITIONS = new Set([
   'DoesNotEndWith',
   'Contains',
   'DoesNotContain',
+  'In',
+  'NotIn',
 ]);
 const TYPES = new Map([
   ['x:String', 'string'],
@@ -162,6 +172,14 @@ function operandOf(text, where) {
   if (value === '[False]') return { literal: false };
   if (value === '[Nothing]' || value === '{x:Null}') return { literal: null };
   return { variable: variableName(value, where) };
+}
+
+// A branch condition is an InArgument<Boolean>: besides an operand, its text may be a XAML Boolean literal (the designer's
+// default branch, "Otherwise", writes the bare True).
+function branchConditionOf(text, where) {
+  const value = String(text ?? '').trim();
+  if (value === 'True' || value === 'False') return { literal: value === 'True' };
+  return operandOf(value, where);
 }
 
 function entityRefOf(text, where, { id = false } = {}) {
@@ -379,6 +397,8 @@ function defaultOf(item, name) {
   if (['x:Int32', 'x:Int64', 'x:Decimal', 'x:Double'].includes(type)) return numberOf(fallback, `Variable ${name}`);
   // The designer's Timeout wait starts its last-execution variable at DateTime.MinValue (summary-F6 DATA-04c2).
   if (fallback === '[System.DateTime.MinValue]') return DATE_MIN_VALUE;
+  // The designer's Start child workflow step declares its (always empty) input-parameter dictionary this way.
+  if (CHILD_PARAMETERS_TYPE.test(String(type ?? '')) && fallback === CHILD_PARAMETERS_DEFAULT) return {};
   if (/^\[.*\]$/s.test(fallback)) unsupported(`The default of workflow variable ${name} is an expression.`);
   return fallback;
 }
@@ -479,7 +499,7 @@ const REFERENCES = new Map([
       const parts = referenceParts(node, label, ['Condition'], ['Then', 'Else', 'Description']);
       return {
         kind: 'branch',
-        condition: operandOf(argumentText(parts.args.get('Condition')), `${label} Condition`),
+        condition: branchConditionOf(argumentText(parts.args.get('Condition')), `${label} Condition`),
         then: compileBranchBody(parts.props.get('Then'), depth), // NOSONAR: `then` is a domain property, not a thenable
         else: compileBranchBody(parts.props.get('Else'), depth),
       };
@@ -766,6 +786,23 @@ function compilePostpone(node) {
   };
 }
 
+// Start child workflow (SDK Microsoft.Xrm.Sdk.Workflow.Activities.StartChildWorkflow): the designer's form names the child
+// definition by a literal GUID, the row by an entity's Id and passes its empty input-parameter dictionary variable.
+function compileStartChild(node) {
+  checkAttributes(node, ['EntityId', 'EntityName', 'InputParameters', 'WorkflowId']);
+  checkChildren(node, []);
+  const workflowId = GUID.exec(String(attrOf(node, 'WorkflowId') ?? '').trim())?.[1];
+  if (!workflowId) unsupported('StartChildWorkflow WorkflowId is not a literal workflow id.');
+  const parameters = attrOf(node, 'InputParameters');
+  if (parameters !== undefined) variableName(parameters, 'StartChildWorkflow InputParameters');
+  return {
+    kind: 'child',
+    workflowId: workflowId.toLowerCase(),
+    entity: entityRefOf(attrOf(node, 'EntityId'), 'StartChildWorkflow EntityId', { id: true }),
+    table: tableOf(node, 'StartChildWorkflow'),
+  };
+}
+
 const ACTIVITIES = new Map([
   ['Sequence', compileSequence],
   ['ActivityReference', compileActivityReference],
@@ -778,6 +815,7 @@ const ACTIVITIES = new Map([
   ['TerminateWorkflow', compileTerminate],
   ['Persist', () => null],
   ['Postpone', compilePostpone],
+  ['StartChildWorkflow', compileStartChild],
 ]);
 
 // The designer step a node is ({ name, number } from its DisplayName), or null. A Composite repeats its branch's name.
@@ -1014,6 +1052,8 @@ const ordered = (left, right, test) => {
 const CONDITION_TESTS = new Map([
   ['Equal', (operand, values) => values.some((value) => same(operand, value))],
   ['NotEqual', (operand, values) => !values.some((value) => same(operand, value))],
+  ['In', (operand, values) => values.some((value) => same(operand, value))],
+  ['NotIn', (operand, values) => !values.some((value) => same(operand, value))],
   ['Null', (operand) => empty(operand)],
   ['NotNull', (operand) => !empty(operand)],
   ['GreaterThan', (operand, [value]) => ordered(operand, value, (a, b) => a > b)],
@@ -1084,6 +1124,19 @@ async function runState(state, step) {
   const row = await state.host.update(step.table, entity.id, { statecode: step.state, statuscode: step.status });
   refresh(state, step.table, entity.id, row);
   state.host.trace(`SetState: ${step.table}(${entity.id}) to state ${step.state}, status ${step.status}.`);
+}
+
+// The host starts the child (dataverse-workflows.mjs: a real-time child runs inside this run's transaction, a background
+// child is queued once it commits); a parent without that host capability fails at the step.
+async function runChild(state, step) {
+  const entity = await resolveEntity(state, step.entity);
+  if (!entity?.id) fail(`StartChildWorkflow has no ${step.table} row id.`);
+  checkTable(entity, step.table, 'StartChildWorkflow');
+  if (typeof state.host.startChild !== 'function') fail('StartChildWorkflow: this host cannot start a child workflow.');
+  const outcome = await state.host.startChild({ workflowId: step.workflowId, table: step.table, id: entity.id });
+  state.host.trace(
+    `StartChildWorkflow: ${outcome?.queued ? 'queued' : 'ran'} workflow ${step.workflowId} on ${step.table}(${entity.id}).`,
+  );
 }
 
 async function runAssign(state, step) {
@@ -1269,6 +1322,7 @@ const STEPS = new Map([
   ['update', runWrite],
   ['create', runWrite],
   ['state', runState],
+  ['child', runChild],
   [
     'expression',
     (state, step) => {

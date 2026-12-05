@@ -443,17 +443,30 @@ test('collection reads return row versions, primary keys, lookup properties and 
   );
 });
 
-test('select-less collection reads are refused; select-less record reads return the allow-listed columns', async () => {
+// @test-kind unproven+observation: local model of the listed-column projection; the context URLs restate hosted Power Pages captures (2026-12-05, each read captured two or more times) that answered a select-less collection read with #<set>(<listed columns>) and a select-less keyed read with #<set>(<listed columns>)/$entity
+test('select-less collection and record reads return the allow-listed columns', async () => {
   const { json } = shared;
+  // TO RE-VERIFY: a select-less collection read served with the listed columns was observed on ONE hosted Power Pages
+  // environment (2026-12-05) and contradicts Microsoft Learn (power-pages/configure/read-operations); re-capture it on
+  // another live environment (mirage/docs/dataverse-parity.md, "Select-less portal Web API reads").
   const collection = await json('/_api/contacts');
-  assert.equal(collection.status, 403);
-  assert.deepEqual(collection.body.error, {
-    code: '90040101',
-    message: 'Attribute secretnote in table contact is not enabled for Web Api.',
-  });
+  assert.equal(collection.status, 200);
+  assert.match(
+    collection.body['@odata.context'],
+    /#contacts\(fullname,_parentcustomerid_value,birthdate,emailaddress1\)$/,
+  );
+  assert.ok(collection.body.value.length > 0);
+  for (const row of collection.body.value)
+    assert.deepEqual(
+      Object.keys(row)
+        .filter((key) => !key.includes('@'))
+        .sort(),
+      ['_parentcustomerid_value', 'birthdate', 'contactid', 'emailaddress1', 'fullname'],
+      'columns outside Webapi/<table>/fields never leave the server',
+    );
   const { body, url } = await json(`/_api/contacts(${G(13)})`);
   assert.deepEqual(body, {
-    '@odata.context': `${url}/_api/$metadata#contacts/$entity`,
+    '@odata.context': `${url}/_api/$metadata#contacts(fullname,_parentcustomerid_value,birthdate,emailaddress1)/$entity`,
     '@odata.etag': body['@odata.etag'],
     contactid: G(13),
     fullname: 'Cy Young',
@@ -501,7 +514,6 @@ test('$filter grammar: logical, string, lambda and Dataverse functions; unknown 
     '/_api/accounts?$select=nosuchcolumn',
     '/_api/accounts?$select=name&$orderby=nosuchcolumn',
     '/_api/accounts?$select=name&$filter=nosuchcolumn%20eq%201',
-    '/_api/accounts?$select=primarycontactid',
     '/_api/accounts?$select=name&$expand=accountnumber($select=name)',
     `/_api/accounts?$select=name&$filter=${encodeURIComponent("accountnumber/name eq 'x'")}`,
     `/_api/accounts?$select=name&$filter=${encodeURIComponent('name eq')}`,
@@ -515,6 +527,16 @@ test('$filter grammar: logical, string, lambda and Dataverse functions; unknown 
       route,
     );
   }
+  // A lookup's logical name in $select is dropped; alone it reads as All Columns (observation restated in
+  // query-engine-regressions.test.mjs).
+  const lookupOnly = await json('/_api/accounts?$select=primarycontactid');
+  assert.deepEqual(lookupOnly.body.error, {
+    code: '90040101',
+    message: 'Attribute All Columns in table account is not enabled for Web Api.',
+  });
+  const lookupBeside = await json('/_api/accounts?$select=name,primarycontactid&$orderby=name');
+  assert.equal(lookupBeside.status, 200);
+  assert.ok(lookupBeside.body.value.every((row) => !('_primarycontactid_value' in row)));
   const disallowed = await json(
     `/_api/contacts?$select=fullname&$filter=${encodeURIComponent("secretnote eq 'hidden'")}`,
   );
@@ -832,7 +854,7 @@ test('observed webApiInnerError all-errors adds innererror to every error envelo
     innererror: { code: '9004010C', message: notEnabled, type: 'ResourceDoesNotExists' },
   });
   const column = 'Attribute secretnote in table contact is not enabled for Web Api.';
-  assert.deepEqual((await json('/_api/contacts?$top=1')).body.error, {
+  assert.deepEqual((await json('/_api/contacts?$select=secretnote&$top=1')).body.error, {
     code: '90040101',
     message: column,
     innererror: { code: '90040101', message: column, type: 'AttributePermissionIsMissing' },
@@ -902,7 +924,7 @@ const anonymousState = (permissions) => {
   return state;
 };
 
-test('the table permission check precedes the select requirement of a collection read', async (t) => {
+test('the table permission check precedes the select-less projection of a collection read', async (t) => {
   const denied = await start(t, { state: anonymousState([]) });
   const select = await denied.json('/_api/contacts?$top=1');
   assert.equal(select.status, 403);
@@ -915,10 +937,16 @@ test('the table permission check precedes the select requirement of a collection
       { id: 'public-contacts', entity: 'contact', scope: 'global', roles: ['Anonymous Users'], operations: ['read'] },
     ]),
   });
-  assert.deepEqual((await granted.json('/_api/contacts?$top=1')).body.error, {
+  assert.deepEqual((await granted.json('/_api/contacts?$select=secretnote&$top=1')).body.error, {
     code: '90040101',
     message: 'Attribute secretnote in table contact is not enabled for Web Api.',
   });
+  // TO RE-VERIFY: a select-less collection read served with the listed columns was observed on ONE hosted Power Pages
+  // environment (2026-12-05) and contradicts Microsoft Learn (power-pages/configure/read-operations); re-capture it on
+  // another live environment (mirage/docs/dataverse-parity.md, "Select-less portal Web API reads").
+  const selectLess = await granted.json('/_api/contacts?$top=1');
+  assert.equal(selectLess.status, 200);
+  for (const row of selectLess.body.value) assert.equal(Object.hasOwn(row, 'secretnote'), false);
 });
 
 test("Web API responses carry the site's HTTP/* headers and X-Content-Type-Options nosniff", async (t) => {

@@ -62,7 +62,7 @@ export const CONFIGURATION_ERROR_CODES = new Set([
  * @typedef {object} SiteConfig
  * @property {string} source
  * @property {string} [defaultEnv]
- * @property {Record<string, {url: string, baseline?: string, scope?: string, startPath?: string, caution?: boolean}>} environments
+ * @property {Record<string, {url: string, baseline?: string, scope?: string, startPath?: string, caution?: boolean, deploymentProfile?: string}>} environments
  * @property {string} startPath
  * @property {{enabled: boolean, exclude: string[]}} webFiles
  * @property {{enabled: boolean, kinds: string[], minSimilarity: number, injectMissingPageBlocks: boolean}} inline
@@ -659,6 +659,8 @@ function resolveConfig(catalogue, opts, { initial = true, validSources = new Set
     site: resolvedSite,
     // a real system with real users' data: the summary and the dev panel say so
     caution: Boolean(env.caution),
+    /** the export's Pages deployment profile this environment is uploaded with (live inspection baseline), or null */
+    environmentDeploymentProfile: env.deploymentProfile ?? null,
     browser,
     agent: { enabled: s.PAQVILO_AGENT ? bool(s.PAQVILO_AGENT, 'PAQVILO_AGENT') : root.agent.enabled },
     liveReload: s.PAQVILO_LIVE_RELOAD ? bool(s.PAQVILO_LIVE_RELOAD, 'PAQVILO_LIVE_RELOAD') : root.liveReload,

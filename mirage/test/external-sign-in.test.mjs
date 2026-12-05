@@ -1416,3 +1416,23 @@ test('the sign-in forms accept the admin token as their anti-forgery field only 
   assert.match((await external(undefined, 'admin-token')).body, /anti-forgery token is missing or invalid/);
   assert.match((await invitation(undefined, 'admin-token')).body, /anti-forgery token is missing or invalid/);
 });
+
+// @test-kind observation: a hosted Power Pages site without a Login or Sign In site marker answered an anonymous GET /SignIn (2026-12-05) with its Account/SignIn/PageCopy content snippet value, byte for byte, as the sign-in page's page copy
+test('the sign-in page copy is the Account/SignIn/PageCopy content snippet when no sign-in site marker page exists', async (t) => {
+  const copy = '<p id="sign-in-copy">Use your <b>work</b> account.</p>';
+  const { app } = await simulator(t, LOCAL_PROVIDER, initialState(), {
+    files: {
+      'content-snippets/SignInCopy.contentsnippet.yml':
+        'adx_contentsnippetid: sign-in-copy\nadx_name: Account/SignIn/PageCopy\nadx_type: 756150001',
+      'content-snippets/SignInCopy.contentsnippet.value.html': copy,
+    },
+  });
+  const html = await (await client(app).request('/SignIn')).text();
+  assert.ok(
+    html.includes(
+      `<div class="xrm-editable-html xrm-attribute page-copy"><div class="xrm-attribute-value">${copy}</div></div>`,
+    ),
+    'the snippet value fills the page copy',
+  );
+  assert.ok(html.indexOf('id="sign-in-copy"') < html.indexOf('id="external-login-heading"'));
+});

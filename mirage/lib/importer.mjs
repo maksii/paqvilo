@@ -778,6 +778,22 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
         const fields = Object.keys(patch).filter((k) => !k.endsWith('id'));
         record._originalName ??= record.name;
         Object.assign(record, patch);
+        // A JSON profile (Mirage only) may supply the content of a web file the export holds without it: `filecontent`
+        // names a file below the profile's folder, for bytes captured from the environment that serves them.
+        if (kind === 'webfile' && Object.hasOwn(patch, 'filecontent')) {
+          if (!/\.json$/i.test(profile) || typeof patch.filecontent !== 'string' || !patch.filecontent)
+            throw new Error(
+              `Deployment profile '${profileName}' web file filecontent needs a JSON profile and a file path`,
+            );
+          const root = await fs.realpath(path.dirname(selectedProfileFile));
+          const supplied = await containedFile(root, path.resolve(root, patch.filecontent));
+          if (!supplied)
+            throw new Error(
+              `Deployment profile '${profileName}' web file ${targetId} filecontent ${patch.filecontent} is not a file below the profile's folder`,
+            );
+          delete record.filecontent;
+          record._suppliedFile = { file: supplied, root };
+        }
         record.name = field(record, 'name', record.name);
         record._profileFields = {
           ...record._profileFields,
@@ -988,6 +1004,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
   const webFileRecords = byKind('webfile');
   // Attachment lookups are independent; resolve them concurrently, then keep record order.
   const attachments = await mapLimit(webFileRecords, IO_CONCURRENCY, async (r) => {
+    if (r._suppliedFile) return r._suppliedFile.file;
     if (enhanced)
       return r._attachment?.name
         ? containedFile(sourceDir, path.join(path.dirname(r._file), 'filecontent', r._attachment.name))
@@ -1017,6 +1034,8 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
       name: r.name,
       url: `${parent.replace(/\/$/, '')}/${partial}`,
       file,
+      // The folder a profile-supplied file is served from instead of the export (see the deployment profile loop).
+      ...(r._suppliedFile ? { root: r._suppliedFile.root } : {}),
       mimeType: field(r, 'mimetype', r._attachment?.mimeType ?? null),
       metadata: r,
     });
@@ -1032,6 +1051,24 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     rewriteUrl: field(r, 'rewriteurl'),
     metadata: r,
   }));
+  // A page bound to an inactive page template (statecode 1) is not found on the hosted site, signed in and anonymous
+  // (hosted capture 2026-12-05): its URL answers the site's 404 page (pageTemplateInactive).
+  const inactivePageTemplates = records
+    .filter((r) => r.kind === 'pagetemplate' && r.id && !active(r))
+    .map((r) => ({ id: id(r.id), name: r.name ?? null }));
+  for (const template of inactivePageTemplates)
+    for (const page of pages)
+      for (const copy of [page, ...Object.values(page.translations ?? {})])
+        if (copy.pageTemplateId === template.id) {
+          diagnostics.push({
+            code: 'PAGE_TEMPLATE_INACTIVE',
+            pageId: page.id,
+            pageTemplateId: template.id,
+            pageTemplate: template.name,
+            message: `Page '${page.name}' (${page.url}) uses the inactive page template '${template.name ?? template.id}'; its URL answers the Page Not Found page.`,
+          });
+          break;
+        }
   const links = byKind('weblink')
     .map((r) => ({
       id: r.id,
@@ -1379,6 +1416,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     settingEnvironmentVariables,
     webFiles,
     pageTemplates,
+    inactivePageTemplates,
     weblinks,
     weblinkSets,
     sitemarkers,
@@ -1457,6 +1495,12 @@ export function effectiveSnippetRecords(records, languageId, defaultLanguageId) 
   });
   Object.defineProperty(winners, 'records', { value: () => [...new Set(exact.values())] });
   return winners;
+}
+
+/** Whether a page (or its language copy) is bound to an inactive page template: such a page is not found. */
+export function pageTemplateInactive(portal, page) {
+  const templateId = page?.pageTemplateId;
+  return Boolean(templateId) && (portal?.inactivePageTemplates ?? []).some((template) => template.id === templateId);
 }
 
 /** Explicit page-template choices select the active source even when both references exist. */

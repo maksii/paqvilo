@@ -753,10 +753,17 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
     const parentMapping = mappingOf.get(parent);
     const lm = mappingOf.get(link);
     if (children(link, 'all-attributes').length) continue;
+    // A self-referential N:N joins the same table from either intersect column, so its intersect is entered from
+    // either side (the far column then leads back to the table).
+    const far = (rel) => {
+      if (rel.intersect.from === link.attrs.from) return rel.intersect.to;
+      if (rel.intersect.to === link.attrs.from && rel.entity === parentMapping?.logicalName) return rel.intersect.from;
+      return null;
+    };
     const relation = Object.values(relationshipsFor(parentMapping)).find(
       (rel) =>
         rel.intersect?.entity === lm.logicalName &&
-        rel.intersect.from === link.attrs.from &&
+        far(rel) != null &&
         rel.from === link.attrs.to &&
         children(link, 'attribute').every(
           (attribute) =>
@@ -765,8 +772,7 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
             !attribute.attrs.groupby,
         ) &&
         children(link, 'link-entity').every(
-          (target) =>
-            target.attrs.name === rel.entity && target.attrs.from === rel.to && target.attrs.to === rel.intersect.to,
+          (target) => target.attrs.name === rel.entity && target.attrs.from === rel.to && target.attrs.to === far(rel),
         ),
     );
     if (relation)
@@ -1062,18 +1068,19 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       now,
       table: mappingOf.get(targetNode).logicalName,
     });
+    // Dataverse answers a literal `ne` on a text column, a lookup or a lookup's name column with the rows whose column
+    // is null as well (measured with FetchXML against its Web API and through the portal Web API).
     if (
-      ctx.canMatchExplicitNullText &&
+      ctx.canMatchStoredNull &&
       ['ne', 'neq'].includes(condition.attrs.operator) &&
-      fieldKind(columnDefinition) === 'string'
+      ['string', 'lookup'].includes(fieldKind(columnDefinition))
     )
       return (item) => {
         const row = targetAlias == null ? item.base : item.aliases[targetAlias];
         const value = read(item);
+        // A declared column a stored row never received is null in Dataverse (no unset state), as one nulled explicitly.
         return (
-          (value === null &&
-            own(row, attribute) &&
-            ctx.canMatchExplicitNullText(mappingOf.get(targetNode), row, attribute)) ||
+          (value == null && row != null && ctx.canMatchStoredNull(mappingOf.get(targetNode), row, attribute)) ||
           predicate(value)
         );
       };

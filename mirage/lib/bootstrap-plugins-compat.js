@@ -20,13 +20,16 @@
   // Per-element plugin state, as Bootstrap's $(element).data("bs.<plugin>") instances.
   const instances = new WeakMap();
   const instance = (element, name) => instances.get(element)?.[name];
+  // The plugins this adapter installed, per jQuery copy: its data API keeps calling them after a later script
+  // replaces $.fn.<plugin>, as Bootstrap 3.4.1 data API handlers call their own closure-captured Plugin.
+  const ownPlugins = new WeakMap();
   const create = (element, name, value, $ = globalThis.jQuery) => {
     let all = instances.get(element);
     if (!all) {
       all = {};
       instances.set(element, all);
     }
-    const Constructor = $.fn[name]?.Constructor;
+    const Constructor = (ownPlugins.get($)?.[name] ?? $.fn[name])?.Constructor;
     if (Constructor) Object.setPrototypeOf(value, Constructor.prototype);
     value.$element = $(element);
     $(element).data('bs.' + name, value);
@@ -204,6 +207,8 @@
       const $ = state.$element.constructor;
       if (event(element, 'show.bs.modal', { relatedTarget }, $).isDefaultPrevented() || state.shown) return;
       state.shown = true;
+      // Shown again during its fade-out: the pending hidden announcement is dropped and the modal stays shown.
+      clearTimeout(state.hiddenTimer);
       const bs5 = element.hasAttribute('data-bs-backdrop') || element.hasAttribute('data-bs-toggle'); // NOSONAR: actual attributes exclude inherited dataset values
       // Bootstrap 5 hides the page scrollbar and pads the body by its width (overflow: hidden; padding-right: 15px).
       const scrollbar = window.innerWidth - document.documentElement.clientWidth;
@@ -240,7 +245,13 @@
       element.addEventListener('click', state.click);
       element.addEventListener('keydown', state.keydown);
       element.focus?.();
-      event(element, 'shown.bs.modal', { relatedTarget }, $);
+      // A fading modal announces shown after its transition (Bootstrap emulates 300 ms), so a handler bound
+      // right after the show call still receives it; a modal without .fade announces it at once.
+      if (!element.classList.contains('fade')) return void event(element, 'shown.bs.modal', { relatedTarget }, $);
+      clearTimeout(state.shownTimer);
+      state.shownTimer = setTimeout(() => {
+        if (state.shown) event(element, 'shown.bs.modal', { relatedTarget }, $);
+      }, 300);
     },
     hide(element) {
       const state = instance(element, 'modal');
@@ -264,7 +275,14 @@
         document.body.style.removeProperty('padding-right');
         if (!document.body.getAttribute('style')) document.body.removeAttribute('style');
       }
-      event(element, 'hidden.bs.modal', undefined, $);
+      // As shown above: a fading modal announces hidden after its transition (Bootstrap 3.4.1 hideModal runs from
+      // bsTransitionEnd), so code right after the hide call still sees the state a hidden handler resets; a modal
+      // without .fade announces it at once. The local adapter removes the dialog, backdrop and modal-open at once.
+      if (!element.classList.contains('fade')) return void event(element, 'hidden.bs.modal', undefined, $);
+      clearTimeout(state.hiddenTimer);
+      state.hiddenTimer = setTimeout(() => {
+        if (!state.shown) event(element, 'hidden.bs.modal', undefined, $);
+      }, 300);
     },
     toggle(element, relatedTarget) {
       if (instance(element, 'modal')?.shown) modal.hide(element);
@@ -541,6 +559,8 @@
         return plugin;
       };
       $.fn[name] = plugin;
+      if (!ownPlugins.has($)) ownPlugins.set($, {});
+      ownPlugins.get($)[name] = plugin;
     }
     if ($.fn.popover?.__ppSimCompat) {
       $.fn.popover.Constructor.prototype.getPosition ??= function ($element) {
@@ -562,49 +582,65 @@
       };
     }
   };
-  compat.bootstrapPlugins = attach;
-  attach(globalThis.jQuery);
-  watchJQuery(compat, attach);
-  // The data API acts only for local plugins: a real Bootstrap owns its own handlers.
-  const local = (name) => Boolean(globalThis.jQuery?.fn?.[name]?.__ppSimCompat);
+  // Every jQuery copy the page installs gets the plugins and the data API handler.
+  const attachAll = ($) => {
+    attach($);
+    bindDataApi($);
+  };
+  compat.bootstrapPlugins = attachAll;
+  watchJQuery(compat, attachAll);
+  // The data API acts for the plugins this adapter installed. A real Bootstrap that replaced one later owns the markup
+  // of its own major version (Bootstrap 3 data-*, Bootstrap 5 data-bs-*), whose handlers it binds itself; the other
+  // markup stays with this adapter (Bootstrap 5 ignores data-toggle).
+  const BS5_MARKUP = '[data-bs-toggle],[data-bs-dismiss]';
+  const local = (name, element) => {
+    const $ = globalThis.jQuery;
+    const current = $?.fn?.[name];
+    if (current?.__ppSimCompat) return true;
+    if (!ownPlugins.get($)?.[name]) return false;
+    const major = String(current?.Constructor?.VERSION ?? '').split('.')[0];
+    return major !== (element?.matches(BS5_MARKUP) ? '5' : '3');
+  };
+  // Calls this adapter's own plugin on an element, whatever $.fn.<name> is now.
+  const own = ($, name, element, ...args) => (ownPlugins.get($)?.[name] ?? $.fn[name]).apply($(element), args);
   function handleButtonCompatibilityClick(click, source, $) {
     const buttonToggle = source.closest('[data-toggle^="button"],[data-bs-toggle="button"]');
-    if (!buttonToggle || !local('button')) return false;
+    if (!buttonToggle || !local('button', buttonToggle)) return false;
     const button = source.closest('.btn') ?? buttonToggle;
-    $(button).button('toggle');
+    own($, 'button', button, 'toggle');
     if (!source.matches('input[type="radio"],input[type="checkbox"]')) click.preventDefault();
     return true;
   }
   function handleDropdownCompatibilityClick(click, source, $) {
     const menuToggle = source.closest(DROPDOWN_TOGGLES);
-    if (!menuToggle || !local('dropdown')) return false;
+    if (!menuToggle || !local('dropdown', menuToggle)) return false;
     click.preventDefault();
-    $(menuToggle).dropdown('toggle');
+    own($, 'dropdown', menuToggle, 'toggle');
     return true;
   }
   function handleDismissCompatibilityClick(click, source, $) {
     const dismiss = source.closest(`[data-bs-dismiss="modal"]:not(${MODAL_DISMISS_V3})`);
     if (dismiss) {
-      if (!local('modal')) return true;
+      if (!local('modal', dismiss)) return true;
       click.preventDefault();
       if (dismiss.matches('.disabled, :disabled, [disabled]:not([disabled="false"])')) return true;
       // Bootstrap 5's document handler accepts an explicit target, with the nearest modal as its fallback.
       const element = bootstrap5DismissTarget(dismiss);
-      if (element) $(element).modal('hide');
+      if (element) own($, 'modal', element, 'hide');
       return true;
     }
     const close = source.closest('[data-dismiss="alert"],[data-bs-dismiss="alert"]');
     if (!close) return false;
-    if (!local('alert')) return true;
+    if (!local('alert', close)) return true;
     click.preventDefault();
     const targets = targetsOf(close);
     for (const element of targets.length ? targets : [close.closest('.alert')].filter(Boolean))
-      $(element).alert('close');
+      own($, 'alert', element, 'close');
     return true;
   }
   function handleTabCompatibilityClick(click, toggle, $) {
     click.preventDefault();
-    $(toggle).tab('show');
+    own($, 'tab', toggle, 'show');
   }
   function handleCollapseCompatibilityClick(click, toggle) {
     if (
@@ -623,14 +659,20 @@
     const element = targetsOf(toggle)[0];
     if (!element) return;
     // A first open takes the target's and the trigger's options; later clicks toggle.
-    if (instance(element, 'modal')) $(element).modal('toggle', toggle);
-    else $(element).modal(dataOptions(toggle, ['backdrop', 'keyboard', 'show']), toggle);
+    if (instance(element, 'modal')) own($, 'modal', element, 'toggle', toggle);
+    else own($, 'modal', element, dataOptions(toggle, ['backdrop', 'keyboard', 'show']), toggle);
   }
+  // A page of a Bootstrap 5 site loads the platform's BootstrapV5 bundles and no Bootstrap 3 data API: data-toggle tabs,
+  // pills and collapses are inert there for native and jQuery-triggered clicks alike (hosted capture, Bootstrap 5.2.2).
+  // A Bootstrap 3 site page keeps the Bootstrap 3 data API, also when its own template loads a Bootstrap 5 bundle.
+  const V5_INERT_TOGGLES = new Set(['tab', 'pill', 'collapse']);
+  const platformBootstrap5 = () => Boolean(document.querySelector('script[src*=".BootstrapV5."]'));
   function handleToggleCompatibilityClick(click, source, $) {
     const toggle = source.closest('[data-toggle],[data-bs-toggle]');
     if (!toggle) return;
     const kind = toggle.getAttribute('data-toggle') || toggle.getAttribute('data-bs-toggle'); // NOSONAR: actual attributes exclude inherited dataset values
-    if (!local({ tab: 'tab', pill: 'tab', list: 'tab', collapse: 'collapse', modal: 'modal' }[kind])) return;
+    if (toggle.hasAttribute('data-toggle') && V5_INERT_TOGGLES.has(kind) && platformBootstrap5()) return; // NOSONAR: actual attributes exclude inherited dataset values
+    if (!local({ tab: 'tab', pill: 'tab', list: 'tab', collapse: 'collapse', modal: 'modal' }[kind], toggle)) return;
     if (['tab', 'pill', 'list'].includes(kind)) {
       handleTabCompatibilityClick(click, toggle, $);
       return;
@@ -653,7 +695,41 @@
     if (handleDismissCompatibilityClick(click, source, $)) return;
     handleToggleCompatibilityClick(click, source, $);
   };
-  document.addEventListener('click', handleCompatibilityClick);
+  // Bootstrap 3.4.1 binds its data API through jQuery on the document ($(document).on('click.bs.<plugin>.data-api',
+  // ...)), so a jQuery-triggered click reaches it too: $(link).click() runs only jQuery handlers and skips the native
+  // click of a link. One native click is handled once however many jQuery copies see it, and the native click jQuery
+  // dispatches after triggering a non-link element is not handled a second time.
+  const handledClicks = new WeakSet();
+  const boundCopies = new WeakSet();
+  let triggeredTarget = null;
+  const dataApiClick = (click) => {
+    const native = click.originalEvent;
+    if (native) {
+      if (handledClicks.has(native)) return;
+      handledClicks.add(native);
+      if (native.target === triggeredTarget) return;
+    } else {
+      const target = click.target;
+      // Bootstrap 5 binds data-bs-* natively: a triggered click reaches it only as the native click jQuery follows it
+      // with, which jQuery skips for a link (that native click is not dispatched to jQuery handlers, so it is handled
+      // here for other elements).
+      const element = target instanceof Element ? target : target?.parentElement;
+      const api = element?.closest('[data-toggle],[data-dismiss],[data-bs-toggle],[data-bs-dismiss]');
+      const bs5 = api && !api.hasAttribute('data-toggle') && !api.hasAttribute('data-dismiss'); // NOSONAR: actual attributes exclude inherited dataset values
+      if (bs5 && element.nodeName === 'A') return;
+      triggeredTarget = target;
+      queueMicrotask(() => {
+        if (triggeredTarget === target) triggeredTarget = null;
+      });
+    }
+    handleCompatibilityClick(click);
+  };
+  function bindDataApi($) {
+    if (typeof $?.fn?.jquery !== 'string' || boundCopies.has($)) return;
+    boundCopies.add($);
+    $(document).on('click.bs.data-api.paqvilo', dataApiClick);
+  }
+  attachAll(globalThis.jQuery);
   globalThis.__portalSimulation ||= {};
   globalThis.__portalSimulation.compatibility ||= {};
   globalThis.__portalSimulation.compatibility.bootstrapPluginsMode = 'local-compatibility';

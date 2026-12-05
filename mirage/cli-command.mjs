@@ -739,6 +739,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             solutionOrder: project?.solutionOrder ?? args['solution-order'],
             modelDriven: project?.modelDriven ?? profileMirage?.modelDriven,
             lcid: project?.lcid,
+            pluginAssemblyBuilds: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblyBuilds,
           });
           out(
             JSON.stringify(

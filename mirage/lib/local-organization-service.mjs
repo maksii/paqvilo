@@ -86,6 +86,12 @@ function validateGraphReference(key, value, values, { store, localIdentity, auth
     fail('Backend deep writes require an explicit security adapter.');
 }
 
+// Whether plain query options reach past the root table's own fields: an aggregate, or a navigation path.
+function beyondRootFields(options) {
+  const navigates = (name) => String(options[name] ?? '').includes('/');
+  return options.$apply || navigates('$filter') || navigates('$select') || navigates('$orderby');
+}
+
 function queryVirtualRecords({
   entity,
   logical,
@@ -559,23 +565,32 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     if (!grants.length) fail('Local backend profile denied read on ' + logical, 'LocalBackendPermissionDenied', 403);
     return grants;
   };
+  const requestsExpansion = (params) =>
+    params instanceof URLSearchParams ? params.has('$expand') : Boolean(params.$expand);
+  // Query parameters as a plain object, whichever form the caller passed.
+  const queryParameters = (params) => (params instanceof URLSearchParams ? Object.fromEntries(params) : params);
+  // The row filter of predicate-backed grants; a grant without a predicate admits every row (no filter).
+  const grantedRowFilter = (grants, parameters) => {
+    if (grants.some((g) => !g.predicate)) return undefined;
+    if (beyondRootFields(parameters))
+      fail(
+        'Predicate-backed queries support direct root fields only; navigation/aggregate needs a row-security adapter.',
+      );
+    return (row) => grants.some((g) => g.predicate(cloneStateData(row), 'read') === true);
+  };
+  // Column security projection of a plain collection answer, as the Web API applies it to each row.
+  const projectAnswerRows = (answer, logical, unmask) => {
+    if (!records || answer.sdkCollection || !Array.isArray(answer.value)) return;
+    const c = context();
+    for (const row of answer.value) records.projectInternal(c, logical, row, { unmask, single: false });
+  };
   const service = {
     get,
     query(entity, params = {}, { responseToken, sdkQuery, unmask = false } = {}) {
-      if (params instanceof URLSearchParams ? params.has('$expand') : params.$expand)
-        fail('Backend query expansion requires an explicit security adapter.');
+      if (requestsExpansion(params)) fail('Backend query expansion requires an explicit security adapter.');
+      const p = queryParameters(params);
       const logical = store.resolveMapping(entity).logicalName;
-      const grants = readGrants(logical);
-      const constrained = !grants.some((g) => !g.predicate);
-      const p = params instanceof URLSearchParams ? Object.fromEntries(params) : params;
-      const navigates = (name) => String(p[name] ?? '').includes('/');
-      if (constrained && (p.$apply || navigates('$filter') || navigates('$select') || navigates('$orderby')))
-        fail(
-          'Predicate-backed queries support direct root fields only; navigation/aggregate needs a row-security adapter.',
-        );
-      const allowed = constrained
-        ? (row) => grants.some((g) => g.predicate(cloneStateData(row), 'read') === true)
-        : undefined;
+      const allowed = grantedRowFilter(readGrants(logical), p);
       const virtualStatus = records?.virtualProviders?.status?.(logical);
       if (virtualStatus?.virtual && !virtualStatus.fallback)
         return queryVirtualRecords({
@@ -602,12 +617,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         bypassStepIds: requestOptions.bypassStepIds,
         bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
         backendRowFilter: allowed,
+        ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
         ...secured,
       });
-      if (records && !answer.sdkCollection && Array.isArray(answer.value)) {
-        const c = context();
-        for (const row of answer.value) records.projectInternal(c, logical, row, { unmask, single: false });
-      }
+      projectAnswerRows(answer, logical, unmask);
       return answer;
     },
     fetch(xml, { unmask = false, ...options } = {}) {
@@ -632,6 +645,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
           bypassStepIds: requestOptions.bypassStepIds,
           backendRowsFilter,
+          // Queried columns are checked against the organization schema, as the Dataverse Web API checks them.
+          ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
           ...secured,
         },
       );

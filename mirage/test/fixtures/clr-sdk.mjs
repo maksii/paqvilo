@@ -46,13 +46,16 @@ const dotnetInputs = () => (inputs ??= dotnetBuildInputs(TOOLCHAIN));
 // A framework assembly named without a path (System.ServiceModel.dll) is a .NET Framework reference: under .NET the
 // resolved reference set already holds it (or its facade), so only file references are passed on.
 const fileReference = (reference) => path.isAbsolute(reference) && fs.existsSync(reference);
-// Paqvilo's System.Web defines HttpUtility itself, so a build that references it leaves .NET's out.
+// Paqvilo's System.Web defines HttpUtility itself, so a build that references it leaves .NET's out. A file reference
+// replaces the resolved reference of the same file name (a fixture built against its own copy of a framework assembly).
 function compileInputs(references) {
-  const compat = references.some((file) => fileReference(file) && path.basename(file) === 'System.Web.dll');
+  const files = new Set(references.filter(fileReference).map((file) => path.basename(file).toLowerCase()));
   const all = dotnetInputs();
-  return compat
-    ? { ...all, compile: all.compile.filter((file) => path.basename(file) !== 'System.Web.HttpUtility.dll') }
-    : all;
+  const left = (file) => {
+    const name = path.basename(file).toLowerCase();
+    return !files.has(name) && !(files.has('system.web.dll') && name === 'system.web.httputility.dll');
+  };
+  return all.compile.every(left) ? all : { ...all, compile: all.compile.filter(left) };
 }
 
 /** Under .NET a fixture executable runs through dotnet: its runtime configuration and the package assemblies it may bind

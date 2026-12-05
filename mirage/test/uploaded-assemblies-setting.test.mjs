@@ -9,6 +9,7 @@ import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { disableSteps, pluginFixture, pluginId } from './plugin-fixture.mjs';
+import { buildAssembly } from './clr-assembly-fixture.mjs';
 
 const FOLDER = 'PluginAssemblies/Invented.WidgetRules';
 const exportedAssemblyXml = `<PluginAssembly PluginAssemblyId="{${pluginId(1)}}"><Name>Invented.WidgetRules</Name><Version>1.0.0.0</Version><IsolationMode>2</IsolationMode><SourceType>0</SourceType><FileName>/${FOLDER}/Invented.WidgetRules.dll</FileName><PluginTypes><PluginType PluginTypeId="{${pluginId(2)}}"><TypeName>Invented.WidgetRules.Validate</TypeName></PluginType></PluginTypes></PluginAssembly>`;
@@ -107,4 +108,34 @@ test('uploadedAssemblies placeholder applies on the Solution-only host too', { s
 
 test('uploadedAssemblies takes clr or placeholder only', async () => {
   await assert.rejects(createSimulator({ uploadedAssemblies: 'disabled', watch: false }), /uploadedAssemblies/);
+});
+
+// Preflight reads the export only, so an assembly image that declares the step's type stands in for compiled bytes.
+test('offline preflight reports the default mode the uploadedAssemblies setting chose', async (t) => {
+  const { preflight } = await import('../lib/capability-report.mjs');
+  const fixture = await pluginFixture(t);
+  await fixture.app.close();
+  await disableSteps(fixture.solution, 4, 11);
+  const folder = path.join(fixture.solution, FOLDER);
+  await fs.writeFile(path.join(folder, 'Invented.WidgetRules.xml'), exportedAssemblyXml);
+  await fs.writeFile(
+    path.join(folder, 'Invented.WidgetRules.dll'),
+    buildAssembly({
+      name: 'Invented.WidgetRules',
+      typeRefs: ['System.Object', 'Microsoft.Xrm.Sdk.IPlugin'],
+      typeDefs: [
+        { full: 'Invented.WidgetRules.Validate', base: 'System.Object', interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] },
+      ],
+    }),
+  );
+  const resolution = async (settings) =>
+    (await preflight({ sourceDir: fixture.portal, solutionRoots: [fixture.solution], ...settings })).requirements.find(
+      (item) => item.id === `plugin-step:${pluginId(3)}`,
+    ).resolution;
+  assert.deepEqual(await resolution({}), { by: null, mode: 'clr' });
+  assert.deepEqual(await resolution({ uploadedAssemblies: 'placeholder' }), {
+    by: null,
+    mode: 'placeholder',
+    modeSource: 'uploadedAssemblies',
+  });
 });

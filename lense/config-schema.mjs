@@ -238,6 +238,19 @@ function validateBrowser(browser) {
   if (browser.cdpUrl !== null) validateCdpUrl(browser.cdpUrl);
 }
 
+function validateEnvironment(env, at) {
+  keys(env, ['url', 'baseline', 'scope', 'startPath', 'caution', 'deploymentProfile'], at);
+  httpUrl(env.url, `${at}.url`);
+  if (env.caution !== undefined) boolean(env.caution, `${at}.caution`);
+  if (env.deploymentProfile !== undefined) {
+    string(env.deploymentProfile, `${at}.deploymentProfile`);
+    if (!/^[\w.-]+$/.test(env.deploymentProfile))
+      throw new Error(`${at}.deploymentProfile must name a deployment profile of the export (letters, digits, . _ -)`);
+  }
+  if (env.baseline !== undefined) string(env.baseline, `${at}.baseline`);
+  siteSettings({ scope: env.scope, startPath: env.startPath }, at);
+}
+
 function validateSites(sites) {
   object(sites ?? {}, 'sites');
   for (const [name, site] of Object.entries(sites ?? {})) {
@@ -249,12 +262,7 @@ function validateSites(sites) {
     object(site.environments ?? {}, `sites.${name}.environments`);
     for (const [envName, env] of Object.entries(site.environments ?? {})) {
       identifier(envName, 'environment name');
-      const at = `sites.${name}.environments.${envName}`;
-      keys(env, ['url', 'baseline', 'scope', 'startPath', 'caution'], at);
-      httpUrl(env.url, `${at}.url`);
-      if (env.caution !== undefined) boolean(env.caution, `${at}.caution`);
-      if (env.baseline !== undefined) string(env.baseline, `${at}.baseline`);
-      siteSettings({ scope: env.scope, startPath: env.startPath }, at);
+      validateEnvironment(env, `sites.${name}.environments.${envName}`);
     }
   }
 }

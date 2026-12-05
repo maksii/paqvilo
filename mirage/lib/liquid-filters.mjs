@@ -691,8 +691,12 @@ function htmlVoidSerialization(markup) {
 //   escaping: a capture holding only the line breaks DotLiquid20 whitespace control leaves renders
 //   "", a stored " " renders "", and a multi-line text keeps its inner double quotes, raw newlines
 //   and tabs (no backslash);
-// - other values are written like Json.NET defaults: nil as null, booleans and numbers as JSON, ISO
-//   dates, nested arrays and objects; a self-referencing graph raises Json.NET's loop error.
+// - a DateTime input is written as its plain output text, unquoted ("8/27/2025 12:00:00 AM", as
+//   `{{ value }}` writes it): a hosted web template's `"{{ row.<DateTime column> | json }}"` rendered that
+//   text inside its own quotes (signed in, en-US);
+// - other values are written like Json.NET defaults: nil as null, booleans and numbers as JSON, nested
+//   arrays and objects (a DateTime inside them as an ISO date, not observed hosted); a self-referencing
+//   graph raises Json.NET's loop error.
 // Json.NET also escapes NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR.
 const JSON_EXTRA_ESCAPES = new RegExp(`[${String.fromCodePoint(0x85, 0x2028, 0x2029)}]`, 'g');
 const jsonString = (text) =>
@@ -1529,6 +1533,7 @@ export function createFilters(host = {}) {
       return s == null ? null : webUrlEncode(s);
     },
     json(input) {
+      if (isDate(input)) return dateToNetString(input);
       if (typeof input !== 'string') return jsonSerialize(input, new Set());
       if (this?.encodedFilterSource) return input;
       return `"${input.trim()}"`;

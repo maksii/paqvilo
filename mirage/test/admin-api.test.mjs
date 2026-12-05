@@ -852,3 +852,51 @@ test('capture-shell without a persisted state directory answers 409 and live con
   assert.equal(connect.status, 400);
   assert.equal(connect.json.error.message, 'Use a loopback browser debugging endpoint.');
 });
+
+// A collection edit reads its body after taking its state snapshot. A record committed outside the admin queue in between
+// (an asynchronous plug-in job, a background SDK write) must not refuse the edit with StateConflict; the edit is applied
+// again to the latest state, as PATCH /_sim/api/config already is.
+test('collection PATCH keeps a record committed while its body was still arriving', async (t) => {
+  const { app, call } = await setup(t);
+  const rule = { id: 'invented-rule', entity: 'item', operations: ['create'], set: { name: 'Ruled' } };
+  assert.equal((await call('/__sim/api/plugins', 'POST', rule)).status, 201);
+  const { default: http } = await import('node:http');
+  const target = new URL('/__sim/api/plugins/invented-rule', app.url);
+  const body = JSON.stringify({ enabled: false });
+  const pending = new Promise((resolve, reject) => {
+    const req = http.request(
+      target,
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          'x-sim-csrf': app.csrf,
+        },
+      },
+      (res) => {
+        let text = '';
+        res.on('data', (chunk) => (text += chunk));
+        res.on('end', () => resolve({ status: res.statusCode, text }));
+      },
+    );
+    req.on('error', reject);
+    req.write(body.slice(0, 5));
+    setTimeout(async () => {
+      try {
+        await app.store.create('item', { itemid: 'committed-meanwhile', name: 'Background' }, { admin: true });
+        req.end(body.slice(5));
+      } catch (cause) {
+        reject(cause);
+      }
+    }, 300);
+  });
+  const response = await pending;
+  assert.equal(response.status, 200, response.text);
+  const state = app.store.snapshot();
+  assert.equal(state.plugins.find((p) => p.id === 'invented-rule').enabled, false);
+  assert.ok(
+    state.tables.item.some((row) => row.itemid === 'committed-meanwhile'),
+    'the meanwhile commit is kept',
+  );
+});

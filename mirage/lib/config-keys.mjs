@@ -416,6 +416,34 @@ export const MIRAGE_SETTINGS = Object.freeze({
     doc: 'clr (default) or placeholder: the default mode of a plug-in step whose type is in an uploaded assembly.',
     parse: choice(['clr', 'placeholder'], 'must be clr or placeholder'),
   },
+  // Trusted project content, as dataPacks are: a file <registered assembly name>.dll with the registered identity replaces
+  // the exported Solution assembly bytes at source import (solution-metadata.mjs attachSolutionAssemblyContent).
+  pluginAssemblyBuilds: {
+    scopes: ['catalogue', 'project'],
+    option: 'pluginAssemblyBuilds',
+    identity: true,
+    doc: 'Folder of locally built plug-in assemblies (<assembly name>.dll) that replace exported Solution assembly bytes.',
+    parse: (value, label, base) => {
+      if (value == null) return null;
+      text(value, label);
+      return base ? path.resolve(base, value) : value;
+    },
+    resolve: (value, { configDir }) => path.resolve(configDir, value),
+  },
+  // Trusted project content, as dataPacks are: every top-level *.dll joins each uploaded-assembly CLR runtime as an
+  // assembly the platform sandbox supplies (plugin-uploaded.mjs readSandboxAssemblies), read once per host start.
+  pluginSandboxAssemblies: {
+    scopes: ['catalogue', 'project'],
+    option: 'pluginSandboxAssemblies',
+    identity: true,
+    doc: 'Folder of assemblies the platform sandbox supplies to uploaded plug-in assemblies (for example a JSON library).',
+    parse: (value, label, base) => {
+      if (value == null) return null;
+      text(value, label);
+      return base ? path.resolve(base, value) : value;
+    },
+    resolve: (value, { configDir }) => path.resolve(configDir, value),
+  },
   dataverse: {
     scopes: ['catalogue', 'project'],
     option: 'dataverse',

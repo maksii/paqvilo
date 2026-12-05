@@ -263,6 +263,7 @@ test('multi-select choice: the PCF host, its configuration and the JSON value; t
   assert.equal(JSON.parse(/pcf-controlcontext="([^"]+)"/.exec(readOnly)[1].replace(/&quot;/g, '"')).IsDisabled, true);
 });
 
+// @test-kind unproven+observation: the read-only markup is a local model; the lookup name box of a hosted Bootstrap 3 read-only basic form with enabled cells (2026-12 capture, raw server markup) carried readonly="readonly" without the readonly class.
 test('read-only form: MakeControlsReadonly marks labels, validators, summary and controls; lists are disabled', async () => {
   const html = await render(100000002);
   assert.match(
@@ -301,11 +302,12 @@ test('read-only form: MakeControlsReadonly marks labels, validators, summary and
     bool,
     /class="aspNetDisabled form-control boolean-dropdown " onchange="setIsDirty\(this.id\);" disabled="disabled" readonly="readonly">/,
   );
-  // The lookup name box is readonly="readonly"; the server leaves the containers unfocusable
+  // The lookup name box is readonly="readonly" without the field-level "readonly" class (hosted Bootstrap 3
+  // read-only basic form, cells not disabled); the server leaves the containers unfocusable
   // (the app bundle adds their tabindex for read-only lookups and option sets).
   assert.match(
     html,
-    /<div class="control" data-logical-name="parentcustomerid"><div><input [^>]*class="text form-control lookup form-control {2}readonly" readonly="readonly"/,
+    /<div class="control" data-logical-name="parentcustomerid"><div><input [^>]*class="text form-control lookup form-control " readonly="readonly"/,
   );
   assert.match(
     html,
@@ -322,6 +324,20 @@ test('read-only form: MakeControlsReadonly marks labels, validators, summary and
   // No default button: no keypress handler, and an empty actions container.
   assert.doesNotMatch(html, /WebForm_FireDefaultButton/);
   assert.match(html, /<\/div><div class="actions"><\/div><\/div>/);
+});
+
+// @test-kind observation: a hosted Bootstrap 3 read-only basic form (2026-12 capture, raw server markup) rendered the name box of a lookup whose FormXml control is disabled="true" as class="text form-control lookup form-control " with readonly="readonly".
+test('read-only form: a lookup its FormXml disables keeps only the readonly attribute', async () => {
+  const original = fields.find((field) => field.name === 'parentcustomerid');
+  original.readOnly = true;
+  try {
+    const html = await render(100000002);
+    const nameBox = element(html, /<input [^>]*id="parentcustomerid_name"[^>]*>/);
+    assert.match(nameBox, / class="text form-control lookup form-control " readonly="readonly"/);
+    assert.doesNotMatch(nameBox, /class="[^"]*\breadonly\b/);
+  } finally {
+    delete original.readOnly;
+  }
 });
 
 test('field-level read-only option set in an edit form keeps every option, aria-disabled and its value field', async () => {

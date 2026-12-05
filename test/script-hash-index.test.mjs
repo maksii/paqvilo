@@ -35,9 +35,42 @@ test('a web file is indexed as the browser parses it: without its byte order mar
   assert.equal(entry.ref.text, undefined, 'the indexed ref carries no source text');
   assert.equal(sourceOffset(entry, 0), 1);
   assert.deepEqual(entry.lineStarts, [0, text.slice(1).indexOf('window')]);
-  assert.equal(index.byHash.size, 1);
+  // The file as served with its other line ending is the second (and only other) entry.
+  assert.equal(index.byHash.size, 2);
+  assert.ok(index.byHash.get(hash(text.slice(1).replace('\r\n', '\n'))));
   const styles = scriptHashIndex(indexOf(source('web-files/site.css', 'body{}')));
   assert.equal(styles.byHash.size, 0, 'only JavaScript web files are scripts');
+});
+
+test('a web file is also indexed with its other line ending, mapped line for line to the file on disk', () => {
+  // An LF checkout of a file the portal serves with CRLF (as uploaded), and the reverse.
+  const lf = 'const a = 1;\nfunction make() {\n  return document.createElement("i");\n}\n';
+  const crlf = lf.replaceAll('\n', '\r\n');
+  for (const [onDisk, served] of [
+    [lf, crlf],
+    [crlf, lf],
+  ]) {
+    const index = scriptHashIndex(indexOf(source('web-files/app.js', onDisk)));
+    const entry = index.byHash.get(hash(served));
+    assert.ok(entry, 'the served bytes are found');
+    assert.equal(entry.ref.ref, 'web-files/app.js');
+    assert.ok(index.byHash.get(hash(onDisk)), 'the file as on disk stays indexed');
+    // Every callsite offset of the served text lands on the same code in the file on disk.
+    for (const code of ['const a', 'function make', 'return document', 'createElement', '}'])
+      assert.equal(sourceOffset(entry, served.indexOf(code)), onDisk.indexOf(code), code);
+    for (const mapping of entry.mappings)
+      assert.equal(mapping.generatedEnd - mapping.generatedStart, mapping.sourceEnd - mapping.sourceStart);
+    // Line starts count CRLF as one line break, so the served line numbers are the file's.
+    assert.equal(entry.lineStarts.length, 5);
+  }
+  // A file with both endings, a lone CR or one line has no variant.
+  for (const text of ['a();\r\nb();\nc();', 'a();\rb();\nc();', 'a();'])
+    assert.equal(scriptHashIndex(indexOf(source('web-files/m.js', text))).byHash.size, 1, JSON.stringify(text));
+  // Inline scripts are not given variants: the HTML parser hands them LF only.
+  const inline = scriptHashIndex(
+    indexOf(source('Home.customjs.js', 'a();\nb();', { kind: 'webpage', field: 'customjavascript' })),
+  );
+  assert.equal(inline.byHash.has(hash('a();\r\nb();')), false);
 });
 
 test('custom JavaScript and template script bodies are indexed with the newlines the HTML parser hands the script', () => {

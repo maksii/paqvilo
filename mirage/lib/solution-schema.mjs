@@ -990,7 +990,10 @@ function parseXmlSchemaFacts(text, info, facts) {
     name: info.name ?? info.path ?? '',
     entityDir: info.entityDir,
   });
-  if (/<(?:PluginAssembly|PluginType|SdkMessageProcessingStep|SdkMessage)[\s>]/i.test(text))
+  if (
+    /<(?:PluginAssembly|PluginType|SdkMessageProcessingStep|SdkMessage)[\s>]/i.test(text) ||
+    (root.name === 'Workflow' && /<Category>\s*3\s*<\/Category>/.test(text) && /<SdkMessageId>/.test(text))
+  )
     facts.plugins = parsePluginDocument(text);
   if (root.recovered) facts.recovered = root.recovered;
   if (info.kind === 'solution' || (root.name === 'ImportExportXml' && child(root, 'SolutionManifest')))
@@ -2248,7 +2251,11 @@ function mergeSolutionDocument(layer, doc, resolveFormula, state) {
   for (const optionSet of facts.optionSets ?? []) {
     const earlier = state.optionSets[norm(optionSet.name)];
     const sources = earlier ? { sources: [...(earlier.sources ?? [earlier.source]), doc.file] } : {};
-    state.optionSets[norm(optionSet.name)] = { ...optionSet, source: doc.file, ...sources };
+    state.optionSets[norm(optionSet.name)] = {
+      ...mergeLayerOptionSet(earlier, optionSet),
+      source: doc.file,
+      ...sources,
+    };
   }
   for (const definition of facts.envDefinitions ?? [])
     state.envDefinitions[norm(definition.schemaName)] = { ...definition, source: doc.file, layer: layer.index };
@@ -2343,8 +2350,11 @@ function mergeEntityAttributes(table, entity, file, resolveFormula) {
     if (resolved.formulaDefinitionSource && !table.sources.includes(resolved.formulaDefinitionSource))
       table.sources.push(resolved.formulaDefinitionSource);
     const previous = table.attributes[attribute.name];
+    const optionSet =
+      previous?.optionSet && resolved.optionSet ? mergeLayerOptionSet(previous.optionSet, resolved.optionSet) : null;
     table.attributes[attribute.name] = {
       ...resolved,
+      ...(optionSet ? { optionSet } : {}),
       source: file,
       sources: [
         ...new Set([
@@ -2355,6 +2365,35 @@ function mergeEntityAttributes(table, entity, file, resolveFormula) {
       ],
     };
   }
+}
+
+/**
+ * A later layer's copy of an option set (global, or a column's local one) over the earlier layers: Dataverse keeps every
+ * option an imported solution defines and does not remove options another solution introduced
+ * (https://learn.microsoft.com/power-platform/alm/how-managed-solutions-merged#merge-choice-columns-options). Options,
+ * states and statuses are merged by value: the later layer's definition of a value replaces the earlier one and keeps
+ * the later order; a value only an earlier layer defines stays after the value that preceded it there.
+ */
+function mergeLayerOptionSet(earlier, later) {
+  if (!earlier) return later;
+  const merged = { ...later };
+  for (const key of ['options', 'states', 'statuses']) {
+    const values = mergeLayerOptions(earlier[key], later[key]);
+    if (values) merged[key] = values;
+  }
+  return merged;
+}
+
+function mergeLayerOptions(earlier = [], later = []) {
+  if (!earlier.length) return later.length ? later : undefined;
+  const result = [...later];
+  let anchor = -1;
+  for (const option of earlier) {
+    const index = result.findIndex((entry) => entry.value === option.value);
+    if (index >= 0) anchor = index;
+    else result.splice(++anchor, 0, option);
+  }
+  return result;
 }
 
 function mergeEntityKeys(table, entity, file) {

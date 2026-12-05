@@ -340,6 +340,10 @@ plug-ins and requests from Power Platform ToolBox tools.
   page, and **Not everything was read** counts the frames the page read could not enter.
 - A Power Pages cloud flow request whose run waits before its Response now waits for that Response, up to the
   120 seconds Power Automate allows, instead of answering 202 at once.
+- Cloud flows that use `base64ToString`, `decodeBase64`, `decodeUriComponent`, `union`, `workflow()` or `result()` (a
+  Catch scope reading its Try scope's failures), a row trigger with `runtimeConfiguration.concurrency.runs`, or an
+  action with a disabled static result now run in Mirage. See
+  [expressions](../mirage/docs/operations.md#expressions).
 - SharePoint document requests from different runtimes over one storage backend can no longer create a file and a
   folder with the same name.
 - A change on a template line that also holds Liquid code is laid over where the page shows the file's markup between
@@ -476,6 +480,10 @@ plug-ins and requests from Power Platform ToolBox tools.
 
 ### Fixed
 
+- **Initialize variable without a value.** A flow whose Initialize variable action has no `value` (an empty Value box)
+  failed with an invalid-type error; the variable now starts as its type's empty value (an object
+  variable as null). A connector action's
+  `authentication` input (such as a child flow's `X-MS-APIM-Tokens` key) is no longer evaluated.
 - **Streams in Lense.** With local changes active, Lense passes `EventSource` streams and streamed text on as they
   arrive; a page received them only when the stream ended. `debugger` statements no longer freeze pages in acceptance
   runs.
@@ -490,6 +498,9 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Hidden columns in the portal.** The name of a secured file column, its image companions and columns reached through
   a semi-join alias stay hidden from a visitor who may not read them, in forms, lists, Liquid and the portal Web API.
 - **Second factor.** Codes sent at the same time are checked one after another, so they cannot get past a lockout.
+- **Dataverse rows in cloud flows.** The row trigger body and the Get a row, List rows, Add, Update and Upsert answers
+  are Dataverse Web API rows, so `triggerOutputs()?['body/_<lookup>_value']`, integer status codes and
+  `$select=_<lookup>_value` work as on the platform. See [Dataverse provider](../mirage/docs/operations.md#dataverse-provider).
 - **The current release on every Node.js version from 22.** npm could install an older Paqvilo without a warning. On
   Node.js older than 26.13.1 the `paqvilo` command names the required version and stops; on a newer major version it
   prints a warning and continues.
@@ -875,6 +886,10 @@ plug-ins and requests from Power Platform ToolBox tools.
   hosted form sends: an edit page's Retrieve and RetrieveMultiple reads, the update save's RetrieveMultiple before the
   Update, a multistep page's session and record reads and the session read before each session Update. See
   [multistep forms](../mirage/docs/forms-lists-parity.md#forms).
+- An asynchronous step of a portal call (a Web API or form write of a signed-in contact) that runs original plug-in
+  code reports `IsPortalsClientCall` true, `PortalsContactId` the contact and the site's host application user as
+  `UserId` and `InitiatingUserId`, as its synchronous steps do; it reported false, the empty GUID and the plug-in's
+  configured service user. The facts are kept with the queued job, so they survive a restart.
 - A list's `entity-grid-chart-data.json` and `entity-grid-ai-summary-stream.json` services answer 400, as on a hosted
   Customer Self-Service site, instead of 405, and a timeline's activity read no longer sends a Retrieve of the record.
 - A record's timeline adds portal comments: Add posts to `EntityActivity/AddPortalComment`, which creates the comment

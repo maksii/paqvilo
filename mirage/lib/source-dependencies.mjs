@@ -25,6 +25,14 @@ export const JQUERY_CORE_SCRIPT = Object.freeze({ test: (value) => coreScript(va
 export const BOOTSTRAP_CORE_SCRIPT = Object.freeze({
   test: (value) => coreScript(value, 'bootstrap', ['bundle', 'min']),
 });
+/** The legacy jQuery UI include of portal templates (/xrm-adx/js/jquery-ui[-<version>][.min].js). The platform answers
+ * it 200 with an empty body and no content type (hosted observation), so it provides no jQuery UI. */
+export const LEGACY_JQUERY_UI_SCRIPT = /(?:^|\/\/[^/]+)\/xrm-adx\/js\/jquery-ui(?:-[\d.]+)?(?:\.min)?\.js(?:[?#]|$)/i;
+/** The one name of that pattern the platform serves as a file: three hosted sites answered it with jQuery UI 1.13.2
+ * (application/javascript), while the unversioned, 1.12.1 and unminified 1.13.2 names answered empty. */
+const HOSTED_JQUERY_UI_SCRIPT = /(?:^|\/\/[^/]+)\/xrm-adx\/js\/jquery-ui-1\.13\.2\.min\.js(?:[?#]|$)/i;
+/** Whether observed.legacyJqueryUiScript empty covers this include: a legacy name the platform serves no file for. */
+export const emptyLegacyJqueryUi = (src) => LEGACY_JQUERY_UI_SCRIPT.test(src) && !HOSTED_JQUERY_UI_SCRIPT.test(src);
 
 // Scan the basename once. Version components may contain dots, so a repeated
 // regular expression with a dot-containing version alternative backtracks exponentially.
@@ -201,8 +209,15 @@ export function runtimeCompatibilityPaths(dependencies, configuredScripts = []) 
     paths.push(dependencies.bootstrapSourcePath);
   else if (dependencies.bootstrapPlugins && !hasConfigured(BOOTSTRAP_CORE_SCRIPT))
     paths.push('/__sim-static/vendor/bootstrap-plugins-compat.js');
-  // A document that includes jQuery UI keeps its own dialog widget.
-  if (dependencies.jqueryUiDialog && !hasConfigured(/(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i))
+  // A document that includes jQuery UI keeps its own dialog widget. The legacy platform path counts only while it serves
+  // the dialog adapter (observed.legacyJqueryUiScript dialog-adapter): otherwise it answers empty and does not count,
+  // except under the name the platform serves as a file.
+  const jqueryUi = /(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i;
+  const legacyEmpty = dependencies.legacyJqueryUiScript !== 'dialog-adapter';
+  if (
+    dependencies.jqueryUiDialog &&
+    !hasConfigured({ test: (src) => jqueryUi.test(src) && !(legacyEmpty && emptyLegacyJqueryUi(src)) })
+  )
     paths.push('/__sim-static/vendor/jqueryui-dialog-compat.js');
   return paths.filter((src) => adapterEnabled(src.slice(src.lastIndexOf('/') + 1), dependencies.compat));
 }

@@ -157,6 +157,82 @@ test('solution plugin facts preserve assembly/type/step registrations and exact 
   assert.equal(unresolved.steps[0].message, null, 'message GUIDs are never guessed');
 });
 
+test('Solution step files that name a platform message only by its native id resolve it; Associate without a table is its none filter', () => {
+  // Native sdkmessageids (dataverse-sdk-message-catalogue.mjs): Associate, Disassociate, SetStateDynamicEntity.
+  const step = (id, messageId, binding) =>
+    `<SdkMessageProcessingStep SdkMessageProcessingStepId="${pluginId(id)}"><SdkMessageId>${messageId}</SdkMessageId><PluginTypeId>${pluginId(2)}</PluginTypeId>${binding}<Stage>40</Stage><Rank>1</Rank><Mode>0</Mode><SupportedDeployment>0</SupportedDeployment></SdkMessageProcessingStep>`;
+  const xml = `<ImportExportXml>${assemblyXml}${step(31, '16e7c888-3b24-448b-b7da-ebfe9b681762', '')}${step(32, 'bdfc191d-fc56-493a-a6b1-cb0c47a22ecc', '')}${step(33, '1dbebb1b-ea3e-db11-86a7-000a3a5473e8', '<PrimaryEntity>fixture</PrimaryEntity>')}${step(34, '1dbebb1b-ea3e-db11-86a7-000a3a5473e8', '')}</ImportExportXml>`;
+  const plugins = importSolutionPlugins([
+    { documents: [{ file: '/invented/steps.xml', facts: { plugins: parsePluginDocument(xml) } }] },
+  ]);
+  const declaration = (id) => plugins.steps.find((item) => item.id === pluginId(id));
+  for (const [id, message] of [
+    [31, 'Associate'],
+    [32, 'Disassociate'],
+  ]) {
+    assert.equal(declaration(id).message, message);
+    assert.equal(declaration(id).messageEvidence, 'platform-sdk-message');
+    assert.equal(declaration(id).unfiltered, true);
+    assert.equal(declaration(id).unsupported, null, message);
+  }
+  assert.equal(declaration(33).message, 'SetStateDynamicEntity');
+  assert.equal(declaration(33).entity, 'fixture');
+  assert.doesNotMatch(String(declaration(33).unsupported), /SDK message name is not exported/);
+  // A table message without a binding still is never guessed to be unfiltered.
+  assert.equal(declaration(34).unfiltered, false);
+  assert.match(declaration(34).unsupported, /explicit logical table binding is required/);
+});
+
+// A classic custom process action (workflow Category 3) defines the SDK message <publisher prefix>_<UniqueName> (Learn: "Create
+// your own actions"); a step registered on its SdkMessageId names that message, never "not exported".
+test('a step on a classic custom process action message resolves the action message name from its Solution', () => {
+  const messageId = pluginId(60);
+  const solution = parseSchemaDocument(
+    '<ImportExportXml><SolutionManifest><UniqueName>Invented</UniqueName><Publisher><UniqueName>inventedpublisher</UniqueName><CustomizationPrefix>pqx</CustomizationPrefix></Publisher></SolutionManifest></ImportExportXml>',
+    { kind: 'solution' },
+  );
+  const workflow = parseSchemaDocument(
+    `<Workflow WorkflowId="{${pluginId(61)}}" Name="Invented action"><Type>1</Type><Category>3</Category><StateCode>1</StateCode><SdkMessageId>{${messageId}}</SdkMessageId><UniqueName>ItemAction</UniqueName><PrimaryEntity>pqx_item</PrimaryEntity></Workflow>`,
+    { kind: 'workflow' },
+  );
+  const steps = parsePluginDocument(
+    `<ImportExportXml>${assemblyXml}<SdkMessageProcessingStep SdkMessageProcessingStepId="${pluginId(62)}"><SdkMessageId>${messageId}</SdkMessageId><PluginTypeId>${pluginId(2)}</PluginTypeId><PrimaryEntity>pqx_item</PrimaryEntity><Stage>40</Stage><Rank>1</Rank><Mode>1</Mode><SupportedDeployment>0</SupportedDeployment></SdkMessageProcessingStep></ImportExportXml>`,
+  );
+  const layer = (documents) => ({ documents });
+  const plugins = importSolutionPlugins([
+    layer([
+      { file: '/invented/Other/Solution.xml', facts: solution },
+      { file: '/invented/Workflows/ItemAction.xaml.data.xml', facts: workflow },
+      { file: '/invented/steps.xml', facts: { plugins: steps } },
+    ]),
+  ]);
+  const declaration = plugins.steps.find((item) => item.id === pluginId(62));
+  assert.equal(declaration.message, 'pqx_ItemAction');
+  assert.equal(declaration.messageEvidence, 'exported-sdk-message');
+  assert.equal(declaration.messageSourceFile, '/invented/Workflows/ItemAction.xaml.data.xml');
+  assert.doesNotMatch(String(declaration.unsupported), /SDK message name is not exported/);
+  // A layer without a publisher prefix leaves the name unresolved rather than guessing one.
+  const bare = importSolutionPlugins([
+    layer([
+      { file: '/other/Workflows/ItemAction.xaml.data.xml', facts: workflow },
+      { file: '/other/steps.xml', facts: { plugins: steps } },
+    ]),
+  ]);
+  assert.match(bare.steps.find((item) => item.id === pluginId(62)).unsupported, /SDK message name is not exported/);
+  // A later layer's publisher prefix never names an earlier layer's action.
+  const crossLayer = importSolutionPlugins([
+    layer([
+      { file: '/first/Workflows/ItemAction.xaml.data.xml', facts: workflow },
+      { file: '/first/steps.xml', facts: { plugins: steps } },
+    ]),
+    layer([{ file: '/second/Other/Solution.xml', facts: solution }]),
+  ]);
+  assert.match(
+    crossLayer.steps.find((item) => item.id === pluginId(62)).unsupported,
+    /SDK message name is not exported/,
+  );
+});
+
 // @test-kind parity: native dev-environment plug-in recorder corpus 2026-10-30, crud and reads scenarios: global (null-filter) Create and RetrieveMultiple steps run for the table
 test('explicit unfiltered RetrieveMultiple dispatch preserves the actual root and never guesses an unresolved filter', () => {
   const step = (id, binding, message = 'RetrieveMultiple') =>

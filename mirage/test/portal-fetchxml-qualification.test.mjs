@@ -301,17 +301,18 @@ async function expectDraftIds(site, variant, expected) {
   );
 }
 
-test('qualified portal FetchXML text inequality includes only an explicit admitted null and a different text', async (t) => {
-  const site = await draftSite(t, { ...nativeClassic, ...nullableText });
-  await verifyBoundaries(site, [nullTextId, distinctId]);
+// Dataverse has no unset state: a column a row never received is null, as one nulled explicitly (missingId).
+// @test-kind observation: a Dataverse environment answered a FetchXML text ne through its Web API (one capture, 2026-12-05) and through its portal Web API (three captures, FetchXML and $filter) with the rows whose column is null as well as the rows holding another text
+test('FetchXML text inequality includes an admitted null, stored or never set, and a different text', async (t) => {
+  const site = await draftSite(t, nativeClassic);
+  const matched = [nullTextId, distinctId, missingId];
+  await verifyBoundaries(site, matched);
   const { store } = site.sim;
-  assert.deepEqual(store.fetchXml(draftQueries.text, site.signed.identity).entities, [{ x_itemid: distinctId }]);
-  assert.deepEqual(store.fetchXml(draftQueries.text, site.signed.identity, { portalRequest: true }).entities, [
-    { x_itemid: distinctId },
-  ]);
-  assert.deepEqual(store.fetchXml(draftQueries.text, { admin: true }, { sdkResult: true }).entities, [
-    { x_itemid: distinctId },
-  ]);
+  const ids = (identity, options) =>
+    store.fetchXml(draftQueries.text, identity, options).entities.map((row) => row.x_itemid);
+  assert.deepEqual(ids(site.signed.identity), matched);
+  assert.deepEqual(ids(site.signed.identity, { portalRequest: true }), matched);
+  assert.deepEqual(ids({ admin: true }, { sdkResult: true }), [nullTextId, distinctId, missingId, foreignId]);
   const table = {
     logicalName: 'x_item',
     columns: [{ name: 'x_name', sqlType: 'nvarchar', nullable: true }],
@@ -335,27 +336,36 @@ test('a computed text null does not count as an explicit stored value for portal
   await expectDraftIds(site, 'text', []);
 });
 
-test('unqualified portal FetchXML keeps ordinary text inequality and qualification requires evidence', async (t) => {
+test('the observed text inequality value still requires evidence and selects the same comparison', async (t) => {
   assert.throws(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }), /evidence/);
-  const site = await draftSite(t, nativeClassic);
-  await verifyBoundaries(site, [distinctId]);
+  const site = await draftSite(t, { ...nativeClassic, ...nullableText });
+  await verifyBoundaries(site, [nullTextId, distinctId, missingId]);
 });
 
-test('the native scalar OData adapter retains its own text inequality when portal FetchXML opts in', async (t) => {
-  const site = await draftSite(t, {
-    ...nativeClassic,
-    ...nullableText,
-    odataPermissionQueryPipeline: 'native-classic',
+// @test-kind observation: a Dataverse environment answered a FetchXML text ne through its Web API (one capture, 2026-12-05) and through its portal Web API (three captures, FetchXML and $filter) with the rows whose column is null as well as the rows holding another text
+for (const [pipeline, observed] of Object.entries({
+  'row-filtered': nativeClassic,
+  'native scalar': { ...nativeClassic, odataPermissionQueryPipeline: 'native-classic' },
+}))
+  test(`a portal Web API $filter text inequality includes an admitted null (${pipeline} OData)`, async (t) => {
+    const site = await draftSite(t, observed);
+    const params = new URLSearchParams({ $select: 'x_itemid', $filter: `x_name ne '${marker}'`, $orderby: 'x_itemid' });
+    const response = await site.request(`/_api/x_items?${params}`);
+    assert.equal(response.status, 200);
+    const ids = (await response.json()).value.map((row) => row.x_itemid);
+    // Dataverse stores no empty text; the OData comparison reads the invented empty value as null.
+    assert.deepEqual(
+      ids.filter((value) => value !== emptyId),
+      [nullTextId, distinctId, missingId],
+    );
+    const numbers = new URLSearchParams({ $select: 'x_itemid', $filter: 'x_count ne 1' });
+    const counted = await site.request(`/_api/x_items?${numbers}`);
+    assert.equal(counted.status, 200);
+    assert.deepEqual(
+      (await counted.json()).value.map((row) => row.x_itemid),
+      [distinctId],
+    );
   });
-  await expectDraftIds(site, 'text', [nullTextId, distinctId]);
-  const params = new URLSearchParams({ $select: 'x_itemid', $filter: `x_name ne '${marker}'` });
-  const response = await site.request(`/_api/x_items?${params}`);
-  assert.equal(response.status, 200);
-  assert.deepEqual(
-    (await response.json()).value.map((row) => row.x_itemid),
-    [distinctId],
-  );
-});
 
 // @test-kind security: a null introduced by Dataverse field security cannot qualify the observed text inequality
 test('unreadable text columns do not match as explicit nulls in Liquid or the portal Web API', async (t) => {
@@ -369,4 +379,13 @@ test('unreadable text columns do not match as explicit nulls in Liquid or the po
   assert.equal(direct.status, 200);
   assert.equal((await direct.json()).x_name, null);
   await expectDraftIds(site, 'text', []);
+});
+
+// @test-kind security: a null introduced by Dataverse field security cannot qualify a portal Web API $filter text inequality
+test('unreadable text columns do not match as nulls in a portal Web API $filter inequality', async (t) => {
+  const site = await draftSite(t, nullableText, true);
+  const params = new URLSearchParams({ $select: 'x_itemid', $filter: `x_name ne '${marker}'` });
+  const response = await site.request(`/_api/x_items?${params}`);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).value, []);
 });

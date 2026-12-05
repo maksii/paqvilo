@@ -179,6 +179,8 @@ export function committedJobs(store) {
     return !status.manual && !status.closed;
   };
   // One scheduled tick at a time: an earlier one replaces a later one (that later one still runs, as a harmless no-op tick).
+  // A tick is never a continuation of the task that kicks it (a running tick or job): that task does not await it, so it
+  // must not make a manual scheduler count that task as blocked (runtime-clock.mjs) and let settle return mid-job.
   const kick = (delay = 0) => {
     if (closed) return;
     const due = nowMs() + delay;
@@ -192,7 +194,7 @@ export function committedJobs(store) {
             return tick();
           }),
         delay,
-        { name: 'committed-jobs' },
+        { name: 'committed-jobs', continuation: false },
       ) === null
     )
       kicked = null;

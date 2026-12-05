@@ -34,7 +34,13 @@ import {
   parseSelect,
 } from './odata-query.mjs';
 import { createWebApiFormatter } from './webapi-format.mjs';
-import { POWER_PAGES_TABLES, WEBAPI_UNSUPPORTED_TABLES, webApiFetchPolicy, webApiPolicy } from './webapi-policy.mjs';
+import {
+  POWER_PAGES_TABLES,
+  WEBAPI_UNSUPPORTED_TABLES,
+  fetchNameAttributesIgnored,
+  webApiFetchPolicy,
+  webApiPolicy,
+} from './webapi-policy.mjs';
 import { fieldKind, GUID_PATTERN, own } from './dataverse-values.mjs';
 import { contentDisposition, fileNameHeader, siteHeaders } from './response-headers.mjs';
 import { ATTACHMENT_COLUMNS } from './dataverse-files.mjs';
@@ -1394,6 +1400,37 @@ function withoutEmptySelect(url) {
   return read;
 }
 
+// A lookup's logical name in the request table's $select is no structural property: the portal drops it, and a
+// selection left empty reads as the blank $select, All Columns (hosted Power Pages site, 2026-12-04, three tables, each
+// shape once: <scalar>,<lookup> answered 200 with the scalar and the key; <lookup> alone answered 403 90040101 "Attribute
+// All Columns in table <table> is not enabled for Web Api."; a name that is no column kept its 400 9004010A). A GET's
+// $select=* reads as All Columns too (two hosted sites, 2026-12-05: 403 90040101 on a table with a column list).
+function withoutLookupSelect(url, target, policy, method) {
+  const select = url.searchParams.get('$select');
+  if (target.segment != null || !select?.trim()) return url;
+  const items = select.split(',').map((item) => item.trim());
+  const star = method === 'GET' && select.trim() === '*' && !policy.fields.includes('*');
+  const kept = star ? [] : items.filter((item) => !item || !policy.singleValuedLookup(item));
+  if (kept.length === items.length) return url;
+  const read = new URL(url);
+  read.searchParams.set('$select', kept.filter(Boolean).join(',') || ' ');
+  return read;
+}
+
+// The context URL of a GET names the $select as the client wrote it, a dropped lookup's logical name included (two
+// hosted sites, 2026-12-05: $select=<scalar>,<lookup> answered #<set>(<scalar>,<lookup>) without the lookup's value).
+function authoredSelect(url, read, method) {
+  const select = url.searchParams.get('$select');
+  const kept = read.searchParams.get('$select');
+  // An empty $select was removed and a selection left blank is refused: neither has a context URL of its own.
+  if (method !== 'GET' || !select?.trim() || !kept?.trim() || select === kept) return undefined;
+  return select
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .join(',');
+}
+
 function requestContext(req, res, url, deps, target, method) {
   const { store } = deps;
   const configuration = configurationTable(store, target.set);
@@ -1423,10 +1460,12 @@ function requestContext(req, res, url, deps, target, method) {
       currencySymbol: settings.currencySymbol,
     },
   });
+  const read = withoutLookupSelect(withoutEmptySelect(url), target, policy, method);
   return {
     req,
     res,
-    url: withoutEmptySelect(url),
+    url: read,
+    contextSelect: authoredSelect(url, read, method),
     deps: { ...deps, json: responseWriter(req, target, deps) },
     store,
     target,
@@ -1532,7 +1571,10 @@ function contextUrl(t, mapping, params, { entity = false } = {}) {
       parts.push(`${spec.navigation}(${describe(parseSelect(spec.select), spec.expand ?? []).join(',')})`);
     return parts;
   };
-  const parts = params ? describe(parseSelect(params.get('$select')), parseExpand(params.get('$expand'))) : [];
+  const select = mapping === t.mapping && params?.has('$select') ? (t.contextSelect ?? params.get('$select')) : null;
+  const parts = params
+    ? describe(parseSelect(select ?? params.get('$select')), parseExpand(params.get('$expand')))
+    : [];
   const partsSuffix = parts.length ? `(${parts.join(',')})` : '';
   return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}${partsSuffix}${entity ? '/$entity' : ''}`;
 }
@@ -1663,44 +1705,17 @@ function propertyName(mapping, name, definition) {
 }
 /**
  * A select-less collection read reads the configured columns in list order and is refused at the first one the list
- * does not enable (policy.assertSelectLess; hosted session F1). A custom activity is then served those columns (F1
- * API-01c phases D and E). Any other table is also refused with 403 90040101 naming the first column (in property-name
- * order) outside Webapi/<table>/fields; only a wildcard list returns every column.
+ * does not enable (policy.assertSelectLess; hosted session F1). It is then served those columns only (selectedUrl):
+ * columns outside Webapi/<table>/fields, system lookups included, are left out, not refused (F1 API-01c phases D and E
+ * for a custom activity; a hosted capture of 2026-12-05 for ordinary tables). Only a wildcard list returns every column.
+ * TO RE-VERIFY: the ordinary-table projection was observed on ONE hosted Power Pages environment (2026-12-05, one
+ * signed-in session) and contradicts Microsoft Learn (power-pages/configure/read-operations: "If no properties are
+ * specified, then an error will be returned"). Re-capture it on another live environment to rule out site-specific or
+ * older-portal-version behaviour (docs: mirage/docs/dataverse-parity.md, "Select-less portal Web API reads").
  */
-function assertSelectLessRead(t, policy, mapping) {
+function assertSelectLessRead(policy) {
   if (policy.fields.includes('*')) return;
   policy.assertSelectLess();
-  if (policy.customActivity) return;
-  const columns = selectLessReadColumns(t, mapping);
-  const denied = [...columns]
-    .sort(/* NOSONAR: preserve default string coercion */)
-    .find((column) => !policy.allowed(column));
-  if (denied)
-    throw new DataError(
-      `Attribute ${denied} in table ${mapping.logicalName} is not enabled for Web Api.`,
-      403,
-      'WebApiFieldNotEnabled',
-      {
-        attribute: denied,
-        table: mapping.logicalName,
-      },
-    );
-}
-
-function selectLessReadColumns(t, mapping) {
-  const columns = new Set();
-  for (const [name, definition] of Object.entries(t.store.fieldDefinitions(mapping.logicalName, t.deps.metadata)))
-    if (!definition?.attributeOf) columns.add(propertyName(mapping, name, definition));
-  for (const row of t.store.tableRows(mapping.logicalName))
-    for (const [name, value] of Object.entries(row))
-      if (!/^__sim/i.test(name) && !name.includes('@'))
-        columns.add(
-          value && typeof value === 'object' && own(value, 'id') && own(value, 'logical_name')
-            ? `_${name}_value`
-            : propertyName(mapping, name, t.store.fieldDefinition(mapping.logicalName, name, t.deps.metadata)),
-        );
-  columns.delete(mapping.idColumn);
-  return columns;
 }
 
 /**
@@ -1731,7 +1746,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   // Table permission is checked before the select-less column rule.
   assertTableReadable(t, mapping);
   if (!apply) assertExpandReadable(t, mapping, params.get('$expand'));
-  if (!apply && !params.has('$select')) assertSelectLessRead(t, policy, mapping);
+  if (!apply && !params.has('$select')) assertSelectLessRead(policy);
   // An $apply query has no $select: the portal refuses it as a select-less read (hosted session F1, API-02c, two runs:
   // groupby, aggregate and filter/aggregate named the first listed lookup's _x_value).
   if (apply && !t.summary && !policy.fields.includes('*')) policy.assertSelectLess();
@@ -1751,17 +1766,12 @@ function assertTableReadable(t, mapping) {
 }
 
 /**
- * The request URL a collection read runs: a custom activity's select-less read selects its configured columns
- * (selectLessColumns), as the hosted context URL names them (F1 API-01c phases D and E: #<set>(activityid,subject,...)).
+ * The request URL a collection read runs: a select-less read selects its configured columns (selectLessColumns), as
+ * the hosted context URL names them (F1 API-01c phases D and E: #<set>(activityid,subject,...); a hosted capture of
+ * 2026-12-05: #<set>(<key>,<column>,_<lookup>_value,...) in list order for ordinary tables).
  */
 function selectedUrl(url, policy) {
-  if (
-    !policy.customActivity ||
-    url.searchParams.has('$select') ||
-    url.searchParams.has('$apply') ||
-    policy.fields.includes('*')
-  )
-    return url;
+  if (url.searchParams.has('$select') || url.searchParams.has('$apply') || policy.fields.includes('*')) return url;
   const columns = policy.selectLessColumns();
   if (!columns.length) return url;
   const selected = new URL(url);
@@ -1898,18 +1908,35 @@ function fetchTables(store, xml) {
  * lookups as _x_value,x, followed by x() for each lookup. The primary key
  * leads when the query doesn't select it.
  */
+function fetchLookupNavigation(mapping, attribute) {
+  const names = Object.entries(mapping.relationships ?? {})
+    .filter(([, rel]) => rel.many === false && rel.from === attribute)
+    .map(([name]) => name);
+  return names.length === 1 ? names[0] : attribute;
+}
+
 function fetchContext(t, mapping, info, { empty = false } = {}) {
   if ((info.aggregate || empty) && t.store.observed?.tablePermissionQueryPipeline === 'native-classic')
     return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}`;
-  const columns = info.columns.filter((column) => column.alias == null && !column.aliased && !column.aggregate);
+  const ignoredNames = fetchNameAttributesIgnored(t.store);
+  const columns = info.columns.filter(
+    (column) =>
+      column.alias == null &&
+      !column.aliased &&
+      !column.aggregate &&
+      !(ignoredNames && t.policy.virtualName(column.attribute)),
+  );
   const parts = [],
     lookups = [];
   for (const column of columns) {
     const definition = t.store.fieldDefinition(mapping.logicalName, column.attribute, t.deps.metadata);
     const name = propertyName(mapping, column.attribute, definition);
     if (name !== column.attribute) {
-      parts.push(name, column.attribute);
-      lookups.push(`${column.attribute}()`);
+      // The lookup's single-valued navigation property names it (hosted capture 2026-12-05: `_x_value,X_Nav,...,X_Nav()`
+      // for a lookup whose navigation is schema-cased); a lookup without a declared navigation keeps its logical name.
+      const navigation = fetchLookupNavigation(mapping, column.attribute);
+      parts.push(name, navigation);
+      lookups.push(`${navigation}()`);
     } else parts.push(name);
   }
   // The primary key a non-distinct query did not list follows the authored columns (hosted session F7,
@@ -2027,7 +2054,7 @@ function getCount(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
   return sendText(t, Math.min(result.value.length, WEBAPI_COUNT_LIMIT));
 }
 
-function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection = false } = {}) {
+function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection = false, context = params } = {}) {
   const result = t.store.query(
     mapping.logicalName,
     params,
@@ -2038,7 +2065,7 @@ function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjec
   const projected = result.value[0];
   if (!projected) throw readNotFound(t, mapping, id);
   return {
-    '@odata.context': contextUrl(t, mapping, params, { entity: true }),
+    '@odata.context': contextUrl(t, mapping, context, { entity: true }),
     ...shapeEntity(t, policy, mapping, projected, { fill: !params.has('$select'), expand: params.get('$expand') }),
   };
 }
@@ -2056,7 +2083,12 @@ function entityProjection(t) {
   assertExpandReadable(t, mapping, params.get('$expand'));
   const portalPrimaryKeyProjection =
     GUID_PATTERN.test(target.key) && url.searchParams.size === 1 && Boolean(parseSelect(params.get('$select'))?.length);
-  return entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection });
+  // The context URL of a select-less keyed read names the listed columns, as a collection's does (two hosted
+  // sites, 2026-12-05: #<set>(<key>,<column>,...)/$entity).
+  const context = new URLSearchParams(params);
+  const listed = params.has('$select') || policy.fields.includes('*') ? [] : policy.selectLessColumns();
+  if (listed.length) context.set('$select', listed.join(','));
+  return entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection, context });
 }
 
 function getEntity(t) {

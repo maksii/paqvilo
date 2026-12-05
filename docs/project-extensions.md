@@ -188,8 +188,10 @@ match. A step on a type with no handler is stored and skipped (`PLUGIN_STEP_PLAC
 exported step id (`pluginSteps`) takes precedence over a type handler for that step.
 
 The handler receives the arguments of a `pluginSteps` handler (`step`, `entity`, `operation`, `stage`, `target`,
-`record`, `previous`, `preImage`, `postImage`, `identity`, `changedAttributes`, `sharedVariables`, `reject`) and also
-`context`, an IPluginExecutionContext-like object:
+`record`, `previous`, `preImage`, `postImage`, `identity`, `changedAttributes`, `sharedVariables`, `reject`, and the
+organization service `service` / `organizationService(userId)`, see
+[model a write](../mirage/docs/dataverse-plugins.md#model-a-write)) and also `context`, an IPluginExecutionContext-like
+object:
 
 - `MessageName`, `PrimaryEntityName`, `PrimaryEntityId`, `Stage`, `Mode` (0 or 1), `Depth` (1 at the top, one more for
   each nested handler write) and `InitiatingUserId`.

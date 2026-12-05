@@ -132,6 +132,8 @@ test('acceptance edits, saves and reopens two real compatibility editors twice w
     port: 0,
     watch: false,
     richTextCompatibility: true,
+    // The flow checks the empty editor's value as the JSON string of empty HTML.
+    observed: { richTextEmptyValue: 'json-string', evidence: 'Invented loopback fixture for the JSON empty value' },
     initial: {
       tables: { example: [{ exampleid: id, narrative: '', details: formatted }] },
       mappings: { example: { entitySet: 'examples', idColumn: 'exampleid' } },

@@ -67,7 +67,7 @@ test('code component metadata on the rich text column renders the editor and nam
   assert.match(html, /<div id="PcfControl_x_story" data-sim-richtext-editor/);
   assert.match(
     html,
-    /<input type="hidden" id="x_story" name="[^"]*\$x_story" value="&quot;&quot;" data-sim-richtext-value>/,
+    /<input type="hidden" id="x_story" name="[^"]*\$x_story" data-sim-richtext-empty="absent" data-sim-richtext-value>/,
   );
   // The column beside it, without the editor binding, stays a textarea.
   assert.match(html, /<textarea name="[^"]*\$x_notes" rows="4" cols="20" maxlength="4000" id="x_notes"/);

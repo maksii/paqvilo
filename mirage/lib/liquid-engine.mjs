@@ -231,6 +231,9 @@ export async function lookupMember(object, part, context) {
     object instanceof LiquidSymbol
   )
     return { found: false };
+  // A drop that models the platform's own answer to a nil key (liquidGetNil) receives it before stringification.
+  if (part == null && typeof object.liquidGetNil === 'function')
+    return { found: true, value: await object.liquidGetNil(context) };
   const key = part instanceof NetDecimal ? part.toString() : String(part);
   if (typeof object.liquidGet === 'function') return { found: true, value: await object.liquidGet(key, context) };
   return lookupPlainObjectMember(object, key, context);

@@ -145,6 +145,8 @@ const valueOf = (html, id) =>
 
 test('standard model: the read form masks a secured column as the application user and renders computed columns and lookup names', async (t) => {
   const sim = await site(t, 0);
+  // The site's host application user exists from start (server.mjs); a read adds no user.
+  const usersBefore = sim.store.tableRows('systemuser').length;
   const row = sim.store.get('x_item', ITEM, identity, { portalRequest: true });
   assert.equal(row.x_secret, '***1234', 'the masking rule applies to the application user (never the clear value)');
   assert.equal(row.x_left, 60, 'calculated column computed, not the stale stored 999');
@@ -157,10 +159,7 @@ test('standard model: the read form masks a secured column as the application us
   assert.equal(valueOf(html, 'x_left'), '60');
   assert.equal(valueOf(html, 'x_label'), 'Item - Open');
   assert.match(html, /North parent/);
-  assert.ok(
-    !sim.store.tableRows('systemuser').some((user) => /^# Portals-/.test(user.fullname ?? '')),
-    'a read never creates the application user',
-  );
+  assert.equal(sim.store.tableRows('systemuser').length, usersBefore, 'a read never creates a user');
 });
 
 test('enhanced model: the read form masks through the mapped user, which no column security profile grants read', async (t) => {

@@ -20,6 +20,8 @@ import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { DEAD_LETTER_SUFFIX } from './message-bus.mjs';
 import { localOrganizationService, validateServiceProfile } from './local-organization-service.mjs';
 import { parseExpand, parseSelect } from './odata-query.mjs';
+import { createWebApiFormatter } from './webapi-format.mjs';
+import { shapeOwnerAnnotations } from './dataverse-records.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { CONNECTION_REFERENCE, connectionsSettingParser } from './connection-settings.mjs';
 import { registerPackExport } from './pack-exports.mjs';
@@ -241,10 +243,47 @@ function expandable(relationships, navigation, mapping) {
     );
   return rel;
 }
+// A selected lookup property (_<name>_value) names the stored lookup column <name>.
+const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
 const selected = (store, logical, row, select, navigations) => {
-  const keep = new Set([...parseSelect(select), store.resolveMapping(logical).idColumn, ...navigations]);
+  const keep = new Set([
+    ...parseSelect(select).flatMap((name) => [name, lookupColumn(name)]),
+    store.resolveMapping(logical).idColumn,
+    ...navigations,
+  ]);
   return Object.fromEntries(Object.entries(row).filter(([key]) => keep.has(key.split('@')[0])));
 };
+// The rows of the Dataverse connector's answers and of its row trigger's body are Dataverse Web API rows, as the connector
+// returns them (Microsoft Learn power-automate/dataverse get-row-id and list-rows; power-apps/developer/data-platform webapi
+// web-api-properties#lookup-properties and query/select-columns#include-formatted-values-in-results): lookup, owner and
+// customer columns as _<name>_value with their lookuplogicalname, associatednavigationproperty and FormattedValue
+// annotations, choice, state and status columns as integers with a FormattedValue, the table id column and the row's
+// @odata.etag. The shared Web API formatter (webapi-format.mjs) shapes the stored-shape row the SDK service answered, after
+// that service's read projection (column security, computed columns); FetchXML rows keep the Web API FetchXML shape.
+function dataverseConnectorRows(store) {
+  const settings = store.state?.settings ?? {};
+  const formatter = createWebApiFormatter({
+    store,
+    metadata: store.recordPipeline?.readFields,
+    formatting: { ...settings, currencySymbol: settings.currencySymbol ?? '$' },
+  });
+  const owned = (out) => {
+    shapeOwnerAnnotations(out);
+    return out;
+  };
+  return {
+    row: (entity, value, expand = []) =>
+      value == null || typeof value !== 'object'
+        ? value
+        : owned(formatter.formatEntity(value, store.resolveMapping(entity), { etag: true, expand })),
+    fetched: (answer) =>
+      answer.columns
+        ? answer.entities.map((row) => owned(formatter.formatFetchRow(row, answer.columns)))
+        : answer.entities,
+  };
+}
+/** One row of a Dataverse connector answer or row trigger body (dataverseConnectorRows). */
+export const dataverseConnectorRow = (store, entity, row) => dataverseConnectorRows(store).row(entity, row);
 // The SDK service writes through the organization's internal entries (store.recordPipeline): a flow Dataverse action runs
 // the Web API write rules on the asynchronous pipeline (createAsync/updateAsync/removeAsync): its synchronous plug-in steps
 // and service endpoint posts are awaited in process, and its record hooks finish before the action answers.
@@ -319,7 +358,7 @@ function dataverseFacts(store, entity, answer) {
   };
 }
 
-function updateDataverseRecord(service, store, entity, p, values) {
+function updateDataverseRecord(service, store, entity, p, values, rows) {
   let exists = true;
   try {
     service.get(entity, p.recordId);
@@ -328,29 +367,29 @@ function updateDataverseRecord(service, store, entity, p, values) {
     exists = false;
   }
   if (exists)
-    return service.updateAsync(entity, p.recordId, values).then((row) => ({ statusCode: 200, body: clone(row) }));
+    return service
+      .updateAsync(entity, p.recordId, values)
+      .then((row) => ({ statusCode: 200, body: rows.row(entity, clone(row)) }));
   return service
     .createAsync(entity, { ...values, [store.resolveMapping(entity).idColumn]: p.recordId })
-    .then((row) => ({ statusCode: 201, body: clone(row) }));
+    .then((row) => ({ statusCode: 201, body: rows.row(entity, clone(row)) }));
 }
 
-function getDataverseItem(service, entity, p) {
+// $select lookup properties (_<name>_value) read their lookup column; the answer names it _<name>_value again.
+function getDataverseItem(service, entity, p, rows) {
   if (p.$select != null && typeof p.$select !== 'string')
     throw new DataError('GetItem select columns require a comma-separated string.', 400, 'LocalFlowExpression');
-  const selected = parseSelect(p.$select);
-  if (selected?.some((name) => /^_(.+)_value$/.test(name)))
-    throw new DataError(
-      'GetItem lookup aliases require an explicit connector projection adapter.',
-      501,
-      'LocalFlowUnsupported',
-    );
+  const selected = parseSelect(p.$select)?.map(lookupColumn);
   return {
     statusCode: 200,
-    body: service.get(
+    body: rows.row(
       entity,
-      p.recordId,
-      selected ? { allColumns: false, columns: selected } : undefined,
-      p.partitionId != null ? { partitionId: p.partitionId } : {},
+      service.get(
+        entity,
+        p.recordId,
+        selected ? { allColumns: false, columns: selected } : undefined,
+        p.partitionId != null ? { partitionId: p.partitionId } : {},
+      ),
     ),
   };
 }
@@ -368,7 +407,7 @@ function withoutFetchPage(attrs) {
   }
   return attrs;
 }
-function listDataverseRecords(store, service, entity, p) {
+function listDataverseRecords(store, service, entity, p, shape) {
   const page = p.$skiptoken == null ? 1 : Number(/pagenumber="(\d+)"/.exec(String(p.$skiptoken))?.[1]);
   /* NOSONAR: operand can be NaN or undefined, the negated test differs */ if (!(page >= 1))
     throw new DataError('The skip token is not one a List rows answer issued.', 400, 'LocalFlowExpression');
@@ -393,15 +432,23 @@ function listDataverseRecords(store, service, entity, p) {
       (_, attrs, close) => `<fetch${withoutFetchPage(attrs)} page="${page}"${close}>`,
     );
     const fetched = service.fetch(xml);
-    return answer(fetched.entities, fetched.more_records === true);
+    return answer(shape.fetched(fetched), fetched.more_records === true);
   }
   const q = {};
   for (const key of ['$filter', '$orderby', '$top', ...(p.$expand ? [] : ['$select'])])
     if (p[key] !== undefined) q[key] = p[key];
+  // A selected row keeps its id column, as a Web API row does.
+  const idColumn = store.resolveMapping(entity).idColumn;
+  if (typeof q.$select === 'string' && !parseSelect(q.$select).includes(idColumn)) q.$select += `,${idColumn}`;
   const { value: all, ...rest } = service.query(entity, q);
   const rows = all.slice((page - 1) * LIST_PAGE, page * LIST_PAGE);
-  if (p.$expand) expandRows(store, service, entity, rows, parseExpand(p.$expand), p.$select);
-  return answer(rows, all.length > page * LIST_PAGE, rest);
+  const expand = p.$expand ? parseExpand(p.$expand) : [];
+  if (p.$expand) expandRows(store, service, entity, rows, expand, p.$select);
+  return answer(
+    rows.map((row) => shape.row(entity, row, expand)),
+    all.length > page * LIST_PAGE,
+    rest,
+  );
 }
 
 function associateDataverseEntities(store, service, operationId, entity, p) {
@@ -558,29 +605,35 @@ function dataverseProvider(store, diagnostic) {
           .map(([k, v]) => [k.slice(5), v]),
       ),
     });
+    // Answer rows in the connector's Web API row shape (dataverseConnectorRows).
+    const rows = dataverseConnectorRows(store);
     switch (operationId) {
       // Row writes run on the asynchronous pipeline (a flow action is not nested inside a plug-in): a synchronous service
       // endpoint step's post is awaited in process, so Mirage keeps serving while it waits and an in-process receiver answers.
       case 'CreateRecord':
-        return service.createAsync(entity, values).then((row) => ({ statusCode: 201, body: clone(row) }));
+        return service
+          .createAsync(entity, values)
+          .then((row) => ({ statusCode: 201, body: rows.row(entity, clone(row)) }));
       case 'UpdateOnlyRecord':
-        return service.updateAsync(entity, p.recordId, values).then((row) => ({ statusCode: 200, body: clone(row) }));
+        return service
+          .updateAsync(entity, p.recordId, values)
+          .then((row) => ({ statusCode: 200, body: rows.row(entity, clone(row)) }));
       case 'UpdateRecord': {
         // Assumed: the status codes of the upsert answers (201 created, 200 updated).
-        return updateDataverseRecord(service, store, entity, p, values);
+        return updateDataverseRecord(service, store, entity, p, values, rows);
       }
       case 'DeleteRecord':
         return service
           .removeAsync(entity, p.recordId, p.partitionId != null ? { partitionId: p.partitionId } : {})
           .then(() => ({ statusCode: 204, body: {} }));
       case 'GetItem': {
-        return getDataverseItem(service, entity, p);
+        return getDataverseItem(service, entity, p, rows);
       }
       case 'ListRecords': {
         // 5,000 rows per page; without the pagination setting the answer carries
         // @odata.nextLink, whose skip token ($skiptoken) the next List rows call passes back.
         // Assumed: the skip token's format (a paging cookie with the page number) and the nextLink's host (relative here).
-        return listDataverseRecords(store, service, entity, p);
+        return listDataverseRecords(store, service, entity, p, rows);
       }
       case 'AssociateEntities':
       case 'DisassociateEntities': {
@@ -1221,7 +1274,23 @@ function storedToken(body, at) {
   };
 }
 
-function packProvider(pack) {
+// A pack connector's outbox: it records what a stand-in for a messaging connector (Teams, Outlook, e-mail) would send
+// as a capture-only outbox entry (outbox.mjs; nothing is sent), joining the flow's transaction when one is open.
+const connectorOutbox = (outbox, request, context) =>
+  outbox
+    ? Object.freeze({
+        capture: (entry = {}) =>
+          outbox.capture(
+            {
+              ...entry,
+              correlationId: entry.correlationId ?? context?.correlationId ?? null,
+              source: { kind: 'connector', id: request.connectorId + '/' + request.operationId },
+            },
+            { nested: true },
+          ),
+      })
+    : null;
+function packProvider(pack, outbox = null) {
   const connectors = Object.keys(pack.connectors);
   const operations = [...new Set(connectors.flatMap((id) => Object.keys(pack.connectors[id].operations)))];
   return {
@@ -1241,7 +1310,7 @@ function packProvider(pack) {
               parameters: request.parameters ?? {},
               ...(request.nextLink ? { nextLink: request.nextLink } : {}),
             }),
-            context,
+            { ...context, outbox: connectorOutbox(outbox, request, context) },
           ),
         context,
         'The pack connector operation ' + request.connectorId + '.' + request.operationId,
@@ -1800,6 +1869,8 @@ export function createConnectorRuntime({
   stateDirectory = null,
   dotnet = 'dotnet',
   trustedScripts = [],
+  // The capture-only outbox (organization-host.mjs providers.outbox) that pack connectors record into.
+  outbox = null,
 } = {}) {
   const now = () => clock?.now?.() ?? store?.clock?.now?.() ?? Date.now();
   const uuid = () => ids?.uuid?.() ?? randomUUID();
@@ -1945,7 +2016,7 @@ export function createConnectorRuntime({
     return answer;
   }
 
-  for (const pack of packs) if (pack.connectors !== undefined) add(packProvider(pack));
+  for (const pack of packs) if (pack.connectors !== undefined) add(packProvider(pack, outbox));
   for (const provider of providers) add(provider);
   const named = principals(packs);
   const flowActions = Object.freeze(packFlowActions(packs));

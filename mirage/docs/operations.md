@@ -70,8 +70,8 @@ request headers with credential values redacted.
 - `InvokeCustomApi` never runs as SYSTEM. Under enhanced authorization it runs as the visitor's mapped Dataverse user
   when there is one; otherwise as the site's application user: the observed one
   (`observed.portalApplicationUserId`) when that row exists, else a local application user `# Portals-<site name>`
-  created once with System Administrator standing in for the native Portal Application User, Service Writer and
-  Service Deleter roles.
+  (the website record's name without a trailing ` - <subdomain>`) created once with System Administrator standing in
+  for the native Portal Application User, Service Writer and Service Deleter roles.
 - The capability record `serverLogic` lists Dataverse, InvokeCustomApi, CloudFlow, Logger, EnvironmentVariable and
   site settings at `behaviour`, HttpClient at `contract`.
 
@@ -94,7 +94,9 @@ scheduler or its retry service.
 
 Without a host, another connector trigger answers `Unsupported trigger <type>/<operation> (<connector>; no pack
 flowTriggers entry hosts it); configure an explicit flow mock or disable it.` Request triggers with splitting,
-concurrency, recurrence, operation options or unsupported inputs are explicit capability errors.
+concurrency, recurrence, operation options or unsupported inputs are explicit capability errors. A Dataverse row
+trigger accepts `runtimeConfiguration.concurrency.runs` (1–100) and no other `runtimeConfiguration`: its committed-event
+runs are durable jobs started one at a time, though a run that waits (a `Wait` or approval) does not hold the next.
 
 **Activation.** Draft or unknown activation stays inactive. **Explicitly activate this source locally** (or
 `{ mode: 'exported', activation: 'local-enabled' }` through `PATCH /_sim/api/operations/<key>` or
@@ -115,7 +117,9 @@ back-filled.
 **Row triggers.** An unchanged submitted update column still matches selection; Create and Delete ignore update select
 columns; lookup-column selection needs metadata and is otherwise ignored. Other ownership scopes, runAs, Delete-filter
 payload semantics and unsupported source settings are reported unsupported. A row-triggered run can succeed without an
-HTTP Response; a request-triggered run cannot invent one.
+HTTP Response; a request-triggered run cannot invent one. The trigger body is the saved row as a Dataverse Web API row
+(see [Dataverse provider](#dataverse-provider)) plus `SdkMessage`, so `triggerOutputs()?['body/_<lookup>_value']` reads
+the lookup id.
 
 **Trigger conditions.** Source `conditions: [{ expression: '@...' }]` (at most 100) run before a run is created, for
 every trigger host. Each must evaluate to boolean true; false creates no run history or effects
@@ -182,7 +186,7 @@ caller stopped waiting, so a resume after a restart fails the Response too.
 
 ### Actions and limits
 
-Supported actions: variables, Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
+Supported actions: variables (an Initialize variable without `value`, as the designer saves an empty Value box, starts as `0`, `false`, `''` or `[]`, and an object as `null`, as measured on a hosted flow; a connector action's `authentication` input is not evaluated, since the local connection supplies identity), Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
 Response/Terminate, `Wait`, the data operations ParseJson, Select, Query (Filter array), Join and Table (CSV or HTML),
 child flows (`Workflow`), the `Http` action, the connector operations under
 [connections and connectors](#connections-and-connectors), and pack `flowActions` action types (contract; run with
@@ -224,8 +228,10 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
 - **Variables** must be declared at the global workflow level (nested declarations are rejected unless mocked or
   disabled) and get no inferred default without an initial value.
 - **Not approximated:** an action-level `retryPolicy`, `operationOptions`, `limit` (except on `Until`) or
-  `staticResults`, and arbitrary external connectors. A connector action accepts `runtimeConfiguration.secureData` and
-  `inputs.retryPolicy` ([flow runs](#flow-runs-waits-and-approvals)).
+  `staticResults`, an enabled `runtimeConfiguration.staticResult`, and arbitrary external connectors. A connector
+  action accepts `runtimeConfiguration.secureData` and `inputs.retryPolicy` ([flow runs](#flow-runs-waits-and-approvals)).
+  Any action accepts `runtimeConfiguration.staticResult` with `staticResultOptions` `Disabled` (and its `name`), which
+  has no effect: the action runs.
 
 ### Expressions
 
@@ -235,7 +241,8 @@ The interpreter implements these functions, and refuses an argument count outsid
 `greaterOrEquals`, `less`, `lessOrEquals`, `string`, `int`, `float`, `json`, `length`, `empty`, `contains`,
 `startsWith`, `endsWith`, `split`, `join`, `substring`, `skip`, `take`, `first`, `last`, `toLower`, `toUpper`, `trim`,
 `replace`, `ticks`, `utcNow`, `formatDateTime`, `addDays`, `addHours`, `addMinutes`, `addSeconds`, `addToTime`,
-`subtractFromTime`, `startOfDay`, `startOfHour`, `startOfMonth`, `dayOfWeek`, `dayOfMonth`, `dayOfYear` and `guid`
+`subtractFromTime`, `startOfDay`, `startOfHour`, `startOfMonth`, `dayOfWeek`, `dayOfMonth`, `dayOfYear`, `guid`,
+`base64ToString`, `decodeBase64`, `decodeUriComponent`, `union`, `workflow` and `result`
 ([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)).
 
 - **Dates and ids** read the run's `store.clock` and `store.ids`, so a fixed store repeats results. `utcNow([format])`
@@ -252,6 +259,40 @@ The interpreter implements these functions, and refuses an argument count outsid
   non-negative safe integers and reject overflow; `skip` and `take` keep collection types. `startsWith` and `endsWith`
   are case-insensitive and need two strings (null fails: use `coalesce(item()?['x_name'], '')`); `contains` is
   case-sensitive.
+- **Decoding and union.** `base64ToString` and `decodeBase64` decode base64 (whitespace ignored, padding required) to
+  UTF-8 text; `decodeUriComponent` decodes `%` escapes as UTF-8 and a `+` as a space; an invalid UTF-8 sequence becomes
+  U+FFFD and a `%` that starts no escape stays (`'100%'`, the `%A` of `'%E0%A4%A'`), as measured on a hosted flow.
+  `union` answers the distinct items of arrays in order of first appearance (deep JSON equality) or merges objects, a
+  later property winning. Of equal array items the last instance is kept, so an object item has the key order of its
+  last instance (measured for a single item; its position among several is not). A hosted flow keeps an integer and
+  a float of the same value apart (`union(createArray(1), createArray(1.0, '1'))` answers three items); locally a
+  JSON number is one value, so they are one item and that call answers `[1, "1"]`. Invalid base64, a non-string, null
+  and mixed collection types fail `LocalFlowExpression`.
+- **`workflow()`** answers `id`, `name`, `type`, `location`, `run` (`id`, `name`, `type`) and `tags`
+  (`flowDisplayName`, `environmentName`, `logicAppName`, `xrmWorkflowId`). `name` and `logicAppName` stand for the
+  flow's resource id, which a hosted flow answers as a GUID of its own: a Solution export does not carry it, so
+  both are the process id. `xrmWorkflowId` is the process id, `flowDisplayName` the
+  workflow's name and `environmentName` the local Dataverse environment id (`local` without one). `run.name` is the
+  tracked run's id, or the run's correlation id outside a tracked run: every action of one run reads the same value
+  and another run reads another one. `id` (`/workflows/<name>`), `run.id` (`<id>/runs/<run.name>`), `type`, `run.type`
+  and `location` (`local`) are local values; a hosted flow answers a subscription resource path, its region and a
+  run id in the platform's own format. A run without a flow identity has a null `name`, `logicAppName`,
+  `xrmWorkflowId` and `flowDisplayName`. The other tags a hosted flow carries (`capabilities`,
+  `licenseContextConfigName`, `environmentWorkflowId`, `environmentFlowSuspensionReason`, `sharingType`, `state`,
+  `createdTime`, `lastModifiedTime`, `createdBy`, `triggerType`, `createdByUserId`) cannot be derived from the sources
+  and are not set.
+- **`result(scope)`** answers the actions directly inside a completed `Scope`, in definition order, each with `name`,
+  `outputs`, `startTime`, `endTime`, `clientTrackingId`, `code`, `status` and, when it failed or was skipped, `error`.
+  `clientTrackingId` is the run's id (`workflow().run.name`). Measured on a hosted flow: a succeeded Compose has code
+  `OK`; an action whose expression failed has code `BadRequest`, the error code `InvalidTemplate` and no `outputs`
+  (the message is the local one); an action skipped by `runAfter` has code `ActionSkipped`, the error code
+  `ActionConditionFailed` with the platform's message for one accepted status (several are joined with `, `, which
+  is not measured) and no `outputs`. Other failures were not measured and keep the local shape: `code` is the error
+  code or the status code's reason phrase (`BadRequest`), with the local `error` and `outputs`; an action skipped
+  with its whole scope has no `error`. `inputs`, `trackingId`, `billableCount`, `failureCause` and
+  `error.messageTemplate` of a hosted entry are not set, and a `secureData` outputs action has no `outputs`. A tracked run keeps
+  the times on its volatile tape, so a resume reports the first run's times. An unknown or unfinished scope fails
+  `LocalFlowExpression`; `result()` of a `Foreach` or `Until` is not approximated (`LocalFlowUnsupported`).
 - **Syntax.** Interpolation keeps literal `@@{...}` escapes and exact numeric digits ([expression
   syntax](https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-schema#expressions)). Omitted
   arguments, including a trailing comma, are rejected; commas inside quoted strings and zero-argument calls are valid.
@@ -347,14 +388,20 @@ that principal's explicit backend grants.
   defaults, hooks, audit and version columns, alternate-key answers) and answer the row in the body. An asynchronous
   hook remainder that fails afterwards reports `SDK_DEFERRED_EFFECT`. Each operation keeps its own plug-in transaction
   boundary, so a later failed action keeps earlier completed writes.
-- `GetItem` (`$select` of direct columns, `partitionId`) and `ListRecords` (`$select`, `$filter`, `$orderby`, `$top`,
+- `GetItem` (`$select` of direct columns and `_<lookup>_value` properties, `partitionId`) and `ListRecords` (`$select`, `$filter`, `$orderby`, `$top`,
   `$expand`, `fetchXml`, `$skiptoken`) return the Web API read projection (computed columns, column security).
   `ListRecords` answers at most 5,000 rows per page with `@odata.nextLink`
   ([skip token](https://learn.microsoft.com/power-automate/dataverse/list-rows#skip-token)); the token format and link
   host differ from the platform's. `fetchXml` runs through the SDK FetchXML read and cannot combine with the OData
   options (400). `$expand` reads each expanded table with its own grants and keeps nested options; a many-to-many
-  navigation answers 501 `LocalFlowUnsupported`. `GetItem` rejects `$expand`, lookup aliases and other options.
+  navigation answers 501 `LocalFlowUnsupported`. `GetItem` rejects `$expand` and other options.
   Other parameters are rejected before the run (`Unsupported Dataverse parameter`).
+- Every answered row is a Dataverse Web API row, as the connector returns it: lookup, owner and customer columns as
+  `_<name>_value` with their `lookuplogicalname`, `associatednavigationproperty` and `FormattedValue` annotations,
+  choice, state and status columns as integers with a `FormattedValue`, the id column and `@odata.etag`
+  ([lookup properties](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/web-api-properties#lookup-properties),
+  [formatted values](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/query/select-columns#include-formatted-values-in-results)).
+  `_<name>_type` and `ItemInternalId` are not added.
 - `AssociateEntities`/`DisassociateEntities` take a related-row URL that is relative or on this organization's
   loopback origin (otherwise 400). A `ChangeSet` scope of Add, Update, Upsert and Delete actions on one connection,
   without dependencies between them, commits or rolls back together.

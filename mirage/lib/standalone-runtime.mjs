@@ -298,6 +298,7 @@ function profileDefaultLocation({ setup, project }) {
       projectRoot,
       diagnostic: (entry) => sourceDiagnostic(entry),
       uninstalled,
+      pluginAssemblyBuilds: options.pluginAssemblyBuilds,
     });
   let sources = await readSources();
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
@@ -413,6 +414,7 @@ function profileDefaultLocation({ setup, project }) {
     projectRoot,
     config: {
       uploadedAssemblies: options.uploadedAssemblies,
+      pluginSandboxAssemblies: options.pluginSandboxAssemblies ?? null,
       connections: options.connections,
       secrets: options.secrets,
       providers: options.providers,

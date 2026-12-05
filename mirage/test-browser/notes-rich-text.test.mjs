@@ -118,6 +118,7 @@ test('rich text notes render sanitized markup and save editor HTML without execu
       const editor = page.locator('.modal-addnote [data-sim-note-editor][data-mounted="ready"]');
       await editor.waitFor();
       await editor
+        .frameLocator('iframe.fullPageContentEditorFrame')
         .frameLocator('iframe.cke_wysiwyg_frame')
         .locator('body')
         .evaluate((body) => {

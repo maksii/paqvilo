@@ -231,16 +231,20 @@ function addSourceBytes(state, bytes, file, type, relativeFile = file, archiveDe
 
 function readArchive(state, bytes, file, depth, rootId, container) {
   if (depth >= 3) return skip(state, file, 'archive-depth-limit');
+  const budget = {};
   try {
     const available = state.limits.totalBytes - state.stats.bytes;
     if (available < 1) return skip(state, file, 'total-size-limit');
     const remainingEntries = state.limits.entries - state.stats.entries;
     if (remainingEntries < 1) return skip(state, file, 'entry-count-limit');
+    // A raised analysis budget may exceed the archive reader's own ceiling, which refuses a larger value.
+    budget.totalBytes = Math.min(available, SOLUTION_ASSET_LIMITS.totalBytes);
+    budget.entries = Math.min(remainingEntries, SOLUTION_ASSET_LIMITS.entries);
     const entries = readSolutionAssetEntries(bytes, {
       archiveBytes: state.limits.fileBytes,
       entryBytes: state.limits.fileBytes,
-      totalBytes: available,
-      entries: Math.min(remainingEntries, SOLUTION_ASSET_LIMITS.entries),
+      totalBytes: budget.totalBytes,
+      entries: budget.entries,
       onEntry: (name) => {
         state.stats.entries++;
         if (name === 'manifest.json') container.nativeManifestPresent = true;
@@ -257,9 +261,20 @@ function readArchive(state, bytes, file, depth, rootId, container) {
       }
       addSourceBytes(state, entry.data, name, type, entry.name, depth + 1, `${rootId}!${file}`);
     }
-  } catch {
-    skip(state, file, 'unreadable-or-unsupported-archive');
+  } catch (error) {
+    skip(state, file, archiveSkipReason(error, budget));
   }
+}
+
+// An archive refused for a size or count names the analysis ceiling it exceeded, so the report says which one to
+// raise; a ceiling of the archive reader itself (larger than the analysis budget passed to it) cannot be raised.
+// Malformed, encrypted or unsupported packages stay unreadable.
+function archiveSkipReason(error, budget) {
+  if (error?.code !== 'ArchiveLimit') return 'unreadable-or-unsupported-archive';
+  if (error.limit === 'entryBytes' || error.limit === 'archiveBytes') return 'file-size-limit';
+  if (error.limit !== 'entries' && error.limit !== 'totalBytes') return 'unreadable-or-unsupported-archive';
+  if (budget[error.limit] === SOLUTION_ASSET_LIMITS[error.limit]) return 'archive-reader-limit';
+  return error.limit === 'entries' ? 'entry-count-limit' : 'total-size-limit';
 }
 
 function readSource(state, root, absolute, file, type, relativeFile) {

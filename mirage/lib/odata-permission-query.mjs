@@ -226,6 +226,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
     resolveAttribute,
     columnType,
     sameTableParentAnchor,
+    globalGrantParentPaths,
   } = {},
 ) {
   const authored = parseXmlDocument(authoredXml, { root: 'fetch' });
@@ -273,7 +274,14 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
   // each path, scalar null guards bind before its N:N collection lambda. Raw
   // backend controls confirm reversing alternatives can change 400 into 501.
   const navigationPaths = [];
-  for (const leaf of global ? [] : grants) {
+  // A Global grant leaves the read unfiltered and binds none of the user's other grants. With
+  // observed.odataGlobalGrantParentPaths nested-lookup-error, the user's Parent paths of the table are still bound for
+  // their nested-lookup 501 (one hosted capture: a Global read grant beside inherited Parent paths of three or more
+  // lookups answered 501 0x8006088a). A bypass or an administrator binds none.
+  const globalParentPaths = !bypass && !identity.admin && global && globalGrantParentPaths === 'nested-lookup-error';
+  let bound = global ? [] : grants;
+  if (globalParentPaths) bound = grants.filter((grant) => grant.scope === 'parent');
+  for (const leaf of bound) {
     let current = leaf,
       lookups = 0,
       intersects = 0,
@@ -332,7 +340,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
         path.permissionId,
         path.lookups,
       );
-    if (path.lookups > 0 && path.intersects > 0)
+    if (!globalParentPaths && path.lookups > 0 && path.intersects > 0)
       navigationFailure(
         'entityRelationshipRole for given navigation property not found',
         400,

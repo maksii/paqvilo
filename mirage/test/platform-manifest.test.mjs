@@ -151,6 +151,35 @@ test('the WebForms server form carries the native hidden fields, postback stub a
   assert.match(readOnly, /<script src="\/xrm-adx\/js\/crmentityformview-datetime\.js"/);
 });
 
+// @test-kind observation: a hosted Bootstrap 3 quick view frame with a date-time column (2026-12 capture, signed in) loaded crmentityformview.js followed by crmentityformview-datetime.js.
+test('explicit form script paths still load the date-time script when the form has date controls', () => {
+  const dateInput =
+    '<input type="text" id="start" class="form-control" data-ui="datetimepicker" value="2026-10-01T10:00:00.0" />';
+  const quick = webFormsForm({
+    id: 'content_form',
+    action: '/quick',
+    content: dateInput,
+    formScriptPaths: ['/xrm-adx/js/crmentityformview.js'],
+  });
+  assert.match(quick, /<script src="\/xrm-adx\/js\/crmentityformview\.js"/);
+  assert.match(quick, /<script src="\/xrm-adx\/js\/crmentityformview-datetime\.js"/);
+  const v5 = webFormsForm({
+    id: 'content_form',
+    action: '/quick',
+    content: dateInput,
+    formScriptPaths: ['/xrm-adx/js/crmentityformview.js'],
+    variant: 'BootstrapV5',
+  });
+  assert.match(v5, /<script src="\/xrm-adx\/js\/BootstrapV5\/crmentityformview-datetime\.js"/);
+  const plain = webFormsForm({
+    id: 'content_form',
+    action: '/quick',
+    content: '<input type="text" id="name" />',
+    formScriptPaths: ['/xrm-adx/js/crmentityformview.js'],
+  });
+  assert.doesNotMatch(plain, /crmentityformview-datetime\.js/);
+});
+
 test('AXD scripts load inside the form on form pages and nowhere else; captured bundles replace local equivalents', () => {
   const scripts = [
     '/WebResource.axd?d=w&t=1',

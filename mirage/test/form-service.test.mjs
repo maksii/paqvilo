@@ -210,6 +210,56 @@ test('native create and unchanged edit submissions use their exported redirect n
   assert.equal(edited.record.fullname, created.record.fullname);
 });
 
+// @test-kind observation: hosted Power Pages (2026-12-05): an edit form posting an unchanged lookup saved, although a
+// PreOperation Update step filtered on that lookup rejects every Target that carries it.
+test('a native edit form update carries only the posted columns whose value changed', async () => {
+  const options = await setup();
+  const saved = await submitPortalForm(
+    'entityform',
+    'create',
+    { values: { fullname: 'Before edit', 'customer@odata.bind': '/accounts(org)' } },
+    options,
+  );
+  const targets = [];
+  options.store.setPluginPipeline((context) => {
+    if (context.operation === 'update' && context.stage === 10)
+      targets.push(Object.keys(context.target).filter((name) => ['fullname', 'parentcustomerid'].includes(name)));
+  });
+  const edited = await submitPortalForm(
+    'entityform',
+    'edit',
+    { recordId: saved.recordId, values: { fullname: 'After edit', 'customer@odata.bind': '/accounts(org)' } },
+    options,
+  );
+  assert.deepEqual(targets, [['fullname']]);
+  assert.equal(edited.record.fullname, 'After edit');
+  assert.equal(edited.record.parentcustomerid.id, 'org');
+});
+
+// @test-kind unproven: the unchanged-column drop is evidenced for a set lookup only; a posted unchanged non-lookup
+// column (text, an amount, a never-stored column posted empty) stays in the Update Target as before, so plug-ins and
+// the base-currency computation still see it.
+test('a native edit form update keeps unchanged non-lookup columns in the Target', async () => {
+  const options = await setup();
+  options.schemas.create.fields.push({ name: 'creditlimit' }, { name: 'nickname' });
+  const posted = { fullname: 'Same', creditlimit: '80', 'customer@odata.bind': '/accounts(org)' };
+  const saved = await submitPortalForm('entityform', 'create', { values: posted }, options);
+  const targets = [];
+  options.store.setPluginPipeline((context) => {
+    if (context.operation === 'update' && context.stage === 10) targets.push(Object.keys(context.target).sort());
+  });
+  // nickname was never stored: posted empty, it is still written, as before.
+  await submitPortalForm(
+    'entityform',
+    'edit',
+    { recordId: saved.recordId, values: { ...posted, nickname: '' } },
+    options,
+  );
+  assert.equal(targets.length, 1);
+  for (const column of ['fullname', 'creditlimit', 'nickname']) assert.ok(targets[0].includes(column), column);
+  assert.equal(targets[0].includes('parentcustomerid'), false);
+});
+
 test('required rich text rejects markup-only values and preserves meaningful formatted HTML', async () => {
   const options = await setup();
   options.schemas.create.fields.push({

@@ -612,6 +612,53 @@ for (const count of [4, 900]) {
   });
 }
 
+// @test-kind security: an editor frame inherits its host column only through a verified host; a frame with its own form, a sandboxed frame or a frame in an unverified host borrows nothing
+test('the chrome of a rich-text editor frame is its host column; an inner form, a sandbox or an unverified host is not', async (t) => {
+  const { page, inspect } = await fixture(
+    t,
+    '<div id="EntityFormControl_basica"><div id="x_notes_ControlView"><div class="fullPageEditorContainer"><iframe id="notes" src="/editor-notes"></iframe></div></div>' +
+      '<div id="x_summary_ControlView"><iframe id="inner-form" src="/editor-form"></iframe><iframe id="boxed" sandbox="allow-same-origin" src="/editor-boxed"></iframe></div></div>' +
+      '<div id="x_notes_Container"><iframe id="unverified" src="/editor-unverified"></iframe></div>',
+  );
+  // The control writes its toolbar and a nested editing frame into the frame it creates in the host.
+  const chrome =
+    '<div id="cke_editor1" class="cke"><span class="cke_toolbox"><span class="cke_toolbar"><a id="bold" class="cke_button">B</a></span></span>' +
+    '<div class="cke_contents"><iframe id="wysiwyg" class="cke_wysiwyg_frame"></iframe></div></div>';
+  for (const id of ['notes', 'boxed', 'unverified'])
+    await page
+      .frameLocator('#' + id)
+      .locator('body')
+      .evaluate((body, html) => (body.innerHTML = html), chrome);
+  const notes = page.frameLocator('#notes');
+  for (const css of ['#bold', '.cke_toolbox', '#wysiwyg', 'body'])
+    exactColumn(await inspect(notes.locator(css)), 'x_first', 'x_notes');
+  // The editor writes its editing document into the nested frame from the outer one (document.open/write).
+  await notes.locator('#wysiwyg').evaluate((frame) => {
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write('<!doctype html><html><body contenteditable="true"><p id="paragraph">text</p></body></html>');
+    doc.close();
+  });
+  exactColumn(await inspect(notes.frameLocator('#wysiwyg').locator('#paragraph')), 'x_first', 'x_notes');
+  // A frame that holds a form of its own is not the column's control.
+  await page
+    .frameLocator('#inner-form')
+    .locator('body')
+    .evaluate(
+      (body) =>
+        (body.innerHTML =
+          '<form id="other"><div><input id="foreign"></div></form><div id="EntityFormControl_other"><span id="wrapped">x</span></div>'),
+    );
+  for (const css of ['#foreign', '#wrapped'])
+    assert.notEqual((await inspect(page.frameLocator('#inner-form').locator(css))).owner.status, 'exact', css);
+  // A sandboxed frame stays a boundary; a host outside the verified form names nothing.
+  assert.notEqual((await inspect(page.frameLocator('#boxed').locator('#bold'))).owner.status, 'exact');
+  assert.notEqual((await inspect(page.frameLocator('#unverified').locator('#bold'))).owner.status, 'exact');
+  // Chrome that declares another column conflicts instead of joining the host.
+  await notes.locator('#bold').evaluate((node) => node.setAttribute('data-attribute', 'x_summary'));
+  assert.equal((await inspect(notes.locator('#bold'))).owner.status, 'conflicting');
+});
+
 test('rendered modal/quick-view identities survive replacement and source changes while URL-only fixtures remain candidates', async (t) => {
   const { page, inspect, data, report } = await fixture(
     t,

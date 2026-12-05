@@ -591,11 +591,15 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
 ### Async operations
 
 - `BulkDelete` (`prvBulkDelete`, System Administrator only) queues a system job and returns its `JobId`. The job runs
-  later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` postpones it;
-  `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
+  later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` is kept in
+  whole seconds as the job's `postponeuntil` and the operation row's `nextrun`, also when it is now or past; a later
+  one keeps both rows Suspended (1) / Waiting (10) until that time, then Ready, and the operation row reports the
+  job's `statecode` and `statuscode` throughout. `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
   form answers 501 `0x80040216` ("Only FREQ=HOURLY, DAILY, WEEKLY or MONTHLY with an INTERVAL is simulated for
   RecurrencePattern."). Each run writes a
-  `bulkdeleteoperation` row and a `bulkdeletefailure` row per row it could not delete. Jobs resume after a restart.
+  `bulkdeleteoperation` row and two `bulkdeletefailure` rows per row it could not delete: one with the row's own error
+  number and `1 record(s) failed to be deleted. Error: <message>`, one with `-2147187659` and the platform's "One or
+  more records consistently failed to be deleted" text; `failurecount` counts the row once. Jobs resume after a restart.
 - A custom API call with `Prefer: respond-async` answers 202 and runs as a background operation; its status monitor is
   `GET` or `DELETE` on `/api/backgroundoperation/<id>`, outside `/api/data`.
 

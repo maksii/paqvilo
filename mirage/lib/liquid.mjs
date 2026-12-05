@@ -12,7 +12,7 @@ import { FetchRenderCache } from './fetch-render-cache.mjs';
 // manifest), web template resolution (active web templates by name, then the embedded
 // runtime templates) and the page shell. Behaviour: mirage/docs/liquid-parity.md.
 import { parseFragment } from 'parse5';
-import { normalizePortalPath, portalField, pageTemplateKind } from './importer.mjs';
+import { normalizePortalPath, portalField, pageTemplateKind, pageTemplateInactive } from './importer.mjs';
 import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
@@ -39,6 +39,7 @@ import {
   bootstrapVariant,
   PLATFORM_BOOTSTRAP_STYLESHEET,
   pwaShellMarkup,
+  breadcrumbTitleScript,
   SEARCH_PAGE_CONTENT,
 } from './platform-manifest.mjs';
 import { calendarResources, CALENDAR_MARKER } from './list-views.mjs';
@@ -520,8 +521,12 @@ function fetchEntityName(result, xml) {
 /** Whether a column of a table is a multi-select choice column, by the table's column metadata. */
 export function choiceColumnsOf(metadata, entity) {
   const fields = metadata?.entities?.[String(entity ?? '').toLowerCase()]?.fields ?? {};
-  return (name) =>
-    String(fields[String(name).toLowerCase()]?.dataverseType ?? '').toLowerCase() === 'multiselectpicklist';
+  const type = (name) => String(fields[String(name).toLowerCase()]?.dataverseType ?? '').toLowerCase();
+  // Carried with the predicate so every record conversion that knows the table's choice columns knows its DateTime
+  // columns too (see liquidRecord).
+  return Object.assign((name) => type(name) === 'multiselectpicklist', {
+    dateTime: (name) => type(name) === 'datetime',
+  });
 }
 /**
  * A multi-select column stored as an array reads as its comma text, the form its string-stored row reads;
@@ -540,19 +545,30 @@ function choiceText(value, multiSelect) {
 export function choiceTextRow(row, multiSelect) {
   return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, multiSelect(key))]));
 }
-/** ISO date/time strings from the local store are Dataverse DateTime values. */
-function liquidValue(value) {
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * ISO date/time strings from the local store are Dataverse DateTime values. A DateTime column stored as a bare date (a
+ * date-only format, as the Web API writes it) is a DateTime at midnight in Liquid too: a hosted template rendered such
+ * columns as "1/1/2026 12:00:00 AM".
+ */
+function liquidValue(value, dateTime = false) {
   if (typeof value === 'string' && ISO_DATETIME.test(value)) return parseNetDate(value) ?? value;
+  if (dateTime && typeof value === 'string' && DATE_ONLY.test(value))
+    return parseNetDate(`${value}T00:00:00Z`) ?? value;
   return value;
 }
-/** `multiSelect(name)` tells whether a column is a multi-select column (see choiceColumnsOf). */
+/**
+ * `multiSelect(name)` tells whether a column is a multi-select column and its `dateTime(name)` whether it is a DateTime
+ * column (see choiceColumnsOf).
+ */
 export function liquidRecord(record, properties = ENTITY_PROPERTIES, { multiSelect = () => false } = {}) {
   if (record == null || typeof record !== 'object' || Array.isArray(record) || isDate(record)) return record;
   const out = {};
   for (const key of Object.getOwnPropertyNames(record)) {
     const descriptor = Object.getOwnPropertyDescriptor(record, key);
     // Hidden members such as the store's non-enumerable primary id stay hidden from JSON.
-    if ('value' in descriptor) descriptor.value = liquidValue(choiceText(descriptor.value, multiSelect(key)));
+    if ('value' in descriptor)
+      descriptor.value = liquidValue(choiceText(descriptor.value, multiSelect(key)), multiSelect.dateTime?.(key));
     Object.defineProperty(out, key, descriptor);
   }
   // EntityDrop: Dataverse attribute names are exact; drop properties are not.
@@ -702,6 +718,11 @@ class EntityTableDrop extends LiquidDrop {
         severity: 'warning',
       });
     return visible;
+  }
+  // A nil key (entities.<table>[request.params.id] on a URL without id) prints the platform's ArgumentNullException
+  // in place (hosted capture, 2026-12-05, four pages: "Liquid error: Value cannot be null.\r\nParameter name: key").
+  liquidGetNil() {
+    throw new LiquidError('Value cannot be null.\r\nParameter name: key', 'System.ArgumentNullException');
   }
   async liquidGet(key, context) {
     if (key.toLowerCase() === 'logical_name' || key.toLowerCase() === 'logicalname') return this.name;
@@ -1997,6 +2018,13 @@ export function createPortalRenderer(
       );
     return sourceIndexes.get(key);
   };
+  // The runtime template that stands in for an exported template record without source text, or undefined.
+  const managedFor = (name, record) => {
+    if (typeof record?.source === 'string' && record.source.trim()) return undefined;
+    const managed =
+      MANAGED_DISPLAY_NAMES[nameKey(name)] ?? (builtinSource(String(name)) !== undefined ? String(name) : undefined);
+    return managed && builtinSource(managed) !== undefined ? managed : undefined;
+  };
   const findTemplate = (name) => {
     if (name == null) return undefined;
     const wanted = String(name);
@@ -2012,29 +2040,30 @@ export function createPortalRenderer(
   /** EntityFileSystem (active web templates by name) then EmbeddedResourceFileSystem. */
   async function loadTemplateSource(name, context) {
     // A runtime template has no source reference: its render-template span is named by the include name (D-R3-14).
-    const runtime = (label, source, builtin = null) => {
+    const runtime = (label, source, builtin = null, extra = null) => {
       // A missing include is marked so its render-template span says the export lacks it (sourceOrigin missing).
       // A built-in template binds the elements it writes to itself (render provenance: builtin-template:<name>).
       if (context?.provenance)
         context.renderSlot = {
           name: `${label} ${name}`,
           ...(label === 'missing' ? { missing: true } : {}),
-          ...(builtin ? { platform: builtinTemplatePlatform(builtin) } : {}),
+          ...(builtin ? { platform: { ...builtinTemplatePlatform(builtin), ...extra } } : {}),
         };
       return source;
     };
     const record = findTemplate(name);
     if (record) {
       if (typeof record.source === 'string' && record.source.trim()) return record.source;
-      const managed =
-        MANAGED_DISPLAY_NAMES[nameKey(name)] ?? (builtinSource(String(name)) !== undefined ? String(name) : undefined);
-      if (managed && builtinSource(managed) !== undefined) {
+      const managed = managedFor(name, record);
+      if (managed) {
         context?.diagnostic(
           'liquid-managed-template-source',
           `Web template '${name}' has no exported source; the runtime template '${managed}' is used.`,
           { template: String(name) },
         );
-        return runtime('builtin', managedSource(managed), managed);
+        // The export holds the record but not its text: what the runtime template writes is generated by the include
+        // tag that asks for it, as a served page shows it (no exported text of the record can name it).
+        return runtime('builtin', managedSource(managed), managed, { generatedByInclude: true });
       }
       return record.source ?? '';
     }
@@ -2147,7 +2176,8 @@ export function createPortalRenderer(
   engine.clock = clock;
   engine.templateSourceRef = (name, context) => {
     const record = findTemplate(name);
-    return record
+    // A record without source text renders the runtime template in its place: that text is no exported source.
+    return record && !managedFor(name, record)
       ? sourceIndex(context?.environments?.[0]?.get('__language')?.id).source(record.metadata, 'source')
       : null;
   };
@@ -3034,7 +3064,12 @@ export function createPortalRenderer(
   async function renderPage(url, extra = {}) {
     // A language code that starts the path selects the language and is not part of the page URL.
     const target = requestLanguage(new URL(url, extra.origin ?? 'http://localhost'), extra);
-    const found = portal.pages.find((p) => normalizePortalPath(p.url) === normalizePortalPath(target.path));
+    // A page bound to an inactive page template is not found (importer.mjs pageTemplateInactive).
+    const found = portal.pages.find(
+      (p) =>
+        normalizePortalPath(p.url) === normalizePortalPath(target.path) &&
+        !pageTemplateInactive(portal, localizedPortalPage(p, target.selected?.id)),
+    );
     if (!found) return { html: '<h1>Page not found</h1>', status: 404, page: null, diagnostics: [] };
     // The render span of the page (docs/design/tracing.md); template invocations open render-template spans under it.
     const traces = options.traces;
@@ -3426,6 +3461,14 @@ export function createPortalRenderer(
         index.snippet('Head/Bottom'),
         'snippet Head/Bottom',
       );
+      // The site's "Tracking Code" snippet (Learn power-pages/go-live/telemetry-monitoring), rendered on every page
+      // after the footer.
+      const trackingFragment = await renderSourceFragment(
+        portal.snippets['Tracking Code'] ?? '',
+        context,
+        index.snippet('Tracking Code'),
+        'snippet Tracking Code',
+      );
       const description = portalField(page.metadata ?? {}, 'meta_description');
       const pageDescription =
         typeof description === 'string' &&
@@ -3559,6 +3602,14 @@ export function createPortalRenderer(
         footerFragment,
         tags(shellAfterFooterScripts),
         tags(platform.afterFooter),
+        trackingFragment,
+        // Local equivalent of the hosted after-footer breadcrumb title behaviour, ahead of the PWA script. Observed on a
+        // Bootstrap 3 site only; a Bootstrap 5 site keeps the server title.
+        tags(
+          bootstrapVariant(portal.settings) === 'BootstrapV3' ? breadcrumbTitleScript(titleSuffix) : '',
+          'title',
+          titleRefs,
+        ),
         tags(pwa.body, 'pwa'),
         js,
         extra.bodyHtml ?? '',
@@ -3862,6 +3913,17 @@ export function createPortalRenderer(
         : null;
     },
     sourceIndex,
+    /**
+     * Build the source indexes the first page render needs, so it does not build them (the index of a large export
+     * takes seconds): the language an anonymous request for "/" selects, and the language-less index that website
+     * language record references read (recordRef). Returns that language id (null without languages).
+     */
+    warmSourceIndex() {
+      const languageId = requestLanguage(new URL('/', 'http://localhost'), { user: null }).selected?.id ?? null;
+      sourceIndex(languageId);
+      sourceIndex(null);
+      return languageId;
+    },
     async renderStringWithProvenance(source, context = {}, sourceRef = null) {
       const index = sourceIndex(context.__language?.id);
       const trace = createRenderTrace({ sourceRevision: index.sourceRevision });

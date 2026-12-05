@@ -75,7 +75,8 @@ test('enabled runtime serves Dataverse on its own origin, lists the seeded secur
   );
   assert.deepEqual(
     listing.body.users.map((user) => user.fullname),
-    ['SYSTEM'],
+    // The site's host application user exists with the site from start (server.mjs).
+    ['SYSTEM', '# Portals-Dataverse server'],
   );
   assert.equal(listing.body.managedIdentity.endpoint, `${app.dataverse.origin}/msi/token`);
   assert.match(listing.body.managedIdentity.header, /^[0-9a-f]{48}$/);

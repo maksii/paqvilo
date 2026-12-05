@@ -723,3 +723,147 @@ test('a script element whose text two fields hold, inside code of a placed sourc
   );
   assert.deepEqual([alone.mapping, alone.sourceRefIds], ['conflict', ['FormA', 'FormB']]);
 });
+
+test('a snippet a template prints only inside a script is script text: its markup is never laid over the page markup', () => {
+  // The snippet holds a copy of the platform's form cell markup for a script to insert later; the page renders the
+  // real form cell, written by the platform (no source holds it), beside the script that carries the snippet.
+  const cell =
+    '<td class="clearfix cell"><div class="info"><label class="field-label" for="pqx_a" id="pqx_a_label">A</label></div><div class="control"><input id="pqx_a" class="text form-control" type="text"></div></td>';
+  const layout =
+    '<main id="content" class="wrapper"><table class="section" id="sample-form">{{ form_rows }}</table><script>var rowMarkup = `{{ snippets["Sample/Row"] }}`;</script></main>';
+  const portal = {
+    sourceDir: null,
+    website: {},
+    records: [{ kind: 'contentsnippet', id: 'snippet-row', name: 'Sample/Row', value: cell }],
+    templates: {
+      Layout: {
+        id: 'layout',
+        name: 'Layout',
+        metadata: { id: 'layout', kind: 'webtemplate', name: 'Layout' },
+        source: layout,
+      },
+    },
+    pageTemplates: [{ id: 'page-layout', name: 'Layout', webTemplateId: 'layout', useHeaderFooter: false }],
+    snippets: {},
+    pages: [
+      {
+        id: 'sample',
+        url: '/sample/',
+        html: '',
+        pageTemplateId: 'page-layout',
+        metadata: { id: 'sample', kind: 'webpage', name: 'sample' },
+        translations: {},
+      },
+    ],
+  };
+  const index = buildPortalSourceIndex({ portal });
+  const snippetId = index.snippets.get('sample/row').id;
+  // The platform writes the same cell with its own spelling (another attribute order, an extra attribute).
+  const served = cell.replace(
+    '<input id="pqx_a" class="text form-control" type="text">',
+    '<input type="text" class="text form-control" id="pqx_a" maxlength="100">',
+  );
+  const html =
+    '<html><body><main id="content" class="wrapper"><table class="section" id="sample-form"><tr>' +
+    served +
+    '</tr></table><script>var rowMarkup = `' +
+    cell +
+    '`;</script></main></body></html>';
+  const aligned = alignDocument(html, index, '/sample');
+  const scriptAt = html.indexOf('<script>');
+  const outside = [...aligned.byStart.values()].filter(
+    (binding) => binding.start < scriptAt && [binding.sourceRefId, ...(binding.sourceRefIds ?? [])].includes(snippetId),
+  );
+  assert.deepEqual(
+    outside.map((binding) => html.slice(binding.start, binding.end)),
+    [],
+  );
+  assert.deepEqual(
+    aligned.differences.filter((difference) => difference.sourceRefId === snippetId),
+    [],
+  );
+  // The same snippet printed as markup is still that snippet's markup.
+  const asMarkup = structuredClone(portal);
+  asMarkup.templates.Layout.source =
+    '<main id="content" class="wrapper"><table class="section" id="sample-form"><tr>{{ snippets["Sample/Row"] }}</tr></table></main>';
+  const markupIndex = buildPortalSourceIndex({ portal: asMarkup });
+  const markupHtml =
+    '<html><body><main id="content" class="wrapper"><table class="section" id="sample-form"><tr>' +
+    cell +
+    '</tr></table></main></body></html>';
+  const label = [...alignDocument(markupHtml, markupIndex, '/sample').byStart.values()].find(
+    (binding) => binding.tag === 'label',
+  );
+  assert.equal(label?.sourceRefId, markupIndex.snippets.get('sample/row').id);
+});
+
+test('a snippet printed by a template that is only included inside a script is script text as well', () => {
+  // The script block lives in its own template with no script element of its own; the layout wraps the include.
+  const cell =
+    '<td class="clearfix cell"><div class="info"><label class="field-label" for="pqx_a" id="pqx_a_label">A</label></div><div class="control"><input id="pqx_a" class="text form-control" type="text"></div></td>';
+  const template = (id, source) => ({ id, name: id, metadata: { id, kind: 'webtemplate', name: id }, source });
+  const portalWith = (layout) => ({
+    sourceDir: null,
+    website: {},
+    records: [{ kind: 'contentsnippet', id: 'snippet-row', name: 'Sample/Row', value: cell }],
+    templates: {
+      Layout: template('Layout', layout),
+      Strings: template('Strings', 'var Sample = { rowMarkup: "{{ snippets["Sample/Row"] }}" };'),
+    },
+    pageTemplates: [{ id: 'page-layout', name: 'Layout', webTemplateId: 'Layout', useHeaderFooter: false }],
+    snippets: {},
+    pages: [
+      {
+        id: 'sample',
+        url: '/sample/',
+        html: '',
+        pageTemplateId: 'page-layout',
+        metadata: { id: 'sample', kind: 'webpage', name: 'sample' },
+        translations: {},
+      },
+    ],
+  });
+  const served = cell.replace(
+    '<input id="pqx_a" class="text form-control" type="text">',
+    '<input type="text" class="text form-control" id="pqx_a" maxlength="100">',
+  );
+  const page = (body) => '<html><body><main id="content" class="wrapper">' + body + '</main></body></html>';
+  const html = page(
+    '<table class="section" id="sample-form"><tr>' +
+      served +
+      '</tr></table><script>var Sample = { rowMarkup: "' +
+      cell +
+      '" };</script>',
+  );
+  const index = buildPortalSourceIndex({
+    portal: portalWith(
+      '<table class="section" id="sample-form">{{ form_rows }}</table><script>{% include "Strings" %}</script>',
+    ),
+  });
+  const snippetId = index.snippets.get('sample/row').id;
+  const aligned = alignDocument(html, index, '/sample');
+  const scriptAt = html.indexOf('<script>');
+  const named = (binding) => [binding.sourceRefId, ...(binding.sourceRefIds ?? [])].includes(snippetId);
+  assert.deepEqual(
+    [...aligned.byStart.values()].filter((binding) => binding.start < scriptAt && named(binding)).map((b) => b.tag),
+    [],
+  );
+  assert.deepEqual(
+    aligned.differences.filter((difference) => difference.sourceRefId === snippetId),
+    [],
+  );
+  // Included as markup as well, the template's snippet stays a markup source.
+  const mixed = buildPortalSourceIndex({
+    portal: portalWith(
+      '<table class="section" id="sample-form"><tr>{{ snippets["Sample/Row"] }}</tr></table><script>{% include "Strings" %}</script>',
+    ),
+  });
+  const label = [
+    ...alignDocument(
+      page('<table class="section" id="sample-form"><tr>' + cell + '</tr></table>'),
+      mixed,
+      '/sample',
+    ).byStart.values(),
+  ].find((binding) => binding.tag === 'label');
+  assert.equal(label?.sourceRefId, mixed.snippets.get('sample/row').id);
+});

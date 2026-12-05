@@ -51,6 +51,8 @@ const NEW_KEYS = [
   'trace',
   'logs',
   'uploadedAssemblies',
+  'pluginAssemblyBuilds',
+  'pluginSandboxAssemblies',
   'implicitGrant',
 ];
 const PRE_MIGRATION_CATALOGUE = [

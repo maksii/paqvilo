@@ -3,6 +3,7 @@ import { prepareClrRuntime, closeClrHostPool, releaseClrRuntime, settleClrReleas
 import { releaseUploadedRuntime } from './plugin-uploaded.mjs';
 import { createAsyncPluginRunner } from './plugin-async.mjs';
 import { createFlowTriggerRunner } from './flow-triggers.mjs';
+import { createRuleFollowUpRunner } from './rule-followups.mjs';
 import { settleCommittedWork, committedJobs } from './committed-work.mjs';
 import { storeScheduler } from './runtime-clock.mjs';
 import { serviceEndpointDelivery } from './dataverse-webhooks.mjs';
@@ -123,6 +124,8 @@ export async function createOrganizationBackend({
     systemJobs,
     startDelayMs: asyncStartDelayMs,
   });
+  // Delayed declarative rules (`after`): their outcome is written by a committed job after the triggering write.
+  const ruleFollowUpRunner = createRuleFollowUpRunner({ store, diagnostic, acceptedChains });
   // Ready jobs saved before a restart run once the organization exists (createOrganizationRuntime resumes them too).
   const resume = () => committedJobs(store).resume();
   if (systemJobs()) resume();
@@ -130,6 +133,7 @@ export async function createOrganizationBackend({
     store,
     triggerRunner,
     asyncPluginRunner,
+    ruleFollowUpRunner,
     runtimes,
     prepared,
     diagnostic,
@@ -143,7 +147,7 @@ export async function createOrganizationBackend({
     get scheduler() {
       return store.scheduler;
     },
-    settle: () => settleCommittedWork(store, [triggerRunner, asyncPluginRunner]),
+    settle: () => settleCommittedWork(store, [triggerRunner, asyncPluginRunner, ruleFollowUpRunner]),
     close,
   };
 }
@@ -155,10 +159,19 @@ export async function createOrganizationBackend({
  * not own (its caller's) stays. Close awaits only removals it owns: the releases its own steps return and those started on
  * its runtime map (settleClrReleases); a removal another owner started is not awaited.
  */
-function backendCloser({ store, triggerRunner, asyncPluginRunner, runtimes, prepared, diagnostic, closeHostPool }) {
+function backendCloser({
+  store,
+  triggerRunner,
+  asyncPluginRunner,
+  ruleFollowUpRunner,
+  runtimes,
+  prepared,
+  diagnostic,
+  closeHostPool,
+}) {
   const keptRuntimes = () => [...runtimes.values()].filter((runtime) => !prepared.has(runtime));
   const releaseSteps = () => [
-    { run: () => settleCommittedWork(store, [triggerRunner, asyncPluginRunner], { close: true }) },
+    { run: () => settleCommittedWork(store, [triggerRunner, asyncPluginRunner, ruleFollowUpRunner], { close: true }) },
     ...[...runtimes].map(([id, runtime]) => ({
       run: () => closeRuntime(runtimes, id, runtime, { closeHostPool, diagnostic }),
     })),

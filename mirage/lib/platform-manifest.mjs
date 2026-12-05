@@ -92,7 +92,7 @@ export const PLATFORM_RESOURCES = Object.freeze([
     kinds: ALL,
     native: '/resource/powerappsportal/dist/preform.moment_2_29_4.bundle-<hash>.js',
     local:
-      'the same path: jQuery 3.7.1 with native class-selection guard (native uses 3.6.2), moment, datetimepicker and the jQuery UI dialog, datepicker and tabs adapters',
+      "the same path: jQuery 3.7.1 with native class-selection guard and the jqXHR success, error and complete methods of the native bundle's jQuery Migrate (native uses 3.6.2 with Migrate 3.4.0, migrateMute), moment, datetimepicker and the jQuery UI dialog, datepicker and tabs adapters",
     provides: ['jQuery 3.6.2', 'jQuery UI 1.13.2', 'moment 2.29.4', '$.fn.datetimepicker'],
   },
   {
@@ -366,7 +366,12 @@ function mapScriptPaths(content) {
 
 function formScriptMarkup(formScriptPaths, content, formControls, dateControls, variant, script) {
   const mapScripts = mapScriptPaths(content);
-  if (formScriptPaths) return formScriptPaths.map(script).join('\n');
+  const datetime = `/xrm-adx/js/${variant === 'BootstrapV5' ? 'BootstrapV5/' : ''}crmentityformview-datetime.js`;
+  if (formScriptPaths) {
+    // Explicit script lists (quick views) still need the picker script when the content has date controls.
+    const withDatetime = dateControls && !formScriptPaths.some((src) => /crmentityformview-datetime\.js$/i.test(src));
+    return (withDatetime ? [...formScriptPaths, datetime] : formScriptPaths).map(script).join('\n');
+  }
   return [
     '/js/jquery.blockUI.js',
     ...mapScripts,
@@ -374,9 +379,7 @@ function formScriptMarkup(formScriptPaths, content, formControls, dateControls, 
       ? ['/xrm-adx/js/webform.js', '/xrm-adx/js/radcaptcha.js', '/xrm-adx/js/crmentityformview.js']
       : []),
     ...(formControls && STACK_RANK_MARKER.test(String(content ?? '')) ? ['/xrm-adx/js/jquery.stackranking.js'] : []),
-    ...(formControls && dateControls
-      ? [`/xrm-adx/js/${variant === 'BootstrapV5' ? 'BootstrapV5/' : ''}crmentityformview-datetime.js`]
-      : []),
+    ...(formControls && dateControls ? [datetime] : []),
     ...(formControls && ATTACH_FILE_MARKER.test(String(content ?? '')) ? ['/xrm-adx/js/fileuploadcontrol.js'] : []),
   ]
     .map((src) => script(src))
@@ -765,6 +768,7 @@ export const PLATFORM_BUNDLES = Object.freeze(
       family: /^dist\/preform(?:\.BootstrapV5)?\.moment_[\d_]+\.bundle-[0-9a-f]+\.js$/i,
       local: [
         'jquery',
+        'jquery-migrate-compat.js',
         'jquery-class-selection-compat.js',
         'moment',
         'datetimepicker-compat.js',
@@ -1045,6 +1049,40 @@ export function pwaShellMarkup(value, websiteId) {
       body: "<script>\r\n\t\t\t\t\tif ('serviceWorker' in navigator) {\r\n\t\t\t\t\t\tnavigator.serviceWorker.getRegistrations().then(function (registrations) {\r\n\t\t\t\t\t\t\tfor (let registration of registrations) {\r\n\t\t\t\t\t\t\t\tregistration.unregister();\r\n\t\t\t\t\t\t\t}\r\n\t\t\t\t\t\t}).catch(function (err) {\r\n\t\t\t\t\t\t\tconsole.log('Service Worker unregister action failed: ', err);\r\n\t\t\t\t\t\t});\r\n\t\t\t\t\t}\r\n\t\t\t\t</script>",
     };
   return { head: '', body: '' };
+}
+
+/**
+ * Local equivalent of the hosted layout's after-footer title behaviour (observed on a hosted Bootstrap 3 site, every
+ * page): once the document is ready, a visible `.breadcrumb` replaces the browser title with the text of its active
+ * crumbs followed by the rendered Browser Title Suffix snippet, parsed as title text (entities decoded). Pages without a
+ * visible breadcrumb keep the server title. The hosted script also defines a global GoToNewEditor() that opens the
+ * current path and query under /EditInCms; the equivalent defines the same entry point. Original implementation; no
+ * platform script text is reproduced.
+ */
+export function breadcrumbTitleScript(suffix = '') {
+  const literal = JSON.stringify(String(suffix ?? ''))
+    .replaceAll('<', String.raw`\u003c`)
+    .replaceAll('\u2028', String.raw`\u2028`)
+    .replaceAll('\u2029', String.raw`\u2029`);
+  return `<script>(function () {
+  var suffix = ${literal};
+  function retitle() {
+    var crumbs = document.querySelector('.breadcrumb');
+    var title = document.querySelector('title');
+    if (!crumbs || !title || !crumbs.getClientRects().length) return;
+    var active = '';
+    for (var i = 0; i < crumbs.children.length; i++) {
+      var item = crumbs.children[i];
+      if (item.tagName === 'LI' && item.classList.contains('active')) active += item.textContent;
+    }
+    title.innerHTML = active + suffix;
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', retitle);
+  else retitle();
+  window.GoToNewEditor = function () {
+    window.location.href = window.location.origin + '/EditInCms' + window.location.pathname + window.location.search;
+  };
+})();</script>`;
 }
 
 /**

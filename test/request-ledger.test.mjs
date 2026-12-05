@@ -166,6 +166,33 @@ test('the ledger names every request of the document and where it came from', as
   );
 });
 
+test('a page of the export that a script requests is one of the pages, not an unidentified address', async (t) => {
+  const fx = fixture(t);
+  const session = overlay(fx);
+  const page = { headers: { 'content-type': 'text/html' }, body: '<!doctype html><p>Invented page</p>' };
+  const { tab, load } = await tabOn(t, session, { [`${ORIGIN}/`]: page });
+  await load('/', { type: 'Document' });
+  // A web template page that answers JSON, asked by a script, with and without its trailing slash (the portal
+  // redirects the bare address), in another letter case.
+  await load('/about-us/?filter=1', { type: 'XHR' });
+  await load('/About-Us', { type: 'Fetch', status: 301 });
+  await load('/en-US/about-us/', { type: 'XHR' });
+  await load('/not-a-page/', { type: 'XHR' });
+  const summary = session.requestSummary(tab.page);
+  assert.deepEqual(
+    summary.items.map((entry) => [entry.url.slice(ORIGIN.length), entry.class, entry.kind ?? null]),
+    [
+      ['/', 'document', null],
+      ['/about-us/?filter=%5Bredacted%5D', 'document', 'page'],
+      ['/About-Us', 'document', 'page'],
+      ['/en-US/about-us/', 'document', 'page'],
+      ['/not-a-page/', 'unidentified', null],
+    ],
+  );
+  assert.equal(summary.counts.document, 4);
+  assert.equal(summary.counts.unidentified, 1);
+});
+
 // @test-kind security: the ledger never keeps query values, fragments, credentials, cookies or headers of a request
 test('the ledger keeps no query values, fragments, credentials or headers', async (t) => {
   const fx = fixture(t);
@@ -518,6 +545,25 @@ test('in front of Mirage catalogue routes answer from local files and the ledger
     ],
   );
   assert.equal(item(summary, 'bundle/bundle.js').kind, 'route');
+});
+
+test("in front of Mirage the runtime's own /__sim/ addresses are its runtime files; a live portal's are not", async (t) => {
+  const fx = fixture(t);
+  const paths = ['/__sim/events', '/__sim/frame-ready/invented-frame', '/__sim/invented-pack/endpoint.js'];
+  const mirageSession = overlay(fx, { mirage: true });
+  const mirage = await tabOn(t, mirageSession);
+  await mirage.load('/', { type: 'Document' });
+  for (const address of paths) await mirage.load(address, { type: address.endsWith('.js') ? 'Script' : 'XHR' });
+  const local = mirageSession.requestSummary(mirage.tab.page);
+  assert.deepEqual(
+    paths.map((address) => [item(local, address).class, item(local, address).platform]),
+    paths.map(() => ['platform-asset', 'mirage-runtime']),
+  );
+  const liveSession = overlay(fx);
+  const live = await tabOn(t, liveSession);
+  await live.load('/', { type: 'Document' });
+  await live.load('/__sim/events', { type: 'XHR' });
+  assert.equal(item(liveSession.requestSummary(live.tab.page), '/__sim/events').class, 'unidentified');
 });
 
 test('the panel state lists frames, blocks that differ but are not applied, page-scoped pauses and the requests', async (t) => {

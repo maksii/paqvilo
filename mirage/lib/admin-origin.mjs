@@ -16,6 +16,12 @@ const PERSONA_STATIC =
 const PERSONAS = /^\/__sim\/api\/personas$/;
 const FLOW_INVOKE = /^\/__sim\/api\/flow-triggers\/[^/]+\/triggers\/[^/]+\/paths\/invoke$/;
 const SESSION_TICKET = /^\/__sim\/session-token\/[^/]+$/;
+// The rich text editor's inserted image reads its full-size image through the Dataverse path on the portal host
+// (Learn, Power Pages rich text editor tutorial: src /api/data/v9.0/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value
+// ?size=full); Mirage answers it as the /_api read of the same image. Only this read; every other /api/data path stays
+// the apps'.
+const RICH_TEXT_IMAGE =
+  /^\/api\/data\/v9\.\d\/(msdyn_richtextfiles\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\/msdyn_imageblob\/\$value)$/i;
 const PORTAL_PAGE_PATHS = [SIGN_IN, /^\/__sim\/forms\//, FRAME_READY, /^\/__sim\/session-token\//];
 const LOG_CHANNELS = new Set(['logs', 'trace']);
 const GET_OR_HEAD = new Set(['GET', 'HEAD']);
@@ -61,7 +67,14 @@ export const PORTAL_ROUTES = [
   pathRoute(GET_OR_HEAD, PERSONAS),
   FLOW_INVOKE_ROUTE,
   pathRoute(GET_OR_HEAD, SESSION_TICKET),
+  pathRoute(GET_OR_HEAD, RICH_TEXT_IMAGE),
 ];
+
+/** The portal Web API path of a rich text image read on the Dataverse path (RICH_TEXT_IMAGE), or null. */
+export function portalRichTextImagePath(pathname) {
+  const target = RICH_TEXT_IMAGE.exec(pathname)?.[1];
+  return target ? '/_api/' + target : null;
+}
 
 export const STANDALONE_ROUTES = [STAFF_SESSION_ROUTE, FLOW_INVOKE_ROUTE];
 

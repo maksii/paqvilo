@@ -46,6 +46,8 @@ placeholder.
   original logic did not run. A mock never gives an unknown message or stage a pipeline. Choosing mock or disabled for
   an original plug-in launches no CLR host.
 - **Use source default** in Backend operations removes a local override.
+- **A declarative rule that models a step** names it in `pluginSteps` and is skipped while that step runs an
+  implementation of its own, so switching modes never runs both ([data packs](data-packs.md#plug-ins)).
 - An asynchronous step run that executes nothing (unsupported registration, placeholder without handler or mock) ends
   Canceled (`statuscode` 32) with the reason in `message`; it never reports Succeeded.
 
@@ -95,9 +97,18 @@ posted directly onto a package-owned assembly is accepted whatever its name and 
 **Solution steps.** An imported step has no secure configuration: its plug-in is constructed with secure `null` and its
 unsecure configuration (a trusted descriptor may supply local secure text). At source bootstrap Mirage reads the `.dll`
 an exported assembly names (`FileName`, `PluginAssemblies/<name>-<id>/<name>.dll`, directory or ZIP), checks name and
-version, and reports `PLUGIN_ASSEMBLY_CONTENT_MISSING` or `PLUGIN_ASSEMBLY_CONTENT_INVALID` otherwise. Assembly content
-is inspected as bounded PE/CLI data for identity and declared types; it executes only when an enabled step of one of its
-types runs. Offline Only registrations stay in the inventory and never run.
+version, and reports `PLUGIN_ASSEMBLY_CONTENT_MISSING` or `PLUGIN_ASSEMBLY_CONTENT_INVALID` otherwise. A step whose
+registered type the file does not define is unsupported (`PLUGIN_TYPE_NOT_IN_ASSEMBLY`). Assembly content is inspected
+as bounded PE/CLI data for identity and declared types; it executes only when an enabled step of one of its types runs.
+Offline Only registrations stay in the inventory and never run.
+
+When the committed `.dll` is older than the sources, set `pluginAssemblyBuilds` (catalogue `mirage` section or project
+file, relative to that file) to the folder of your local builds, trusted like data packs. A file
+`<registered assembly name>.dll` there whose name, version and public key token (when the registration names one) match
+the registration replaces the exported bytes for type checks, preflight and `clr` runs, also when the export has no
+`.dll`; Mirage reports `PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD` with its SHA-256 and the registered types it adds. A
+mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
+reported. Builds are read at source import: restart or reload after rebuilding.
 
 **Message catalogue.** Standard SDK messages keep their native `sdkmessageid`, availability, private, auto-transaction
 and workflow flags and `none` filter: the request messages of the official SDK assemblies plus the data, bulk, retention
@@ -145,7 +156,11 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   with filtering attributes fires only when the Target carries one of them.
 - **Order of checks on Create.** The table-level grant gate precedes all handlers; then stages 10 and 20, declarative
   rules and their effects, the portal row-scope check (after stage 20, so local rules can establish a relationship
-  first), then stage 40. A row-scope denial also revokes the request's independent PreValidation SDK writes. Scoped
+  first), then stage 40. A row scope that is not met there while a synchronous stage 40 step (pack handler or CLR) runs
+  on that Create is checked after stage 40 instead, so the step's SDK writes in the transaction, such as the membership
+  row of a Parent-scope grant, count; its denial rolls them back with the row (a hosted site created such a row through
+  the Web API). The new row's own Append/AppendTo grant for the lookups the request binds then follows too; the related
+  record's grant is still checked before stage 40. A row-scope denial also revokes the request's independent PreValidation SDK writes. Scoped
   denials report permission name, scope and relationship. On Create and Update the Append/AppendTo check covers the
   lookups the request sends: a lookup that only a server-side step sets or changes is not checked against the
   visitor's table permissions, as natively (captured 2026-11-23 for Create and Update: the portal checks the request
@@ -292,7 +307,7 @@ tables); PreOperation adds audit, ownership, state and time-zone stamps, never `
 Create shows its choice and two-option defaults from PreValidation. `exchangerate` and `<money>_base` first appear at
 PostOperation of a write that sets money. An Update Target gains `modifiedon`, `modifiedby` and `modifiedonbehalfby`
 after PreValidation. A Web API Update writing a text column as null or empty shows an empty string while the row stores
-null. Create allocates its identity before PreValidation; an explicitly submitted primary-key Attribute that is still
+null. A Power Pages `/_api` write that sends a text column as `''` shows `''` in its Targets; one sent as null stays null. Create allocates its identity before PreValidation; an explicitly submitted primary-key Attribute that is still
 empty after PreValidation fails with 400 `0x80040203` "Expected non-empty Guid.". A Create reusing an existing key runs
 PreValidation and PreOperation, then answers 412 `0x80040237`. A caller without the table privilege gets 403
 `0x80040220`: Create after its PreValidation steps, Retrieve and RetrieveMultiple after PreOperation, Update and Delete
@@ -323,9 +338,12 @@ dictionaries and `OrganizationRequest`/`Response` keep their SDK types; unknown 
 **Portal context.** An explicit trusted portal transport supplies `IsPortalsClientCall` and `PortalsContactId` from the
 active local Contact; nested SDK operations clear both. A portal call (basic and multistep form writes, multistep
 session rows, Web API) reports `IsPortalsClientCall` true and `PortalsContactId` the signed-in contact, and its `UserId`
-and `InitiatingUserId` are the site's host application user when one exists, in its synchronous steps, its
+and `InitiatingUserId` are the site's host application user, in its synchronous steps, its
 asynchronous jobs and its web hook contexts, with enhanced authorization enabled (state 3) or not (state 0), as both
-hosted captures show: the caller is the application user, not the visitor's mapped user. A real-time classic workflow
+hosted captures show: the caller is the application user, not the visitor's mapped user. A local runtime creates that
+user (`# Portals-<site>`, the website record's name without a trailing ` - <subdomain>`, unless
+`observed.portalApplicationUserId` names an existing one) before the first portal write (any non-GET portal request);
+with standard authorization a portal read creates none and, before any write, reports the visitor's contact. A real-time classic workflow
 that runs inside a portal call (an interpreted designer workflow triggered by the call's write) keeps
 `IsPortalsClientCall` true and `PortalsContactId` the contact on its writes at depth 2, while a plug-in's own SDK
 calls clear both; a background workflow job's operations report false and the empty GUID. The workflow's reads of
@@ -358,6 +376,20 @@ answers its typed response class (`WhoAmIResponse`), a generic one the base `Org
   carries `RelatedEntities` as a deep insert; Retrieve answers `RelatedEntitiesQuery`.
 - `UnMaskedData` on Retrieve and RetrieveMultiple, under the Web API's `CanReadUnmasked` rule.
 - Web API actions and functions with a synchronous handler.
+- BulkDelete (`BulkDeleteRequest`, a `QueryExpression[]` QuerySet): answers `BulkDeleteResponse.JobId` at once, as
+  [Learn](https://learn.microsoft.com/dotnet/api/microsoft.crm.sdk.messages.bulkdeleterequest) documents. The run-as
+  user needs `prvBulkDelete` and Read and Delete on each queried table. The Bulk Delete system job (`asyncoperation`
+  13 and its `bulkdeleteoperation` row) is written in the calling step's transaction, so a rolled-back step leaves no
+  job, and runs on the store's scheduler after that commit (`advance()` with a manual scheduler), as the
+  [Web API action's job](dataverse-api.md#async-operations): it deletes each match as the run-as user through the
+  Delete pipeline, and the others are still deleted when it cannot delete a row: the job still ends Succeeded,
+  `failurecount` counts the row once and two `bulkdeletefailure` rows name it, one with the row's error
+  (`1 record(s) failed to be deleted. Error: <message>`, `-2147220891` for a plug-in's exception) and one with
+  `-2147187659` ("One or more records consistently failed to be deleted…"), as observed on one hosted environment.
+  `StartDateTime` is kept in whole seconds as `asyncoperation.postponeuntil` and `bulkdeleteoperation.nextrun`, also
+  when it is now or past (both null without one); a later one keeps both rows Suspended (1) / Waiting (10) until that
+  time, when the job turns Ready and runs (`advance()` to that time with a manual scheduler), as observed on one
+  hosted environment. `RecurrencePattern` repeats it. `SendEmailNotification`, the recipients and `SourceImportId` are ignored.
 
 Faults: a missing row is `0x80040217` ("Entity '<table>' With Id = <id> Does Not Exist"), an undeclared column
 `0x80041103`; organization failures arrive as `FaultException<OrganizationServiceFault>` with the Web API's code for the
@@ -389,7 +421,9 @@ Dataverse API off the job row is only the queue entry and is removed when the ru
 
 - **Start delay.** A job waits the Dataverse API setting
   [`asyncStartDelayMs`](dataverse-api.md#enable-it) (default 1000 ms, the floor of the 0 to 6 s native pickup) before it
-  may start, so a follow-up write sent right after the response still reaches it; `postponeuntil` stays null.
+  may start, so a follow-up write sent right after the response still reaches it; `postponeuntil` stays null. The
+  delay is measured on the store's clock: a test passes the same `fixedClock` to the store (`createSimulator({ clock })`)
+  as to its manual scheduler, so that `advance(ms)` makes the job due.
 - **Cancellation.** Deleting a row cancels every waiting job regarding it inside the deleting transaction (3/32,
   `friendlymessage` "This system job was canceled because a referenced record was deleted."). A job whose step was
   deleted ends Failed (`0x8004418b`, `message` "Could not find plugin step description."); one whose step was disabled
@@ -481,9 +515,9 @@ or any later runtime: the original .NET Framework assembly and `Microsoft.Xrm.Sd
 through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack, the
 WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
 `System.Configuration.ConfigurationManager`, `System.Runtime.Caching`, `System.Runtime.Serialization.Formatters`,
-`System.CodeDom` and `System.Data.SqlClient` from NuGet, and later builds run offline. On Linux .NET also needs the ICU
-library (`libicu`, or `icu-libs` on Alpine): the host uses culture data, so it never runs in .NET's invariant
-globalization mode. Every host runs in UTC with the sandbox's en-US culture.
+`System.CodeDom`, `System.Security.Permissions` and `System.Data.SqlClient` from NuGet, and later builds run offline. On
+Linux .NET also needs the ICU library (`libicu`, or `icu-libs` on Alpine): the host uses culture data, so it never runs
+in .NET's invariant globalization mode. Every host runs in UTC with the sandbox's en-US culture.
 
 A capability probe registered in a Dataverse environment showed that the sandbox runs plug-ins in full trust on the .NET
 Framework: `System.Web`, `BinaryFormatter`, code pages, `System.Drawing`, the file system, the registry and secondary
@@ -504,9 +538,20 @@ the sandbox does:
 | Windows code pages (`Encoding.GetEncoding(1252)`, `"shift_jis"`) and UTF-7                             | The code pages provider of .NET, registered by the host; UTF-7 switched on                                                                            |
 | `SqlConnection`, `SqlConnectionStringBuilder`, `SqlException` (`System.Data.SqlClient`)                | Microsoft's `System.Data.SqlClient` package                                                                                                           |
 | `CodeDomProvider` (`System.CodeDom`)                                                                   | Microsoft's `System.CodeDom` package; compiling code is not supported on modern .NET                                                                  |
+| `ReflectionPermission`, `SecurityPermission` and the other code access security types                  | Microsoft's `System.Security.Permissions` package; `Demand()` passes, as in the full-trust sandbox                                                    |
 
 A plug-in's own copy of an assembly the host supplies is not loaded: its .NET Framework build only forwards to the
 framework. Its other dependencies are, unless modern .NET has an assembly of that name.
+
+The platform sandbox also supplies assemblies a classic (unpackaged) plug-in may reference without carrying them. Set
+`pluginSandboxAssemblies` (catalogue `mirage` section or project file, relative to that file) to a folder of those
+assemblies, trusted like data packs: every top-level `*.dll` (at most 100, each a .NET assembly of at most 32 MiB, no
+links) is a dependency of every uploaded or exported assembly's runtime, except the plug-in itself, the SDK and a file
+name the plug-in's own package supplies (the package's copy wins). A strong-named sandbox assembly must have the version
+the plug-in was compiled against: the .NET Framework host (Windows) binds the reference to that exact version and
+rejects the step with "Could not load file or assembly" for another one. The folder is read when the host starts: restart
+after changing it. A missing folder is `PLUGIN_SANDBOX_ASSEMBLIES_MISSING`, an unusable file
+`PLUGIN_SANDBOX_ASSEMBLY_INVALID` and files past the limit `PLUGIN_SANDBOX_ASSEMBLIES_LIMIT` (warnings).
 
 Paqvilo's `JavaScriptSerializer` reproduces the .NET Framework 4.8 serializer: the JSON it writes and reads (`\/Date(…)\/`
 dates, `"R"` numbers, the characters it escapes, single-quoted strings and unquoted names), member order, conversions to
@@ -772,6 +817,26 @@ promise, or a result the pipeline cannot use, fails the write and rolls it back 
 `0x80040224` for a step-id handler, `0x80040265` for a plug-in type handler. A promise answers "Plugin handlers must
 return synchronously." (`LocalPluginAsyncHandler` for local callers). Stage 40 patches reach later steps but not the
 saved row; Delete patches are refused. Completed or timed-out handler continuations cannot touch the store again.
+
+A handler writes other rows through `service`, an organization service running as the step's `UserId` (its impersonating
+user, else the calling user), or `organizationService(userId)` (`null` is SYSTEM): `create(table, values)` answers the
+new id, `update(table, id, values)`, `remove(table, id)`, `retrieve(table, id)` answers the row and `fetch(fetchXml)`
+the rows. Values are store records (a lookup is `{ id, logical_name }`). Each call is one SDK request, as from a CLR
+plug-in: the run-as user's security roles authorize it (`0x80040220` without the privilege; SYSTEM is not checked), and
+it runs the record pipeline, including declarative rules, synchronous steps and asynchronous jobs one level deeper. A
+synchronous handler's writes join the triggering transaction and roll back with it. An asynchronous handler runs from
+its System Job after the triggering write has committed, outside any transaction: each request stands alone, and a
+throw fails the job while the triggering row and completed requests stay. The job waits `asyncStartDelayMs`; tests
+drive it with a manual scheduler (`runDue()`, `advance(ms)`) and `settle()`. The service needs an organization and is
+closed once the handler returns (`LocalPluginExecutionExpired`). A portal request's steps and jobs run as the site's
+host application user (created before the first portal write, see Portal context), so `service` writes as that user.
+
+An asynchronous handler also receives `defer(delayMs, data)` (0 to 600000 ms, at most 10 per run) to model work an
+external service finishes after the step, such as a copy that completes a minute later. Each call stages another job of
+the same step that may start `delayMs` after this run ends on the store clock. The job is staged only when this run
+succeeds. It runs the same handler with `deferred: { delayMs, data }` and the triggering `record` snapshot, so the
+handler reads current rows through its service. A follow-up is a local model: native Dataverse has no System Job of
+the step for it. It persists, resumes after a restart and fails on its own, like any job.
 
 On a Power Pages basic form a `reject(message)` or `InvalidPluginExecutionException` shows the plug-in message only when
 `Site/EnableCustomPluginError` is `true` ([forms and lists](forms-lists-parity.md)). The

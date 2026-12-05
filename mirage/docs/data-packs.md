@@ -91,7 +91,17 @@ record session and removes that directory. If a session fails to close, the call
 can be retried. `createSimulator()` and the offline `data` commands close their own stores.
 
 Applying a business-data preset to a portal keeps the organization-owned tables, staff grants, credentials and imported
-schema it does not mention; explicit table or mapping entries replace their targets.
+schema it does not mention; explicit table or mapping entries replace their targets. A mapping's `fields` may declare
+columns of a table an imported Solution defines (a column the environment has but no exported Solution lists); they stay
+declared when the Solution is imported again, and the Solution's definition wins for a column both declare.
+
+Seeded rows receive what Dataverse records on create, so a preset spells out only business values. With Solution
+metadata (a site-bound context or runtime), omitted two-option and choice columns get their `AppDefaultValue`, the
+state its default status reason, and `createdon`/`modifiedon` and `{SEQNUM}` autonumbers are filled. Once the runtime's
+organization exists, rows without `ownerid`, `createdby` or `modifiedby` get its SYSTEM user (and, as owner, its
+business unit) in the columns their table declares (Solution attributes or mapping fields); the simulated platform's
+own tables are left alone. Values a row carries are kept. A pack-binding context without a site (no Solution metadata)
+leaves rows as written.
 
 ### Web-role assignments in a preset
 
@@ -247,7 +257,10 @@ httpFixtures: [
 A backend descriptor needs a GUID `userId`, non-empty `evidence` and explicit `grants` of
 `{ entity, operations, predicate? }`, with optional `bulkTables`. A connector function receives
 `{ connectorId, operationId, parameters, nextLink? }` and a context with `caller`, `principal`, `correlationId`,
-`actionPath`, `settings` and `timeoutMs`. Pack connectors cannot use the `http`, Dataverse or `flow` connector ids
+`actionPath`, `settings`, `timeoutMs` and `outbox`. When the runtime has an outbox, `context.outbox.capture(entry)`
+records what a messaging stand-in would send (for example `{ channel: 'outlook', to, subject, body }`) as a capture-only
+entry with the call's correlation and source `{ kind: 'connector', id: '<connectorId>/<operationId>' }`; nothing is
+sent. Without an outbox it is `null`. Pack connectors cannot use the `http`, Dataverse or `flow` connector ids
 (`flow` is reserved for child flows). Fixture URL patterns are regular expressions without the `g` or `y` flag, matched
 after connection rewrites; the first match answers.
 
@@ -270,10 +283,31 @@ or network access.
 its assembly. `pluginTypes: { '<Namespace.TypeName>': synchronousHandler }` covers every step of a plug-in type,
 including steps registered through the Dataverse API (see
 [project extensions](../../docs/project-extensions.md#plug-in-type-handlers)). Both receive the operation's
-`sharedVariables` (a `pluginTypes` handler also as `context.SharedVariables`). Create checks the table-level grant
+`sharedVariables` (a `pluginTypes` handler also as `context.SharedVariables`) and an organization `service` that writes
+other rows; on an asynchronous step those writes land after commit, from the step's System Job. Create checks the
+table-level grant
 before pack handlers run; stages 10 and 20 run before declarative rules, and row-scoped Create permission is checked
-before stage 40, so rules may establish the parent link. See
+before stage 40, so rules may establish the parent link, or after a synchronous stage 40 step when only that step's
+writes can meet it. See
 [plug-in contracts and rollback](dataverse-plugins.md#model-a-write).
+
+A declarative rule (`plugins` entry of a preset or state) that stands in for registered steps names them in
+`pluginSteps: ['<step-id>', ...]` (lowercase GUIDs without braces). On each evaluation the rule is skipped while every
+listed step is enabled, supported and in a mode other than placeholder or disabled (pack handler, original CLR, mock or
+web hook), so the rule and the step it models never both run. It applies when any listed step is a placeholder,
+disabled, unsupported or not registered, and without an organization. A `/_sim/` mode choice takes effect on the next
+write; reapplying the preset is not needed. The skipped evaluation's `rule` trace event and `plugin` log line carry
+`reason: 'pluginStepsExecuting'` and the step ids.
+
+A rule with `after: { delayMs }` (whole milliseconds, 0 to 600000; `id` required; create/update only; no `validate`)
+models an external service that writes a row's outcome later, such as a cloud flow whose HTTP call returns at once and
+whose function updates the row afterwards. It does not apply inside the write: once the write commits, each matching
+rule (`when` evaluated on the committed row) stages a durable job that the store's scheduler starts `delayMs` later
+(a manual scheduler's `advance()` in tests). The job applies `defaults` and `set` to the row as it stands then, as one
+Update through the record pipeline (rules, plug-in steps, flows), then `secondary`, in its own transaction. No native
+System Job corresponds, so the job row is removed when it ends; diagnostics `RULE_FOLLOW_UP_COMPLETED`, `_SKIPPED` and
+`_FAILED` report it. A failing job rolls back only its own writes, and a pending job survives a restart. It runs only
+on an organization backend (`mirage serve`/`dev`, `createSimulator`).
 
 Standard PCF controls come from Solution manifests, not packs; see [code components](code-components.md).
 

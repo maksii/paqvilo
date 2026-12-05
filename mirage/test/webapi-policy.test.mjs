@@ -732,13 +732,29 @@ test('HTTP optional profile default inherits table grants while explicit sensiti
   let response = await request('/_api/contacts(person)?$select=fullname');
   assert.equal(response.status, 200);
   assert.equal((await response.json()).fullname, 'Visible');
+  // A select-less collection read is served the listed columns (fullname, secret) and never an unlisted one; the
+  // column permission still keeps secret (no Read) out of the row, as for the select-less keyed read, and an explicit
+  // $select of it stays refused below.
+  // TO RE-VERIFY: the 200 projection was observed on ONE hosted Power Pages environment (2026-12-05) and contradicts
+  // Microsoft Learn (power-pages/configure/read-operations: a read without $select returns an error unless the list is
+  // `*`). Re-capture it on another live environment to rule out site-specific or older-portal-version behaviour; this
+  // assertion was 403 (naming the unlisted lookup _companyid_value) before that capture.
   response = await request('/_api/contacts');
-  assert.equal(response.status, 403);
-  // Property-name order puts the lookup _companyid_value first.
-  assert.deepEqual((await response.json()).error, {
-    code: '90040101',
-    message: 'Attribute _companyid_value in table contact is not enabled for Web Api.',
-  });
+  assert.equal(response.status, 200);
+  const selectLess = await response.json();
+  assert.match(selectLess['@odata.context'], /#contacts\(fullname,secret\)$/);
+  for (const row of selectLess.value) {
+    assert.equal(Object.hasOwn(row, 'secret'), false, 'a listed column without column Read never leaves the server');
+    assert.equal(Object.hasOwn(row, '_companyid_value'), false, 'an unlisted lookup never leaves the server');
+    assert.deepEqual(
+      Object.keys(row)
+        .filter((key) => !key.startsWith('@'))
+        .sort(),
+      ['contactid', 'fullname'],
+    );
+  }
+  response = await request('/_api/contacts?$select=fullname,secret');
+  assert.equal(response.status, 403, 'an explicit $select of the column without Read stays refused');
   response = await request('/_api/contacts?$select=contactid,fullname');
   assert.equal(response.status, 200);
   assert.equal((await response.json()).value[0].secret, undefined);

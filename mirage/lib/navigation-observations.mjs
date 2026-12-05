@@ -5,6 +5,9 @@ import { simulatorBackgroundRequest } from './simulator-background-requests.mjs'
 function comparableUrl(value) {
   try {
     const url = new URL(value);
+    // jQuery `cache: false` gives every send of the same read its own numeric `_` parameter.
+    if (/^\d+$/.test(url.searchParams.get('_') ?? '') && url.searchParams.getAll('_').length === 1)
+      url.searchParams.delete('_');
     return url.origin + url.pathname.replace(/\/$/, '') + url.search;
   } catch {
     return null;
