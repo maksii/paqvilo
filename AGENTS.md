@@ -30,11 +30,13 @@ Follow the user's scope.
 - `paqvilo lense` overlays local sources in a dedicated browser on a live portal; browser actions can affect live data.
   It does not deploy, upload, run PAC or execute Liquid/Dataverse locally.
 - `paqvilo mirage` serves exported sources and simulated data on loopback, with `/_sim/` for administration.
-- Neither workflow grants permission to change live data, synchronize sources or deploy.
+- `paqvilo prism` runs original XrmToolBox tools through a Refract daemon it owns; a tool acts on the selected
+  connection, which can be a live environment.
+- No workflow grants permission to change live data, synchronize sources or deploy.
 
 ## Project boundary
 
-- Keep reusable code in `lense/` and `mirage/`. Keep portal exports, organization-specific catalogue URLs and
+- Keep reusable code in `lense/`, `mirage/` and `prism/`. Keep portal exports, organization-specific catalogue URLs and
   observations, business data, personas, generators and acceptance tests in a separate project.
 - Register trusted external pack modules explicitly through `mirage.dataPacks` or project `dataPacks`.
 - Tests in this repository use invented schemas and loopback fixtures only; project tests run in the project's own

@@ -190,6 +190,9 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_MIRAGE_EVIDENCE_DIR',
   'PAQVILO_REVIEW_SCOPE',
   'PAQVILO_UI_SCREENSHOTS',
+  // Prism (docs/prism.md).
+  'PAQVILO_REFRACT',
+  'PAQVILO_REFRACT_HOST',
   // The Docker image's entrypoint and the compose file (docs/docker.md); compose reads them from the same .env.
   'PAQVILO_CONTAINER_IMAGE',
   'PAQVILO_CONTAINER_PORT_FIRST',

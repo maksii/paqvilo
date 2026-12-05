@@ -11,6 +11,24 @@ const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
 const SET_TYPE = { bit: 'boolean', picklist: 'picklist', state: 'state', status: 'status' };
 // Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical).
 const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
+// Standard tables whose definition reports IsCustomizable false; the platform reports true for the others.
+const NOT_CUSTOMIZABLE = new Set(
+  `activityparty appmodule appmodulecomponent attributemaskingrule backgroundoperation botcomponent
+  botcomponentcollection bulkdeletefailure businessprocess calendar calendarrule card columnmapping
+  connectionreference customapi customapirequestparameter customapiresponseproperty delegatedauthorization
+  dependency desktopflowbinary duplicaterecord environmentvariabledefinition environmentvariablevalue flowgroup
+  flowmachine flowmachinegroup flowmachinenetwork flowrun flowsession fxexpression githubappconfig import
+  importentitymapping importlog languagelocale lookupmapping mailboxtrackingfolder maskingrule
+  mobileofflineprofile mobileofflineprofileitem mobileofflineprofileitemassociation mobileofflineprofileitemfilter
+  msdyn_aiconfiguration msdyn_aimodel msdyn_aitemplate msdyn_pminferredtask msdyn_pmrecording ownermapping
+  picklistmapping pluginassembly pluginpackage plugintracelog plugintype post postcomment postfollow postregarding
+  principalobjectaccess principalobjectattributeaccess privilege recurrencerule recyclebinconfig retaineddataexcel
+  sdkmessage sdkmessagefilter sdkmessageprocessingstep sdkmessageprocessingstepimage
+  sdkmessageprocessingstepsecureconfig serviceendpoint sharedworkspace solutioncomponent
+  sourcecontrolbranchconfiguration sourcecontrolcomponent sourcecontrolcomponentpayload sourcecontrolconfiguration
+  systemform theme timezonedefinition timezonelocalizedname timezonerule transformationmapping
+  transformationparametermapping virtualentitymetadata webresource workflowlog`.split(/\s+/),
+);
 
 let file = null;
 let schema = null;
@@ -24,6 +42,9 @@ const deepFreeze = (value) => {
   }
   return value;
 };
+
+/** The default IsCustomizable value of a table. */
+export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);
 
 /** The parsed standard file (commit, licence, source, tables, relationships, optionSets), read once and frozen. */
 function loadStandard() {
@@ -191,7 +212,7 @@ function addManyToManyRelationships(out, rel, name, exists, pk) {
 export function standardGlobalOptionSets() {
   if (!globalSets) {
     globalSets = {};
-    for (const set of Object.values(loadStandard().optionSets))
+    for (const set of Object.values(loadStandard().optionSets).filter((entry) => entry.isGlobal))
       globalSets[set.name] = {
         name: set.name,
         type: SET_TYPE[set.type] ?? 'picklist',
@@ -220,6 +241,25 @@ function standardDefaults(table) {
     if (active) Object.assign(recordDefaults, { statecode: 0, statuscode: active.defaultStatus });
   }
   return { recordDefaults, stateStatusDefaults };
+}
+
+/** The managed property behind a column, which carries the column's own name except here. */
+export const managedPropertyName = (column) =>
+  ({
+    iscustomizable: 'iscustomizableanddeletable',
+    iscustomprocessingstepallowedforotherpublishers: 'canbedeleted',
+  })[column] ?? column;
+
+/**
+ * What a new solution component gets in the columns its create omits: published, not hidden, customizable and deletable
+ * (Web API reads of the unmanaged rows of 20 live tables, 2026-12-05). Empty for a table without these columns.
+ */
+export function componentDefaults(logical, input = {}) {
+  const defaults = {};
+  for (const { name, type } of Object.values(standardTableDef(logical)?.attributes ?? {}))
+    if (input[name] == null && (type === 'managedproperty' || name === 'componentstate'))
+      defaults[name] = type === 'managedproperty' ? name !== 'ishidden' : 0;
+  return defaults;
 }
 
 // A thin stand-in mapping, as solution-data mappingFor builds it: names, the id and name columns, the column

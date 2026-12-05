@@ -142,6 +142,16 @@ async function replacement(image) {
   }
 }
 
+/** Starts an HTTP listener in the container that answers with its label; resolves to its port. */
+async function listener(name, label, options = []) {
+  const script = `const server = require('node:http').createServer((_, response) => response.end('${label}'));
+server.listen(0, '127.0.0.1', () => require('node:fs').writeFileSync('/tmp/${label}', String(server.address().port)));`;
+  docker(['exec', '-d', ...options, name, 'node', '-e', script]);
+  return waitFor(`the ${label} listener`, () =>
+    Number(docker(['exec', name, 'cat', `/tmp/${label}`], { allowFailure: true }).stdout),
+  );
+}
+
 export async function smoke(options) {
   const expected =
     options.version ?? JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -239,6 +249,21 @@ export async function smoke(options) {
       administration.status === 200,
       `HTTP ${administration.status}`,
     );
+    const manifest = JSON.parse(docker(['exec', name, 'cat', '/workspace/node_modules/paqvilo/package.json']).stdout);
+    if (manifest.files.includes('prism/')) {
+      const help = docker(['run', '--rm', image, 'prism', '--help']).stdout;
+      check('the image runs the packaged Prism CLI', help.includes('Usage: paqvilo prism'));
+      // Started first, so the relay has seen it once it publishes the other one.
+      const refract = await listener(name, 'private', ['-e', 'PAQVILO_CONTAINER_RELAY=off']);
+      const other = await listener(name, 'public');
+      const reach = (port) =>
+        get(`http://127.0.0.1:${port}/`).then(
+          (answer) => answer.body,
+          () => null,
+        );
+      await waitFor('the relay to publish a new listener', async () => (await reach(other)) === 'public');
+      check('a listener marked private, as Refract is, stays inside the container', (await reach(refract)) === null);
+    }
     if (options.variant !== 'slim') {
       const chromium = docker(['exec', name, 'node', '--input-type=module', '-e', BROWSER_PROBE(options.port)], {
         allowFailure: true,

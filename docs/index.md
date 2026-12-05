@@ -22,6 +22,7 @@ installed copy); in a toolkit checkout, as `node bin/paqvilo.mjs …`.
 | Review sources offline (`analyze`, Doctor advice)                         | [Static analysis](static-analysis.md)                                                          |
 | Inspect or overlay model-driven app sources                               | [Model-driven actions](model-driven-actions.md)                                                |
 | Provision project-owned Dataverse schema and data                         | [Dataverse provisioning](dataverse-provisioning.md)                                            |
+| Run original XrmToolBox tools without XrmToolBox (Refract, PPTB)          | [Prism](prism.md)                                                                              |
 | Compare Mirage with a live portal on native components                    | [Native component baseline](baseline.md)                                                       |
 | Upgrade, or test a branch build                                           | [Release notes](release-notes.md), [preview packages](branch-packages.md)                      |
 | Contribute to the toolkit                                                 | [Contributing](../CONTRIBUTING.md), [test kinds](test-kinds.md), [code review](code-review.md) |

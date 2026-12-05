@@ -237,7 +237,7 @@ test('the relay publishes only listeners of processes inside the container', asy
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.deepEqual([...relay.ports()], [own]);
   assert.deepEqual(messages, [
-    `not relaying port ${host}: it belongs to a process outside this container`,
+    `not relaying port ${host}: it belongs to a private process or one outside this container`,
     `relaying port ${own}`,
   ]);
   assert.equal(asked, scans, 'known listeners are not looked up again');
@@ -323,6 +323,11 @@ test('container arguments choose the demo, a Paqvilo command, a supervised start
     command: 'paqvilo',
     args: ['mirage', 'serve', '--site', 'a'],
   });
+  for (const argv of [
+    ['prism', '--help'],
+    ['paqvilo', 'prism', '--help'],
+  ])
+    assert.deepEqual(plan(argv), { kind: 'paqvilo', command: 'paqvilo', args: ['prism', '--help'] });
   assert.equal(plan(['mirage', 'start']).kind, 'start');
   assert.equal(plan(['--version']).kind, 'paqvilo');
   assert.deepEqual(plan(['npm', 'test']), { kind: 'program', command: 'npm', args: ['test'] });
@@ -409,6 +414,7 @@ test('the healthcheck probes only the containers that serve runtimes', () => {
     ['paqvilo', 'mirage', 'start'],
     ['setup'],
     ['lense', 'dev'],
+    ['paqvilo', 'prism', 'dev'],
   ])
     assert.equal(servesRuntimes(argv), true, argv.join(' '));
   for (const argv of [
@@ -417,6 +423,7 @@ test('the healthcheck probes only the containers that serve runtimes', () => {
     ['node', 'x.mjs', 'serve'],
     ['mirage', 'preflight'],
     ['mirage', 'status', '--site', 'dev'],
+    ['prism', 'status'],
     ['--version'],
     ['help'],
     null,
@@ -527,11 +534,15 @@ test('a probe tells an HTTP answer from a silent or another-protocol listener an
 test('socket owners come from the processes descriptor links', async (t) => {
   const proc = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-proc-'));
   t.after(() => fs.rmSync(proc, { recursive: true, force: true }));
-  for (const [pid, links] of Object.entries({ 30: ['socket:[1000]', 'pipe:[7]'], 41: ['socket:[1002]'] })) {
+  const processes = { 30: ['socket:[1000]', 'pipe:[7]'], 41: ['socket:[1002]'], 63: ['socket:[1003]'] };
+  for (const [pid, links] of Object.entries(processes)) {
     fs.mkdirSync(path.join(proc, pid, 'fd'), { recursive: true });
     // Descriptor links as files: Windows refuses symbolic links to an account without that privilege.
     links.forEach((target, index) => fs.writeFileSync(path.join(proc, pid, 'fd', String(index)), target));
   }
+  // Prism's Refract keeps its listeners inside the container.
+  fs.writeFileSync(path.join(proc, '41', 'environ'), 'HOME=/home/node\0');
+  fs.writeFileSync(path.join(proc, '63', 'environ'), 'HOME=/home/node\0PAQVILO_CONTAINER_RELAY=off\0');
   fs.mkdirSync(path.join(proc, 'self'));
   fs.mkdirSync(path.join(proc, '52')); // a process whose descriptors cannot be read
   assert.deepEqual(

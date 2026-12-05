@@ -24,7 +24,13 @@ import {
 } from './dataverse-security.mjs';
 import { expiredVersionStamp } from './dataverse-changes.mjs';
 import { DataError } from './data-error.mjs';
-import { relationshipsOf, standardFields, standardGlobalOptionSets, standardTableDef } from './dataverse-standard.mjs';
+import {
+  isCustomizableTable,
+  relationshipsOf,
+  standardFields,
+  standardGlobalOptionSets,
+  standardTableDef,
+} from './dataverse-standard.mjs';
 import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
@@ -62,12 +68,14 @@ const OBJECT_TYPE_CODES = {
   savedquery: 1039,
   systemform: 1030,
   solution: 7100,
+  sourcecontrolcomponentpayload: 34596, // its digest is the one of customapiresponseproperty
 };
 // dataverseType -> [AttributeType, @odata.type stem, AttributeTypeName], shared with attribute-metadata.mjs.
 // Multi-select, file, image and virtual columns report AttributeType Virtual.
 const TYPES = ATTRIBUTE_TYPE_NAMES;
 // Columns built from the compact shape even when exported (no file/image branch in attribute-metadata.mjs).
 const COMPACT_TYPES = new Set(['file', 'image', 'virtual', 'partylist', 'managedproperty']);
+const CHOICE_TYPES = new Set(['picklist', 'multiselectpicklist', 'state', 'status']);
 // EntityFilters flags (RetrieveEntity): Default and Entity are 1, All is 15.
 const ENTITY_FILTERS = { default: 1, entity: 1, attributes: 2, privileges: 4, relationships: 8, all: 15 };
 // DeletedMetadataFilters flags (Web API enum: no Entity member, Default stands for entities).
@@ -1108,6 +1116,14 @@ export function createMetadataService({
       ObjectTypeCode: dm.ObjectTypeCode ?? objectTypeCode(src.logical),
       OwnershipType: src.ownershipType,
       IsCustomEntity: PREFIX.test(src.logical),
+      // Only an unmanaged custom table can change it. A supplied Solution or mapping value wins over the standard one.
+      IsCustomizable: {
+        Value: src.s?.isCustomizable ?? isCustomizableTable(src.logical),
+        CanBeChanged: PREFIX.test(src.logical) && !src.def && dm.managedLayer !== true,
+        ManagedPropertyLogicalName: 'iscustomizable',
+      },
+      // Native answers Local for every table that is not partitioned or replicated.
+      ClusterMode: 'Local',
       // Solution says so, else the standard table (the nine activitypointer-derived tables); false otherwise.
       IsActivity: Boolean(src.s?.isActivity ?? src.def?.isActivity),
       IsIntersect: Boolean(src.s?.isIntersect || src.m?.intersect),
@@ -1227,8 +1243,7 @@ export function createMetadataService({
       const defaults = { Owner: ['systemuser', 'team'], Customer: ['account', 'contact'] }[attrType] ?? [];
       meta.Targets = def.targets ?? def.lookupTargets ?? defaults;
     }
-    if (['picklist', 'multiselectpicklist', 'state', 'status'].includes(type))
-      meta.OptionSet = optionSetOf(src, name, type, def);
+    if (CHOICE_TYPES.has(type)) meta.OptionSet = optionSetOf(src, name, type, def);
     return meta;
   }
 
@@ -1252,6 +1267,24 @@ export function createMetadataService({
       HasChanged: null,
       Options: (options ?? []).map((o) => optionOf(o, lcid)),
     };
+  }
+
+  function bindOptionSet(meta, src, name, type, def) {
+    // Global binding: the mapping's globalOptionSet, or the column writer's columnMetadata.optionSet ({ isGlobal, name }).
+    const bound = def.columnMetadata?.optionSet;
+    const globalName = def.globalOptionSet ?? (bound?.isGlobal ? bound.name : null);
+    if (globalName) meta.GlobalOptionSet = globalNamed(globalName);
+    if (meta.GlobalOptionSet) meta.OptionSet = meta.GlobalOptionSet;
+    // A choice column has its choice even when the source lists no options. A local one is <table>_<column>.
+    if (CHOICE_TYPES.has(type)) meta.OptionSet ??= optionSetOf(src, name, type, def);
+    const set = meta.OptionSet;
+    if (set && (set.MetadataId == null || set.Name == null))
+      meta.OptionSet = {
+        ...set,
+        Name: set.Name ?? `${src.logical}_${name}`,
+        MetadataId:
+          set.MetadataId ?? metadataIdOf('optionset', ...(set.IsGlobal && set.Name ? [set.Name] : [src.logical, name])),
+      };
   }
 
   // Full AttributeMetadata from exported column facts when present, else the compact shape from the field.
@@ -1306,10 +1339,7 @@ export function createMetadataService({
       ...meta.IsAuditEnabled,
       Value: boolOf(dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
     };
-    // Global binding: the mapping's globalOptionSet, or the column writer's columnMetadata.optionSet ({ isGlobal, name }).
-    const globalName = def.globalOptionSet ?? (facts.optionSet?.isGlobal ? facts.optionSet.name : null);
-    if (globalName) meta.GlobalOptionSet = globalNamed(globalName);
-    if (meta.GlobalOptionSet) meta.OptionSet = meta.GlobalOptionSet;
+    bindOptionSet(meta, src, name, type, def);
     const shaped = Object.assign(withOverrides(meta, dm), {
       '@odata.type': `#Microsoft.Dynamics.CRM.${stem}AttributeMetadata`,
       MetadataId: metadataIdOf('attribute', src.logical, name),
@@ -1352,7 +1382,11 @@ export function createMetadataService({
     // sharepointdocument definition, sharepoint-document-table.mjs) gets no system or generated companion columns.
     if (src.m?.metadataAttributes === 'declared')
       return { [src.idColumn]: { dataverseType: 'primarykey' }, ...src.fields };
-    const defaults = src.isVirtual ? {} : { ...SYSTEM_COLUMNS, ...(src.ownership === 'user' ? OWNER_COLUMNS : {}) };
+    const system = src.isVirtual ? {} : { ...SYSTEM_COLUMNS, ...(src.ownership === 'user' ? OWNER_COLUMNS : {}) };
+    // The standard file lists every column of its tables: backgroundoperation, for one, has no statecode and no owner.
+    const defaults = src.def
+      ? Object.fromEntries(Object.entries(system).filter(([name]) => Object.hasOwn(src.def.attributes, name)))
+      : system;
     const targets = new Map();
     return implicitAttributes(
       src,
@@ -1706,6 +1740,19 @@ export function createMetadataService({
       HasChanged: null,
     };
   };
+  // A Yes/No set is a BooleanOptionSetMetadata: two options and no list, as GlobalOptionSetDefinitions returns it (live read, 2026-12-04).
+  const typedSet = (set) => {
+    if (set.OptionSetType !== 'Boolean') return set;
+    const { Options, ...base } = set;
+    delete base.ParentOptionSetName;
+    const of = (value) => Options.find((item) => item.Value === value) ?? null;
+    return {
+      ...base,
+      '@odata.type': '#Microsoft.Dynamics.CRM.BooleanOptionSetMetadata',
+      TrueOption: of(1),
+      FalseOption: of(0),
+    };
+  };
   const globalSets = () => {
     const written = Object.values(read(globalOptionSets) ?? {});
     const changed = new Set(written.filter((set) => set?.edited).map((set) => set.name.toLowerCase()));
@@ -1717,7 +1764,7 @@ export function createMetadataService({
     const stored = written
       .filter((set) => (set?.Name ?? set?.name) && !names.has(String(set.Name ?? set.name).toLowerCase()))
       .map(storedSetOf);
-    return [...schemaSets, ...stored];
+    return [...schemaSets, ...stored].map(typedSet);
   };
   const globalNamed = (name) =>
     globalSets().find((set) => set.Name.toLowerCase() === String(name).toLowerCase()) ?? null;

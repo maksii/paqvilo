@@ -94,6 +94,21 @@ status --config paqvilo.config.yml` runs a command beside the runtimes.
   it. The compose file also drops every Linux capability and sets `no-new-privileges`; Mirage and Chromium need
   neither.
 
+## Prism
+
+[Prism](prism.md) needs .NET and a [Refract](https://github.com/maksii/paqvilo-refract) build, which the published image
+does not contain. Build an image that does from the two checkouts:
+
+```sh
+docker build -t paqvilo-refract ../paqvilo-refract
+docker build -t paqvilo-prism -f docker/prism.Dockerfile docker
+docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" -p 127.0.0.1:8800-8899:8800-8899   -v "$PWD:/workspace/project" --tmpfs /workspace/project/node_modules:mode=1777   paqvilo-prism prism dev --port 8890
+```
+
+Open the address Prism prints. To use it with a Mirage in the same container, start the container with `mirage serve …`
+and run `docker exec -it <container> paqvilo prism dev --port 8890`. The relay never publishes Refract's own port: Refract
+answers any caller that reaches it, and Prism is the only one that should.
+
 ## Several instances
 
 Run one container per branch, test run or colleague, and tell them apart by asking each one

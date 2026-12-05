@@ -9,6 +9,7 @@
 !README.md
 !bin/
 !lense/
+!prism/
 !mirage/*.mjs
 !mirage/lib/
 !mirage/admin/

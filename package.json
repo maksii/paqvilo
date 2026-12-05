@@ -34,6 +34,7 @@
   "files": [
     "bin/",
     "lense/",
+    "prism/",
     "mirage/*.mjs",
     "mirage/lib/",
     "mirage/admin/",
@@ -79,6 +80,7 @@
     "resources": "node bin/paqvilo.mjs lense resources",
     "mirage": "node bin/paqvilo.mjs mirage",
     "dataverse": "node bin/paqvilo.mjs dataverse",
+    "prism": "node bin/paqvilo.mjs prism",
     "agent": "node bin/paqvilo.mjs lense agent",
     "benchmark": "node scripts/benchmark.mjs",
     "test": "node --test --test-concurrency=4 --test-timeout=180000 test/*.test.mjs",
@@ -190,6 +192,6 @@
   },
   "overrides": {
     "glob": "14.0.6",
-    "minimatch": "11.0.8"
+    "minimatch": "11.0.10"
   }
 }

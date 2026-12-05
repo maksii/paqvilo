@@ -271,6 +271,8 @@ test('tool variables read by scripts, Mirage and Code Apps are not settings, and
     PAQVILO_CONTAINER_PORT_LAST: '8899',
     PAQVILO_CONTAINER_RELAY_PORTS: '8787,8800-8899',
     PAQVILO_CONTAINER_RELAY_LOG: '0',
+    PAQVILO_REFRACT: '../paqvilo-refract',
+    PAQVILO_REFRACT_HOST: '../host',
   };
   assert.equal((await load({}, toolVariables)).siteName, 'alpha');
   await assert.rejects(load({}, { PAQVILO_SCOPEE: 'all' }), /Unknown setting PAQVILO_SCOPEE/);

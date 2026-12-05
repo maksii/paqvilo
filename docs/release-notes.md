@@ -11,6 +11,11 @@ plug-ins and requests from Power Platform ToolBox tools.
 
 ### New
 
+- **Prism (preview): original XrmToolBox tools on Windows, macOS and Linux.** `paqvilo prism dev` runs published
+  XrmToolBox tools through [Paqvilo Refract](https://github.com/maksii/paqvilo-refract) against local Mirage
+  organizations and online environments, with one connection list, consent to each package version and a workbench of
+  tool tabs. The ten most downloaded tools are featured at the versions Refract qualified. `paqvilo prism pptb` packages
+  a tool view for Power Platform ToolBox. See [Prism](prism.md).
 - **macOS support.** Mirage, Lense and the toolkit scripts now work on macOS. Scaffolding accepts system paths such as
   `/tmp`, Mirage uses socket paths that fit macOS limits, and Lense can find the CLI inside an installed Visual Studio
   Code app. Mirage runs original .NET Framework plug-in assemblies on macOS and Linux with the .NET SDK 10 or later and
@@ -508,6 +513,10 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
   `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
   rows. Before, `$select=Privileges` returned nothing and the path answered 404.
+- **Web resources of a Solution.** Those of an unpacked Solution folder are rows of the `webresource` table too, and a
+  read returns the content of their files. New and imported solution components are customizable, deletable, visible and
+  published unless the Solution says otherwise, and the Web API returns those flags as objects (`ishidden/Value`). The
+  flags were empty, so tools that filter on them listed nothing.
 - An `importjob` row written by `ImportSolution` carries `createdon` and `modifiedon`.
 - **Relationship keys.** `RelationshipDefinitions(<MetadataId>)` reads a relationship, with or without a type cast;
   it answered 404. `PUT` and `DELETE` accept the `SchemaName='…'` key; they answered that the relationship did not

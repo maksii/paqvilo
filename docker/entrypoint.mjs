@@ -12,6 +12,7 @@ import { hostNetwork, portFilter, startLoopbackRelay } from './loopback-relay.mj
 const PAQVILO_COMMANDS = new Set([
   'lense',
   'mirage',
+  'prism',
   'dataverse',
   'analyze',
   'init',
@@ -56,7 +57,7 @@ Usage: docker run [docker options] IMAGE [command]
 
 Commands
   demo [serve options]   copy the demo project to /workspace/demo/paqvilo-example (kept on later runs) and serve it on 8787
-  mirage serve ...       any paqvilo command: lense, mirage, dataverse, analyze, init, setup, doctor
+  mirage serve ...       any paqvilo command: lense, mirage, prism, dataverse, analyze, init, setup, doctor
   mirage start ...       starts background runtimes and keeps the container running until it is stopped
   <program> ...          any other program, such as npm test, node or sh
   help                   this help
@@ -89,7 +90,10 @@ export function servesRuntimes(argv) {
   // The command and its action, by position: `npm run dev` or `node x.mjs serve` is another program.
   const [command, action] = step.args[0] === 'lense' ? step.args.slice(1) : step.args;
   return (
-    command === 'setup' || command === 'dev' || (command === 'mirage' && ['serve', 'dev', 'setup', 'demo'].includes(action))
+    command === 'setup' ||
+    command === 'dev' ||
+    (command === 'prism' && action === 'dev') ||
+    (command === 'mirage' && ['serve', 'dev', 'setup', 'demo'].includes(action))
   );
 }
 
