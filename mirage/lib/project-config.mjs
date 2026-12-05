@@ -195,9 +195,9 @@ const OBSERVED_CHOICES = {
   // (default: the host's 301/403/404 answers before any portal page, as hosted sites answered them;
   // lib/host-directories.mjs) or "portal" (the site answers them as any path).
   hostDirectories: ['portal', 'host-answers'],
-  // The legacy /xrm-adx/js/jquery-ui[-<version>][.min].js include: "dialog-adapter" (default: Mirage's dialog adapter
-  // when the sources open dialogs, else the site's own answer) or "empty" (200 with an empty body and no content type, as
-  // one hosted site answered it; the dialog adapter is then added to documents without the platform bundles).
+  // The legacy /xrm-adx/js/jquery-ui[-<version>][.min].js include: "empty" (default: 200 with an empty body and no
+  // content type, as hosted sites answered it; the dialog adapter is then added to documents without the platform
+  // bundles) or "dialog-adapter" (Mirage's dialog adapter when the sources open dialogs, else the site's own answer).
   legacyJqueryUiScript: ['dialog-adapter', 'empty'],
   // /_services/about: "status-page" (default: the platform's fixed status page hosted sites answered;
   // lib/platform-fixed-answers.mjs) or "not-served" (the site answers it as any path).

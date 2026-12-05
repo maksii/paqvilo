@@ -210,10 +210,10 @@ export function runtimeCompatibilityPaths(dependencies, configuredScripts = []) 
   else if (dependencies.bootstrapPlugins && !hasConfigured(BOOTSTRAP_CORE_SCRIPT))
     paths.push('/__sim-static/vendor/bootstrap-plugins-compat.js');
   // A document that includes jQuery UI keeps its own dialog widget. The legacy platform path counts only while it serves
-  // the dialog adapter: with observed.legacyJqueryUiScript empty it answers empty and does not count, except under the
-  // name the platform serves as a file.
+  // the dialog adapter (observed.legacyJqueryUiScript dialog-adapter): otherwise it answers empty and does not count,
+  // except under the name the platform serves as a file.
   const jqueryUi = /(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i;
-  const legacyEmpty = dependencies.legacyJqueryUiScript === 'empty';
+  const legacyEmpty = dependencies.legacyJqueryUiScript !== 'dialog-adapter';
   if (
     dependencies.jqueryUiDialog &&
     !hasConfigured({ test: (src) => jqueryUi.test(src) && !(legacyEmpty && emptyLegacyJqueryUi(src)) })

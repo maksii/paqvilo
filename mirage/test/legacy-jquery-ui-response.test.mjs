@@ -74,9 +74,9 @@ async function assertEmpty(app, pathname) {
   }
 }
 
-// @test-kind contract: without the observation the legacy include is Mirage's dialog adapter (the sources open a dialog), so a document keeps it as its jQuery UI and gets no second adapter
-test('by default the legacy jQuery UI path serves the dialog adapter and counts as the document jQuery UI', async (t) => {
-  const app = await site(t, null);
+// @test-kind contract: with dialog-adapter the legacy include is Mirage's dialog adapter (the sources open a dialog), so a document keeps it as its jQuery UI and gets no second adapter
+test('observed dialog-adapter: the legacy jQuery UI path serves the dialog adapter and counts as the document jQuery UI', async (t) => {
+  const app = await site(t, { legacyJqueryUiScript: 'dialog-adapter', evidence: 'Invented site served the adapter' });
   const legacy = await fetch(new URL(LEGACY, app.url));
   assert.equal(legacy.status, 200);
   assert.match(legacy.headers.get('content-type'), /javascript/);
@@ -86,8 +86,8 @@ test('by default the legacy jQuery UI path serves the dialog adapter and counts 
   assert.equal(bare.split(LEGACY).length - 1, 1);
 });
 
-test('observed empty: the legacy jQuery UI path answers empty without a content type and dialog support comes from elsewhere', async (t) => {
-  const app = await site(t, { legacyJqueryUiScript: 'empty', evidence: 'Invented hosted legacy include capture' });
+test('by default the legacy jQuery UI path answers empty without a content type and dialog support comes from elsewhere', async (t) => {
+  const app = await site(t, null);
 
   await assertEmpty(app, LEGACY);
 
