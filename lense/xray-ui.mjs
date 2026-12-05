@@ -4517,12 +4517,8 @@ function xrayBrowserImpl(data) {
         (report?.sourceRevision === undefined ||
           String(report.sourceRevision) === getSelectionScope(selected).sourceRevision);
       if (!keptReport && nextReport !== undefined) givenReport = null;
-      const currentReport =
-        next.inspectionError || inspection?.active === false || mismatchedRevision
-          ? null
-          : keptReport
-            ? report
-            : nextReport;
+      let currentReport = keptReport ? report : nextReport;
+      if (next.inspectionError || inspection?.active === false || mismatchedRevision) currentReport = null;
       if (currentReport !== undefined && currentReport !== report) {
         report = currentReport;
         needsScan = true;
