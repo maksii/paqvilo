@@ -1932,9 +1932,11 @@ function evaluateUnion(collections) {
   if (collections.every(isUnionObject)) return mergeUnionObjects(collections);
   return fail('union() requires arrays or objects, not both.', 400, 'LocalFlowExpression');
 }
-// workflow(): the run's flow (state.flow, set by executeFlowDefinition) in the documented shape. name is the flow's process id
-// and run.name the tracked run's id; flowDisplayName and environmentName are its Power Automate tags. id, type, location and
-// run.id/type are local values in the Logic Apps shape.
+// workflow(): the run's flow (state.flow, set by executeFlowDefinition) in the documented shape. name stands for the flow's
+// resource id (locally the process id) and tags.logicAppName repeats it; tags.xrmWorkflowId is the process id; run.name is the
+// run's id and run.id a path that ends in it; flowDisplayName and environmentName are its Power Automate tags. id, type, location and
+// run.type are local values in the Logic Apps shape. The other tags of a hosted flow (licence, state, creation, trigger type)
+// cannot be derived from the sources and are left out.
 function evaluateWorkflow(state) {
   const flow = state.flow;
   if (!flow) fail('workflow() is available only while a flow runs.', 400, 'LocalFlowExpression');
@@ -1944,17 +1946,20 @@ function evaluateWorkflow(state) {
     name: flow.name,
     type: 'Microsoft.Logic/workflows',
     location: 'local',
-    run: {
-      id: flow.runId ? id + '/runs/' + flow.runId : null,
-      name: flow.runId,
-      type: 'Microsoft.Logic/workflows/runs',
+    run: { id: id + '/runs/' + flow.runId, name: flow.runId, type: 'Microsoft.Logic/workflows/runs' },
+    tags: {
+      flowDisplayName: flow.displayName,
+      environmentName: flow.environmentName,
+      logicAppName: flow.name,
+      xrmWorkflowId: flow.name,
     },
-    tags: { flowDisplayName: flow.displayName, environmentName: flow.environmentName },
   };
 }
-// The run's flow for workflow() and result(): context.flow { processId, name } of a tracked run (runTrackedFlow), its run id,
-// the local environment id (store.state.dataverse.environmentId, else 'local'), the correlation id as client tracking id,
-// every Scope/Foreach/Until by name, and the action timings only when the definition calls result().
+// The run's flow for workflow() and result(): context.flow { processId, name } of a tracked run (runTrackedFlow), the local
+// environment id (store.state.dataverse.environmentId, else 'local'), the correlation id as client tracking id, every
+// Scope/Foreach/Until by name, and the action timings only when the definition calls result(). name is the process id: a
+// Solution export carries no flow resource id. runId is the tracked run's id, else the correlation id, so every action of
+// one run reads the same value and two runs read different ones.
 function flowIdentity(definition, context, store, correlationId) {
   const scopes = new Map();
   const walk = (map) => {
@@ -1971,7 +1976,7 @@ function flowIdentity(definition, context, store, correlationId) {
   return {
     name: canonicalId(context.flow?.processId) || null,
     displayName: context.flow?.name ?? null,
-    runId: context.runId ?? null,
+    runId: context.runId ?? correlationId,
     environmentName: store?.state?.dataverse?.environmentId ?? 'local',
     clientTrackingId: correlationId,
     scopes,

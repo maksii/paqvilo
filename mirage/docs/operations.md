@@ -264,10 +264,18 @@ The interpreter implements these functions, and refuses an argument count outsid
   appearance (deep JSON equality) or merges objects, a later property winning. Invalid base64, malformed escapes, null
   and mixed collection types fail `LocalFlowExpression`.
 - **`workflow()`** answers `id`, `name`, `type`, `location`, `run` (`id`, `name`, `type`) and `tags`
-  (`flowDisplayName`, `environmentName`). `name` is the flow's process id, `run.name` the tracked run's id (null
-  outside a tracked run), `flowDisplayName` the workflow's name and `environmentName` the local Dataverse environment
-  id (`local` without one). `id` (`/workflows/<name>`), `run.id` (`<id>/runs/<run.name>`), `type`, `run.type` and
-  `location` (`local`) are local values; no other tag is set.
+  (`flowDisplayName`, `environmentName`, `logicAppName`, `xrmWorkflowId`). `name` and `logicAppName` stand for the
+  flow's resource id, which a hosted flow answers as a GUID of its own: a Solution export does not carry it, so
+  both are the process id. `xrmWorkflowId` is the process id, `flowDisplayName` the
+  workflow's name and `environmentName` the local Dataverse environment id (`local` without one). `run.name` is the
+  tracked run's id, or the run's correlation id outside a tracked run: every action of one run reads the same value
+  and another run reads another one. `id` (`/workflows/<name>`), `run.id` (`<id>/runs/<run.name>`), `type`, `run.type`
+  and `location` (`local`) are local values; a hosted flow answers a subscription resource path, its region and a
+  run id in the platform's own format. A run without a flow identity has a null `name`, `logicAppName`,
+  `xrmWorkflowId` and `flowDisplayName`. The other tags a hosted flow carries (`capabilities`,
+  `licenseContextConfigName`, `environmentWorkflowId`, `environmentFlowSuspensionReason`, `sharingType`, `state`,
+  `createdTime`, `lastModifiedTime`, `createdBy`, `triggerType`, `createdByUserId`) cannot be derived from the sources
+  and are not set.
 - **`result(scope)`** answers the actions directly inside a completed `Scope`, in definition order, each with `name`,
   `outputs`, `startTime`, `endTime`, `status`, `code`, `clientTrackingId` and, when it failed, `error`. `code` is the
   error code, the status code's reason phrase (`OK`, `BadRequest`), `OK` or `ActionSkipped`; `clientTrackingId` is the

@@ -127,13 +127,17 @@ const op = (runAfter = {}, extra = {}) => ({
   ...extra,
 });
 
+// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: workflow() answered name = a flow resource GUID that is not the Dataverse workflowid, tags.logicAppName = that name, tags.xrmWorkflowId = the workflowid, tags.environmentName = the environment id, run.name = the run id (the same in every action of a run, another one in each run) and run.id = a resource path ending in run.name. Locally name stays the process id (a Solution export carries no flow resource id), and the id, location and run id formats stay local values.
 test('workflow() answers the flow id, display name, local environment and current run id', async (t) => {
   const definition = button({
+    First: { type: 'Compose', inputs: "@workflow()?['run']" },
     Reply: {
       type: 'Response',
+      runAfter: { First: ['Succeeded'] },
       inputs: {
         statusCode: 200,
         body: {
+          first: "@outputs('First')",
           workflow: '@workflow()',
           link: "@{concat('https://make.powerautomate.com/environments/', workflow()?['tags']?['environmentName'], '/flows/', workflow()?['name'], '/runs/', workflow()?['run']?['name'])}",
         },
@@ -151,20 +155,38 @@ test('workflow() answers the flow id, display name, local environment and curren
     type: 'Microsoft.Logic/workflows',
     location: 'local',
     run: { id: '/workflows/' + id + '/runs/' + runId, name: runId, type: 'Microsoft.Logic/workflows/runs' },
-    tags: { flowDisplayName: 'Invented display name', environmentName: environment },
+    tags: {
+      flowDisplayName: 'Invented display name',
+      environmentName: environment,
+      logicAppName: id,
+      xrmWorkflowId: id,
+    },
   });
+  assert.deepEqual(answer.body.first, answer.body.workflow.run, 'every action of one run reads the same run');
   assert.equal(
     answer.body.link,
     'https://make.powerautomate.com/environments/' + environment + '/flows/' + id + '/runs/' + runId,
   );
-  // An untracked run without a flow identity has no name or run.
-  const bare = executeFlowDefinition({
-    definition: button({ Out: { type: 'Compose', inputs: "@workflow()?['run']?['name']" } }),
-    input: {},
-    store,
-    context: { background: true },
-  });
-  assert.equal(bare.actions.Out.outputs, null);
+  const again = await start();
+  assert.notEqual(again.body.workflow.run.name, runId, 'another run has another run id');
+  // An untracked run without a flow identity has no flow name, and still one run id for the whole run.
+  const bare = () =>
+    executeFlowDefinition({
+      definition: button({
+        One: { type: 'Compose', inputs: '@workflow()' },
+        Two: { type: 'Compose', runAfter: { One: ['Succeeded'] }, inputs: "@workflow()?['run']" },
+      }),
+      input: {},
+      store,
+      context: { background: true },
+    }).actions;
+  const { One, Two } = bare();
+  assert.equal(One.outputs.name, null);
+  assert.equal(One.outputs.tags.xrmWorkflowId, null);
+  assert.match(One.outputs.run.name, /^[\da-f-]{36}$/);
+  assert.equal(One.outputs.run.id, '/workflows//runs/' + One.outputs.run.name);
+  assert.deepEqual(Two.outputs, One.outputs.run);
+  assert.notEqual(bare().One.outputs.run.name, One.outputs.run.name);
 });
 
 const tryCatch = (catchActions) =>
