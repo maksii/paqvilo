@@ -330,7 +330,9 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     return state;
   };
   // The stored rows of one table, page by page. A record step polls only its table: a full state read serializes every
-  // table, and polling it starves the runtime whose pages the flow is driving meanwhile.
+  // table, and polling it starves the runtime whose pages the flow is driving meanwhile. A host that serves the
+  // state only (its answer carries no items) is read from its state's data.
+  const stateRows = async (entity) => (await readState(true)).data?.[entity] ?? [];
   const readTableRows = async (entity) => {
     const rows = [];
     for (let page = 1, pageCount = 1; page <= pageCount; page++) {
@@ -342,7 +344,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       // A table the runtime does not hold has no rows, as in the state's data.
       if (response.status === 404) return [];
       if (!response.ok) throw new Error(`Simulator records of ${entity} returned HTTP ${response.status}`);
-      const body = await response.json();
+      const body = await response.json().catch(() => null);
+      if (!Array.isArray(body?.items)) return stateRows(entity);
       rows.push(...body.items);
       pageCount = body.pageCount;
     }
