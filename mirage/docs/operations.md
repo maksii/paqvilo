@@ -186,7 +186,7 @@ caller stopped waiting, so a resume after a restart fails the Response too.
 
 ### Actions and limits
 
-Supported actions: variables (an Initialize variable without `value`, as the designer saves an empty Value box, starts as its type's empty value: `0`, `false`, `''`, `[]` or `{}`; assumed, not captured; a connector action's `authentication` input is not evaluated, since the local connection supplies identity), Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
+Supported actions: variables (an Initialize variable without `value`, as the designer saves an empty Value box, starts as `0`, `false`, `''` or `[]`, and an object as `null`, as measured on a hosted flow; a connector action's `authentication` input is not evaluated, since the local connection supplies identity), Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
 Response/Terminate, `Wait`, the data operations ParseJson, Select, Query (Filter array), Join and Table (CSV or HTML),
 child flows (`Workflow`), the `Http` action, the connector operations under
 [connections and connectors](#connections-and-connectors), and pack `flowActions` action types (contract; run with

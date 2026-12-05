@@ -1,4 +1,4 @@
-// @test-kind contract: Paqvilo's designed local model of two designer-saved shapes (mirage/docs/operations.md), on invented flows: an Initialize variable action without `value` (an empty Value box) starts as its type's empty value, and a connector action's `authentication` input (the connection key, for example a child flow's X-MS-APIM-Tokens header) is not evaluated because the local connection supplies identity.
+// @test-kind contract: Paqvilo's designed local model of two designer-saved shapes (mirage/docs/operations.md), on invented flows: an Initialize variable action without `value` (an empty Value box) starts as its type's initial value, and a connector action's `authentication` input (the connection key, for example a child flow's X-MS-APIM-Tokens header) is not evaluated because the local connection supplies identity.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
@@ -10,7 +10,8 @@ import { executeFlowDefinition, runTrackedFlow } from '../lib/flow-runtime.mjs';
 
 const button = (actions) => ({ triggers: { manual: { type: 'Request', kind: 'Button' } }, actions });
 
-test('Initialize variable without a value starts as the empty value of its type', async () => {
+// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: variables initialized without a value read 0 (integer), 0 (float), false (boolean), '' (string), [] with length 0 (array) and null (object). The append to the array is this test's own setup.
+test('Initialize variable without a value starts as the empty value of its type, an object as null', async () => {
   const store = await new DataStore({ state: emptyState() }).init();
   const types = ['integer', 'float', 'boolean', 'string', 'array', 'object'];
   const run = executeFlowDefinition({
@@ -41,7 +42,7 @@ test('Initialize variable without a value starts as the empty value of its type'
     boolean: false,
     string: '',
     array: ['x'],
-    object: {},
+    object: null,
     length: 1,
   });
 });

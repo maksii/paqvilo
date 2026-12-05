@@ -39,7 +39,7 @@ const EMPTY_VARIABLE_VALUES = Object.freeze({
   boolean: () => false,
   string: () => '',
   array: () => [],
-  object: () => ({}),
+  object: () => null,
 });
 const connectorAction = (action) => action?.type === 'OpenApiConnection' || action?.type === 'OpenApiConnectionWebhook';
 const withoutAuthentication = (inputs) => {
@@ -2725,8 +2725,8 @@ export function executeFlowDefinition({
               if (!['integer', 'float', 'boolean', 'string', 'array', 'object'].includes(v.type))
                 fail('Unsupported variable type.');
               state.variables[v.name] = { type: v.type, value: null };
-              // An empty Value box is left out of the definition: the variable starts as the type's empty value
-              // (assumed from flows that append to, or take length() of, such an array; not captured).
+              // An empty Value box is left out of the definition: the variable starts as the type's empty value, and an
+              // object as null (measured on a hosted flow for every type).
               if (own(v, 'value')) variable(v.name, resolve(v.value));
               else state.variables[v.name].value = EMPTY_VARIABLE_VALUES[v.type]();
             }
