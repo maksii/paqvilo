@@ -1,4 +1,4 @@
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar {
+body.sim-richtext-chrome .sim-richtext-toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
@@ -10,7 +10,7 @@
   color: #242424;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button {
+body.sim-richtext-chrome .sim-richtext-toolbar > button {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
@@ -24,20 +24,48 @@
   overflow-wrap: anywhere;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button:enabled:hover {
+body.sim-richtext-chrome .sim-richtext-toolbar > button:enabled:hover {
   background: #e8e8e8;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button:focus-visible {
+body.sim-richtext-chrome .sim-richtext-toolbar > button:focus-visible {
   outline: 2px solid #145ea8;
   outline-offset: 1px;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button:disabled {
+body.sim-richtext-chrome .sim-richtext-toolbar > button:disabled {
   opacity: 0.65;
 }
 
-[data-sim-editor-mode='compatibility'] > .cke_wysiwyg_frame {
+[data-sim-editor-mode='compatibility'] .sim-richtext-layout {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+[data-sim-editor-mode='compatibility'] .fullPageEditorContainer {
+  padding: 0;
+}
+
+[data-sim-editor-mode='compatibility'] .fullPageContentEditorFrame {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border: 0;
+}
+
+body.sim-richtext-chrome {
+  margin: 0;
+  font:
+    14px/1.4 system-ui,
+    sans-serif;
+}
+
+body.sim-richtext-chrome .cke_top {
+  display: block;
+}
+
+body.sim-richtext-chrome .cke_wysiwyg_frame {
   display: block;
   box-sizing: border-box;
   width: 100%;

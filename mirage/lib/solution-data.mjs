@@ -393,6 +393,7 @@ function applyImportedMappings({
       relationshipsTaken,
       imported,
       dataverseSeeded,
+      metadata.schema,
     );
     result.tables[name] ??= [];
   }
@@ -408,14 +409,22 @@ function applyCurrentMapping(
   relationshipsTaken,
   imported,
   dataverseSeeded,
+  schema,
 ) {
   const existing = resultMappings[name];
   if (!existing || imported(existing) || dataverseSeeded(existing)) {
     const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
     resultMappings[name] = copyPlainGraph(rest);
+    // Columns a data pack declared on the imported table (mapping fields, docs/data-packs.md) stay declared; a column the
+    // Solution itself declares keeps the Solution's definition. A Dataverse-seeded stand-in's own fields are replaced.
+    const packFields =
+      existing && !dataverseSeeded(existing) ? packDeclaredFields(existing.fields, schema, name) : null;
+    if (packFields) resultMappings[name].fields = packFields;
     return;
   }
-  for (const key of ['nameColumn', 'alternateKeys', 'recordDefaults', 'stateStatusDefaults', 'labels'])
+  // A Solution N:N intersect stays one when a data pack or project maps the table first: association rights,
+  // intersect messages and metadata follow the declaration, not the order the mappings arrived in.
+  for (const key of ['nameColumn', 'alternateKeys', 'recordDefaults', 'stateStatusDefaults', 'labels', 'intersect'])
     if (existing[key] === undefined && mapping[key] !== undefined) existing[key] = copyPlainGraph(mapping[key]);
   if (
     mapping.relationships !== undefined &&
@@ -424,6 +433,14 @@ function applyCurrentMapping(
     existing.relationships = copyPlainGraph(mapping.relationships);
     relationshipsTaken.push(name);
   }
+}
+
+// The fields of an imported mapping that its Solution table does not declare (case-insensitive), or null when none.
+function packDeclaredFields(fields, schema, name) {
+  if (!fields || typeof fields !== 'object') return null;
+  const declared = new Set(Object.keys(schema ? tableFields(schema, name) : {}).map((key) => key.toLowerCase()));
+  const kept = Object.entries(fields).filter(([key]) => !declared.has(key.toLowerCase()));
+  return kept.length ? copyPlainGraph(Object.fromEntries(kept)) : null;
 }
 
 function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {

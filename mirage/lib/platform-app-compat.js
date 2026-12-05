@@ -245,7 +245,8 @@
       dash.__ppEmptyDash = true;
       dash.className = 'text-muted';
       dash.setAttribute('aria-hidden', 'true');
-      dash.setAttribute('style', 'position: absolute; top: 4px; left: 1px;');
+      // No inline left: a site stylesheet's left rule places the dash (hosted read-only form capture).
+      dash.setAttribute('style', 'position: absolute; top: 4px;');
       dash.textContent = '—';
       box.parentElement.style.position = 'relative';
       box.after(dash);

@@ -113,6 +113,29 @@ test('runAfter is confined to each nested sibling scope and cycles are errors', 
   assert.equal(result.ids.filter((id) => id === 'FLOW-GRAPH-001').length, 3);
 });
 
+// @test-kind observation: exported, activated (StateCode 1) cloud flows in deployed Solutions carry runAfter statuses in upper case ("SUCCEEDED", "FAILED", "SKIPPED", "TIMEDOUT") beside Pascal case; the WDL schema enum lists the Pascal-case names
+test('runAfter statuses compare case-insensitively and unknown statuses still fail', () => {
+  const result = review([
+    entry(
+      'Workflows/case.json',
+      definition({
+        A: compose('a'),
+        Upper: compose('x', { A: ['SUCCEEDED', 'FAILED', 'SKIPPED', 'TIMEDOUT'] }),
+        Title: compose('x', { A: ['Succeeded', 'TimedOut'] }),
+        Mixed: compose('x', { A: ['succeeded', 'Timedout'] }),
+      }),
+    ),
+  ]);
+  assert.deepEqual(result.ids, []);
+  const unknown = review([
+    entry(
+      'Workflows/case.json',
+      definition({ A: compose('a'), B: compose('x', { A: ['Done'] }), C: compose('x', { A: [1] }) }),
+    ),
+  ]);
+  assert.deepEqual(unknown.ids, ['FLOW-GRAPH-001', 'FLOW-GRAPH-001']);
+});
+
 test('runAfter traversal visits newly enqueued multi-hop and fan-in actions while detecting a downstream cycle', () => {
   const actions = {
     Start: compose('start'),

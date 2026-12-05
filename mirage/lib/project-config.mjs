@@ -122,6 +122,10 @@ const OBSERVED_CHOICES = {
   fetchLinkBudgetError: ['documented', 'reported-counts'],
   odataPermissionQueryPipeline: ['modeled', 'native-classic'],
   odataSameTableParentAnchor: ['shared-root'],
+  // A native-classic scalar OData read under a Global grant: "unbound" (default: the read is unfiltered and the user's
+  // other grants are not bound) or "nested-lookup-error" (the user's Parent paths of the table are still bound, so one
+  // of more than two scalar lookups answers 501 0x8006088a; lib/odata-permission-query.mjs).
+  odataGlobalGrantParentPaths: ['unbound', 'nested-lookup-error'],
   liquidFetchExecution: ['eager', 'lazy-query-drop'],
   liquidFetchTop: ['drop-valid'],
   // The portal object model's authoring conversion of Liquid and Web API FetchXML (lib/portal-fetchxml.mjs).
@@ -165,6 +169,38 @@ const OBSERVED_CHOICES = {
   listODataFeeds: ['removed', 'served'],
   modalLoadOrdering: ['ready', 'immediate'],
   modalFormShell: ['signed-in-zero-website', 'signed-in-exported-or-zero-website'],
+  // The website segment of /_portal/modal-form-template-path/<segment>/: "exported-or-zero" (default: other ids answer
+  // 404) or "any-segment" (the platform ignores its value but answers 404 without one; server.mjs modal route).
+  modalFormWebsite: ['exported-or-zero', 'any-segment'],
+  // Web API FetchXML: "structural" join keys (link-entity from/to) need no Webapi/<table>/fields listing, as on the
+  // native-classic lane (lib/webapi-policy.mjs webApiFetchPolicy); default "listed" checks them.
+  webApiFetchJoinFields: ['listed', 'structural'],
+  // Web API FetchXML <attribute> of a virtual name column (<lookup>name, statecodename): "ignored" admits it without a
+  // listing and returns no value for it; default "checked" treats it as a column. Conditions are checked either way.
+  webApiFetchNameAttributes: ['checked', 'ignored'],
+  // A portal Create (Web API or form) whose row leaves a Parent-scope grant's lookup empty: "parent-required" (default:
+  // the grant needs a readable parent) or "global-chain" (the grant admits it when its active chain ends in a Global
+  // root; lib/data.mjs permissionParentChainActive).
+  parentScopeUnboundCreate: ['parent-required', 'global-chain'],
+  // An empty rich text column's hidden value input: "json-string" (default: value="&quot;&quot;", the editor's HTML as a
+  // JSON string) or "absent" (one hosted RichTextEditorControl rendered no value attribute and kept it empty after load;
+  // lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs).
+  richTextEmptyValue: ['json-string', 'absent'],
+  // View cells with disableSorting="1": "honoured" (default: their grid headers cannot sort and the grid service refuses
+  // the order, as a live Contact form ActionCards subgrid showed) or "ignored" (the headers sort server-side like any
+  // other column, as two hosted basic-form subgrids carrying the flag did; lib/native-services.mjs buildLayout).
+  gridDisableSorting: ['honoured', 'ignored'],
+  // Hosting-platform folders (/scripts, /css, /content, /xrm-adx, /js, /areas, /bin) of a request path: "portal" (default:
+  // the site answers them as any path) or "host-answers" (the host's 301/403/404 answers before any portal page, as one
+  // hosted site answered them; lib/host-directories.mjs).
+  hostDirectories: ['portal', 'host-answers'],
+  // The legacy /xrm-adx/js/jquery-ui[-<version>][.min].js include: "dialog-adapter" (default: Mirage's dialog adapter
+  // when the sources open dialogs, else the site's own answer) or "empty" (200 with an empty body and no content type, as
+  // one hosted site answered it; the dialog adapter is then added to documents without the platform bundles).
+  legacyJqueryUiScript: ['dialog-adapter', 'empty'],
+  // /_services/about: "not-served" (default: the site answers it as any path) or "status-page" (the platform's fixed
+  // status page one hosted site answered; lib/platform-fixed-answers.mjs).
+  servicesAbout: ['not-served', 'status-page'],
   subgridLabelMarkup: ['encoded', 'sanitized'],
   webApiErrorStacks: ['diagnostic', 'response-template'],
   dataverseErrorStacks: ['diagnostic', 'response-template'],
@@ -1229,6 +1265,7 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       modelDriven: defaultedSetting(project, 'modelDriven'),
       lcid,
       cacheFile,
+      pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
     });
     return { project, portals: [], solutionData: organization.solutionData, organization };
   }
@@ -1273,6 +1310,7 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       schema,
       sideHashes,
       observed: source.observed,
+      pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
     });
     const solutionData = await importSolutionData(roots, { scan, schema, sideHashes, lcid });
     portals.push({ ...source, portal, metadata, solutionData, activeProfiles });

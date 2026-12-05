@@ -259,7 +259,10 @@ function indexWebFiles(portal, add) {
   for (const resource of portal.webFiles ?? []) {
     if (!indexableWebFile(resource)) continue;
     try {
-      const bytes = readLocalFileSync(resource.file, { root: portal.sourceDir, maxBytes: 8 * 1024 * 1024 });
+      const bytes = readLocalFileSync(resource.file, {
+        root: resource.root ?? portal.sourceDir,
+        maxBytes: 8 * 1024 * 1024,
+      });
       const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
       add(
         resource.metadata ?? { id: resource.id, kind: 'webfile', name: resource.name, _file: resource.file },

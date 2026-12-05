@@ -42,6 +42,15 @@ function postedLookups(entries, descriptor, carried) {
   return Object.keys(lookups).length ? { lookups } : {};
 }
 
+// The bound fields whose hidden input posts JSON text (a mounted code component, a rich text editor). A form shown
+// again after its postback re-shows that text as posted, not as a column value (lib/platform.mjs).
+function postedHiddenJson(descriptor) {
+  const fields = descriptor.fields.filter((field) => field.pcf || field.richText);
+  return fields.length
+    ? { hiddenJson: Object.fromEntries(fields.map((field) => [field.name, field.pcf ? 'pcf' : 'richtext'])) }
+    : {};
+}
+
 function selectNativeSubmissionContext(contexts, decoded, entries) {
   const selected = contexts.filter((context) => context.kind === decoded.kind && context.formId === decoded.formId);
   if (selected.length !== 1) throw new NativePostbackError('Rendered native form context is ambiguous');
@@ -231,7 +240,7 @@ export function resolveNativeFormSubmission(entries, rendered, requestUrl) {
   return {
     kind: decoded.kind,
     formId: decoded.formId,
-    context: { ...context, ...postedLookups(entries, descriptor, carried) },
+    context: { ...context, ...postedLookups(entries, descriptor, carried), ...postedHiddenJson(descriptor) },
     body: {
       ...decoded.body,
       // WebForms posts the whole page, but navigation/state handlers do not save

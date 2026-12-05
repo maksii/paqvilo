@@ -252,12 +252,13 @@ test('clean source-only forms use local date and rich-text compatibility assets 
     ),
     true,
   );
-  await page.locator('iframe.cke_wysiwyg_frame').contentFrame().locator('body').fill('Compatibility formatted text');
+  const chrome = page.locator('iframe.fullPageContentEditorFrame').contentFrame();
+  await chrome.locator('iframe.cke_wysiwyg_frame').contentFrame().locator('body').fill('Compatibility formatted text');
   assert.match(
     await page.evaluate(() => window.CKEDITOR.instances.narrative_editor.getData()),
     /^<p>Compatibility formatted text<\/p>$/,
   );
-  await page.locator('button[aria-label=Bold]').click();
+  await chrome.locator('button[aria-label=Bold]').click();
   assert.equal(
     await page.evaluate(
       () =>

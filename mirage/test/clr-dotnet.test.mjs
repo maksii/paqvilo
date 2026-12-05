@@ -77,6 +77,7 @@ test('the probe builds in its private folder pinned to the chosen SDK and keeps 
       ['System.Runtime.Caching', '[10.0.15]'],
       ['System.Runtime.Serialization.Formatters', '[10.0.15]'],
       ['System.CodeDom', '[10.0.15]'],
+      ['System.Security.Permissions', '[10.0.15]'],
       ['System.Data.SqlClient', '[4.9.1]'],
       ['System.ServiceModel.Primitives', '[10.1.0]'],
     ],

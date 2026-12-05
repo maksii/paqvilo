@@ -3,7 +3,7 @@ import { parse } from 'parse5';
 import { validateLivePath } from './live.mjs';
 import { officeFontPath } from './asset-cache.mjs';
 import { captureRichTextConfiguration, findRichTextResource } from './richtext-config.mjs';
-import { portalField } from './portal-field.mjs';
+import { formMetadataApplies, portalField } from './portal-field.mjs';
 
 const base = '/webresources/msdyn_/RichTextEditorControl/',
   editor = base + 'libs/ckeditor_latest/';
@@ -204,6 +204,7 @@ function editorColumns(portal) {
   const rows = (portal?.records ?? []).filter(
     (row) =>
       ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&
+      formMetadataApplies(row) &&
       Number(portalField(row, 'type') ?? 100000000) === 100000000 &&
       Number(portalField(row, 'controlstyle')) === CODE_COMPONENT_STYLE,
   );

@@ -154,8 +154,11 @@ export function createFlowRunStore({
       .filter(Boolean)
       .sort((a, b) => a[1] - b[1])[0];
     if (!due) return;
+    // A suspended run's wake-up: nothing in process awaits it (the run and a parent waiting on it are suspended), so it is
+    // not a continuation of the task that armed it (runtime-clock.mjs), such as the committed job that ran the flow.
     const handle = tasks().schedule(() => fire(id, wait.id, due[0]), Math.max(0, due[1] - now()), {
       name: 'flow-run-wait',
+      continuation: false,
     });
     if (handle !== null) timers.set(id, handle);
   }

@@ -94,7 +94,10 @@
         display.value = formatted;
         chooser.value = next ? isoValue(next) : '';
         if (announce) {
-          if (!nativeBinding) canonical.dispatchEvent(new Event('change', { bubbles: true }));
+          // A separate hidden field learns the value through its change event; a box that is its
+          // own field gets none from a programmatic set (native date() raises only dp.change).
+          if (!nativeBinding && (userInput || canonical !== display))
+            canonical.dispatchEvent(new Event('change', { bubbles: true }));
           if (userInput && canonical !== display) display.dispatchEvent(new Event('change', { bubbles: true }));
           notify(oldDate, next);
         }

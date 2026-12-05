@@ -256,6 +256,7 @@ export async function resolveReportInputs(args) {
       observed: portal.observed,
       platform: portal.platform,
       environmentVariables: project.environmentVariables,
+      pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
       lcid: project.lcid,
       cacheFile: path.join(
         project.stateDirectory ??
@@ -323,6 +324,7 @@ export async function resolveReportInputs(args) {
     rootSource: resolved.source,
     observed: siteMirage?.observed ?? null,
     platform: siteMirage?.platform,
+    pluginAssemblyBuilds: siteMirage?.pluginAssemblyBuilds ?? null,
     discovered: resolved.source === 'discovered',
     deploymentProfile: args['deployment-profile'],
     deploymentProfiles: siteMirage?.deploymentProfiles,
@@ -376,6 +378,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     schema,
     sideHashes,
     lcid: inputs.lcid,
+    pluginAssemblyBuilds: inputs.pluginAssemblyBuilds ?? null,
   });
   const data = await importSolutionData(inputs.solutionRoots, { scan, schema, sideHashes, lcid: inputs.lcid });
   await cache.save();

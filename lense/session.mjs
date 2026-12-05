@@ -1543,7 +1543,15 @@ export class OverlaySession extends EventEmitter {
     if (solution) return solution;
     const rule = platformRule(url, origin, pageKey(url.pathname, this.model));
     if (rule) return rule;
+    // Mirage's own local namespace (mirage/server.mjs /__sim/: reload events, frame readiness, data pack endpoints):
+    // the runtime answers it, no portal does.
+    if (this.cfg.mirage && /^\/__sim(?:\/|$)/.test(url.pathname))
+      return { class: 'platform-asset', platform: 'mirage-runtime', ...provisional };
     if (type === 'document') return { class: 'document', ...(servedReason ? { reason: servedReason } : provisional) };
+    // A page of the export that a script requests (a web template that answers JSON, a page loaded into a modal):
+    // the portal renders it as it renders a document, so it is one of the page's pages, not an unknown address.
+    if (this.model.pagePaths?.has(pageKey(url.pathname, this.model)))
+      return { class: 'document', kind: 'page', ...(servedReason ? { reason: servedReason } : provisional) };
     return { class: 'unidentified', ...provisional };
   }
 

@@ -11,6 +11,7 @@ import {
   inspectRenderedPage,
 } from '../lense/source-inspection.mjs';
 import { inspectionFixture, addNativeInspectionFixture } from './source-inspection-fixture.mjs';
+import { resolveDeploymentProfiles } from '../mirage/lib/deployment-profiles.mjs';
 import { settleFileTimes } from '../mirage/test/support/file-times.mjs';
 import { assemblyXml, stepXml, pluginId } from '../mirage/test/plugin-fixture.mjs';
 
@@ -873,5 +874,72 @@ test('inspection reports a braced code component id as a tag that ends the templ
         'Power Pages renders nothing for a control id in braces and ends the rest of the template: write the id without braces.',
       ],
     ],
+  );
+});
+
+// @test-kind contract: live inspection reads the deployment profile named for the live environment; Mirage keeps its default
+test('live inspection reads the deployment profile of the selected live environment, Mirage keeps the configured default', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const page = (name) =>
+    `adx_webpage:\n  - adx_webpageid: 11111111-2222-3333-4444-555555555555\n    adx_customjavascript: 'window.${name}=1;'\n`;
+  fs.writeFileSync(path.join(fx.work, 'alpha.yml'), page('alpha'));
+  fs.writeFileSync(path.join(fx.work, 'beta.yml'), page('beta'));
+  const deploymentProfiles = resolveDeploymentProfiles(
+    { default: 'alpha', profiles: { alpha: { pages: 'alpha.yml' }, beta: { pages: 'beta.yml' } } },
+    fx.work,
+  );
+  const of = (extra) => inspectionSources({ sourceDir: fx.portal, mirageConfig: { deploymentProfiles }, ...extra });
+  const live = await of({ envName: 'beta' });
+  assert.equal(live.deploymentProfile, 'beta');
+  assert.equal(path.basename(live.deploymentProfileFile ?? ''), 'beta.yml');
+  assert.equal(
+    (await of({ envName: 'Beta' })).deploymentProfile,
+    'beta',
+    'environment names compare case-insensitively',
+  );
+  assert.equal((await of({ envName: 'beta', mirage: true })).deploymentProfile, 'alpha', 'Mirage keeps its default');
+  const unmatched = await of({ envName: 'gamma' });
+  assert.equal(unmatched.deploymentProfile, 'alpha', 'no profile for the environment: the configured default, stated');
+  assert.ok(unmatched.diagnostics.some((row) => row.code === 'INSPECT_PROFILE_NOT_FOR_ENVIRONMENT'));
+});
+
+// @test-kind contract: an environment that names the export's Pages profile it is uploaded with is compared with the export and that profile only, never with a Mirage profile holding local-only patches
+test("a live environment's own export deployment profile is its baseline; a Mirage profile's local-only patch is not", async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  fs.mkdirSync(path.join(fx.portal, 'deployment-profiles'), { recursive: true });
+  fs.writeFileSync(
+    path.join(fx.portal, 'deployment-profiles', 'beta.deployment.yml'),
+    'adx_contentsnippet:\n  - adx_contentsnippetid: banner\n    adx_value: Deployed banner\n',
+  );
+  // The Mirage profile named like the environment: the deployed patch plus a local-only adapter.
+  fs.writeFileSync(
+    path.join(fx.work, 'beta-local.json'),
+    JSON.stringify({ adx_contentsnippet: [{ adx_contentsnippetid: 'banner', adx_value: 'Local adapter banner' }] }),
+  );
+  const deploymentProfiles = resolveDeploymentProfiles(
+    { default: 'beta', profiles: { beta: { pages: 'beta-local.json' } } },
+    fx.work,
+  );
+  const cfg = (extra) => ({ sourceDir: fx.portal, mirageConfig: { deploymentProfiles }, envName: 'beta', ...extra });
+  const banner = async (extra) => {
+    const index = await createSourceInspector(cfg(extra)).sourceIndexFor('/');
+    return [...index.sources.values()].find((row) => row.kind === 'contentsnippet' && row.fieldPath?.[0] === 'value')
+      ?.text;
+  };
+  const live = await inspectionSources(cfg({ environmentDeploymentProfile: 'beta' }));
+  assert.equal(live.deploymentProfile, 'beta');
+  assert.equal(live.deploymentProfileFile, null, 'the profile is read from the export, not from a Mirage mapping');
+  assert.equal(await banner({ environmentDeploymentProfile: 'beta' }), 'Deployed banner');
+  assert.equal(
+    await banner({}),
+    'Local adapter banner',
+    'without the setting: the Mirage profile named like the environment',
+  );
+  assert.equal(
+    await banner({ environmentDeploymentProfile: 'beta', mirage: true }),
+    'Local adapter banner',
+    'in front of Mirage the local profile is what Mirage serves',
   );
 });

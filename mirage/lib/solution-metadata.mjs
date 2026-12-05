@@ -6,7 +6,9 @@ import {
   solutionSideFileHashes,
 } from './solution-content-fingerprint.mjs';
 import { InvalidAssembly, inspectAssembly } from './clr-assembly-reader.mjs';
+import { readLocalFileSync } from '../../lense/local-file.mjs';
 import { portalField as field } from './importer.mjs';
+import { formMetadataApplies } from './portal-field.mjs';
 import {
   parseSolutionXml,
   descendants,
@@ -18,7 +20,7 @@ import {
 } from './solution-xml.mjs';
 import { scanSolutionSources, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { mapLimit } from './solution-cache.mjs';
-import { importSolutionPlugins, resolvePluginSourceFiles } from './exported-plugins.mjs';
+import { importSolutionPlugins, pluginUnsupported, resolvePluginSourceFiles } from './exported-plugins.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { standardFields } from './dataverse-standard.mjs';
@@ -257,12 +259,41 @@ export function isNativeTextarea(field, type = String(field.dataverseType ?? '')
   );
 }
 
+/**
+ * A lookup control's "related records filtering" (form XML FilterRelationshipName, DependentAttributeName
+ * `<table>.<column>`, DependentAttributeType): the lookup lists only rows related through the relationship to the
+ * record the dependent column holds. Power Pages renders it on the lookup grid (data-filter-*).
+ */
+function lookupRelatedRecordFilter(parameters) {
+  const relationship = String(text(parameters, 'FilterRelationshipName') ?? '').trim();
+  const dependent = String(text(parameters, 'DependentAttributeName') ?? '').trim();
+  if (!relationship || !dependent) return {};
+  return {
+    lookupRelatedFilter: {
+      relationship,
+      entity: String(text(parameters, 'DependentAttributeType') ?? '').trim(),
+      attribute: dependent.includes('.') ? dependent.slice(dependent.lastIndexOf('.') + 1) : dependent,
+      allowFilterOff: norm(text(parameters, 'AllowFilterOff')) === 'true',
+    },
+  };
+}
+
 function fieldCell(cell, control, parameters, context, fields) {
   const { metadata, lcid, componentBindings, richTextControls, known, referenceFields } = context;
   const name = norm(control.attrs.datafieldname);
   const rowspan = Number(cell.attrs.rowspan);
   const lookupViewId = norm(text(parameters, 'DefaultViewId'));
   const lookupView = metadata.views.find((view) => view.id === lookupViewId);
+  // With the view picker enabled, the control's other AvailableViewIds of the same table are offered beside the default view.
+  const otherViews =
+    lookupView && norm(text(parameters, 'DisableViewPicker')) !== 'true'
+      ? String(text(parameters, 'AvailableViewIds') ?? '')
+          .split(',')
+          .map(norm)
+          .filter((id, index, ids) => id && id !== lookupViewId && ids.indexOf(id) === index)
+          .map((id) => metadata.views.find((view) => view.id === id && view.entity === lookupView.entity))
+          .filter(Boolean)
+      : [];
   const controlDefinition = {
     ...referenceFields[name],
     ...known[name],
@@ -282,6 +313,7 @@ function fieldCell(cell, control, parameters, context, fields) {
         }
       : {}),
     lookupViewId,
+    ...lookupRelatedRecordFilter(parameters),
     ...(lookupView
       ? {
           lookupView: {
@@ -291,6 +323,17 @@ function fieldCell(cell, control, parameters, context, fields) {
             fields: lookupView.fields,
             sourceFile: lookupView.file,
           },
+        }
+      : {}),
+    ...(otherViews.length
+      ? {
+          lookupOtherViews: otherViews.map((view) => ({
+            id: view.id,
+            entity: view.entity,
+            fetchXml: view.fetchXml,
+            fields: view.fields,
+            sourceFile: view.file,
+          })),
         }
       : {}),
     colspan: Number(cell.attrs.colspan) || 1,
@@ -432,6 +475,8 @@ function richTextControlsOf(tree) {
               {
                 name: custom.attrs.name,
                 configUrl: text(child(custom, 'parameters'), 'configUrl') ?? null,
+                // The FormXml control uniqueid names the hosted editor element (PcfControl_<hex>).
+                controlId: norm(description.attrs.forControl),
               },
             ],
           ]
@@ -479,7 +524,19 @@ function selectFormTabs(tree, definition, lcid) {
  */
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ export async function importSolutionMetadata(
   roots,
-  { entities, portal, lcid = 1033, scan, schema, sideHashes, cache, cacheFile, order = 'explicit', observed } = {},
+  {
+    entities,
+    portal,
+    lcid = 1033,
+    scan,
+    schema,
+    sideHashes,
+    cache,
+    cacheFile,
+    order = 'explicit',
+    observed,
+    pluginAssemblyBuilds = null,
+  } = {},
 ) {
   if (portal && !entities) entities = portalMetadataEntities(portal);
   roots = Array.isArray(roots) ? roots : [roots];
@@ -645,6 +702,7 @@ function selectFormTabs(tree, definition, lcid) {
         businessLogicOwnership: observed?.businessLogicOwnership,
       }),
       scan.layers,
+      pluginAssemblyBuilds,
     ),
     observed?.pluginSources,
     portal?.sourceDir,
@@ -765,6 +823,7 @@ function withSaveFields(schema, definition, portal, metadata) {
     .filter(
       (row) =>
         ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&
+        formMetadataApplies(row) &&
         field(row, 'setvalueonsave', false) === true &&
         (norm(field(row, 'entityform')) === norm(definition.id) ||
           norm(field(row, 'webformstep')) === norm(definition.id)),
@@ -1035,8 +1094,53 @@ export function applySolutionMetadata(portal, metadata) {
 // bytes become the assembly row's content, so its steps run them like uploaded content (native n3-solution: an imported
 // Solution's steps run). An export without the file (a Power Pages export carries no .dll) or with other bytes is a
 // diagnostic and its steps stay placeholders. The side-file hashes of solutionContentFingerprint already cover the files.
+// pluginAssemblyBuilds (a trusted folder of locally built assemblies, <registered name>.dll) replaces those bytes when its
+// file has the registered identity (name, version, public key token); its bytes join the fingerprint here.
 const ASSEMBLY_LIMIT = 16 * 1024 * 1024;
-function attachSolutionAssemblyContent(plugins, layers) {
+const registeredToken = (assembly) =>
+  /(?:^|,)\s*PublicKeyToken\s*=\s*([^,\s]+)/i.exec(assembly.fullName ?? '')?.[1]?.toLowerCase();
+
+/** A local build of a registered assembly: null when absent, { file, invalid } when unusable, else { file, bytes, facts }. */
+function readAssemblyBuild(folder, assembly) {
+  const simple = String(assembly.name ?? '').trim();
+  if (!folder || !simple) return null;
+  if (/[\\/:]/.test(simple) || simple === '.' || simple === '..')
+    return { file: simple, invalid: 'is not a file name of the builds folder' };
+  const file = path.join(folder, `${simple}.dll`);
+  let bytes, facts;
+  try {
+    bytes = readLocalFileSync(file, { root: folder, maxBytes: ASSEMBLY_LIMIT });
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
+    return { file, invalid: `cannot be read (${error.message})` };
+  }
+  try {
+    facts = inspectAssembly(bytes);
+  } catch (error) {
+    return {
+      file,
+      invalid: error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be inspected (${error.message})`,
+    };
+  }
+  const token = registeredToken(assembly);
+  const mismatch = [
+    String(facts.name).toLowerCase() !== simple.toLowerCase() && `name ${facts.name}`,
+    assembly.version && facts.version !== assembly.version && `version ${facts.version}`,
+    token !== undefined &&
+      (facts.publicKeyToken ?? 'null') !== token &&
+      `public key token ${facts.publicKeyToken ?? 'null'}`,
+  ].filter(Boolean);
+  if (mismatch.length)
+    return {
+      file,
+      invalid: `has ${mismatch.join(', ')}, not the registered ${assembly.fullName ?? `${assembly.name} ${assembly.version ?? ''}`.trimEnd()}`,
+    };
+  return { file, bytes, facts };
+}
+
+function attachSolutionAssemblyContent(plugins, layers, buildsFolder = null) {
+  if (buildsFolder != null && (typeof buildsFolder !== 'string' || !buildsFolder.trim()))
+    throw new TypeError('pluginAssemblyBuilds must be a folder path');
   const digest = createHash('sha256').update(plugins.fingerprint ?? '');
   const filesOf = new Map();
   const layerFiles = (layer) => {
@@ -1049,44 +1153,104 @@ function attachSolutionAssemblyContent(plugins, layers) {
   };
   const report = (assembly, code, message) =>
     plugins.diagnostics.push({ code, assemblyId: assembly.id, sourceFile: assembly.sourceFile ?? null, message });
-  for (const assembly of plugins.assemblies ?? []) {
-    const name = String(assembly.binaryPath ?? '')
-      .replaceAll('\\', '/')
-      .replace(/^\/+/, '');
-    if (!name) continue;
+  // The exported file: { bytes, facts } or { problem: [code, message] }.
+  const readExported = (assembly, name) => {
     const key = name.toLowerCase();
     const owner = layers.find((layer) => layer.documents?.some((document) => document.file === assembly.sourceFile));
     const entry = (owner ? [owner] : [...layers].reverse()).map((layer) => layerFiles(layer).get(key)).find(Boolean);
-    if (!entry) {
-      report(
-        assembly,
-        'PLUGIN_ASSEMBLY_CONTENT_MISSING',
-        `The exported assembly file ${name} is not in the Solution source; its steps need uploaded content or a trusted descriptor to run.`,
-      );
-      continue;
-    }
+    if (!entry)
+      return {
+        problem: [
+          'PLUGIN_ASSEMBLY_CONTENT_MISSING',
+          `The exported assembly file ${name} is not in the Solution source; its steps need uploaded content or a trusted descriptor to run.`,
+        ],
+      };
     let bytes, facts;
     try {
       bytes = entry.read(ASSEMBLY_LIMIT);
       facts = inspectAssembly(bytes);
     } catch (error) {
       const reason = error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be read (${error.message})`;
-      report(assembly, 'PLUGIN_ASSEMBLY_CONTENT_INVALID', `The exported assembly file ${name} ${reason}.`);
-      continue;
+      return { problem: ['PLUGIN_ASSEMBLY_CONTENT_INVALID', `The exported assembly file ${name} ${reason}.`] };
     }
     if (
       String(facts.name).toLowerCase() !== String(assembly.name).toLowerCase() ||
       (assembly.version && facts.version !== assembly.version)
-    ) {
-      report(
-        assembly,
-        'PLUGIN_ASSEMBLY_CONTENT_INVALID',
-        `The exported assembly file ${name} is ${facts.name} ${facts.version}, not the registered ${assembly.name} ${assembly.version ?? ''}.`.trimEnd(),
-      );
+    )
+      return {
+        problem: [
+          'PLUGIN_ASSEMBLY_CONTENT_INVALID',
+          `The exported assembly file ${name} is ${facts.name} ${facts.version}, not the registered ${assembly.name} ${assembly.version ?? ''}.`.trimEnd(),
+        ],
+      };
+    return { bytes, facts };
+  };
+  const stepType = (step) =>
+    String(step.typeName ?? '')
+      .split(',')[0]
+      .trim();
+  for (const assembly of plugins.assemblies ?? []) {
+    const name = String(assembly.binaryPath ?? '')
+      .replaceAll('\\', '/')
+      .replace(/^\/+/, '');
+    const build = readAssemblyBuild(buildsFolder, assembly);
+    if (!name && !build) continue;
+    const exported = name ? readExported(assembly, name) : null;
+    if (build?.invalid)
+      plugins.diagnostics.push({
+        code: 'PLUGIN_ASSEMBLY_BUILD_INVALID',
+        severity: 'warning',
+        assemblyId: assembly.id,
+        file: build.file,
+        message: `The local plug-in assembly build ${build.file} ${build.invalid}; ${name ? `the exported assembly file ${name} is used` : 'it is not used'}.`,
+      });
+    const local = build && !build.invalid ? build : null;
+    if (!local && (!exported || exported.problem)) {
+      if (exported?.problem) report(assembly, ...exported.problem);
       continue;
+    }
+    const { bytes, facts } = local ?? exported;
+    if (local) {
+      // The registered types the build defines and the exported file (when readable) does not.
+      const registered = new Set([
+        ...(plugins.types ?? []).filter((type) => type.assemblyId === assembly.id).map((type) => type.name),
+        ...(plugins.steps ?? []).filter((step) => step.assemblyId === assembly.id).map(stepType),
+      ]);
+      registered.delete('');
+      const inExport = new Set((exported?.facts?.types ?? []).map((type) => type.fullName));
+      const inBuild = new Set(local.facts.types.map((type) => type.fullName));
+      const typesAdded = [...registered].filter((type) => inBuild.has(type) && !inExport.has(type)).length;
+      plugins.diagnostics.push({
+        code: 'PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD',
+        severity: 'info',
+        assemblyId: assembly.id,
+        file: local.file,
+        sha256: createHash('sha256').update(local.bytes).digest('hex'),
+        exportedFile: name || null,
+        exportedProblem: exported?.problem?.[0] ?? null,
+        typesAdded,
+        message: `The plug-in assembly ${assembly.name} uses the local build ${local.file} instead of ${name ? `the exported assembly file ${name}` : 'exported content'}; it defines ${typesAdded} registered type(s) the exported file lacks.`,
+      });
     }
     assembly.content = Buffer.from(bytes).toString('base64');
     digest.update(assembly.id).update(bytes);
+    // A registration whose type the file does not define (the exported file is older than its step registrations) could only
+    // fail to load at its first run; it is unsupported from the start, with the reason, so mode selection skips it.
+    const defined = new Set(facts.types.map((type) => type.fullName));
+    for (const step of plugins.steps ?? []) {
+      const typeName = stepType(step);
+      if (step.assemblyId !== assembly.id || !typeName || defined.has(typeName)) continue;
+      step.typeMissingFrom = local ? local.file : name;
+      if (local) step.typeMissingBuild = true;
+      step.unsupported = pluginUnsupported(step);
+      plugins.diagnostics.push({
+        code: 'PLUGIN_TYPE_NOT_IN_ASSEMBLY',
+        stepId: step.id,
+        assemblyId: assembly.id,
+        sourceFile: step.sourceFile ?? null,
+        message: step.unsupported,
+      });
+    }
   }
   plugins.fingerprint = digest.digest('hex');
   return plugins;

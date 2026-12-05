@@ -490,7 +490,8 @@ const WEB_API_OPERATION = {
 };
 
 // Formats one row, adds the owner navigation annotation the formatter leaves out and shapes money columns.
-function shapeOwnerAnnotations(formatted) {
+// The Dataverse connector rows (connector-runtime.mjs dataverseConnectorRow) shape their owner lookups with it too.
+export function shapeOwnerAnnotations(formatted) {
   for (const field of OWNER_FIELDS) {
     const key = `_${field}_value`;
     if (formatted[key] != null && formatted[`${key}${NAVIGATION}`] === undefined)
@@ -4194,6 +4195,9 @@ export function createRecordHandlers({
     projectInternal,
     projectFetchedInternal,
     secureInternal,
+    // The columns a table declares as the Web API reads them (Solution schema plus system lookups): SDK reads from plug-ins
+    // check their queried columns against these (local-organization-service.mjs).
+    readFields: (logical) => readFieldsOf(logical),
     // Each request reads in its own row scope (data.mjs withRequestRows): rows a source hook lists stay with it.
     handle(ctx) {
       const run = async () => {

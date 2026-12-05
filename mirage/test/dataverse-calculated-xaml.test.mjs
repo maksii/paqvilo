@@ -142,6 +142,54 @@ test('text conditions, Or and a related row read through the lookup named in the
   ]);
 });
 
+// @test-kind unproven: an exported designer formula conditions a choice column with Equal over two listed OptionSetValue variables; that it holds when the operand equals one of them (it cannot equal both distinct values) is a local model without a capture
+test('Equal and NotEqual over several listed values match one of them; a null operand or value never matches', () => {
+  const condition = (operator, listed) =>
+    `<Activity x:Class="XrmWorkflow00000000000000000000000000000000" ${NS}><mxswa:Workflow>` +
+    activity(
+      'ConditionSequence',
+      arg('Wait', 'False'),
+      '<sco:Collection x:Key="Variables"><Variable Default="False" Name="c" /></sco:Collection>' +
+        '<sco:Collection x:Key="Activities">' +
+        get('x_kind', 'k') +
+        listed.map((value, index) => get(`x_l${index}`, `l${index}`)).join('') +
+        literal('String', 'hit', 'h') +
+        activity(
+          'EvaluateCondition',
+          arg('ConditionOperator', operator) +
+            arg('Parameters', `[New Object() { ${listed.map((_, index) => `l${index}`).join(', ')} }]`) +
+            arg('Operand', '[k]') +
+            out('c'),
+        ) +
+        branch('[c]', set('x_value', 'h')) +
+        '</sco:Collection>',
+    ) +
+    '</mxswa:Workflow></Activity>';
+  const row = (kind, listed) => ({
+    x_kind: kind === null ? null : { value: kind },
+    ...Object.fromEntries(listed.map((value, index) => [`x_l${index}`, value === null ? null : { value }])),
+  });
+  const cases = [
+    ['Equal', 1, [1, 2], 'hit'],
+    ['Equal', 2, [1, 2], 'hit'],
+    ['Equal', 3, [1, 2], null],
+    ['Equal', null, [1, 2], null],
+    ['Equal', 2, [null, 2], 'hit'],
+    ['NotEqual', 3, [1, 2], 'hit'],
+    ['NotEqual', 2, [1, 2], null],
+    ['NotEqual', null, [1, 2], null],
+    ['Equal', 1, [1], 'hit'],
+    ['NotEqual', 1, [2], 'hit'],
+  ];
+  for (const [operator, kind, listed, expected] of cases)
+    assert.equal(
+      evaluate(condition(operator, listed), row(kind, listed)),
+      expected,
+      `${operator} ${kind} ${JSON.stringify(listed)}`,
+    );
+  assert.match(compileCalculatedXaml(condition('GreaterThan', [1, 2])).unsupported, /wrong number of parameters/);
+});
+
 test('shapes outside the subset answer unsupported with the reason, never a guess', () => {
   const cases = [
     ['<Formula><Constant Value="1"/></Formula>', null],

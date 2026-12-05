@@ -164,6 +164,20 @@ test('a caution environment is flagged', async () => {
   assert.equal((await load({ env: 'prod' })).caution, true);
 });
 
+test("an environment names the export's deployment profile it is uploaded with", async () => {
+  assert.equal((await load({ env: 'prod' })).environmentDeploymentProfile, null);
+  write(
+    'paqvilo.config.local.yml',
+    'sites:\n  alpha:\n    environments:\n      prod: { url: https://alpha.example.com, deploymentProfile: prod-site }\n',
+  );
+  assert.equal((await load({ env: 'prod' })).environmentDeploymentProfile, 'prod-site');
+  write(
+    'paqvilo.config.local.yml',
+    'sites:\n  alpha:\n    environments:\n      prod: { url: https://alpha.example.com, deploymentProfile: ../x }\n',
+  );
+  await assert.rejects(load({ env: 'prod' }), /deploymentProfile must name a deployment profile of the export/);
+});
+
 test('.env can add an environment, repoint a site, and add a whole site', async () => {
   fs.mkdirSync(path.join(dir, 'elsewhere', 'web-pages'), { recursive: true });
   write(

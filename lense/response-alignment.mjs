@@ -1974,13 +1974,78 @@ function rawSource(source, tag) {
   };
 }
 
+// The snippets the export prints only inside the text of a script or style element (a string a script inserts later):
+// their markup is script text, never markup of the served document, so it is not laid over the page's elements.
+// A template that is only ever included inside such text (a block of script a layout wraps in a script element) prints
+// its snippets there too. A snippet printed anywhere else, or named in a way the export does not resolve, stays a
+// markup source.
+const RAW_TEXT_ELEMENT = /<(script|style)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+function scriptOnlySnippets(index) {
+  const templateOf = (token) => {
+    if (token.kind !== 'tag') return null;
+    const include = INCLUDE.exec(token.body ?? '');
+    const name = include ? (include[1] ?? include[2]).trim().toLowerCase() : '';
+    return name && name !== 'snippet' ? (index.templates?.get(name)?.id ?? null) : null;
+  };
+  const snippetOf = (token) => {
+    const body = token.body ?? '';
+    const output = token.kind === 'output' ? SNIPPET_OUTPUT.exec(body) : null;
+    let name = output ? (output[1] ?? output[2] ?? output[3]) : null;
+    if (!name && token.kind === 'tag') {
+      const include = INCLUDE.exec(body);
+      const named = include && /^snippet$/i.test((include[1] ?? include[2]).trim()) ? SNIPPET_NAME.exec(body) : null;
+      const editable = EDITABLE_SNIPPET.exec(body);
+      name = named ? (named[1] ?? named[2]) : editable ? (editable[1] ?? editable[2]) : null;
+    }
+    return name ? (index.snippets?.get(String(name).toLowerCase())?.id ?? null) : null;
+  };
+  // Each snippet and template a source prints, with whether it stands inside the text of a script or style element.
+  const uses = [];
+  for (const source of index.sources.values()) {
+    if (source.ambiguous || !MARKUP_FIELDS[source.kind]?.includes(source.fieldPath?.at(-1))) continue;
+    if (typeof source.text !== 'string' || !/snippet|include|render/i.test(source.text)) continue;
+    const raw = [];
+    for (const match of source.text.matchAll(RAW_TEXT_ELEMENT)) raw.push([match.index, match.index + match[0].length]);
+    for (const token of scanLiquidTokens(source.text)) {
+      const snippet = snippetOf(token);
+      const template = snippet ? null : templateOf(token);
+      if (!snippet && !template) continue;
+      const inside = raw.some(([from, to]) => token.start >= from && token.end <= to);
+      uses.push({ from: source.id, snippet, template, raw: inside });
+    }
+  }
+  // Templates included only inside script text, directly or through templates that are; settled when none is added.
+  const rawTemplates = new Set();
+  for (let added = true; added;) {
+    added = false;
+    const markup = new Set(),
+      included = new Set();
+    for (const use of uses) {
+      if (!use.template) continue;
+      included.add(use.template);
+      if (!use.raw && !rawTemplates.has(use.from)) markup.add(use.template);
+    }
+    for (const id of included)
+      if (!markup.has(id) && !rawTemplates.has(id)) {
+        rawTemplates.add(id);
+        added = true;
+      }
+  }
+  const inRaw = new Set(),
+    inMarkup = new Set();
+  for (const use of uses) if (use.snippet) (use.raw || rawTemplates.has(use.from) ? inRaw : inMarkup).add(use.snippet);
+  return new Set([...inRaw].filter((id) => !inMarkup.has(id)));
+}
+
 function preparedFor(index) {
   let prepared = preparedByIndex.get(index);
   if (prepared) return prepared;
   const sources = [];
+  const scriptText = scriptOnlySnippets(index);
   for (const source of index.sources.values()) {
     const field = source.fieldPath?.at(-1);
     if (source.ambiguous || !MARKUP_FIELDS[source.kind]?.includes(field)) continue;
+    if (scriptText.has(source.id)) continue;
     if (typeof source.text !== 'string' || !source.text.includes('<')) continue;
     // Only text that is the field's current content may name the field: an index entry whose revision does not
     // describe its text is left out.

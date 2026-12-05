@@ -494,6 +494,33 @@ export function webApiPolicy(portal, store, entity) {
   };
   const allowedFetch = (name, generated = fetchLookup(name)) =>
     allowed(name) && (!generated || columnAllowed(generated.column, 'read'));
+  // FetchXML names a lookup by its logical column and answers it as _<name>_value with its annotations (hosted capture
+  // 2026-12-05: a list naming only the logical lookup returned the wire value). The wire name needs no listing of its own
+  // there, unlike OData $select (explicit-wire).
+  const projectedFetch = (name) => {
+    if (allowedFetch(name)) return true;
+    const logical = /^_(.+)_value$/.exec(name)?.[1];
+    return Boolean(
+      logical &&
+      (fieldKind(definitionOf(logical)) === 'lookup' ||
+        Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === logical)) &&
+      allowedFetch(logical),
+    );
+  };
+  // Dataverse's display columns that Solution metadata does not list: <lookup>name and <choice|state|status>name.
+  const virtualName = (name) => {
+    if (fetchLookup(name)) return true;
+    const base = /^(.+)name$/i.exec(String(name ?? ''))?.[1];
+    if (!base || hasField(name)) return false;
+    const definition = store.fieldDefinition?.(
+      mapping.logicalName,
+      base,
+      (logical) => portal.webApiEntities?.[logical]?.fields,
+    );
+    return (
+      ['choice', 'multichoice', 'boolean'].includes(fieldKind(definition)) || /^(?:statecode|statuscode)$/i.test(base)
+    );
+  };
   const assertFetch = (name) => {
     const generated = fetchLookup(name);
     if (!generated) return assert(name);
@@ -530,8 +557,9 @@ export function webApiPolicy(portal, store, entity) {
     if (lambdaCollection) return assertNotReserved(first);
     assert(first);
   };
-  // Lookup columns are read through _<name>_value; selecting the logical name
-  // (or a navigation property) is a malformed query on the platform (400 9004010A).
+  // Lookup columns are read through _<name>_value. The request table's own $select drops a lookup's logical name
+  // (webapi-handler withoutLookupSelect); here, as in an $expand's $select or a navigation route, it stays a malformed
+  // query (400 9004010A), as does a collection-valued navigation property.
   const definitionOf = (name) => {
     for (const definitions of metadataFields) {
       const key = Object.hasOwn(definitions, name)
@@ -547,6 +575,9 @@ export function webApiPolicy(portal, store, entity) {
     (Boolean(relation(name)) ||
       fieldKind(definitionOf(name)) === 'lookup' ||
       Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === name));
+  // A lookup's logical name (a single-valued navigation), not a collection-valued navigation or a private column.
+  const singleValuedLookup = (name) =>
+    !reserved(name) && lookupColumn(name) && (relation(name) ? relation(name).many === false : true);
   // Every column a query reads must be enabled, including navigation paths,
   // lambda bodies, Dataverse query function PropertyName values and $apply.
   const query = (params, inheritedAliases) => {
@@ -780,6 +811,7 @@ export function webApiPolicy(portal, store, entity) {
     assertFetch,
     assertSelectLess,
     selectLessColumns,
+    singleValuedLookup,
     deniedTable,
     assertPath: path,
     assertQuery: query,
@@ -787,12 +819,17 @@ export function webApiPolicy(portal, store, entity) {
     assertWrite: write,
     prepareWrite,
     project: (row) => project(row, allowed),
-    projectFetch: (row) => project(row, allowedFetch),
+    projectFetch: (row) => project(row, projectedFetch),
+    virtualName,
   };
 }
 
 /** Validate every FetchXML table/column and project aliased output explicitly. */
 export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJoinFields = false } = {}) {
+  // observed.webApiFetchJoinFields: structural — join keys need no Web API listing (also the native-classic lane).
+  structuralJoinFields ||= store.observed?.webApiFetchJoinFields === 'structural';
+  // observed.webApiFetchNameAttributes: ignored — a virtual name column in <attribute> needs no listing and is not returned.
+  const ignoredNames = store.observed?.webApiFetchNameAttributes === 'ignored';
   const root = parseFetchXml(xml),
     // Aliases follow the evaluator: explicit alias, else {name}{N} where N is
     // the link's position among all link-entity elements in document order.
@@ -877,7 +914,8 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   };
   function walkEntityChildren(node, policy) {
     for (const child of node.children) {
-      if (child.name === 'attribute') policy.assertFetch(child.attrs.name);
+      if (child.name === 'attribute' && !(ignoredNames && policy.virtualName?.(child.attrs.name)))
+        policy.assertFetch(child.attrs.name);
       if (['condition', 'order'].includes(child.name) && child.attrs.attribute) assertCondition(child, policy);
       walk(child, policy);
     }

@@ -48,6 +48,9 @@ const sameId = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLow
 // Native asyncRetry (two captures): a step that always throws OperationStatus.Retry executes five times and ends Failed
 // with retrycount 4.
 const PLUGIN_ATTEMPTS = 5;
+// defer() bounds: the organization's asyncStartDelayMs ceiling and a per-run follow-up count.
+const MAX_DEFER_MS = 600000,
+  MAX_FOLLOW_UPS = 10;
 const ISV_ABORTED = 0x80040265 | 0; // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
 const ORGANIZATION_SERVICE_FAULT = 'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]';
 /** The failure columns of a plug-in job. Native asyncRetry: every plug-in exception (Retry, coded, plain) ends with
@@ -461,10 +464,58 @@ export function createAsyncPluginRunner({
       own.delete(id);
     }
   };
+  // A pack handler's follow-ups (defer): later jobs of the same step, staged only when its run succeeds. A local model of
+  // work an external service finishes after the step (no native System Job of the step corresponds to them).
+  const stageFollowUps = (item, event, chain, followUps) => {
+    if (!followUps.length) return null;
+    const now = clockFunction(store.clock ?? systemClock)();
+    const entries = followUps.map(({ delayMs, data }) => {
+      const followUp = { ...event, deferred: { delayMs, data }, operationMark: undefined };
+      return {
+        id: (store.ids ?? systemIds).uuid(),
+        kind: 'plugin',
+        // A postponement, not a start latency (committed-work.mjs): settle and close do not wait for it, so a pending
+        // follow-up stays for the next start instead of running during shutdown.
+        columns: {
+          ...jobColumns(store, item, followUp, chain),
+          ...(delayMs > 0 ? { postponeuntil: new Date(now + delayMs).toISOString() } : {}),
+        },
+        itemId: item.id,
+        chain,
+        event: followUp,
+      };
+    });
+    return stageCommittedJobs(store, { entries, report: diagnostic, ledger: { runs, accepted: acceptedChains, own } });
+  };
+  const deferCollector =
+    (followUps) =>
+    (delayMs, data = null) => {
+      if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > MAX_DEFER_MS)
+        throw new DataError(
+          `defer(delayMs) takes whole milliseconds from 0 to ${MAX_DEFER_MS}.`,
+          400,
+          'LocalPluginDeferInvalid',
+        );
+      if (followUps.length >= MAX_FOLLOW_UPS)
+        throw new DataError(
+          `A handler run defers at most ${MAX_FOLLOW_UPS} follow-ups.`,
+          400,
+          'LocalPluginDeferInvalid',
+        );
+      let copy;
+      try {
+        copy = structuredClone(data);
+      } catch {
+        throw new DataError('defer(delayMs, data) needs cloneable data.', 400, 'LocalPluginDeferInvalid');
+      }
+      followUps.push({ delayMs, data: copy });
+    };
   const runStep = async ({ id, payload: { itemId, chain }, event }, span) => {
     const item = itemOf(itemId);
     let job = null,
-      retrying = false;
+      retrying = false,
+      startFollowUps = null;
+    const followUps = [];
     try {
       // Persist the claim/attempt before invoking external original code. A
       // restart cannot reset the four-attempt budget, even after a crash.
@@ -530,6 +581,8 @@ export function createAsyncPluginRunner({
             ...(event.fromBulk || event.omitConcurrencyBehavior ? { concurrencyBehavior: null } : {}),
             bridgedMessage: event.bridgedMessage ?? null,
             asyncExecution: true,
+            deferJob: deferCollector(followUps),
+            deferred: event.deferred ?? null,
             diagnostic,
             onStepExecuted: () => {
               executed = true;
@@ -537,7 +590,10 @@ export function createAsyncPluginRunner({
           });
           // A run that executed nothing (an unsupported registration, or a placeholder) never reports success: its System Job is Canceled.
           if (!executed) job.cancel('Simulator: this asynchronous step completed without executing a handler or mock.');
-          else job.finish(null);
+          else {
+            job.finish(null);
+            startFollowUps = stageFollowUps(item, event, chain, followUps);
+          }
           diagnostic({
             code: 'PLUGIN_ASYNC_COMPLETED',
             ...stepFacts(item, itemId, event, skipped ? 'was canceled: nothing was executed' : 'completed'),
@@ -576,6 +632,7 @@ export function createAsyncPluginRunner({
           store.pluginPlatformUserId = previousPlatform;
         }
       }, TRACKED);
+      startFollowUps?.();
       return retrying ? retryCommittedJob : undefined;
     } catch (error) {
       if (job) await store.transact(() => job.recover(), TRACKED);

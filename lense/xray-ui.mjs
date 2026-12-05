@@ -568,6 +568,8 @@ function xrayBrowserImpl(data) {
     if (typeof name !== 'string' || !/^[a-z][a-z0-9_]*$/i.test(name)) return null;
     return { name: name.toLowerCase(), table: call(boundTable, 'getAttribute', 'data-paqvilo-table') ?? '' }; // NOSONAR: reads attributes of observed DOM, dataset would differ
   };
+  // binding()'s per-report index of exported forms and lists (see there).
+  let exportedComponents = null;
   /* NOSONAR */ const binding = (node, resolveHost = true) => {
     if (report?.modelDriven) {
       const context = report.modelDriven,
@@ -725,37 +727,44 @@ function xrayBrowserImpl(data) {
       norm(value)
         .replaceAll('-', '')
         .replace(/[^a-z0-9_]/g, '_');
-    const indexedForms = report?.componentIndex?.forms ?? [];
-    const allForms = [
-      ...(report?.forms ?? []).map((form) => {
-        const matches = indexedForms.filter((item) => norm(item.id) === norm(form.id));
-        const whole =
-          matches.length === 1 && (!form.entity || norm(matches[0].entity) === norm(form.entity)) ? matches[0] : null;
-        return { ...whole, ...form, formXml: form.formXml ?? whole?.formXml };
-      }),
-      ...indexedForms.filter((form) => !(report?.forms ?? []).some((known) => norm(known.id) === norm(form.id))),
-    ];
-    const pageLists = (report?.components ?? []).filter((item) => item.kind === 'list'),
-      allLists = [
-        ...pageLists.map((list) => ({
-          ...(report?.componentIndex?.lists ?? []).find(
-            (item) => norm(item.id ?? item.recordId) === norm(list.id ?? list.recordId),
-          ),
-          ...list,
-          pageReferenced: true,
-        })),
-        ...(report?.componentIndex?.lists ?? []).filter(
-          (list) => !pageLists.some((known) => norm(known.id ?? known.recordId) === norm(list.id ?? list.recordId)),
-        ),
+    // The exported forms and lists of the report, and the forms by the IDs their native controls carry: built once per
+    // report, not once per element (coverage asks every element of a page).
+    if (exportedComponents?.report !== report) {
+      const indexedForms = report?.componentIndex?.forms ?? [];
+      const allForms = [
+        ...(report?.forms ?? []).map((form) => {
+          const matches = indexedForms.filter((item) => norm(item.id) === norm(form.id));
+          const whole =
+            matches.length === 1 && (!form.entity || norm(matches[0].entity) === norm(form.entity)) ? matches[0] : null;
+          return { ...whole, ...form, formXml: form.formXml ?? whole?.formXml };
+        }),
+        ...indexedForms.filter((form) => !(report?.forms ?? []).some((known) => norm(known.id) === norm(form.id))),
       ];
-    const nativeAt = (current) =>
-      allForms.filter((form) =>
-        ['EntityFormControl_', 'WebFormControl_'].some(
-          (prefix) =>
-            get(current, 'id') === prefix + compact(form.id) ||
-            get(current, 'id') === prefix + compact(form.id) + '_EntityFormView',
-        ),
-      );
+      const pageLists = (report?.components ?? []).filter((item) => item.kind === 'list'),
+        allLists = [
+          ...pageLists.map((list) => ({
+            ...(report?.componentIndex?.lists ?? []).find(
+              (item) => norm(item.id ?? item.recordId) === norm(list.id ?? list.recordId),
+            ),
+            ...list,
+            pageReferenced: true,
+          })),
+          ...(report?.componentIndex?.lists ?? []).filter(
+            (list) => !pageLists.some((known) => norm(known.id ?? known.recordId) === norm(list.id ?? list.recordId)),
+          ),
+        ];
+      const nativeIds = new Map();
+      for (const form of allForms)
+        for (const prefix of ['EntityFormControl_', 'WebFormControl_'])
+          for (const id of [prefix + compact(form.id), prefix + compact(form.id) + '_EntityFormView']) {
+            const known = nativeIds.get(id) ?? [];
+            if (!known.includes(form)) known.push(form);
+            nativeIds.set(id, known);
+          }
+      exportedComponents = { report, allForms, allLists, nativeIds };
+    }
+    const { allForms, allLists, nativeIds } = exportedComponents;
+    const nativeAt = (current) => [...(nativeIds.get(get(current, 'id')) ?? [])];
     let entity = '',
       formId = '',
       viewId = '',
@@ -794,8 +803,9 @@ function xrayBrowserImpl(data) {
       )
         conflict = true;
       // Mirage's own renderers write data-entityname (read on Mirage pages only); a live portal names a row's table
-      // with data-entity.
-      const mirageTable = d.mirageMode ? value('data-entityname') : '';
+      // with data-entity. A quick-view frame's data-entityname is the platform's own attribute on both targets and names
+      // the table of the framed form, not of the form the frame stands in: the frame's document declares that table.
+      const mirageTable = d.mirageMode && get(current, 'localName') !== 'iframe' ? value('data-entityname') : '';
       const tableDeclarations = [
         mirageTable,
         value('data-entity'),
@@ -1475,7 +1485,7 @@ function xrayBrowserImpl(data) {
   };
   // The display name of a field or column component (its logical name is the component's name).
   const columnLabel = (component) =>
-    ['control', 'field', 'column'].includes(component?.kind)
+    ['control', 'field', 'column', 'lookup-view'].includes(component?.kind)
       ? (report?.columns ?? []).find(
           (column) =>
             column.label &&

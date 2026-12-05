@@ -749,7 +749,7 @@ The Power Pages host also serves the reads that join other facts to an activity.
   `{ sequence, type, time, level, traceId, spanId, … }`, with `traceId` and `spanId` `null` outside any activity; its
   `type` is `startup` (one per startup step, with `phase`, `elapsedMs` and `message`), `request`, `liquid` or `data`
   (the finished audit `entry`), `plugin` (one declarative plug-in rule evaluated: `entity`, `operation`, `rule`,
-  `result`, `changes`), `diagnostic` (the finding) or `reload` (`revision`, `message`). A malformed `since`, `limit`
+  `result`, `changes`; a rule skipped for its executing steps adds `reason` and `pluginSteps`), `diagnostic` (the finding) or `reload` (`revision`, `message`). A malformed `since`, `limit`
   outside 1 to 50000, or a `type` other than these seven answers 400 `InvalidLogFilter` with `parameter`
   (`type must be one of startup, request, liquid, data, plugin, diagnostic, reload (got "bogus").`). The
   `/_sim/events?channels=logs` stream carries the same lines; its `connected` frame names the latest retained sequence.

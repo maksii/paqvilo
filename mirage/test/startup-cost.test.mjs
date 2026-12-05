@@ -345,6 +345,21 @@ test('recursive source watching uses bounded Windows handles, observes atomic sa
   ownedFixture(t).add(() => watcher.close());
   await once(watcher, 'ready');
   if (process.platform === 'win32') assert.equal(watcher.nativeWatchCount(), root.split(path.sep).length);
+  // 'ready' can precede the platform's own event stream (macOS FSEvents drops changes made at once),
+  // so a probe is rewritten until the watcher reports it; only then is the measured save made.
+  const probe = path.join(nested, 'probe.xml');
+  await new Promise((resolve) => {
+    let count = 0;
+    const write = () => fs.writeFile(probe, String(++count)).catch(() => {});
+    const timer = setInterval(write, 100).unref();
+    watcher.on('all', function seen(_event, changed) {
+      if (path.resolve(changed) !== probe) return;
+      clearInterval(timer);
+      watcher.off('all', seen);
+      resolve();
+    });
+    write();
+  });
   // No deadline of its own: a save that is never observed is ended by the runner's --test-timeout.
   const observed = new Promise((resolve) => {
     watcher.on('all', (_event, changed) => {

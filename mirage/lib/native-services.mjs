@@ -51,6 +51,7 @@ import {
   nativeCloseActivity,
 } from './native-form-actions.mjs';
 import { handleImplicitGrant } from './auth-token.mjs';
+import { standardFields } from './dataverse-standard.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { handleODataFeed } from './odata-feeds.mjs';
 import { platformBundleFor, localAspNetScript } from './platform-manifest.mjs';
@@ -66,6 +67,8 @@ import {
   parseCalendarPath,
 } from './list-views.mjs';
 import { CALENDAR_TEMPLATES } from './entitylist-calendar-templates.mjs';
+import { clientDateControlsRuntime } from './date-controls.mjs';
+import { readFileSync } from 'node:fs';
 import {
   subgridSettings,
   subgridActionApplies,
@@ -349,6 +352,7 @@ export function buildLayout({
   selectColumn = false,
   actionColumn = false,
   masked = null,
+  disableSorting = 'honoured',
 }) {
   const fetch = parseFetchTree(view.fetchXml);
   const columns = [];
@@ -366,7 +370,12 @@ export function buildLayout({
     const override = overrideFor(settings, cell.name);
     const { table, attribute, field: known } = columnMetadata(metadata, entity, fetch, cell.name);
     // A platform lookup view names system columns the export does not describe.
-    const field = known ?? (cell.dataverseType ? { dataverseType: cell.dataverseType, label: cell.label } : undefined);
+    // Otherwise a standard column the export leaves out (not customized) keeps its standard table definition and
+    // label, unless the cell names its own label.
+    const field =
+      known ??
+      (cell.dataverseType ? { dataverseType: cell.dataverseType, label: cell.label } : undefined) ??
+      (cell.label ? undefined : standardFields(table)[String(attribute).toLowerCase()]);
     // A view cell without a width serialises Width 0 (a system view such as ActionCards has every column at 0, total 0).
     const width = Number(override?.Width) || (cell.widthless ? 0 : Number(cell.width) || 100);
     columns.push({
@@ -375,10 +384,11 @@ export function buildLayout({
       Metadata: compactAttributeMetadata(table, attribute, field, primaryName),
       Width: width,
       // Multi-select choice columns cannot sort; memo columns can.
-      // disableSorting="1" view cells cannot sort either (e.g. ActionCards cardtypeid).
+      // disableSorting="1" view cells cannot sort either (e.g. ActionCards cardtypeid), unless the site's
+      // observed.gridDisableSorting is "ignored" (`disableSorting` here): those headers then sort like any other.
       // A column the reader reads masked cannot sort (masked = gridMasked; the order would be refused with 0x80041155).
       SortDisabled:
-        Boolean(cell.sortDisabled) ||
+        (Boolean(cell.sortDisabled) && disableSorting !== 'ignored') ||
         /^multiselectpicklist$/i.test(field?.dataverseType ?? '') ||
         Boolean(masked?.(table, attribute)),
       Type: 0,
@@ -982,11 +992,15 @@ export function lookupModel({ portal, schemas, metadata, store, kind, formId, st
         .map((relation) => relation.entity),
     ),
   ];
-  const views = targets.map((target) => {
+  const views = targets.flatMap((target) => {
     const targetMapping = mappingFor(store, target);
     const name = primaryNameColumn(store, metadata, target) ?? targetMapping.idColumn;
+    // The form's default view comes first (selected); its other available views follow for the view picker.
     if (field.lookupView?.entity === canonical(target))
-      return { ...field.lookupView, name: solutionView(metadata, field.lookupView.id)?.name ?? 'Lookup View' };
+      return [field.lookupView, ...(field.lookupOtherViews ?? [])].map((view) => ({
+        ...view,
+        name: solutionView(metadata, view.id)?.name ?? 'Lookup View',
+      }));
     // Without a form-selected view, the target's exported default lookup view (query type 64).
     const lookupView = (metadata?.views ?? []).find(
       (view) => view.entity === canonical(target) && view.queryType === 64 && view.isDefault,
@@ -1354,6 +1368,55 @@ function applyRelationship(fetch, model, parentId, store) {
     ],
     text: '',
   });
+}
+
+/**
+ * Lookup related records filtering: a lookup control that names FilterRelationshipName and a dependent column lists
+ * only the target rows related through that relationship to the dependent record (the posted filterValue). Only the
+ * relationship the form control declares is honoured; a request without a dependent record id lists the whole view.
+ * The relationship is read from the dependent table's side: N:N through its intersect, or 1:N through the target's
+ * lookup column.
+ */
+function applyLookupRelatedRecordFilter(fetch, model, request, store) {
+  const related = model.kind === 'lookup' ? model.field?.lookupRelatedFilter : null;
+  if (!related || request?.applyRelatedRecordFilter !== true) return;
+  if (String(request.filterRelationshipName ?? '') !== related.relationship) return;
+  const value = canonical(request.filterValue);
+  if (!GUID.test(value)) return;
+  const dependent = canonical(related.entity);
+  const named = (mapping) =>
+    Object.entries(mapping?.relationships ?? {}).filter(
+      ([name, relation]) => name === related.relationship || relation.schemaName === related.relationship,
+    );
+  const entity = rootEntity(fetch);
+  const nn = named(mappingFor(store, dependent)).find(
+    ([, relation]) => relation.intersect && canonical(relation.entity) === model.entity,
+  )?.[1];
+  if (nn) {
+    entity.children.push({
+      name: 'link-entity',
+      attrs: {
+        name: nn.intersect.entity,
+        from: nn.intersect.to,
+        to: model.idColumn,
+        'link-type': 'inner',
+        intersect: 'true',
+      },
+      children: [filterNode('and', [conditionNode({ attribute: nn.intersect.from, operator: 'eq', value })])],
+      text: '',
+    });
+    return;
+  }
+  const lookup = named(mappingFor(store, model.entity)).find(
+    ([, relation]) => !relation.many && canonical(relation.entity) === dependent,
+  )?.[1];
+  if (!lookup)
+    fail(
+      `Lookup ${model.field?.name ?? ''} related records relationship ${related.relationship} is unresolved`,
+      501,
+      'LOOKUP_RELATIONSHIP_REQUIRED',
+    );
+  entity.children.push(filterNode('and', [conditionNode({ attribute: lookup.from, operator: 'eq', value })]));
 }
 
 // ---- Record shaping (EntityRecord contract).
@@ -1844,6 +1907,7 @@ export async function executeGridQuery(model, request, context) {
     configuration: {},
     secure: context.secure ?? { t: 'query' },
     masked,
+    disableSorting: (context.config?.observed ?? context.portal?.observed)?.gridDisableSorting,
   });
   if (readDenied(context, model.entity)) return { model, view, layout, accessDenied: true, rows: [] };
   const { store, identity, readProvider } = context;
@@ -1856,6 +1920,7 @@ export async function executeGridQuery(model, request, context) {
   if (context.calendarWindow) applyCalendarWindow(root, model.calendar, tableFields, context.calendarWindow);
   includeGridStateColumns(root, tableFields);
   applyRelationship(fetch, model, context.secure?.parent, store);
+  applyLookupRelatedRecordFilter(fetch, model, request, store);
   applyUserFilters(fetch, model, request, identity, context.portal.website?.id);
   if (context.workflowRecordId)
     root.children.push(
@@ -2066,6 +2131,15 @@ const PNG_PIXEL = Buffer.from(
  * neither an exported web file nor a captured platform asset provides them. Keys are
  * lower case: the platform matches these paths case-insensitively.
  */
+// Documents served without the page runtime (quick view frames) still bind their date controls: the
+// equivalent installs the date-controls runtime when the page has none, then binds (idempotent per control).
+const DATETIME_EQUIVALENT = {
+  body: Buffer.from(
+    `if(typeof window.__portalSimulation?.initializeDateControls!=='function'){${clientDateControlsRuntime()}}\n` +
+      readFileSync(new URL('./crmentityformview-datetime-compat.js', import.meta.url), 'utf8'),
+  ),
+  type: JAVASCRIPT,
+};
 const NATIVE_EQUIVALENTS = new Map([
   ['/js/jquery.blockui.js', { file: new URL('./jquery-blockui-compat.js', import.meta.url), type: JAVASCRIPT }],
   ['/xrm-adx/js/webform.js', { file: new URL('./xrm-webform-compat.js', import.meta.url), type: JAVASCRIPT }],
@@ -2097,14 +2171,8 @@ const NATIVE_EQUIVALENTS = new Map([
     '/xrm-adx/js/jquery.stackranking.js',
     { file: new URL('./stackranking-compat.js', import.meta.url), type: JAVASCRIPT },
   ],
-  [
-    '/xrm-adx/js/crmentityformview-datetime.js',
-    { file: new URL('./crmentityformview-datetime-compat.js', import.meta.url), type: JAVASCRIPT },
-  ],
-  [
-    '/xrm-adx/js/bootstrapv5/crmentityformview-datetime.js',
-    { file: new URL('./crmentityformview-datetime-compat.js', import.meta.url), type: JAVASCRIPT },
-  ],
+  ['/xrm-adx/js/crmentityformview-datetime.js', DATETIME_EQUIVALENT],
+  ['/xrm-adx/js/bootstrapv5/crmentityformview-datetime.js', DATETIME_EQUIVALENT],
   // Calendar lists (list-views.mjs): one local client stands in for the platform calendar scripts.
   [
     '/areas/entitylist/js/entitylist-calendar.js',

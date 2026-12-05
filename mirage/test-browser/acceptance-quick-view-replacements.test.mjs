@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { runAcceptance } from '../acceptance-api.mjs';
 import { createSimulator } from '../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
@@ -26,7 +27,7 @@ const STATE = {
   status: { sourceFingerprint: 'book-fixture', implementationFingerprint: 'book-fixture' },
 };
 
-async function simulatorBook(t, directory, gates) {
+async function simulatorBook(t, directory, gates, { pressFields = [{ name: 'name' }], press = {} } = {}) {
   const sourceDir = path.join(directory, 'portal');
   const siteId = QUICK.split('/').at(-1);
   const bookid = 'a3507571-94ee-44f7-bfbd-40a0ca384c67';
@@ -54,7 +55,7 @@ async function simulatorBook(t, directory, gates) {
     type: 'quickform',
     lookup: 'publisherid',
     entity: 'press',
-    schema: { formName: 'Publisher details', fields: [{ name: 'name' }], layout: layout([[{ name: 'name' }]]) },
+    schema: { formName: 'Publisher details', fields: pressFields, layout: layout(pressFields.map((field) => [field])) },
   };
   const app = await createSimulator({
     sourceDir,
@@ -72,7 +73,7 @@ async function simulatorBook(t, directory, gates) {
       },
       tables: {
         book: [{ bookid, note: 'Original note', publisherid: { id: pressid, logical_name: 'press' } }],
-        press: [{ pressid, name: 'Sample Publisher' }],
+        press: [{ pressid, name: 'Sample Publisher', ...press }],
       },
       settings: { permissionMode: 'permissive' },
       simulator: {
@@ -108,7 +109,7 @@ async function simulatorBook(t, directory, gates) {
       };
     }
   });
-  return { app, bookid };
+  return { app, bookid, pressid };
 }
 
 test('the exported basic form keeps passing after the actual simulator quick view and shell token reissue', async (t) => {
@@ -473,4 +474,33 @@ test('a reissued quick-view URL keeps its replacement proof when the browser rea
   assert.ok(skewed, 'the runner has its own session');
   assert.equal(flow.passed, true, JSON.stringify(flow));
   assert.equal(flow.quickViewReplacements.length, 1);
+});
+
+// @test-kind observation: a hosted Bootstrap 3 quick view frame with a date-time column (2026-12 capture, signed in) loaded crmentityformview.js then crmentityformview-datetime.js, hid the bound text box and showed a formatted, read-only picker box instead of the stored ISO value.
+test('a quick view frame with a date-time control loads the date-time script and shows a formatted picker box', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-portal-quick-view-date-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  const { app, pressid } = await simulatorBook(t, directory, new Map(), {
+    pressFields: [{ name: 'name' }, { name: 'founded', type: 'datetime-local', label: 'Founded' }],
+    press: { founded: '2022-07-17T18:22:00Z' },
+  });
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const context = await browser.newContext({ timezoneId: 'UTC' });
+  ownedFixture(t).add(() => context.close());
+  const page = await context.newPage();
+  const view = `entityid=${pressid}&entityname=press&entityprimarykeyname=pressid&formname=Publisher%20details&controlid=publisher-view`;
+  const response = await page.goto(`${app.url}${QUICK}?${view}`);
+  assert.equal(response.status(), 200);
+  const html = await response.text();
+  assert.match(html, /<input[^>]*id="founded"[^>]*data-ui="datetimepicker"/);
+  assert.match(
+    html,
+    /<script[^>]*src="\/xrm-adx\/js\/crmentityformview\.js"[\s\S]*<script[^>]*src="\/xrm-adx\/js\/(?:BootstrapV5\/)?crmentityformview-datetime\.js"/,
+  );
+  await page.waitForSelector('#founded + div.datetimepicker', { state: 'attached', timeout: 10000 });
+  assert.equal(await page.locator('#founded').evaluate((input) => input.style.display), 'none');
+  const shown = await page.locator('#founded_datepicker_description').inputValue();
+  assert.ok(shown && !shown.includes('T18:22'), `formatted picker value, got ${JSON.stringify(shown)}`);
+  assert.equal(await page.locator('#founded_datepicker_description').getAttribute('readonly'), 'readonly');
 });

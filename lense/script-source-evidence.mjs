@@ -139,6 +139,42 @@ function parsedScriptText(text, start, end, inline) {
   return { parsed, mappings };
 }
 
+/**
+ * The text of an external script `text.slice(start, end)` with its other line ending: CRLF for a file whose lines end in
+ * LF, LF for one whose lines end in CRLF, with mappings back to the source; null for a file with one line, lone CRs or
+ * both endings. A checkout normalizes line endings (Git `text` attributes, `core.autocrlf`), so the portal can serve a
+ * web file with the endings it was uploaded with while the file on disk has the other ones: same code, other bytes.
+ */
+function lineEndingVariant(text, start, end) {
+  const body = text.slice(start, end);
+  if (/\r(?!\n)/.test(body)) return null;
+  const crlf = body.includes('\r\n'),
+    lf = /(?:^|[^\r])\n/.test(body);
+  if (crlf === lf) return null;
+  let parsed = '';
+  const mappings = [];
+  let runStart = start;
+  const close = (at) => {
+    if (at > runStart)
+      mappings.push({
+        generatedStart: parsed.length,
+        generatedEnd: parsed.length + at - runStart,
+        sourceStart: runStart,
+        sourceEnd: at,
+      });
+    parsed += text.slice(runStart, at);
+  };
+  for (let index = start; index < end; index++) {
+    if (text.charCodeAt(index) !== 10) continue; // NOSONAR: UTF-16 code unit semantics are required
+    // Each line maps one to one; the LF maps to itself and the CR the variant adds or drops maps to nothing.
+    close(crlf ? index - 1 : index);
+    if (!crlf) parsed += '\r';
+    runStart = index;
+  }
+  close(end);
+  return { parsed, mappings };
+}
+
 // The executable inline script bodies of an HTML source without Liquid: [start, end) of each body in the source text.
 function templateScriptBodies(text, limit) {
   const bodies = [];
@@ -192,8 +228,13 @@ function scriptCandidates(source, limits) {
 
 // Adds the parsed text of each candidate script of one source (`text`, normalized as `ref`) to `byHash`.
 function indexCandidates(byHash, text, ref, candidates) {
-  for (const candidate of candidates) {
-    const { parsed, mappings } = parsedScriptText(text, candidate.start, candidate.end, candidate.inline);
+  // An external script is also indexed with its other line ending; the HTML parser already normalizes inline ones.
+  const texts = candidates.flatMap((candidate) => {
+    const own = parsedScriptText(text, candidate.start, candidate.end, candidate.inline);
+    const variant = candidate.inline ? null : lineEndingVariant(text, candidate.start, candidate.end);
+    return variant ? [own, variant] : [own];
+  });
+  for (const { parsed, mappings } of texts) {
     if (!parsed.trim()) continue;
     const key = hash(parsed);
     const previous = byHash.get(key);

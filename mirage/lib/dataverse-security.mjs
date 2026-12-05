@@ -1139,6 +1139,57 @@ export function ensureSecurityModel(store, settings, { schema } = {}) {
 }
 
 /**
+ * Seeded rows (presets, data packs, imported states) bypass the create pipeline, where Dataverse records who created a
+ * row and, on a user- or team-owned table, its owner and the owner's business unit (OwnerId is SystemRequired). Rows that
+ * lack them get what an internal create gets here: the organization's SYSTEM user (createInternal without a caller) and its
+ * business unit. Only columns the table declares are filled: createdby/modifiedby, and the owner columns on user- and
+ * team-owned tables. Values a row carries are kept. Idempotent; returns the number of rows changed.
+ */
+export function stampSeededOwnership(store, settings, { schema } = {}) {
+  return store.transact(() => {
+    const org = key(settings?.organizationId);
+    const systemId = uuidV5(org, 'systemuser:SYSTEM');
+    if (!rowOf(store, 'systemuser', systemId)) return 0;
+    const user = lookupRow(store, 'systemuser', systemId);
+    const owner = ownerColumns(store, { id: systemId, logical_name: 'systemuser' });
+    let changed = 0;
+    for (const { logical, own } of tableInfo(store, schema)) {
+      const rows = store.state.tables[logical];
+      if (TABLE_DEFS[logical] || !rows?.length) continue;
+      // Only columns the table declares (mapping fields or field metadata, Solution attributes): a seeded row never gains
+      // a column its table does not have.
+      const mapping = store.state.mappings[logical];
+      // The simulated platform's own tables (dataverseOnly stand-ins: message catalogue, solutions, processes, custom
+      // APIs) are seeded by the runtime, not by a dataset; a table made through the metadata API is a business table.
+      if (mapping?.dataverseOnly === true && mapping.dataverseMetadata?.createdByMetadataApi !== true) continue;
+      const attributes = (typeof schema === 'function' ? schema() : schema)?.tables?.[logical]?.attributes;
+      const declared = (name) =>
+        [mapping?.fields, mapping?.fieldMetadata, attributes].some(
+          (columns) => columns && Object.hasOwn(columns, name),
+        );
+      const [created, modified] = [declared('createdby'), declared('modifiedby')];
+      const ownedRow = own === 'user' && declared('ownerid');
+      if (!created && !modified && !ownedRow) continue;
+      for (let index = 0; index < rows.length; index++) {
+        const row = rows[index];
+        if (!row || typeof row !== 'object') continue;
+        const missing = {};
+        if (created && row.createdby == null) missing.createdby = user;
+        if (modified && row.modifiedby == null) missing.modifiedby = user;
+        // ownerid decides the owner columns as one: a row that names its owner keeps its own owning columns.
+        if (ownedRow && row.ownerid == null)
+          for (const [name, value] of Object.entries(owner))
+            if (name === 'ownerid' || declared(name)) missing[name] = value;
+        if (!Object.keys(missing).length) continue;
+        rows[index] = { ...row, ...structuredClone(missing) };
+        changed++;
+      }
+    }
+    return changed;
+  });
+}
+
+/**
  * Gives a table created after seeding its standard privileges and role grants. Idempotent. The table must have a mapping
  * (or appear in the schema) and the security model must already be seeded.
  */

@@ -17,8 +17,9 @@ export function richTextBody(
 }
 
 /**
- * The mode of the rendered editor: "native" when the managed control's frame is present
- * (its CKEditor bytes are captured), "adapter" for the local compatibility editor.
+ * The mode of the rendered editor: "native" when the hosted frame chain is present (the managed control's
+ * frame, and the local compatibility editor, which renders the same chain), "adapter" for an editor whose
+ * cke_wysiwyg_frame sits directly in the control.
  */
 export async function resolveRichTextMode(
   page = requiredArgument('resolveRichTextMode(page, field)', 'a Playwright page'),
@@ -76,6 +77,16 @@ export async function settleHostModal(
     .catch(() => {});
 }
 
+/**
+ * The editable body edit and assert actions use. Mode "adapter" names the local compatibility editor: it reaches its
+ * cke_wysiwyg_frame directly in the control, or through the hosted frame chain the compatibility editor renders.
+ */
+async function actionBody(page, field, options, mode) {
+  if (mode !== 'adapter') return richTextBody(page, field, { ...options, mode });
+  const rendered = await resolveRichTextMode(page, field);
+  return richTextBody(page, field, { ...options, mode: rendered });
+}
+
 /** Edit a rich text control; mode "auto" follows the rendered editor. Returns the mode used. */
 export async function editRichText(
   page = requiredArgument('editRichText(page, field, text)', 'a Playwright page'),
@@ -84,7 +95,7 @@ export async function editRichText(
   options,
 ) {
   const mode = options?.mode === 'auto' ? await resolveRichTextMode(page, field) : options?.mode;
-  const body = richTextBody(page, field, { ...options, mode });
+  const body = await actionBody(page, field, options, mode);
   await body.waitFor({ state: 'visible' });
   await settleHostModal(page);
   const documentBefore = await page.evaluate(() => performance.timeOrigin).catch(() => null);
@@ -115,13 +126,14 @@ export async function editRichText(
     const state = await page
       .evaluate((field) => {
         const container = document.querySelector(`div.control[data-logical-name="${field}"]`);
-        const frames = [...(container?.querySelectorAll('iframe.cke_wysiwyg_frame') ?? [])];
+        const chrome = container?.querySelector('iframe.fullPageContentEditorFrame')?.contentDocument;
+        const frames = [...((chrome ?? container)?.querySelectorAll('iframe.cke_wysiwyg_frame') ?? [])];
         return {
           documentStart: performance.timeOrigin,
           mounted: container?.querySelector('[data-sim-richtext-editor]')?.dataset.mounted ?? null,
           frames: frames.map((frame) => ({
             connected: frame.isConnected,
-            bound: Boolean(frame.contentDocument?.body?.__ppSimBound),
+            editable: frame.contentDocument?.body?.isContentEditable ?? false,
             text: frame.contentDocument?.body?.textContent?.slice(0, 80) ?? null,
           })),
           input: document.getElementById(field)?.value?.slice(0, 120) ?? null,
@@ -143,7 +155,7 @@ export async function assertRichText(
   options,
 ) {
   const mode = options?.mode === 'auto' ? await resolveRichTextMode(page, field) : options?.mode;
-  const body = richTextBody(page, field, { ...options, mode });
+  const body = await actionBody(page, field, options, mode);
   await body.waitFor({ state: 'visible' });
   if (!(await body.innerText()).includes(text)) throw new Error(`Visible rich text value did not match ${field}.`);
 }

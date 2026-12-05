@@ -1,6 +1,7 @@
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
 import { decodeXml, portalField } from './importer.mjs';
+import { formMetadataApplies } from './portal-field.mjs';
 import { xmlAttributes } from './xml-text.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -10,6 +11,7 @@ import { renderFormLabel } from './form-labels.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { clientManagedControlsRuntime, validateManagedControlDefinition } from './managed-controls.mjs';
 import { mountRichTextEditors } from './richtext-client.mjs';
+import { standardTable } from './solution-standard.mjs';
 import { customTable, notesRichTextEnabled, PORTAL_COMMENT_TABLE } from './portal-timeline.mjs';
 import { clientLocalSelfOriginRuntime } from './local-self-origin.mjs';
 import { clientDateControlsRuntime } from './date-controls.mjs';
@@ -94,6 +96,7 @@ import {
   nativeFieldHostId,
   nativeFieldServerValue,
   nativeFieldHiddenValue,
+  pcfHiddenValue,
 } from './pcf-field-host.mjs';
 const escape = (value) =>
   String(value ?? '').replace(
@@ -825,6 +828,7 @@ function formMetadataRows(portal, definition, stepId) {
   return (portal.records ?? []).filter(
     (row) =>
       ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&
+      formMetadataApplies(row) &&
       ((definition && canonicalId(fieldOf(row, 'entityform')) === canonicalId(definition.id)) ||
         (stepId && canonicalId(fieldOf(row, 'webformstep')) === canonicalId(stepId))),
   );
@@ -905,7 +909,9 @@ const metadataFor = (rows, type, predicate) =>
     return { mode, id, sourceType };
   }
   const id = params[queryName] ?? (modal ? params.id : undefined) ?? (kind === 'webform' ? params.id : undefined);
-  return { mode, id: id ?? null, queryName };
+  // An advanced form step whose own parameter is absent binds the page's `id` (the step reached by Next keeps it).
+  const fallback = kind === 'webform' && params[queryName] == null && id != null;
+  return { mode, id: id ?? null, queryName, ...(fallback ? { idFallback: true } : {}) };
 }
 
 // The static arguments of a native field component. The bound value is not an argument: the host reads it from the
@@ -1084,7 +1090,20 @@ function nativeFieldComponentMarkup({
 }
 
 function buildNativeLookupLayouts(field, lookupBase, context) {
-  const { portal, schemas, metadata, store, kind, definition, schema, identity, websiteId, formLanguage, bs } = context;
+  const {
+    portal,
+    schemas,
+    metadata,
+    store,
+    kind,
+    definition,
+    schema,
+    identity,
+    websiteId,
+    formLanguage,
+    bs,
+    disableSorting,
+  } = context;
   let layouts = [];
   try {
     const model = nativeLookupModel({
@@ -1113,6 +1132,7 @@ function buildNativeLookupLayouts(field, lookupBase, context) {
         primaryName: targetMapping.nameColumn ?? null,
         metadata,
         masked: gridMasked({ store, identity }),
+        disableSorting,
         settings: {},
         // A Bootstrap 5 lookup dialog's configuration carries the empty GUID as its id.
         configuration: {
@@ -1514,7 +1534,8 @@ function gridModals(page, settings = {}, language = {}, bs = BOOTSTRAP_MARKUP.Bo
     configured(name) && settings[name].CssClass ? ' ' + attr(formText(settings[name].CssClass, '', language)) : '';
   const size = (name) => (configured(name) ? (MODAL_SIZES[Number(settings[name].Size)] ?? '') : 'modal-lg');
   const dismiss = (name) => formText(settings?.[name]?.DismissButtonSrText, 'Close', language);
-  const heading = (name, fallback) => (settings?.[name]?.Title ? escape(dialog(name, '')) : fallback);
+  // A configured Title is the HTML of the title bar (Learn; captured on a hosted Bootstrap 3 subgrid create dialog).
+  const heading = (name, fallback) => (settings?.[name]?.Title ? dialog(name, '') : fallback);
   const body = (name) =>
     configured(name)
       ? `<div class="form-loading">${escape(formText(settings[name].LoadingMessage, '', language))}</div><iframe data-page="${attr(page)}" src="about:blank"></iframe>`
@@ -1863,10 +1884,12 @@ function viewConfiguration(model, view, { actions, websiteId, languageCode = 103
   };
 }
 const stripAction = ({ source, position, FilterCriteria, ...action }) => action;
+/** The site's observed.gridDisableSorting: "honoured" (the default) or "ignored" (native-services.mjs buildLayout). */
+const gridDisableSorting = (options) => (options.observed ?? options.portal?.observed)?.gridDisableSorting;
 
 function gridLayouts(
   model,
-  { secureBase, websiteId, metadata, actions, selectColumn = false, language = {}, masked = null },
+  { secureBase, websiteId, metadata, actions, selectColumn = false, language = {}, masked = null, disableSorting },
 ) {
   const actionColumn = actions.some((action) => action.position === 'item');
   const choiceLabelLcid = language.lcid ?? language.defaultLcid;
@@ -1883,6 +1906,7 @@ function gridLayouts(
       selectColumn,
       actionColumn,
       masked,
+      disableSorting,
     }),
   );
 }
@@ -1989,6 +2013,7 @@ async function renderListGrid(model, context, options) {
     secureBase: { t: 'list', w: websiteId, list: model.list.id },
     websiteId,
     metadata: options.metadata,
+    disableSorting: gridDisableSorting(options),
     actions,
     language,
     masked: gridMasked({ store: options.store, identity: context.user ?? context.identity }),
@@ -2193,6 +2218,7 @@ function modernListLayouts(model, context, options) {
     secureBase: { t: 'list', w: websiteId, list: model.list.id },
     websiteId,
     metadata: options.metadata,
+    disableSorting: gridDisableSorting(options),
     actions,
     language: requestLanguage(context, options.portal),
     masked: gridMasked({ store: options.store, identity: context.user ?? context.identity }),
@@ -2426,6 +2452,7 @@ function entityListDrop(model, options, context) {
     secureBase: { t: 'list', w: websiteId, list: model.list.id },
     websiteId,
     metadata: options.metadata,
+    disableSorting: gridDisableSorting(options),
     actions,
     language: requestLanguage(context, options.portal),
     masked: gridMasked({ store: options.store, identity: context.user ?? context.identity }),
@@ -2630,6 +2657,7 @@ async function renderNativeDataset(options, model, { name, args = {}, secure, gr
       settings: model.settings,
       configuration: {},
       secure: { ...secure, w: websiteId, view: entry.id, pcf: true },
+      disableSorting: gridDisableSorting(options),
     }).Base64SecureConfiguration;
   const service = secure.t === 'subgrid' ? 'entity-subgrid-data.json' : 'entity-grid-data.json';
   const views = model.views.length > 1 ? model.views.map((entry) => ({ id: entry.id, secure: signed(entry) })) : null;
@@ -2656,6 +2684,7 @@ async function renderNativeDataset(options, model, { name, args = {}, secure, gr
     secureBase: { ...secure, w: websiteId },
     websiteId,
     metadata: options.metadata,
+    disableSorting: gridDisableSorting(options),
     actions: [],
   });
   if (gridElement) return `${gridElement(layouts, view)}${component}</div>`;
@@ -3403,6 +3432,7 @@ function prepopulateValue(row, identity, now) {
   let record = {};
   let notFound = null;
   let accessDenied = false;
+  let absentFallback = false;
   if (mode !== FORM_MODE.insert) {
     if (!id)
       notFound = formLabel(
@@ -3421,7 +3451,13 @@ function prepopulateValue(row, identity, now) {
           options,
           context,
         });
-        if (!record) notFound = `Entity '${schema.entity}' With Id = ${canonicalId(id)} Does Not Exist`;
+        // Hosted (one capture): an Edit step bound to the page's `id` because its own Query String parameter is absent
+        // renders its form empty with that EntityID when no row of its table has the id, instead of the not-found message,
+        // editable and with the step's actions as for an existing row (no row exists for a scope to test).
+        if (!record && source.idFallback) {
+          record = {};
+          absentFallback = true;
+        } else if (!record) notFound = `Entity '${schema.entity}' With Id = ${canonicalId(id)} Does Not Exist`;
       } catch (error) {
         // A local table-permission denial is the native in-form message; a live
         // bridge failure stays an explicit page error rather than a form state.
@@ -3523,13 +3559,18 @@ function prepopulateValue(row, identity, now) {
                 canonicalId(scalarValue(record[key])) === canonicalId(value)
               ),
           )
-          .map(([key, value]) => [key, postedLookup(value, key, postback.lookups, mapping) ?? value]),
+          .map(([key, value]) => [
+            key,
+            reshownHiddenJson(value, postback.hiddenJson?.[key]) ??
+              postedLookup(value, key, postback.lookups, mapping) ??
+              value,
+          ]),
       ),
     };
   // Edit becomes read-only for inactive records or without write permission.
   if (mode === FORM_MODE.edit) {
     const state = scalarValue(record?.statecode);
-    const writable = !store.allowed || store.allowed(mapping.logicalName, 'update', record, identity);
+    const writable = absentFallback || !store.allowed || store.allowed(mapping.logicalName, 'update', record, identity);
     if ((state != null && Number(state) !== 0) || !writable) mode = FORM_MODE.readOnly;
   }
   const readOnly = mode === FORM_MODE.readOnly;
@@ -3824,7 +3865,9 @@ function prepopulateValue(row, identity, now) {
             !modal &&
             mode === FORM_MODE.edit &&
             field.formCellReadOnly;
-          const readonlyClass = (bs.v5 && formLevel) || field.ownerLocked || displayOnly ? '' : ' readonly';
+          // A read-only form (MakeControlsReadonly) adds only the attribute on Bootstrap 3 and 5 alike, also for a
+          // control its FormXml disables; the class marks field-level read-only in other modes.
+          const readonlyClass = readOnly || field.ownerLocked || displayOnly ? '' : ' readonly';
           return `<div><input name="${nameAttr(field, '_name')}" type="text"${valueAttr(name)} id="${attr(field.id)}_name"${field.tooltip ? ' title="' + attr(field.tooltip) + '"' : ''} class="text form-control lookup form-control${css}${readonlyClass}" readonly="${readOnly ? 'readonly' : ''}" aria-readonly="true" aria-labelledby="${locked ? '' : attr(field.id) + '_label'}" aria-label="${attr(locked ? field.requiredMessage || field.label + ' is a required field.' : field.label)}" tabindex="0"><input name="${nameAttr(field)}" type="hidden" id="${attr(field.id)}"${locked ? ' aria-required="true" aria-invalid="true"' : ''}${valueAttr(idValue)}><input name="${nameAttr(field, '_entityname')}" type="hidden" id="${attr(field.id)}_entityname"${valueAttr(logical)}></div>`;
         }
         const lookupBase = {
@@ -3850,6 +3893,7 @@ function prepopulateValue(row, identity, now) {
           websiteId,
           formLanguage,
           bs,
+          disableSorting: observedSite?.gridDisableSorting,
         });
         const createForm =
           field.createFormId && portal.forms?.some((form) => canonicalId(form.id) === field.createFormId)
@@ -3878,7 +3922,7 @@ function prepopulateValue(row, identity, now) {
             title: 'Lookup records',
             label: 'Lookup records Dialog',
             size: 'modal-lg',
-            body: lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren),
+            body: lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren, field.lookupRelatedFilter),
             footer: lookupModalFooter(createForm, bs),
           },
         )}${createForm ? nativeModal({ bs, className: 'modal-form modal-form-insert modal-lookup-create-form', title: "<span class='fa fa-pencil-square-o' aria-hidden='true'></span> Create", body: formModalBody('/_portal/modal-form-template-path/' + websiteId), size: 'modal-lg', label: 'Create' }) : ''}</div></div>`;
@@ -4001,7 +4045,12 @@ function prepopulateValue(row, identity, now) {
         return `<input name="${nameAttr(field)}" type="text" id="${attr(field.id)}" class="datetime form-control${css}" data-ui="datetimepicker" data-type="${dateOnly ? 'date' : 'datetime'}" data-attribute="${attr(field.id)}" data-behavior="${attr(behavior)}"${valueAttr(iso)}${disabled ? ' readonly="readonly"' : ''}${field.required && !disabled && bs.v5 ? ' required="" aria-invalid="true" onfocus="validateRequiredField(this.id);"' : ''}>`;
       }
       case 'richtext':
-        return richTextInput(field, current, { portal, managedControls, nameAttr });
+        return richTextInput(field, current, {
+          portal,
+          managedControls,
+          nameAttr,
+          emptyValue: observedSite?.richTextEmptyValue,
+        });
       case 'file':
       case 'image':
         return fileColumnInput(field, {
@@ -4648,6 +4697,7 @@ function prepopulateValue(row, identity, now) {
       actions,
       language: formLanguage,
       masked: gridMasked({ store, identity }),
+      disableSorting: observedSite?.gridDisableSorting,
     });
     const associate = actions.some((action) => action.Type === 5);
     let associateHtml = '';
@@ -4674,6 +4724,7 @@ function prepopulateValue(row, identity, now) {
         },
         websiteId,
         metadata,
+        disableSorting: observedSite?.gridDisableSorting,
         actions: [],
         selectColumn: bs.srOnly,
         language: formLanguage,
@@ -4844,14 +4895,14 @@ function prepopulateValue(row, identity, now) {
   let layoutHtml = '';
   const placed = new Set();
   if (schema.layout) {
-    // CrmEntityFormView reports columns placed more than once (outside hidden sections).
+    // CrmEntityFormView reports columns placed more than once (outside hidden sections and hidden cells).
     const seen = new Set();
     const repeated = [];
     for (const tab of schema.layout)
       for (const column of tab.columns)
         for (const section of column.sections.filter((candidate) => !candidate.hidden))
           for (const cell of section.rows.flat())
-            if (cell.name && byName.has(cell.name)) {
+            if (cell.name && !cell.hidden && byName.has(cell.name)) {
               if (seen.has(cell.name) && !repeated.includes(cell.name)) repeated.push(cell.name);
               seen.add(cell.name);
             }
@@ -5072,7 +5123,14 @@ function prepopulateValue(row, identity, now) {
       renderLiquid ? await renderLiquid(originalScript, context) : originalScript,
       exportFieldFile(schema.metadata ?? definition?.metadata, 'custom_javascript.js'),
     );
-  const richTextReady = await richTextRuntime(fields, { portal, managedControls, richTextCompatibility });
+  const richTextReady = await richTextRuntime(fields, {
+    portal,
+    managedControls,
+    richTextCompatibility,
+    store,
+    entity: schema.entity,
+    recordId: id,
+  });
   const nativeDefinitions = Object.fromEntries(
     fields
       .filter((field) => managedControls[field.richText?.name])
@@ -6263,8 +6321,10 @@ function multipleChoiceValidator(first, group) {
   return `<span id="multipleChoiceValidator${group}" class="validator-text" style="display:none;"></span>`;
 }
 
-function lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren) {
-  return `<div aria-hidden="true" class="modal-error message"${bs.v5 ? '' : ' style="display:none"'}><div class="alert alert-block alert-danger"><p>We're sorry, an error has occurred.</p></div></div><div class="entity-grid" data-allow-filter-off="false" data-apply-related-record-filter="false" data-column-width-style="Percent" data-defer-loading="true" data-enable-actions="false" data-filter-attribute-name="" data-filter-entity-name="" data-filter-relationship-name="" data-get-url="/_services/entity-lookup-grid-data.json/${websiteId}" data-grid-class="" ${gridAttributes} data-view-layouts="${base64Json(layouts)}">${gridChildren}</div>`;
+// A lookup control with related records filtering (solution-metadata.mjs lookupRelatedRecordFilter) names its
+// relationship, dependent table and column on the grid, as the platform renders them.
+function lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren, related = null) {
+  return `<div aria-hidden="true" class="modal-error message"${bs.v5 ? '' : ' style="display:none"'}><div class="alert alert-block alert-danger"><p>We're sorry, an error has occurred.</p></div></div><div class="entity-grid" data-allow-filter-off="${related?.allowFilterOff ? 'true' : 'false'}" data-apply-related-record-filter="${related ? 'true' : 'false'}" data-column-width-style="Percent" data-defer-loading="true" data-enable-actions="false" data-filter-attribute-name="${attr(related?.attribute ?? '')}" data-filter-entity-name="${attr(related?.entity ?? '')}" data-filter-relationship-name="${attr(related?.relationship ?? '')}" data-get-url="/_services/entity-lookup-grid-data.json/${websiteId}" data-grid-class="" ${gridAttributes} data-view-layouts="${base64Json(layouts)}">${gridChildren}</div>`;
 }
 
 function lookupModalFooter(createForm, bs) {
@@ -6574,10 +6634,20 @@ function fileColumnInput(field, { id, entity, record, scalar, nameAttr, readOnly
   return `${validator}<div class="file-control-container"><div${readOnly ? '' : ' class="container-file-input"'}><div><input type="file" name="${nameAttr(field, '_input_file')}"${readOnly ? ' disabled="disabled" class="aspNetDisabled"' : ''} id="${attr(fieldId)}_input_file" aria-label="${attr(field.label)}" onchange="fileLoad(this, '${attr(jsText(fieldId))}', '${FILE_CONTROL_MAX_KB}', '1');"${readOnly ? ' value=" " readonly="readonly"' : ''} style="display:none"><button id="${attr(fieldId)}" type="button" class="btn btn-default btn-for-file-input " onclick="chooseFile(this, '${attr(jsText(fieldId))}');" aria-labelledby="Choose File" aria-label="Choose File for ${attr(field.label)}"${hide}>${fileName ? 'Change File' : 'Choose File'}</button></div></div><div class="container-filelink-delete file-link-and-delete"><div class="break-file-name file-name-container">${fileNameMarkup(fileName, download, fieldId, none)}</div>${fileDeleteMarkup(fileName, fieldId, hide, trash)}</div></div>${hidden}`;
 }
 
-function richTextInput(field, current, { portal, managedControls, nameAttr }) {
+// The hidden value is the editor's HTML as a JSON string (an empty column: ""). With observed.richTextEmptyValue absent
+// an empty column leaves it without a value, as one hosted RichTextEditorControl rendered it
+// (test/richtext-empty-hidden-value-observation.test.mjs); the marker tells the local editor to keep an emptied value so.
+const richTextHiddenValue = (valueText, emptyValue) => {
+  if (emptyValue !== 'absent') return ` value="${attr(JSON.stringify(valueText))}"`;
+  return `${valueText === '' ? '' : ` value="${attr(JSON.stringify(valueText))}"`} data-sim-richtext-empty="absent"`;
+};
+
+function richTextInput(field, current, { portal, managedControls, nameAttr, emptyValue }) {
   const fieldId = field.id ?? field.name;
   const valueText = current == null ? '' : String(current);
   const attrs = `id="${attr(fieldId)}" name="${nameAttr(field)}"${field.required ? ' required' : ''}${field.readOnly ? ' readonly' : ''}`;
+  // As a hosted code component: PcfControl_ and the hex of the FormXml control uniqueid, else the column.
+  const hostId = nativeFieldHostId(field.richText.controlId, fieldId);
   const definition = managedControls[field.richText.name];
   if (definition) {
     validateManagedControlDefinition(definition, field.richText.name);
@@ -6598,12 +6668,53 @@ function richTextInput(field, current, { portal, managedControls, nameAttr }) {
       PcfControlHiddenValueId: fieldId,
       PcfDynamicProperyName: 'value',
     };
-    return `<div id="PcfControl_${attr(fieldId)}" data-sim-managed-control data-control-view="${attr(controlContext.UniqueId)}" data-field="${attr(fieldId)}"><span id="${attr(fieldId)}_Container" class="flexbox"><div id="${attr(controlContext.UniqueId)}" class="flexbox"></div></span><span id="PcfControlConfig_${attr(fieldId)}" data-pcf-control="${attr(JSON.stringify(definition.manifest))}" pcf-controlcontext="${attr(JSON.stringify(controlContext))}" hidden></span><input type="hidden" ${attrs} value="${attr(JSON.stringify(valueText))}" data-sim-richtext-value></div>`;
+    return `<div id="${attr(hostId)}" data-sim-managed-control data-control-view="${attr(controlContext.UniqueId)}" data-field="${attr(fieldId)}"><span id="${attr(fieldId)}_Container" class="flexbox"><div id="${attr(controlContext.UniqueId)}" class="flexbox"></div></span><span id="PcfControlConfig_${attr(fieldId)}" data-pcf-control="${attr(JSON.stringify(definition.manifest))}" pcf-controlcontext="${attr(JSON.stringify(controlContext))}" hidden></span><input type="hidden" ${attrs}${richTextHiddenValue(valueText, emptyValue)} data-sim-richtext-value></div>`;
   }
-  return `<input type="hidden" ${attrs} value="${attr(JSON.stringify(valueText))}" data-sim-richtext-value><div id="PcfControl_${attr(fieldId)}" data-sim-richtext-editor data-field="${attr(fieldId)}"${field.readOnly ? ' data-read-only="true"' : ''}><textarea id="${attr(fieldId)}_editor" aria-label="${attr(field.label ?? field.name)}">${escape(valueText)}</textarea><p role="alert" data-sim-richtext-error hidden></p></div>`;
+  return `<input type="hidden" ${attrs}${richTextHiddenValue(valueText, emptyValue)} data-sim-richtext-value><div id="${attr(hostId)}" data-sim-richtext-editor data-field="${attr(fieldId)}"${field.readOnly ? ' data-read-only="true"' : ''}><textarea id="${attr(fieldId)}_editor" aria-label="${attr(field.label ?? field.name)}">${escape(valueText)}</textarea><p role="alert" data-sim-richtext-error hidden></p></div>`;
 }
 
-async function richTextRuntime(fields, { portal, managedControls, richTextCompatibility }) {
+// The rich text file table and image column of a field's configuration (Learn, rich-text-editor-control: imageEntity,
+// disableImages; the default stores images in msdyn_richtextfiles.msdyn_imageblob), when the site's Web API serves that
+// table (Webapi/<table>/enabled, power-pages/configure/component-rte-tutorial). Null when images are disabled or the
+// site does not expose the table: the editor then has no image command.
+function richTextImages(configuration, { portal, store, entity, recordId }) {
+  if (truthy(configuration?.disableImages)) return null;
+  const image = configuration?.imageEntity ?? {};
+  const entitySet = String(image.imageEntityName ?? 'msdyn_richtextfiles');
+  const column = String(image.imageFileAttributeName ?? 'msdyn_imageblob');
+  const parentIdField = String(image.parentEntityIdField ?? 'msdyn_parentid');
+  const names = [entitySet, column, parentIdField];
+  if (!names.every((name) => /^[a-z_][a-z0-9_]*$/i.test(name))) return null;
+  // The image column must be an image column the runtime knows, or the upload could not be stored.
+  const imageColumn = (logical, mapping) =>
+    String(
+      mapping?.fields?.[column]?.dataverseType ??
+        portal.webApiEntities?.[logical]?.fields?.[column]?.dataverseType ??
+        '',
+    ).toLowerCase() === 'image';
+  const table = Object.entries(portal.settings ?? {}).find(([name, value]) => {
+    const logical = /^webapi\/([a-z0-9_]+)\/enabled$/i.exec(name)?.[1]?.toLowerCase();
+    if (!logical || !truthy(value)) return false;
+    let mapping = null;
+    try {
+      mapping = store?.resolveMapping?.(logical) ?? null;
+    } catch {
+      // A table without a mapping keeps its documented entity set.
+    }
+    const set = mapping?.entitySet ?? standardTable(logical)?.entitySet;
+    return set?.toLowerCase() === entitySet.toLowerCase() && imageColumn(logical, mapping);
+  });
+  if (!table) return null;
+  return {
+    entitySet,
+    column,
+    parentIdField,
+    parentEntity: entity ?? null,
+    parentId: recordId ? canonicalId(recordId) : null,
+  };
+}
+
+async function richTextRuntime(fields, { portal, managedControls, richTextCompatibility, store, entity, recordId }) {
   const settings = {};
   for (const field of fields.filter((candidate) => candidate.richText && !managedControls[candidate.richText.name])) {
     const configUrl = field.richText.configUrl;
@@ -6628,6 +6739,11 @@ async function richTextRuntime(fields, { portal, managedControls, richTextCompat
       configuration: resource?.url ? {} : configuration,
       configUrl: resource?.url ?? (resource ? null : configUrl),
       compatibility: richTextCompatibility,
+      entity: entity ?? null,
+      images:
+        richTextCompatibility && !field.readOnly
+          ? richTextImages(configuration, { portal, store, entity, recordId })
+          : null,
     };
   }
   return Object.keys(settings).length ? `<script>${clientRichTextRuntime(settings)}</script>` : '';
@@ -6851,6 +6967,20 @@ function resolveFormFieldValue(field, context) {
 }
 
 /** A posted lookup value with its display name and table (native-form-submission.mjs postedLookups), or null. */
+// A posted hidden JSON input shown again: a code component's text stays its posted hidden value (pcf-field-host.mjs
+// re-shows it as posted); a rich text editor's JSON string is its HTML (as lib/native-form-submission.mjs decodes it).
+function reshownHiddenJson(value, binding) {
+  if (typeof value !== 'string') return null;
+  if (binding === 'pcf') return pcfHiddenValue(value);
+  if (binding !== 'richtext' || !value.startsWith('"')) return null;
+  try {
+    const text = JSON.parse(value);
+    return typeof text === 'string' ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 function postedLookup(value, column, lookups, mapping) {
   const posted = value && Object.hasOwn(lookups ?? {}, column) ? lookups[column] : null;
   if (!posted) return null;

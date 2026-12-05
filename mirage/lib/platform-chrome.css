@@ -70,6 +70,14 @@
 .crmEntityFormView .actions:empty {
   display: none;
 }
+/* preform bundle: the actions row clears its floated button column (Bootstrap 3 .col-sm-6), so it has its height. */
+.crmEntityFormView .actions:after {
+  content: '.';
+  display: block;
+  height: 0;
+  clear: both;
+  visibility: hidden;
+}
 .crmEntityFormView .cell div.table-info.required div.validators {
   display: none;
 }

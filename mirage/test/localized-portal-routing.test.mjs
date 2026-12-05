@@ -525,8 +525,8 @@ test('web template manifests remain hidden while authored parameters flow throug
   assert.ok(site.__diagnostics.some(({ code }) => code === 'WEB_TEMPLATE_MANIFEST_INVALID'));
 });
 
-// @test-kind contract: a source reload invalidates an in-flight page before it can combine source revisions.
-test('an in-flight localized page can retry after the source revision changes during routing', async (t) => {
+// @test-kind contract: a source reload invalidates an in-flight page before it can combine source revisions; the visitor read is answered from the reloaded sources.
+test('an in-flight localized page is rendered from the sources reloaded during its routing', async (t) => {
   const { app, get, dir } = await fixture(t, { withState: true });
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -550,8 +550,8 @@ test('an in-flight localized page can retry after the source revision changes du
     release.resolve();
   }
   const raced = await inFlight;
-  assert.equal(raced.status, 409);
-  assert.match(await raced.text(), /Portal sources changed while resolving this page/);
+  assert.equal(raced.status, 200);
+  assert.equal(await raced.text(), 'later French fixture');
   const refreshed = await get('/fr-FR/visible/');
   assert.equal(refreshed.status, 200);
   assert.equal(await refreshed.text(), 'later French fixture');

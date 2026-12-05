@@ -11,7 +11,7 @@ import {
   releaseClrRuntime,
   settleClrReleases,
 } from './plugin-clr.mjs';
-import { releaseStaleUploadedRuntimes, releaseUploadedRuntime } from './plugin-uploaded.mjs';
+import { readSandboxAssemblies, releaseStaleUploadedRuntimes, releaseUploadedRuntime } from './plugin-uploaded.mjs';
 import { overlayRegisteredSteps } from './dataverse-plugin-registration.mjs';
 import { bulkMessageAvailabilityRecord } from './bulk-message-availability.mjs';
 import { pluginBypassOwnership } from './plugin-bypass.mjs';
@@ -311,6 +311,7 @@ function buildProviders(
     messaging: () => bus,
     stateDirectory,
     trustedScripts: config.connectorScripts ?? [],
+    outbox,
   });
   created.push({ name: 'connectors', item: connectors });
   const providers = Object.freeze({
@@ -1197,6 +1198,7 @@ function assembleOrganizationHost(c, options) {
     });
   options.store.traces = c.traces;
   hostCatalogues(c);
+  installPluginStepExecutes(c, options.store);
   c.registry = hostRegistry(c);
   const host = {
     // When this organization runtime started (epoch milliseconds on its clock): the dashboard's runtime.startedAt/uptimeMs.
@@ -1460,6 +1462,35 @@ function hostCatalogues(c) {
 }
 
 /**
+ * The store hook declarative rules with `pluginSteps` ask (data.mjs applyPlugins): whether a registered step runs an
+ * implementation of its own now, that is enabled, supported and in a mode other than placeholder or disabled. Without an
+ * organization no step runs. The id set follows the memoised catalogue, so a /_sim/ mode choice counts at once.
+ */
+function installPluginStepExecutes(c, store) {
+  let cached = { steps: null, ids: null };
+  store.pluginStepExecutes = (id) => {
+    if (!c.organization) return false;
+    const steps = c.pluginSteps();
+    if (cached.steps !== steps)
+      cached = {
+        steps,
+        ids: new Set(
+          steps
+            .filter(
+              (item) =>
+                item.kind === 'plugin-step' &&
+                item.enabled &&
+                !item.unsupported &&
+                !['placeholder', 'disabled'].includes(item.mode),
+            )
+            .map((item) => canonical(item.id)),
+        ),
+      };
+    return cached.ids.has(canonical(id));
+  };
+}
+
+/**
  * Step 3: the one capability registry of this host, rebuilt with the catalogues: host surfaces, the installed modules
  * (describe(api) sees what this runtime wired), operations, providers, services, inventory and pack records. A record
  * name another source already used is kept once (first wins), so a pack cannot shadow a module.
@@ -1593,6 +1624,13 @@ function registerRemainingCapabilities(c, add, providers, api, connectors) {
   for (const record of packCapabilityRecords(c.packs)) add(record);
 }
 
+/** The pluginSandboxAssemblies folder (relative to the project root when not absolute) and its diagnostics, reported. */
+function sandboxAssemblies(c) {
+  const sandbox = readSandboxAssemblies(path.resolve(c.projectRoot ?? process.cwd(), c.config.pluginSandboxAssemblies));
+  for (const entry of sandbox.diagnostics) c.diagnostic(entry);
+  return sandbox;
+}
+
 /** Step 4: the lifecycle methods: backend, extensions, canvas sources, source refresh, organization, API, overrides, close. */
 function hostLifecycle(c) {
   const { store, handlers, providers, diagnostic, runtimes } = c;
@@ -1605,8 +1643,12 @@ function hostLifecycle(c) {
         runtimes,
         descriptors: c.descriptors,
         prepareRuntime: c.prepareRuntime,
-        // Registered uploaded assemblies are prepared under the project's ignored .paqvilo cache (plugin-uploaded.mjs).
-        clrUploads: { cacheRoot: path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies') },
+        // Registered uploaded assemblies are prepared under the project's ignored .paqvilo cache (plugin-uploaded.mjs), with
+        // the pluginSandboxAssemblies folder read once here: a changed folder applies on the next start.
+        clrUploads: {
+          cacheRoot: path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies'),
+          ...(c.config.pluginSandboxAssemblies ? { sandbox: sandboxAssemblies(c) } : {}),
+        },
         operations: c.operations,
         workflows: c.workflows,
         identities: () => handlers.operations.flowIdentities,

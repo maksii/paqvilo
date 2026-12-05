@@ -728,7 +728,27 @@ export async function inspectionSources(cfg) {
       });
     }
   }
-  const activeProfile = deploymentProfiles ? await loadDeploymentProfiles(deploymentProfiles) : null;
+  // A live portal is compared with the profile of its own environment (`deploymentProfiles.profiles.<env>`); the
+  // configured default is Mirage's local choice. In front of Mirage, or when no profile names the environment, the
+  // default applies, and the latter says so.
+  // `environments.<env>.deploymentProfile` names the export's own Pages profile (deployment-profiles/<name>.deployment.yml)
+  // the environment is uploaded with: the live baseline is then the export with that profile only, never a Mirage
+  // profile, which may hold patches that exist only locally.
+  let profilePin = null;
+  if (!cfg.mirage && typeof cfg.environmentDeploymentProfile === 'string') {
+    deploymentProfiles = null;
+    deploymentProfile = cfg.environmentDeploymentProfile;
+  } else if (deploymentProfiles?.profiles && !cfg.mirage && typeof cfg.envName === 'string') {
+    const named = Object.keys(deploymentProfiles.profiles).find((id) => id.toLowerCase() === cfg.envName.toLowerCase());
+    if (named) profilePin = { profile: named };
+    else if (deploymentProfiles.default)
+      diagnostics.push({
+        code: 'INSPECT_PROFILE_NOT_FOR_ENVIRONMENT',
+        severity: 'info',
+        reason: `No deployment profile is configured for environment "${cfg.envName}"; inspection uses the configured default "${deploymentProfiles.default}".`,
+      });
+  }
+  const activeProfile = deploymentProfiles ? await loadDeploymentProfiles(deploymentProfiles, profilePin) : null;
   const selected = await existingSolutionRoots(roots, diagnostics);
   return {
     sourceDir,

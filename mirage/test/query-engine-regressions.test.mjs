@@ -391,5 +391,61 @@ test('an empty $select counts as none and a blank one as All Columns', async (t)
     assert.equal(created.status, 201);
     assert.deepEqual(await create(name, '?$select='), created);
   }
-  assert.deepEqual([statuses.opens, statuses.listeds], [200, 403]);
+  // A select-less read of a list that leaves a column out is served the listed columns only
+  // (webapi-select-less-projection.test.mjs).
+  assert.deepEqual([statuses.opens, statuses.listeds], [200, 200]);
+  for (const row of (await get('/_api/listeds')).body.value) assert.equal(Object.hasOwn(row, 'secret'), false);
+});
+
+// @test-kind observation: hosted Power Pages site, 2026-12-04, signed-in read-only collection GETs on three tables with a Contact-scope read permission, each shape once: $select=<listed scalar>,<lookup logical name> answered 200 with only the scalar and the key; $select=<lookup logical name> alone answered 403 90040101 "Attribute All Columns in table <table> is not enabled for Web Api."; a name that is no column answered 400 9004010A; listed or unlisted lookup alike
+test('a lookup logical name in $select is dropped; a selection of only lookups reads as All Columns', async (t) => {
+  const { get } = await portal(t, {
+    webApi: { pqx_item: 'pqx_rank,pqx_owner', pqx_person: 'pqx_personid,title' },
+    mappings: {
+      pqx_person: { entitySet: 'pqx_persons', idColumn: 'pqx_personid', nameColumn: 'title', fields: { title: text } },
+      pqx_item: {
+        entitySet: 'pqx_items',
+        idColumn: 'pqx_itemid',
+        nameColumn: 'pqx_rank',
+        fields: {
+          pqx_rank: { dataverseType: 'int' },
+          pqx_owner: { dataverseType: 'lookup' },
+          pqx_other: { dataverseType: 'lookup' },
+        },
+        relationships: {
+          pqx_owner: { entity: 'pqx_person', from: 'pqx_owner', to: 'pqx_personid', many: false },
+          pqx_other: { entity: 'pqx_person', from: 'pqx_other', to: 'pqx_personid', many: false },
+        },
+      },
+    },
+    tables: {
+      pqx_person: [{ pqx_personid: G(10), title: 'Owner' }],
+      pqx_item: [{ pqx_itemid: G(11), pqx_rank: 3, pqx_owner: { id: G(10), logical_name: 'pqx_person' } }],
+    },
+  });
+  // Shape 1: listed (pqx_owner) or unlisted (pqx_other) lookup beside a listed scalar.
+  for (const lookup of ['pqx_owner', 'pqx_other']) {
+    for (const $select of [`pqx_rank,${lookup}`, `${lookup},pqx_rank`]) {
+      const read = await get(`/_api/pqx_items?$select=${$select}`);
+      assert.equal(read.status, 200, $select);
+      assert.deepEqual(
+        read.body.value.map((row) =>
+          Object.keys(row)
+            .filter((key) => !key.includes('@'))
+            .sort(),
+        ),
+        [['pqx_itemid', 'pqx_rank']],
+        $select,
+      );
+    }
+    // Shape 2: only lookup logical names.
+    const only = await get(`/_api/pqx_items?$select=${lookup}`);
+    assert.deepEqual([only.status, only.body.error?.code], [403, '90040101'], lookup);
+    assert.equal(only.body.error.message, 'Attribute All Columns in table pqx_item is not enabled for Web Api.');
+  }
+  // Shape 4: a name that is no column keeps its 400, alone and beside a listed scalar.
+  for (const $select of ['pqx_missing', 'pqx_missing,pqx_rank', 'pqx_owner,pqx_missing']) {
+    const unknown = await get(`/_api/pqx_items?$select=${$select}`);
+    assert.deepEqual([unknown.status, unknown.body.error?.code], [400, '9004010A'], $select);
+  }
 });

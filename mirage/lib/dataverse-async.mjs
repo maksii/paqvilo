@@ -19,6 +19,7 @@ import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { createScheduler, stampMs, systemIds } from './runtime-clock.mjs';
 import { committedJobs, detached, jobOrigin } from './committed-work.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
+import { queryExpressionToFetch } from './plugin-sdk-query.mjs';
 
 const BULK_DELETE_TYPE = 13; // asyncoperation.operationtype: Bulk Delete
 // asyncoperation.operationtype: Bulk Duplicate Detection. Used by dataverse-duplicates.mjs.
@@ -371,6 +372,21 @@ const queryOf = (item) => {
 // DataSource "retained" is the long-term store. Only "default" and "retained" are documented.
 const RETAINED_SOURCE = /^retained$/i;
 const SOURCES = /^(?:default|retained)$/i;
+// A QuerySet item of a plug-in's SDK BulkDeleteRequest (QueryExpression[], Learn BulkDeleteRequest.QuerySet), stored as the
+// FetchXML of the query with only the table's primary key selected and no paging (the job pages it). Its conditions and
+// links are checked now, as the plug-in SDK's own QueryExpression execution checks them.
+function sdkQuerySetItem(store, query) {
+  if (query?.$type !== 'QueryExpression' || typeof query.entityName !== 'string')
+    throw invalid('Each BulkDelete QuerySet item must be a QueryExpression.');
+  if (query.dataSource != null && !SOURCES.test(query.dataSource))
+    throw invalid(`The QuerySet DataSource '${query.dataSource}' is not supported.`);
+  const mapping = store.resolveMapping(query.entityName);
+  const FetchXml = queryExpressionToFetch(
+    { ...query, columnSet: { allColumns: false, columns: [mapping.idColumn] }, orders: [], pageInfo: undefined },
+    store,
+  );
+  return { EntityName: mapping.logicalName, DataSource: query.dataSource ?? null, FetchXml };
+}
 
 // odata.callback; url="<url>" is read from the raw Prefer header, since parsePrefer keeps only the flags it applies.
 function callbackOf(header) {
@@ -410,8 +426,10 @@ const schedulerOf = (api) => {
 export function defaultSchedule(api, task, delayMs = 0) {
   if (closedApis.has(api)) return;
   const scheduler = schedulerOf(api);
+  // A job start is never awaited by the task that queues it (an async plug-in's BulkDelete, a system job): it does not make
+  // that task count as blocked on a manual scheduler (runtime-clock.mjs continuation).
   if (scheduler === fallbackSchedulers.get(api)) {
-    scheduler.schedule(task, delayMs, { name: 'dataverse-async' });
+    scheduler.schedule(task, delayMs, { name: 'dataverse-async', continuation: false });
     return;
   }
   if (!ownHandles.has(api)) ownHandles.set(api, new Set());
@@ -422,7 +440,7 @@ export function defaultSchedule(api, task, delayMs = 0) {
       return task();
     },
     delayMs,
-    { name: 'dataverse-async' },
+    { name: 'dataverse-async', continuation: false },
   );
   if (handle !== null) handles.add(handle);
 }
@@ -676,9 +694,26 @@ export async function install(
     { name, postponeuntil = null, recurrencepattern = null, recurrencestarttime = null, staged = true },
   ) {
     const jobId = uuid();
-    const owner = ownerColumns(store, { id: submission.callerId, logical_name: 'systemuser' });
+    const [job, operation] = bulkDeleteRows(jobId, submission, {
+      name,
+      postponeuntil,
+      recurrencepattern,
+      recurrencestarttime,
+    });
     await write(() => {
-      store.state.tables.asyncoperation.push({
+      store.state.tables.asyncoperation.push(job);
+      store.state.tables.bulkdeleteoperation.push(operation);
+    });
+    if (staged) stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
+    defer(() => start(jobId), waitFor(api.clock(), postponeuntil));
+    return jobId;
+  }
+
+  // The Ready asyncoperation row of a bulk delete job and its bulkdeleteoperation row.
+  function bulkDeleteRows(jobId, submission, { name, postponeuntil, recurrencepattern, recurrencestarttime }) {
+    const owner = ownerColumns(store, { id: submission.callerId, logical_name: 'systemuser' });
+    return [
+      {
         asyncoperationid: jobId,
         name,
         operationtype: BULK_DELETE_TYPE,
@@ -689,8 +724,8 @@ export async function install(
         recurrencestarttime,
         submission: JSON.stringify(submission),
         ...owner,
-      });
-      store.state.tables.bulkdeleteoperation.push({
+      },
+      {
         bulkdeleteoperationid: uuid(),
         asyncoperationid: jobId,
         name,
@@ -698,10 +733,21 @@ export async function install(
         failurecount: 0,
         isrecurring: Boolean(recurrencepattern),
         ...owner,
-      });
+      },
+    ];
+  }
+
+  // A plug-in's SDK BulkDeleteRequest (executeOperationSdkMessage): the same job, written inside the calling plug-in's
+  // transaction, so it exists only if that transaction commits; its run is queued once the transaction has committed.
+  function enqueueInTransaction(write, submission, options) {
+    const jobId = uuid();
+    const [job, operation] = bulkDeleteRows(jobId, submission, options);
+    write(() => {
+      store.insertRow('asyncoperation', (store.state.tables.asyncoperation ??= []), job);
+      store.insertRow('bulkdeleteoperation', (store.state.tables.bulkdeleteoperation ??= []), operation);
     });
-    if (staged) stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
-    defer(() => start(jobId), waitFor(api.clock(), postponeuntil));
+    stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
+    afterCommit(store, () => defer(() => start(jobId), waitFor(api.clock(), options.postponeuntil)));
     return jobId;
   }
 
@@ -813,15 +859,20 @@ export async function install(
   async function collectIds(job, item, queryIndex) {
     const retained = RETAINED_SOURCE.test(item.DataSource ?? '');
     const mapping = store.resolveMapping(item.EntityName);
-    const model = queryOf(item);
-    const paged = model.topCount == null;
+    // A plug-in's SDK QuerySet item is kept as the FetchXML of its QueryExpression (sdkQuerySetItem), without paging.
+    const model = item.FetchXml == null ? queryOf(item) : null;
+    const paged = model ? model.topCount == null : !/^<fetch\b[^>]*\btop=/i.test(item.FetchXml);
     const ids = [];
     for (let page = 1; ; page += 1) {
-      let xml = toFetchXml(
-        { ...model, pageInfo: paged ? { count: pageSize, pageNumber: page } : undefined },
-        { primaryIdOf: () => mapping.idColumn },
-      );
-      if (retained) xml = xml.replace(/<fetch\b/i, '<fetch datasource="retained"');
+      let xml;
+      if (model)
+        xml = toFetchXml(
+          { ...model, pageInfo: paged ? { count: pageSize, pageNumber: page } : undefined },
+          { primaryIdOf: () => mapping.idColumn },
+        );
+      else
+        xml = paged ? item.FetchXml.replace(/^<fetch\b/i, `<fetch count="${pageSize}" page="${page}"`) : item.FetchXml;
+      if (retained && model) xml = xml.replace(/<fetch\b/i, '<fetch datasource="retained"');
       const path = `/api/data/${job.version}/${mapping.entitySet}`;
       const url = new URL(`${job.origin}${path}`);
       url.searchParams.set('fetchXml', xml);
@@ -1100,6 +1151,39 @@ export async function install(
         { querySet: body.QuerySet, callerId: ctx.caller.systemuserid, origin: ctx.origin, version: ctx.version },
         {
           name,
+          postponeuntil,
+          recurrencepattern: recurrence ? body.RecurrencePattern : null,
+          recurrencestarttime: recurrence
+            ? (postponeuntil ?? new Date(stampMs(api.store, api.clock)).toISOString())
+            : null,
+        },
+      );
+      return { status: 200, body: { JobId: jobId } };
+    },
+    // A plug-in's IOrganizationService.Execute(BulkDeleteRequest) (plugin-platform-messages.mjs executeOperationSdkMessage):
+    // Learn BulkDeleteRequest. The same checks and job as the action, answered synchronously: the job rows are written in
+    // the caller's transaction and the job runs on the scheduler after that commit, as the run-as user (ctx.caller).
+    sdk(ctx) {
+      if (!(api.principals.privileges(ctx.user).get('prvBulkDelete') > 0))
+        throw api.principals.deniedError(ctx.user, 'prvBulkDelete', 'asyncoperation');
+      const body = ctx.body ?? {};
+      if (!Array.isArray(body.QuerySet) || body.QuerySet.length === 0)
+        throw invalid('QuerySet is required and must list at least one query.');
+      const recurrence = parseRecurrence(body.RecurrencePattern);
+      const querySet = body.QuerySet.map((query) => {
+        const item = sdkQuerySetItem(store, query);
+        const mapping = store.resolveMapping(item.EntityName);
+        api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'read', mapping });
+        api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'delete', mapping });
+        return item;
+      });
+      const startAt = body.StartDateTime ? Date.parse(body.StartDateTime) : Number.NaN;
+      const postponeuntil = Number.isFinite(startAt) && startAt > api.clock() ? new Date(startAt).toISOString() : null;
+      const jobId = enqueueInTransaction(
+        ctx.sdkWrite,
+        { querySet, callerId: ctx.caller.systemuserid, origin: ctx.origin, version: ctx.version },
+        {
+          name: typeof body.JobName === 'string' && body.JobName ? body.JobName : 'Bulk Delete',
           postponeuntil,
           recurrencepattern: recurrence ? body.RecurrencePattern : null,
           recurrencestarttime: recurrence

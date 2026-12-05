@@ -327,11 +327,14 @@ export const notInTarget = (name, value) =>
 // Update stamps the platform adds to the Target after PreValidation (native PreOperation/PostOperation Update).
 const UPDATE_TARGET_STAMPS = ['modifiedon', 'modifiedby', 'modifiedonbehalfby'];
 // Web API Update: a string column written null or '' reaches the Target as ''; Create keeps null (nullSemantics).
+// A portal /_api write reaches the organization as an SDK Entity: a column sent as '' stays '' in the Target, null stays
+// null. The row stores null either way.
 function blankTextColumns(store, mapping, input, options, operation) {
-  if (!options.dataverseWebApi) return [];
+  const webApi = options.dataverseWebApi === true;
+  if (!webApi && options.portalRequest !== true) return [];
   return Object.keys(input).filter(
     (name) =>
-      (input[name] === '' || (operation === 'update' && input[name] === null)) &&
+      (input[name] === '' || (webApi && operation === 'update' && input[name] === null)) &&
       fieldKind(store.fieldDefinition(mapping.logicalName, name, options.metadata)) === 'string',
   );
 }
@@ -1320,6 +1323,31 @@ function validateStatePlugins(result) {
   for (const bag of [plugin.defaults, plugin.set]) validatePluginExpressionBag(bag);
   if (plugin.secondary && !Array.isArray(plugin.secondary)) throw new DataError('Plugin secondary must be an array');
   for (const action of plugin.secondary ?? []) validateSecondaryAction(action);
+  if (
+    plugin.pluginSteps !== undefined &&
+    (!Array.isArray(plugin.pluginSteps) ||
+      !plugin.pluginSteps.length ||
+      plugin.pluginSteps.some((id) => typeof id !== 'string' || !GUID_PATTERN.test(id) || id !== id.toLowerCase()))
+  )
+    throw new DataError('Plugin pluginSteps must be a non-empty array of lowercase unbraced step GUIDs');
+  if (plugin.after !== undefined) validateDelayedPlugin(plugin);
+}
+
+// A delayed rule (`after: { delayMs }`, rule-followups.mjs) applies after its write committed: it cannot reject that write.
+function validateDelayedPlugin(plugin) {
+  const delayMs = plugin.after?.delayMs;
+  if (
+    !plugin.after ||
+    typeof plugin.after !== 'object' ||
+    !Number.isInteger(delayMs) ||
+    delayMs < 0 ||
+    delayMs > 600000
+  )
+    throw new DataError('Plugin after requires { delayMs } in whole milliseconds from 0 to 600000');
+  if (!plugin.id) throw new DataError('A delayed plugin (after) requires an id');
+  if (plugin.validate?.length) throw new DataError('A delayed plugin (after) cannot validate the committed write');
+  if ((plugin.operations ?? ['create', 'update']).includes('delete'))
+    throw new DataError('A delayed plugin (after) runs on create or update only');
 }
 
 function validatePluginRuleDefinition(validation) {
@@ -1385,7 +1413,7 @@ function concurrencyBehaviorOption(options) {
   return { concurrencyBehavior: options.pluginConcurrencyBehavior };
 }
 
-/* NOSONAR */ function permissionRuleAllows(store, rule, { row, mapping, identity, memo, nextChain }) {
+/* NOSONAR */ function permissionRuleAllows(store, rule, { row, mapping, identity, memo, nextChain, operation }) {
   const scope = rule.scope ?? 'global';
   if (scope === 'global') return true;
   if (!row) return false;
@@ -1397,7 +1425,13 @@ function concurrencyBehaviorOption(options) {
   if (scope === 'self' || scope === 'contact')
     return Boolean(identity.contactId || identity.id) && equal(value, identity.contactId ?? identity.id);
   if (scope === 'account') return Boolean(identity.accountId) && equal(value, identity.accountId);
-  if (scope === 'parent') return permissionParentAllows(store, rule, row, identity, memo, nextChain);
+  if (scope === 'parent')
+    return operation === 'create' &&
+      store.observed?.parentScopeUnboundCreate === 'global-chain' &&
+      rule.relationship?.from &&
+      field(row, rule.relationship.from) == null
+      ? permissionParentChainActive(store, rule)
+      : permissionParentAllows(store, rule, row, identity, memo, nextChain);
   throw new DataError(`Unsupported permission scope ${scope}`);
 }
 
@@ -1409,6 +1443,24 @@ function permissionIdentityRelationshipAllows(store, relationship, row, identity
   if (!person.length) return false;
   const people = new Set(person);
   return memo.related(row, relationship, mapping.logicalName).some((target) => people.has(target));
+}
+
+// observed.parentScopeUnboundCreate: global-chain — a Create whose row names no parent through a Parent-scope grant's
+// lookup is admitted by that grant when every ancestor permission is enabled and resolves to a Global root; the scope
+// then limits later reads and writes (one hosted capture; see dataverse-parity.md "Parent-scope create"). By default,
+// and for a Contact- or Account-rooted chain, the grant requires a parent.
+function permissionParentChainActive(store, rule) {
+  const seen = new Set();
+  let current = rule;
+  while (current && (current.scope ?? 'global') === 'parent') {
+    if (seen.has(current.id)) return false;
+    seen.add(current.id);
+    const parentId = current.parentPermissionId ?? current.parentId;
+    current =
+      parentId == null ? null : store.state.permissions.find((p) => p.enabled !== false && equal(p.id, parentId));
+    if (!current) return false;
+  }
+  return (current?.scope ?? 'global') === 'global';
 }
 
 function permissionParentAllows(store, rule, row, identity, memo, nextChain) {
@@ -1630,6 +1682,8 @@ export class DataStore {
   /** Advance revision after a commit; `tables` names what an incremental commit touched (null: anything). */
   committed(tables = null) {
     this.revision++;
+    // The embedding server's observer (server.mjs: a visitor read that committed data is not dispatched again).
+    this.onCommitted?.();
     if (tables === null) {
       this.tableEpoch = (this.tableEpoch ?? 0) + 1;
       return;
@@ -3809,6 +3863,22 @@ export class DataStore {
     if (retainsEmpty) delete normalized[mapping.idColumn];
     // A party list column in a Target is never a stored column (the activity's parties are rows of their own).
     for (const name of this.partyTargetColumns?.get(row) ?? []) delete normalized[name];
+    // A Target's references carry no names (native Create/Update Targets: Name null). A reference a step returns is
+    // stored named from the referenced row (the name a read gives it, namedReferences); the Target keeps Name null.
+    // Other writes may store a bare id or an unnamed reference, which reads name the same way. A referenced row without
+    // a primary name (or a missing one) leaves the reference as the step returned it.
+    for (const [name, value] of Object.entries(normalized))
+      if (
+        value &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        value.name == null &&
+        value.id != null &&
+        typeof value.logical_name === 'string'
+      ) {
+        this.nameReferenceColumn(normalized, name, [value.logical_name]);
+        if (normalized[name]?.name === '') normalized[name] = value;
+      }
     Object.assign(row, normalized);
     if (options.coerce) this.assertStateStatus(mapping, row, options);
   }
@@ -4081,7 +4151,7 @@ export class DataStore {
     const result = memo
       .rules(mapping.logicalName, operation, identity)
       .filter((rule) => !permissionId || equal(rule.id, permissionId))
-      .some((rule) => permissionRuleAllows(this, rule, { row, mapping, identity, memo, nextChain }));
+      .some((rule) => permissionRuleAllows(this, rule, { row, mapping, identity, memo, nextChain, operation }));
     if (cacheKey != null && row && typeof row === 'object') {
       let answers = memo.results.get(row);
       if (!answers) {
@@ -4973,7 +5043,9 @@ export class DataStore {
           : { mapping: target, value: rows, many: true };
       },
       definition: (logical, attribute) => this.fieldDefinition(logical, attribute, options.metadata),
-      column: (logical, attribute) => this.columnStatus(logical, attribute, options.metadata),
+      // columnMetadata: the organization schema an SDK caller's column checks use (local-organization-service.mjs), without
+      // changing how its values are coerced or formatted.
+      column: (logical, attribute) => this.columnStatus(logical, attribute, options.columnMetadata ?? options.metadata),
       lookupName,
       identity,
       relationships: (mapping) => this.relationshipsFor(mapping, identity),
@@ -5235,6 +5307,7 @@ export class DataStore {
           bypass: this.state.settings.permissionMode === 'permissive',
           grantOrder: this.observed.odataPermissionGrantOrder,
           sameTableParentAnchor: this.observed.odataSameTableParentAnchor,
+          globalGrantParentPaths: this.observed.odataGlobalGrantParentPaths,
           resolveAttribute,
           columnType: (table, attribute) => fieldKind(this.fieldDefinition(table, attribute, options.metadata)),
         },
@@ -6144,6 +6217,8 @@ export class DataStore {
     for (const p of this.state.plugins.filter(
       (p) =>
         p.enabled !== false &&
+        // A delayed rule applies from its own job once the write committed (rule-followups.mjs).
+        !p.after &&
         (p.entity === entity || p.entity === '*') &&
         (p.operations ?? ['create', 'update']).includes(operation),
     )) {
@@ -6164,6 +6239,12 @@ export class DataStore {
         evaluated('skipped');
         continue;
       }
+      // A rule that models registered plug-in steps stands aside while every one of them runs an implementation of its
+      // own (decided per evaluation: a /_sim/ mode choice changes it at once). Without an organization hook it applies.
+      if (p.pluginSteps?.length && p.pluginSteps.every((id) => this.pluginStepExecutes?.(id) === true)) {
+        evaluated('skipped', { reason: 'pluginStepsExecuting', pluginSteps: [...p.pluginSteps] });
+        continue;
+      }
       try {
         this.applyRule(p, row, context, changes, entity);
       } catch (error) {
@@ -6177,8 +6258,9 @@ export class DataStore {
   }
   /**
    * One declarative plugin rule's evaluation { rule, table, operation, result: applied|skipped|rejected, changes,
-   * secondaryEffects, durationMs, error? } (D-M-4): a `rule` event on the current span, then onRuleEvaluated (the host's
-   * `plugin` log line), so both come from this one hook. Trace level off costs one property read here.
+   * secondaryEffects, durationMs, error?, reason?, pluginSteps? } (D-M-4): a `rule` event on the current span, then
+   * onRuleEvaluated (the host's `plugin` log line), so both come from this one hook. Trace level off costs one property
+   * read here.
    */
   ruleEvaluated(evaluation) {
     const span = this.traces?.enabled ? this.traces.current() : null;
@@ -6192,6 +6274,7 @@ export class DataStore {
         result: evaluation.result,
         changes: evaluation.changes,
         secondaryEffects: evaluation.secondaryEffects,
+        ...(evaluation.reason ? { reason: evaluation.reason, pluginSteps: evaluation.pluginSteps } : {}),
         ...(evaluation.error ? { code: evaluation.error.code, message: evaluation.error.message } : {}),
       },
     });
@@ -6455,17 +6538,24 @@ export class DataStore {
     for (const [logical, operation, record, related] of [
       [mapping.logicalName, 'appendTo', row, targetMapping.logicalName],
       [targetMapping.logicalName, 'append', target, mapping.logicalName],
-    ])
-      try {
-        this.assertAllowed(logical, operation, record, identity, related);
-      } catch (error) {
-        if (error?.code === 'PermissionDenied')
-          error.details = {
-            ...error.details,
-            association: { table: targetMapping.logicalName, to: mapping.logicalName },
-          };
-        throw error;
-      }
+    ]) {
+      const check = () => {
+        try {
+          this.assertAllowed(logical, operation, record, identity, related);
+        } catch (error) {
+          if (error?.code === 'PermissionDenied')
+            error.details = {
+              ...error.details,
+              association: { table: targetMapping.logicalName, to: mapping.logicalName },
+            };
+          throw error;
+        }
+      };
+      // A Create whose row scope waits for its synchronous PostOperation step (createSteps) checks its own row's grant
+      // then too; the related record's grant does not depend on the new row and is checked here.
+      if (record === this.deferredRowBindingChecks?.row) this.deferredRowBindingChecks.checks.push(check);
+      else check();
+    }
   }
   /** Dataverse row version for @odata.etag and If-Match checks. */
   etag(row) {
@@ -6893,12 +6983,36 @@ export class DataStore {
         });
     }
     this.applySecondary(effects);
-    try {
-      this.assertAllowed(m.logicalName, 'create', row, identity);
-    } catch (cause) {
-      if (deniedCreateBoundary) Object.assign(this.pluginRollbackBoundary, deniedCreateBoundary);
-      throw cause;
-    }
+    const assertCreateScope = () => {
+      try {
+        this.assertAllowed(m.logicalName, 'create', row, identity);
+      } catch (cause) {
+        if (deniedCreateBoundary) Object.assign(this.pluginRollbackBoundary, deniedCreateBoundary);
+        throw cause;
+      }
+    };
+    // A row scope not yet met may depend on rows a synchronous PostOperation step of this Create writes in its
+    // transaction (a Parent-scope grant through a membership child row): the check then follows stage 40, and its
+    // denial rolls back those writes with the row. Without such a step the check stays here.
+    const scopeAfterPostOperation =
+      !isElastic(m) &&
+      this.pluginPipeline &&
+      !this.allowed(m.logicalName, 'create', row, identity) &&
+      this.pluginPipelineActive({
+        entity: m.logicalName,
+        operation: 'create',
+        bypassCustomPlugins: options.bypassCustomPlugins,
+        bypassStepIds: options.bypassStepIds,
+      }) &&
+      this.pluginPipelineRequiresCheckpoint({
+        entity: m.logicalName,
+        operation: 'create',
+        stage: 40,
+        changedAttributes,
+        bypassCustomPlugins: options.bypassCustomPlugins,
+        bypassStepIds: options.bypassStepIds,
+      });
+    if (!scopeAfterPostOperation) assertCreateScope();
     // Normalization drops raw navigation names; retain them for relationship validation.
     const bindingInput = this.pluginBindingInput(m, input, pluginTarget, identity, { sentOnly: true });
     // Runtime audit/ownership stamps are not visitor-authored associations.
@@ -6908,7 +7022,14 @@ export class DataStore {
         delete bindingInput[name];
     // The lookup a single-valued deep insert set is an association like a bound one.
     for (const { rel } of nested) if (rel.many === false) bindingInput[rel.from] = row[rel.from];
-    this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation);
+    const outerRowBindingChecks = this.deferredRowBindingChecks;
+    const rowBindingChecks = scopeAfterPostOperation ? { row, checks: [] } : null;
+    this.deferredRowBindingChecks = rowBindingChecks;
+    try {
+      this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation);
+    } finally {
+      this.deferredRowBindingChecks = outerRowBindingChecks;
+    }
     // Deep insert/bind into collection-valued navigation properties.
     for (const item of nested.filter((entry) => entry.rel.many !== false)) {
       const target = this.resolveMapping(item.rel.entity);
@@ -7003,6 +7124,15 @@ export class DataStore {
       this.checkpointElastic(m, row);
     }
     yield [m, 'create', 40, pluginTarget, row, null, identity, changedAttributes, options];
+    if (scopeAfterPostOperation) {
+      assertCreateScope();
+      try {
+        for (const check of rowBindingChecks.checks) check();
+      } catch (cause) {
+        if (deniedCreateBoundary) Object.assign(this.pluginRollbackBoundary, deniedCreateBoundary);
+        throw cause;
+      }
+    }
     if (!isElastic(m) && !options.deferCommittedEvent)
       this.recordCommittedEvent(m.logicalName, 'create', row, Object.keys(asyncTarget), {
         target: asyncTarget,
@@ -8288,6 +8418,13 @@ export class DataStore {
     const explicitNullTextInequality =
       portalAuthoredFetch && this.observed?.portalFetchTextInequality === 'include-explicit-null';
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
+    // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current primary name, in
+    // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
+    // table reference): in authored portal FetchXML, through the visitor's column security, and in every query that is not a
+    // portal request (SDK, plug-in and store queries). Portal scalar OData translated to FetchXML keeps stored values.
+    let lookupNames = null;
+    if (portalAuthoredFetch) lookupNames = visibleRow;
+    else if (options.portalRequest !== true) lookupNames = (_logical, row) => row;
     const lookupDisplays = new Map();
     const lookupDisplayField = (mapping, attribute) => {
       const key = `${mapping.logicalName}\u0000${attribute}`;
@@ -8320,19 +8457,19 @@ export class DataStore {
         options.portalRequest === true && this.observed?.tablePermissionQueryPipeline === 'native-classic',
       tableRows: (logical) => this.tableRows(logical),
       datasourceRows: (source, logical) => this.readDatasourceRows(source, logical, identity, plan, options),
-      definition: portalAuthoredFetch
+      definition: lookupNames
         ? (logical, attribute) =>
             ctx.definition(logical, attribute) ??
             (lookupDisplayField(this.resolveMapping(logical), attribute) ? { dataverseType: 'nvarchar' } : undefined)
         : ctx.definition,
-      column: portalAuthoredFetch
+      column: lookupNames
         ? (logical, attribute) =>
             lookupDisplayField(this.resolveMapping(logical), attribute) ? 'known' : ctx.column(logical, attribute)
         : ctx.column,
-      lookupDisplayField: portalAuthoredFetch
+      lookupDisplayField: lookupNames
         ? (mapping, attribute) => {
             const field = lookupDisplayField(mapping, attribute);
-            return field ? (row) => this.currentLookupDisplay(row, mapping.logicalName, field, visibleRow) : null;
+            return field ? (row) => this.currentLookupDisplay(row, mapping.logicalName, field, lookupNames) : null;
           }
         : undefined,
       sortable: (logical, attribute) => this.sortableColumn(logical, attribute),

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { analyzeProject } from '../lense/analysis/index.mjs';
 import { ANALYSIS_LIMITS, ANALYSIS_LIMIT_MAXIMUMS } from '../lense/analysis/limits.mjs';
 import { createFixture, tempDirSync } from './fixture.mjs';
+import { writeSolutionAssetEntries } from '../mirage/lib/dataverse-solution-assets.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
 
 const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
@@ -134,4 +135,85 @@ test('analyze and doctor take the budget from the catalogue site, and --analysis
       ['totalBytes', 'sites.example.analysis.limits'],
     ],
   );
+});
+
+test('a total budget raised past the archive reader ceiling still inspects Solution packages', (t) => {
+  const root = tempDirSync('paq-analysis-budget-archive-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'Other'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'CanvasApps'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'Other', 'Solution.xml'),
+    '<ImportExportXml><SolutionManifest><UniqueName>Invented</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
+  );
+  fs.writeFileSync(
+    path.join(root, 'CanvasApps', 'x_app_DocumentUri.msapp'),
+    writeSolutionAssetEntries([
+      { name: 'Src/App.pa.yaml', data: Buffer.from('App:\n  Properties:\n    OnStart: =1\n') },
+    ]),
+  );
+  for (const totalBytes of [ANALYSIS_LIMITS.totalBytes, ANALYSIS_LIMIT_MAXIMUMS.totalBytes]) {
+    const analysis = analyzeProject(root, { limits: { totalBytes } });
+    assert.deepEqual(analysis.coverage.skipped, [], `totalBytes ${totalBytes}`);
+    assert.equal(analysis.complete, true, `totalBytes ${totalBytes}`);
+  }
+});
+
+/** An invented Solution root holding one packed Canvas app with the given members. */
+function packedApp(t, members) {
+  const root = tempDirSync('paq-analysis-budget-member-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'Other'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'CanvasApps'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'Other', 'Solution.xml'),
+    '<ImportExportXml><SolutionManifest><UniqueName>Invented</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
+  );
+  const file = path.join(root, 'CanvasApps', 'x_DocumentUri.msapp');
+  fs.writeFileSync(file, Buffer.isBuffer(members) ? members : writeSolutionAssetEntries(members));
+  return root;
+}
+const archiveSkips = (analysis) => analysis.coverage.skipped.filter((skip) => skip.file.endsWith('.msapp'));
+
+test('a package member past the file ceiling names the ceiling; raising it inspects the package', (t) => {
+  const root = packedApp(t, [{ name: 'DataSources.json', data: Buffer.from(`[${' '.repeat(3 * 1024 * 1024)}]`) }]);
+  const bounded = analyzeProject(root);
+  assert.deepEqual(archiveSkips(bounded), [{ file: 'CanvasApps/x_DocumentUri.msapp', reason: 'file-size-limit' }]);
+  assert.deepEqual(bounded.coverage.exhaustedLimits, ['fileBytes']);
+  const raised = analyzeProject(root, { limits: { fileBytes: 4 * 1024 * 1024 } });
+  assert.deepEqual(archiveSkips(raised), []);
+});
+
+test('a package member past the file maximum says to supply unpacked sources; a malformed package stays unreadable', async (t) => {
+  const maximum = ANALYSIS_LIMIT_MAXIMUMS.fileBytes;
+  const root = packedApp(t, [{ name: 'DataSources.json', data: Buffer.alloc(maximum + 1, 0x20) }]);
+  const analysis = analyzeProject(root, { limits: { fileBytes: maximum } });
+  assert.deepEqual(archiveSkips(analysis), [{ file: 'CanvasApps/x_DocumentUri.msapp', reason: 'file-size-limit' }]);
+  assert.deepEqual(analysis.coverage.exhaustedLimits, ['fileBytes']);
+  const text = await run(root, 'analyze', '--source', root, '--analysis-limit', `fileBytes=${maximum}`);
+  assert.match(
+    text.stdout,
+    /x_DocumentUri\.msapp: file-size-limit \(the fileBytes ceiling is at its maximum \d+; supply unpacked/,
+  );
+  const malformed = packedApp(t, Buffer.from('PK\u0003\u0004 not a complete archive'));
+  const unreadable = analyzeProject(malformed);
+  assert.deepEqual(archiveSkips(unreadable), [
+    { file: 'CanvasApps/x_DocumentUri.msapp', reason: 'unreadable-or-unsupported-archive' },
+  ]);
+  assert.deepEqual(unreadable.coverage.exhaustedLimits, []);
+});
+
+test('a package with more members than the budget or the archive reader accepts names that ceiling', (t) => {
+  const members = Array.from({ length: 50 }, (_, index) => ({ name: `m/${index}.json`, data: Buffer.from('{}') }));
+  const budget = analyzeProject(packedApp(t, members), { limits: { entries: 30 } });
+  assert.deepEqual(archiveSkips(budget), [{ file: 'CanvasApps/x_DocumentUri.msapp', reason: 'entry-count-limit' }]);
+  assert.deepEqual(budget.coverage.exhaustedLimits, ['entries']);
+  // An end-of-directory record declaring more members than the reader's own ceiling; raising the budget cannot help.
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(10001, 8);
+  end.writeUInt16LE(10001, 10);
+  const reader = analyzeProject(packedApp(t, end), { limits: { entries: 200000 } });
+  assert.deepEqual(archiveSkips(reader), [{ file: 'CanvasApps/x_DocumentUri.msapp', reason: 'archive-reader-limit' }]);
+  assert.deepEqual(reader.coverage.exhaustedLimits, []);
 });

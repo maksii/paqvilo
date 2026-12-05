@@ -102,7 +102,10 @@ one, use a `<root id>/` prefix.
 Solution ZIP, Canvas `.msapp` and mobile-extension packages are inspected in memory, never extracted:
 member paths, CRCs, counts and inflated sizes are checked, compressed and inflated bytes share the
 budget, and nesting stops at three archive levels. Larger or unsupported packages are incomplete; supply
-unpacked sources. When an unpacked Canvas source (`Src/*.pa.yaml`) has the same unique name as a
+unpacked sources. A package refused for size or member count names the analysis ceiling it exceeded
+(`file-size-limit` for a member above `fileBytes`, `entry-count-limit`, `total-size-limit`), or
+`archive-reader-limit` past the package reader's own ceiling (10,000 members, 256 MiB inflated); malformed,
+encrypted or ZIP64 packages are `unreadable-or-unsupported-archive`. When an unpacked Canvas source (`Src/*.pa.yaml`) has the same unique name as a
 Solution's packed app (the folder name, case-insensitive; see [Canvas apps](../mirage/docs/canvas-apps.md)),
 the packed copy is listed under the Canvas domain's `superseded` instead of being inspected.
 

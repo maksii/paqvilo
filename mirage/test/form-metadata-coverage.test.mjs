@@ -19,7 +19,10 @@ const MATRIX = {
   modifiedon: { record: 'audit' },
   entityformmetadataid: { record: 'row identity' },
   provisionedlanguages: { record: 'language provisioning of the metadata row' },
-  statecode: { record: 'row state' },
+  statecode: {
+    render: 'an inactive basic form row does not apply',
+    submit: 'an inactive basic form row does not apply',
+  },
   statuscode: { record: 'row status' },
   // Selection: which form, which kind of metadata, which column.
   entityform: { render: 'metadata rows of the rendered form apply' },
@@ -346,6 +349,25 @@ const group = (names, style, name, extra = {}) =>
   names.map((column, index) =>
     attribute(column, { adx_controlstyle: style, adx_groupname: name, ...(index ? {} : extra) }),
   );
+
+// Hosted capture (basic form insert, 2026-12-05): an inactive Attribute row (statecode 1) with Field is Required did not
+// make its column required; the form submitted without a value and the record was created.
+test('an inactive basic form metadata row applies neither when rendered nor on submit', async () => {
+  const inactive = { statecode: 1, statuscode: 2 };
+  const { html } = await render([
+    attribute('title', { ...inactive, adx_label: 'Inactive title', adx_fieldisrequired: true }),
+  ]);
+  assert.match(html, /<label for="title" id="title_label" class="field-label">Title<\/label>/);
+  assert.doesNotMatch(html, /Inactive title|id="title"[^>]*aria-required="true"/);
+  const { failure } = await submission([
+    attribute('code', { ...inactive, adx_fieldisrequired: true }),
+    attribute('place', { adx_fieldisrequired: true }),
+  ]);
+  assert.deepEqual(
+    (await failure({})).map((error) => [error.field, error.code]),
+    [['place', 'FormFieldRequired']],
+  );
+});
 
 test('Field is Required uses its Required Field Validation Error Message on the server', async () => {
   const { failure } = await submission([

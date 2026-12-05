@@ -1,0 +1,398 @@
+// @test-kind contract: Paqvilo's designed local model of the documented decode, union, workflow() and result() expression functions and of the trigger concurrency and disabled static result settings (mirage/docs/operations.md), on invented flows.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { DataStore, emptyState } from '../lib/data.mjs';
+import { createScheduler, fixedClock, sequentialIds } from '../lib/runtime-clock.mjs';
+import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
+import { createHostFlowRuns } from '../lib/flow-runs.mjs';
+import {
+  executeFlowDefinition,
+  inspectFlowDefinition,
+  inspectFlowExpression,
+  inspectFlowTrigger,
+  resolveFlowValue,
+  runTrackedFlow,
+} from '../lib/flow-runtime.mjs';
+
+const value = (expression) =>
+  resolveFlowValue(expression, { input: {}, variables: {}, parameters: {}, results: {}, items: [] });
+const invalid = (expression) =>
+  assert.throws(
+    () => value(expression),
+    (error) => error.status === 400 && error.code === 'LocalFlowExpression',
+    expression,
+  );
+const button = (actions) => ({ triggers: { manual: { type: 'Request', kind: 'Button' } }, actions });
+const START = Date.parse('2026-01-01T00:00:00.000Z');
+
+test('base64ToString and decodeBase64 decode base64 text as UTF-8 and refuse invalid base64', () => {
+  assert.equal(value("@base64ToString('aGVsbG8=')"), 'hello');
+  assert.equal(value("@decodeBase64('aGVsbG8=')"), 'hello');
+  assert.equal(value("@{base64ToString('w6l0w6k=')}"), 'été');
+  assert.equal(value("@base64ToString('')"), '');
+  invalid("@base64ToString('a$b=')");
+  invalid("@decodeBase64('aGVsbG8')");
+  invalid('@base64ToString(12)');
+});
+
+test('decodeUriComponent decodes escape sequences and refuses malformed ones', () => {
+  assert.equal(value("@decodeUriComponent('https%3A%2F%2Fcontoso.com')"), 'https://contoso.com');
+  assert.equal(value("@decodeUriComponent('a%20b%C3%A9')"), 'a bé');
+  invalid("@decodeUriComponent('%E0%A4%A')");
+  invalid('@decodeUriComponent(null)');
+});
+
+test('union keeps the first appearance of equal array items and merges objects with the later value winning', () => {
+  assert.deepEqual(value('@union(createArray(1, 2, 3), createArray(1, 2, 10, 101))'), [1, 2, 3, 10, 101]);
+  assert.deepEqual(value('@union(json(\'[{"a":1},{"a":1},true]\'), json(\'[{"a":1},1,"x"]\'), createArray(\'x\'))'), [
+    { a: 1 },
+    true,
+    1,
+    'x',
+  ]);
+  assert.deepEqual(value('@union(json(\'{"a":1,"b":2}\'), json(\'{"b":3,"c":4}\'))'), { a: 1, b: 3, c: 4 });
+  invalid('@union(createArray(1), json(\'{"a":1}\'))');
+  invalid('@union(createArray(1), null)');
+  invalid("@union('ab', 'cd')");
+});
+
+test('the new functions are known to the expression inspection', () => {
+  for (const source of [
+    "@base64ToString('aGVsbG8=')",
+    "@decodeBase64('aGVsbG8=')",
+    "@decodeUriComponent('a')",
+    '@union(createArray(1), createArray(2), createArray(3))',
+    "@workflow()?['tags']?['flowDisplayName']",
+    "@result('Try')",
+  ])
+    assert.equal(inspectFlowExpression(source).supported, true, source);
+  assert.equal(inspectFlowExpression('@union(createArray(1))').supported, false);
+  assert.equal(inspectFlowExpression("@workflow('x')").supported, false);
+  assert.equal(inspectFlowExpression('@result()').supported, false);
+});
+
+// A tracked run through the run store, with one invented connector operation.
+async function setup(t, definition) {
+  const clock = fixedClock(START);
+  const store = await new DataStore({ state: emptyState(), clock, ids: sequentialIds() }).init();
+  const scheduler = createScheduler({ clock, manual: true });
+  ownedFixture(t).add(() => scheduler.close());
+  const pack = {
+    id: 'wf-pack',
+    connectors: {
+      'shared_wf-5fapi': {
+        operations: {
+          Op: async () => {
+            clock.advance(250);
+            return { statusCode: 200, body: { secret: 'invented-secret-output' } };
+          },
+        },
+      },
+    },
+  };
+  const connectors = createConnectorRuntime({ store, scheduler, clock, packs: [pack] });
+  const FLOW = '{AAAAAAAA-1111-4222-8333-000000000001}';
+  const flow = { definition, mode: 'exported', connectors };
+  const runs = createHostFlowRuns({
+    store,
+    clock,
+    scheduler,
+    approvals: connectors.approvals,
+    flowOf: () => flow,
+  });
+  runs.attach({});
+  ownedFixture(t).add(() => runs.close());
+  return {
+    store,
+    clock,
+    runs,
+    start: () =>
+      runTrackedFlow({
+        runs,
+        processId: FLOW,
+        name: 'Invented display name',
+        trigger: 'Test',
+        definition,
+        input: {},
+        store,
+        connectors,
+      }),
+  };
+}
+const op = (runAfter = {}, extra = {}) => ({
+  type: 'OpenApiConnection',
+  runAfter,
+  inputs: { host: { apiId: '/providers/Microsoft.PowerApps/apis/shared_wf-5fapi', operationId: 'Op' }, parameters: {} },
+  ...extra,
+});
+
+test('workflow() answers the flow id, display name, local environment and current run id', async (t) => {
+  const definition = button({
+    Reply: {
+      type: 'Response',
+      inputs: {
+        statusCode: 200,
+        body: {
+          workflow: '@workflow()',
+          link: "@{concat('https://make.powerautomate.com/environments/', workflow()?['tags']?['environmentName'], '/flows/', workflow()?['name'], '/runs/', workflow()?['run']?['name'])}",
+        },
+      },
+    },
+  });
+  const { store, start } = await setup(t, definition);
+  const answer = await start();
+  const runId = store.state.tables.flowrun[0].flowrunid;
+  const environment = store.state.dataverse?.environmentId ?? 'local';
+  const id = 'aaaaaaaa-1111-4222-8333-000000000001';
+  assert.deepEqual(answer.body.workflow, {
+    id: '/workflows/' + id,
+    name: id,
+    type: 'Microsoft.Logic/workflows',
+    location: 'local',
+    run: { id: '/workflows/' + id + '/runs/' + runId, name: runId, type: 'Microsoft.Logic/workflows/runs' },
+    tags: { flowDisplayName: 'Invented display name', environmentName: environment },
+  });
+  assert.equal(
+    answer.body.link,
+    'https://make.powerautomate.com/environments/' + environment + '/flows/' + id + '/runs/' + runId,
+  );
+  // An untracked run without a flow identity has no name or run.
+  const bare = executeFlowDefinition({
+    definition: button({ Out: { type: 'Compose', inputs: "@workflow()?['run']?['name']" } }),
+    input: {},
+    store,
+    context: { background: true },
+  });
+  assert.equal(bare.actions.Out.outputs, null);
+});
+
+const tryCatch = (catchActions) =>
+  button({
+    Try: {
+      type: 'Scope',
+      actions: {
+        Ok: { type: 'Compose', inputs: 'fine' },
+        Bad: { type: 'Compose', runAfter: { Ok: ['Succeeded'] }, inputs: '@div(1, 0)' },
+        Never: { type: 'Compose', runAfter: { Bad: ['Succeeded'] }, inputs: 'never' },
+        Branch: {
+          type: 'If',
+          runAfter: { Ok: ['Succeeded'] },
+          expression: { equals: [1, 1] },
+          actions: { Inner: { type: 'Compose', inputs: 'nested' } },
+        },
+      },
+    },
+    Catch: { type: 'Scope', runAfter: { Try: ['Failed', 'TimedOut'] }, actions: catchActions },
+  });
+
+test('result() answers the direct children of a completed Scope for a Catch scope to filter', () => {
+  const definition = tryCatch({
+    Failures: {
+      type: 'Query',
+      inputs: { from: "@result('Try')", where: "@equals(item()?['status'], 'Failed')" },
+    },
+    Message: {
+      type: 'Compose',
+      runAfter: { Failures: ['Succeeded'] },
+      inputs: "@first(body('Failures'))?['error']?['message']",
+    },
+    All: { type: 'Compose', inputs: "@result('Try')" },
+  });
+  const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
+  // The Catch scope handles the failure, so the run succeeds and answers its actions.
+  const run = executeFlowDefinition({ definition, input: {}, store, context: { background: true } });
+  assert.equal(run.status, 'Succeeded');
+  const all = run.actions.All.outputs;
+  const time = new Date(START).toISOString().replace('Z', '0000Z');
+  assert.deepEqual(
+    all.map((item) => item.name),
+    ['Ok', 'Bad', 'Never', 'Branch'],
+  );
+  assert.deepEqual(all[0], {
+    name: 'Ok',
+    outputs: 'fine',
+    startTime: time,
+    endTime: time,
+    status: 'Succeeded',
+    code: 'OK',
+    clientTrackingId: all[0].clientTrackingId,
+  });
+  assert.equal(typeof all[0].clientTrackingId, 'string');
+  assert.equal(all[1].status, 'Failed');
+  assert.equal(all[1].code, 'LocalFlowExpression');
+  assert.match(all[1].error.message, /Division by zero/);
+  assert.equal(all[2].status, 'Skipped');
+  assert.equal(all[2].code, 'ActionSkipped');
+  assert.equal(all[3].status, 'Succeeded');
+  assert.ok(!all.some((item) => item.name === 'Inner'), 'only direct children');
+  assert.deepEqual(
+    run.actions.Failures.outputs.body.map((item) => item.name),
+    ['Bad'],
+  );
+  assert.match(run.actions.Message.outputs, /Division by zero/);
+});
+test('result() refuses an unknown, unfinished or loop scope', () => {
+  const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
+  const run = (actions) =>
+    executeFlowDefinition({ definition: button(actions), input: {}, store, context: { background: true } });
+  const failure = (actions, name) => {
+    const outputs = run({
+      ...actions,
+      After: { type: 'Compose', runAfter: { [name]: ['Failed'] }, inputs: 'caught' },
+    }).actions;
+    return outputs[name].outputs.error;
+  };
+  assert.equal(
+    failure({ Read: { type: 'Compose', inputs: "@result('Missing')" } }, 'Read').code,
+    'LocalFlowExpression',
+  );
+  const inner = run({
+    Try: { type: 'Scope', actions: { Self: { type: 'Compose', inputs: "@result('Try')" } } },
+    After: { type: 'Compose', runAfter: { Try: ['Failed'] }, inputs: 'caught' },
+  }).actions;
+  assert.equal(inner.Self.outputs.error.code, 'LocalFlowExpression');
+  const loop = run({
+    Loop: { type: 'Foreach', foreach: '@createArray(1)', actions: { Each: { type: 'Compose', inputs: 1 } } },
+    Read: { type: 'Compose', runAfter: { Loop: ['Succeeded'] }, inputs: "@result('Loop')" },
+    After: { type: 'Compose', runAfter: { Read: ['Failed'] }, inputs: 'caught' },
+  }).actions;
+  assert.equal(loop.Read.outputs.error.code, 'LocalFlowUnsupported');
+});
+
+test('result() omits the outputs of a secure action and keeps its timestamps across a resume', async (t) => {
+  const definition = button({
+    Try: {
+      type: 'Scope',
+      actions: {
+        Note: { type: 'Compose', inputs: 'plain' },
+        Call: op({ Note: ['Succeeded'] }, { runtimeConfiguration: { secureData: { properties: ['outputs'] } } }),
+      },
+    },
+    Pause: {
+      type: 'Wait',
+      runAfter: { Try: ['Succeeded'] },
+      inputs: { interval: { count: 1, unit: 'Minute' } },
+    },
+    Reply: {
+      type: 'Response',
+      runAfter: { Pause: ['Succeeded'] },
+      inputs: { statusCode: 200, body: "@result('Try')" },
+    },
+  });
+  const { store, clock, runs, start } = await setup(t, definition);
+  const first = await start();
+  assert.equal(first.status, 'Waiting');
+  clock.advance(3600000);
+  const resumed = await runs.resumeRun(first.runId, { status: 'Succeeded', outputs: {} });
+  const t0 = new Date(START).toISOString().replace('Z', '0000Z'),
+    t1 = new Date(START + 250).toISOString().replace('Z', '0000Z');
+  assert.deepEqual(
+    resumed.body.map(({ name, startTime, endTime, status }) => ({ name, startTime, endTime, status })),
+    [
+      { name: 'Note', startTime: t0, endTime: t0, status: 'Succeeded' },
+      { name: 'Call', startTime: t0, endTime: t1, status: 'Succeeded' },
+    ],
+  );
+  assert.equal(resumed.body[0].outputs, 'plain');
+  assert.ok(!Object.hasOwn(resumed.body[1], 'outputs'));
+  assert.ok(!Object.hasOwn(resumed.body[1], 'inputs'));
+  assert.ok(!JSON.stringify(store.state.simulator).includes('invented-secret-output'));
+});
+
+const rowDefinition = (trigger = {}) => ({
+  triggers: {
+    row: {
+      type: 'OpenApiConnectionWebhook',
+      inputs: {
+        host: { apiId: '/apis/shared_commondataserviceforapps', operationId: 'SubscribeWebhookTrigger' },
+        parameters: {
+          'subscriptionRequest/message': 1,
+          'subscriptionRequest/entityname': 'widget',
+          'subscriptionRequest/scope': 4,
+        },
+      },
+      ...trigger,
+    },
+  },
+  actions: { Note: { type: 'Compose', inputs: 1 } },
+});
+
+test('a row trigger accepts a concurrency runs limit, since committed-event runs execute one at a time', () => {
+  for (const runs of [1, 25, 100])
+    assert.deepEqual(
+      inspectFlowTrigger(rowDefinition({ runtimeConfiguration: { concurrency: { runs } } })).errors,
+      [],
+      String(runs),
+    );
+  for (const setting of [
+    { concurrency: { runs: 0 } },
+    { concurrency: { runs: 101 } },
+    { concurrency: { runs: 1.5 } },
+    { concurrency: { runs: 1, maximumWaitingRuns: 10 } },
+    { concurrency: { maximumWaitingRuns: 10 } },
+    { concurrency: { runs: 1 }, staticResult: { staticResultOptions: 'Disabled', name: 'X0' } },
+    {},
+  ])
+    assert.match(
+      inspectFlowTrigger(rowDefinition({ runtimeConfiguration: setting })).errors.join(' '),
+      /Unsupported source trigger setting: runtimeConfiguration/,
+      JSON.stringify(setting),
+    );
+  // The Request trigger keeps refusing it: its runs start on demand, concurrently.
+  const request = button({ Note: { type: 'Compose', inputs: 1 } });
+  request.triggers.manual.runtimeConfiguration = { concurrency: { runs: 1 } };
+  assert.equal(inspectFlowTrigger(request).supported, false);
+});
+
+test('an action accepts a Disabled static result and still runs; an Enabled one stays refused', () => {
+  const disabled = { staticResult: { staticResultOptions: 'Disabled', name: 'Note0' } };
+  const definition = button({
+    Note: { type: 'Compose', inputs: 'ran', runtimeConfiguration: disabled },
+    Call: {
+      type: 'OpenApiConnection',
+      runAfter: { Note: ['Succeeded'] },
+      inputs: {
+        host: { apiId: '/apis/shared_commondataserviceforapps', operationId: 'ListRecords' },
+        parameters: { entityName: 'widgets' },
+      },
+      runtimeConfiguration: {
+        staticResult: { staticResultOptions: 'Disabled', name: 'Call0' },
+        secureData: { properties: ['outputs'] },
+      },
+    },
+    Loop: {
+      type: 'Foreach',
+      foreach: '@createArray(1)',
+      runAfter: { Note: ['Succeeded'] },
+      runtimeConfiguration: { ...disabled, concurrency: { repetitions: 1 } },
+      actions: {},
+    },
+  });
+  const contract = inspectFlowDefinition(definition, {});
+  assert.deepEqual(
+    contract.errors.filter((e) => /setting/.test(e)),
+    [],
+  );
+  const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
+  const run = executeFlowDefinition({
+    definition: button({ Note: definition.actions.Note }),
+    input: {},
+    store,
+    context: { background: true },
+  });
+  assert.equal(run.actions.Note.outputs, 'ran');
+  for (const runtimeConfiguration of [
+    { staticResult: { staticResultOptions: 'Enabled', name: 'Note0' } },
+    { staticResult: { name: 'Note0' } },
+    { staticResult: { staticResultOptions: 'Disabled', name: 'Note0', extra: true } },
+    { staticResult: { staticResultOptions: 'Disabled', name: 'Note0' }, paginationPolicy: { minimumItemCount: 5 } },
+  ])
+    assert.match(
+      inspectFlowDefinition(button({ Note: { type: 'Compose', inputs: 1, runtimeConfiguration } }), {}).errors.join(
+        ' ',
+      ),
+      /Unsupported action setting Note\/runtimeConfiguration/,
+      JSON.stringify(runtimeConfiguration),
+    );
+});

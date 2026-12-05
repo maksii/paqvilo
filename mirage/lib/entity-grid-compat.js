@@ -1230,8 +1230,21 @@
         // The entity_list template's grid posts its data-nl-search-filter; other grids post null.
         nlSearchFilter: this.element.getAttribute('data-nl-search-filter') ?? null, // NOSONAR: actual attributes exclude inherited dataset values
         timezoneOffset: new Date().getTimezoneOffset(),
-        customParameters: [],
       };
+      // A lookup grid with related records filtering posts its relationship and the dependent column's current value
+      // (the form's hidden lookup input), between timezoneOffset and customParameters as the platform orders them.
+      if (this.element.getAttribute('data-apply-related-record-filter') === 'true') {
+        const attribute = this.element.getAttribute('data-filter-attribute-name') ?? '';
+        const dependent = attribute ? document.getElementById(attribute) : null;
+        Object.assign(body, {
+          applyRelatedRecordFilter: true,
+          filterRelationshipName: this.element.getAttribute('data-filter-relationship-name') ?? '',
+          filterEntityName: this.element.getAttribute('data-filter-entity-name') ?? '',
+          filterAttributeName: attribute,
+          filterValue: dependent?.value ?? '',
+        });
+      }
+      body.customParameters = [];
       const form = this.element.closest('.entity-form');
       if (form) {
         body.entityName = form.querySelector(":scope > input[type=hidden][id$='_EntityName']")?.value;
@@ -1916,7 +1929,7 @@
       const parts = [
         this.paginationItem(
           current > 1 ? current - 1 : 0,
-          bs5 ? '<' : resource('Pagination_Previous_Page', 'Previous'),
+          '<',
           {
             disabled: current <= 1,
             aria: resource('Pagination_Previous_Page', 'Previous page'),
@@ -1950,7 +1963,7 @@
       parts.push(
         this.paginationItem(
           current < pages ? current + 1 : 0,
-          bs5 ? '>' : resource('Pagination_Next_Page', 'Next'),
+          '>',
           {
             disabled: current >= pages,
             aria: resource('Pagination_Next_Page', 'Next page'),
@@ -1960,7 +1973,9 @@
           bs5,
         ),
       );
-      pagination.innerHTML = `<div class="jquery-bootstrap-pagination"><ul class="pagination">${parts.join('')}</ul></div>`;
+      // Both Bootstrap versions label the previous/next links < and > (a hosted Bootstrap 3 dialog grid shows them
+      // with its English resources loaded); Bootstrap 3 page items are separated by whitespace (captured spacing).
+      pagination.innerHTML = `<div class="jquery-bootstrap-pagination"><ul class="pagination">${parts.join(bs5 ? '' : ' ')}</ul></div>`;
     }
 
     paginationItem(page, label, { active = false, disabled = false, aria, className, tooltip = false } = {}, bs5) {

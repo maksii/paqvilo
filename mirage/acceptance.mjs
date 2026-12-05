@@ -284,6 +284,16 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     // refuses before any browser starts when the simulator's preflight reports one below behaviour (CapabilityUnavailable).
     requires = null,
     strict = false,
+    // Console messages the run expects, each { message, evidence, id? }: an exact console text the reference site
+    // also logs, with the evidence that shows it. A matching message is reported under expectedConsole instead of
+    // failing its flow; an entry no flow matched fails the run (the expectation is stale).
+    expectedConsole = [],
+    // Uncaught page errors the run expects, each { message, script | sourceFile, page, evidence, flow?, id? }: the
+    // exact error message; the served path of the script in the error's top stack frame, or, when that frame names
+    // the script's exported source file (a file: sourceURL), a relative path that file ends with; the path of the
+    // top-level page; and the evidence for the expectation. `flow` limits the entry to the flow of that name. A match
+    // is reported under expectedPageErrors instead of failing its flow; an entry no flow matched fails the run.
+    expectedPageErrors = [],
   } = requiredArgument('runAcceptance(options)', 'an options object with localUrl, outputDir and flows'),
 ) {
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('timeout must be a positive finite number.');
@@ -303,6 +313,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
   )
     throw new Error('Live comparison requires a credential-free HTTPS origin.');
   if (!Array.isArray(flows) || !flows.length) throw new Error('Provide explicit acceptance flows.');
+  const expectedConsoleEntries = validateExpectedConsole(expectedConsole);
+  const expectedPageErrorEntries = validateExpectedPageErrors(expectedPageErrors);
   const startedAt = new Date();
   outputDir = await createRunDirectory(path.resolve(outputDir), startedAt);
   let observedIdentity;
@@ -316,6 +328,25 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     const state = await response.json();
     observedIdentity = state.status?.effectiveIdentity ?? state.config?.identity;
     return state;
+  };
+  // The stored rows of one table, page by page. A record step polls only its table: a full state read serializes every
+  // table, and polling it starves the runtime whose pages the flow is driving meanwhile.
+  const readTableRows = async (entity) => {
+    const rows = [];
+    for (let page = 1, pageCount = 1; page <= pageCount; page++) {
+      const url = new URL(`/__sim/api/records/${encodeURIComponent(entity)}`, local.origin);
+      url.search = new URLSearchParams({ page: String(page), pageSize: '100' }).toString();
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeout) }).catch((error) => {
+        throw localUnreachable(local.origin, error, timeout);
+      });
+      // A table the runtime does not hold has no rows, as in the state's data.
+      if (response.status === 404) return [];
+      if (!response.ok) throw new Error(`Simulator records of ${entity} returned HTTP ${response.status}`);
+      const body = await response.json();
+      rows.push(...body.items);
+      pageCount = body.pageCount;
+    }
+    return rows;
   };
   const requireLocal = (state) => {
     if (
@@ -698,6 +729,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           name: safeMessage(error.name),
           message: safeMessage(error.message),
           stack: safeMessage(error.stack || ''),
+          page: urlPath(page.url()),
+          ...topStackScript(error.stack),
         });
       });
       page.on('requestfailed', (request) => {
@@ -1132,12 +1165,12 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             await page.locator('#confirm').getByRole('button', { name: 'Apply preset', exact: true }).click();
             await page.locator('#confirm').waitFor({ state: 'hidden' });
           } else if (['record', 'rememberRecord', 'waitRecord'].includes(step.action)) {
-            let current, matches;
+            let matches;
+            const current = await readState();
+            requireLocal(current);
             const deadline = Date.now() + (step.action === 'waitRecord' ? actionTimeout : 0);
             for (;;) {
-              current = await readState(true);
-              requireLocal(current);
-              matches = (current.data?.[step.entity] ?? []).filter((record) =>
+              matches = (await readTableRows(step.entity)).filter((record) =>
                 expectedFields(record, step.fields, step.contains),
               );
               if (matches.length === (step.count ?? 1) || Date.now() >= deadline) break;
@@ -1252,6 +1285,17 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         }
         for (const message of consoleMessages) {
           if (expectedPolicyConsole.has(message)) continue;
+          const expectedEntry = expectedConsoleEntries.get(message.text);
+          if (expectedEntry) {
+            expectedEntry.matched += 1;
+            (observation.expectedConsole ??= []).push({
+              text: message.text,
+              url: message.url,
+              id: expectedEntry.id,
+              evidence: expectedEntry.evidence,
+            });
+            continue;
+          }
           const duplicate = correlateNetworkConsole(message, observation.failedResponses);
           if (duplicate) {
             observation.duplicateNetworkConsole.push(duplicate);
@@ -1275,7 +1319,26 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             observation.browserRequestConsole.push({ console: message, path: own.path, status });
           } else observation.unexpectedConsoleErrors.push(message);
         }
-        const failures = ['pageErrors', 'blockedRequests', 'popups'].filter((key) => observation[key]?.length);
+        observation.unexpectedPageErrors = [];
+        for (const [index, detail] of observation.pageErrorDetails.entries()) {
+          const candidates = expectedPageErrorEntries.filter((item) => pageErrorMatches(item, detail));
+          const entry =
+            candidates.find((item) => item.flow === flow.name) ?? candidates.find((item) => item.flow === undefined);
+          if (!entry) {
+            observation.unexpectedPageErrors.push(observation.pageErrors[index]);
+            continue;
+          }
+          entry.matched += 1;
+          (observation.expectedPageErrors ??= []).push({
+            message: detail.message,
+            script: detail.script,
+            page: detail.page,
+            id: entry.id,
+            evidence: entry.evidence,
+          });
+        }
+        const failures = ['blockedRequests', 'popups'].filter((key) => observation[key]?.length);
+        if (observation.unexpectedPageErrors.length) failures.unshift('pageErrors');
         if (observation.unexpectedConsoleErrors.length) failures.push('consoleErrors');
         if (unexpectedRequests.length) failures.push('failedRequests');
         if (unexpectedResponses.some((response) => !(flow.allowedHttpStatuses ?? []).includes(response.status)))
@@ -1329,7 +1392,24 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     result.sourceChanged = result.sourceFingerprint !== result.sourceFingerprintAfter;
     result.implementationFingerprintAfter = final.status?.implementationFingerprint;
     result.implementationChanged = result.implementationFingerprint !== result.implementationFingerprintAfter;
-    result.passed = !result.sourceChanged && !result.implementationChanged && result.flows.every((flow) => flow.passed);
+    if (expectedConsoleEntries.size) {
+      result.expectedConsole = [...expectedConsoleEntries.values()];
+      result.unmatchedExpectedConsole = result.expectedConsole
+        .filter((entry) => !entry.matched)
+        .map((entry) => entry.id);
+    }
+    if (expectedPageErrorEntries.length) {
+      result.expectedPageErrors = expectedPageErrorEntries;
+      result.unmatchedExpectedPageErrors = result.expectedPageErrors
+        .filter((entry) => !entry.matched)
+        .map((entry) => entry.id);
+    }
+    result.passed =
+      !result.sourceChanged &&
+      !result.implementationChanged &&
+      result.flows.every((flow) => flow.passed) &&
+      !result.unmatchedExpectedConsole?.length &&
+      !result.unmatchedExpectedPageErrors?.length;
   } catch (error) {
     result.error = safeMessage(error.message);
   } finally {
@@ -1340,6 +1420,102 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     await fs.writeFile(result.report, JSON.stringify(result, null, 2));
   }
   return result;
+}
+
+const urlPath = (value) => {
+  try {
+    return new URL(value).pathname;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The script named by an error stack's first frame with an http(s) or file: URL: `script` is a served path;
+ * `scriptFile` is the file path of a script the runtime labels with its exported source file (a file: sourceURL).
+ */
+function topStackScript(stack) {
+  for (const line of String(stack ?? '').split('\n')) {
+    const url = /\b((?:https?|file):\/\/[^\s()]+?):\d+:\d+\)?\s*$/.exec(line)?.[1];
+    if (!url) continue;
+    if (url.startsWith('file:')) {
+      const file = urlPath(url);
+      return { script: null, scriptFile: file === null ? null : decodeURIComponent(file) };
+    }
+    return { script: urlPath(url) };
+  }
+  return { script: null };
+}
+
+const pageErrorMatches = (entry, detail) =>
+  entry.message === detail.message &&
+  entry.page === detail.page &&
+  (entry.script !== undefined
+    ? entry.script === detail.script
+    : typeof detail.scriptFile === 'string' && detail.scriptFile.endsWith(`/${entry.sourceFile}`));
+
+/** Validate runAcceptance expectedPageErrors entries; returns their match records. */
+function validateExpectedPageErrors(entries) {
+  if (!Array.isArray(entries)) throw new Error('expectedPageErrors must be an array.');
+  const byKey = new Map();
+  for (const [index, entry] of entries.entries()) {
+    const {
+      message,
+      script,
+      sourceFile,
+      page,
+      evidence,
+      flow = null,
+      id = `expected-page-error-${index + 1}`,
+    } = entry ?? {};
+    if (typeof message !== 'string' || !message.trim())
+      throw new Error(`expectedPageErrors[${index}] needs the exact error message.`);
+    if (typeof page !== 'string' || !page.startsWith('/'))
+      throw new Error(`expectedPageErrors[${index}] needs the page path (starting with /).`);
+    if ((script === undefined) === (sourceFile === undefined))
+      throw new Error(`expectedPageErrors[${index}] needs either a script path or a sourceFile, not both.`);
+    if (script !== undefined && (typeof script !== 'string' || !script.startsWith('/')))
+      throw new Error(`expectedPageErrors[${index}] needs the script path (starting with /).`);
+    if (
+      sourceFile !== undefined &&
+      (typeof sourceFile !== 'string' || !sourceFile.trim() || sourceFile.startsWith('/') || sourceFile.includes('\\'))
+    )
+      throw new Error(`expectedPageErrors[${index}] sourceFile must be a relative path with / separators.`);
+    if (typeof evidence !== 'string' || !evidence.trim())
+      throw new Error(`expectedPageErrors[${index}] needs the evidence for the expectation.`);
+    if (typeof id !== 'string' || !id.trim()) throw new Error(`expectedPageErrors[${index}] has an invalid id.`);
+    if (flow !== null && (typeof flow !== 'string' || !flow.trim()))
+      throw new Error(`expectedPageErrors[${index}] flow must be a flow name.`);
+    const key = JSON.stringify([message, script ?? null, sourceFile ?? null, page, flow]);
+    if (byKey.has(key)) throw new Error(`expectedPageErrors lists the error of ${id} twice.`);
+    byKey.set(key, {
+      id,
+      message,
+      ...(script === undefined ? { sourceFile } : { script }),
+      page,
+      ...(flow === null ? {} : { flow }),
+      evidence,
+      matched: 0,
+    });
+  }
+  return [...byKey.values()];
+}
+
+/** Validate runAcceptance expectedConsole entries; returns a Map from the exact message to its match record. */
+function validateExpectedConsole(entries) {
+  if (!Array.isArray(entries)) throw new Error('expectedConsole must be an array.');
+  const byMessage = new Map();
+  for (const [index, entry] of entries.entries()) {
+    const { message, evidence, id = `expected-console-${index + 1}` } = entry ?? {};
+    if (typeof message !== 'string' || !message.trim())
+      throw new Error(`expectedConsole[${index}] needs the exact console message text.`);
+    if (typeof evidence !== 'string' || !evidence.trim())
+      throw new Error(`expectedConsole[${index}] needs the evidence that the reference site logs the same message.`);
+    if (typeof id !== 'string' || !id.trim()) throw new Error(`expectedConsole[${index}] has an invalid id.`);
+    if (byMessage.has(message)) throw new Error(`expectedConsole lists the message of ${id} twice.`);
+    byMessage.set(message, { id, message, evidence, matched: 0 });
+  }
+  return byMessage;
 }
 
 function reconcilePendingFrames({

@@ -17,6 +17,7 @@ import { createMetadataService } from '../lib/dataverse-metadata.mjs';
 import { discoverSolutionRoots, resolveSolutionRoots, solutionWatchFilter } from '../lib/solution-roots.mjs';
 import { SolutionFileCache, shareSolutionParses } from '../lib/solution-cache.mjs';
 import { DataStore } from '../lib/data.mjs';
+import { schemaFieldIndex } from '../lib/schema-validation.mjs';
 import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -1468,4 +1469,76 @@ test('a Two Options column exported as boolean imports as a boolean field with i
     { value: 0, label: 'No (fr)' },
     { value: 1, label: 'Yes (fr)' },
   ]);
+});
+
+// @test-kind compatibility: a solution import keeps every option it defines and does not remove options another solution introduced (Microsoft Learn, "Understand how managed solutions are merged", Merge choice columns options)
+test('option sets merge their options across layers by value: values union, the later layer labels a value', async (t) => {
+  const option = (value, text) => `<option value="${value}">${label(text)}</option>`;
+  const shared = (...options) =>
+    `<optionset Name="sample_roles"><OptionSetType>picklist</OptionSetType><IsGlobal>1</IsGlobal><options>${options.join('')}</options></optionset>`;
+  const local = (...options) =>
+    attribute(
+      'sample_Stage',
+      'picklist',
+      `<optionset Name="sample_item_sample_stage"><OptionSetType>picklist</OptionSetType><options>${options.join('')}</options></optionset>`,
+    );
+  const layer = (name, set, stage, full = false) => ({
+    [`${name}/Other/Solution.xml`]: solution(name),
+    [`${name}/OptionSets/sample_roles.xml`]: set,
+    [`${name}/Entities/sample_item/Entity.xml`]: entityXml('sample_item', {
+      set: 'sample_items',
+      full,
+      attributes: attribute('sample_Role', 'picklist', '<OptionSetName>sample_roles</OptionSetName>') + stage,
+    }),
+  });
+  // Three ordered roots: the base defines 1-3; the second omits 2 and relabels 3; the third omits 1 and adds 4.
+  const base = await tree(
+    t,
+    layer(
+      'Base',
+      shared(option(1, 'One'), option(2, 'Two'), option(3, 'Three')),
+      local(option(10, 'Draft'), option(20, 'Review'), option(30, 'Done')),
+      true,
+    ),
+  );
+  const middle = await tree(
+    t,
+    layer('Middle', shared(option(1, 'One'), option(3, 'Third')), local(option(10, 'Draft'), option(30, 'Closed'))),
+  );
+  const top = await tree(
+    t,
+    layer('Top', shared(option(3, 'Third'), option(4, 'Four')), local(option(30, 'Closed'), option(40, 'Archived'))),
+  );
+  const metadata = await importSolutionData([base, middle, top]);
+  const { schema } = metadata;
+  const options = (field) =>
+    tableFields(schema, 'sample_item')[field].options.map(({ value, label: text }) => [value, text]);
+  assert.deepEqual(options('sample_role'), [
+    [1, 'One'],
+    [2, 'Two'],
+    [3, 'Third'],
+    [4, 'Four'],
+  ]);
+  assert.deepEqual(options('sample_stage'), [
+    [10, 'Draft'],
+    [20, 'Review'],
+    [30, 'Closed'],
+    [40, 'Archived'],
+  ]);
+  assert.deepEqual(
+    schema.optionSets.sample_roles.sources.map((file) => path.basename(path.dirname(path.dirname(file)))),
+    ['Base', 'Middle', 'Top'],
+  );
+  // Values only an earlier layer defines are valid row values (preset validation's field index).
+  assert.deepEqual(schemaFieldIndex(schema, ['sample_item']).tables.sample_item.fields.sample_role, [
+    [1, 'One'],
+    [2, 'Two'],
+    [3, 'Third'],
+    [4, 'Four'],
+  ]);
+  // A single layer is unchanged.
+  assert.deepEqual(
+    tableFields((await importSolutionData([middle])).schema, 'sample_item').sample_role.options.map((o) => o.value),
+    [1, 3],
+  );
 });

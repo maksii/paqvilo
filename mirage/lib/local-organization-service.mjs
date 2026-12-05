@@ -602,6 +602,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         bypassStepIds: requestOptions.bypassStepIds,
         bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
         backendRowFilter: allowed,
+        ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
         ...secured,
       });
       if (records && !answer.sdkCollection && Array.isArray(answer.value)) {
@@ -632,6 +633,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
           bypassStepIds: requestOptions.bypassStepIds,
           backendRowsFilter,
+          // Queried columns are checked against the organization schema, as the Dataverse Web API checks them.
+          ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
           ...secured,
         },
       );

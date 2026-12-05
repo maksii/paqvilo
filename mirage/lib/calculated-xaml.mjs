@@ -17,7 +17,8 @@
 //       SubtractMonths, SubtractYears (amount first, then the date); DiffInDays, DiffInHours, DiffInMinutes, DiffInWeeks,
 //       DiffInMonths, DiffInYears (from, to: the result is to - from); TrimLeft, TrimRight (text, count); Now
 //     EvaluateCondition: Equal, NotEqual, GreaterThan, GreaterEqual, LessThan, LessEqual, Null, NotNull, BeginsWith,
-//       DoesNotBeginWith, EndsWith, DoesNotEndWith, Contains, DoesNotContain; EvaluateLogicalCondition And / Or
+//       DoesNotBeginWith, EndsWith, DoesNotEndWith, Contains, DoesNotContain; Equal and NotEqual also with several listed
+//       values (equals one of them / none of them; local model, no capture); EvaluateLogicalCondition And / Or
 //   GetEntityProperty of InputEntities("primaryEntity") or InputEntities("related_<lookup>#<table>") (one N:1 hop)
 //   SetEntityProperty of CreatedEntities("primaryEntity#Temp"): the column's value; SetAttributeValue and the designer's
 //     three Assign forms around it (the temporary entity, its Id, the copy back) carry no value.
@@ -283,7 +284,9 @@ function compileCondition({ args }) {
           if (!item.name || !IDENTIFIER.test(item.name)) unsupported('A condition parameter is not a variable.');
           return item.name;
         });
-  if (parameters.length !== (operator === 'Null' || operator === 'NotNull' ? 0 : 1))
+  // Equal and NotEqual may list several values: the designer's "equals" over a multi-selected choice.
+  const several = LISTED.has(operator) && parameters.length > 1;
+  if (!several && parameters.length !== (operator === 'Null' || operator === 'NotNull' ? 0 : 1))
     unsupported(`Condition operator ${operator} has the wrong number of parameters.`);
   return {
     op: 'condition',
@@ -517,6 +520,9 @@ function order(left, right) {
   return left < right ? -1 : 1;
 }
 const text = (value) => String(value).toLowerCase();
+// Equal with several listed values holds when the operand equals one of them (it cannot equal two distinct values at
+// once); NotEqual when it equals none of them. Like a one-value comparison, a null operand or listed value never matches.
+const LISTED = new Set(['Equal', 'NotEqual']);
 const TESTS = new Map([
   ['Equal', (a, b) => order(a, b) === 0],
   ['NotEqual', (a, b) => order(a, b) !== 0],
@@ -535,10 +541,14 @@ function condition(step, vars) {
   const operand = vars.get(step.operand) ?? null;
   if (step.operator === 'Null') return empty(operand);
   if (step.operator === 'NotNull') return !empty(operand);
-  const left = comparable(operand),
-    right = comparable(vars.get(step.parameters[0]) ?? null);
-  if (left === null || right === null) return false;
-  return TESTS.get(step.operator)(left, right);
+  const left = comparable(operand);
+  const rights = step.parameters.map((name) => comparable(vars.get(name) ?? null)).filter((value) => value !== null);
+  if (left === null || rights.length === 0) return false;
+  if (step.parameters.length > 1) {
+    const matched = rights.some((right) => order(left, right) === 0);
+    return step.operator === 'Equal' ? matched : !matched;
+  }
+  return TESTS.get(step.operator)(left, rights[0]);
 }
 
 const asNumber = (value) => {

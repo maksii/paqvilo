@@ -378,7 +378,10 @@ tooltip, unless the row's own name already says it. A Solution file named by an 
 
 **Page requests** lists every request of the open page by where its answer came from: **From your sources**,
 **Pages**, **In your sources, not laid over** (under Mirage: **Served by Mirage**), **Portal data**, **Portal runtime
-files**, **Other sites** and **Not identified**, each with its count. A row of your sources that was not laid over
+files**, **Other sites** and **Not identified**, each with its count. **Pages** also holds a request a script makes
+to an address that is a web page of your sources (a web template that answers JSON, a page loaded into a dialog).
+Under Mirage, its own `/__sim/` addresses (reload events, frame readiness, data pack endpoints) are **Portal runtime
+files**. A row of your sources that was not laid over
 says why (the scope is changed vs Git, the override is paused, a route passes it to the portal, several web files have
 the address, only reads are laid over, ...). A code component bundle or style sheet (`/_pcfwebresource/<id>`) and a
 Solution web resource (`/_webresource/<name>`) are served from your Solution roots, or from a `mirage.pcf.sources`
@@ -524,7 +527,9 @@ Rules that decide attribution:
   never matched to files. The same rules as [`agent snapshot --pierce`](#agent-snapshot) apply: field values, editable
   text and the dev panel are never read, link queries are redacted, and a sandboxed frame of the portal's own origin
   stays a boundary. **Not everything was read** counts the frames the page read could not enter; a closed shadow root
-  cannot be detected from the page, so it is not counted.
+  cannot be detected from the page, so it is not counted. A same-origin frame whose window page code touched before
+  its document committed keeps that window, which page code may already have prepared. Lense installs no provenance in
+  it and reports the frame once (`provenance_unrecorded`), so its elements are only **Contained** by the frame element.
 - **Out-of-process frames**: a frame that runs in another renderer process than its parent (with site isolation, a
   cross-site frame and a portal page nested in one) is a DevTools target of its own. Lense attaches to each such target
   as the browser creates it and holds it until it is set up: the portal origin's requests the frame makes are

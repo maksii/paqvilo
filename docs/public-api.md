@@ -336,6 +336,19 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
 
 - `runAcceptance({ timeout })` (default 15000 ms) is each step's action deadline; a step's own positive
   `timeout`, larger than `navigationCommitReserveMs`, replaces it for that step.
+- `runAcceptance({ expectedConsole })` lists console messages the reference site also logs, each
+  `{ message, evidence, id? }`: the exact console text (origin included) and the evidence that shows it. A
+  matching message is recorded in the flow's `expectedConsole` instead of `unexpectedConsoleErrors`; the
+  run reports `expectedConsole` with match counts and fails when an entry matched nothing
+  (`unmatchedExpectedConsole`). Missing text or evidence and duplicate messages are rejected.
+- `runAcceptance({ expectedPageErrors })` lists uncaught page errors the run expects, each
+  `{ message, script | sourceFile, page, evidence, flow?, id? }`: the exact error message; the served
+  path of the script in the error's top stack frame (`script`), or, when the runtime labels that script
+  with its exported source file (a `file:` sourceURL), a relative path the file ends with
+  (`sourceFile`); the path of the top-level page; and the evidence for the expectation. `flow` limits
+  an entry to the flow of that name. `pageErrorDetails` record `page`, `script` and `scriptFile`. A match is recorded in the flow's
+  `expectedPageErrors` and left out of `unexpectedPageErrors` (`pageErrors` keeps every error); the run
+  reports match counts and fails when an entry matched nothing (`unmatchedExpectedPageErrors`).
 - `runAcceptance({ navigationCommitReserveMs })` reserves part of the triggering action for
   document/redirect commits. Without it, the reserve is at least 3 s or half the remaining time when that
   is shorter, and at most half the remaining time (15 s → 7.5 s, 4 s → 2 s); an earlier response-header
@@ -439,6 +452,10 @@ Without a qualified capture (or a legacy core plus language resources), rich-tex
 serialization (scripts, event handlers, `javascript:` URLs, frames, objects, SVG and MathML are removed),
 keeps paragraphs, tables and preformatted blocks stable across save/reopen, writes nothing for unchanged
 content and stays read-only for read-only fields. A captured native editor uses CKEditor's own filtering.
+The compatibility editor renders the hosted frame chain (`iframe.fullPageContentEditorFrame` >
+`iframe.cke_wysiwyg_frame`), so `resolveRichTextMode` reports `native` for it and `richTextBody` reaches its
+body the same way; its hosted parity and image command are described in
+[forms and lists parity](../mirage/docs/forms-lists-parity.md).
 
 Runner helpers: `richTextBody`, `resolveRichTextMode`, `settleHostModal`, `editRichText` and
 `assertRichText`. Read-only observation helpers: `extractManagedRichTextControls(html)` (static control

@@ -1,6 +1,6 @@
 // Organization services independent of HTTP, portal rendering and transport authentication.
 import { randomUUID } from 'node:crypto';
-import { createPrincipals, ensureSecurityModel, uuidV5 } from './dataverse-security.mjs';
+import { createPrincipals, ensureSecurityModel, stampSeededOwnership, uuidV5 } from './dataverse-security.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch } from './metadata-version.mjs';
 import { createChangeLog } from './dataverse-changes.mjs';
@@ -241,7 +241,13 @@ async function composeOrganizationRuntime({
       seedRegistrations(store, settings, { tenantId, organizationId, environmentId }, clock);
       seedManagedIdentityRows(store, { tenantId, identities: settings.managedIdentities ?? [] });
     });
-  const seedSecurity = () => ensureSecurityModel(store, securitySettings, { schema });
+  // Seeded rows get the creator and owner columns a create records (stampSeededOwnership), once SYSTEM exists.
+  const stampSeededRows = () => stampSeededOwnership(store, securitySettings, { schema });
+  const seedSecurity = async () => {
+    const seeded = await ensureSecurityModel(store, securitySettings, { schema });
+    await stampSeededRows();
+    return seeded;
+  };
   await change(registerApplications);
   await change(() => store.transact(() => composeInternalTables(store)));
   await change(seedSecurity);
@@ -494,6 +500,8 @@ async function composeOrganizationRuntime({
     runAtomic: (fn, options) => runAtomic(api, fn, options),
     read: (fn) =>
       store.transact(fn, { nested: true, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true }),
+    // A preset applied to a running organization (its rows bypass the create pipeline).
+    stampSeededRows,
     reseed: async () => {
       await registerApplications();
       await store.transact(() => composeInternalTables(store));

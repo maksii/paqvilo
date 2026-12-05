@@ -25,6 +25,9 @@ export const JQUERY_CORE_SCRIPT = Object.freeze({ test: (value) => coreScript(va
 export const BOOTSTRAP_CORE_SCRIPT = Object.freeze({
   test: (value) => coreScript(value, 'bootstrap', ['bundle', 'min']),
 });
+/** The legacy jQuery UI include of portal templates (/xrm-adx/js/jquery-ui[-<version>][.min].js). The platform answers
+ * it 200 with an empty body and no content type (hosted observation), so it provides no jQuery UI. */
+export const LEGACY_JQUERY_UI_SCRIPT = /(?:^|\/\/[^/]+)\/xrm-adx\/js\/jquery-ui(?:-[\d.]+)?(?:\.min)?\.js(?:[?#]|$)/i;
 
 // Scan the basename once. Version components may contain dots, so a repeated
 // regular expression with a dot-containing version alternative backtracks exponentially.
@@ -201,8 +204,14 @@ export function runtimeCompatibilityPaths(dependencies, configuredScripts = []) 
     paths.push(dependencies.bootstrapSourcePath);
   else if (dependencies.bootstrapPlugins && !hasConfigured(BOOTSTRAP_CORE_SCRIPT))
     paths.push('/__sim-static/vendor/bootstrap-plugins-compat.js');
-  // A document that includes jQuery UI keeps its own dialog widget.
-  if (dependencies.jqueryUiDialog && !hasConfigured(/(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i))
+  // A document that includes jQuery UI keeps its own dialog widget. The legacy platform path counts only while it serves
+  // the dialog adapter: with observed.legacyJqueryUiScript empty it answers empty and does not count.
+  const jqueryUi = /(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i;
+  const legacyEmpty = dependencies.legacyJqueryUiScript === 'empty';
+  if (
+    dependencies.jqueryUiDialog &&
+    !hasConfigured({ test: (src) => jqueryUi.test(src) && !(legacyEmpty && LEGACY_JQUERY_UI_SCRIPT.test(src)) })
+  )
     paths.push('/__sim-static/vendor/jqueryui-dialog-compat.js');
   return paths.filter((src) => adapterEnabled(src.slice(src.lastIndexOf('/') + 1), dependencies.compat));
 }

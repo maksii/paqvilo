@@ -21,7 +21,9 @@ const WCF_VERSION = '10.1.0';
 // System.Runtime.Serialization.Formatters (BinaryFormatter, whose shared framework copy only throws; the package's higher
 // version wins through the host's dependency manifest). The .NET 10 servicing release, matched to the runtime the host
 // targets. System.CodeDom (CodeDomProvider, which the framework's System facade forwards to; compiling is not supported on
-// modern .NET) is released with them.
+// modern .NET) and System.Security.Permissions (the code access security types, such as ReflectionPermission, that
+// mscorlib defines on the .NET Framework and its facade forwards to; .NET Framework libraries demand them) are released
+// with them.
 const FRAMEWORK_PACKAGES_VERSION = '10.0.15';
 // System.Data.SqlClient (SqlConnection, SqlConnectionStringBuilder, SqlException, which the framework's System.Data facade
 // forwards to): the last release of the package, which Microsoft.Data.SqlClient succeeds.
@@ -32,6 +34,7 @@ const PACKAGES = [
   ['System.Runtime.Caching', FRAMEWORK_PACKAGES_VERSION],
   ['System.Runtime.Serialization.Formatters', FRAMEWORK_PACKAGES_VERSION],
   ['System.CodeDom', FRAMEWORK_PACKAGES_VERSION],
+  ['System.Security.Permissions', FRAMEWORK_PACKAGES_VERSION],
   ['System.Data.SqlClient', SQLCLIENT_VERSION],
   ['System.ServiceModel.Primitives', WCF_VERSION],
 ];

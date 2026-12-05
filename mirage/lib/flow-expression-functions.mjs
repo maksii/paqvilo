@@ -62,4 +62,10 @@ export const FLOW_EXPRESSION_ARITY = Object.freeze({
   dayofmonth: [1, 1],
   dayofyear: [1, 1],
   guid: [0, 1],
+  base64tostring: [1, 1],
+  decodebase64: [1, 1],
+  decodeuricomponent: [1, 1],
+  union: [2, Infinity],
+  workflow: [0, 0],
+  result: [1, 1],
 });

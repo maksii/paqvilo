@@ -198,3 +198,33 @@ test('the exported-or-zero shell mode accepts either website ID and optional que
   assert.equal(explicit.status, 200);
   assert.match(await explicit.text(), /value="Sample widget"/);
 });
+
+// @test-kind observation: a hosted site answered 200 with the same form for zero, exported, random and
+// non-GUID website segments and 404 without a segment; the invented fixture models that opt-in.
+test('the any-segment website mode ignores the website segment value but still needs one', async (t) => {
+  const strict = await fixture(t, {
+    modalFormShell: 'signed-in-exported-or-zero-website',
+    evidence: 'Invented loopback fixture for the default website check',
+  });
+  const app = await fixture(t, {
+    modalFormShell: 'signed-in-exported-or-zero-website',
+    modalFormWebsite: 'any-segment',
+    evidence: 'Invented loopback fixture for the any-segment website route',
+  });
+  const editor = (target) => signInHeaders(target, 'editor', { roles: ['Editor'] });
+  const otherSite = `${modalRoot}/other-site/`;
+  assert.equal((await fetch(`${strict.url}${otherSite}?${formQuery}`, { headers: editor(strict) })).status, 404);
+  assert.equal((await fetch(`${strict.url}${otherSite}`, { headers: editor(strict) })).status, 404);
+  for (const segment of ['other-site', '12345678-1234-4234-8234-123456789abc', zeroWebsite, 'widget-site']) {
+    const form = await fetch(`${app.url}${modalRoot}/${segment}/?${formQuery}`, { headers: editor(app) });
+    assert.equal(form.status, 200, segment);
+    assert.match(await form.text(), /value="Sample widget"/, segment);
+    const shell = await fetch(`${app.url}${modalRoot}/${segment}/`, { headers: editor(app) });
+    assert.equal(shell.status, 200, segment);
+    assert.match(await shell.text(), /id="content-container"/, segment);
+    assert.equal((await fetch(`${app.url}${modalRoot}/${segment}/`)).status, 404, 'anonymous shell stays refused');
+  }
+  assert.equal((await fetch(`${app.url}${modalRoot}/?${formQuery}`, { headers: editor(app) })).status, 404);
+  const denied = await fetch(`${app.url}${otherSite}?${formQuery}`, { headers: signInHeaders(app, 'visitor') });
+  assert.doesNotMatch(await denied.text(), /Sample widget/, 'record permissions still apply');
+});

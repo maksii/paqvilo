@@ -9,6 +9,7 @@ import {
   zonedInstant,
 } from './flow-runtime.mjs';
 import { flowRunsOf } from './flow-runs.mjs';
+import { dataverseConnectorRow } from './connector-runtime.mjs';
 import { compileODataPredicate, parseODataExpression } from './odata-query.mjs';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import { committedJobs, detached, jobOrigin, jobParent, liveJob, stageCommittedJobs } from './committed-work.mjs';
@@ -451,8 +452,9 @@ export function createFlowTriggerRunner({
               if (trigger.filter && !triggerFilterMatches(trigger, event, store, profile, mapping))
                 return skipped('FilterExpression');
               requireExportedFlowMode(item);
+              // The trigger body is the connector's Web API row (_<lookup>_value with annotations, choice integers).
               const input = {
-                  ...structuredClone(event.row),
+                  ...dataverseConnectorRow(store, event.entity, structuredClone(event.row)),
                   SdkMessage: { create: 'Create', update: 'Update', delete: 'Delete' }[event.operation],
                 },
                 answer = await runTrackedFlow({

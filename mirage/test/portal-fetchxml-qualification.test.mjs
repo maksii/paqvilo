@@ -301,9 +301,10 @@ async function expectDraftIds(site, variant, expected) {
   );
 }
 
-test('qualified portal FetchXML text inequality includes only an explicit admitted null and a different text', async (t) => {
+// Dataverse has no unset state: a column a row never received is null, as one nulled explicitly (missingId).
+test('qualified portal FetchXML text inequality includes an admitted null, stored or never set, and a different text', async (t) => {
   const site = await draftSite(t, { ...nativeClassic, ...nullableText });
-  await verifyBoundaries(site, [nullTextId, distinctId]);
+  await verifyBoundaries(site, [nullTextId, distinctId, missingId]);
   const { store } = site.sim;
   assert.deepEqual(store.fetchXml(draftQueries.text, site.signed.identity).entities, [{ x_itemid: distinctId }]);
   assert.deepEqual(store.fetchXml(draftQueries.text, site.signed.identity, { portalRequest: true }).entities, [
@@ -347,7 +348,7 @@ test('the native scalar OData adapter retains its own text inequality when porta
     ...nullableText,
     odataPermissionQueryPipeline: 'native-classic',
   });
-  await expectDraftIds(site, 'text', [nullTextId, distinctId]);
+  await expectDraftIds(site, 'text', [nullTextId, distinctId, missingId]);
   const params = new URLSearchParams({ $select: 'x_itemid', $filter: `x_name ne '${marker}'` });
   const response = await site.request(`/_api/x_items?${params}`);
   assert.equal(response.status, 200);

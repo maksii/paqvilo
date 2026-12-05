@@ -50,6 +50,7 @@ import {
   BUSINESS_ENTITY_IMAGE,
   PRIMARY_NAME_IMAGE,
   imageAttributes,
+  isPrivateRowColumn,
   primaryNameAttributes,
   primaryNameSide,
   stageImageSet,
@@ -972,6 +973,7 @@ const storedRowById = (store, mapping, id, partitionId) => {
     return { $type: 'EntityReference', logicalName, id, name: columns.target && !namedTarget ? null : name };
   };
   for (const [key, value] of Object.entries(row ?? {})) {
+    if (isPrivateRowColumn(key)) continue;
     if (!columns.allColumns && !(columns.columns ?? []).includes(key)) continue;
     // Native plug-in entities carry the row version only as Entity.RowVersion: all-column and Target/image projections
     // omit the versionnumber attribute; an explicit ColumnSet that names it keeps it.
@@ -1450,6 +1452,7 @@ function dispatchSdkCallCore({
   sdkFromSandbox = false,
   invokingUserId,
   initiatingUserId,
+  run = null,
 }) {
   // IOrganizationServiceFactory.CreateOrganizationService (Learn): null is the organization's SYSTEM user, Guid.Empty the
   // step's executing user (context.UserId), any other id that system user. With an organization the calls are authorized by
@@ -1491,10 +1494,86 @@ function dispatchSdkCallCore({
   const previousExecutionUser = store.pluginExecutionUserId;
   store.pluginExecutionUserId = selected.userId;
   try {
+    // A JavaScript handler's service (pluginHandlerServices) runs its plain-record call with the selected profile.
+    if (run) return run(selected);
     return dispatchSdkCallAuthorized({ store, profile: selected, message, diagnostic, sdkFromSandbox });
   } finally {
     store.pluginExecutionUserId = previousExecutionUser;
   }
+}
+/** The organization service of a trusted JavaScript plug-in handler (exported-plugins.mjs): IOrganizationServiceFactory
+ * semantics over plain records. `organizationService(userId)` runs as that system user, `null` as SYSTEM, and with no
+ * argument as the step's UserId (Guid.Empty); `service` is the latter. Each call is one SDK request of the step, as a CLR
+ * plug-in's call is (dispatchSdkCall): the user's security roles authorize it, it runs the record pipeline (rules,
+ * synchronous steps, asynchronous jobs at the next depth) and, in a synchronous step, the caller's transaction. Values
+ * are store records (a lookup is `{ id, logical_name }`). The service needs an organization (its security model) and
+ * refuses calls once the handler has returned (`active()` false). */
+export function pluginHandlerServices({ store, invokingUserId, initiatingUserId, diagnostic, active }) {
+  const factory = (requested) => {
+    const userId = requested === undefined ? '00000000-0000-0000-0000-000000000000' : requested;
+    const call = (method, entity, id, work) => {
+      if (!active())
+        fail(
+          'The plug-in handler has returned; its organization service is closed.',
+          'LocalPluginExecutionExpired',
+          409,
+        );
+      if (!organizationApiOf(store)?.principals)
+        fail(
+          'A plug-in handler organization service needs an organization security model.',
+          'LocalPluginSdkUnsupported',
+          501,
+        );
+      const profile = {
+        userId: invokingUserId ?? '00000000-0000-0000-0000-000000000000',
+        evidence: 'Trusted pack plug-in handler',
+        grants: [],
+      };
+      return dispatchSdkCall({
+        store,
+        profile,
+        diagnostic,
+        sdkFromSandbox: true,
+        invokingUserId,
+        initiatingUserId,
+        message: { method, userId, arguments: [entity, id] },
+        run: (selected) => {
+          // Only a Dataverse user (or SYSTEM) runs a handler's call; no project grant stands in for a missing user.
+          if (!selected.dataverseSecurity)
+            throw new DataError(
+              `systemuser With Id = ${selected.userId} Does Not Exist: the plug-in handler's run-as user is not a system user of this organization (a portal visitor's contact when the site has no host application user). Use organizationService(null) for SYSTEM or organizationService(<systemuserid>).`,
+              404,
+              'NotFound',
+              { innerCode: '0x80040217' },
+            );
+          if (store.pluginReadOnly && !['Retrieve', 'RetrieveMultiple'].includes(method)) store.openReadLane();
+          return work(
+            localOrganizationService(store, selected, undefined, {
+              diagnostic,
+              requestOptions: { sdkFromSandbox: true },
+            }),
+          );
+        },
+      });
+    };
+    const idOf = (service, entity, row) => row[service.mapping(entity).idColumn];
+    return {
+      create: (entity, values) =>
+        call('Create', entity, undefined, (service) => idOf(service, entity, service.create(entity, values ?? {}))),
+      update: (entity, id, values) =>
+        void call('Update', entity, id, (service) => service.update(entity, id, values ?? {})),
+      remove: (entity, id) => void call('Delete', entity, id, (service) => service.remove(entity, id)),
+      retrieve: (entity, id) => call('Retrieve', entity, id, (service) => service.get(entity, id)),
+      fetch: (xml) =>
+        call(
+          'RetrieveMultiple',
+          String(/<entity\s[^>]*name=["'](\w+)["']/i.exec(xml)?.[1] ?? ''),
+          undefined,
+          (service) => cloneStateData(service.fetch(xml).entities ?? []),
+        ),
+    };
+  };
+  return { organizationService: factory, service: factory() };
 }
 const SDK_BYPASS_PARAMETERS = [
   'BypassCustomPluginExecution',

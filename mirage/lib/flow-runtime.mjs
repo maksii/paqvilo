@@ -1,5 +1,6 @@
 import { DataError } from './data-error.mjs';
 import { randomUUID, createHash } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import {
   createConnectorRuntime,
@@ -32,6 +33,20 @@ import {
   divideNumeric,
   exactNumeric,
 } from './exact-numeric.mjs';
+const EMPTY_VARIABLE_VALUES = Object.freeze({
+  integer: () => 0,
+  float: () => 0,
+  boolean: () => false,
+  string: () => '',
+  array: () => [],
+  object: () => ({}),
+});
+const connectorAction = (action) => action?.type === 'OpenApiConnection' || action?.type === 'OpenApiConnectionWebhook';
+const withoutAuthentication = (inputs) => {
+  if (!inputs || typeof inputs !== 'object' || !Object.hasOwn(inputs, 'authentication')) return inputs;
+  const { authentication, ...rest } = inputs; // NOSONAR: authentication is dropped on purpose
+  return rest;
+};
 const own = (o, k) => o != null && Object.hasOwn(o, k),
   clone = (v) => (v === undefined ? null : structuredClone(v));
 const fail = (message, status = 501, code = 'LocalFlowUnsupported') => {
@@ -115,6 +130,34 @@ const foreachConcurrencyOk = (value) =>
   Number.isInteger(value.concurrency.repetitions) &&
   value.concurrency.repetitions >= 1 &&
   value.concurrency.repetitions <= 50;
+// A static result that is Disabled has no effect on the run: the action runs normally. Enabled static results (mocked
+// outputs) are not approximated.
+const disabledStaticResult = (value) =>
+  Boolean(value) &&
+  typeof value === 'object' &&
+  Object.keys(value).every((k) => ['staticResultOptions', 'name'].includes(k)) &&
+  value.staticResultOptions === 'Disabled' &&
+  typeof value.name === 'string';
+// An action's runtimeConfiguration without its Disabled staticResult; null when nothing else is left.
+const withoutDisabledStaticResult = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !disabledStaticResult(value.staticResult))
+    return value;
+  const { staticResult: _, ...rest } = value;
+  return Object.keys(rest).length ? rest : null;
+};
+// A Dataverse row trigger's runtimeConfiguration.concurrency.runs (1-100,
+// https://learn.microsoft.com/azure/logic-apps/logic-apps-limits-and-config#looping-debatching-limits): committed-event
+// runs are durable jobs run one at a time, which satisfies any such limit.
+const triggerConcurrencyOk = (value) =>
+  Boolean(value) &&
+  typeof value === 'object' &&
+  Object.keys(value).length === 1 &&
+  value.concurrency &&
+  typeof value.concurrency === 'object' &&
+  Object.keys(value.concurrency).length === 1 &&
+  Number.isInteger(value.concurrency.runs) &&
+  value.concurrency.runs >= 1 &&
+  value.concurrency.runs <= 100;
 // operationOptions an action may carry locally: Sequential on a Foreach, DisableAsyncPattern on an HTTP or connector action
 // (https://learn.microsoft.com/azure/logic-apps/logic-apps-workflow-actions-triggers#operation-options).
 const operationOptionsOk = (action, connector) =>
@@ -511,7 +554,8 @@ export function inspectFlowTrigger(definition, { connectors } = {}) {
       (key) =>
         own(trigger, key) &&
         !(key === 'recurrence' && ownRecurrence) &&
-        !(key === 'operationOptions' && schemaValidationOption(trigger)),
+        !(key === 'operationOptions' && schemaValidationOption(trigger)) &&
+        !(key === 'runtimeConfiguration' && dataverse && triggerConcurrencyOk(trigger.runtimeConfiguration)),
     )
     .map((key) => 'Unsupported source trigger setting: ' + key);
   settingErrors.push(...inspectTriggerConditions(trigger));
@@ -893,13 +937,15 @@ export function inspectFlowDefinition(
     if (action.type === 'Response' && inLoop) errors.push('Response is not allowed within a loop: ' + key);
   };
   const inspectActionSettings = (action, key, connector, dataverse) => {
+    const configuration = withoutDisabledStaticResult(action.runtimeConfiguration);
     for (const setting of ['runtimeConfiguration', 'retryPolicy', 'operationOptions', 'limit', 'staticResults'])
       if (
         own(action, setting) &&
         !(
           setting === 'runtimeConfiguration' &&
-          ((connector && runtimeConfigurationOk(action.runtimeConfiguration, dataverse)) ||
-            (action.type === 'Foreach' && foreachConcurrencyOk(action.runtimeConfiguration)))
+          (configuration === null ||
+            (connector && runtimeConfigurationOk(configuration, dataverse)) ||
+            (action.type === 'Foreach' && foreachConcurrencyOk(configuration)))
         ) &&
         !(setting === 'operationOptions' && operationOptionsOk(action, connector)) &&
         !(setting === 'limit' && action.type === 'Until')
@@ -1825,9 +1871,148 @@ function evaluate(node, state) {
       return evaluateCollectionFunction(n, a, node);
     case 'createarray':
       return a;
+    case 'base64tostring':
+    case 'decodebase64':
+    case 'decodeuricomponent':
+      return evaluateDecode(n, a[0], node.name);
+    case 'union':
+      return evaluateUnion(a);
+    case 'workflow':
+      return evaluateWorkflow(state);
+    case 'result':
+      return evaluateScopeResult(a[0], state);
     default:
       unsupportedFunction(node.name);
   }
+}
+// base64ToString (decodeBase64 is its deprecated name): the UTF-8 text of base64 (whitespace ignored, padded to a multiple
+// of 4 characters, as .NET Convert.FromBase64String). decodeUriComponent: JavaScript decodeURIComponent.
+const BASE64 = /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/;
+function evaluateDecode(n, text, name) {
+  if (typeof text !== 'string') fail(name + '() requires a string.', 400, 'LocalFlowExpression');
+  if (n === 'decodeuricomponent') {
+    try {
+      return decodeURIComponent(text);
+    } catch {
+      return fail('decodeUriComponent() requires valid escape sequences.', 400, 'LocalFlowExpression');
+    }
+  }
+  const compact = text.replace(/\s+/g, '');
+  if (!BASE64.test(compact)) fail(name + '() requires a valid base64 string.', 400, 'LocalFlowExpression');
+  return Buffer.from(compact, 'base64').toString('utf8');
+}
+// Equality of two JSON values for union(): same type and the same members, exact numbers compared by value.
+function sameJsonValue(a, b) {
+  const numeric = (v) => isExactNumeric(v) || typeof v === 'number';
+  if (numeric(a) || numeric(b)) return numeric(a) && numeric(b) && compareNumeric(a, b) === 0;
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ak = Object.keys(a),
+    bk = Object.keys(b);
+  return ak.length === bk.length && ak.every((k) => own(b, k) && sameJsonValue(a[k], b[k]));
+}
+// union(): arrays answer every distinct item in order of first appearance; objects merge, a later property winning.
+function evaluateUnion(collections) {
+  if (collections.every(Array.isArray)) {
+    const items = [];
+    for (const item of collections.flat()) if (!items.some((kept) => sameJsonValue(kept, item))) items.push(item);
+    return items;
+  }
+  if (collections.every((c) => c && typeof c === 'object' && !Array.isArray(c) && !isExactNumeric(c))) {
+    const merged = {};
+    for (const collection of collections)
+      for (const [key, item] of Object.entries(collection)) {
+        if (unsafe(key)) fail('Unsafe flow property.');
+        merged[key] = item;
+      }
+    return merged;
+  }
+  return fail('union() requires arrays or objects, not both.', 400, 'LocalFlowExpression');
+}
+// workflow(): the run's flow (state.flow, set by executeFlowDefinition) in the documented shape. name is the flow's process id
+// and run.name the tracked run's id; flowDisplayName and environmentName are its Power Automate tags. id, type, location and
+// run.id/type are local values in the Logic Apps shape.
+function evaluateWorkflow(state) {
+  const flow = state.flow;
+  if (!flow) fail('workflow() is available only while a flow runs.', 400, 'LocalFlowExpression');
+  const id = '/workflows/' + (flow.name ?? '');
+  return {
+    id,
+    name: flow.name,
+    type: 'Microsoft.Logic/workflows',
+    location: 'local',
+    run: {
+      id: flow.runId ? id + '/runs/' + flow.runId : null,
+      name: flow.runId,
+      type: 'Microsoft.Logic/workflows/runs',
+    },
+    tags: { flowDisplayName: flow.displayName, environmentName: flow.environmentName },
+  };
+}
+// The run's flow for workflow() and result(): context.flow { processId, name } of a tracked run (runTrackedFlow), its run id,
+// the local environment id (store.state.dataverse.environmentId, else 'local'), the correlation id as client tracking id,
+// every Scope/Foreach/Until by name, and the action timings only when the definition calls result().
+function flowIdentity(definition, context, store, correlationId) {
+  const scopes = new Map();
+  const walk = (map) => {
+    for (const [name, action] of Object.entries(map ?? {})) {
+      if (!action || typeof action !== 'object') continue;
+      if (['Scope', 'Foreach', 'Until'].includes(action.type)) scopes.set(name, action);
+      walk(action.actions);
+      walk(action.else?.actions);
+      walk(action.default?.actions);
+      for (const branch of Object.values(action.cases ?? {})) walk(branch?.actions);
+    }
+  };
+  walk(definition?.actions);
+  return {
+    name: canonicalId(context.flow?.processId) || null,
+    displayName: context.flow?.name ?? null,
+    runId: context.runId ?? null,
+    environmentName: store?.state?.dataverse?.environmentId ?? 'local',
+    clientTrackingId: correlationId,
+    scopes,
+    timings: /\bresult\s*\(/i.test(JSON.stringify(definition?.actions ?? {})) ? new WeakMap() : null,
+  };
+}
+// The code of one action result: its error code, the reason phrase of its statusCode, or OK / ActionSkipped.
+function resultCode(entry) {
+  const error = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null);
+  if (error?.code) return error.code;
+  if (Number.isInteger(entry.outputs?.statusCode) && STATUS_CODES[entry.outputs.statusCode])
+    return STATUS_CODES[entry.outputs.statusCode].replace(/[^A-Za-z]/g, '');
+  if (entry.status === 'Skipped') return 'ActionSkipped';
+  return entry.status === 'Succeeded' ? 'OK' : entry.status;
+}
+// result(scope): the results of the actions directly inside a completed Scope of the run, in definition order, each
+// { name, outputs?, startTime, endTime, status, code, clientTrackingId, error? }. Inputs are not kept locally, and a
+// secureData action reports no outputs. A loop's result() (one entry per iteration) is not approximated.
+function evaluateScopeResult(name, state) {
+  const flow = state.flow,
+    scope = typeof name === 'string' && !unsafe(name) ? flow?.scopes.get(name) : null;
+  if (!scope) fail('result() requires the name of a scope action of this flow.', 400, 'LocalFlowExpression');
+  if (scope.type !== 'Scope') fail('result() of a ' + scope.type + ' action is not approximated locally.');
+  if (!hasResult(state.results, name) || ['Running', 'Waiting'].includes(state.results[name].status))
+    fail('result() requires a completed scope.', 400, 'LocalFlowExpression');
+  return Object.entries(scope.actions ?? {})
+    .filter(([child]) => hasResult(state.results, child))
+    .map(([child, action]) => {
+      const entry = state.results[child],
+        times = flow.timings.get(entry) ?? {},
+        error = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null);
+      return {
+        name: child,
+        ...(action.runtimeConfiguration?.secureData?.properties?.includes('outputs')
+          ? {}
+          : { outputs: clone(entry.outputs) }),
+        startTime: times.startTime ?? null,
+        endTime: times.endTime ?? null,
+        status: entry.status,
+        code: resultCode(entry),
+        clientTrackingId: flow.clientTrackingId,
+        ...(error ? { error: clone(error) } : {}),
+      };
+    });
 }
 function flowInterpolationEnd(value, start) {
   let end = start + 2,
@@ -2155,6 +2340,7 @@ export function executeFlowDefinition({
   if (serviceProfile) validateServiceProfile(serviceProfile);
   const runtime = connectors ?? createConnectorRuntime({ store }),
     correlationId = context.correlationId ?? randomUUID();
+  state.flow = flowIdentity(definition, context, store, correlationId);
   let budget = 0,
     response,
     terminated = false,
@@ -2321,14 +2507,30 @@ export function executeFlowDefinition({
     );
   };
   // An action result is recorded in its frame and, for the run's actions output, in the run's results (the last iteration's).
-  const record = (frame, name, result, local) => {
+  // With result() in the definition every action result keeps its start and end time (state.flow.timings). A tracked run
+  // keeps them on its volatile tape, so an action that a resume runs again reports the times of its first run.
+  const stamp = (at, kind) => {
+    const key = `${at}|${kind}|0`,
+      fresh = () => Math.trunc(runClock());
+    let ms;
+    if (!volatileTape) ms = fresh();
+    else ms = Object.hasOwn(volatileTape, key) ? volatileTape[key] : (volatileTape[key] = fresh());
+    return new Date(ms).toISOString().replace(/Z$/, '0000Z');
+  };
+  const timed = (result, at, startTime) => {
+    if (state.flow.timings && at !== undefined)
+      state.flow.timings.set(result, { startTime: startTime ?? stamp(at, 'started'), endTime: stamp(at, 'ended') });
+    return result;
+  };
+  const record = (frame, name, result, local, at, startTime) => {
+    timed(result, at, startTime);
     if (local) local[name] = result;
     frame.results[name] = result;
     if (frame.results !== state.results) state.results[name] = result;
   };
   const skip = (map, prefix, frame) => {
     for (const [name, action] of Object.entries(map ?? {})) {
-      record(frame, name, { status: 'Skipped', outputs: {} });
+      record(frame, name, { status: 'Skipped', outputs: {} }, undefined, atOf(prefix + name, frame));
       trace(prefix + name, action, 'Skipped');
       skip(action.actions, prefix + name + '/', frame);
       skip(action.else?.actions, prefix + name + '/else/', frame);
@@ -2383,8 +2585,21 @@ export function executeFlowDefinition({
       trace(key + '/' + name, child, frame.results[name].status, undefined, span);
     }
   };
-  /* NOSONAR */ const finishStep = ({ name, key, at, action, frame, ctl, span, outputs, status, error, called }) => {
-    record(frame, name, { status, outputs, ...actionError(called, error) }, ctl.local);
+  /* NOSONAR */ const finishStep = ({
+    name,
+    key,
+    at,
+    action,
+    frame,
+    ctl,
+    span,
+    outputs,
+    status,
+    error,
+    called,
+    started,
+  }) => {
+    record(frame, name, { status, outputs, ...actionError(called, error) }, ctl.local, at, started);
     trace(key, action, status, error, span);
     if (['Failed', 'TimedOut'].includes(status) && !failedAction?.action.startsWith(key + '/'))
       failedAction = {
@@ -2428,7 +2643,7 @@ export function executeFlowDefinition({
       fail('Local flow execution limit exceeded.', 504, 'LocalFlowTimeout');
     const statuses = action.runAfter ?? {};
     if (Object.entries(statuses).some(([dep, allowed]) => !allowed.includes(ctl.local[dep]?.status))) {
-      record(frame, name, { status: 'Skipped', outputs: {} }, ctl.local);
+      record(frame, name, { status: 'Skipped', outputs: {} }, ctl.local, atOf(key, frame));
       trace(key, action, 'Skipped');
       skip(action.actions, key + '/', frame);
       skip(action.else?.actions, key + '/else/', frame);
@@ -2441,14 +2656,17 @@ export function executeFlowDefinition({
       ctl.held.add(name);
       return;
     }
-    const at = atOf(key, frame);
+    const at = atOf(key, frame),
+      started = state.flow.timings ? stamp(at, 'started') : undefined;
     const override = own(replayed, at)
       ? { mode: 'mock', status: replayed[at].status, outputs: replayed[at].outputs }
       : steps[key];
     // The action's resolved inputs, once: the span's full-level input and the Compose/provider cases share them.
     let resolvedInputs;
     const inputsOf = () => {
-      resolvedInputs ??= [resolve(action.inputs)];
+      // A connector action's `authentication` names the connection's key (`@parameters('$authentication')`, or a child
+      // flow's `X-MS-APIM-Tokens` trigger header); the local connection supplies identity, so it is not evaluated.
+      resolvedInputs ??= [resolve(connectorAction(action) ? withoutAuthentication(action.inputs) : action.inputs)];
       return resolvedInputs[0];
     };
     const span =
@@ -2509,7 +2727,10 @@ export function executeFlowDefinition({
               if (!['integer', 'float', 'boolean', 'string', 'array', 'object'].includes(v.type))
                 fail('Unsupported variable type.');
               state.variables[v.name] = { type: v.type, value: null };
-              variable(v.name, resolve(v.value));
+              // An empty Value box is left out of the definition: the variable starts as the type's empty value
+              // (assumed from flows that append to, or take length() of, such an array; not captured).
+              if (own(v, 'value')) variable(v.name, resolve(v.value));
+              else state.variables[v.name].value = EMPTY_VARIABLE_VALUES[v.type]();
             }
             break;
           case 'SetVariable':
@@ -2729,7 +2950,7 @@ export function executeFlowDefinition({
       else status = 'Failed';
       outputs = { error: { code: cause.code ?? 'LocalFlowError', message: cause.message } };
     }
-    finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, called });
+    finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, called, started });
   };
   // The branch scheduler. Every action whose runAfter dependencies have all settled starts at once (concurrent branches run
   // together; a provider call that answers asynchronously leaves its sibling branches running) and a join waits for every
@@ -3248,7 +3469,11 @@ function restoreTrackedFlowRun(resumed, { resume, sealed, args, processId, name,
       sealed ||= flowSealed(args.definition, flowParameters(args.definition, args.store));
     trace.span = flowRunSpan(args.store, { processId, name, trigger, depth, input: args.input, sealed, target });
     trace.sealed = sealed;
-    return wrap(() => within(args.store, trace.span, () => executeFlowDefinition({ ...args, sealed })));
+    return wrap(() =>
+      within(args.store, trace.span, () =>
+        executeFlowDefinition({ ...args, sealed, context: { ...args.context, flow: { processId, name } } }),
+      ),
+    );
   }
   const definitionHash = flowDefinitionHash(args.definition);
   let runId,
@@ -3351,6 +3576,7 @@ function restoreTrackedFlowRun(resumed, { resume, sealed, args, processId, name,
           },
           context: {
             ...args.context,
+            flow: { processId, name },
             ...(background ? { background } : {}),
             // A Power Pages request that stopped waiting for this run (flow-runs.mjs closeResponse) fails its Response action.
             ...(typeof runs.responseClosed === 'function' ? { responseClosed: () => runs.responseClosed(runId) } : {}),

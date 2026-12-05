@@ -10,6 +10,7 @@ import { DataError } from './data.mjs';
 import { activityTables } from './portal-timeline.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { portalField } from './importer.mjs';
+import { formMetadataApplies } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
 import {
   schemaFromFormXml,
@@ -2041,6 +2042,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const formMetadata = (portal.records ?? []).filter(
     (row) =>
       ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&
+      formMetadataApplies(row) &&
       (canonical(portalField(row, 'entityform')) === canonical(definition.id) ||
         (schema.stepId && canonical(portalField(row, 'webformstep')) === canonical(schema.stepId))),
   );
@@ -2616,6 +2618,32 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
               : { objectid: { id: savedId, logical_name: schema.entity } }),
           }),
         });
+    }
+  }
+  // An update writes only the posted columns whose value differs from the stored one: an unchanged column is not in the
+  // Update Target, so a step filtered on it does not run. Hosted (2026-12-05): an edit form posting an unchanged lookup
+  // saved although a PreOperation Update step filtered on that lookup rejects every Target carrying it. Only a set,
+  // unchanged lookup is evidenced: every other column (text, numbers, money, dates, Booleans, choices) and an empty
+  // lookup stay in the Target, so a currency column's base value is computed and a never-stored column posted empty is
+  // written null. On-save values are always written.
+  if (!create) {
+    const comparable = (value) => {
+      const raw = String(scalar(value));
+      return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(raw) ? canonical(raw) : raw;
+    };
+    const lookupColumns = new Set(
+      effectiveFields.filter((field) => field.type === 'lookup').map((field) => canonical(field.name)),
+    );
+    for (const key of Object.keys(values)) {
+      const relation = key.endsWith('@odata.bind') ? mapping.relationships?.[key.slice(0, -11)] : null,
+        column = canonical(relation?.from ?? key);
+      if (assigned.has(column) || !Object.hasOwn(changed, column)) continue;
+      if (relation?.many !== false && !lookupColumns.has(column)) continue;
+      const stored = current[column],
+        posted = changed[column];
+      // An empty lookup (stored or posted) is always written: only an unchanged set reference was observed.
+      if (!empty(scalar(stored)) && !empty(scalar(posted)) && comparable(stored) === comparable(posted))
+        delete values[key];
     }
   }
   // The record, its reference associations and its notes are written as one unit: a failure

@@ -157,12 +157,41 @@ takes its marks from the locale data (uncaptured).
 - **Rich text columns.** A rich text column renders the rich text editor only when its attribute metadata sets
   Control Style to Code Component; with the editor bound in FormXml alone it renders and posts the plain textarea of
   its column, with the column's maximum length, as on the hosted site, and shell capture asks for no editor assets for
-  it. A Web API update stores rich text markup as sent. Two differences from the hosted site are deliberate:
+  it. A Web API update stores rich text markup as sent. Differences from the hosted site:
   - With the code component style the hosted portal hosts `MscrmControls.RichTextEditorV2.RichTextEditorControlV2`
     from `/_pcfwebresource`. That bundle is platform code that no export carries, so Mirage renders its local editor
     in its place (native CKEditor when captured, otherwise the compatibility editor) and reports
     `RICHTEXT_HOSTED_V2_CONTROL`. The compatibility toolbar wraps within the form control and shows a focus outline
     for each formatting button during keyboard navigation.
+  - The compatibility editor renders the hosted control's structure (hosted form captures): inside
+    `PcfControl_<hex>`, `<column>_Container`, `<column>_ControlView`, `td.fullPageEditorContainer` and
+    `iframe.fullPageContentEditorFrame`, whose document holds the toolbar (`.cke`, `.cke_top`) and `iframe.cke_wysiwyg_frame` with the editable
+    `body.cke_editable`. Both documents are written from the page (no `src`, no `srcdoc`, no sandbox), so portal scripts
+    that reach the editing body through the frames, readiness checks that read the first frame's text, and Lense (which
+    then names the chrome and body as the host column) work unchanged. What stays local: the toolbar is Mirage's
+    five formatting commands plus Image, not CKEditor's; the hosted frame's `src` and its scripts were not captured.
+  - The hidden input holds the HTML as one JSON string (an empty column: `""`). With
+    `observed.richTextEmptyValue: absent` (with evidence) an empty column renders the input without a `value` and posts
+    it empty, as one hosted capture showed. Every line sits in a block: text or
+    inline markup beside a block becomes a paragraph, so the value always starts with a tag, as the hosted editor's
+    does. The hosted value wraps the HTML in `<div data-wrapper="true" style=...>` (live note only; the style text was
+    not captured), which Mirage does not add.
+  - When the editor is ready it dispatches `rteEditorReady` on `window.top` with `detail.parentEntity` naming
+    `typeName` (table) and `fieldName` (column), as Learn documents for the control; this event was not observed on a
+    hosted portal page.
+  - Image: when the configuration does not set `disableImages` and the site enables `Webapi/<table>/enabled` for the
+    configuration's `imageEntity` (default `msdyn_richtextfiles`, `msdyn_imageblob`, `msdyn_parentid`), the toolbar
+    has Image. It sends the sequence the Power Pages rich text editor tutorial describes (no hosted capture of it):
+    `POST /_api/msdyn_richtextfiles` with
+    `msdyn_parententityname`, `msdyn_parententity_fieldname` and the parent row id, `PUT` of the raw bytes to
+    `/_api/msdyn_richtextfiles(<id>)/msdyn_imageblob`, then inserts
+    `<img src="/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value?size=full">`. The portal origin
+    answers that `/api/data` image read (only that path, GET/HEAD) as the `/_api` read, with the same table
+    permissions; the image column must store full images (`CanStoreFullImage`), else the read is empty (204). Without
+    the table in the Web API, or when the runtime's schema does not declare its image column (the standard table
+    catalogue does not carry `msdyn_richtextfile` columns; a project declares them), there is no Image command. On a
+    form that creates its row Image is disabled ("Save the record to insert images."), which was not observed hosted. Drag and drop and paste of image files are not modelled;
+    pasted markup is sanitized.
   - The hosted control reads `/api/data/v9.1/EntityDefinitions(...)` from the page and gets 403 with an empty body.
     Mirage answers the same status from its apps-origin gate, whose body is its JSON refusal (`AppsOriginRequired`);
     that gate is a security boundary of the local runtime and keeps its body.
@@ -289,6 +318,10 @@ takes its marks from the locale data (uncaptured).
   lists only other columns.
 - A lookup dialog restores the current selection only when both record ID and table match a row of the authorized grid
   query. Selecting a row updates the control; the record changes only after a successful save.
+- A view cell with `disableSorting="1"` cannot sort: its grid header is not a sort link and the grid services ignore an
+  order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (two hosted
+  basic-form subgrids did) sets `observed.gridDisableSorting: ignored` with evidence; those headers then sort through
+  the grid service like any other column.
 - Native subgrid quick-find visibility follows the exported FormXml flag. Native PCF fields need explicit portal
   attribute enablement and a desktop binding. Standard dataset controls can use qualified list and subgrid view
   bindings. See [code components](code-components.md) for supported bindings and fallback.
@@ -301,6 +334,9 @@ takes its marks from the locale data (uncaptured).
   the host's controls. A non-empty `pageid` still requires access to the exported page and uses the exact lowercase key.
   When `observed.requestValidation` is `aspnet-query`, GET query values are validated before rendering the shell.
   URLs that supply a form continue through the usual exported Basic Form lookup and permission checks.
+  By default a website segment other than the exported or all-zero ID answers 404.
+  `observed.modalFormWebsite: any-segment` (with evidence) accepts any segment value for forms and the shell, as a
+  hosted site did; the route without a segment still answers 404.
 - Modal and quick-view documents hold the browser's `load` event with a pending image until jQuery's ready promise and
   one more macrotask (DOMContentLoaded without jQuery); a throwing ready callback does not block others. A marker script
   at the end of the body requests the image once every parser-blocking script before it has arrived and run, so

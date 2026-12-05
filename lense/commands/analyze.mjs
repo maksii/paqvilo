@@ -69,16 +69,25 @@ function shownLabel(labelRoots, label) {
 const fileText = (labelRoots) => (label) => displayPath(shownLabel(labelRoots, label));
 
 // Prints each skipped file once per reason, however many coverage entries name it.
-function skipReporter(shown) {
+// A ceiling already at its maximum cannot be raised further; a package past it, or past the archive reader's own
+// ceiling, is analysed from its unpacked sources.
+function skipHint(skip, limits = {}) {
+  if (skip.reason === 'archive-reader-limit') return ' (past the package reader ceiling; supply unpacked sources)';
+  const ceiling = LIMIT_REASONS[skip.reason];
+  if (!ceiling) return '';
+  const maximum = ANALYSIS_LIMIT_MAXIMUMS[ceiling];
+  if (limits[ceiling] >= maximum)
+    return ` (the ${ceiling} ceiling is at its maximum ${maximum}; supply unpacked or smaller sources)`;
+  return ` (the ${ceiling} ceiling; raise it with --analysis-limit ${ceiling}=<n> up to ${maximum}, or sites.<id>.analysis.limits)`;
+}
+
+function skipReporter(shown, limits) {
   const reported = new Set();
   return (skip) => {
     const key = JSON.stringify([skip.file, skip.reason]);
     if (reported.has(key)) return;
     reported.add(key);
-    const ceiling = LIMIT_REASONS[skip.reason];
-    const raise = ceiling
-      ? ` (the ${ceiling} ceiling; raise it with --analysis-limit ${ceiling}=<n> up to ${ANALYSIS_LIMIT_MAXIMUMS[ceiling]}, or sites.<id>.analysis.limits)`
-      : '';
+    const raise = skipHint(skip, limits);
     console.log(`  SKIPPED: ${shown(skip.file)}: ${skip.reason}${raise}`);
   };
 }
@@ -110,7 +119,7 @@ export function printAnalysis(analysis, labelRoots) {
     );
   const shown = fileText(labelRoots);
   for (const finding of analysis.findings) printFinding(finding, shown);
-  const skipLine = skipReporter(shown);
+  const skipLine = skipReporter(shown, analysis.coverage.limits);
   for (const skip of analysis.coverage.skipped) skipLine(skip);
   if (analysis.coverage.findingsTruncated) console.log('  SKIPPED: finding limit reached; results are truncated.');
   for (const domain of analysis.coverage.domains) printDomain(domain, shown, skipLine);

@@ -368,6 +368,57 @@ test("named controls of the page's outer form change no answer and crash nothing
   }
 });
 
+// @test-kind contract: X-ray reads the exported forms of a report once per report, not once per element, so coverage of a large page against a large export stays linear; answers are unchanged
+test('coverage reads the exported forms once per report, and a native form control is still its form', async (t) => {
+  const rows = Array.from({ length: 200 }, (_, index) => `<p id="row-${index}">Row</p>`).join('');
+  const page = await xrayPage(t, basicForm(cell('sample_title')) + rows, report());
+  const result = await page.evaluate(
+    ({ form, others }) => {
+      const api = document.getElementById('paqvilo-xray').__px;
+      let reads = 0;
+      // The exported form index of a large Solution: every array method X-ray calls on it is counted.
+      const indexed = [...others.map((id) => ({ id, entity: 'sample_other', name: 'Invented ' + id })), form];
+      const forms = new Proxy(indexed, {
+        get(target, key, receiver) {
+          if (key === 'filter' || key === 'map' || key === Symbol.iterator) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      api.setReport({
+        page: { id: 'invented-page', name: 'Invented page' },
+        forms: [],
+        columns: [],
+        lists: [],
+        views: [],
+        codeComponents: [],
+        componentIndex: { forms, lists: [] },
+      });
+      api.identify(document.body);
+      const before = reads;
+      const coverage = api.coverage({ samples: 0 });
+      const view = api.identify(
+        document.getElementById('EntityFormControl_' + form.id.replaceAll('-', '') + '_EntityFormView'),
+      );
+      return {
+        readsDuringCoverage: reads - before,
+        total: coverage.total,
+        view: [
+          view.evidence.owner.status,
+          view.evidence.owner.component?.kind ?? null,
+          view.evidence.owner.component?.id ?? null,
+        ],
+      };
+    },
+    {
+      form: { id: FORM_ID, entity: 'sample_entry', name: 'Invented entry form' },
+      others: Array.from({ length: 50 }, (_, index) => `a1b2c3d4-0000-4000-8000-${String(index).padStart(12, '0')}`),
+    },
+  );
+  assert.ok(result.total > 200, JSON.stringify(result));
+  assert.equal(result.readsDuringCoverage, 0, 'the forms were read for the report already, not again per element');
+  assert.deepEqual(result.view.slice(0, 1), ['exact']);
+});
+
 // @test-kind contract: coverage reports an element whose identification threw as its own count instead of an unidentified one
 test('coverage counts an element whose identification threw as failed', async (t) => {
   const page = await xrayPage(t, '<p id="plain">Text</p><span id="breaks">Text</span>', report(), {}, () => {
@@ -507,4 +558,32 @@ test('markers no live portal writes name no candidate and break no table context
   const mirage = await identified(await xrayPage(t, html, report(), { mirageMode: true }), selectors);
   assert.ok(mirage[0].candidates.includes('candidate column:sample_entry:sample_note'));
   assert.equal(mirage[3].owner[0], 'conflicting');
+});
+
+// @test-kind contract: a quick-view frame's data-entityname is the platform's own attribute on both targets and names the framed form's table; a local page reads it as no second table of the form the frame stands in, so both targets give one answer
+test("a quick-view frame's table attribute is the framed table on a local page too: both targets give the same answer", async (t) => {
+  const frame =
+    '<td class="clearfix cell crmquickform-cell"><div class="info"></div><div class="control"><iframe src="about:blank" id="sample_card" class="quickform" data-path="/_portal/quickform/x" data-controlid="sample_card" data-formname="Invented card" data-lookup-element="sample_other" data-entityname="sample_contact"></iframe></div></td>';
+  const html = basicForm(cell('sample_title') + frame);
+  const contexts = (page) =>
+    page.evaluate(() =>
+      document
+        .getElementById('paqvilo-xray')
+        .__px.identify(document.querySelector('#sample_card'))
+        .evidence.facts.filter((fact) => fact.kind === 'api-page-context')
+        .map((fact) => fact.label),
+    );
+  const livePage = await xrayPage(t, html, report());
+  const miragePage = await xrayPage(t, html, report(), { mirageMode: true });
+  const live = await identified(livePage, ['#sample_card']);
+  const mirage = await identified(miragePage, ['#sample_card']);
+  assert.deepEqual(
+    await contexts(miragePage),
+    await contexts(livePage),
+    'no page-context disagreement on either target',
+  );
+  assert.notEqual(mirage[0].owner[0], 'conflicting');
+  assert.deepEqual(mirage[0].owner, live[0].owner);
+  assert.deepEqual(mirage[0].enclosing, live[0].enclosing);
+  assert.ok(mirage[0].enclosing.includes('exact basic-form:' + FORM_ID));
 });
