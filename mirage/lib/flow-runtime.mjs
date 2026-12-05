@@ -1960,8 +1960,7 @@ function evaluateWorkflow(state) {
   };
 }
 // The run's flow for workflow() and result(): context.flow { processId, name } of a tracked run (runTrackedFlow), the local
-// environment id (store.state.dataverse.environmentId, else 'local'), the correlation id as client tracking id, every
-// Scope/Foreach/Until by name, and the action timings only when the definition calls result(). name is the process id: a
+// environment id (store.state.dataverse.environmentId, else 'local'), every Scope/Foreach/Until by name, and the action timings only when the definition calls result(). name is the process id: a
 // Solution export carries no flow resource id. runId is the tracked run's id, else the correlation id, so every action of
 // one run reads the same value and two runs read different ones.
 function flowIdentity(definition, context, store, correlationId) {
@@ -1982,7 +1981,6 @@ function flowIdentity(definition, context, store, correlationId) {
     displayName: context.flow?.name ?? null,
     runId: context.runId ?? correlationId,
     environmentName: store?.state?.dataverse?.environmentId ?? 'local',
-    clientTrackingId: correlationId,
     scopes,
     timings: /\bresult\s*\(/i.test(JSON.stringify(definition?.actions ?? {})) ? new WeakMap() : null,
   };
@@ -2005,9 +2003,25 @@ function resultCode(entry) {
   if (entry.status === 'Skipped') return 'ActionSkipped';
   return entry.status === 'Succeeded' ? 'OK' : entry.status;
 }
+// The error of a result() entry that its runAfter skipped: the first dependency whose status the action does not accept.
+// An action skipped for another reason (its whole scope or branch was skipped) reports no error.
+function skippedResultError(name, action, results) {
+  const [dependency, accepted] =
+    Object.entries(action.runAfter ?? {}).find(
+      ([key, statuses]) => hasResult(results, key) && !statuses.includes(results[key].status),
+    ) ?? [];
+  if (!dependency) return null;
+  return {
+    code: 'ActionConditionFailed',
+    message: `The execution of template action '${name}' is skipped: the 'runAfter' condition for action '${dependency}' is not satisfied. Expected status values '${accepted.join(', ')}' and actual value '${results[dependency].status}'.`,
+  };
+}
 // result(scope): the results of the actions directly inside a completed Scope of the run, in definition order, each
-// { name, outputs?, startTime, endTime, status, code, clientTrackingId, error? }. Inputs are not kept locally, and a
-// secureData action reports no outputs. A loop's result() (one entry per iteration) is not approximated.
+// { name, outputs?, startTime, endTime, clientTrackingId, code, status, error? }. clientTrackingId is the run's id
+// (workflow().run.name). An action whose expression failed (LocalFlowExpression) reports code BadRequest and the error code
+// InvalidTemplate with the local message, and no outputs, as a hosted flow does; a skipped action reports no outputs either.
+// Inputs are not kept locally, and a secureData action reports no outputs. A loop's result() (one entry per iteration) is
+// not approximated.
 function evaluateScopeResult(name, state) {
   const flow = state.flow,
     scope = typeof name === 'string' && !unsafe(name) ? flow?.scopes.get(name) : null;
@@ -2020,17 +2034,20 @@ function evaluateScopeResult(name, state) {
     .map(([child, action]) => {
       const entry = state.results[child],
         times = flow.timings.get(entry) ?? {},
-        error = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null);
+        skipped = entry.status === 'Skipped',
+        failure = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null),
+        template = failure?.code === 'LocalFlowExpression',
+        local = skipped ? skippedResultError(child, action, state.results) : failure,
+        error = template ? { code: 'InvalidTemplate', message: failure.message } : local,
+        secure = action.runtimeConfiguration?.secureData?.properties?.includes('outputs');
       return {
         name: child,
-        ...(action.runtimeConfiguration?.secureData?.properties?.includes('outputs')
-          ? {}
-          : { outputs: clone(entry.outputs) }),
+        ...(secure || skipped || template ? {} : { outputs: clone(entry.outputs) }),
         startTime: times.startTime ?? null,
         endTime: times.endTime ?? null,
+        clientTrackingId: flow.runId,
+        code: template ? 'BadRequest' : resultCode(entry),
         status: entry.status,
-        code: resultCode(entry),
-        clientTrackingId: flow.clientTrackingId,
         ...(error ? { error: clone(error) } : {}),
       };
     });

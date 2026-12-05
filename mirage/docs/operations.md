@@ -282,9 +282,15 @@ The interpreter implements these functions, and refuses an argument count outsid
   `createdTime`, `lastModifiedTime`, `createdBy`, `triggerType`, `createdByUserId`) cannot be derived from the sources
   and are not set.
 - **`result(scope)`** answers the actions directly inside a completed `Scope`, in definition order, each with `name`,
-  `outputs`, `startTime`, `endTime`, `status`, `code`, `clientTrackingId` and, when it failed, `error`. `code` is the
-  error code, the status code's reason phrase (`OK`, `BadRequest`), `OK` or `ActionSkipped`; `clientTrackingId` is the
-  run's correlation id; inputs are not kept, and a `secureData` outputs action has no `outputs`. A tracked run keeps
+  `outputs`, `startTime`, `endTime`, `clientTrackingId`, `code`, `status` and, when it failed or was skipped, `error`.
+  `clientTrackingId` is the run's id (`workflow().run.name`). Measured on a hosted flow: a succeeded Compose has code
+  `OK`; an action whose expression failed has code `BadRequest`, the error code `InvalidTemplate` and no `outputs`
+  (the message is the local one); an action skipped by `runAfter` has code `ActionSkipped`, the error code
+  `ActionConditionFailed` with the platform's message for one accepted status (several are joined with `, `, which
+  is not measured) and no `outputs`. Other failures were not measured and keep the local shape: `code` is the error
+  code or the status code's reason phrase (`BadRequest`), with the local `error` and `outputs`; an action skipped
+  with its whole scope has no `error`. `inputs`, `trackingId`, `billableCount`, `failureCause` and
+  `error.messageTemplate` of a hosted entry are not set, and a `secureData` outputs action has no `outputs`. A tracked run keeps
   the times on its volatile tape, so a resume reports the first run's times. An unknown or unfinished scope fails
   `LocalFlowExpression`; `result()` of a `Foreach` or `Until` is not approximated (`LocalFlowUnsupported`).
 - **Syntax.** Interpolation keeps literal `@@{...}` escapes and exact numeric digits ([expression

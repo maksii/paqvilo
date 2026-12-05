@@ -225,6 +225,7 @@ const tryCatch = (catchActions) =>
     Catch: { type: 'Scope', runAfter: { Try: ['Failed', 'TimedOut'] }, actions: catchActions },
   });
 
+// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: result() of a scope answered a succeeded Compose with code OK and its outputs; a Compose whose int() expression failed with status Failed, code BadRequest, error code InvalidTemplate and no outputs; and the Compose after it, skipped by runAfter, with code ActionSkipped, error code ActionConditionFailed, the skip message asserted here and no outputs; every entry carried clientTrackingId = workflow().run.name. The failed entry's message is the local one, and the division failure here stands for the measured conversion failure.
 test('result() answers the direct children of a completed Scope for a Catch scope to filter', () => {
   const definition = tryCatch({
     Failures: {
@@ -237,6 +238,7 @@ test('result() answers the direct children of a completed Scope for a Catch scop
       inputs: "@first(body('Failures'))?['error']?['message']",
     },
     All: { type: 'Compose', inputs: "@result('Try')" },
+    Run: { type: 'Compose', inputs: "@workflow()?['run']?['name']" },
   });
   const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
   // The Catch scope handles the failure, so the run succeeds and answers its actions.
@@ -255,14 +257,31 @@ test('result() answers the direct children of a completed Scope for a Catch scop
     endTime: time,
     status: 'Succeeded',
     code: 'OK',
-    clientTrackingId: all[0].clientTrackingId,
+    clientTrackingId: run.actions.Run.outputs,
   });
   assert.equal(typeof all[0].clientTrackingId, 'string');
-  assert.equal(all[1].status, 'Failed');
-  assert.equal(all[1].code, 'LocalFlowExpression');
-  assert.match(all[1].error.message, /Division by zero/);
-  assert.equal(all[2].status, 'Skipped');
-  assert.equal(all[2].code, 'ActionSkipped');
+  assert.deepEqual(all[1], {
+    name: 'Bad',
+    startTime: time,
+    endTime: time,
+    clientTrackingId: run.actions.Run.outputs,
+    code: 'BadRequest',
+    status: 'Failed',
+    error: { code: 'InvalidTemplate', message: 'Division by zero.' },
+  });
+  assert.deepEqual(all[2], {
+    name: 'Never',
+    startTime: time,
+    endTime: time,
+    clientTrackingId: run.actions.Run.outputs,
+    code: 'ActionSkipped',
+    status: 'Skipped',
+    error: {
+      code: 'ActionConditionFailed',
+      message:
+        "The execution of template action 'Never' is skipped: the 'runAfter' condition for action 'Bad' is not satisfied. Expected status values 'Succeeded' and actual value 'Failed'.",
+    },
+  });
   assert.equal(all[3].status, 'Succeeded');
   assert.ok(!all.some((item) => item.name === 'Inner'), 'only direct children');
   assert.deepEqual(
