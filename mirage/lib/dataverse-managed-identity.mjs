@@ -180,15 +180,15 @@ const MANAGED_IDENTITY_FIELDS = {
   },
   version: { dataverseType: 'int' },
   statecode: {
-    dataverseType: 'int',
+    dataverseType: 'state',
     options: [
       { value: 0, label: 'Active' },
       { value: 1, label: 'Inactive' },
     ],
   },
   statuscode: {
-    dataverseType: 'picklist',
-    options: [
+    dataverseType: 'status',
+    statuses: [
       { value: 1, label: 'Active', state: 0 },
       { value: 2, label: 'Inactive', state: 1 },
     ],

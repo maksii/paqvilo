@@ -16,6 +16,13 @@ const xmlOf = (node) => {
   if (node.children.length) return node.children.map(serializeXml).join('');
   return node.text.trim();
 };
+// The managed properties an exported component declares (1 or 0); a missing one has the value a new component gets.
+const managedFlags = (node, { hidden = false } = {}) => ({
+  iscustomizable: value(node, 'IsCustomizable') !== '0',
+  canbedeleted: value(node, 'CanBeDeleted') !== '0',
+  ...(hidden ? { ishidden: value(node, 'IsHidden') === '1' } : {}),
+  componentstate: 0,
+});
 export const PAYLOAD_COMPONENTS = Object.freeze({
   systemform: 60,
   savedquery: 26,
@@ -145,6 +152,7 @@ function appendEntityComponents(containers, add, title) {
           formxml: child(node, 'form') ? serializeXml(child(node, 'form')) : childText(node, 'formxml'),
           type: Number(value(node, 'type') ?? 2),
           formactivationstate: Number(value(node, 'FormActivationState') ?? 1),
+          ...managedFlags(node),
         },
         entity,
         labelsOf(child(node, 'LocalizedNames')),
@@ -160,6 +168,7 @@ function appendEntityComponents(containers, add, title) {
           layoutxml: xmlOf(child(node, 'layoutxml')),
           querytype: Number(value(node, 'querytype') ?? 0),
           isdefault: value(node, 'isdefault') === '1',
+          ...managedFlags(node),
         },
         entity,
         labelsOf(child(node, 'LocalizedNames')),
@@ -194,6 +203,7 @@ function appendWebResources(root, add) {
       name: value(node, 'Name', 'name'),
       displayname: value(node, 'DisplayName', 'displayname'),
       webresourcetype: Number(value(node, 'WebResourceType', 'webresourcetype') ?? 0),
+      ...managedFlags(node, { hidden: true }),
     });
 }
 

@@ -518,6 +518,25 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
   `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
   rows. Before, `$select=Privileges` returned nothing and the path answered 404.
+- **Web resources of a Solution.** Those of an unpacked Solution folder are rows of the `webresource` table too, and a
+  read returns the content of their files. New and imported solution components are customizable, deletable, visible and
+  published unless the Solution says otherwise, and the Web API returns those flags as objects (`ishidden/Value`). The
+  flags were empty, so tools that filter on them listed nothing.
+- **Original SDK tools on the Organization Service.** SOAP rows type linked, aliased, aggregated and managed-property
+  values as the .NET SDK expects them. `ExecuteFetch`, `UpdateMultiple`, `RetrieveTotalRecordCount` and
+  `RetrieveUserPrivileges` answer, and `FetchXmlToQueryExpression` returns a single filter as the criteria itself, as a
+  live organization does. Table metadata carries `IsCustomizable` and `ClusterMode`, and every choice column has a named
+  choice with an id. An update whose `Entity.Id` is empty finds its row through the primary key attribute, steps keep the
+  plug-in type of their handler, and `AddSolutionComponent` finds components that exist only as records.
+- **SDK message definitions.** `sdkmessagepair`, `sdkmessagerequest`, `sdkmessagerequestfield`, `sdkmessageresponse`
+  and `sdkmessageresponsefield` hold the platform messages as a live organization returns them, plus the ones custom APIs
+  define, so code generators such as Early Bound Generator can read them. They were empty.
+- **The `entity` table.** One read-only row per table, computed from metadata, so queries can join to it (SQL 4 CDS joins
+  `recyclebinconfig` to it). The table did not exist.
+- **Standard global choices and columns.** Organization Service metadata returns the standard global choices, with Yes/No
+  choices as `BooleanOptionSetMetadata`, and standard tables get only the system columns the live table has.
+- **Clearing a standard lookup.** An SDK update that clears a standard lookup is accepted. It was refused when
+  the lookup had no local relationship, also by the portal association rule, which applies only to portal writes.
 - An `importjob` row written by `ImportSolution` carries `createdon` and `modifiedon`.
 - **Relationship keys.** `RelationshipDefinitions(<MetadataId>)` reads a relationship, with or without a type cast;
   it answered 404. `PUT` and `DELETE` accept the `SchemaName='…'` key; they answered that the relationship did not

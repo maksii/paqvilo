@@ -210,7 +210,7 @@ function overrideRow(api, c, mapping, target) {
       throw unknownColumn(mapping, name);
     data[name] = value;
   }
-  const row = store.normalizeRecord(mapping, data, c.identity);
+  const row = store.normalizeRecord(mapping, data, c.identity, api.metadataFields);
   store.coerceRecord(mapping, row, {
     coerce: true,
     metadata: api.metadataFields,
