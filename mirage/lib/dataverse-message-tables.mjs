@@ -73,11 +73,28 @@ const TABLES = {
 
 const idOf = (value) => String(value?.id ?? value ?? '').toLowerCase();
 
+// By binding type (customapi.bindingtype).
+const SCOPES = { 1: 'Entity', 2: 'EntitySet' };
+
 function bindingOf(api, typeCodes) {
   const table = api.boundentitylogicalname || null;
   const kind = table ? Number(api.bindingtype ?? 0) : 0;
-  return { table: kind ? table : 'none', record: kind === 1, code: kind ? typeCodes.get(table) : null };
+  const code = kind ? typeCodes.get(table) : null;
+  return {
+    table: kind ? table : 'none',
+    record: kind === 1,
+    information: code ? `${SCOPES[kind]}:${code}` : null,
+  };
 }
+
+const targetField = (web) => ({
+  name: 'Target',
+  clrparser: REFERENCE,
+  parser: REFERENCE,
+  parameterbindinginformation: web ? 'Bound:TRUE' : null,
+  optional: false,
+  position: 0,
+});
 
 const emptyRows = () => Object.fromEntries(Object.keys(TABLES).map((table) => [table, []]));
 
@@ -171,24 +188,15 @@ function customApiRows(store, messages, definitions) {
     }));
     for (const endpoint of ENDPOINTS) {
       const web = endpoint === 'api/data';
-      const target = {
-        name: 'Target',
-        clrparser: REFERENCE,
-        parser: REFERENCE,
-        parameterbindinginformation: web ? 'Bound:TRUE' : null,
-        optional: false,
-        position: 0,
-      };
       addDefinition(rows, `${name}:${endpoint}`, {
         pair: {
           sdkmessageid: messages.get(name),
           namespace: 'http://schemas.microsoft.com/xrm/2011/new/',
           endpoint,
-          sdkmessagebindinginformation:
-            web && binding.code ? `${binding.record ? 'Entity' : 'EntitySet'}:${binding.code}` : null,
+          sdkmessagebindinginformation: web ? binding.information : null,
         },
         request: { name, primaryobjecttypecode: binding.table },
-        requestFields: binding.record ? [target, ...parameters] : parameters,
+        requestFields: binding.record ? [targetField(web), ...parameters] : parameters,
         response,
         level: 1,
       });

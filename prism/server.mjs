@@ -130,7 +130,7 @@ async function staticFile(res, file, method) {
 
 /**
  * Starts Prism: its loopback server, then the Refract daemon it owns, then synchronizes every stored connection into
- * Refract. Returns the URL, the runtime facts, `stopRequested` (an authorized stop request arrived) and `close()`, which
+ * Refract. Returns the URL, the runtime facts, `stopRequested` (`paqvilo prism stop` asked) and `close()`, which
  * revokes issued Mirage secrets and stops Refract.
  * `startDaemon` replaces the Refract launcher (tests use a loopback stand-in with the same contract).
  */
@@ -175,6 +175,9 @@ export async function startPrism({
     server.listen(port, '127.0.0.1', resolve);
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
+  // `paqvilo prism stop` leaves this file, because Windows can only end another process, not ask it to clean up.
+  await fs.rm(paths.stop, { force: true });
+  const stopPoll = setInterval(() => fs.access(paths.stop).then(requestStop, () => {}), 200);
   const cookieName = `paqvilo-prism-${server.address().port}`;
   const signedIn = (req) =>
     (req.headers.cookie ?? '')
@@ -286,14 +289,6 @@ export async function startPrism({
         ];
       },
     },
-    // `paqvilo prism stop` asks here, because Windows can only end another process, not ask it to clean up.
-    'POST /api/prism/stop': {
-      verify: true,
-      run: async (_req, res) => {
-        res.once('close', requestStop);
-        return [202, { stopping: true }];
-      },
-    },
     'POST /api/refract/rpc': {
       verify: true,
       run: async (req) => {
@@ -388,12 +383,14 @@ export async function startPrism({
 
   async function close() {
     closing = true;
+    clearInterval(stopPoll);
     connections?.stop();
     for (const [, held] of vault.values()) await revokeMirageSecret(held.adminUrl, held.appId, held.secretId);
     await daemon?.stop();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(paths.session, { force: true });
+    await fs.rm(paths.stop, { force: true });
   }
 
   try {

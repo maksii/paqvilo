@@ -577,6 +577,18 @@ function aliasedColumn(columns, key) {
   return dot < 0 ? null : { entity: columns?.aliases[key.slice(0, dot)], attribute: key.slice(dot + 1) };
 }
 
+// A column that holds a record, and the column name it has in the SDK; null for every other column.
+function referenceOf(row, key, value) {
+  const lookupName = /^_.+_value$/.test(key) ? key.slice(1, -6) : null;
+  const target = row[`${key}${LOOKUP_NAME}`];
+  if (lookupName == null && target === undefined) return null;
+  const name = row[`${key}${FORMATTED}`] ?? null;
+  return {
+    lookupName,
+    typed: value == null ? null : { type: 'EntityReference', logicalName: target ?? null, id: value, name },
+  };
+}
+
 // A Web API row (annotations requested) as an SDK Entity. `columns` are the column descriptors of a FetchXML page.
 function entityFrom(s, logical, row, columns) {
   const attributes = new Map();
@@ -584,8 +596,8 @@ function entityFrom(s, logical, row, columns) {
   const { idColumn } = mappingOf(s.api, logical);
   for (const [key, value] of Object.entries(row)) {
     if (key.includes('@')) continue;
-    const lookupName = /^_.+_value$/.test(key) ? key.slice(1, -6) : null;
-    const target = row[`${key}${LOOKUP_NAME}`];
+    const reference = referenceOf(row, key, value);
+    const lookupName = reference?.lookupName ?? null;
     const aliased = lookupName == null ? aliasedColumn(columns, key) : null;
     const set = (typed) =>
       attributes.set(
@@ -594,11 +606,8 @@ function entityFrom(s, logical, row, columns) {
           ? { type: 'AliasedValue', entity: aliased.entity, attribute: aliased.attribute, value: typed }
           : typed,
       );
-    if (lookupName != null || target !== undefined) {
-      const text = row[`${key}${FORMATTED}`];
-      set(
-        value == null ? null : { type: 'EntityReference', logicalName: target ?? null, id: value, name: text ?? null },
-      );
+    if (reference) {
+      set(reference.typed);
       continue;
     }
     // A count is a number whatever the column it counts; every other value keeps the type of its own column.

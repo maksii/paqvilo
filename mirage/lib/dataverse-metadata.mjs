@@ -1269,6 +1269,24 @@ export function createMetadataService({
     };
   }
 
+  function bindOptionSet(meta, src, name, type, def) {
+    // Global binding: the mapping's globalOptionSet, or the column writer's columnMetadata.optionSet ({ isGlobal, name }).
+    const bound = def.columnMetadata?.optionSet;
+    const globalName = def.globalOptionSet ?? (bound?.isGlobal ? bound.name : null);
+    if (globalName) meta.GlobalOptionSet = globalNamed(globalName);
+    if (meta.GlobalOptionSet) meta.OptionSet = meta.GlobalOptionSet;
+    // A choice column has its choice even when the source lists no options. A local one is <table>_<column>.
+    if (CHOICE_TYPES.has(type)) meta.OptionSet ??= optionSetOf(src, name, type, def);
+    const set = meta.OptionSet;
+    if (set && (set.MetadataId == null || set.Name == null))
+      meta.OptionSet = {
+        ...set,
+        Name: set.Name ?? `${src.logical}_${name}`,
+        MetadataId:
+          set.MetadataId ?? metadataIdOf('optionset', ...(set.IsGlobal && set.Name ? [set.Name] : [src.logical, name])),
+      };
+  }
+
   // Full AttributeMetadata from exported column facts when present, else the compact shape from the field.
   function attributeOf(src, name, def) {
     const id = name === src.idColumn;
@@ -1321,20 +1339,7 @@ export function createMetadataService({
       ...meta.IsAuditEnabled,
       Value: boolOf(dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
     };
-    // Global binding: the mapping's globalOptionSet, or the column writer's columnMetadata.optionSet ({ isGlobal, name }).
-    const globalName = def.globalOptionSet ?? (facts.optionSet?.isGlobal ? facts.optionSet.name : null);
-    if (globalName) meta.GlobalOptionSet = globalNamed(globalName);
-    if (meta.GlobalOptionSet) meta.OptionSet = meta.GlobalOptionSet;
-    // A choice column has its choice even when the source lists no options. A local one is <table>_<column>.
-    if (CHOICE_TYPES.has(type)) meta.OptionSet ??= optionSetOf(src, name, type, def);
-    const set = meta.OptionSet;
-    if (set && (set.MetadataId == null || set.Name == null))
-      meta.OptionSet = {
-        ...set,
-        Name: set.Name ?? `${src.logical}_${name}`,
-        MetadataId:
-          set.MetadataId ?? metadataIdOf('optionset', ...(set.IsGlobal && set.Name ? [set.Name] : [src.logical, name])),
-      };
+    bindOptionSet(meta, src, name, type, def);
     const shaped = Object.assign(withOverrides(meta, dm), {
       '@odata.type': `#Microsoft.Dynamics.CRM.${stem}AttributeMetadata`,
       MetadataId: metadataIdOf('attribute', src.logical, name),
@@ -1738,7 +1743,8 @@ export function createMetadataService({
   // A Yes/No set is a BooleanOptionSetMetadata: two options and no list, as GlobalOptionSetDefinitions returns it (live read, 2026-12-04).
   const typedSet = (set) => {
     if (set.OptionSetType !== 'Boolean') return set;
-    const { Options, ParentOptionSetName: _parent, ...base } = set;
+    const { Options, ...base } = set;
+    delete base.ParentOptionSetName;
     const of = (value) => Options.find((item) => item.Value === value) ?? null;
     return {
       ...base,

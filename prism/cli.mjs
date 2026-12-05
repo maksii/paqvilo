@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseOptions } from '../lense/cli-options.mjs';
 import { failureDocument } from '../lense/cli-envelope.mjs';
@@ -176,34 +177,16 @@ async function status(values, paths) {
   return 0;
 }
 
-// Asks the running Prism to stop, signed in with the address it recorded for this user.
-async function requestStop({ url }) {
-  const { origin } = new URL(url);
-  const signal = AbortSignal.timeout(10_000);
-  const signIn = await fetch(url, { redirect: 'manual', signal });
-  const headers = { cookie: signIn.headers.get('set-cookie')?.split(';')[0] ?? '', origin };
-  const { csrf } = await (await fetch(`${origin}/api/prism/status`, { headers, signal })).json();
-  const response = await fetch(`${origin}/api/prism/stop`, {
-    method: 'POST',
-    headers: { ...headers, 'x-paqvilo-prism-csrf': csrf },
-    signal,
-  });
-  if (!response.ok) throw new Error(`Prism answered HTTP ${response.status}.`);
-}
-
 async function stop(values, paths) {
   const session = await runningSession(paths);
   if (session) {
-    try {
-      await requestStop(session);
-    } catch {
-      // A Prism that is already stopping refuses requests; one that cannot answer is ended, and its daemon with it.
-      await waitForExit(session.pid, 10_000);
-      if (process.platform === 'win32') await endRecordedWindowsProcess(session.pid, session.identity);
-      else if (sameProcess(session.pid, session.identity)) process.kill(session.pid, 'SIGTERM');
-    }
-    // Prism stops its Refract daemon on the way out; wait for that so a following start finds a clean state.
+    // Prism sees this file and stops its Refract daemon on the way out, so a following start finds a clean state.
+    await writeFile(paths.stop, '');
     await waitForExit(session.pid, 30_000);
+    // One that does not answer is ended, and its daemon with it.
+    if (process.platform === 'win32') await endRecordedWindowsProcess(session.pid, session.identity);
+    else if (sameProcess(session.pid, session.identity)) process.kill(session.pid, 'SIGTERM');
+    await waitForExit(session.pid, 10_000);
   }
   print(values.json, { stopped: Boolean(session) }, stopMessage(session));
   return 0;

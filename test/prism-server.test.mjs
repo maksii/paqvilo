@@ -136,8 +136,9 @@ async function prism(t, { secret = 'mirage-secret' } = {}) {
   const upstream = await authority(secret);
   fixture.add(upstream.close);
   let refract;
+  const paths = prismPaths({ state: path.join(directory, 'state') });
   const started = await startPrism({
-    paths: prismPaths({ state: path.join(directory, 'state') }),
+    paths,
     refract: { root: directory, hostStaged: true, kitDirectory: null },
     env: { CONTOSO_SECRET: secret },
     directories: [directory],
@@ -173,7 +174,7 @@ async function prism(t, { secret = 'mirage-secret' } = {}) {
     const response = await call('/api/refract/rpc', { body: { method, params } });
     return { status: response.status, body: await response.json() };
   };
-  return { ...started, cookie, csrf, call, rpc, upstream, refract: () => refract };
+  return { ...started, paths, cookie, csrf, call, rpc, upstream, refract: () => refract };
 }
 
 const clientSecretConnection = (origin, variable = 'CONTOSO_SECRET') => ({
@@ -224,16 +225,13 @@ test('state-changing requests need the CSRF token, the own origin and a loopback
   assert.equal((await call('/api/refract/rpc', { body: { method: 'refract/sessions/__proto__' } })).status, 404);
 });
 
-test('only the signed-in owner can stop Prism', async (t) => {
-  const { origin, call, cookie, csrf, stopRequested } = await prism(t);
+test('only a request in the owner’s state folder stops Prism', async (t) => {
+  const { call, paths, stopRequested } = await prism(t);
   let stopped = false;
   void stopRequested.then(() => (stopped = true));
-  const post = (headers) => fetch(`${origin}/api/prism/stop`, { method: 'POST', headers });
-  assert.equal((await post({ origin, 'x-paqvilo-prism-csrf': csrf })).status, 401);
-  assert.equal((await post({ origin, cookie })).status, 403);
-  assert.equal((await post({ origin: 'http://127.0.0.1:1', cookie, 'x-paqvilo-prism-csrf': csrf })).status, 403);
+  assert.equal((await call('/api/prism/stop')).status, 404);
   assert.equal(stopped, false);
-  assert.equal((await call('/api/prism/stop')).status, 202);
+  await fs.writeFile(paths.stop, '');
   await stopRequested;
 });
 

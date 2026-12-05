@@ -22,7 +22,7 @@ export function refractClient(endpoint, { timeoutMs = 180_000 } = {}) {
   // `timeoutMs` per call replaces the client default, null removes it; transport failures carry a code the UI can
   // explain.
   async function request(method, route, body, { signal, raw = false, timeoutMs: limit = timeoutMs } = {}) {
-    const signals = [signal, limit === null ? null : AbortSignal.timeout(limit)].filter(Boolean);
+    const signals = [signal, limit && AbortSignal.timeout(limit)].filter(Boolean);
     const payload = body === undefined ? undefined : JSON.stringify(body);
     let response;
     let text;

@@ -142,7 +142,8 @@ describe('Organization Service answers as captured', () => {
   });
 
   it('reads all attributes of a table with an unreadable column distinctly', async () => {
-    await fetchRows('<fetch distinct="true"><entity name="solution"><all-attributes/></entity></fetch>');
+    const text = await fetchRows('<fetch distinct="true"><entity name="solution"><all-attributes/></entity></fetch>');
+    assert.match(text, /<a:EntityName>solution</);
   });
 
   it('converts FetchXML to a typed QueryExpression and back', async () => {

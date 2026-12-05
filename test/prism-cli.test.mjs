@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
 import { resolveRefract, startRefract } from '../prism/refract-runtime.mjs';
 import { writePptbPackage } from '../prism/pptb-package.mjs';
 
@@ -24,7 +24,7 @@ const paqvilo = (args, env = {}) =>
 
 async function folder(t, prefix) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), prefix));
-  ownedFixture(t).add(() => fs.rm(directory, { recursive: true, force: true }));
+  ownedFixture(t).add(() => removeFixtureDirectory(directory));
   return directory;
 }
 
@@ -221,13 +221,13 @@ test('the Refract daemon ends with a killed Prism', async (t) => {
   const { child, exited, daemonEnded } = await startDev(t);
   child.kill('SIGKILL');
   await exited;
-  while (
-    !(await fs.access(daemonEnded).then(
+  const ended = () =>
+    fs.access(daemonEnded).then(
       () => true,
       () => false,
-    ))
-  )
-    await delay(50);
+    );
+  while (!(await ended())) await delay(50);
+  assert.ok(await ended());
 });
 
 // @test-kind contract: transport failures reach the UI as stable codes, and only calls that no person holds open have a limit

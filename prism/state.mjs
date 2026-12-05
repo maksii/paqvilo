@@ -11,6 +11,7 @@ export function prismPaths({ state, cwd = process.cwd() } = {}) {
     connections: path.join(root, 'connections.json'),
     approvals: path.join(root, 'approvals.json'),
     session: path.join(root, 'session.json'),
+    stop: path.join(root, 'stop'),
     refractData: path.join(root, 'refract'),
     run: path.join(root, 'run'),
     logs: path.join(root, 'logs'),
