@@ -125,11 +125,12 @@ exports, private identifiers or capture files into the public toolkit.
 
 A trusted pack can run a classic (XAML) workflow. Export
 `workflows: { '<workflowid or uniquename>': async (ctx) => ({ message }) }`. The key is matched case-insensitively
-against the workflow id, then its unique name. Mirage never interprets the XAML; without a handler the run is a
-placeholder that ends Canceled. `ctx` has `workflow` (a copy of the row), `target` (`{ logicalName, id, row }`),
-`caller`, `inputs` (the `InputArguments` as an object), `api` and `trace(text)`. The handler runs in one store
-transaction: a throw fails the job (or rejects a real-time request) and rolls its writes back. Duplicate keys across
-packs are an error.
+against the workflow id, then its unique name, and wins over the definition's XAML. Without a handler Mirage interprets
+designer XAML that lies entirely in its supported subset ([workflows](../mirage/docs/dataverse-api.md#workflows)); any
+other definition runs as a placeholder that ends a background job Canceled. `ctx` has `workflow` (a copy of the row),
+`target` (`{ logicalName, id, row }`), `caller`, `inputs` (the `InputArguments` as an object), `api` and
+`trace(text)`. The handler runs in one store transaction: a throw fails the job (or rejects a real-time request) and
+rolls its writes back. Duplicate keys across packs are an error.
 
 In local Power Pages invitation redemption, the `adx_redemptionworkflow` lookup can run an active, on-demand
 classic workflow targeting a Contact when the trusted pack registers the handler by exact workflow GUID. Mirage uses its

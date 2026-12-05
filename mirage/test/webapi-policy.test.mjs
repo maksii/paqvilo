@@ -735,10 +735,9 @@ test('HTTP optional profile default inherits table grants while explicit sensiti
   // A select-less collection read is served the listed columns (fullname, secret) and never an unlisted one; the
   // column permission still keeps secret (no Read) out of the row, as for the select-less keyed read, and an explicit
   // $select of it stays refused below.
-  // TO RE-VERIFY: the 200 projection was observed on ONE hosted Power Pages environment (2026-12-05) and contradicts
-  // Microsoft Learn (power-pages/configure/read-operations: a read without $select returns an error unless the list is
-  // `*`). Re-capture it on another live environment to rule out site-specific or older-portal-version behaviour; this
-  // assertion was 403 (naming the unlisted lookup _companyid_value) before that capture.
+  // Live sites answer this read with 200 (three hosted sites, signed in and anonymous, two runs each), although
+  // Microsoft Learn (power-pages/configure/read-operations) says a read without $select returns an error unless the list
+  // is `*`; Mirage answered 403 naming the unlisted lookup _companyid_value before 0.9.9.
   response = await request('/_api/contacts');
   assert.equal(response.status, 200);
   const selectLess = await response.json();

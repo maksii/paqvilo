@@ -245,8 +245,8 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   [scoping rule](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select). If `mirage dev` is
   killed instead of closed, its browser closes but the runtimes it started keep running: `mirage status` lists them and
   `mirage stop` stops them. Each `mirage` action accepts only the options its `--help` lists; another fails with
-  `--<option> is not supported by mirage <action>`. Interactive `mirage dev` rejects `--json`; use `start` plus the
-  agent API for automation.
+  `--<option> is not supported by mirage <action>` (`by mirage` for an option no action takes). Interactive
+  `mirage dev` rejects `--json`; use `start` plus the agent API for automation.
 
 ### JSON envelope
 

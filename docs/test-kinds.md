@@ -127,8 +127,8 @@ A case file is data, and its surface and suite must match its path. Example, wit
 
 `validateParityCases` enforces these rules:
 
-- Only the keys `schema`, `surface`, `suite`, `oracle`, `captures`, `cases` and `history` are allowed. Every value is
-  JSON.
+- Only the keys `schema`, `surface`, `suite`, `oracle`, `captures`, `cases`, `history` and the optional `redaction`
+  ([recording](#recording)) are allowed. Every value is JSON.
 - `schema` is `paqvilo.parity-cases/1`. `surface` and `suite` match `[a-z0-9-]+` and equal the names in the path.
 - `oracle.kind` is `native`, `official-package` or `reference-engine`. `oracle.name`, `oracle.version` and
   `oracle.scope` are non-empty strings.

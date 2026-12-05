@@ -1707,11 +1707,11 @@ function propertyName(mapping, name, definition) {
  * A select-less collection read reads the configured columns in list order and is refused at the first one the list
  * does not enable (policy.assertSelectLess; hosted session F1). It is then served those columns only (selectedUrl):
  * columns outside Webapi/<table>/fields, system lookups included, are left out, not refused (F1 API-01c phases D and E
- * for a custom activity; a hosted capture of 2026-12-05 for ordinary tables). Only a wildcard list returns every column.
- * TO RE-VERIFY: the ordinary-table projection was observed on ONE hosted Power Pages environment (2026-12-05, one
- * signed-in session) and contradicts Microsoft Learn (power-pages/configure/read-operations: "If no properties are
- * specified, then an error will be returned"). Re-capture it on another live environment to rule out site-specific or
- * older-portal-version behaviour (docs: mirage/docs/dataverse-parity.md, "Select-less portal Web API reads").
+ * for a custom activity; ordinary tables as below). Only a wildcard list returns every column.
+ * Live sites answer the ordinary-table select-less read with 200 and the listed columns, although Microsoft Learn
+ * (power-pages/configure/read-operations) says "If no properties are specified, then an error will be returned": three
+ * hosted sites (portal 9.8.9.29, signed in and anonymous, two runs each, 2026-12-05) confirmed the projection a consumer
+ * project reported. Mirage follows the live sites (mirage/docs/dataverse-parity.md, "Select-less portal Web API reads").
  */
 function assertSelectLessRead(policy) {
   if (policy.fields.includes('*')) return;

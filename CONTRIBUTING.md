@@ -195,7 +195,8 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 - PR runs select Lense, Mirage and example suites from the complete base-to-head diff and literal import consumers.
   Pushes to `main`, manual runs and release calls run every suite and the package smoke.
 - Lanes: Ubuntu 26.04 and Windows 2025 unit lanes, browser lanes on Linux Chromium, Windows Chromium and Windows Edge
-  (`PAQ_CI_BROWSER`), the SDK client gates on both platforms when Mirage or shared code changes, and the package smoke.
+  (`PAQ_CI_BROWSER`), Lense rendering lanes on macOS WebKit and Firefox when Lense changes, the SDK client gates on both
+  platforms when Mirage or shared code changes, and the package smoke.
   Long suites are split into `--shard <index>/<total>` jobs; the gate requires every shard. Mirage and example lanes
   install the .NET SDK from `global.json`.
 - A documentation-only PR skips the runtime matrices but keeps quality and applicable release checks. Editing a PR's

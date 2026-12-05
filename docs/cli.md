@@ -112,11 +112,12 @@ is `invalid_argument`, `mirage data bogus` is `MIRAGE_FAILED` and `mirage trace 
 `lense agent` answers an unknown action in JSON on stdout, like its other errors (`invalid_argument`, exit 1).
 
 An unknown option fails in one line, also beside `--help`:
-`paqvilo: Unknown option '--bogus'. Run with --help to see supported options.` (the prefix names the command, such as
-`paqvilo mirage verify:`). An option of another action fails the same way (`--limit is not supported by list`), and so
-does an option without its value (`Option '--config <value>' argument missing. Run with --help to see supported
-options.`). The exit code is the command's argument-error code: 2 for `mirage preflight`, `render-sweep`,
-`portal-matrix`, `liquid-inventory` and `liquid-conformance`, 1 for every other command.
+`paqvilo: Unknown option '--bogus'. Run with --help to see supported options.` (the prefix can name the command, such as
+`paqvilo init:` or `paqvilo dataverse:`; direct Mirage commands and public tools print no prefix). An option of
+another action fails the same way (`--limit is not supported by list`), and so does an option without its value
+(`Option '--config <value>' argument missing. Run with --help to see supported options.`). The exit code is the
+command's argument-error code: 2 for `mirage preflight`, `render-sweep`, `portal-matrix`, `liquid-inventory` and
+`liquid-conformance`, 1 for every other command.
 
 In a command that accepts `--json`, the error is then JSON on stdout. An unknown option has the code
 `unsupported_option` in every such command, and a missing catalogue (no `--config` and no `paqvilo.config.yml` in the

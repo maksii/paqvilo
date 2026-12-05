@@ -47,7 +47,7 @@ separate project, with evidence under ignored `.paqvilo/`.
   nonces and the loopback transport adaptation.
 - [HTTP transport and CORS](http-headers.md): the observed HSTS header, CORS for observed authored pages and the edge
   controls that Mirage does not emulate.
-- [Code components](code-components.md): standard PCF field and dataset controls.
+- [Code components](code-components.md): standard and virtual PCF field and dataset controls on the Power Pages hosts.
 - [SharePoint documents](sharepoint.md): document integration and Graph fixtures.
 
 ## Dataverse and Power Platform

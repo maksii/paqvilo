@@ -49,11 +49,11 @@ validated `returnUrl`). Anonymous, it redirects to the sign-in path with the log
 Programmatic sign-in: `simulator.signIn(contactId)` returns a cookie header; Playwright tests use `signInContext`, and
 HTTP tools `createPortalSession`, `connectRuntime().createSession` and `runSessionMatrix` from `paqvilo/mirage/testing`.
 `connectRuntime().signIn(null, { configuredPersona: true })` needs a configured contact (`identity.contactId`, or legacy
-`identity.id`) and otherwise fails with `MISSING_PERSONA_CONTACT` before any request. Visitors sharing a runtime share
-its settings, sources and data, so give each its own write fixtures; run separate processes and state files for
+`identity.id`) and otherwise fails with `MISSING_PERSONA_CONTACT` before the sign-in request. Visitors sharing a runtime
+share its settings, sources and data, so give each its own write fixtures; run separate processes and state files for
 different configuration. The helpers, the audit, diagnostics and log readers and their filters are documented in the
-[public API](../../docs/public-api.md#connect-to-a-running-local-runtime) and
-[test many visitors concurrently](../../docs/public-api.md#test-many-visitors-concurrently).
+[public API](../../docs/public-api.md#connect-to-a-running-local-runtime) and [test many visitors
+concurrently](../../docs/public-api.md#test-many-visitors-concurrently).
 
 The local external identity provider simulates exported provider settings with a local route and explicit redirect
 handling. It never copies live credentials or mints environment tokens; live-reference sign-in belongs to the intended
@@ -459,7 +459,7 @@ listener. Every listener refuses a `Host` header that is not its own address.
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
 | Portal (`url`)                          | The portal. Browsers reach administration and apps paths only through the [allow-list](#portal-address-allow-list) or a redirect; programmatic clients reach all of `/_sim/api` here | `portalToken` |
 | Administration (`adminUrl`, `setupUrl`) | `/_sim/` (page, assets, `/_sim/api`, `/_sim/events`, evidence) and `/_setup/`                                                                                                        | `csrf`        |
-| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*`, and `/__sim/api/dataverse/session`                                                       | `appsToken`   |
+| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*` (except the rich text image read on the allow-list), and `/__sim/api/dataverse/session`   | `appsToken`   |
 
 On the standalone host the main listener carries `appsToken`, which is also its page token, and the administration
 listener carries `csrf`. The standalone host has no `portalToken`.
@@ -515,6 +515,7 @@ and apps path is refused to browsers as described above.
 | any             | `/__sim/api/flow-triggers/<id>/triggers/<name>/paths/invoke`                                                            | Authenticated by the signed callback URL, as on the platform                                                                                              |
 | any             | Registered pack endpoint paths                                                                                          | Trusted pack routes for visitors; the handler requires sign-in and the portal token for writes                                                            |
 | GET, HEAD       | `/__sim/session-token/<ticket>`                                                                                         | Ticket consumption; a browser GET that is not a navigation is refused with `TicketInvalid` and a HEAD answers 405 `Allow: GET`; neither spends the ticket |
+| GET, HEAD       | `/api/data/v9.<n>/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value`                                                     | The rich text editor's inserted image, answered as the portal `/_api` read of the same image; every other `/api/data` path stays on the apps address      |
 
 The table is the `PORTAL_ROUTES` list of `mirage/lib/admin-origin.mjs`, with the pack endpoints checked by the runtime.
 Two administration paths are not on the list: `/__sim/api/dataverse/session` is served on the apps and administration

@@ -16,9 +16,11 @@ Each host resolves a service and operation to one answer, in this order:
 
 Built-in operations are `powerBi.embed`, `aiBuilder.predict` and `copilot.ask`, each with the fallback only; `dynamics`
 and any other service exist only through packs. The first fallback answer for an operation reports
-`SERVICE_FIXTURE_DISABLED` (warning) once. Only `{% powerbi %}` resolves an operation today, and without a fixture it
-renders its placeholder instead of the fallback; `aiBuilder.predict` and `copilot.ask` are listed but no host calls
-them. `ServiceDisabled` and the diagnostic codes are local names, not Power Platform codes.
+`SERVICE_FIXTURE_DISABLED` (warning) once. `{% powerbi %}` resolves `powerBi.embed`, and without a fixture it renders
+its placeholder instead of the fallback. The local CAPTCHA of basic and multistep forms and local registration
+resolves the pack-only `captcha.challenge`: a fixture called with `{ surface }` returns `{ prompt, answer }`, and it is
+used only on a loopback runtime without live writes or live data. `aiBuilder.predict` and `copilot.ask` are listed but
+no host calls them. `ServiceDisabled` and the diagnostic codes are local names, not Power Platform codes.
 
 The Dataverse AI Builder, AI function and Copilot messages (`Predict` and others) are separate Web API messages. Unless
 a trusted pack's `dataverseMessages` handler replaces them ([data packs](data-packs.md)), a call answers 403

@@ -23,9 +23,11 @@ relationships control queries and writes when enforcement is on. Page access and
 discovery never grants a persona access to business rows. Use `webapi-inventory`, `bootstrap-report` and `portal-matrix`
 to find source calls, unresolved table identities and schema gaps.
 
-No recorded parity case covers the portal behaviour on this page: the defaults are local models of Microsoft's
-documentation, and each `observed.*` setting below reproduces a behaviour captured on one site and needs
-`observed.evidence`. Confirm an observed setting on your own site before you select it.
+The replay surfaces `portal-dataverse-query` (portal FetchXML, date conditions and virtual rows), `portal-webapi`,
+`portal-webrole-refs` and `portal-file-range` compare parts of this page with recorded hosted answers
+([test kinds](../../docs/test-kinds.md)). The other defaults are local models of Microsoft's documentation, and each
+`observed.*` setting below reproduces a behaviour captured on one site and needs `observed.evidence`. Confirm an
+observed setting on your own site before you select it.
 
 ## One write pipeline
 
@@ -463,20 +465,21 @@ the generic inner error, and SDK errors keep their independent contract.
 
 ## Select-less portal Web API reads
 
-Observed on one hosted environment, contradicting the documentation. Microsoft Learn (Power Pages read operations) says
-a read without `$select` returns an error unless `Webapi/<table>/fields` is `*`. One hosted Power Pages environment
-answered a collection read without `$select` with 200 when the list
-enables every listed column: the context URL names the listed columns in list order (a lookup once, as `_x_value`; its
-logical name and navigation name dropped), also for an empty result, and each row carries only those properties plus the
-usual annotations, never an unlisted system lookup such as `_ownerid_value`. The keyed read answers the same columns
-with the context `#<set>(<listed columns>)/$entity`. A list that names a lookup only by its logical name is still refused
-with 403 `90040101` naming `_x_value`. Mirage serves select-less collection and keyed reads that way; a listed column
-the caller's column permission cannot read is left out of the row, and an explicit `$select` of it stays refused.
-Check this on your own environment before relying on it: it may be site-specific or depend on the portal version.
+Live sites differ from the documentation here. Microsoft Learn (Power Pages read operations) says a read without
+`$select` returns an error unless `Webapi/<table>/fields` is `*`. Hosted Power Pages sites (portal 9.8.9.29, signed in
+and anonymous) answer a collection read without `$select` with 200 when the list enables every listed column: the
+context URL names the listed columns in list order (a lookup once, as `_x_value`; its logical name and navigation name
+dropped), also for an empty result, and each row carries only those properties plus the usual annotations, never an
+unlisted system lookup such as `_ownerid_value`. The keyed read answers the same columns with the context
+`#<set>(<listed columns>)/$entity`. A list that names a lookup only by its logical name is still refused with 403
+`90040101` naming `_x_value`. Mirage serves select-less collection and keyed reads that way; a listed column the
+caller's column permission cannot read is left out of the row, and an explicit `$select` of it stays refused. Mirage
+follows the live sites rather than the documentation. Code that must also work if the platform starts answering as
+documented should send `$select`.
 
-On the same environment (each read observed two or more times), `$select=*` on a table with a column list answers 403
-`90040101` "Attribute All Columns in table <table> is not enabled for Web Api."; `$select=<column>,<lookup logical
-name>` answers 200 without the lookup's value and names both in the context URL.
+On the same sites, `$select=*` on a table with a column list answers 403 `90040101` "Attribute All Columns in table
+<table> is not enabled for Web Api."; `$select=<column>,<lookup logical name>` answers 200 without the lookup's value
+and names both in the context URL.
 
 Not modelled, because the Solution metadata Mirage reads cannot express them: a hosted `account` row carried
 `address1_composite` when address parts were listed, and `$select=name,address1_composite` answered 403 `90040101`
@@ -512,8 +515,8 @@ nothing stored). The bytes then go through the organization's file column entry,
 `MaxSizeInKB` (from the project mapping, a metadata POST or PUT, or the Solution export; an image without one is
 limited to 10,240 KB), image checks, storage routing, 404 for an empty file column and 204 for an empty image. A file
 over the limit, bytes that are not an image, and an 11 MB PNG on an image column without a limit each answer 400
-`9004010D`. Upload transfers carry the whole file in one request and are bounded at 128 MiB. Portal upload
-continuations require separate hosted evidence.
+`9004010D`. Upload transfers carry the whole file in one request and are bounded at 128 MiB; a chunked upload is
+refused with 500 `9004010A` ([input and rendering contracts](#input-and-rendering-contracts)).
 
 Image values in entity, collection, FetchXML, navigation and expanded JSON responses resolve to stored base64 data,
 including write representations. Hydration preserves the portal reader's field-security mask; binary downloads cannot
@@ -788,8 +791,9 @@ storage. True DateOnly columns use the Edm.Date reader: ISO calendar dates (incl
 accepted, whereas slash dates, timestamps, surrounding whitespace and impossible dates are rejected before persistence.
 Fractions truncate to the platform's stored second precision without rounding into the next second.
 
-These rules cover Web API input only. They do not implement the native date picker or form submission, full error text,
-or Liquid and query time-zone handling.
+These rules cover Web API input only. They do not implement the native date picker or form submission, or full error
+text; the time zone of Liquid and portal query conditions is `observed.portalQueryTimeZone`
+([observed query settings](#observed-query-settings)).
 
 UserLocal formatted annotations can use project-owned `settings.formattedValueTimeZone: { evidence, rules }`, where
 `rules` contains the Dataverse `timezonerule` bias, transition and effective-date fields. This explicitly configured

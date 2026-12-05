@@ -28,9 +28,9 @@ Mirage supports selected platform contracts, not every Power Pages feature. Code
 imported, but SPA builds use their own tooling. PCF controls follow the Power Pages host: a dataset control gets rows
 on a list or subgrid, while the Liquid tag binds no data set unless `pcf.liquidDatasetBinding` selects the local view
 binding, and a list or subgrid outside the supported bindings falls back to the ordinary grid. React and virtual
-controls need the React, ReactDOM and Fluent UI files in `pcf.platformLibraries`. External connectors, custom APIs and
-unsupported flow actions need a project provider or a local mock. A successful local scenario does not establish
-complete platform parity.
+controls need the React, ReactDOM and Fluent UI files in `pcf.platformLibraries`. External connectors, custom APIs
+without an uploaded assembly or Dataverse Functions expression, and unsupported flow actions need a project provider or
+a local mock. A successful local scenario does not establish complete platform parity.
 
 For details, read [forms and lists](../mirage/docs/forms-lists-parity.md), [PCF](../mirage/docs/code-components.md),
 [operations](../mirage/docs/operations.md), [plug-ins](../mirage/docs/dataverse-plugins.md),

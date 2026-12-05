@@ -13,8 +13,10 @@ The reasons behind the separate listeners, token handling and principals-as-rows
 This page describes local behaviour. Status codes, error codes and messages come from Microsoft's documentation, private
 captures or local choices, and the tests that check them are local contracts, not proof that Dataverse answers the same
 way. The only recorded parity cases for these surfaces (`mirage/test/parity/cases/dataverse-webapi`, `dataverse-soap`
-and `tds-sql`) cover the 400 answer to unknown query options, the `Microsoft.Xrm.Sdk` serialization of SOAP values and
-TDS scalar expression results compared with Microsoft SQL Server (not with the Dataverse SQL endpoint).
+and `tds-sql`) cover the 400 answer to unknown query options, reads of the `sharepointdocument` table, the
+`Microsoft.Xrm.Sdk` serialization of SOAP values and TDS scalar expression results compared with Microsoft SQL Server
+(not with the Dataverse SQL endpoint). Classic workflows ([workflows](#workflows)) and calculated columns, rollups and
+cascades ([contract modules](dataverse-contract-modules.md)) have replay cases of their own.
 
 | Surface                    | Path or listener                                                                                                                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -462,7 +464,7 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   row gets a new id each time it is written (each dry-run start). As in Dataverse, each table is also a component of
   the `Default` solution (`Default Solution`, its fixed id). Rows follow a changed source at the next start, except
   values changed through the API, root tables removed from the solution and solutions an import created.
-  Other root component types are not listed yet.
+  Other root component types are not listed.
 - Deleting an unmanaged source solution leaves its tables; uninstalling a managed one (`UninstallSolutionAsync`, or a
   `DELETE` of its row) removes its tables and global choices that no other source holds, and is refused while another
   table depends on them. Both outlast a restart although the source is still configured: importing the solution, or a

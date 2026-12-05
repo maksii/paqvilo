@@ -1238,9 +1238,10 @@ plug-ins and requests from Power Platform ToolBox tools.
   `attach .NET (macOS, Linux)` launch configuration. `Microsoft.PowerPlatform.Dataverse.Client` no longer needs port 80:
   start its application with `http_proxy=http://127.0.0.1:<port>`; .NET Framework clients ignore `http_proxy` and still
   need port 80.
-- A portal Web API read without `$select` whose `Webapi/<table>/fields` list enables every listed column now answers
-  200 with those columns instead of 403; a list that names a lookup only by its logical name is still refused with 403
-  `90040101`. `$select=*` on a table with a column list answers 403 `90040101`.
+- A portal Web API read without `$select` whose `Webapi/<table>/fields` list enables every listed column now answers 200
+  with those columns instead of 403, as live sites do, although Microsoft Learn documents an error; a list that names a
+  lookup only by its logical name is still refused with 403 `90040101`. `$select=*` on a table with a column list
+  answers 403 `90040101`.
 - A FetchXML `ne` on a text or lookup column now also returns rows where the column is null, for every caller. A portal
   Web API FetchXML join no longer needs its `from` and `to` columns in `Webapi/<table>/fields`; set
   `observed.webApiFetchJoinFields: listed`, with evidence, to check them.

@@ -585,7 +585,10 @@
           <div class="no">
             <p class="sub">Boundaries</p>
             <ul>
-              <li>Production bundles from your Solution; Paqvilo does not build the control.</li>
+              <li>
+                Production bundles from your Solution or a <code>pcf.sources</code> build folder; Paqvilo does not build
+                the control.
+              </li>
               <li>
                 Portal pages follow the Power Pages host: unquoted control names, no lookup, file or image field
                 controls, and no data set bound by the Liquid tag unless you select the local view binding.
@@ -879,8 +882,9 @@
           <li>
             <strong>Deployment and licensing are unchanged.</strong> Mirage and Lense do not deploy or host production
             sites, and nothing here replaces Microsoft licences. An environment is written to only when you ask: by the
-            <code>paqvilo dataverse</code> commands that apply, register or publish, by Mirage started with
-            <code>--allow-live-writes</code>, and by what you do yourself in a Lense browser.
+            <code>paqvilo dataverse</code> commands whose help marks them as writing (such as register, apply and
+            publish), by Mirage started with <code>--allow-live-writes</code>, and by what you do yourself in a Lense
+            browser.
           </li>
         </ul>
         <div class="actions">

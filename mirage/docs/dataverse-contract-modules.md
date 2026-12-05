@@ -18,9 +18,9 @@ one) and forwards it to `diagnostic` the first time its key is seen, and `clear(
 
 Each module below is installed by the organization runtime through the extension list in
 `mirage/lib/dataverse-extensions.mjs`. The level is the module's capability level as its section states it: `behaviour`
-means the module executes the operation locally, not that its result is proven against Dataverse. No replay case ([test
-kinds](../../docs/test-kinds.md#replay-cases)) covers these modules; each test's `@test-kind` names the evidence for its
-assertions.
+means the module executes the operation locally, not that its result is proven against Dataverse. Replay cases ([test
+kinds](../../docs/test-kinds.md#replay-cases)) cover parts of calculated columns, cascades, rollups and virtual
+providers, as their sections name; for the rest, each test's `@test-kind` names the evidence for its assertions.
 
 | Module                 | Extension name                | Level                                                                                                                                                          | Pack export                                                                  |
 | ---------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |

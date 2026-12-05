@@ -443,12 +443,11 @@ test('collection reads return row versions, primary keys, lookup properties and 
   );
 });
 
-// @test-kind unproven+observation: local model of the listed-column projection; the context URLs restate hosted Power Pages captures (2026-12-05, each read captured two or more times) that answered a select-less collection read with #<set>(<listed columns>) and a select-less keyed read with #<set>(<listed columns>)/$entity
+// @test-kind unproven+observation: local model of the listed-column projection; the context URLs restate hosted Power Pages captures (2026-12-05, three sites, signed in and anonymous, each read captured two or more times) that answered a select-less collection read with #<set>(<listed columns>) and a select-less keyed read with #<set>(<listed columns>)/$entity
 test('select-less collection and record reads return the allow-listed columns', async () => {
   const { json } = shared;
-  // TO RE-VERIFY: a select-less collection read served with the listed columns was observed on ONE hosted Power Pages
-  // environment (2026-12-05) and contradicts Microsoft Learn (power-pages/configure/read-operations); re-capture it on
-  // another live environment (mirage/docs/dataverse-parity.md, "Select-less portal Web API reads").
+  // Live sites answer a select-less collection read with the listed columns (three hosted sites, signed in and
+  // anonymous, two runs each), although Microsoft Learn (power-pages/configure/read-operations) documents an error.
   const collection = await json('/_api/contacts');
   assert.equal(collection.status, 200);
   assert.match(
@@ -941,9 +940,8 @@ test('the table permission check precedes the select-less projection of a collec
     code: '90040101',
     message: 'Attribute secretnote in table contact is not enabled for Web Api.',
   });
-  // TO RE-VERIFY: a select-less collection read served with the listed columns was observed on ONE hosted Power Pages
-  // environment (2026-12-05) and contradicts Microsoft Learn (power-pages/configure/read-operations); re-capture it on
-  // another live environment (mirage/docs/dataverse-parity.md, "Select-less portal Web API reads").
+  // Live sites answer a select-less collection read with the listed columns (three hosted sites, signed in and
+  // anonymous, two runs each), although Microsoft Learn (power-pages/configure/read-operations) documents an error.
   const selectLess = await granted.json('/_api/contacts?$top=1');
   assert.equal(selectLess.status, 200);
   for (const row of selectLess.body.value) assert.equal(Object.hasOwn(row, 'secretnote'), false);

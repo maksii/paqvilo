@@ -52,8 +52,8 @@ client packages), the NuGet SDK gates and plug-in projects, and the Python requi
   runtime surface; Dependabot ignores jQuery and Moment so routine upgrades do not change emulator behaviour.
 - **Plug-in examples** keep their `net462` deployment target; their compiler advances with the SDK. The solution
   projects package `Unmanaged`, matching their exported metadata.
-- **actionlint** 1.7.12 predates the `ubuntu-26.04` label; `.github/actionlint.yaml` adds only that label. Remove it
-  when actionlint knows the label.
+- **actionlint** 1.7.12 predates the `ubuntu-26.04` and `ubuntu-26.04-arm` labels; `.github/actionlint.yaml` adds only
+  those labels. Remove them when actionlint knows them.
 - **Not tooling pins.** Recorded parity cases, public source-capture commits, API protocol versions and sample assembly
   identities are evidence or compatibility contracts: do not bump them with toolchain upgrades.
 - **Windows shells.** CI runs portable commands in Bash so PowerShell does not consume npm's `--` separator; in

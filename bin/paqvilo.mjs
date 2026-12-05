@@ -68,6 +68,8 @@ Review declared Power Platform sources locally, including standalone Dataverse p
   --repo DIR       Override the catalogue source checkout root; cannot be combined with --source or --project alone.
   --env NAME       Select the catalogue environment context; no request is made; cannot be combined with --source or --project alone.
   --fail-on LEVEL  none, error (default), warning or hint; incomplete inspection fails.
+  --analysis-limit CEILING=N
+                   Raise or lower one static analysis ceiling for this run (repeatable); see docs/static-analysis.md.
   --json           Include rule, domain, inventory and separate-evidence capability details.
 
 Analysis does not run builds, project modules, native tools, flows or live requests.
