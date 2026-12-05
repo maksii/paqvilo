@@ -3,8 +3,8 @@
 //    submitter's identity: it collects the QuerySet ids through FetchXML, then deletes active rows through the record
 //    handlers or retained snapshots from their own store, with privileges and row access checked. StartDateTime is kept on the
 //    job (postponeuntil) and its operation row (nextrun), a later one makes both wait (Suspended, Waiting) until then, and
-//    RecurrencePattern queues the next occurrence. Each job has one bulkdeleteoperation row with the counts, and one bulkdeletefailure row per row it could
-//    not delete.
+//    RecurrencePattern queues the next occurrence. Each job has one bulkdeleteoperation row with the counts, and two
+//    bulkdeletefailure rows per row it could not delete (the row's own error, and the notice that it kept failing).
 //  - A custom API call with Prefer: respond-async is a background operation (backgroundoperations row): 202 with its
 //    status monitor location. The status monitor, GET or DELETE on /api/backgroundoperation/<id>, is outside /api/data.
 // Tracing (docs/design/tracing.md decision 4): every job here (BulkDelete, api.systemJob, background operations) is staged by
@@ -106,6 +106,12 @@ const errorNumber = (error) => {
   return /^0x[0-9a-f]+$/i.test(code ?? '') ? Number.parseInt(code, 16) | 0 : 0; // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
 };
 // The CSDL of the BulkDelete action; the recipient types are a guess. The EntityContainer import is emitted by the operation registry.
+// The second bulkdeletefailure row of a record that could not be deleted: its fixed text and error number (0x80048335).
+const BULK_DELETE_KEPT_FAILING = {
+  errornumber: -2147187659,
+  errordescription:
+    'One or more records consistently failed to be deleted. Please check errors, fix (if any user errors and engage Microsoft Support if needed help) and try this action again in dark hours for best results.',
+};
 const BULK_DELETE_CSDL = `<ComplexType Name="BulkDeleteResponse"><Property Name="JobId" Type="Edm.Guid" /></ComplexType>
 <Action Name="BulkDelete">
   <Parameter Name="QuerySet" Type="Collection(mscrm.QueryExpression)" />
@@ -967,20 +973,25 @@ export async function install(
     });
   }
 
-  // A row the run could not delete: its Dataverse error number and description, the operation, the QuerySet index and the row.
+  // A row the run could not delete is kept as two failure rows, each with the operation, the QuerySet index and the row:
+  // the row's own Dataverse error number and message, and the notice that the row kept failing.
   async function recordFailure(jobId, mapping, id, error, queryIndex) {
     await write(() => {
       const op = jobOperation(store, jobId);
-      store.state.tables.bulkdeletefailure.push({
-        bulkdeletefailureid: uuid(),
-        name: `${mapping.logicalName} ${id}`,
+      const own = {
         errornumber: errorNumber(error),
-        errordescription: error.message,
-        asyncoperationid: jobId,
-        bulkdeleteoperationid: op?.bulkdeleteoperationid ?? null,
-        regardingobjectid: { id, logical_name: mapping.logicalName },
-        orderedqueryindex: queryIndex,
-      });
+        errordescription: `1 record(s) failed to be deleted. Error: ${error.message}`,
+      };
+      for (const reported of [own, BULK_DELETE_KEPT_FAILING])
+        store.state.tables.bulkdeletefailure.push({
+          bulkdeletefailureid: uuid(),
+          name: `${mapping.logicalName} ${id}`,
+          ...reported,
+          asyncoperationid: jobId,
+          bulkdeleteoperationid: op?.bulkdeleteoperationid ?? null,
+          regardingobjectid: { id, logical_name: mapping.logicalName },
+          orderedqueryindex: queryIndex,
+        });
     });
   }
 

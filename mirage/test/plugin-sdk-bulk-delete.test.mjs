@@ -186,6 +186,7 @@ test('a plug-in SDK BulkDeleteRequest keeps its StartDateTime on both job rows, 
   assert.deepEqual(rows(later), [done, done]);
 });
 
+// @test-kind observation: one hosted Dataverse environment, 2026-12-05, two runs of a plug-in step sending BulkDeleteRequest over three rows of which a Delete plug-in refused one: the job ended statecode 3 / statuscode 30 with successcount 2 and failurecount 1, and bulkdeletefailure held two rows for the refused record, both with its regardingobjectid, the job, the operation and orderedqueryindex 0: one with errordescription "1 record(s) failed to be deleted. Error: <the plug-in message>" and errornumber -2147220891, one with the fixed "One or more records consistently failed to be deleted" text and errornumber -2147187659; read without an order, so the order of the two rows is not established, and only one failed record per job was measured
 test('a row the job cannot delete is recorded as a failure and the other matches are still deleted', async (t) => {
   const handlers = new Map([
     [
@@ -217,13 +218,34 @@ test('a row the job cannot delete is recorded as a failure and the other matches
   await backend.settle();
   assert.deepEqual(names(), ['kept', 'second']);
   const job = store.tableRows('asyncoperation').find((row) => row.asyncoperationid === jobId);
-  assert.equal(job.statuscode, 30, 'a row failure does not fail the job');
+  assert.deepEqual([job.statecode, job.statuscode], [3, 30], 'a row failure does not fail the job');
   const operation = store.tableRows('bulkdeleteoperation').find((row) => row.asyncoperationid === jobId);
   assert.equal(operation.successcount, 2);
   assert.equal(operation.failurecount, 1);
   const failures = store.tableRows('bulkdeletefailure').filter((row) => row.asyncoperationid === jobId);
-  assert.equal(failures.length, 1);
-  assert.match(failures[0].errordescription, /Invented refusal of the second row/);
+  const second = store.tableRows('x_item').find((row) => row.x_name === 'second').x_itemid;
+  const common = {
+    asyncoperationid: jobId,
+    bulkdeleteoperationid: operation.bulkdeleteoperationid,
+    regardingobjectid: { id: second, logical_name: 'x_item' },
+    orderedqueryindex: 0,
+  };
+  assert.deepEqual(
+    failures.map(({ bulkdeletefailureid, name, ...row }) => row),
+    [
+      {
+        errornumber: -2147220891,
+        errordescription: '1 record(s) failed to be deleted. Error: Invented refusal of the second row',
+        ...common,
+      },
+      {
+        errornumber: -2147187659,
+        errordescription:
+          'One or more records consistently failed to be deleted. Please check errors, fix (if any user errors and engage Microsoft Support if needed help) and try this action again in dark hours for best results.',
+        ...common,
+      },
+    ],
+  );
 });
 
 test('a plug-in SDK BulkDeleteRequest without prvBulkDelete is refused and queues nothing', async (t) => {

@@ -382,12 +382,14 @@ answers its typed response class (`WhoAmIResponse`), a generic one the base `Org
   13 and its `bulkdeleteoperation` row) is written in the calling step's transaction, so a rolled-back step leaves no
   job, and runs on the store's scheduler after that commit (`advance()` with a manual scheduler), as the
   [Web API action's job](dataverse-api.md#async-operations): it deletes each match as the run-as user through the
-  Delete pipeline, a row it cannot delete becomes a `bulkdeletefailure` and the others are still deleted.
+  Delete pipeline, and the others are still deleted when it cannot delete a row: the job still ends Succeeded,
+  `failurecount` counts the row once and two `bulkdeletefailure` rows name it, one with the row's error
+  (`1 record(s) failed to be deleted. Error: <message>`, `-2147220891` for a plug-in's exception) and one with
+  `-2147187659` ("One or more records consistently failed to be deleted…"), as observed on one hosted environment.
   `StartDateTime` is kept in whole seconds as `asyncoperation.postponeuntil` and `bulkdeleteoperation.nextrun`, also
   when it is now or past (both null without one); a later one keeps both rows Suspended (1) / Waiting (10) until that
   time, when the job turns Ready and runs (`advance()` to that time with a manual scheduler), as observed on one
-  hosted environment. `RecurrencePattern` repeats it. Local model: per-row failure handling is not a native capture;
-  `SendEmailNotification`, the recipients and `SourceImportId` are ignored.
+  hosted environment. `RecurrencePattern` repeats it. `SendEmailNotification`, the recipients and `SourceImportId` are ignored.
 
 Faults: a missing row is `0x80040217` ("Entity '<table>' With Id = <id> Does Not Exist"), an undeclared column
 `0x80041103`; organization failures arrive as `FaultException<OrganizationServiceFault>` with the Web API's code for the
