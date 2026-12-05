@@ -34,7 +34,13 @@ import {
   parseSelect,
 } from './odata-query.mjs';
 import { createWebApiFormatter } from './webapi-format.mjs';
-import { POWER_PAGES_TABLES, WEBAPI_UNSUPPORTED_TABLES, webApiFetchPolicy, webApiPolicy } from './webapi-policy.mjs';
+import {
+  POWER_PAGES_TABLES,
+  WEBAPI_UNSUPPORTED_TABLES,
+  fetchNameAttributesIgnored,
+  webApiFetchPolicy,
+  webApiPolicy,
+} from './webapi-policy.mjs';
 import { fieldKind, GUID_PATTERN, own } from './dataverse-values.mjs';
 import { contentDisposition, fileNameHeader, siteHeaders } from './response-headers.mjs';
 import { ATTACHMENT_COLUMNS } from './dataverse-files.mjs';
@@ -1912,7 +1918,14 @@ function fetchLookupNavigation(mapping, attribute) {
 function fetchContext(t, mapping, info, { empty = false } = {}) {
   if ((info.aggregate || empty) && t.store.observed?.tablePermissionQueryPipeline === 'native-classic')
     return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}`;
-  const columns = info.columns.filter((column) => column.alias == null && !column.aliased && !column.aggregate);
+  const ignoredNames = fetchNameAttributesIgnored(t.store);
+  const columns = info.columns.filter(
+    (column) =>
+      column.alias == null &&
+      !column.aliased &&
+      !column.aggregate &&
+      !(ignoredNames && t.policy.virtualName(column.attribute)),
+  );
   const parts = [],
     lookups = [];
   for (const column of columns) {

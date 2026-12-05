@@ -824,12 +824,20 @@ export function webApiPolicy(portal, store, entity) {
   };
 }
 
+/**
+ * observed.webApiFetchNameAttributes: ignored. A portal Web API FetchXML <attribute> naming a virtual display column
+ * (<lookup>name, statecodename) needs no listing, returns no value and is not named in the context URL, listed or not
+ * (hosted Power Pages site, 2026-12-05, three captures; a condition or an order on it is checked like any column).
+ */
+export const fetchNameAttributesIgnored = (store) => store.observed?.webApiFetchNameAttributes === 'ignored';
+
 /** Validate every FetchXML table/column and project aliased output explicitly. */
 export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJoinFields = false } = {}) {
   // Join keys need no Web API listing (also the native-classic lane); observed.webApiFetchJoinFields: listed checks them.
   structuralJoinFields ||= store.observed?.webApiFetchJoinFields !== 'listed';
-  // observed.webApiFetchNameAttributes: ignored — a virtual name column in <attribute> needs no listing and is not returned.
-  const ignoredNames = store.observed?.webApiFetchNameAttributes === 'ignored';
+  const ignoredNames = fetchNameAttributesIgnored(store);
+  // The root's ignored name attributes: the evaluator may still read a value for one, which the answer leaves out.
+  const ignoredRootNames = new Set();
   const root = parseFetchXml(xml),
     // Aliases follow the evaluator: explicit alias, else {name}{N} where N is
     // the link's position among all link-entity elements in document order.
@@ -914,8 +922,10 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   };
   function walkEntityChildren(node, policy) {
     for (const child of node.children) {
-      if (child.name === 'attribute' && !(ignoredNames && policy.virtualName?.(child.attrs.name)))
-        policy.assertFetch(child.attrs.name);
+      if (child.name === 'attribute') {
+        if (!(ignoredNames && policy.virtualName?.(child.attrs.name))) policy.assertFetch(child.attrs.name);
+        else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
+      }
       if (['condition', 'order'].includes(child.name) && child.attrs.attribute) assertCondition(child, policy);
       walk(child, policy);
     }
@@ -960,6 +970,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   // matchfirstrowusingcrossapply does.
   return (row, info) => {
     const out = policy.projectFetch(row);
+    for (const key of Object.keys(out)) if (ignoredRootNames.has(key.split('@')[0])) delete out[key];
     const linked = (key) => {
       const column = info?.columns.find((item) => item.key === key);
       if (column?.alias == null || column.aliased) return false;

@@ -176,7 +176,8 @@ const OBSERVED_CHOICES = {
   // as on the native-classic lane; lib/webapi-policy.mjs webApiFetchPolicy) or "listed" (they are checked as columns).
   webApiFetchJoinFields: ['listed', 'structural'],
   // Web API FetchXML <attribute> of a virtual name column (<lookup>name, statecodename): "ignored" admits it without a
-  // listing and returns no value for it; default "checked" treats it as a column. Conditions are checked either way.
+  // listing, returns no value for it and leaves it out of the context URL, listed or not; default "checked" treats it as
+  // a column. Conditions and orders are checked either way.
   webApiFetchNameAttributes: ['checked', 'ignored'],
   // A portal Create (Web API or form) whose row leaves a Parent-scope grant's lookup empty: "parent-required" (default:
   // the grant needs a readable parent) or "global-chain" (the grant admits it when its active chain ends in a Global
