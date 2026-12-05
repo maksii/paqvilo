@@ -305,6 +305,8 @@ function xrayBrowserImpl(data) {
   };
   let d = data,
     report = null,
+    // The report a caller gave through setReport, with the inspection version it was read at.
+    givenReport = null,
     enabled = false,
     interacting = false,
     ctrlTap = false,
@@ -4389,11 +4391,14 @@ function xrayBrowserImpl(data) {
     identify,
     coverage,
     // The inspection report of this page, for a caller that asks for coverage without turning X-ray on.
-    setReport(next) {
+    // `version` is the inspection version the report was read at; while the page's inspection stays at it, a panel
+    // that has no report of its own (X-ray off, so it never asked) does not take this one away.
+    setReport(next, version) {
       if (next && next !== report) {
         report = next;
         needsScan = true;
       }
+      if (next) givenReport = { report: next, version };
     },
     hasReport: () => Boolean(report),
     /** Selects sample `index` of the last coverage, when it is still on the page; false when it is gone. */
@@ -4503,10 +4508,21 @@ function xrayBrowserImpl(data) {
       const mismatchedRevision =
         nextReport?.sourceRevision !== undefined &&
         String(nextReport.sourceRevision) !== getSelectionScope(selected).sourceRevision;
+      const inspection = next.inspection ?? next.mirage;
+      // A report given through setReport stays while the page's inspection is the one it was read at.
+      const keptReport =
+        nextReport === null &&
+        givenReport?.report === report &&
+        givenReport.version === inspection?.version &&
+        (report?.sourceRevision === undefined ||
+          String(report.sourceRevision) === getSelectionScope(selected).sourceRevision);
+      if (!keptReport && nextReport !== undefined) givenReport = null;
       const currentReport =
-        next.inspectionError || (next.inspection ?? next.mirage)?.active === false || mismatchedRevision
+        next.inspectionError || inspection?.active === false || mismatchedRevision
           ? null
-          : nextReport;
+          : keptReport
+            ? report
+            : nextReport;
       if (currentReport !== undefined && currentReport !== report) {
         report = currentReport;
         needsScan = true;
