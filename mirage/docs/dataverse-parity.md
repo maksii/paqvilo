@@ -467,12 +467,22 @@ Observed, contradicting the documentation, still to re-verify. Microsoft Learn (
 read without `$select` returns an error unless `Webapi/<table>/fields` is `*`. One hosted Power Pages environment
 (2026-12-05, one signed-in session, four tables) answered a collection read without `$select` with 200 when the list
 enables every listed column: the context URL names the listed columns in list order (a lookup once, as `_x_value`; its
-logical name and navigation name dropped), and each row carries only those properties plus the usual annotations, never
-an unlisted system lookup such as `_ownerid_value`. A list that names a lookup only by its logical name is still refused
+logical name and navigation name dropped), also for an empty result, and each row carries only those properties plus the
+usual annotations, never an unlisted system lookup such as `_ownerid_value`. The keyed read answers the same columns
+with the context `#<set>(<listed columns>)/$entity`. A list that names a lookup only by its logical name is still refused
 with 403 `90040101` naming `_x_value`. Mirage serves select-less collection and keyed reads that way; a listed column
 the caller's column permission cannot read is left out of the row, and an explicit `$select` of it stays refused.
 Re-capture this on another live environment before relying on it, to rule out site-specific or older-portal-version
 behaviour.
+
+Hosted captures of the same day (each read captured two or more times): `$select=*` on a table with a column list answers 403 `90040101` "Attribute All Columns in table
+<table> is not enabled for Web Api."; `$select=<column>,<lookup logical name>` answers 200 without the lookup's value
+and names both in the context URL.
+
+Not modelled, because the Solution metadata Mirage reads cannot express them: a hosted `account` row carried
+`address1_composite` when address parts were listed, and `$select=name,address1_composite` answered 403 `90040101`
+(Mirage has no composite-column metadata, so the name is unknown: 400 `9004010A`); a hosted `annotation` row carried
+`objecttypecode` with its formatted value and no formatted value on `_objectid_value`.
 
 ## Portal Web API file and image columns
 

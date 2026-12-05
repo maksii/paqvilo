@@ -1397,16 +1397,32 @@ function withoutEmptySelect(url) {
 // A lookup's logical name in the request table's $select is no structural property: the portal drops it, and a
 // selection left empty reads as the blank $select, All Columns (hosted Power Pages site, 2026-12-04, three tables, each
 // shape once: <scalar>,<lookup> answered 200 with the scalar and the key; <lookup> alone answered 403 90040101 "Attribute
-// All Columns in table <table> is not enabled for Web Api."; a name that is no column kept its 400 9004010A).
-function withoutLookupSelect(url, target, policy) {
+// All Columns in table <table> is not enabled for Web Api."; a name that is no column kept its 400 9004010A). A GET's
+// $select=* reads as All Columns too (two hosted sites, 2026-12-05: 403 90040101 on a table with a column list).
+function withoutLookupSelect(url, target, policy, method) {
   const select = url.searchParams.get('$select');
   if (target.segment != null || !select?.trim()) return url;
   const items = select.split(',').map((item) => item.trim());
-  const kept = items.filter((item) => !item || !policy.singleValuedLookup(item));
+  const star = method === 'GET' && select.trim() === '*' && !policy.fields.includes('*');
+  const kept = star ? [] : items.filter((item) => !item || !policy.singleValuedLookup(item));
   if (kept.length === items.length) return url;
   const read = new URL(url);
   read.searchParams.set('$select', kept.filter(Boolean).join(',') || ' ');
   return read;
+}
+
+// The context URL of a GET names the $select as the client wrote it, a dropped lookup's logical name included (two
+// hosted sites, 2026-12-05: $select=<scalar>,<lookup> answered #<set>(<scalar>,<lookup>) without the lookup's value).
+function authoredSelect(url, read, method) {
+  const select = url.searchParams.get('$select');
+  const kept = read.searchParams.get('$select');
+  // An empty $select was removed and a selection left blank is refused: neither has a context URL of its own.
+  if (method !== 'GET' || !select?.trim() || !kept?.trim() || select === kept) return undefined;
+  return select
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .join(',');
 }
 
 function requestContext(req, res, url, deps, target, method) {
@@ -1438,10 +1454,12 @@ function requestContext(req, res, url, deps, target, method) {
       currencySymbol: settings.currencySymbol,
     },
   });
+  const read = withoutLookupSelect(withoutEmptySelect(url), target, policy, method);
   return {
     req,
     res,
-    url: withoutLookupSelect(withoutEmptySelect(url), target, policy),
+    url: read,
+    contextSelect: authoredSelect(url, read, method),
     deps: { ...deps, json: responseWriter(req, target, deps) },
     store,
     target,
@@ -1547,7 +1565,10 @@ function contextUrl(t, mapping, params, { entity = false } = {}) {
       parts.push(`${spec.navigation}(${describe(parseSelect(spec.select), spec.expand ?? []).join(',')})`);
     return parts;
   };
-  const parts = params ? describe(parseSelect(params.get('$select')), parseExpand(params.get('$expand'))) : [];
+  const select = mapping === t.mapping && params?.has('$select') ? (t.contextSelect ?? params.get('$select')) : null;
+  const parts = params
+    ? describe(parseSelect(select ?? params.get('$select')), parseExpand(params.get('$expand')))
+    : [];
   const partsSuffix = parts.length ? `(${parts.join(',')})` : '';
   return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}${partsSuffix}${entity ? '/$entity' : ''}`;
 }
@@ -2020,7 +2041,7 @@ function getCount(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
   return sendText(t, Math.min(result.value.length, WEBAPI_COUNT_LIMIT));
 }
 
-function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection = false } = {}) {
+function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection = false, context = params } = {}) {
   const result = t.store.query(
     mapping.logicalName,
     params,
@@ -2031,7 +2052,7 @@ function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjec
   const projected = result.value[0];
   if (!projected) throw readNotFound(t, mapping, id);
   return {
-    '@odata.context': contextUrl(t, mapping, params, { entity: true }),
+    '@odata.context': contextUrl(t, mapping, context, { entity: true }),
     ...shapeEntity(t, policy, mapping, projected, { fill: !params.has('$select'), expand: params.get('$expand') }),
   };
 }
@@ -2049,7 +2070,12 @@ function entityProjection(t) {
   assertExpandReadable(t, mapping, params.get('$expand'));
   const portalPrimaryKeyProjection =
     GUID_PATTERN.test(target.key) && url.searchParams.size === 1 && Boolean(parseSelect(params.get('$select'))?.length);
-  return entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection });
+  // The context URL of a select-less keyed read names the listed columns, as a collection's does (two hosted
+  // sites, 2026-12-05: #<set>(<key>,<column>,...)/$entity).
+  const context = new URLSearchParams(params);
+  const listed = params.has('$select') || policy.fields.includes('*') ? [] : policy.selectLessColumns();
+  if (listed.length) context.set('$select', listed.join(','));
+  return entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection, context });
 }
 
 function getEntity(t) {

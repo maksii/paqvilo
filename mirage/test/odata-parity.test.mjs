@@ -443,6 +443,7 @@ test('collection reads return row versions, primary keys, lookup properties and 
   );
 });
 
+// @test-kind unproven+observation: local model of the listed-column projection; the context URLs restate hosted Power Pages captures (2026-12-05, each read captured two or more times) that answered a select-less collection read with #<set>(<listed columns>) and a select-less keyed read with #<set>(<listed columns>)/$entity
 test('select-less collection and record reads return the allow-listed columns', async () => {
   const { json } = shared;
   // TO RE-VERIFY: a select-less collection read served with the listed columns was observed on ONE hosted Power Pages
@@ -465,7 +466,7 @@ test('select-less collection and record reads return the allow-listed columns', 
     );
   const { body, url } = await json(`/_api/contacts(${G(13)})`);
   assert.deepEqual(body, {
-    '@odata.context': `${url}/_api/$metadata#contacts/$entity`,
+    '@odata.context': `${url}/_api/$metadata#contacts(fullname,_parentcustomerid_value,birthdate,emailaddress1)/$entity`,
     '@odata.etag': body['@odata.etag'],
     contactid: G(13),
     fullname: 'Cy Young',
