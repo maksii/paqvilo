@@ -481,7 +481,8 @@ plug-ins and requests from Power Platform ToolBox tools.
 ### Fixed
 
 - **Initialize variable without a value.** A flow whose Initialize variable action has no `value` (an empty Value box)
-  failed with an invalid-type error; the variable now starts as its type's empty value. A connector action's
+  failed with an invalid-type error; the variable now starts as its type's empty value (an object
+  variable as null). A connector action's
   `authentication` input (such as a child flow's `X-MS-APIM-Tokens` key) is no longer evaluated.
 - **Streams in Lense.** With local changes active, Lense passes `EventSource` streams and streamed text on as they
   arrive; a page received them only when the stream ended. `debugger` statements no longer freeze pages in acceptance
