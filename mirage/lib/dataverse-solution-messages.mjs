@@ -173,6 +173,14 @@ const componentOf = (components, id, type) => {
   if (!found) throw notFound(`The solution component ${id} of type ${type} does not exist.`, 'NotFound');
   return found;
 };
+// A flow, web resource, form or view created as a record is a component without an imported payload.
+function recordComponents(store, id, type) {
+  const kind = Object.keys(PAYLOAD_COMPONENTS).find((name) => PAYLOAD_COMPONENTS[name] === Number(type));
+  const idColumn = kind === 'systemform' ? 'formid' : `${kind}id`;
+  if (!store.state.tables[kind]?.some((row) => lower(row[idColumn]) === lower(id))) return [];
+  const name = lower(id);
+  return [{ kind, logical: kind, name, id: name, type: Number(type), key: `${kind}|${kind}|${name}` }];
+}
 const requireText = (value, name) => {
   if (value === undefined || value === null || value === '') throw invalid(`${name} is required.`);
   return String(value);
@@ -1661,12 +1669,9 @@ export function installSolutionMessages(api, tools = {}) {
         requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
         const body = ctx.body ?? {};
         const solution = requireText(body.SolutionUniqueName, 'SolutionUniqueName');
-        const components = all();
-        const component = componentOf(
-          components,
-          requireText(body.ComponentId, 'ComponentId'),
-          requireText(body.ComponentType, 'ComponentType'),
-        );
+        const componentId = requireText(body.ComponentId, 'ComponentId');
+        const type = requireText(body.ComponentType, 'ComponentType');
+        const component = componentOf([...all(), ...recordComponents(store, componentId, type)], componentId, type);
         solutionOrThrow(store, solution);
         assertUnpatched(store, baseOrThrow(store, solution));
         const chosen = body.AddRequiredComponents === true ? requiredClosure(edges(), [component]) : [component];

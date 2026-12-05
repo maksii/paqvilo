@@ -23,7 +23,7 @@
     "typescript-eslint": "8.73.0"
   },
   "overrides": {
-    "minimatch": "11.0.8",
+    "minimatch": "11.0.10",
     "applicationinsights": "3.17.1",
     "@opentelemetry/instrumentation-http": "0.223.2",
     "ws": "8.23.1"
