@@ -1156,37 +1156,53 @@ export function stampSeededOwnership(store, settings, { schema } = {}) {
     for (const { logical, own } of tableInfo(store, schema)) {
       const rows = store.state.tables[logical];
       if (TABLE_DEFS[logical] || !rows?.length) continue;
-      // Only columns the table declares (mapping fields or field metadata, Solution attributes): a seeded row never gains
-      // a column its table does not have.
-      const mapping = store.state.mappings[logical];
-      // The simulated platform's own tables (dataverseOnly stand-ins: message catalogue, solutions, processes, custom
-      // APIs) are seeded by the runtime, not by a dataset; a table made through the metadata API is a business table.
-      if (mapping?.dataverseOnly === true && mapping.dataverseMetadata?.createdByMetadataApi !== true) continue;
-      const attributes = (typeof schema === 'function' ? schema() : schema)?.tables?.[logical]?.attributes;
-      const declared = (name) =>
-        [mapping?.fields, mapping?.fieldMetadata, attributes].some(
-          (columns) => columns && Object.hasOwn(columns, name),
-        );
-      const [created, modified] = [declared('createdby'), declared('modifiedby')];
-      const ownedRow = own === 'user' && declared('ownerid');
-      if (!created && !modified && !ownedRow) continue;
-      for (let index = 0; index < rows.length; index++) {
-        const row = rows[index];
-        if (!row || typeof row !== 'object') continue;
-        const missing = {};
-        if (created && row.createdby == null) missing.createdby = user;
-        if (modified && row.modifiedby == null) missing.modifiedby = user;
-        // ownerid decides the owner columns as one: a row that names its owner keeps its own owning columns.
-        if (ownedRow && row.ownerid == null)
-          for (const [name, value] of Object.entries(owner))
-            if (name === 'ownerid' || declared(name)) missing[name] = value;
-        if (!Object.keys(missing).length) continue;
-        rows[index] = { ...row, ...structuredClone(missing) };
-        changed++;
-      }
+      const columns = seededOwnershipColumns(store, schema, logical, own);
+      if (columns) changed += stampSeededRows(rows, columns, user, owner);
     }
     return changed;
   });
+}
+
+// The creator and owner columns stampSeededOwnership fills on a table's rows; null when the table gets none.
+function seededOwnershipColumns(store, schema, logical, own) {
+  // Only columns the table declares (mapping fields or field metadata, Solution attributes): a seeded row never gains
+  // a column its table does not have.
+  const mapping = store.state.mappings[logical];
+  // The simulated platform's own tables (dataverseOnly stand-ins: message catalogue, solutions, processes, custom
+  // APIs) are seeded by the runtime, not by a dataset; a table made through the metadata API is a business table.
+  if (mapping?.dataverseOnly === true && mapping.dataverseMetadata?.createdByMetadataApi !== true) return null;
+  const attributes = (typeof schema === 'function' ? schema() : schema)?.tables?.[logical]?.attributes;
+  const declared = (name) =>
+    [mapping?.fields, mapping?.fieldMetadata, attributes].some((columns) => columns && Object.hasOwn(columns, name));
+  const [created, modified] = [declared('createdby'), declared('modifiedby')];
+  const ownedRow = own === 'user' && declared('ownerid');
+  if (!created && !modified && !ownedRow) return null;
+  return { created, modified, ownedRow, declared };
+}
+
+// The columns one seeded row lacks, with the values an internal create gives them.
+function missingSeededOwnership(row, { created, modified, ownedRow, declared }, user, owner) {
+  const missing = {};
+  if (created && row.createdby == null) missing.createdby = user;
+  if (modified && row.modifiedby == null) missing.modifiedby = user;
+  // ownerid decides the owner columns as one: a row that names its owner keeps its own owning columns.
+  if (ownedRow && row.ownerid == null)
+    for (const [name, value] of Object.entries(owner)) if (name === 'ownerid' || declared(name)) missing[name] = value;
+  return missing;
+}
+
+// Fills the missing creator and owner columns of a table's rows in place; returns the number of rows changed.
+function stampSeededRows(rows, columns, user, owner) {
+  let changed = 0;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    if (!row || typeof row !== 'object') continue;
+    const missing = missingSeededOwnership(row, columns, user, owner);
+    if (!Object.keys(missing).length) continue;
+    rows[index] = { ...row, ...structuredClone(missing) };
+    changed++;
+  }
+  return changed;
 }
 
 /**

@@ -1130,20 +1130,17 @@ function readAssemblyBuild(folder, assembly) {
       (facts.publicKeyToken ?? 'null') !== token &&
       `public key token ${facts.publicKeyToken ?? 'null'}`,
   ].filter(Boolean);
-  if (mismatch.length)
-    return {
-      file,
-      invalid: `has ${mismatch.join(', ')}, not the registered ${assembly.fullName ?? `${assembly.name} ${assembly.version ?? ''}`.trimEnd()}`,
-    };
+  if (mismatch.length) {
+    const registered = assembly.fullName ?? `${assembly.name} ${assembly.version ?? ''}`.trimEnd();
+    return { file, invalid: `has ${mismatch.join(', ')}, not the registered ${registered}` };
+  }
   return { file, bytes, facts };
 }
 
-function attachSolutionAssemblyContent(plugins, layers, buildsFolder = null) {
-  if (buildsFolder != null && (typeof buildsFolder !== 'string' || !buildsFolder.trim()))
-    throw new TypeError('pluginAssemblyBuilds must be a folder path');
-  const digest = createHash('sha256').update(plugins.fingerprint ?? '');
+// The exported assembly files of each Solution layer, by lower-case name, listed once per layer.
+function exportedAssemblyFiles() {
   const filesOf = new Map();
-  const layerFiles = (layer) => {
+  return (layer) => {
     if (!filesOf.has(layer))
       filesOf.set(
         layer,
@@ -1151,107 +1148,130 @@ function attachSolutionAssemblyContent(plugins, layers, buildsFolder = null) {
       );
     return filesOf.get(layer);
   };
-  const report = (assembly, code, message) =>
-    plugins.diagnostics.push({ code, assemblyId: assembly.id, sourceFile: assembly.sourceFile ?? null, message });
-  // The exported file: { bytes, facts } or { problem: [code, message] }.
-  const readExported = (assembly, name) => {
-    const key = name.toLowerCase();
-    const owner = layers.find((layer) => layer.documents?.some((document) => document.file === assembly.sourceFile));
-    const entry = (owner ? [owner] : [...layers].reverse()).map((layer) => layerFiles(layer).get(key)).find(Boolean);
-    if (!entry)
-      return {
-        problem: [
-          'PLUGIN_ASSEMBLY_CONTENT_MISSING',
-          `The exported assembly file ${name} is not in the Solution source; its steps need uploaded content or a trusted descriptor to run.`,
-        ],
-      };
-    let bytes, facts;
-    try {
-      bytes = entry.read(ASSEMBLY_LIMIT);
-      facts = inspectAssembly(bytes);
-    } catch (error) {
-      const reason = error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be read (${error.message})`;
-      return { problem: ['PLUGIN_ASSEMBLY_CONTENT_INVALID', `The exported assembly file ${name} ${reason}.`] };
-    }
-    if (
-      String(facts.name).toLowerCase() !== String(assembly.name).toLowerCase() ||
-      (assembly.version && facts.version !== assembly.version)
-    )
-      return {
-        problem: [
-          'PLUGIN_ASSEMBLY_CONTENT_INVALID',
-          `The exported assembly file ${name} is ${facts.name} ${facts.version}, not the registered ${assembly.name} ${assembly.version ?? ''}.`.trimEnd(),
-        ],
-      };
-    return { bytes, facts };
-  };
-  const stepType = (step) =>
-    String(step.typeName ?? '')
-      .split(',')[0]
-      .trim();
-  for (const assembly of plugins.assemblies ?? []) {
-    const name = String(assembly.binaryPath ?? '')
-      .replaceAll('\\', '/')
-      .replace(/^\/+/, '');
-    const build = readAssemblyBuild(buildsFolder, assembly);
-    if (!name && !build) continue;
-    const exported = name ? readExported(assembly, name) : null;
-    if (build?.invalid)
-      plugins.diagnostics.push({
-        code: 'PLUGIN_ASSEMBLY_BUILD_INVALID',
-        severity: 'warning',
-        assemblyId: assembly.id,
-        file: build.file,
-        message: `The local plug-in assembly build ${build.file} ${build.invalid}; ${name ? `the exported assembly file ${name} is used` : 'it is not used'}.`,
-      });
-    const local = build && !build.invalid ? build : null;
-    if (!local && (!exported || exported.problem)) {
-      if (exported?.problem) report(assembly, ...exported.problem);
-      continue;
-    }
-    const { bytes, facts } = local ?? exported;
-    if (local) {
-      // The registered types the build defines and the exported file (when readable) does not.
-      const registered = new Set([
-        ...(plugins.types ?? []).filter((type) => type.assemblyId === assembly.id).map((type) => type.name),
-        ...(plugins.steps ?? []).filter((step) => step.assemblyId === assembly.id).map(stepType),
-      ]);
-      registered.delete('');
-      const inExport = new Set((exported?.facts?.types ?? []).map((type) => type.fullName));
-      const inBuild = new Set(local.facts.types.map((type) => type.fullName));
-      const typesAdded = [...registered].filter((type) => inBuild.has(type) && !inExport.has(type)).length;
-      plugins.diagnostics.push({
-        code: 'PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD',
-        severity: 'info',
-        assemblyId: assembly.id,
-        file: local.file,
-        sha256: createHash('sha256').update(local.bytes).digest('hex'),
-        exportedFile: name || null,
-        exportedProblem: exported?.problem?.[0] ?? null,
-        typesAdded,
-        message: `The plug-in assembly ${assembly.name} uses the local build ${local.file} instead of ${name ? `the exported assembly file ${name}` : 'exported content'}; it defines ${typesAdded} registered type(s) the exported file lacks.`,
-      });
-    }
-    assembly.content = Buffer.from(bytes).toString('base64');
-    digest.update(assembly.id).update(bytes);
-    // A registration whose type the file does not define (the exported file is older than its step registrations) could only
-    // fail to load at its first run; it is unsupported from the start, with the reason, so mode selection skips it.
-    const defined = new Set(facts.types.map((type) => type.fullName));
-    for (const step of plugins.steps ?? []) {
-      const typeName = stepType(step);
-      if (step.assemblyId !== assembly.id || !typeName || defined.has(typeName)) continue;
-      step.typeMissingFrom = local ? local.file : name;
-      if (local) step.typeMissingBuild = true;
-      step.unsupported = pluginUnsupported(step);
-      plugins.diagnostics.push({
-        code: 'PLUGIN_TYPE_NOT_IN_ASSEMBLY',
-        stepId: step.id,
-        assemblyId: assembly.id,
-        sourceFile: step.sourceFile ?? null,
-        message: step.unsupported,
-      });
-    }
+}
+
+// The exported file: { bytes, facts } or { problem: [code, message] }.
+function readExportedAssembly(layers, layerFiles, assembly, name) {
+  const key = name.toLowerCase();
+  const owner = layers.find((layer) => layer.documents?.some((document) => document.file === assembly.sourceFile));
+  const entry = (owner ? [owner] : [...layers].reverse()).map((layer) => layerFiles(layer).get(key)).find(Boolean);
+  if (!entry)
+    return {
+      problem: [
+        'PLUGIN_ASSEMBLY_CONTENT_MISSING',
+        `The exported assembly file ${name} is not in the Solution source; its steps need uploaded content or a trusted descriptor to run.`,
+      ],
+    };
+  let bytes, facts;
+  try {
+    bytes = entry.read(ASSEMBLY_LIMIT);
+    facts = inspectAssembly(bytes);
+  } catch (error) {
+    const reason = error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be read (${error.message})`;
+    return { problem: ['PLUGIN_ASSEMBLY_CONTENT_INVALID', `The exported assembly file ${name} ${reason}.`] };
   }
+  if (
+    String(facts.name).toLowerCase() !== String(assembly.name).toLowerCase() ||
+    (assembly.version && facts.version !== assembly.version)
+  )
+    return {
+      problem: [
+        'PLUGIN_ASSEMBLY_CONTENT_INVALID',
+        `The exported assembly file ${name} is ${facts.name} ${facts.version}, not the registered ${assembly.name} ${assembly.version ?? ''}.`.trimEnd(),
+      ],
+    };
+  return { bytes, facts };
+}
+
+const stepTypeName = (step) =>
+  String(step.typeName ?? '')
+    .split(',')[0]
+    .trim();
+
+function reportInvalidAssemblyBuild(plugins, assembly, build, name) {
+  const used = name ? `the exported assembly file ${name} is used` : 'it is not used';
+  plugins.diagnostics.push({
+    code: 'PLUGIN_ASSEMBLY_BUILD_INVALID',
+    severity: 'warning',
+    assemblyId: assembly.id,
+    file: build.file,
+    message: `The local plug-in assembly build ${build.file} ${build.invalid}; ${used}.`,
+  });
+}
+
+function reportLocalAssemblyBuild(plugins, assembly, { local, exported, name }) {
+  // The registered types the build defines and the exported file (when readable) does not.
+  const registered = new Set([
+    ...(plugins.types ?? []).filter((type) => type.assemblyId === assembly.id).map((type) => type.name),
+    ...(plugins.steps ?? []).filter((step) => step.assemblyId === assembly.id).map(stepTypeName),
+  ]);
+  registered.delete('');
+  const inExport = new Set((exported?.facts?.types ?? []).map((type) => type.fullName));
+  const inBuild = new Set(local.facts.types.map((type) => type.fullName));
+  const typesAdded = [...registered].filter((type) => inBuild.has(type) && !inExport.has(type)).length;
+  const replaced = name ? `the exported assembly file ${name}` : 'exported content';
+  plugins.diagnostics.push({
+    code: 'PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD',
+    severity: 'info',
+    assemblyId: assembly.id,
+    file: local.file,
+    sha256: createHash('sha256').update(local.bytes).digest('hex'),
+    exportedFile: name || null,
+    exportedProblem: exported?.problem?.[0] ?? null,
+    typesAdded,
+    message: `The plug-in assembly ${assembly.name} uses the local build ${local.file} instead of ${replaced}; it defines ${typesAdded} registered type(s) the exported file lacks.`,
+  });
+}
+
+// A registration whose type the file does not define (the exported file is older than its step registrations) could only
+// fail to load at its first run; it is unsupported from the start, with the reason, so mode selection skips it.
+function markStepsMissingFromAssembly(plugins, assembly, { facts, local, name }) {
+  const defined = new Set(facts.types.map((type) => type.fullName));
+  for (const step of plugins.steps ?? []) {
+    const typeName = stepTypeName(step);
+    if (step.assemblyId !== assembly.id || !typeName || defined.has(typeName)) continue;
+    step.typeMissingFrom = local ? local.file : name;
+    if (local) step.typeMissingBuild = true;
+    step.unsupported = pluginUnsupported(step);
+    plugins.diagnostics.push({
+      code: 'PLUGIN_TYPE_NOT_IN_ASSEMBLY',
+      stepId: step.id,
+      assemblyId: assembly.id,
+      sourceFile: step.sourceFile ?? null,
+      message: step.unsupported,
+    });
+  }
+}
+
+function attachAssemblyContent(assembly, { plugins, layers, buildsFolder, layerFiles, digest }) {
+  const name = String(assembly.binaryPath ?? '')
+    .replaceAll('\\', '/')
+    .replace(/^\/+/, '');
+  const build = readAssemblyBuild(buildsFolder, assembly);
+  if (!name && !build) return;
+  const exported = name ? readExportedAssembly(layers, layerFiles, assembly, name) : null;
+  if (build?.invalid) reportInvalidAssemblyBuild(plugins, assembly, build, name);
+  const local = build && !build.invalid ? build : null;
+  if (!local && (!exported || exported.problem)) {
+    if (exported?.problem) {
+      const [code, message] = exported.problem;
+      plugins.diagnostics.push({ code, assemblyId: assembly.id, sourceFile: assembly.sourceFile ?? null, message });
+    }
+    return;
+  }
+  const { bytes, facts } = local ?? exported;
+  if (local) reportLocalAssemblyBuild(plugins, assembly, { local, exported, name });
+  assembly.content = Buffer.from(bytes).toString('base64');
+  digest.update(assembly.id).update(bytes);
+  markStepsMissingFromAssembly(plugins, assembly, { facts, local, name });
+}
+
+function attachSolutionAssemblyContent(plugins, layers, buildsFolder = null) {
+  if (buildsFolder != null && (typeof buildsFolder !== 'string' || !buildsFolder.trim()))
+    throw new TypeError('pluginAssemblyBuilds must be a folder path');
+  const digest = createHash('sha256').update(plugins.fingerprint ?? '');
+  const context = { plugins, layers, buildsFolder, layerFiles: exportedAssemblyFiles(), digest };
+  for (const assembly of plugins.assemblies ?? []) attachAssemblyContent(assembly, context);
   plugins.fingerprint = digest.digest('hex');
   return plugins;
 }

@@ -90,6 +90,18 @@ function scriptLineStarts(text) {
   return { lineStarts, linesTruncated };
 }
 
+// Ends the run of source text `run` copies unchanged at `at`: the run is appended and mapped one to one.
+function closeRun(run, text, at) {
+  if (at > run.start)
+    run.mappings.push({
+      generatedStart: run.parsed.length,
+      generatedEnd: run.parsed.length + at - run.start,
+      sourceStart: run.start,
+      sourceEnd: at,
+    });
+  run.parsed += text.slice(run.start, at);
+}
+
 /**
  * The text the browser parses for `text.slice(start, end)` of a source, with mappings back to that source. An inline
  * script's text goes through the HTML parser, which turns CRLF and a lone CR into LF: each run between line breaks maps
@@ -105,38 +117,26 @@ function parsedScriptText(text, start, end, inline) {
         : [],
     };
   }
-  let parsed = '';
-  const mappings = [];
-  let runStart = start;
-  const close = (at) => {
-    if (at > runStart)
-      mappings.push({
-        generatedStart: parsed.length,
-        generatedEnd: parsed.length + at - runStart,
-        sourceStart: runStart,
-        sourceEnd: at,
-      });
-    parsed += text.slice(runStart, at);
-  };
+  const run = { parsed: '', mappings: [], start };
   for (let index = start; index < end; index++) {
     if (text.charCodeAt(index) !== 13) continue; // NOSONAR: UTF-16 code unit semantics are required
-    close(index);
+    closeRun(run, text, index);
     const lineFeedFollows = text.charCodeAt(index + 1) === 10 && index + 1 < end; // NOSONAR: UTF-16 code unit semantics are required
     if (lineFeedFollows) {
-      runStart = index + 1; // The LF stays and maps to itself.
+      run.start = index + 1; // The LF stays and maps to itself.
     } else {
-      mappings.push({
-        generatedStart: parsed.length,
-        generatedEnd: parsed.length + 1,
+      run.mappings.push({
+        generatedStart: run.parsed.length,
+        generatedEnd: run.parsed.length + 1,
         sourceStart: index,
         sourceEnd: index + 1,
       });
-      parsed += '\n';
-      runStart = index + 1;
+      run.parsed += '\n';
+      run.start = index + 1;
     }
   }
-  close(end);
-  return { parsed, mappings };
+  closeRun(run, text, end);
+  return { parsed: run.parsed, mappings: run.mappings };
 }
 
 /**
@@ -151,28 +151,16 @@ function lineEndingVariant(text, start, end) {
   const crlf = body.includes('\r\n'),
     lf = /(?:^|[^\r])\n/.test(body);
   if (crlf === lf) return null;
-  let parsed = '';
-  const mappings = [];
-  let runStart = start;
-  const close = (at) => {
-    if (at > runStart)
-      mappings.push({
-        generatedStart: parsed.length,
-        generatedEnd: parsed.length + at - runStart,
-        sourceStart: runStart,
-        sourceEnd: at,
-      });
-    parsed += text.slice(runStart, at);
-  };
+  const run = { parsed: '', mappings: [], start };
   for (let index = start; index < end; index++) {
     if (text.charCodeAt(index) !== 10) continue; // NOSONAR: UTF-16 code unit semantics are required
     // Each line maps one to one; the LF maps to itself and the CR the variant adds or drops maps to nothing.
-    close(crlf ? index - 1 : index);
-    if (!crlf) parsed += '\r';
-    runStart = index;
+    closeRun(run, text, crlf ? index - 1 : index);
+    if (!crlf) run.parsed += '\r';
+    run.start = index;
   }
-  close(end);
-  return { parsed, mappings };
+  closeRun(run, text, end);
+  return { parsed: run.parsed, mappings: run.mappings };
 }
 
 // The executable inline script bodies of an HTML source without Liquid: [start, end) of each body in the source text.

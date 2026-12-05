@@ -63,6 +63,12 @@ function addGraphRequirements(graph, push) {
     });
 }
 
+function placeholderMessage(item, status) {
+  if (status !== 'placeholder') return null;
+  const reason = item.reason ? ` ${item.reason}` : '';
+  return `The ${item.kind} answers through its ${item.mode}; it does not run.${reason}`;
+}
+
 function addOperationRequirements(operations, push) {
   for (const item of operations) {
     const status = operationStatus(item);
@@ -87,10 +93,7 @@ function addOperationRequirements(operations, push) {
       message: chooseLazily(
         () => item.unsupported,
         () => String(item.unsupported),
-        () =>
-          status === 'placeholder'
-            ? `The ${item.kind} answers through its ${item.mode}; it does not run.${item.reason ? ` ${item.reason}` : ''}`
-            : null,
+        () => placeholderMessage(item, status),
       ),
       // Why an operation is a placeholder (for a classic workflow, the first XAML step outside the interpreted subset).
       ...(item.reason ? { reason: String(item.reason) } : {}),

@@ -142,7 +142,8 @@ const disabledStaticResult = (value) =>
 const withoutDisabledStaticResult = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !disabledStaticResult(value.staticResult))
     return value;
-  const { staticResult: _, ...rest } = value;
+  const rest = { ...value };
+  delete rest.staticResult;
   return Object.keys(rest).length ? rest : null;
 };
 // A Dataverse row trigger's runtimeConfiguration.concurrency.runs (1-100,
@@ -1912,21 +1913,23 @@ function sameJsonValue(a, b) {
   return ak.length === bk.length && ak.every((k) => own(b, k) && sameJsonValue(a[k], b[k]));
 }
 // union(): arrays answer every distinct item in order of first appearance; objects merge, a later property winning.
+const isUnionObject = (c) => c && typeof c === 'object' && !Array.isArray(c) && !isExactNumeric(c);
+function mergeUnionObjects(collections) {
+  const merged = {};
+  for (const collection of collections)
+    for (const [key, item] of Object.entries(collection)) {
+      if (unsafe(key)) fail('Unsafe flow property.');
+      merged[key] = item;
+    }
+  return merged;
+}
 function evaluateUnion(collections) {
   if (collections.every(Array.isArray)) {
     const items = [];
     for (const item of collections.flat()) if (!items.some((kept) => sameJsonValue(kept, item))) items.push(item);
     return items;
   }
-  if (collections.every((c) => c && typeof c === 'object' && !Array.isArray(c) && !isExactNumeric(c))) {
-    const merged = {};
-    for (const collection of collections)
-      for (const [key, item] of Object.entries(collection)) {
-        if (unsafe(key)) fail('Unsafe flow property.');
-        merged[key] = item;
-      }
-    return merged;
-  }
+  if (collections.every(isUnionObject)) return mergeUnionObjects(collections);
   return fail('union() requires arrays or objects, not both.', 400, 'LocalFlowExpression');
 }
 // workflow(): the run's flow (state.flow, set by executeFlowDefinition) in the documented shape. name is the flow's process id
@@ -1975,6 +1978,15 @@ function flowIdentity(definition, context, store, correlationId) {
     timings: /\bresult\s*\(/i.test(JSON.stringify(definition?.actions ?? {})) ? new WeakMap() : null,
   };
 }
+// The run's failed action as its failure reports it: the action's path, and its iteration path inside a loop.
+const failedActionOf = ({ key, at, action, status, error }) => ({
+  action: key,
+  ...(at === key ? {} : { iteration: at }),
+  type: action.type ?? null,
+  status,
+  code: error?.code ?? null,
+  message: error?.message ?? null,
+});
 // The code of one action result: its error code, the reason phrase of its statusCode, or OK / ActionSkipped.
 function resultCode(entry) {
   const error = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null);
@@ -2513,8 +2525,10 @@ export function executeFlowDefinition({
     const key = `${at}|${kind}|0`,
       fresh = () => Math.trunc(runClock());
     let ms;
-    if (!volatileTape) ms = fresh();
-    else ms = Object.hasOwn(volatileTape, key) ? volatileTape[key] : (volatileTape[key] = fresh());
+    if (volatileTape) {
+      if (!Object.hasOwn(volatileTape, key)) volatileTape[key] = fresh();
+      ms = volatileTape[key];
+    } else ms = fresh();
     return new Date(ms).toISOString().replace(/Z$/, '0000Z');
   };
   const timed = (result, at, startTime) => {
@@ -2585,31 +2599,19 @@ export function executeFlowDefinition({
       trace(key + '/' + name, child, frame.results[name].status, undefined, span);
     }
   };
-  /* NOSONAR */ const finishStep = ({
-    name,
-    key,
-    at,
-    action,
-    frame,
-    ctl,
-    span,
-    outputs,
-    status,
-    error,
-    called,
-    started,
-  }) => {
+  const endActionSpan = (span, at, status, error, outputs) => {
+    if (capture()) span.output(() => outputs);
+    span.end({
+      status: actionSpanStatus(status),
+      ...(error ? { error } : {}),
+      attributes: { status, ...(attempts.has(at) ? { attempts: attempts.get(at).length } : {}) },
+    });
+  };
+  const finishStep = ({ name, key, at, action, frame, ctl, span, outputs, status, error, called, started }) => {
     record(frame, name, { status, outputs, ...actionError(called, error) }, ctl.local, at, started);
     trace(key, action, status, error, span);
     if (['Failed', 'TimedOut'].includes(status) && !failedAction?.action.startsWith(key + '/'))
-      failedAction = {
-        action: key,
-        ...(at === key ? {} : { iteration: at }),
-        type: action.type ?? null,
-        status,
-        code: error?.code ?? null,
-        message: error?.message ?? null,
-      };
+      failedAction = failedActionOf({ key, at, action, status, error });
     if (action.type === 'ChangeSet') recordChangeSetResults(action, key, frame, span, status, outputs);
     if (called && journal && status !== 'Cancelled')
       journal(at, {
@@ -2619,14 +2621,7 @@ export function executeFlowDefinition({
         ...(attempts.has(at) ? { attempts: attempts.get(at) } : {}),
       });
     actionSpans.delete(at);
-    if (span) {
-      if (capture()) span.output(() => outputs);
-      span.end({
-        status: actionSpanStatus(status),
-        ...(error ? { error } : {}),
-        attributes: { status, ...(attempts.has(at) ? { attempts: attempts.get(at).length } : {}) },
-      });
-    }
+    if (span) endActionSpan(span, at, status, error, outputs);
     attempts.delete(at);
     if (Buffer.byteLength(JSON.stringify(state)) > 4 * 1024 * 1024)
       fail('Local flow state exceeds 4 MiB.', 413, 'LocalFlowLimit');

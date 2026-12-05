@@ -9,7 +9,7 @@ import { createSimulator } from '../server.mjs';
 import { readSandboxAssemblies } from '../lib/plugin-uploaded.mjs';
 import { parseSetting, resolveCatalogueSettings, runtimeOptions, runtimeIdentity } from '../lib/config-keys.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
-import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
+import { CLR_SKIP, clrSdk, compileClr, strongNameKey } from './fixtures/clr-sdk.mjs';
 import { buildAssembly } from './clr-assembly-fixture.mjs';
 import { disableSteps, pluginFixture, pluginId } from './plugin-fixture.mjs';
 
@@ -67,7 +67,10 @@ test('the sandbox folder supplies its top-level .NET assemblies; a missing folde
   await fs.writeFile(path.join(folder, 'Invented.NotAnAssembly.dll'), 'not an assembly');
   await fs.writeFile(path.join(folder, 'readme.txt'), 'ignored');
   await fs.writeFile(path.join(folder, 'nested', 'Invented.Nested.dll'), helper);
-  await fs.symlink(path.join(folder, `${HELPER}.dll`), path.join(folder, 'Invented.Link.dll'));
+  // A file link needs elevation on Windows; a junction is a link there too and is refused the same way.
+  await (process.platform === 'win32'
+    ? fs.symlink(path.join(folder, 'nested'), path.join(folder, 'Invented.Link.dll'), 'junction')
+    : fs.symlink(path.join(folder, `${HELPER}.dll`), path.join(folder, 'Invented.Link.dll')));
   const read = readSandboxAssemblies(folder);
   assert.deepEqual(
     read.files.map((file) => file.name),
@@ -169,5 +172,73 @@ test(
     const restarted = await create({ pluginSandboxAssemblies: sandbox }, 'Restarted');
     assert.equal(restarted.status, 204, restarted.body);
     assert.equal(restarted.note, 'Restarted second');
+  },
+);
+
+test(
+  'in clr mode a strong-named sandbox assembly loads in the version the plug-in references',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const fixture = await pluginFixture(t),
+      initial = fixture.app.store.snapshot();
+    await fixture.app.close();
+    await disableSteps(fixture.solution, 4, 11);
+    const folder = path.join(fixture.solution, FOLDER),
+      key = strongNameKey(path.join(fixture.dir, 'helper.snk'));
+    await fs.writeFile(path.join(folder, `${NAME}.xml`), registration());
+    // The same signed helper in two versions, each in a sandbox folder of its own.
+    const signedHelper = async (version) => {
+      const sandbox = path.join(fixture.dir, `sandbox-${version}`),
+        file = path.join(fixture.dir, `helper-${version}.cs`);
+      await fs.mkdir(sandbox);
+      await fs.writeFile(file, helperCode('signed').replace('13.0.0.0', version));
+      compileClr(file, path.join(sandbox, `${HELPER}.dll`), { keyFile: key });
+      return sandbox;
+    };
+    const referenced = await signedHelper('13.0.0.0'),
+      other = await signedHelper('14.0.0.0');
+    const pluginFile = path.join(fixture.dir, 'plugin.cs');
+    await fs.writeFile(pluginFile, pluginCode);
+    compileClr(pluginFile, path.join(folder, `${NAME}.dll`), {
+      references: [clrSdk(), path.join(referenced, `${HELPER}.dll`)],
+    });
+    const create = async (sandbox) => {
+      const app = await createSimulator({
+        sourceDir: fixture.portal,
+        solutionRoots: [fixture.solution],
+        initial,
+        watch: false,
+        pluginSandboxAssemblies: sandbox,
+      });
+      ownedFixture(t).add(() => app.close());
+      const response = await fetch(app.url + '/_api/fx_widgets', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+        body: JSON.stringify({ fx_title: 'Signed' }),
+      });
+      const result = {
+        status: response.status,
+        body: await response.text(),
+        note: app.store.snapshot().tables.fx_widget?.at(-1)?.fx_note ?? null,
+        diagnostics: await diagnosticsOf(app),
+      };
+      await app.close();
+      return result;
+    };
+
+    const same = await create(referenced);
+    assert.equal(same.status, 204, same.body);
+    assert.equal(same.note, 'Signed signed');
+
+    // The .NET Framework host binds a strong-named reference to its exact version. The modern .NET host was not
+    // measured with another version, so nothing is asserted for it.
+    if (process.platform === 'win32') {
+      const mismatch = await create(other);
+      assert.notEqual(mismatch.status, 204, mismatch.body);
+      assert.match(
+        JSON.stringify(mismatch.diagnostics),
+        new RegExp(`Could not load file or assembly '${HELPER.replaceAll('.', '\\.')}, Version=13\\.0\\.0\\.0`),
+      );
+    }
   },
 );

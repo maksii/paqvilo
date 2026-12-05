@@ -671,6 +671,34 @@ async function existingSolutionRoots(roots, diagnostics) {
   return selected;
 }
 
+/** The unpacked Solutions next to the portal's repository; a non-empty selection is reported in `diagnostics`. */
+async function discoveredSolutionRoots(sourceDir, diagnostics) {
+  const roots = await discoverSolutionRoots(sourceDir).catch(() => []);
+  if (roots.length)
+    diagnostics.push({
+      code: 'INSPECT_SOLUTION_ROOTS_DISCOVERED',
+      severity: 'info',
+      reason: `No Solution sources are configured; using ${roots.length} unpacked Solution folder(s) found next to the portal repository, as mirage dev does.`,
+    });
+  return roots;
+}
+
+/**
+ * The pin to the deployment profile named after the environment, or null with a diagnostic when none is and the
+ * configured default applies.
+ */
+function environmentProfilePin(deploymentProfiles, envName, diagnostics) {
+  const named = Object.keys(deploymentProfiles.profiles).find((id) => id.toLowerCase() === envName.toLowerCase());
+  if (named) return { profile: named };
+  if (deploymentProfiles.default)
+    diagnostics.push({
+      code: 'INSPECT_PROFILE_NOT_FOR_ENVIRONMENT',
+      severity: 'info',
+      reason: `No deployment profile is configured for environment "${envName}"; inspection uses the configured default "${deploymentProfiles.default}".`,
+    });
+  return null;
+}
+
 /**
  * Solution roots by the rule `mirage dev` applies (lense/commands/mirage.mjs launchSolutionRoots): the roots a running
  * Mirage runtime reported, else the configured project's, else configured solutionRoots, else unpacked Solutions
@@ -718,15 +746,8 @@ export async function inspectionSources(cfg) {
     }
   }
   if (rule === 'none') {
-    roots = await discoverSolutionRoots(sourceDir).catch(() => []);
-    if (roots.length) {
-      rule = 'sibling-discovery';
-      diagnostics.push({
-        code: 'INSPECT_SOLUTION_ROOTS_DISCOVERED',
-        severity: 'info',
-        reason: `No Solution sources are configured; using ${roots.length} unpacked Solution folder(s) found next to the portal repository, as mirage dev does.`,
-      });
-    }
+    roots = await discoveredSolutionRoots(sourceDir, diagnostics);
+    if (roots.length) rule = 'sibling-discovery';
   }
   // A live portal is compared with the profile of its own environment (`deploymentProfiles.profiles.<env>`); the
   // configured default is Mirage's local choice. In front of Mirage, or when no profile names the environment, the
@@ -739,14 +760,7 @@ export async function inspectionSources(cfg) {
     deploymentProfiles = null;
     deploymentProfile = cfg.environmentDeploymentProfile;
   } else if (deploymentProfiles?.profiles && !cfg.mirage && typeof cfg.envName === 'string') {
-    const named = Object.keys(deploymentProfiles.profiles).find((id) => id.toLowerCase() === cfg.envName.toLowerCase());
-    if (named) profilePin = { profile: named };
-    else if (deploymentProfiles.default)
-      diagnostics.push({
-        code: 'INSPECT_PROFILE_NOT_FOR_ENVIRONMENT',
-        severity: 'info',
-        reason: `No deployment profile is configured for environment "${cfg.envName}"; inspection uses the configured default "${deploymentProfiles.default}".`,
-      });
+    profilePin = environmentProfilePin(deploymentProfiles, cfg.envName, diagnostics);
   }
   const activeProfile = deploymentProfiles ? await loadDeploymentProfiles(deploymentProfiles, profilePin) : null;
   const selected = await existingSolutionRoots(roots, diagnostics);

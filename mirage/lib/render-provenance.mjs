@@ -959,6 +959,16 @@ function sourceRegion(state, source, start, end) {
   return { start, end, line: low + 1, column: start - starts[low] + 1 };
 }
 
+// The contexts of a platform component: its own context source (with the host region when that is the hosting source),
+// then the hosting source when it is another one.
+function platformContexts(span, hostContext) {
+  const contexts = [];
+  const hosted = hostContext?.sourceRefId === span.contextSourceRefId;
+  if (span.contextSourceRefId) contexts.push(hosted ? hostContext : { sourceRefId: span.contextSourceRefId });
+  if (hostContext && !hosted) contexts.push(hostContext);
+  return contexts;
+}
+
 function bindPlatformNode(node, location, contributing, inertTemplateId, state) {
   const platforms = contributing.filter(
     (span) =>
@@ -1011,14 +1021,7 @@ function bindPlatformNode(node, location, contributing, inertTemplateId, state) 
     stampNode(node, location, state, id);
     return true;
   }
-  const contexts = [];
-  if (span.contextSourceRefId)
-    contexts.push(
-      hostContext && hostContext.sourceRefId === span.contextSourceRefId
-        ? hostContext
-        : { sourceRefId: span.contextSourceRefId },
-    );
-  if (hostContext && hostContext.sourceRefId !== span.contextSourceRefId) contexts.push(hostContext);
+  const contexts = platformContexts(span, hostContext);
   addRenderBinding(
     state,
     {

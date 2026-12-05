@@ -743,8 +743,10 @@ export async function install(
     const jobId = uuid();
     const [job, operation] = bulkDeleteRows(jobId, submission, options);
     write(() => {
-      store.insertRow('asyncoperation', (store.state.tables.asyncoperation ??= []), job);
-      store.insertRow('bulkdeleteoperation', (store.state.tables.bulkdeleteoperation ??= []), operation);
+      store.state.tables.asyncoperation ??= [];
+      store.insertRow('asyncoperation', store.state.tables.asyncoperation, job);
+      store.state.tables.bulkdeleteoperation ??= [];
+      store.insertRow('bulkdeleteoperation', store.state.tables.bulkdeleteoperation, operation);
     });
     stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
     afterCommit(store, () => defer(() => start(jobId), waitFor(api.clock(), options.postponeuntil)));
@@ -855,6 +857,20 @@ export async function install(
     }
   }
 
+  // The FetchXML of one page of a QuerySet item (`page` null: the item is not paged): its own FetchXML, or the FetchXML
+  // of its QueryExpression `model`, which also carries the retained data source.
+  function pageFetchXml({ item, model, mapping, retained, page }) {
+    if (!model) {
+      if (page == null) return item.FetchXml;
+      return item.FetchXml.replace(/^<fetch\b/i, `<fetch count="${pageSize}" page="${page}"`);
+    }
+    const xml = toFetchXml(
+      { ...model, pageInfo: page == null ? undefined : { count: pageSize, pageNumber: page } },
+      { primaryIdOf: () => mapping.idColumn },
+    );
+    return retained ? xml.replace(/<fetch\b/i, '<fetch datasource="retained"') : xml;
+  }
+
   // Collects every id a QuerySet item selects, page by page, before any delete (rows created later are not deleted).
   async function collectIds(job, item, queryIndex) {
     const retained = RETAINED_SOURCE.test(item.DataSource ?? '');
@@ -864,15 +880,7 @@ export async function install(
     const paged = model ? model.topCount == null : !/^<fetch\b[^>]*\btop=/i.test(item.FetchXml);
     const ids = [];
     for (let page = 1; ; page += 1) {
-      let xml;
-      if (model)
-        xml = toFetchXml(
-          { ...model, pageInfo: paged ? { count: pageSize, pageNumber: page } : undefined },
-          { primaryIdOf: () => mapping.idColumn },
-        );
-      else
-        xml = paged ? item.FetchXml.replace(/^<fetch\b/i, `<fetch count="${pageSize}" page="${page}"`) : item.FetchXml;
-      if (retained && model) xml = xml.replace(/<fetch\b/i, '<fetch datasource="retained"');
+      const xml = pageFetchXml({ item, model, mapping, retained, page: paged ? page : null });
       const path = `/api/data/${job.version}/${mapping.entitySet}`;
       const url = new URL(`${job.origin}${path}`);
       url.searchParams.set('fetchXml', xml);
@@ -1164,8 +1172,8 @@ export async function install(
     // Learn BulkDeleteRequest. The same checks and job as the action, answered synchronously: the job rows are written in
     // the caller's transaction and the job runs on the scheduler after that commit, as the run-as user (ctx.caller).
     sdk(ctx) {
-      if (!(api.principals.privileges(ctx.user).get('prvBulkDelete') > 0))
-        throw api.principals.deniedError(ctx.user, 'prvBulkDelete', 'asyncoperation');
+      const mayBulkDelete = api.principals.privileges(ctx.user).get('prvBulkDelete') > 0;
+      if (!mayBulkDelete) throw api.principals.deniedError(ctx.user, 'prvBulkDelete', 'asyncoperation');
       const body = ctx.body ?? {};
       if (!Array.isArray(body.QuerySet) || body.QuerySet.length === 0)
         throw invalid('QuerySet is required and must list at least one query.');

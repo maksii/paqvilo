@@ -60,9 +60,11 @@ const comparablePath = (value) => String(value ?? '').replace(/\/(?=\?|$)/, '');
 /** jQuery `cache: false` gives every send of the same read its own numeric `_` parameter, so a reload's replacement read
  * differs from the aborted one only there. */
 const comparableRead = (value) => {
-  const [route, query] = comparablePath(value).split(/\?(.*)/s);
-  if (query === undefined) return route;
-  const params = new URLSearchParams(query);
+  const path = comparablePath(value);
+  const mark = path.indexOf('?');
+  if (mark < 0) return path;
+  const route = path.slice(0, mark);
+  const params = new URLSearchParams(path.slice(mark + 1));
   if (/^\d+$/.test(params.get('_') ?? '') && params.getAll('_').length === 1) params.delete('_');
   const rest = params.toString();
   return rest ? `${route}?${rest}` : route;

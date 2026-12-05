@@ -1233,13 +1233,14 @@
       };
       // A lookup grid with related records filtering posts its relationship and the dependent column's current value
       // (the form's hidden lookup input), between timezoneOffset and customParameters as the platform orders them.
-      if (this.element.getAttribute('data-apply-related-record-filter') === 'true') {
-        const attribute = this.element.getAttribute('data-filter-attribute-name') ?? '';
+      const relatedFilter = this.element.getAttribute('data-apply-related-record-filter'); // NOSONAR: actual attributes exclude inherited dataset values
+      if (relatedFilter === 'true') {
+        const attribute = this.element.getAttribute('data-filter-attribute-name') ?? ''; // NOSONAR: actual attributes exclude inherited dataset values
         const dependent = attribute ? document.getElementById(attribute) : null;
         Object.assign(body, {
           applyRelatedRecordFilter: true,
-          filterRelationshipName: this.element.getAttribute('data-filter-relationship-name') ?? '',
-          filterEntityName: this.element.getAttribute('data-filter-entity-name') ?? '',
+          filterRelationshipName: this.element.getAttribute('data-filter-relationship-name') ?? '', // NOSONAR: actual attributes exclude inherited dataset values
+          filterEntityName: this.element.getAttribute('data-filter-entity-name') ?? '', // NOSONAR: actual attributes exclude inherited dataset values
           filterAttributeName: attribute,
           filterValue: dependent?.value ?? '',
         });

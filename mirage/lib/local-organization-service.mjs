@@ -86,6 +86,12 @@ function validateGraphReference(key, value, values, { store, localIdentity, auth
     fail('Backend deep writes require an explicit security adapter.');
 }
 
+// Whether plain query options reach past the root table's own fields: an aggregate, or a navigation path.
+function beyondRootFields(options) {
+  const navigates = (name) => String(options[name] ?? '').includes('/');
+  return options.$apply || navigates('$filter') || navigates('$select') || navigates('$orderby');
+}
+
 function queryVirtualRecords({
   entity,
   logical,
@@ -568,8 +574,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       const grants = readGrants(logical);
       const constrained = !grants.some((g) => !g.predicate);
       const p = params instanceof URLSearchParams ? Object.fromEntries(params) : params;
-      const navigates = (name) => String(p[name] ?? '').includes('/');
-      if (constrained && (p.$apply || navigates('$filter') || navigates('$select') || navigates('$orderby')))
+      if (constrained && beyondRootFields(p))
         fail(
           'Predicate-backed queries support direct root fields only; navigation/aggregate needs a row-security adapter.',
         );

@@ -72,13 +72,16 @@ test('an authored observer of the bound control parses its markup on every save,
   const { app, page, errors } = await fixture(t);
   await page.goto(`${app.url}/?id=${ROW}`, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
-  for (const [index, [typed, expected]] of [
-    ['<p>Second text.</p>', '<p>Second text.</p>'],
+  for (const [index, [typed, expected, text]] of [
+    ['<p>Second text.</p>', '<p>Second text.</p>', 'Second text.'],
     // Text beside a block: the editor keeps every line in a paragraph, so the markup always starts with a tag.
-    ['Lead text.<p>Block text.</p>', '<p>Lead text.</p><p>Block text.</p>'],
-    ['<ul><li>Item.</li></ul>Tail <strong>text</strong>.', '<ul><li>Item.</li></ul><p>Tail <strong>text</strong>.</p>'],
+    ['Lead text.<p>Block text.</p>', '<p>Lead text.</p><p>Block text.</p>', 'Lead text.Block text.'],
+    [
+      '<ul><li>Item.</li></ul>Tail <strong>text</strong>.',
+      '<ul><li>Item.</li></ul><p>Tail <strong>text</strong>.</p>',
+      'Item.Tail text.',
+    ],
   ].entries()) {
-    const text = expected.replace(/<[^>]*>/g, '');
     await typeInto(page, typed);
     assert.equal(await page.locator('#x_body').inputValue(), JSON.stringify(expected));
     assert.equal(await page.evaluate(() => window.parsed.at(-1)), text);

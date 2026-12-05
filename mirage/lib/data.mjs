@@ -8159,13 +8159,13 @@ export class DataStore {
     let result;
     try {
       result = this.executePermissionFetchXml(xml, identity, options, permissionQuery);
-    } catch (cause) {
+    } catch (error) {
       if (
         options.portalRequest &&
         permissionQuery.permissionLinkCount > 0 &&
-        cause.details?.innerCode === '0x8004430d'
+        error.details?.innerCode === '0x8004430d'
       ) {
-        const limit = cause.details.limit ?? this.querySettings().fetchLimits.links;
+        const limit = error.details.limit ?? this.querySettings().fetchLimits.links;
         const diagnostic = {
           code: 'PERMISSION_LINK_BUDGET_EXCEEDED',
           severity: 'warning',
@@ -8174,15 +8174,15 @@ export class DataStore {
           generatedLinks: permissionQuery.permissionLinkCount,
           totalLinks: permissionQuery.totalLinkCount,
           limit,
-          ordinaryLinks: cause.details.ordinaryLinks,
-          filterLinks: cause.details.filterLinks,
+          ordinaryLinks: error.details.ordinaryLinks,
+          filterLinks: error.details.filterLinks,
           grantPaths: permissionQuery.grantPaths,
           message: `Table permissions expanded ${permissionQuery.authoredLinkCount} authored links to ${permissionQuery.totalLinkCount} total links; the applicable join/filter budget is ${limit}.`,
         };
-        cause.details = { ...cause.details, permissionDiagnostic: diagnostic };
+        error.details = { ...error.details, permissionDiagnostic: diagnostic };
         options.diagnostic?.(diagnostic);
       }
-      throw cause;
+      throw error;
     }
     if (
       options.portalRequest &&

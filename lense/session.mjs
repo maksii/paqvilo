@@ -1518,20 +1518,38 @@ export class OverlaySession extends EventEmitter {
     }
   }
 
+  /** The class of an address under the inline source prefix: the inline source it names, else unidentified. */
+  #inlineClass(url, provisional) {
+    let rel;
+    try {
+      rel = decodeURIComponent(url.pathname.slice(INLINE_PREFIX.length));
+    } catch {
+      /* malformed escape */
+    }
+    const src = this.model.inlineSources.find((s) => s.rel === rel);
+    return src ? { class: 'local', rel: src.rel, kind: src.kind, ...provisional } : { class: 'unidentified' };
+  }
+
+  /** The class of an address that no file, Solution resource or platform rule explains. */
+  #unexplainedClass(url, type, servedReason, provisional) {
+    // Mirage's own local namespace (mirage/server.mjs /__sim/: reload events, frame readiness, data pack endpoints):
+    // the runtime answers it, no portal does.
+    if (this.cfg.mirage && /^\/__sim(?:\/|$)/.test(url.pathname))
+      return { class: 'platform-asset', platform: 'mirage-runtime', ...provisional };
+    const reason = servedReason ? { reason: servedReason } : provisional;
+    if (type === 'document') return { class: 'document', ...reason };
+    // A page of the export that a script requests (a web template that answers JSON, a page loaded into a modal):
+    // the portal renders it as it renders a document, so it is one of the page's pages, not an unknown address.
+    if (this.model.pagePaths?.has(pageKey(url.pathname, this.model)))
+      return { class: 'document', kind: 'page', ...reason };
+    return { class: 'unidentified', ...provisional };
+  }
+
   #classifyAddress(url, method, type, { servedReason = null, readFailed = null, observed = false } = {}) {
     const origin = this.cfg.origin;
     if (url.origin !== origin) return platformRule(url, origin) ?? { class: 'external' };
     const provisional = observed ? { reason: 'not-intercepted' } : {};
-    if (url.pathname.startsWith(INLINE_PREFIX)) {
-      let rel;
-      try {
-        rel = decodeURIComponent(url.pathname.slice(INLINE_PREFIX.length));
-      } catch {
-        /* malformed escape */
-      }
-      const src = this.model.inlineSources.find((s) => s.rel === rel);
-      return src ? { class: 'local', rel: src.rel, kind: src.kind, ...provisional } : { class: 'unidentified' };
-    }
+    if (url.pathname.startsWith(INLINE_PREFIX)) return this.#inlineClass(url, provisional);
     const found = this.#explain(url, { document: type === 'document' });
     const file = found?.file ?? found?.record;
     if (file) {
@@ -1542,17 +1560,7 @@ export class OverlaySession extends EventEmitter {
     const solution = this.#solutionClass(url, method, { servedReason, readFailed, observed });
     if (solution) return solution;
     const rule = platformRule(url, origin, pageKey(url.pathname, this.model));
-    if (rule) return rule;
-    // Mirage's own local namespace (mirage/server.mjs /__sim/: reload events, frame readiness, data pack endpoints):
-    // the runtime answers it, no portal does.
-    if (this.cfg.mirage && /^\/__sim(?:\/|$)/.test(url.pathname))
-      return { class: 'platform-asset', platform: 'mirage-runtime', ...provisional };
-    if (type === 'document') return { class: 'document', ...(servedReason ? { reason: servedReason } : provisional) };
-    // A page of the export that a script requests (a web template that answers JSON, a page loaded into a modal):
-    // the portal renders it as it renders a document, so it is one of the page's pages, not an unknown address.
-    if (this.model.pagePaths?.has(pageKey(url.pathname, this.model)))
-      return { class: 'document', kind: 'page', ...(servedReason ? { reason: servedReason } : provisional) };
-    return { class: 'unidentified', ...provisional };
+    return rule ?? this.#unexplainedClass(url, type, servedReason, provisional);
   }
 
   /** Why a file of the export that nothing else explains was not answered locally. */

@@ -44,7 +44,10 @@ async function render(observed) {
   return String(html.html ?? html);
 }
 
-const hidden = (html) => html.match(/<input type="hidden" id="x_story"[^>]*>/)?.[0];
+const hidden = (html) => {
+  const start = html.indexOf('<input type="hidden" id="x_story"');
+  return start < 0 ? undefined : html.slice(start, html.indexOf('>', start) + 1);
+};
 
 // @test-kind unproven: without the observed setting the hidden value keeps the JSON string of the empty HTML, as before
 test('by default an empty rich text column renders its hidden value as an empty JSON string', async () => {

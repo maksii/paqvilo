@@ -3561,7 +3561,8 @@ function prepopulateValue(row, identity, now) {
           )
           .map(([key, value]) => [
             key,
-            reshownHiddenJson(value, postback.hiddenJson?.[key]) ??
+            reshownPcfHidden(value, postback.hiddenJson?.[key]) ??
+              reshownRichTextHtml(value, postback.hiddenJson?.[key]) ??
               postedLookup(value, key, postback.lookups, mapping) ??
               value,
           ]),
@@ -6638,8 +6639,9 @@ function fileColumnInput(field, { id, entity, record, scalar, nameAttr, readOnly
 // an empty column leaves it without a value, as one hosted RichTextEditorControl rendered it
 // (test/richtext-empty-hidden-value-observation.test.mjs); the marker tells the local editor to keep an emptied value so.
 const richTextHiddenValue = (valueText, emptyValue) => {
-  if (emptyValue !== 'absent') return ` value="${attr(JSON.stringify(valueText))}"`;
-  return `${valueText === '' ? '' : ` value="${attr(JSON.stringify(valueText))}"`} data-sim-richtext-empty="absent"`;
+  const valueAttribute = ` value="${attr(JSON.stringify(valueText))}"`;
+  if (emptyValue !== 'absent') return valueAttribute;
+  return `${valueText === '' ? '' : valueAttribute} data-sim-richtext-empty="absent"`;
 };
 
 function richTextInput(field, current, { portal, managedControls, nameAttr, emptyValue }) {
@@ -6692,7 +6694,7 @@ function richTextImages(configuration, { portal, store, entity, recordId }) {
         portal.webApiEntities?.[logical]?.fields?.[column]?.dataverseType ??
         '',
     ).toLowerCase() === 'image';
-  const table = Object.entries(portal.settings ?? {}).find(([name, value]) => {
+  const enabled = Object.entries(portal.settings ?? {}).some(([name, value]) => {
     const logical = /^webapi\/([a-z0-9_]+)\/enabled$/i.exec(name)?.[1]?.toLowerCase();
     if (!logical || !truthy(value)) return false;
     let mapping = null;
@@ -6704,7 +6706,7 @@ function richTextImages(configuration, { portal, store, entity, recordId }) {
     const set = mapping?.entitySet ?? standardTable(logical)?.entitySet;
     return set?.toLowerCase() === entitySet.toLowerCase() && imageColumn(logical, mapping);
   });
-  if (!table) return null;
+  if (!enabled) return null;
   return {
     entitySet,
     column,
@@ -6969,10 +6971,12 @@ function resolveFormFieldValue(field, context) {
 /** A posted lookup value with its display name and table (native-form-submission.mjs postedLookups), or null. */
 // A posted hidden JSON input shown again: a code component's text stays its posted hidden value (pcf-field-host.mjs
 // re-shows it as posted); a rich text editor's JSON string is its HTML (as lib/native-form-submission.mjs decodes it).
-function reshownHiddenJson(value, binding) {
-  if (typeof value !== 'string') return null;
-  if (binding === 'pcf') return pcfHiddenValue(value);
-  if (binding !== 'richtext' || !value.startsWith('"')) return null;
+function reshownPcfHidden(value, binding) {
+  return typeof value === 'string' && binding === 'pcf' ? pcfHiddenValue(value) : null;
+}
+
+function reshownRichTextHtml(value, binding) {
+  if (typeof value !== 'string' || binding !== 'richtext' || !value.startsWith('"')) return null;
   try {
     const text = JSON.parse(value);
     return typeof text === 'string' ? text : null;

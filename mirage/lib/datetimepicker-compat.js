@@ -85,6 +85,14 @@
       },
       // userInput: only the user's own choice dispatches the visible box's DOM change (the
       // plugin's date()/clear() fire dp.* events without touching the box's change handlers).
+      announceChange = (oldDate, next, userInput) => {
+        // A separate hidden field learns the value through its change event; a box that is its
+        // own field gets none from a programmatic set (native date() raises only dp.change).
+        if (!nativeBinding && (userInput || canonical !== display))
+          canonical.dispatchEvent(new Event('change', { bubbles: true }));
+        if (userInput && canonical !== display) display.dispatchEvent(new Event('change', { bubbles: true }));
+        notify(oldDate, next);
+      },
       setDate = (value, announce = false, userInput = announce) => {
         const oldDate = parseCurrent(),
           next = value == null ? null : parse(value, format);
@@ -93,14 +101,7 @@
         if (canonical !== display && !nativeBinding) canonical.value = next ? isoValue(next) : '';
         display.value = formatted;
         chooser.value = next ? isoValue(next) : '';
-        if (announce) {
-          // A separate hidden field learns the value through its change event; a box that is its
-          // own field gets none from a programmatic set (native date() raises only dp.change).
-          if (!nativeBinding && (userInput || canonical !== display))
-            canonical.dispatchEvent(new Event('change', { bubbles: true }));
-          if (userInput && canonical !== display) display.dispatchEvent(new Event('change', { bubbles: true }));
-          notify(oldDate, next);
-        }
+        if (announce) announceChange(oldDate, next, userInput);
       },
       show = () => {
         trigger(root, 'show', { date: parseCurrent() });

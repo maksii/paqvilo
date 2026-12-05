@@ -1443,6 +1443,12 @@ const sdkAnswerSummary = (value) =>
         ...(Array.isArray(value.entities) ? { count: value.entities.length } : {}),
       }
     : (value ?? null);
+// The user a plug-in's organization service runs as: null is SYSTEM, Guid.Empty the step's executing user.
+function sdkRunAsUserId(requested, system, profile, invokingUserId) {
+  if (requested === null) return system?.systemuserid ?? profile.userId;
+  if (canon(requested) === canon('00000000-0000-0000-0000-000000000000')) return invokingUserId ?? profile.userId;
+  return requested;
+}
 function dispatchSdkCallCore({
   store,
   profile,
@@ -1462,11 +1468,7 @@ function dispatchSdkCallCore({
   // profile user, the step's executing user) when the organization has no such systemuser: those are project-configured
   // stand-ins, not users the plug-in chose.
   const system = store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM');
-  let runAs;
-  if (message.userId === null) runAs = system?.systemuserid ?? profile.userId;
-  else if (canon(message.userId) === canon('00000000-0000-0000-0000-000000000000'))
-    runAs = invokingUserId ?? profile.userId;
-  else runAs = message.userId;
+  const runAs = sdkRunAsUserId(message.userId, system, profile, invokingUserId);
   const principals = organizationApiOf(store)?.principals,
     user = principals?.byId(runAs),
     configured = [profile.userId, invokingUserId].some((id) => id && canon(id) === canon(runAs));

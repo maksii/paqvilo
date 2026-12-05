@@ -385,16 +385,14 @@ function applyImportedMappings({
   dataverseSeeded,
 }) {
   for (const [name, mapping] of Object.entries(metadata.mappings)) {
-    applyCurrentMapping(
-      name,
-      mapping,
-      result.mappings,
+    applyCurrentMapping(name, mapping, {
+      resultMappings: result.mappings,
       solutionRelationships,
       relationshipsTaken,
       imported,
       dataverseSeeded,
-      metadata.schema,
-    );
+      schema: metadata.schema,
+    });
     result.tables[name] ??= [];
   }
   resetRemovedMappings(result.mappings, metadata.mappings, diagnostics);
@@ -404,12 +402,7 @@ function applyImportedMappings({
 function applyCurrentMapping(
   name,
   mapping,
-  resultMappings,
-  solutionRelationships,
-  relationshipsTaken,
-  imported,
-  dataverseSeeded,
-  schema,
+  { resultMappings, solutionRelationships, relationshipsTaken, imported, dataverseSeeded, schema },
 ) {
   const existing = resultMappings[name];
   if (!existing || imported(existing) || dataverseSeeded(existing)) {

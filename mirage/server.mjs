@@ -674,6 +674,68 @@ function validateEndpointList(value) {
   if (value.some((item) => !item || typeof item !== 'object' || Array.isArray(item)))
     throw error('endpoints must contain endpoint objects.');
 }
+// A /_sim/ configuration edit ({ kind, key, method, body }) creates only a new identifier and changes only a present one.
+function assertConfigurationTarget(method, exists) {
+  if (method === 'POST' && exists) throw error('Identifier already exists.', 409);
+  if (method !== 'POST' && !exists) throw error('Configuration item not found.', 404);
+}
+function keyedConfigurationValue(target, { kind, key, method, body }, generatedPresets) {
+  const previous =
+    kind === 'presets' && method === 'PATCH' ? resolvePreset(target, key, generatedPresets) : target[kind][key];
+  const value = { ...previous, ...body };
+  if (kind === 'presets') value.userConfigured = true;
+  delete value.id;
+  delete value.logicalName;
+  if (kind === 'mappings') {
+    if (body.logicalName && body.logicalName !== key) throw error('Mapping id must equal its logicalName.');
+    if (!value.entitySet || !value.idColumn) throw error('Mappings require entitySet and idColumn.');
+    assertStateMapping(key, value);
+    value.userConfigured = true;
+  }
+  return value;
+}
+// Mappings and presets are kept by identifier.
+function editKeyedConfiguration(target, request, generatedPresets) {
+  const { kind, key, method } = request;
+  target[kind] ??= {};
+  assertConfigurationTarget(method, Object.hasOwn(target[kind], key));
+  if (method === 'DELETE') {
+    delete target[kind][key];
+    return;
+  }
+  target[kind][key] = keyedConfigurationValue(target, request, generatedPresets);
+  if (kind === 'mappings') {
+    target.tables ??= {};
+    target.tables[key] ??= [];
+  }
+}
+function assertPermissionEditable(target, item, key, portal) {
+  if ((target.simulator.permissionSource ?? 'configured') === 'configured') return;
+  const imported =
+    item?.imported || portal.records.some((record) => record.kind === 'tablepermission' && record.id === key);
+  if (target.simulator.permissionSource === 'exported' || imported)
+    throw error(
+      'Imported grants are source controlled. Select configured local rules to edit their local copies, or combined mode to add separate local grants.',
+      409,
+      'SOURCE_PERMISSION_READ_ONLY',
+    );
+}
+// Plug-in rules, permissions and endpoints are lists of items with an id; endpoints belong to the simulator section.
+function editListedConfiguration(target, { kind, key, method, body }, portal) {
+  const owner = kind === 'endpoints' ? target.simulator : target;
+  owner[kind] ??= [];
+  const index = owner[kind].findIndex((x) => x.id === key);
+  if (kind === 'permissions') assertPermissionEditable(target, owner[kind][index], key, portal);
+  assertConfigurationTarget(method, index >= 0);
+  if (method === 'DELETE') {
+    owner[kind].splice(index, 1);
+    return;
+  }
+  const value = { ...owner[kind][index], ...body, id: key };
+  if (kind === 'endpoints') validateEndpoint(value);
+  if (index < 0) owner[kind].push(value);
+  else owner[kind][index] = value;
+}
 function validateEndpoint(value) {
   if (
     typeof value.path !== 'string' ||
@@ -1968,7 +2030,8 @@ export async function createSimulator(options) {
   // can follow each other for minutes (a plug-in mode switch stores one change per rule), so the bound is the
   // request's deadline (PAGE_SOURCE_WAIT_MS from its first dispatch); past it the conflict is answered.
   const awaitPortalSourcesPublished = async (deadline) => {
-    while (portalSourcePublications && Date.now() < deadline) {
+    // Publications start and end while this waits, so each pass reads the count again.
+    for (let pending = portalSourcePublications; pending && Date.now() < deadline; pending = portalSourcePublications) {
       let timer;
       await Promise.race([
         portalSourcesPublished,
@@ -6248,58 +6311,9 @@ export async function createSimulator(options) {
         // (persistState rebase), so a record committed while the body arrived (an asynchronous job) is kept.
         const edit = (target) => {
           target.simulator ??= config();
-          if (kind === 'mappings' || kind === 'presets') {
-            target[kind] ??= {};
-            const exists = Object.hasOwn(target[kind], key);
-            if (method === 'POST' && exists) throw error('Identifier already exists.', 409);
-            if (method !== 'POST' && !exists) throw error('Configuration item not found.', 404);
-            if (method === 'DELETE') delete target[kind][key];
-            else {
-              const previous =
-                kind === 'presets' && method === 'PATCH'
-                  ? resolvePreset(target, key, generatedPresets)
-                  : target[kind][key];
-              const value = { ...previous, ...body };
-              if (kind === 'presets') value.userConfigured = true;
-              delete value.id;
-              delete value.logicalName;
-              if (kind === 'mappings') {
-                if (body.logicalName && body.logicalName !== key) throw error('Mapping id must equal its logicalName.');
-                if (!value.entitySet || !value.idColumn) throw error('Mappings require entitySet and idColumn.');
-                assertStateMapping(key, value);
-                value.userConfigured = true;
-              }
-              target[kind][key] = value;
-              if (kind === 'mappings') {
-                target.tables ??= {};
-                target.tables[key] ??= [];
-              }
-            }
-          } else {
-            const owner = kind === 'endpoints' ? target.simulator : target;
-            owner[kind] ??= [];
-            const index = owner[kind].findIndex((x) => x.id === key);
-            if (kind === 'permissions' && (target.simulator.permissionSource ?? 'configured') !== 'configured') {
-              const imported =
-                owner[kind][index]?.imported ||
-                portal.records.some((record) => record.kind === 'tablepermission' && record.id === key);
-              if (target.simulator.permissionSource === 'exported' || imported)
-                throw error(
-                  'Imported grants are source controlled. Select configured local rules to edit their local copies, or combined mode to add separate local grants.',
-                  409,
-                  'SOURCE_PERMISSION_READ_ONLY',
-                );
-            }
-            if (method === 'POST' && index >= 0) throw error('Identifier already exists.', 409);
-            if (method !== 'POST' && index < 0) throw error('Configuration item not found.', 404);
-            if (method === 'DELETE') owner[kind].splice(index, 1);
-            else {
-              const value = { ...owner[kind][index], ...body, id: key };
-              if (kind === 'endpoints') validateEndpoint(value);
-              if (index < 0) owner[kind].push(value);
-              else owner[kind][index] = value;
-            }
-          }
+          const request = { kind, key, method, body };
+          if (kind === 'mappings' || kind === 'presets') editKeyedConfiguration(target, request, generatedPresets);
+          else editListedConfiguration(target, request, portal);
         };
         edit(state);
         await saveState(state, { rebase: edit });
@@ -6701,17 +6715,12 @@ export async function createSimulator(options) {
       listId: null,
       metadata: { adx_copy: html },
     };
-    signInShell = {
-      renderer,
-      page,
-      value: buildRenderer({ ...portal, pages: [page, ...portal.pages] }),
-      // The exported sign-in page copy or copy snippet the account layout embeds (render provenance: derived from it).
-      copySourceRefId: exported
-        ? (renderer.sourceIndex().source(exported.metadata, 'copy')?.id ?? null)
-        : copySnippet
-          ? (renderer.sourceIndex().snippet(copySnippet[0])?.id ?? null)
-          : null,
-    };
+    const value = buildRenderer({ ...portal, pages: [page, ...portal.pages] });
+    // The exported sign-in page copy or copy snippet the account layout embeds (render provenance: derived from it).
+    let copySourceRefId = null;
+    if (exported) copySourceRefId = renderer.sourceIndex().source(exported.metadata, 'copy')?.id ?? null;
+    else if (copySnippet) copySourceRefId = renderer.sourceIndex().snippet(copySnippet[0])?.id ?? null;
+    signInShell = { renderer, page, value, copySourceRefId };
     return signInShell;
   };
   const anonymousCanRead = (target) => {
@@ -10213,42 +10222,39 @@ export async function createSimulator(options) {
       spanId: context.traceSpan?.spanId ?? null,
     });
     const dispatchedHeaders = res.getHeaders();
+    const handleInContext = async () => {
+      // Enhanced authorization maps the visitor to its Dataverse user and roles before any entry point evaluates it. The
+      // /_sim/api administration acts as the local administrator, never as the visitor: it maps nothing and provisions no
+      // site application user, so a refused administration request leaves no side effect.
+      if (!/^\/(?:_sim|__sim)\/api\//.test(req.url ?? '') && config().mode !== 'live')
+        await store.portalAuthorization?.prepare(currentIdentity());
+      // A portal write's plug-in steps run as the site's host application user (plugin-portal-caller.mjs), which
+      // natively exists with the site: a local one is created before the write's transaction, once. Reads,
+      // /_sim administration, the apps and administration listeners and live mode create none.
+      if (
+        audited &&
+        config().mode !== 'live' &&
+        !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+        !onAdmin(req) &&
+        !onApps(req) &&
+        portal.website
+      )
+        await portalApplicationUser();
+      return runWithSourceDebugging(sourceMaps, () => handle(req, res));
+    };
+    const handleTraced = () => traces.run(rootSpan, () => trace.run(context, handleInContext));
     const dispatch = () =>
       organizationHost.run(() =>
-        solutionMetadataOverlay.withReadEpoch(
-          () =>
-            runWithRequest(requestContext, () =>
-              /* NOSONAR: callbacks capture request-scoped state */ traces.run(rootSpan, () =>
-                trace.run(context, async () => {
-                  // Enhanced authorization maps the visitor to its Dataverse user and roles before any entry point evaluates it. The
-                  // /_sim/api administration acts as the local administrator, never as the visitor: it maps nothing and provisions no
-                  // site application user, so a refused administration request leaves no side effect.
-                  if (!/^\/(?:_sim|__sim)\/api\//.test(req.url ?? '') && config().mode !== 'live')
-                    await store.portalAuthorization?.prepare(currentIdentity());
-                  // A portal write's plug-in steps run as the site's host application user (plugin-portal-caller.mjs), which
-                  // natively exists with the site: a local one is created before the write's transaction, once. Reads,
-                  // /_sim administration, the apps and administration listeners and live mode create none.
-                  if (
-                    audited &&
-                    config().mode !== 'live' &&
-                    !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
-                    !onAdmin(req) &&
-                    !onApps(req) &&
-                    portal.website
-                  )
-                    await portalApplicationUser();
-                  return runWithSourceDebugging(sourceMaps, () => handle(req, res));
-                }),
-              ),
-            ),
-          { valid: () => !store.inTransaction() || store.isUnmodifiedRead(), revision: () => store.dataRevision() },
-        ),
+        solutionMetadataOverlay.withReadEpoch(() => runWithRequest(requestContext, handleTraced), {
+          valid: () => !store.inTransaction() || store.isUnmodifiedRead(),
+          revision: () => store.dataRevision(),
+        }),
       );
     // A visitor page read admitted before a source publication renders again from the published sources, with the
     // response headers it started with and no admission of the abandoned attempt (retriesSourceConflict bounds it).
     const attempt = () =>
-      dispatch().catch((err) => {
-        if (!retriesSourceConflict(err, res, context)) throw err;
+      dispatch().catch((error_) => {
+        if (!retriesSourceConflict(error_, res, context)) throw error_;
         context.sourceConflictRetries = (context.sourceConflictRetries ?? 0) + 1;
         delete context.admittedPortalRender;
         delete context.portalPageRead;

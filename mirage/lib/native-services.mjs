@@ -339,6 +339,36 @@ function overrideFor(settings, name) {
   return (settings?.ColumnOverrides ?? []).find((column) => (column.AttributeLogicalName ?? column.Name) === name);
 }
 
+// The ViewLayout column of one view cell.
+function layoutColumn(cell, { entity, primaryName, metadata, settings, masked, disableSorting, fetch }) {
+  const override = overrideFor(settings, cell.name);
+  const { table, attribute, field: known } = columnMetadata(metadata, entity, fetch, cell.name);
+  // A platform lookup view names system columns the export does not describe.
+  // Otherwise a standard column the export leaves out (not customized) keeps its standard table definition and
+  // label, unless the cell names its own label.
+  const field =
+    known ??
+    (cell.dataverseType ? { dataverseType: cell.dataverseType, label: cell.label } : undefined) ??
+    (cell.label ? undefined : standardFields(table)[String(attribute).toLowerCase()]);
+  // A view cell without a width serialises Width 0 (a system view such as ActionCards has every column at 0, total 0).
+  const width = Number(override?.Width) || (cell.widthless ? 0 : Number(cell.width) || 100);
+  return {
+    LogicalName: cell.name,
+    Name: localizedText(override?.DisplayName, field?.label ?? cell.label ?? attribute),
+    Metadata: compactAttributeMetadata(table, attribute, field, primaryName),
+    Width: width,
+    // Multi-select choice columns cannot sort; memo columns can.
+    // disableSorting="1" view cells cannot sort either (e.g. ActionCards cardtypeid), unless the site's
+    // observed.gridDisableSorting is "ignored" (`disableSorting` here): those headers then sort like any other.
+    // A column the reader reads masked cannot sort (masked = gridMasked; the order would be refused with 0x80041155).
+    SortDisabled:
+      (Boolean(cell.sortDisabled) && disableSorting !== 'ignored') ||
+      /^multiselectpicklist$/i.test(field?.dataverseType ?? '') ||
+      Boolean(masked?.(table, attribute)),
+    Type: 0,
+  };
+}
+
 /** Build the native ViewLayout objects stored in data-view-layouts. */
 export function buildLayout({
   view,
@@ -365,35 +395,9 @@ export function buildLayout({
       SortDisabled: true,
       Type: 1,
     });
-  for (const cell of view.fields ?? []) {
-    if (!cell?.name) continue;
-    const override = overrideFor(settings, cell.name);
-    const { table, attribute, field: known } = columnMetadata(metadata, entity, fetch, cell.name);
-    // A platform lookup view names system columns the export does not describe.
-    // Otherwise a standard column the export leaves out (not customized) keeps its standard table definition and
-    // label, unless the cell names its own label.
-    const field =
-      known ??
-      (cell.dataverseType ? { dataverseType: cell.dataverseType, label: cell.label } : undefined) ??
-      (cell.label ? undefined : standardFields(table)[String(attribute).toLowerCase()]);
-    // A view cell without a width serialises Width 0 (a system view such as ActionCards has every column at 0, total 0).
-    const width = Number(override?.Width) || (cell.widthless ? 0 : Number(cell.width) || 100);
-    columns.push({
-      LogicalName: cell.name,
-      Name: localizedText(override?.DisplayName, field?.label ?? cell.label ?? attribute),
-      Metadata: compactAttributeMetadata(table, attribute, field, primaryName),
-      Width: width,
-      // Multi-select choice columns cannot sort; memo columns can.
-      // disableSorting="1" view cells cannot sort either (e.g. ActionCards cardtypeid), unless the site's
-      // observed.gridDisableSorting is "ignored" (`disableSorting` here): those headers then sort like any other.
-      // A column the reader reads masked cannot sort (masked = gridMasked; the order would be refused with 0x80041155).
-      SortDisabled:
-        (Boolean(cell.sortDisabled) && disableSorting !== 'ignored') ||
-        /^multiselectpicklist$/i.test(field?.dataverseType ?? '') ||
-        Boolean(masked?.(table, attribute)),
-      Type: 0,
-    });
-  }
+  for (const cell of view.fields ?? [])
+    if (cell?.name)
+      columns.push(layoutColumn(cell, { entity, primaryName, metadata, settings, masked, disableSorting, fetch }));
   if (actionColumn)
     columns.push({
       LogicalName: 'col-action',
@@ -1006,26 +1010,30 @@ export function lookupModel({ portal, schemas, metadata, store, kind, formId, st
       (view) => view.entity === canonical(target) && view.queryType === 64 && view.isDefault,
     );
     if (lookupView)
-      return {
-        id: lookupView.id,
-        entity: lookupView.entity,
-        name: lookupView.name,
-        fetchXml: lookupView.fetchXml,
-        fields: lookupView.fields,
-        sourceFile: lookupView.file,
-      };
+      return [
+        {
+          id: lookupView.id,
+          entity: lookupView.entity,
+          name: lookupView.name,
+          fetchXml: lookupView.fetchXml,
+          fields: lookupView.fields,
+          sourceFile: lookupView.file,
+        },
+      ];
     const platformView = platformLookupView(target);
-    if (platformView) return platformView;
+    if (platformView) return [platformView];
     // A lookup without an imported default view still exposes the target's
     // primary name, sorted ascending, as the minimum native lookup projection.
-    return {
-      id: `lookup-${target}`,
-      entity: target,
-      name: `${target} lookup`,
-      fetchXml: `<fetch><entity name="${xmlEscape(target)}"><attribute name="${xmlEscape(targetMapping.idColumn)}"/><attribute name="${xmlEscape(name)}"/><order attribute="${xmlEscape(name)}"/></entity></fetch>`,
-      fields: [{ name, width: 300 }],
-      synthesized: true,
-    };
+    return [
+      {
+        id: `lookup-${target}`,
+        entity: target,
+        name: `${target} lookup`,
+        fetchXml: `<fetch><entity name="${xmlEscape(target)}"><attribute name="${xmlEscape(targetMapping.idColumn)}"/><attribute name="${xmlEscape(name)}"/><order attribute="${xmlEscape(name)}"/></entity></fetch>`,
+        fields: [{ name, width: 300 }],
+        synthesized: true,
+      },
+    ];
   });
   if (!views.length)
     fail(`Lookup ${fieldName} target is absent in the selected metadata`, 501, 'LOOKUP_TARGET_UNRESOLVED');

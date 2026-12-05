@@ -273,6 +273,16 @@ function pluginStepFact(step) {
   );
 }
 
+// An activated classic custom process action (workflow Category 3) defines its own SDK message: the Workflow file names its
+// SdkMessageId and UniqueName, and the message is <publisher prefix>_<UniqueName>, so its name is completed per layer.
+function customProcessActionMessage(root) {
+  if (root.name !== 'Workflow' || numeric(value(root, 'Category')) !== 3) return null;
+  const id = canonical(value(root, 'SdkMessageId')),
+    uniqueName = value(root, 'UniqueName');
+  if (!id || !uniqueName) return null;
+  return { id, name: null, customProcessAction: { uniqueName, primaryEntity: value(root, 'PrimaryEntity') ?? null } };
+}
+
 function pluginMessageFacts(root) {
   const messages = [],
     messageFilters = [];
@@ -282,18 +292,8 @@ function pluginMessageFacts(root) {
     const availability = numeric(value(message, 'Availability'));
     if (id && name) messages.push({ id, name, ...([0, 1, 2].includes(availability) ? { availability } : {}) });
   }
-  // An activated classic custom process action (workflow Category 3) defines its own SDK message: the Workflow file names its
-  // SdkMessageId and UniqueName, and the message is <publisher prefix>_<UniqueName>, so its name is completed per layer.
-  if (root.name === 'Workflow' && numeric(value(root, 'Category')) === 3) {
-    const id = canonical(value(root, 'SdkMessageId')),
-      uniqueName = value(root, 'UniqueName');
-    if (id && uniqueName)
-      messages.push({
-        id,
-        name: null,
-        customProcessAction: { uniqueName, primaryEntity: value(root, 'PrimaryEntity') ?? null },
-      });
-  }
+  const processAction = customProcessActionMessage(root);
+  if (processAction) messages.push(processAction);
   for (const filter of nodes(root, 'SdkMessageFilter')) {
     const id = canonical(value(filter, 'SdkMessageFilterId')),
       messageId = lookupId(filter, 'SdkMessageId'),

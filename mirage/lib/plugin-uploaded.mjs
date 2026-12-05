@@ -136,7 +136,10 @@ export function readSandboxAssemblies(folder) {
   }
   const dlls = entries
     .filter((entry) => /\.dll$/i.test(entry.name) && !entry.isDirectory())
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    .sort((a, b) => {
+      if (a.name < b.name) return -1;
+      return a.name > b.name ? 1 : 0;
+    });
   if (dlls.length > SANDBOX_FILES)
     warn(
       'PLUGIN_SANDBOX_ASSEMBLIES_LIMIT',

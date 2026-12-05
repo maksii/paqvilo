@@ -40,7 +40,7 @@
   };
   $.fn.init.prototype = $.fn;
 
-  const attributeHash = /\[(\s*[-\w]+\s*)([~|^$*]?=)\s*([-\w#]*?#[-\w#]*)\s*\]/;
+  const attributeHash = /\[(\s*[-\w]+\s*)([~|^$*]?=)\s*([-\w]*#[-\w#]*)\s*\]/;
   const attributeHashes = new RegExp(attributeHash.source, 'g');
   const find = $.find;
   const quotedFind = function (selector) {

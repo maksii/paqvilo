@@ -151,8 +151,8 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     layout.className = 'sim-richtext-layout';
     layout.setAttribute('role', 'presentation');
     const cell = layout.createTBody().insertRow().insertCell();
-    cell.id =
-      'fullPageEditorId' + (globalThis.crypto?.randomUUID?.() ?? String(Math.random()).slice(2)).replaceAll('-', '');
+    const cellSuffix = globalThis.crypto?.randomUUID?.() ?? String(Math.random()).slice(2); // NOSONAR: a DOM id suffix, not a secret
+    cell.id = 'fullPageEditorId' + cellSuffix.replaceAll('-', '');
     cell.className = 'fullPageEditorContainer';
     const frame = document.createElement('iframe');
     frame.className = 'fullPageContentEditorFrame';
@@ -242,7 +242,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         picker.type = 'file';
         picker.accept = 'image/png,image/jpeg,image/gif';
         picker.hidden = true;
-        picker.setAttribute('data-sim-richtext-image', '');
+        picker.dataset.simRichtextImage = '';
         picker.addEventListener('change', async () => {
           const file = picker.files?.[0];
           picker.value = '';

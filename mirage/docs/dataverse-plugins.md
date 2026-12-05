@@ -542,7 +542,9 @@ The platform sandbox also supplies assemblies a classic (unpackaged) plug-in may
 `pluginSandboxAssemblies` (catalogue `mirage` section or project file, relative to that file) to a folder of those
 assemblies, trusted like data packs: every top-level `*.dll` (at most 100, each a .NET assembly of at most 32 MiB, no
 links) is a dependency of every uploaded or exported assembly's runtime, except the plug-in itself, the SDK and a file
-name the plug-in's own package supplies (the package's copy wins). The folder is read when the host starts: restart
+name the plug-in's own package supplies (the package's copy wins). A strong-named sandbox assembly must have the version
+the plug-in was compiled against: the .NET Framework host (Windows) binds the reference to that exact version and
+rejects the step with "Could not load file or assembly" for another one. The folder is read when the host starts: restart
 after changing it. A missing folder is `PLUGIN_SANDBOX_ASSEMBLIES_MISSING`, an unusable file
 `PLUGIN_SANDBOX_ASSEMBLY_INVALID` and files past the limit `PLUGIN_SANDBOX_ASSEMBLIES_LIMIT` (warnings).
 
