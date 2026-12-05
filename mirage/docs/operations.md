@@ -141,7 +141,7 @@ scheduler (`createScheduler({ clock: fixedClock(), manual: true })` as the organ
 
 ### Power Pages flow API
 
-`POST /_api/cloudflow/<version>/trigger/<processid>` answers as hosted Power Pages does (hosted session F8). Any
+`POST /_api/cloudflow/<version>/trigger/<processid>` answers as hosted Power Pages does. Any
 version segment is routed; the id is the consumer's process id in any letter case, with or without a trailing slash.
 Error bodies are `{ "ErrorCode", "Message" }` as `application/json; charset=utf-8`.
 

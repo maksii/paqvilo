@@ -67,7 +67,7 @@ takes its marks from the locale data (uncaptured).
 - **Attachments.** Both save transports validate the required-file setting and the remaining slots on the target
   record. A Dataverse attachment location saves the file in a note. An Azure Blob Storage location uses the configured
   `portalCloudAttachments` provider route. A form without an exported location uses the site-level storage setting.
-  As in hosted session F2, with the same results at `enhancedauthorization` 3 and in its state-0 re-run (runs s0b–s0h):
+  As on a hosted site, with the same results at `enhancedauthorization` 3 and on the standard data model:
   - The count covers every note of the record whose file name does not end in `.azure.txt`, read as the system. A
     note the visitor cannot read, a text-only note and an orphan staged note each use a slot.
     `AttachFile_HiddenField_MaxFile` holds the remaining count. The hint reads "You can upload a maximum of N files,
@@ -91,9 +91,9 @@ takes its marks from the locale data (uncaptured).
     hint states the current count.
   - A basic form renders `AttachFile_HiddenField_InstanceId` without a value, so `x-ms-form-session-id` is empty.
     The note's content type is `x-ms-file-type`.
-  - Without annotation Create on the record (Read only, state-0 runs s0g and s0h) the edit form renders no attach-file
-    control, Required does not apply and the form saves with no file. An upload request sent anyway creates no staged
-    note. The captures do not separate Create from Append.
+  - Without annotation Create on the record (Read only, observed on the standard data model) the edit form renders no
+    attach-file control, Required does not apply and the form saves with no file. An upload request sent anyway creates
+    no staged note. The hosted observations do not separate Create from Append.
   - An upload without a resolvable form or regarding record, such as on an insert form, stays staged in memory until
     the form saves it as a new note.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
@@ -147,11 +147,11 @@ takes its marks from the locale data (uncaptured).
   (classes `message alert error alert alert-danger`). By default (`Site/DisableFormDataSafeHtmlValidation` absent or
   true, as [Learn](https://learn.microsoft.com/power-pages/configure/basic-forms#request-validation) documents) only a
   script block is refused, on a basic form and on a multistep step alike; other markup, event handlers, `javascript:`
-  links and frames included, is stored as posted, as the hosted standard-model re-run shows (session F2, runs s0g, s0h,
-  s0r). With that setting false the safe-HTML rule refuses script blocks and event-handler attributes (an `onerror`
-  handler is refused and `<p><strong>` saved, runs s0i and s0j); its refusal of `javascript:`, `vbscript:` and
+  links and frames included, is stored as posted, as a hosted site on the standard data model stores it. With that
+  setting false the safe-HTML rule refuses script blocks and event-handler attributes (an `onerror` handler is refused
+  and `<p><strong>` saved, as observed on a hosted site); its refusal of `javascript:`, `vbscript:` and
   `data:text/html` URLs, entity-encoded text inside a tag and `iframe`, `object`, `embed` and `frame` elements is
-  inferred from Learn and not captured. A field the rich text editor renders follows the same rule as any other field;
+  inferred from Learn and not observed. A field the rich text editor renders follows the same rule as any other field;
   the hosted editor post could not be captured, so this is inferred. With `DisableValidationWebTemplate` true nothing is
   refused. The JSON endpoint does not apply request validation.
 - **Rich text columns.** A rich text column renders the rich text editor only when its attribute metadata sets
@@ -295,16 +295,17 @@ takes its marks from the locale data (uncaptured).
   `ActionIndex` (an equal index keeps that order, a missing one comes first), for rendering, row privileges, delete and
   workflow admission. A workflow action (`WorkflowAction` in a PAC export, `CrmEntityFormView-WorkflowAction`) draws
   no row link, in any configured shape, and a list always draws the default **Run workflow** dialog with its body
-  HTML-escaped; the grid `WorkflowDialog` and the actions' dialog texts are not drawn (hosted session F2, LIST-01d).
+  HTML-escaped; the grid `WorkflowDialog` and the actions' dialog texts are not drawn, as on a hosted site.
   The action stays the list's own for `/_services/execute-workflow`: Mirage runs only that action on a record the
   visitor can read and write, with the list's signed configuration, and reports `EXECUTE_WORKFLOW_HOSTED_ACCESS`,
   because a hosted site runs any on-demand workflow posted with an anti-forgery token, as its application user, without
-  them. `observed.executeWorkflowAccess: any-on-demand` reproduces the hosted service. It does not check the page or list the caller is on: a hosted site also ran the workflow posted from a page without any list (hosted session F2, state-0 runs s0a and s0b, `execute:from-home-no-list`). In both modes a post without a
-  token runs nothing and answers 200 with an empty body, and a workflow of another table answers 500 with the Dataverse
-  message (`Entity '<table>' With Id = <id> Does Not Exist`).
+  them. `observed.executeWorkflowAccess: any-on-demand` reproduces the hosted service. It does not check the page or
+  list the caller is on: a hosted site also ran the workflow posted from a page without any list. In both modes a post
+  without a token runs nothing and answers 200 with an empty body, and a workflow of another table answers 500 with the
+  Dataverse message (`Entity '<table>' With Id = <id> Does Not Exist`).
 - A Bootstrap 3 list renders the list template of a Bootstrap 5 list with Bootstrap 3 tokens: div dialogs whose close
   button (`close`, `data-dismiss`, `sr-only`) comes before the title, its own create and delete icons and a
-  `form-horizontal` resolve form (hosted session F2). A page control keeps the legacy grid with section dialogs, and an
+  `form-horizontal` resolve form, as on a hosted site. A page control keeps the legacy grid with section dialogs, and an
   authored `{% entitylist id: ..., pp_page_control: true %}{% endentitylist %}` renders nothing, as hosted.
 - A basic form with geolocation (`geolocation_enabled`) draws its hidden mapping fields in its map section, the first
   section named `section_map` or ending with `section_map` (the name the form engine looks for, Learn add-geolocation):
@@ -312,7 +313,7 @@ takes its marks from the locale data (uncaptured).
   state, country, `geolocation_portalcodefieldname` for the postal code, formatted location, and the Bing Maps REST URL
   and key from `Bingmaps/restURL` (default `https://dev.virtualearth.net/REST/v1/Locations/`) and
   `Bingmaps/credentials`. The page loads the Bing Maps control and `/xrm-adx/js/bingmap.js`. The platform's Content Security
-  Policy blocks the control, so a post saves the address without latitude and longitude (hosted session F2, LIST-02c).
+  Policy blocks the control, so a post saves the address without latitude and longitude, as on a hosted site.
   The fields' names keep the form view's naming container without the platform's `ctl<n>` index.
 - Action filters of forms and lists match the record by its primary key, which the query selects even when the filter
   lists only other columns.
@@ -363,7 +364,7 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
 | `NextAction` (27), `PreviousAction` (28)                                                                                                           | multistep step; form with auto-generated steps       | `lib/platform.mjs:5058` (step buttons), `lib/platform.mjs:5429` (an action's label and class on auto-generated steps)    | `test/multistep-markup.test.mjs`, `test/auto-steps-http.test.mjs`, `test/form-step-actions.test.mjs`                        |
 | `DeleteAction` (4)                                                                                                                                 | form, grid item                                      | `lib/platform.mjs:5128` (form), `lib/native-services.mjs:231` and `:4085` (grid)                                         | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
 | `ActivateAction` (18), `DeactivateAction` (17)                                                                                                     | form, grid item                                      | `lib/native-form-actions.mjs:135`, `lib/platform.mjs:5148`, `lib/native-services.mjs:3882`                               | `test/native-form-actions.test.mjs`                                                                                         |
-| `WorkflowAction` (7)                                                                                                                               | form, grid item                                      | `lib/platform.mjs:5202` (form), `lib/native-services.mjs:4229` (execute-workflow); no grid row link (hosted F2 LIST-01d) | `test/basic-form-workflow.test.mjs`, `test/list-workflow-dialog-markup.test.mjs` (observation)                              |
+| `WorkflowAction` (7)                                                                                                                               | form, grid item                                      | `lib/platform.mjs:5202` (form), `lib/native-services.mjs:4229` (execute-workflow); no grid row link (as hosted)          | `test/basic-form-workflow.test.mjs`, `test/list-workflow-dialog-markup.test.mjs` (observation)                              |
 | `CreateRelatedRecordAction` (29)                                                                                                                   | form, grid item                                      | `lib/platform.mjs:5221`, `lib/native-services.mjs:244`                                                                   | `test-browser/form-create-related.test.mjs`                                                                                 |
 | `CloseIncidentAction` (9), `ResolveCaseAction` (14), `ReopenCaseAction` (15), `CancelCaseAction` (16)                                              | form, grid item                                      | `lib/native-form-actions.mjs:137-177`, `lib/native-services.mjs:249-256`                                                 | `test/native-form-table-actions.test.mjs`, `test/grid-record-actions.test.mjs`                                              |
 | `QualifyLeadAction` (10)                                                                                                                           | form, grid item                                      | `lib/native-form-actions.mjs:282` (`QualifyLead` message, `lib/dataverse-addon-d365.mjs`), `lib/native-services.mjs:250` | `test/native-form-message-actions.test.mjs`, `test/grid-sales-actions.test.mjs`, `test-browser/grid-sales-actions.test.mjs` |
@@ -381,18 +382,17 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
 
 ## Notes and the activity timeline
 
-- **Listed notes.** As in hosted session F2, the notes service (`/_services/entity-notes`) lists only notes whose text
+- **Listed notes.** As on a hosted site, the notes service (`/_services/entity-notes`) lists only notes whose text
   starts with the `KnowledgeManagement/NotesFilter` prefix (default `*WEB*`). A note without the prefix is not listed,
   also for its author. A `*PRIVATE*` subject is listed only for the contact its subject names. Notes the visitor adds
   through the control (`*WEB*<text>`, subject "Note created on … by <name> [contact:<id>]") are listed with that name,
-  the text without the prefix and Edit and Delete; another note shows its creator's name and no toolbar (hosted F2
-  notes runs a, b, s0k and s0l). The service reads every page of the record's notes, with only the columns it shows
-  (no attachment bodies), up to 50,000 notes of one record (the rows are held to order and count them): a record with
-  more answers 503 `NotesRowLimitExceeded` with a diagnostic (the activity timeline likewise,
-  `TimelineRowLimitExceeded`). The portal Web API applies no notes filter: `$expand` of a record's notes and a single
-  read return plain and `*PRIVATE*` notes alike. A note download
-  (`/_entity/annotation/<id>`) names the file as `attachment;filename*=UTF-8''<name>`. A signed-in reader's download
-  is cached with `private, max-age=3600` and carries the note's `Last-Modified`.
+  the text without the prefix and Edit and Delete; another note shows its creator's name and no toolbar. The service
+  reads every page of the record's notes, with only the columns it shows (no attachment bodies), up to 50,000 notes of
+  one record (the rows are held to order and count them): a record with more answers 503 `NotesRowLimitExceeded` with a
+  diagnostic (the activity timeline likewise, `TimelineRowLimitExceeded`). The portal Web API applies no notes filter:
+  `$expand` of a record's notes and a single read return plain and `*PRIVATE*` notes alike. A note download
+  (`/_entity/annotation/<id>`) names the file as `attachment;filename*=UTF-8''<name>`. A signed-in reader's download is
+  cached with `private, max-age=3600` and carries the note's `Last-Modified`.
 - **Rich text notes.** With the site setting `Timeline/RTEEnabled` set to `true`
   ([Learn](https://learn.microsoft.com/power-pages/configure/configure-notes#enable-rich-text-editor)), the add and
   edit note dialogs use the rich text editor that rich text columns use (native CKEditor, or the compatibility editor).
@@ -412,9 +412,9 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   service creates the comment (text in `description`, no subject, direction Incoming, regarding the record, owned by
   the record's owner) with the contact as Sender, the owner as To Recipient (not for a team) and the Owner and
   Regarding parties, then updates it to Completed / Received; both writes are portal calls of the contact, and a chosen
-  file becomes a note on the comment. The messages and parties are as a hosted Customer Self-Service site records them
-  (session F3); the route and the permission checks follow the open-sourced portal code. A later read of the comment
-  by a platform step is not simulated, and the timeline does not list activity attachments.
+  file becomes a note on the comment. The messages and parties are as a hosted Customer Self-Service site records them;
+  the route and the permission checks follow the open-sourced portal code. A later read of the comment by a platform
+  step is not simulated, and the timeline does not list activity attachments.
 - **Activities.** The timeline admits the activity tables named by the activitytypecode conditions of the **Portal
   Timeline View** (the activitypointer view `620cdb5e-d7c9-e511-80d1-00155d20b011`, or that name in the Solutions). The
   view's first order sets the order; the default is newest first by `createdon`. Each admitted table is read through
@@ -468,7 +468,7 @@ later one; a Rewrite page renders no tag from its copy and keeps its attached ba
   message's own Update, which has no PreValidation stage. The row carries the contact, the user identity name (the
   portal user's `userName`), the visitor's address, `adx_currentstepindex`, the `adx_stephistory` JSON and the
   primary record; in the enhanced data model it also names the form and current step components.
-- An anonymous visitor's session is a row too, as hosted session F4 recorded it on a private site: from its first
+- An anonymous visitor's session is a row too, as a hosted private site recorded it: from its first
   saved step it carries a GUID in `adx_anonymousidentification`, the visitor's address, the step index, the step
   history and the record, with no contact and no user identity name, and completion deactivates it. The GUID is
   derived one way from the browser's visitor cookie, which its first page load received, so creating the session sets
@@ -494,7 +494,7 @@ A list include with `isModern: 'true'` renders what a hosted page holds, `pages-
 /_services/portal/GetListViewConfiguration/<list>` (`filterenabled`, `getDataUrl`, `getAiInsightsUrl`, `layouts`,
 `defaultViewId`, `modalFormTemplateUrl`; the layouts without their FetchXML, layout XML and view name, indented with
 CRLF), then the `entity-grid-data` pages with `odataFilterQuery` and `nlSearchFilter`, loading the next page (the
-list's page size) as it scrolls (hosted session F2, LIST-01d). The hosted page draws the grid with Microsoft's
+list's page size) as it scrolls, as on a hosted site. The hosted page draws the grid with Microsoft's
 data_grid control from `content.powerapps.com/resource/powerappsportal/controls/data_grid/<build>/` (its
 `locales/en-US/GridTranslation.json` among the page's requests), which Mirage does not serve: a local adapter
 (`data-mirage-component="modern-list"`) draws the grid inside the container; it posts only to a `/_services/` route

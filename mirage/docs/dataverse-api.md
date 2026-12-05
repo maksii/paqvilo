@@ -645,7 +645,8 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   the exception. VB expressions are never evaluated beyond these literal forms, and XAML is bounded in length, element
   count and nesting. XAML outside the subset keeps the placeholder and also records `WORKFLOW_XAML_UNSUPPORTED` naming the
   first unsupported step.
-- Hosted behaviour (session F6, two runs; replayed by `mirage/test/parity/cases/classic-workflow/hosted-f6.json`):
+- Hosted behaviour (observed on a hosted environment; replayed by
+  `mirage/test/parity/cases/classic-workflow/hosted-f6.json`):
   - Real-time: the steps run after the operation, inside it. Stop Canceled refuses the write with 400 `0x80040265` and
     the Stop message, and a failing step with 400 `0x80040265` and the step's own message; either rolls back. A
     successful real-time run leaves no workflow log row.
@@ -678,14 +679,15 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   it. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
   system job to the same runner. Waiting jobs survive a restart. A real-time definition that waits is not interpreted
   ("A real-time workflow cannot use wait conditions or Postpone.").
-- Timeout waits, as the process designer saves them (hosted runs dc2wa/dc2wb, summary-F6 DATA-04c2): the branch condition
+- Timeout waits, as the process designer saves them and a hosted environment runs them: the branch condition
   "Process Timeout equals {Due}" or "{N Minutes After Due}" (RetrieveLastExecutionTime, the date column, an optional
   XrmTimeSpan offset added to it, an unset date read as never, the test `UtcNow >= due` and a non-blocking Postpone to
   the due time as the branch's Else). The job waits 1/10 with wait-until the due time (with its offset) and completes
   when that time comes; a parallel wait branch with a column condition waits until the earliest timeout, and a write of
   a column a branch reads still wakes it before then (Ready: the branch runs, job Succeeded; the timeout: Stop workflow
   Canceled, job 3/32). The Web API creates and activates these texts. A Yes/No condition value is the literal `"1"`.
-- Postpone is a local model: every Postpone form was refused at Web API create in the hosted session, so none ran there.
+- Postpone is a local model: every Postpone form was refused at Web API create on a hosted environment, so none was
+  observed running.
   Postpone with `BlockExecution` True and `PostponeUntil` a DateTime variable suspends the run until that time on the
   runtime clock (`postponeuntil`); BlockExecution False, or a time already passed, does not suspend.
 - Interpreted runs write through the records pipeline as the run-as user, in one transaction under the depth limit. The

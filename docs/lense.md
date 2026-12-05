@@ -73,9 +73,9 @@ reload alone does not mean an edit was applied.
 
 ### Which browser profile
 
-Lense's live overlay uses Chromium DevTools Protocol (CDP) in Edge, Chrome or Chromium. The
-[browser compatibility audit](design/lense-safari.md) covers Firefox and Safari rendering, native transport probes,
-and the requirements for live overlays in both browsers.
+Lense's live overlay uses Chromium DevTools Protocol (CDP) in Edge, Chrome or Chromium. Firefox and Safari render
+Lense's panel and rewritten pages, but have no live overlay: neither lets Lense read and replace the original portal
+response before the page runs it.
 
 `dev`, `mirage dev`, `verify --signed-in` and `model-driven dev` choose the browser the same way (catalogue keys in
 [configuration](configuration.md); `verify` does not attach). `lense list --site <site> --env <env>` prints the choice
@@ -285,7 +285,7 @@ the local build over the live site, as `pac pages upload-code-site` would deploy
   answers the local file.
 - An application route (an address whose extension is not a static file type, outside the portal's own paths) is
   asked from the portal. Hosted sites answer it with the Page Not Found page and the landing page in place of its
-  content (hosted session F5;
+  content (observed on hosted sites;
   [Learn](https://learn.microsoft.com/en-us/power-pages/configure/create-code-sites#differences-from-existing-power-pages-sites)).
   Lense lays the local landing page over the deployed one by lines: what the portal added to the deployed landing
   page (its client context, `Microsoft.Dynamic365.Portal` with `isSpaSite`, the anti-forgery holder) stays, and the

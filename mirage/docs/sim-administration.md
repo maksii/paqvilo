@@ -29,12 +29,12 @@ whole-second TimeSpan (`hh:mm:ss` or `d.hh:mm:ss`). Without the setting, or with
 deadline is 24 hours. The deadline uses the runtime clock and survives a web-role override. With `SlidingExpiration`
 `false` it is fixed and also applies to programmatic sign-in (`simulator.signIn`); otherwise a programmatic
 Cookie-header session has none. The cookie itself stays a browser-session cookie unless a local account signs in with
-**Remember me?**. Hosted session F4 observed the same default: without the settings, a remembered sign-in's cookie
+**Remember me?**. A hosted site was observed with the same default: without the settings, a remembered sign-in's cookie
 expired 24 hours after it was issued.
 
 `Authentication/ApplicationCookie/SlidingExpiration` is `true` unless the site sets it to `false`. A sliding session
 is renewed after strictly more than half of its original window by a successful local portal document request,
-`GET /_layout/tokenhtml`, or any local portal Web API (`/_api`) response, whatever its caching. In hosted session F4, a
+`GET /_layout/tokenhtml`, or any local portal Web API (`/_api`) response, whatever its caching. On a hosted site, a
 background `/_api` read alone renewed the cookie, as a page load did. Renewal preserves the signed session identity,
 including the owner of the browser's request token. HEAD, live forwarding and other requests do not renew a session.
 Cookie-header tooling sessions and cookies issued without a sliding deadline are never renewed.
@@ -151,8 +151,8 @@ without the fixture list renders the private banner and reports `PRIVATE_SITE_AD
 a browser-session cookie of its own (`<auth cookie>-site-access`, `HttpOnly`, `SameSite=Lax`). It does not sign the
 browser in to the portal, and LogOff keeps it. It ends at a fixed deadline, the
 `Authentication/ApplicationCookie/ExpireTimeSpan` after admission (24 hours without the setting), and is never renewed.
-After it, portal routes answer 401 `PRIVATE_SITE_ACCESS_REQUIRED` and a navigation starts admission again. Hosted
-session F4 observed only a lower bound: an admission stayed valid through LogOff and for at least 59 minutes with a
+After it, portal routes answer 401 `PRIVATE_SITE_ACCESS_REQUIRED` and a navigation starts admission again. A hosted
+site showed only a lower bound: an admission stayed valid through LogOff and for at least 59 minutes with a
 6-minute application cookie lifetime, without being issued again. A deadline shorter than 24 hours reports the warning
 `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, keeps
 admission 24 hours whatever the cookie lifetime. Those 24 hours are inferred, not observed.
@@ -160,8 +160,8 @@ admission 24 hours whatever the cookie lifetime. Those 24 hours are inferred, no
 A stored contact web-role intersection supplies effective memberships in its corresponding standard or enhanced data
 model, including an explicitly empty table. Other portal fixtures use the configured simulator memberships.
 
-Set `identityProvider.localAccounts` to `true` to exercise local accounts as Power Pages serves them (hosted session
-F4): registration, sign-in, email confirmation, lockout, address throttling, password recovery and change, email
+Set `identityProvider.localAccounts` to `true` to exercise local accounts as Power Pages serves them:
+registration, sign-in, email confirmation, lockout, address throttling, password recovery and change, email
 two-factor sign-in and invitation codes. Persona sign-in remains available. The account forms use synthetic
 credentials.
 
@@ -184,16 +184,15 @@ An anonymous request to an `/Account/Manage/` page redirects to the sign-in path
 messages come back on the page with 200: "Invalid sign-in attempt.", "The user account is currently locked. Please try
 again later.", "The password and confirmation password do not match.", the password policy messages, "The Email field
 doesn’t contain a valid email address.", "Please check your email to reset your password.", "Invalid token.", "Invalid
-code." and "Invalid invitation code.". "Too many sign-in attempts. Please wait awhile and then try again." answers 409
-(the status is in the raw lockout captures of hosted session F4, `accounts-a-cookies+lockout-*` and
-`accounts-b-lockout-*`).
+code." and "Invalid invitation code.". "Too many sign-in attempts. Please wait awhile and then try again." answers 409,
+the status a hosted site answered after a lockout.
 A hosted site answers a registration with a taken user name or address with `The username "<name>" is already taken.`
 or `The email "<address>" is already taken.`, which reveals which accounts exist. Mirage answers 409 "These details
 cannot be used for local registration." for both, naming neither, and reports the warning
 `LOCAL_ACCOUNT_DUPLICATE_HOSTED_MESSAGES`; `observed.registrationDuplicateMessages: named`, with evidence, answers the
 hosted messages with 200.
 
-These answers are local choices that hosted session F4 did not capture:
+These answers are local choices that were not observed on a hosted site:
 
 - A wrong current password on **Change password** answers ASP.NET Identity's "Incorrect password." on the page.
 - `DisableTFA`, the counterpart of the captured `EnableTFA`, turns two-factor sign-in off with the form token alone.
@@ -234,7 +233,7 @@ token. Each item has `to`, `kind` (`confirm`, `reset` or `mfa`), the platform's 
 `/Account/Manage/ConfirmEmail?userId=<contactid>&code=<code>` and `/Account/Login/ResetPassword?userId=<contactid>&code=<code>`.
 A confirmation link redirects to the profile page with `?Message=ConfirmEmailSuccess` and is used once: a second use
 answers 403 "Invalid token." and reports the warning `LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE`. A hosted site lets the
-link be used again until the account's stamp or address changes (hosted session F4);
+link be used again until the account's stamp or address changes;
 `observed.confirmationLinkReuse: reusable`, with evidence, reproduces that. A reset link is used once.
 
 Five wrong passwords (`MaxFailedAccessAttemptsBeforeLockout`) lock the account for a day
@@ -260,7 +259,7 @@ the redemption has committed, as the local portal application user; see
 [project extensions](../../docs/project-extensions.md#classic-workflow-handlers).
 
 With the Dataverse API on and an `adx_invitation` table, Mirage provides the Power Pages invitation processes the
-Solution does not export, under the ids the platform's solution gives them (hosted session F4):
+Solution does not export, under the ids the platform's solution gives them, as on a hosted site:
 
 - **UpdateInvitationCode** runs in real time when an invitation is created and gives it a 172-character code when it has
   none.
@@ -275,8 +274,8 @@ A trusted pack handler registered for one of these ids replaces the built-in pro
 
 A sign-in session ends at its next request when the account's password, two-factor setting or security stamp changes,
 when its contact is deactivated or deleted, and when its `emailaddress1` changes. A hosted site lets such a session run
-for up to about 8 minutes and refuses a deactivated contact's sign-in for a while after it is reactivated (hosted session
-F4); Mirage checks on every request. An edit of the contact's `emailaddress1` keeps the account and its password but
+for up to about 8 minutes and refuses a deactivated contact's sign-in for a while after it is reactivated; Mirage checks
+on every request. An edit of the contact's `emailaddress1` keeps the account and its password but
 marks the address unconfirmed at the account's next request, and pending messages for the old address end. With
 `RequiresConfirmation`, sign-in then waits for a confirmation of the new address. Email sign-in (`LocalLoginByEmail`)
 and password recovery use the current address, and an address that several accounts share matches none of them. A
@@ -286,15 +285,15 @@ With `Authentication/Registration/RememberMeEnabled` on, the local password form
 choice. Select it during sign-in to set the browser cookie's expiry to
 the signed application deadline. The browser-bound MFA challenge carries the original choice, and sliding renewal
 advances the signed deadline and the browser expiry together. Sign-out replaces the cookie with the usual anonymous
-session marker. Other sign-in methods and unchecked local sign-ins keep session-only cookies. In hosted session F4,
+session marker. Other sign-in methods and unchecked local sign-ins keep session-only cookies. On a hosted site,
 without lifetime settings, a remembered sign-in set one persistent cookie expiring 24 hours later.
 
 With `Authentication/Registration/RememberBrowserEnabled` on, the verification form also offers an unchecked
 **Remember this browser?** choice. Selecting it after a correct code issues a separate marker for that account and its
-credentials, and the next sign-in in that browser skips the code (hosted session F4). A later sign-in still requires the
-correct password. The marker lasts 24 hours on the local runtime clock, and ordinary logoff leaves it in the browser.
-Password or two-factor changes, data reset and restart invalidate it. The marker never grants portal access by itself
-or extends the application session.
+credentials, and the next sign-in in that browser skips the code, as on a hosted site. A later sign-in still requires
+the correct password. The marker lasts 24 hours on the local runtime clock, and ordinary logoff leaves it in the
+browser. Password or two-factor changes, data reset and restart invalidate it. The marker never grants portal access by
+itself or extends the application session.
 
 ### Publishing preview toggle
 
@@ -316,7 +315,7 @@ Neither appears for an anonymous browser or a contact without the permission.
 
 `POST /_services/auth/token` and `GET /_services/auth/publickey` follow the
 [implicit grant flow](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow). A refusal is 400
-with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts of session F4, checked in this order:
+with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts, checked in this order:
 
 | Check                                                               | `ErrorId`       |
 | ------------------------------------------------------------------- | --------------- |
@@ -563,7 +562,7 @@ The three tooling tokens are 32 random bytes each, fixed for the life of the run
   posts, and the Code Apps `GET context` response in `x-sim-csrf`. It is accepted in `x-sim-csrf` by the apps Web API,
   the Canvas actions, the Code Apps routes and `/__sim/api/dataverse/session`.
 
-Browser request tokens belong to one browser and its current portal sign-in, as on the hosted site (session F4). The
+Browser request tokens belong to one browser and its current portal sign-in, as on a hosted site. The
 browser receives a signed, runtime-scoped binding cookie (`<auth cookie>-request-binding-<slot>`, a browser-session
 cookie, `HttpOnly`, `SameSite=Lax`) when it first reads a portal document, account form or token fragment, and every
 token its pages carry names that binding and that sign-in. A token is reusable while both stay the same. Another

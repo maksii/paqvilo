@@ -89,16 +89,16 @@ plug-ins and requests from Power Platform ToolBox tools.
   main operations of an assembly with uploaded content run it (`clr`, the default) or start as placeholders; a choice
   in `/_sim/` still overrides it, and preflight says where a step's mode came from. See
   [configuration](configuration.md).
-- **.NET Framework APIs for original plug-ins on macOS and Linux.** A capability probe in a Dataverse environment showed
-  that the sandbox runs plug-ins in full trust. The .NET plug-in host now supplies what .NET Framework plug-ins use
-  there and modern .NET lacks: `JavaScriptSerializer` from Paqvilo's own `System.Web.Extensions`, which reproduces the
-  .NET Framework 4.8 serializer and is compared with 577 recorded .NET Framework cases; `HttpRuntime.Cache`,
+- **.NET Framework APIs for original plug-ins on macOS and Linux.** The Dataverse sandbox runs plug-ins in full trust.
+  The .NET plug-in host now supplies what .NET Framework plug-ins use there and modern .NET lacks:
+  `JavaScriptSerializer` from Paqvilo's own `System.Web.Extensions`, which reproduces the .NET Framework 4.8
+  serializer; `HttpRuntime.Cache`,
   `HttpContext.Current` and `HttpUtility` from Paqvilo's own `System.Web`; `ProtectedData` and `ProtectedMemory`;
   `ConfigurationManager`, `MemoryCache`, `BinaryFormatter`, the WCF HTTP bindings, `System.Data.SqlClient` and
   `CodeDomProvider` from Microsoft's packages; and the Windows code pages and UTF-7. The plug-in assembly is no longer
   found by name, as in Dataverse, which loads it from bytes.
-- **The sandbox's culture data for original plug-ins.** Both plug-in hosts answer the number and date formats a probe
-  recorded in the Dataverse sandbox for each of its 858 cultures: the current culture (en-US) and every culture from
+- **The sandbox's culture data for original plug-ins.** Both plug-in hosts answer the number and date formats the
+  Dataverse sandbox answers for each of its 858 cultures: the current culture (en-US) and every culture from
   `CultureInfo.GetCultureInfo`, and on macOS and Linux the date formats and names of `new CultureInfo`. Before, a
   plug-in saw ICU's data on macOS and Linux (`N` with three decimal digits, for example) and the local Windows release's
   data on Windows, which differs from the sandbox's in about half of the cultures. The remaining differences are listed in
@@ -188,14 +188,12 @@ plug-ins and requests from Power Platform ToolBox tools.
   landing page says why. See
   [code sites](lense.md#code-sites-single-page-applications).
 - **Basic form postback replay.** The `portal-form-postback` replay surface posts back a basic form of the invented
-  baseline fixture in Mirage and compares status, redirect, message panel and validation summary with 18 scenarios
-  recorded twice on Power Pages (create, update, plug-in rejection at each stage, plug-in mutation, range error, CAPTCHA,
-  redirects), and with 2 creates that upload an attachment and post the form as multipart, comparing the attachments
-  the new record lists.
-- **Portal Web API replay.** The `portal-webapi` replay surface sends 308 recorded portal Web API requests of the demo
-  site to Mirage (column limits, typed values, malformed and raw bodies, request verification tokens, content types,
-  lookups and filtered queries) and compares status, error code and message and the read-back with two Power Pages
-  runs each.
+  baseline fixture in Mirage and compares status, redirect, message panel and validation summary with the answers of
+  Power Pages (create, update, plug-in rejection at each stage, plug-in mutation, range error, CAPTCHA, redirects, and
+  creates that upload an attachment and post the form as multipart, comparing the attachments the new record lists).
+- **Portal Web API replay.** The `portal-webapi` replay surface sends portal Web API requests of the demo site to
+  Mirage (column limits, typed values, malformed and raw bodies, request verification tokens, content types, lookups and
+  filtered queries) and compares status, error code and message and the read-back with the answers of Power Pages.
 - **Publish to web Power BI reports.** A `{% powerbi %}` tag with the default `Anonymous` authentication type and a
   Publish to web URL (`https://app.powerbi.com/view?r=…`) renders the report's iframe, and the browser loads the
   public report. `AAD` and `powerbiembedded` reports keep the placeholder, whose diagnostic now says they need the
@@ -221,9 +219,9 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Code sites served as the hosted platform serves the uploaded build.** The root renders the Home page with the
   landing page as its copy, and an application route renders the Page Not Found page with HTTP 200 and the landing
   page in place of its content. Each build folder is a page (`/assets` redirects to `/assets/`), build files and the
-  landing page's own address are raw web files with case-insensitive paths, the captured types (WebAssembly and web
-  app manifests as `application/octet-stream`), public or private caching, ETags and gzip. A missing file of a static
-  type answers the platform's plain 404 document, and a path with any other extension is an application route.
+  landing page's own address are raw web files with case-insensitive paths, the hosted content types (WebAssembly and
+  web app manifests as `application/octet-stream`), public or private caching, ETags and gzip. A missing file of a
+  static type answers the platform's plain 404 document, and a path with any other extension is an application route.
   Mirage no longer adds `<base href="/">` to the landing page, so a build's relative asset URLs resolve as they do
   online. See [Liquid parity](../mirage/docs/liquid-parity.md).
 - **Edge controls of the live site.** `readPowerPagesEdge` from `paqvilo/dataverse` reads a site's visibility, WAF
@@ -239,7 +237,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   form renders the platform's grid, list template, toolbar, panels and dialogs, with add and delete following the
   visitor's document permissions, and talks to `/_services/sharepoint-data.json`, `sharepoint-addfiles`,
   `sharepoint-addfolder` and `sharepoint-deleteitem` with the platform's request bodies, answers and check order,
-  as a hosted site recorded them with the SharePoint integration off. With SharePoint storage configured the same
+  as a hosted site answers with the SharePoint integration off. With SharePoint storage configured the same
   services list, upload, create folders and delete in the record's folders. A create-mode form shows the platform's
   file input and its unknown-failure alert. The new observed choice `sharePointIntegration: off` gives the hosted
   answers of an environment whose integration is off. See
@@ -248,7 +246,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   condition, `/$count` -1, 400 `0x80071017` for a regarding read while the integration is off (portal Web API
   `9004010D`, Liquid's target-invocation error), and 404 `0x80040217` for a keyed read. With SharePoint storage
   configured, a regarding read lists the record's folder. Document management now infers
-  `<table>_SharePointDocuments` next to `<table>_SharePointDocumentLocations`, both with the recorded cascade.
+  `<table>_SharePointDocuments` next to `<table>_SharePointDocumentLocations`, both with the platform's cascade.
   See [SharePoint documents](../mirage/docs/sharepoint.md#the-sharepointdocument-table).
 
 - **Chart data.** `/_services/visualizations/get-chart-builder` answers the chart tag's data from the exported
@@ -279,17 +277,60 @@ plug-ins and requests from Power Platform ToolBox tools.
   `NODE_EXTRA_CA_CERTS` or a client's CA bundle setting instead of the key file. `GET /_sim/api/dataverse/certificate`
   serves the certificate at every level, so a dry run, which writes no file, can be trusted too. See
   [Dataverse API](../mirage/docs/dataverse-api.md#enable-it).
-- **Power Platform ToolBox.** The requests Power Platform ToolBox sends for its tools were replayed against Mirage with
-  the app's own request code; [Power Platform ToolBox](../mirage/docs/power-platform-toolbox.md) describes the setup,
-  and the [findings](design/power-platform-toolbox-findings.md) list the changes the app still needs before it accepts
-  a Mirage organization URL.
+- **Power Platform ToolBox.** Mirage answers the requests Power Platform ToolBox sends for its tools.
+  [Power Platform ToolBox](../mirage/docs/power-platform-toolbox.md) describes the setup and the changes the app still
+  needs before it accepts a Mirage organization URL.
+- **Local plug-in builds and sandbox assemblies.** `pluginAssemblyBuilds` (catalogue `mirage` section or project file)
+  names a folder of local builds: a `<registered assembly name>.dll` whose name, version and public key token match the
+  registration replaces the exported assembly for type checks, preflight and `clr` runs, also when the export has no
+  `.dll` (`PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD`; a mismatch is `PLUGIN_ASSEMBLY_BUILD_INVALID` and keeps the exported
+  file). `pluginSandboxAssemblies` names a folder of assemblies the platform sandbox supplies, such as a JSON library a
+  classic plug-in references without carrying it; every top-level `*.dll` joins each uploaded or exported assembly's
+  runtime unless the plug-in's package has the same file. Both folders are trusted like data packs and read at start or
+  source import. See [plug-ins](../mirage/docs/dataverse-plugins.md#registration).
+- **Pack plug-in handlers write other rows and finish later.** A pack handler receives `service`, an organization
+  service running as the step's user, and `organizationService(userId)`; each call is one SDK request through the record
+  pipeline, joining a synchronous step's transaction. An asynchronous handler can call `defer(delayMs, data)` to run
+  again after an external service would have finished. A declarative rule names the registered steps it models in
+  `pluginSteps` and is skipped while those steps run an implementation of their own, and a rule with
+  `after: { delayMs }` applies its outcome as a later Update once the write has committed. See
+  [plug-ins](../mirage/docs/dataverse-plugins.md) and [data packs](../mirage/docs/data-packs.md#plug-ins).
+- **Bulk delete from a plug-in.** A plug-in's `BulkDeleteRequest` answers its `JobId` at once and queues the Bulk Delete
+  system job in the step's transaction; the job runs after the commit as the run-as user, who needs `prvBulkDelete`
+  and Read and Delete on each queried table. See [plug-ins](../mirage/docs/dataverse-plugins.md).
+- **A messaging outbox for pack connectors.** `context.outbox.capture(entry)` records what a messaging stand-in would
+  send as a capture-only outbox entry with the call's correlation; nothing is sent. See
+  [data packs](../mirage/docs/data-packs.md).
+- **Expected console messages and page errors in acceptance runs.** `runAcceptance({ expectedConsole })` and
+  `runAcceptance({ expectedPageErrors })` list console messages the reference site also logs and uncaught page errors
+  the run expects, each with its evidence. A match is recorded under `expectedConsole` or `expectedPageErrors` instead
+  of failing the flow, and an entry that matched nothing fails the run (`unmatchedExpectedConsole`,
+  `unmatchedExpectedPageErrors`). See [public API](public-api.md).
+- **The deployment profile of a live environment.** `environments.<name>.deploymentProfile` names the export's Pages
+  profile an environment is uploaded with, and Lense compares that environment's pages with it. Without it Lense uses
+  the profile named like the environment and reports `INSPECT_PROFILE_NOT_FOR_ENVIRONMENT` when there is none. A JSON
+  `pages` profile can give an `adx_webfile` patch a `filecontent` path, which Mirage serves as the content of a web file
+  the export lists without its bytes.
+  See [deployment profiles](../mirage/docs/deployment-profiles.md).
+- **More observed settings.** A site's `mirage.observed` block takes, each with evidence from the site:
+  `parentScopeUnboundCreate: global-chain` (a portal create that leaves a Parent-scope grant's lookup empty is admitted
+  when the grant's chain ends in a Global root),
+  `odataGlobalGrantParentPaths: nested-lookup-error` (a Global read grant still binds the visitor's Parent paths),
+  `modalFormWebsite: any-segment` (any website segment in the modal form route), `webApiFetchNameAttributes: ignored`
+  (a FetchXML display column such as `<lookup>name` needs no listing and returns no value),
+  `webApiFetchJoinFields: listed`, `richTextEmptyValue: json-string`, `gridDisableSorting: ignored`,
+  `hostDirectories: portal`, `legacyJqueryUiScript: dialog-adapter` and `servicesAbout: not-served`. The defaults are
+  described under Fixed and Upgrade notes. See
+  [Dataverse parity](../mirage/docs/dataverse-parity.md#observed-query-settings),
+  [forms and lists](../mirage/docs/forms-lists-parity.md) and
+  [platform resources](../mirage/docs/platform-resources.md).
 
 ### Improved
 
 - **Browser rendering coverage.** Lense's rendering suite runs on Firefox and Playwright WebKit in macOS CI.
   Loopback probes document native Safari and Firefox transport capabilities. Live Lense overlays use Chromium
   over CDP. Setup preserves a press through a refresh, and X-ray's selector and Exit control stay usable at narrow
-  widths. [Browser compatibility](design/lense-safari.md).
+  widths. [Browsers](lense.md#which-browser-profile).
 - **Power Pages runtime compatibility.** Quick-view diagnostics recognize a verified replacement request in the same
   frame and retain the original network evidence. Lense reconciles browser-generated unload warnings against the
   matching asset, browser build and frame policy and retains the browser's raw output. Mirage preserves admitted Liquid
@@ -334,8 +375,8 @@ plug-ins and requests from Power Platform ToolBox tools.
   Created) and `operation-in-progress` (HTTP 409). `readPowerPagesSites` keeps a site that is still provisioning,
   with `websiteRecordId: null`, and a visibility change to public refused with HTTP 400 names the tenant control
   "Set site visibility to public access for non-production sites" as the cause to check.
-- `PERSONA_ACCOUNT_ROLES_NOT_APPLIED` now states the hosted evidence: a web role associated only with a contact's
-  parent account was not applied on a hosted site, so Mirage does not apply it either.
+- `PERSONA_ACCOUNT_ROLES_NOT_APPLIED` now explains that a hosted site does not apply a web role associated only with
+  a contact's parent account, so Mirage does not apply it either.
 - Inspect names its frame boundary: selecting a cross-origin or sandboxed frame says the browser keeps it closed to the
   page, and **Not everything was read** counts the frames the page read could not enter.
 - A Power Pages cloud flow request whose run waits before its Response now waits for that Response, up to the
@@ -421,7 +462,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   pages with `odataFilterQuery` and `nlSearchFilter`. The hosted page draws it with Microsoft's data_grid control
   from content.powerapps.com, which is not served locally: Mirage draws its own grid in the container. A map list
   included as modern renders the modern grid of its view. The configuration route answers only for a list included
-  as modern and a visitor who may read its table (otherwise 404 or 403, inferred), and the grid uses only portal routes from
+  as modern and a visitor who may read its table (otherwise 404 or 403), and the grid uses only portal routes from
   it. See
   [forms and lists](../mirage/docs/forms-lists-parity.md#modern-lists-and-the-client-api).
 - A Bootstrap 3 list renders the hosted list template with Bootstrap 3 tokens (div dialogs with the close button before
@@ -477,6 +518,21 @@ plug-ins and requests from Power Platform ToolBox tools.
   background job that emails the invited contact the redemption link (to Mirage's own origin, where the hosted email
   links to `http://localhost:7500`) and sets the invitation Sent. See
   [sign-in and sessions](../mirage/docs/sim-administration.md#sign-in-and-sessions).
+- **Host networking on Docker Desktop.** `--network host` works on Docker Desktop once **Settings > Resources > Network
+  > Enable host networking** is on; the runtimes then listen on the host's own `127.0.0.1`. See [Docker](docker.md).
+- Portal reads resolve a table's secured columns once per read instead of once per row.
+- The page requests in Overrides also list under **Pages** a request a script makes to a web page of your sources (a
+  web template that answers JSON, a page loaded into a dialog), and under Mirage its own `/__sim/` addresses are
+  **Portal runtime files**. A same-origin frame whose window page code touched before its document committed is
+  reported once (`provenance_unrecorded`). See [Lense](lense.md).
+- Static analysis names the ceiling a refused package exceeded (`file-size-limit`, `entry-count-limit`,
+  `total-size-limit`, or `archive-reader-limit` past the package reader's own limit); malformed, encrypted or ZIP64
+  packages are `unreadable-or-unsupported-archive`. See [static analysis](static-analysis.md).
+- **Seeded rows as Dataverse creates them.** With Solution metadata, a pack's seeded rows get the `AppDefaultValue` of
+  omitted two-option and choice columns, the state's default status reason, `createdon`, `modifiedon` and `{SEQNUM}`
+  autonumbers, and, once the organization exists, its SYSTEM user as `ownerid`, `createdby` and `modifiedby` where the
+  row has none. Values a row carries are kept. Columns a pack mapping declares on a Solution table stay declared when
+  the Solution is imported again. See [data packs](../mirage/docs/data-packs.md).
 
 ### Fixed
 
@@ -515,7 +571,9 @@ plug-ins and requests from Power Platform ToolBox tools.
 - **Forms.** Values posted in an insert form win over defaults after a validation message, a posted lookup keeps its
   name on every step, and choices, quick views and dialogs show their labels.
 - **Elastic tables.** Updates, deletes and associations use the partition of the row they name.
-- **Reloads.** A rejected reload keeps the earlier site settings, permissions and custom APIs.
+- **Reloads.** A rejected reload keeps the earlier site settings, permissions and custom APIs. While a reload is
+  checked, requests are answered from the earlier sources; before, a request could read the new site settings of a
+  reload that was then refused.
 - **Table privileges in `EntityDefinitions`.** The Web API's table definitions carry `Privileges`, also under
   `$select` and as the property path `EntityDefinitions(<key>)/Privileges`, with the ids of the seeded `privilege`
   rows. Before, `$select=Privileges` returned nothing and the path answered 404.
@@ -594,9 +652,9 @@ plug-ins and requests from Power Platform ToolBox tools.
 - With source maps on (the default), an authored inline script in a page copy rendered by `{% editable page 'adx_copy' %}`
   now keeps the nonce of a nonce policy; the editable tag read the copy without its source-debugging offsets and
   withheld the nonce. Decisions for data-written scripts are unchanged.
-- **Pages follow hosted session F3.** On the enhanced data model `Page.aspx` and `Listing.aspx` rewrite layouts
+- **Pages as hosted sites answer them.** On the enhanced data model `Page.aspx` and `Listing.aspx` rewrite layouts
   answer 500, an `.aspx` page the runtime does not ship answers the route-handler 500 and `Search.aspx` renders the
-  header and footer around its captured content region (the native search summary control, no page copy); the
+  header and footer around the platform's content region (the native search summary control, no page copy); the
   standard model keeps its layouts. With `pageErrorPresentation: generic-error` every 500
   server exception of a GET page request answers the generic error page with `Error ID # [<id>]`, the UTC time and
   the DevTools server log (`RTSS09`, `RTDV01`, `RTGE01`); `customErrors: disabled` names the exception in the log.
@@ -615,21 +673,21 @@ plug-ins and requests from Power Platform ToolBox tools.
   file browser answers 500 and the other legacy CMS services 404. `PWAFeature` enabled adds the manifest link, the
   service worker registration and `/js/sw.js` with `Service-Worker-Allowed: /` (a local worker that handles no
   request in place of Microsoft's Workbox build); disabled adds the script that unregisters service workers.
-- **Request tokens belong to one browser.** As hosted session F4 showed, a portal request token is now tied to the
+- **Request tokens belong to one browser.** As on a hosted site, a portal request token is now tied to the
   browser and its current sign-in by default. A token from another browser, or from before sign-in or LogOff, is
   refused. A portal Web API or file API write answers every refusal with 401 `90040107` and the hosted text after
   `Request validation failed : `: the form field is not present, the token could not be decrypted, the cookie and
   form field tokens do not match, or the token was meant for a different claims-based user. The token fragment's
   `__RequestVerificationToken` cookie is `SameSite=Lax`, and the browser binding cookie is a browser-session cookie.
-- **Application cookies follow hosted session F4.** Without `Authentication/ApplicationCookie/ExpireTimeSpan` or
+- **Application cookies as hosted sites set them.** Without `Authentication/ApplicationCookie/ExpireTimeSpan` or
   `SlidingExpiration`, a session has a 24-hour sliding lifetime, and the cookie persists only for a remembered local
   sign-in. A portal Web API response renews a sliding session, as a page load does. A cookie longer than 4,050
   characters is sent in `chunks:<n>` and `C1`…`C<n>` parts. An anonymous LogOff redirects to
   `/SignIn?ReturnUrl=/Account/Login/LogOff`.
 - **Private-site admission is separate from portal sign-in.** Admission does not sign the browser in and survives
   LogOff. It still ends at the application cookie's `ExpireTimeSpan` (24 hours without it); a shorter deadline reports
-  `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`, because hosted session F4 kept an admission at least 59 minutes with a
-  6-minute cookie. Set `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, for 24 hours whatever the
+  `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`, because a hosted site keeps an admission longer than a short application
+  cookie. Set `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, for 24 hours whatever the
   cookie lifetime.
 - **Local account defaults that stay stricter than hosted sites.** A registration with a taken user name or address
   answers 409 "These details cannot be used for local registration." naming neither, and a confirmation link is used
@@ -644,10 +702,10 @@ plug-ins and requests from Power Platform ToolBox tools.
   `X-Responded-JSON` is written as .NET writes it.
 - **Anonymous multistep sessions are `adx_webformsession` rows.** From its first saved step, an anonymous visitor's
   session row carries a GUID in `adx_anonymousidentification`, the visitor's address, the step index, the step history
-  and the record, without a contact, as hosted session F4 recorded. The same browser resumes, another browser starts
+  and the record, without a contact, as on a hosted site. The same browser resumes, another browser starts
   fresh, completion sets `statecode` 1 and no cookie is set when the session starts. Only a browser that already holds
   its visitor cookie gets a row, and anonymous sessions stay within the 1,000-session bound.
-- The attach-file control follows hosted session F2. Every note of the record takes a slot, including notes the
+- The attach-file control works as on a hosted site. Every note of the record takes a slot, including notes the
   visitor cannot read, text-only notes and orphan staged notes. Existing notes no longer satisfy **Attach File
   Required**. The hint reads "a maximum of N files, each up to" when several files are allowed, and "1 file, up to"
   with one file. `InitializeFileUpload` creates the staged note on the record and refuses a file beyond the count with
@@ -655,15 +713,14 @@ plug-ins and requests from Power Platform ToolBox tools.
   The new `DELETE /_api/file/delete/note` route needs annotation Delete (403 `AU0005` "…to DELETE attachments.") and
   deletes the staged note. The last upload block writes the file into the staged note, so an upload that is never
   submitted keeps its file; a postback re-render keeps the posted MaxFile. Without annotation Create on the
-  record the edit form renders no attach-file control and Required does not apply (state-0 re-run s0g/s0h; every other
-  attachment and notes behaviour is the same in state 0 and state 3).
+  record the edit form renders no attach-file control and Required does not apply.
   `InitializeFileUpload` refuses a file over the form's maximum size or outside its restricted types with 400 before
-  anything is stored (the hosted server answer is not captured; the code and message are the form service's). See
+  anything is stored, with the form service's code and message. See
   [attachments](../mirage/docs/forms-lists-parity.md#submission).
 - The notes service no longer lists an author's own note that lacks the `*WEB*` prefix. Note downloads answer
   `attachment;filename*=UTF-8''<name>`, and a signed-in download answers `private, max-age=3600` with
   `Last-Modified`.
-- Portal files follow hosted sessions F1 and F2. Image thumbnails are a centred square of the shorter side, at most
+- Portal files are served as on a hosted site. Image thumbnails are a centred square of the shorter side, at most
   144 px, in the source format: JPEG at quality 75 and 96 dpi (progressive sources included), RGBA PNG, GIF89a on the
   halftone colour table, and 32-bit BMP. The organization `$value` read serves the same thumbnail, and a portal
   thumbnail read ignores `Range`. `size=full` returns the upload byte for byte, Exif included, and a nameless image
@@ -671,8 +728,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   for visitors who can read the record and its column (column security applies, as on `/_api`), with `nosniff`, and every
   refusal answers the same 404. A thumbnail of an image that already is that square is re-encoded too, so it carries no
   Exif. With `Site/FileManagement/EnableWebAPI` off, the Azure file Web API answers
-  501 `{"ErrorCode":"FU0009","Message":"Azure webapi is not enabled for use"}` (captured on the download route; the
-  other routes are assumed to answer the same). A portal `/_api` file or `size=full`
+  501 `{"ErrorCode":"FU0009","Message":"Azure webapi is not enabled for use"}`. A portal `/_api` file or `size=full`
   read answers `inline; filename=<name>` with `x-ms-file-name`, a thumbnail neither, and no `mimetype` or
   `x-ms-file-size` header; `size=thumbnail` answers 400 `9004010D` (cdscode `0x80060888`). Mirage keeps sending
   `X-Content-Type-Options: nosniff`, which hosted does not.
@@ -684,7 +740,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   id when the new `observed.portalId` records it (then also the page's `Portal.id`), else the website id. A 200
   Response comes back as `text/html` without its custom headers; other answers are `{ ErrorCode, Message }`: 202
   `Default` for a flow without a Response, 201 and 202 `Default`, 404 `FlowNotFound`, 400 and 409 `IncorrectPayload`,
-  500 and 503 400 `BadGateway` (other statuses follow their class; that is inferred, not captured). A run that ends
+  500 and 503 400 `BadGateway` (other statuses follow their class). A run that ends
   without answering its Response answers 400 with its run id; one still waiting 120 seconds after the request arrived
   answers 400 `BadGateway`, and its later Response fails the run with `ActionFailed`, also after a restart.
   `CloudFlow.TriggerAsync` answers the same statuses and bodies in its envelope. A request without the session's token
@@ -755,9 +811,12 @@ plug-ins and requests from Power Platform ToolBox tools.
   carries the permission filter: with only the logical lookup in the column list, following it answers 403 `90040101`
   naming `_<lookup>_value`. The Dataverse Web API still pages without `$top`. See
   [input and rendering contracts](../mirage/docs/dataverse-parity.md#input-and-rendering-contracts).
-- Portal Web API reads answer as a hosted site does (two recorded runs, replayed by the `hosted-f1-*` suites of the
-  `portal-webapi` surface): a read without `$select` (a collection, a key, `/$count`, `$apply`, a navigation's row) is
-  refused at the first column of `Webapi/<table>/fields`, in list order, that the list does not enable;
+- Portal Web API reads answer as a hosted site does (replayed by the `hosted-f1-*` suites of the `portal-webapi`
+  surface): a read without `$select` (a collection, a key, `/$count`, `$apply`, a navigation's row) is
+  refused at the first column of `Webapi/<table>/fields`, in list order, that the list does not enable; a collection or
+  keyed read without `$select` whose list enables every listed column answers 200 with those columns only, in list
+  order, and leaves out a listed column the visitor's column permission cannot read; `$select=*` on a table with a
+  column list answers 403 `90040101` "Attribute All Columns in table `<table>` is not enabled for Web Api.";
   `GET .../$ref` answers 400 `9004010A`; `$skip`, `$search`,
   `$compute`, `savedQuery` and `userQuery` answer 400 `9004010B` "The `<option>` query parameter is not supported";
   a missing row answers 404 `9004010D` without `cdscode` or inner error; `any` and `all` lambdas need no listing of
@@ -865,7 +924,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   and embedding elements are refused too, and with `DisableValidationWebTemplate` true nothing is. The choices control's posted JSON selection is stored as the column's values, `[]` clears
   the column and text that is not such a list answers 500; before, the posted JSON was stored as text. The control's
   option metadata lists every exported language label of an option. See
-  [validation and write errors](../mirage/docs/forms-lists-parity.md#forms).
+  [validation and write errors](../mirage/docs/forms-lists-parity.md#submission).
 - A basic form that associates the current contact with an activity's `partners` column records the Chat Participant
   party (12) instead of answering 501. The activity create carries the party list in its plug-in Target as
   activityparty entities naming the contact, writes the parties with the record (no activityparty Create of their own)
@@ -880,12 +939,12 @@ plug-ins and requests from Power Platform ToolBox tools.
   the hosted message order. A signed-in contact's multistep session is an `adx_webformsession` row (contact, user
   identity name, visitor address, step index, step history, primary record), deactivated on completion and never
   removed. Anonymous sessions and sessions without a row stay bounded to 1,000, oldest first. The caller is the host
-  application user in both authorization models, as captured. A real-time classic workflow that runs inside a portal
-  call keeps `IsPortalsClientCall` and `PortalsContactId` on its writes at depth 2, and a background workflow job
+  application user in both authorization models, as on a hosted site. A real-time classic workflow that runs inside a
+  portal call keeps `IsPortalsClientCall` and `PortalsContactId` on its writes at depth 2, and a background workflow job
   reports false and the empty GUID. Form pages and saves also send the reads a
   hosted form sends: an edit page's Retrieve and RetrieveMultiple reads, the update save's RetrieveMultiple before the
   Update, a multistep page's session and record reads and the session read before each session Update. See
-  [multistep forms](../mirage/docs/forms-lists-parity.md#forms).
+  [multistep forms](../mirage/docs/forms-lists-parity.md#multistep-forms).
 - An asynchronous step of a portal call (a Web API or form write of a signed-in contact) that runs original plug-in
   code reports `IsPortalsClientCall` true, `PortalsContactId` the contact and the site's host application user as
   `UserId` and `InitiatingUserId`, as its synchronous steps do; it reported false, the empty GUID and the plug-in's
@@ -898,27 +957,25 @@ plug-ins and requests from Power Platform ToolBox tools.
   Append on portal comments and AppendTo on the record. See
   [notes and the activity timeline](../mirage/docs/forms-lists-parity.md#notes-and-the-activity-timeline).
 - A portal `$apply` whose filter, groupby or aggregate path reaches a provider-backed (virtual) table answers 500
-  `9004010D` with cdscode `0x80044150` before the provider is read, as a `$filter` path does (hosted session F1).
+  `9004010D` with cdscode `0x80044150` before the provider is read, as a `$filter` path does.
 - A collection `$expand` into a provider-backed table hands its nested `$select`, `$filter`, `$orderby` and `$top` to the
   provider and keeps the provider's rows as returned, still behind table permissions and the Web API column settings.
 - A portal `$apply` of `filter(<navigation path>)/aggregate($count as <alias>)` answers one empty object per matching
-  row, as hosted session F1 captured it.
-- With `observed.webApiFileDownload: portal-range` a file download refuses several ranges with the captured 100-byte
+  row, as on a hosted site.
+- With `observed.webApiFileDownload: portal-range` a file download refuses several ranges with the platform's 100-byte
   416 body, a reversed range with 500 `9004010A` and an unparseable `Range` header with the front end's 400 page; each
   error carries its `Content-Length`.
-- A direct `POST /EntityList/Map/Search/` answers the platform's 500 error page, as hosted session F2 captured it.
+- A direct `POST /EntityList/Map/Search/` answers the platform's 500 error page, as on a hosted site.
 - `scripts/parity-cases.mjs build --redact <term>` replaces a hosted site's host or name with `<redacted>` in every
   capture input and output before the cases are built, and records only the placeholder and counts in the case file.
-  The thirteen hosted session F1 file-range downloads are now replay cases (`portal-file-range/hosted-f1-20261126`).
-- A calendar or dataset code component list included as modern now reports the classic layout it renders to render
-  provenance, with its `MODERN_LIST_RENDERED_CLASSIC` diagnostic.
+  Portal file-range downloads are replay cases (`portal-file-range/hosted-f1-20261126`).
 - A calendar or dataset code component list included as modern renders the modern grid of its view, with no calendar
-  and no code component, as hosted session F2 captured it; `MODERN_LIST_RENDERED_CLASSIC` and the `portal:modern-list`
+  and no code component, as on a hosted site; `MODERN_LIST_RENDERED_CLASSIC` and the `portal:modern-list`
   preflight row are gone for these lists.
 - A calendar list's event feed refuses a `from` or `to` outside `yyyy-MM-ddTHH:mm:ssZ` with the platform's messages,
   answers indented JSON and sends no event URL; its iCalendar download has the platform's shape (UID with the host,
   DTSTAMP, HTML description, alarm, folded lines), lists every event unless the range is in that format and sends no
-  `Content-Disposition`, as hosted session F2 captured it.
+  `Content-Disposition`, as on a hosted site.
 - A calendar list's events are selected by calendar day as on the platform: an event matches when its start day or its
   end day lies in the range (bounds inclusive) or it starts on or before `from` and ends on or after `to`, so a reversed
   range lists the events spanning it; UserLocal days follow `observed.portalQueryTimeZone`.
@@ -942,6 +999,55 @@ plug-ins and requests from Power Platform ToolBox tools.
   and are evaluated in live mode through the connected portal. An aggregate or grouped criterion, or one on another
   table, hides the action with a `FORM_ACTION_FILTER_UNRESOLVED` diagnostic naming the reason, and its request answers
   403 instead of 501.
+- **Worker requests in Lense.** A worker's script and the requests it sends are no longer missing from the page
+  requests; Lense leaves workers to the browser driver and attaches only to frames.
+- **Reissued quick-view requests in acceptance runs.** `runAcceptance` matches a quick view's replacement request by
+  timings every browser session shares. On a busy host it could match neither request, wait 120 seconds and end the
+  flow with `failedRequests`.
+- **The setup page keeps idle connections open**, so a save the browser is sending is no longer reset.
+- **Dependencies.** DOMPurify 3.5.0, which the compatibility rich-text editor uses, fixes
+  [GHSA-hrxw-jjj6-2g2j](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j), and minimatch 11.0.10 fixes
+  [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w).
+- **Text and lookup inequality.** A FetchXML `ne` on a declared text column, a declared lookup or a lookup's name
+  column also matches rows where the column is null, in Liquid, the portal Web API and SDK queries, and so does a portal
+  Web API `$filter` `ne` of a text column with a text literal. `observed.portalFetchTextInequality` is still accepted
+  and has no effect. See [Dataverse parity](../mirage/docs/dataverse-parity.md#observed-query-settings).
+- **Join keys in portal Web API FetchXML.** A `link-entity`'s `from` and `to` columns need no `Webapi/<table>/fields`
+  listing; projected, filtered and ordered columns are still checked. `observed.webApiFetchJoinFields: listed` checks
+  the keys as columns.
+- **Hosting-platform paths.** `/scripts`, `/css`, `/content`, `/xrm-adx`, `/js` and `/areas` answer before any portal
+  page, as on a hosted site: 301 to the folder with `/`, then the sign-in redirect for an anonymous visitor and 403
+  for a signed-in one; `/bin/` answers an empty 404. `/_services/about` answers the platform's status page, and a
+  legacy `/xrm-adx/js/jquery-ui[-<version>][.min].js` include answers 200 with an empty body (`jquery-ui-1.13.2.min.js`
+  excepted). `observed.hostDirectories: portal`, `observed.servicesAbout: not-served` and
+  `observed.legacyJqueryUiScript: dialog-adapter` select the site's own answers. See
+  [platform resources](../mirage/docs/platform-resources.md).
+- **Rich text as the hosted control renders it.** The compatibility editor is the hosted frame chain
+  (`iframe.fullPageContentEditorFrame` holding `iframe.cke_wysiwyg_frame`), both documents written from the page, and
+  an empty column's hidden input has no `value` and posts empty (`observed.richTextEmptyValue: json-string` writes
+  `""`). See [forms and lists](../mirage/docs/forms-lists-parity.md).
+- With `Authentication/Registration/Enabled` false, `/register` answers an empty 404 (unless the export has a page
+  there) and `/Account/Login/Register` a plain-text "Not found." 404, as on a hosted site.
+- A form's actions row clears its floated buttons with the preform stylesheet's clearfix, so it keeps its height above
+  a footer.
+- The Liquid `json` filter writes a DateTime as its plain output text (`8/27/2025 12:00:00 AM`, as `{{ value }}` writes
+  it), as on a hosted site.
+- An edit form's save leaves a posted lookup that equals the stored one out of the Update Target, as a hosted form
+  does, so a step filtered on that lookup does not run. A portal `/_api` write that sends a text column as `''` shows
+  `''` in its plug-in Targets.
+- **BulkDelete jobs.** `StartDateTime` is kept in whole seconds as the job's `postponeuntil` and the operation's
+  `nextrun`, and a later start keeps both rows Suspended / Waiting until that time. A row that cannot be deleted
+  writes two `bulkdeletefailure` rows, one with the row's own error and one with `-2147187659`, and `failurecount`
+  counts it once. See [Dataverse API](../mirage/docs/dataverse-api.md#async-operations).
+- **The site's host application user.** A local runtime creates it before the first portal write, named
+  `# Portals-<site>` after the website record without a trailing ` - <subdomain>`, unless
+  `observed.portalApplicationUserId` names an existing one; asynchronous steps and jobs of a portal call run as it.
+- A portal create whose row scope is met only by a synchronous stage 40 step's writes (such as the membership row of a
+  Parent-scope grant) is checked after stage 40, so those writes count; a denial rolls them back with the row.
+- A step whose registered type its assembly file does not define is unsupported (`PLUGIN_TYPE_NOT_IN_ASSEMBLY`).
+- With a manual scheduler, `runDue()`, `advance()` and `settle()` no longer return while a started committed job is
+  still running. A follow-up postponed by `defer()` does not hold up `settle()` or `close()`; it stays pending for the
+  next start.
 
 ### Pull requests
 
@@ -953,8 +1059,15 @@ plug-ins and requests from Power Platform ToolBox tools.
 - .NET Framework APIs and Dataverse sandbox culture data for original plug-ins. [#71](https://github.com/maksii/paqvilo/pull/71)
 - Docker images and Mirage runtime identity. [#72](https://github.com/maksii/paqvilo/pull/72)
 - Dataverse API compatibility for Power Platform ToolBox requests. [#73](https://github.com/maksii/paqvilo/pull/73)
-- Release audit: container, plug-in host, Dataverse API and portal fixes.
-  [#75](https://github.com/maksii/paqvilo/pull/75)
+- Container, plug-in host, Dataverse API and portal fixes. [#75](https://github.com/maksii/paqvilo/pull/75)
+- Exported content kept out of the administration. [#76](https://github.com/maksii/paqvilo/pull/76)
+- Previous site settings kept until a reload is checked. [#77](https://github.com/maksii/paqvilo/pull/77)
+- Current release on Node.js 22 and later, and a website-only setup. [#78](https://github.com/maksii/paqvilo/pull/78)
+- Encrypted Lense portal sign-ins on Windows. [#79](https://github.com/maksii/paqvilo/pull/79)
+- Refusal of state written by a newer release. [#80](https://github.com/maksii/paqvilo/pull/80)
+- macOS fixes in Mirage, Lense and the Dataverse tools. [#84](https://github.com/maksii/paqvilo/pull/84)
+- Organization Service answers for original SDK tools. [#85](https://github.com/maksii/paqvilo/pull/85)
+- Runtime, rendering and Lense fixes. [#86](https://github.com/maksii/paqvilo/pull/86)
 
 ### Upgrade notes
 
@@ -1042,7 +1155,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   of a built file.
 - `PORTAL_SEARCH_QUERY_WEIGHTS_IGNORED` is now `PORTAL_SEARCH_QUERY_WEIGHTS_LOCAL`, because `Search/Query` weights now
   rank the default search page. Results with the same matches can come back in another order than before.
-- Portal Web API defaults follow the hosted captures: a CDS error reads "Common Data Service error occurred." and
+- Portal Web API defaults follow hosted sites: a CDS error reads "Common Data Service error occurred." and
   carries `error.cdscode`, and `$skip`, `$search`, `$compute`, `savedQuery` and `userQuery` answer `9004010B` instead of
   `9004010A` or `9004010D`. A site observed otherwise keeps the former text or code with evidence:
   `observed.webApiCdsErrorMessage: "CDS error occurred."`, `observed.webApiCdsErrorCode: "innererror"`.
@@ -1068,7 +1181,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   instead of unlimited.
 - A multistep step that shows the document control for the record in its query string needs
   `adx_primarykeyattributelogicalname`; without it the page answers 500, as on Power Pages.
-- A deleted record now deletes its document locations (the recorded Cascade Delete), and a `Webapi/<table>/fields`
+- A deleted record now deletes its document locations (the platform's Cascade Delete), and a `Webapi/<table>/fields`
   wildcard answers 403 `90040122` "You are unauthorized to process this request." for every table.
 - Local account routes and fields follow the hosted pages. Post the local sign-in to `/SignIn` (the site's sign-in
   path) with `Username` and `PasswordValue` instead of `/Account/Login/Login` with `UserName` and `Password`. Register
@@ -1093,7 +1206,7 @@ plug-ins and requests from Power Platform ToolBox tools.
   the redemption has committed: a failure keeps the redemption and the sign-in (`INVITATION_WORKFLOW_FAILED`) instead of
   rolling them back with 500, and a background workflow qualifies too.
 - A system job that `ExecuteWorkflow` starts for a background classic workflow is now created by SYSTEM; it is still
-  owned by the caller. Hosted session F4 observed this for Send Invitation; for other workflows it is inferred.
+  owned by the caller.
 - A local password reset or change no longer clears an account's lockout or failure count: the new password signs in
   once the lockout has passed. An invitation whose invited contact already has a local account is redeemed through
   **I have an existing account**; local registration with its code answers "Invalid invitation code.".
@@ -1107,6 +1220,57 @@ plug-ins and requests from Power Platform ToolBox tools.
 - A test that expected a local session without lifetime settings to last until the browser closes now sees a 24-hour
   sliding session. A test that read `PortalSTS0002`, `PortalSTS0004` or a 500 `PortalSTS0006` from the token service now
   reads the hosted IDs listed under Fixed.
+- The package's `engines` range is `>=22`, so npm installs this release on Node.js 22 and later, but every `paqvilo`
+  command on a Node.js version older than 26.13.1 prints the found and the required version and exits 1
+  (`unsupported_node` with `--json`). Install Node.js 26.13.1 or later; a newer major version prints a warning and
+  continues.
+- A state file, journal or imported state written by a newer Paqvilo is refused with `StateVersion` and left unchanged.
+  Open it with the release that wrote it or a later one.
+- On Windows, Lense now encrypts a profile's saved portal cookies (`<profile>.session.<hash>.json`) for your Windows
+  account (DPAPI); an existing file is converted the next time its profile is opened, and another account or computer
+  cannot use it. When Windows cannot encrypt them, Lense saves no cookies and asks for a sign-in at the next start.
+  Agent discovery files are readable by your account only.
+- Administration, apps and setup paths answer 403 `ContentRequestRefused` to a request that exported content causes (a
+  flow's `Http` action, a web hook, a connector, a callback or server logic), except a flow's signed callback URL and a
+  pack endpoint on the portal address. `uploadedAssemblies: placeholder` now also applies when Mirage runs with
+  Solutions only, without a portal.
+- To debug original plug-ins on macOS or Linux, run `paqvilo init --refresh-editor` in an existing project for the
+  `attach .NET (macOS, Linux)` launch configuration. `Microsoft.PowerPlatform.Dataverse.Client` no longer needs port 80:
+  start its application with `http_proxy=http://127.0.0.1:<port>`; .NET Framework clients ignore `http_proxy` and still
+  need port 80.
+- A portal Web API read without `$select` whose `Webapi/<table>/fields` list enables every listed column now answers
+  200 with those columns instead of 403; a list that names a lookup only by its logical name is still refused with 403
+  `90040101`. `$select=*` on a table with a column list answers 403 `90040101`.
+- A FetchXML `ne` on a text or lookup column now also returns rows where the column is null, for every caller. A portal
+  Web API FetchXML join no longer needs its `from` and `to` columns in `Webapi/<table>/fields`; set
+  `observed.webApiFetchJoinFields: listed`, with evidence, to check them.
+- Requests to `/scripts`, `/css`, `/content`, `/xrm-adx`, `/js`, `/areas` and `/bin` paths, to `/_services/about` and
+  to a legacy jQuery UI include now get the hosting platform's answers before the site. A site observed answering them
+  itself sets `observed.hostDirectories: portal`, `observed.servicesAbout: not-served` or
+  `observed.legacyJqueryUiScript: dialog-adapter`, with evidence.
+- An empty rich text column's hidden input now has no `value` and posts empty instead of `""`; set
+  `observed.richTextEmptyValue: json-string`, with evidence, for the former value. The compatibility editor's frames no
+  longer carry `sandbox`, as the hosted control's do not; the stored HTML is still sanitized. Read the editing body
+  through `iframe.fullPageContentEditorFrame` and `iframe.cke_wysiwyg_frame`.
+- With registration disabled, `/register` and `/Account/Login/Register` answer 404.
+- `{{ <DateTime> | json }}` now writes the plain output text without quotes; a template that wrapped it in its own
+  quotes gets a JSON string, as on a hosted site.
+- An edit form's save no longer sends an unchanged lookup in the Update Target, so a step filtered on that lookup does
+  not run for it.
+- A plug-in's `BulkDeleteRequest` now succeeds and queues a job instead of being refused as unsupported. A BulkDelete
+  job writes two `bulkdeletefailure` rows for each row it cannot delete, and a `StartDateTime` in the future keeps the
+  job waiting until then.
+- The site's host application user is created before the first portal write and named after the website record without
+  its ` - <subdomain>` suffix; a test that read its former name reads the new one.
+- A portal create denied after a synchronous stage 40 step has run that step first: its writes roll back with the row,
+  but effects outside the transaction have already happened.
+- With a manual scheduler, `advance()`, `runDue()` and `settle()` wait for every job already started, so they can take
+  longer.
+- Lense attached to a live environment inspects with the deployment profile `environments.<name>.deploymentProfile`
+  names, else with the one named like that environment, instead of the default profile.
+- Seeded pack rows now get the defaults Dataverse records on create and, once the organization exists, the SYSTEM user
+  as owner, creator and modifier where they carry none. A test that expected those columns empty reads the filled
+  values; give the row its own values to keep them.
 
 ## 0.9.8
 

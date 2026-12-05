@@ -314,9 +314,9 @@ Standard PCF controls come from Solution manifests, not packs; see [code compone
 ## Portal search summary fixture
 
 Register one trusted `portalSearchSummary` function across the packs matched to a local portal. The function stands in
-for the AI; the HTTP contract, request filters and sources are the hosted API's (hosted session F3). It serves
-`POST /_api/search/v1.0/summary` with an `application/x-www-form-urlencoded` body holding one `userQuery` or a JSON
-object `{ "userQuery": "..." }`, and `POST /_api/search/v1.0/summarystream` with `{ "UserQuery": "..." }`. Send
+for the AI; the HTTP contract, request filters and sources are the hosted API's, as a hosted site answers them. It
+serves `POST /_api/search/v1.0/summary` with an `application/x-www-form-urlencoded` body holding one `userQuery` or a
+JSON object `{ "userQuery": "..." }`, and `POST /_api/search/v1.0/summarystream` with `{ "UserQuery": "..." }`. Send
 `X-Requested-With: XMLHttpRequest` and the portal request-verification token, as the platform's scripts do: without
 `X-Requested-With` a signed-out request answers the platform's 500 error page and a signed-in one 401, and without the
 token the answer is 401. Another method answers 404. The local query limit is 1,024 characters and the request body

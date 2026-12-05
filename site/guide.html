@@ -39,11 +39,11 @@
         "@context": "https://schema.org",
         "@type": "TechArticle",
         "headline": "Paqvilo guide: run, debug and test Power Platform locally",
-        "description": "Task-based handbook for Paqvilo 0.9.8: Power Pages local development and live preview, a local Dataverse Web API, plug-in debugging, model-driven, canvas and code apps, PCF, tracing, static analysis and tests.",
+        "description": "Task-based handbook for Paqvilo 0.9.9: Power Pages local development and live preview, Docker, a local Dataverse Web API, plug-in debugging, model-driven, canvas and code apps, PCF, flows and classic workflows, tracing, static analysis and tests.",
         "url": "https://paqvilo.dev/guide.html",
         "proficiencyLevel": "Intermediate",
         "dependencies": "Node.js 26.13.1 or later in the 26.x line; Microsoft Edge or Google Chrome",
-        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "0.9.8" },
+        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "0.9.9" },
         "isPartOf": { "@type": "WebSite", "name": "Paqvilo", "url": "https://paqvilo.dev/" }
       }
     </script>
@@ -60,7 +60,7 @@
       </nav>
     </header>
     <main id="main" class="wrap doc">
-      <p class="eyebrow">DEVELOPER GUIDE · PAQVILO 0.9.8</p>
+      <p class="eyebrow">DEVELOPER GUIDE · PAQVILO 0.9.9</p>
       <h1>Run, debug and test Power Platform code on your machine</h1>
       <p class="lead">
         One task per section: what it does, the commands, what you should see. Start with the demo, then jump to the
@@ -68,7 +68,7 @@
         <a href="coverage.html">capabilities page</a>.
       </p>
       <p class="version">
-        Commands are for Paqvilo 0.9.8. The <code>paqvilo</code> commands work the same in PowerShell, Command Prompt
+        Commands are for Paqvilo 0.9.9. The <code>paqvilo</code> commands work the same in PowerShell, Command Prompt
         and bash; a block marked bash needs translating for the other two. Text in
         <code>&lt;angle brackets&gt;</code> is yours to replace.
       </p>
@@ -96,10 +96,12 @@
                   <li><a href="#power-pages-local">Develop a site locally</a></li>
                   <li><a href="#sim">Manage the simulator</a></li>
                   <li><a href="#identities">Personas and permissions</a></li>
+                  <li><a href="#sign-in">The site's own sign-in</a></li>
                   <li><a href="#data">Local data</a></li>
                   <li><a href="#lense">Preview on a live portal</a></li>
                   <li><a href="#lense-panel">The Lense panel</a></li>
                   <li><a href="#xray">Find the source of an element</a></li>
+                  <li><a href="#lense-evidence">What a live page loads</a></li>
                   <li><a href="#debug-js">Debug portal JavaScript</a></li>
                   <li><a href="#check">Check a change</a></li>
                 </ol>
@@ -156,12 +158,13 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
               </ol>
               <p class="result">
                 <b>Result</b> <code>doctor</code> reports Node, Git, dependencies and the browser as ready. With Chrome
-                only, pass <code>--browser chrome</code>.
+                only, pass <code>--browser chrome</code>. On an older Node.js every command names the required version
+                and stops; to skip installing Node, <a href="#docker">run the Docker image</a>.
               </p>
               <p class="note">
                 <b>Note</b> In Git Bash, set <code>MSYS_NO_PATHCONV=1</code> for commands with an option value that
                 starts with <code>/</code>, such as <code>--page /</code>. If PowerShell blocks <code>npm.ps1</code>,
-                use Command Prompt.
+                use Command Prompt. On macOS the <kbd>Alt</kbd> shortcuts in this guide use the Option key.
               </p>
             </article>
 
@@ -428,6 +431,10 @@ npm run configure</code></pre>
                     </td>
                   </tr>
                   <tr>
+                    <th scope="row">Run Mirage without installing Node, or one runtime per branch</th>
+                    <td><a href="#docker">Run in Docker</a></td>
+                  </tr>
+                  <tr>
                     <th scope="row">Review sources or gate a pull request</th>
                     <td><a href="#analyze">Analyze sources</a>, <a href="#tests">write a test</a></td>
                   </tr>
@@ -582,9 +589,51 @@ npm run configure</code></pre>
                 is signed in as, with <b>Sign out</b>.
               </p>
               <p class="more">
-                Personas come from contacts in your local data.
+                Personas come from contacts in your local data. To test the site's own sign-in pages, see
+                <a href="#sign-in">the site's own sign-in</a>.
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/persona-catalog.md"
                   >Persona catalogue ↗</a
+                >
+              </p>
+            </article>
+
+            <article class="task" id="sign-in">
+              <h3>Test the site's own sign-in</h3>
+              <p class="what">
+                Exercise registration, local accounts and the site's identity providers as Power Pages serves them,
+                against a local identity provider. No credentials leave your machine.
+              </p>
+              <ol>
+                <li>
+                  For local accounts, set <code>mirage.identityProvider.localAccounts: true</code> in the catalogue and
+                  restart: registration, sign-in, email confirmation, lockout, password reset and change, email
+                  two-factor sign-in and invitation codes then work as on the portal.
+                </li>
+                <li>
+                  An exported OpenID Connect, SAML 2.0, WS-Federation or OAuth 2.0 provider signs in through the local
+                  identity provider with its own protocol and maps the issued claims to the contact; it never calls the
+                  provider's online endpoints.
+                </li>
+                <li>
+                  Confirmation, reset and security code mails are never sent: read them from the fixture mailbox,
+                  <code>GET /_sim/api/local-accounts/messages</code> on the administration address.
+                </li>
+              </ol>
+              <p class="result">
+                <b>Result</b> The account pages answer with the platform's messages, and the session follows the site's
+                <code>Authentication/ApplicationCookie/*</code> settings: lifetime, sliding renewal and the security
+                stamp check.
+              </p>
+              <p class="note">
+                <b>Note</b> Registration asks for a CAPTCHA unless
+                <code>Authentication/Registration/CaptchaEnabled</code> is <code>false</code>, as on a new hosted site.
+                A contact allowed to preview unpublished content turns the publishing preview on or off in
+                <code>/_sim/</code> and in <b>Tweaks</b>.
+              </p>
+              <p class="more">
+                <a
+                  href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/sim-administration.md#sign-in-and-sessions"
+                  >Sign-in and sessions ↗</a
                 >
               </p>
             </article>
@@ -677,10 +726,19 @@ git commit -m "Baseline portal export"</code></pre>
               </p>
               <p class="note">
                 <b>Note</b> This is the real site. Liquid, Dataverse and server logic run online, and submitting a form
-                changes real data.
+                changes real data. The dedicated profile keeps your portal sign-in between runs; on Windows the saved
+                cookies are encrypted for your Windows account (DPAPI). To use your everyday Edge or Chrome profile
+                instead, enable remote debugging in that browser and add
+                <code>--cdp-url msedge --profile-directory "&lt;profile&gt;"</code>; <code>lense list</code> shows which
+                profile a run uses.
               </p>
               <p class="more">
-                <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md">Lense reference ↗</a>
+                Lense runs in Edge, Chrome or Chromium. With a code-site project as the source, it lays your local build
+                over the live site.
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md">Lense reference ↗</a> ·
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md#which-browser-profile"
+                  >Browser profiles ↗</a
+                >
               </p>
             </article>
 
@@ -1284,6 +1342,62 @@ git commit -m "Baseline portal export"</code></pre>
               <p class="result">
                 <b>Result</b> Your editor opens the exported file at the line that produces the element.
               </p>
+              <p class="note">
+                <b>Note</b> On a live portal every element gets an answer: its own tag in a template, snippet or page
+                copy, the Liquid code that generated it, its form, list, column or code component, the file it loads,
+                the portal's page shell, or the element a script created it in. An element a script moved or changed
+                says so and names the script's line. Closed shadow roots and cross-origin frames are read too.
+              </p>
+              <p class="more">
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md#selection-evidence"
+                  >Selection evidence ↗</a
+                >
+              </p>
+            </article>
+
+            <article class="task" id="lense-evidence">
+              <h3>See what a live page loads and which version it serves</h3>
+              <p class="what">
+                Lense compares the page the portal sent with your sources, so you can tell your change apart from what
+                is deployed.
+              </p>
+              <ol>
+                <li>
+                  On the panel's <b>Overrides</b> tab, read <b>Page requests</b>: every request of the page by where its
+                  answer came from (your sources, pages, portal data, portal runtime files, other sites, not
+                  identified), and why a file of your sources was not laid over.
+                </li>
+                <li>
+                  When the portal serves another version of a template, snippet or page copy than your Git baseline, a
+                  banner lists the files and places. If Git holds the served version, press
+                  <b>Compare with &lt;ref&gt;</b> to lay the difference between that branch or tag and your checkout
+                  over the page.
+                </li>
+                <li>
+                  On <b>Inspect</b>, press <b>Check identification</b> to count how X-ray identifies every element of
+                  the page; scripts get the same counts from:
+                  <div class="cmd">
+                    <pre><code>npx --no-install paqvilo lense agent coverage --session &lt;discovery file&gt; --page-id &lt;id&gt; --json</code></pre>
+                  </div>
+                </li>
+              </ol>
+              <p class="result">
+                <b>Result</b> You know which files the page took from your sources, which it took from the portal, and
+                whether your baseline matches what is deployed.
+              </p>
+              <p class="note">
+                <b>Note</b> A code component's bundle and style sheets (<code>/_pcfwebresource/</code>) and Solution web
+                resources are laid over from your Solution roots or a <code>pcf.sources</code> build. Comparing with a
+                ref shows what the opened pages hold; it does not name a deployment.
+              </p>
+              <p class="more">
+                <a
+                  href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md#a-checkout-ahead-of-the-portal-or-behind-it"
+                  >Served versions ↗</a
+                >
+                ·
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md#agent-coverage">Agent coverage ↗</a>
+              </p>
             </article>
 
             <article class="task" id="debug-js">
@@ -1405,8 +1519,9 @@ curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"<
               <p class="note">
                 <b>Note</b> For an SDK, the organization URL is that origin, the authority
                 <code>&lt;origin&gt;/&lt;tenantId&gt;</code> and the scope <code>&lt;origin&gt;/.default</code>. MSAL
-                needs <code>tls: true</code> and trust of the local CA file, which exists only above the
-                <code>dry-run</code> level (use <code>simulation</code>); the .NET <code>ServiceClient</code> needs
+                needs <code>tls: true</code> and trust of the local certificate: <code>trustCertificateFile</code> in
+                the status (<code>dataverse-ca.crt</code>), or in a dry run, which writes no file,
+                <code>GET /_sim/api/dataverse/certificate</code>. The .NET <code>ServiceClient</code> needs
                 <code>http_proxy</code> set to that origin, or <code>port: 80</code>. Beside a portal, enable the
                 endpoint with <code>mirage.dataverse.enabled: true</code> in the catalogue.
               </p>
@@ -1417,6 +1532,10 @@ curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"<
                 ·
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/standalone-organization.md"
                   >Standalone organization ↗</a
+                >
+                ·
+                <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/power-platform-toolbox.md"
+                  >Power Platform ToolBox ↗</a
                 >
               </p>
             </article>
@@ -1461,8 +1580,10 @@ export default {
               </p>
               <p class="note">
                 <b>Note</b> A step whose Solution export contains the assembly runs that assembly by default when no
-                handler or mock is registered for it. Off Windows such a step fails its write (<code>0x80040224</code>)
-                until you give it a handler or a mock.
+                handler or mock is registered for it. Without the .NET Framework (Windows) or the .NET 10 SDK (macOS,
+                Linux) such a step fails its write (<code>0x80040224</code>) until you give it a handler or a mock; set
+                <code>uploadedAssemblies: placeholder</code> to start them all as placeholders. When the exported DLL is
+                older than your sources, point <code>pluginAssemblyBuilds</code> at your build folder.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/dataverse-plugins.md"
@@ -1498,11 +1619,12 @@ export default {
                 </li>
                 <li>
                   Start <code>mirage dev</code>, set a breakpoint and trigger the operation. The terminal prints the
-                  process id of <code>paqvilo-plugin-host.exe</code>, which waits for a debugger.
+                  process id of <code>paqvilo-plugin-host.exe</code> (a <code>dotnet</code> process on macOS and Linux),
+                  which waits for a debugger.
                 </li>
                 <li>
                   Run the launch configuration <b>&lt;Project&gt;: Mirage plug-in: attach .NET Framework</b> (on macOS
-                  and Linux <b>attach .NET</b>) and pick that process.
+                  and Linux <b>attach .NET (macOS, Linux)</b>) and pick that process.
                 </li>
               </ol>
               <p class="result">
@@ -1738,7 +1860,8 @@ codeApps:
             <article class="task" id="flows">
               <h3>Run or mock cloud flows and server logic</h3>
               <p class="what">
-                Decide what answers when a page triggers a flow, a server logic endpoint or another backend operation.
+                Decide what answers when a page triggers a flow, a classic workflow, a server logic endpoint or another
+                backend operation.
               </p>
               <ol>
                 <li>
@@ -1756,7 +1879,10 @@ codeApps:
               </p>
               <p class="note">
                 <b>Note</b> Dataverse connector actions use local rows. No other cloud connector is called: map a
-                connection to a local provider under <code>connections</code>, or mock the operation.
+                connection to a local provider under <code>connections</code>, or mock the operation. A classic workflow
+                built in the designer (conditions, field reads, create, update, set state, stop) runs as its run-as
+                user, real-time or in the background; other XAML keeps a placeholder until you mock it or give it a pack
+                handler.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/operations.md"
@@ -1933,8 +2059,26 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                   <tr>
                     <th scope="row"><code>unsupported_option</code>, or "may be given only once"</th>
                     <td>
-                      0.9.8 rejects options it used to ignore. Check the command's <code>--help</code> and fix the
-                      script.
+                      Since 0.9.8, commands reject options they used to ignore. Check the command's
+                      <code>--help</code> and fix the script.
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>unsupported_node</code>, or a required Node.js version</th>
+                    <td>Install Node.js 26.13.1 or later in the 26.x line, or <a href="#docker">use Docker</a>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>StateVersion</code></th>
+                    <td>
+                      The state file was written by a newer Paqvilo. Use that release, or another
+                      <code>--state</code> file; the refused file is left unchanged.
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Which Mirage answers this address?</th>
+                    <td>
+                      <code>npx --no-install paqvilo mirage whoami --url http://127.0.0.1:&lt;port&gt;</code> names its
+                      version, instance, site and Git branch.
                     </td>
                   </tr>
                   <tr>
@@ -2015,7 +2159,7 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                 </li>
                 <li>
                   <a href="https://github.com/maksii/paqvilo/blob/main/docs/release-notes.md">Release notes ↗</a>: what
-                  changed in 0.9.8 and what to do when upgrading.
+                  changed in 0.9.9 and what to do when upgrading.
                 </li>
                 <li>
                   <a href="https://github.com/maksii/paqvilo/blob/main/docs/faq.md">FAQ ↗</a> and

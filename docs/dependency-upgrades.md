@@ -1,26 +1,26 @@
 # Toolchain versions and dependency upgrades
 
-The development toolchain of Paqvilo 0.9.8, where each version is pinned, and the constraints to respect when upgrading.
+The development toolchain of Paqvilo 0.9.9, where each version is pinned, and the constraints to respect when upgrading.
 Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 
 ## Pinned versions
 
-| Area                     | Version                                                                       | Pinned in                                                             |
-| ------------------------ | ----------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Node.js                  | 26.13.1; consumers need `^26.13.1`                                            | `.node-version`, `scripts/ensure-dependencies.mjs`                    |
-| npm                      | 12.2.2; CI installs it before any package command                             | `package.json` `packageManager`, workflows                            |
-| .NET SDK                 | 11.0.100, later 11.0.1xx patches allowed                                      | `global.json` (`rollForward: latestPatch`)                            |
-| .NET SDK client gates    | `net11.0`, restored with lock files                                           | `mirage/test-sdk/*/Gate/Gate.csproj`                                  |
-| Python SDK client        | CPython 3.15, locked with wheel SHA-256 hashes                                | `mirage/test-sdk/python-dataverse/requirements.lock.txt`              |
-| CI runners               | `ubuntu-26.04`, `windows-2025`                                                | workflows; `.github/actionlint.yaml` registers the Ubuntu 26.04 label |
-| Root compiler and linter | TypeScript 6.0.3, typescript-eslint 8.74.0, ESLint 10.16.0                    | `package.json`                                                        |
-| Browser automation       | playwright-core 1.65.1 in the root, Mirage and the example project            | each `package.json`                                                   |
-| Code Apps                | Vite 8.4.0 (root), @microsoft/power-apps 1.6.0 (example project)              | `package.json`, `examples/project/package.json`                       |
-| PCF examples             | pcf-scripts and pcf-start 1.51.1, TypeScript 5.9.3, ESLint 9.39.5             | `examples/project/components/pcf-*/package.json`                      |
-| PCF/solution MSBuild     | Microsoft.PowerApps.MSBuild.Pcf and .Solution 2.15.1                          | `*.pcfproj`, `*.cdsproj`                                              |
-| Plug-in examples         | `net462`; Microsoft.CrmSdk.CoreAssemblies 9.0.2.60, ReferenceAssemblies 1.0.3 | `*.csproj`                                                            |
-| CodeQL                   | bundle 2.27.5 of the pinned `codeql-action`, verified by archive digest       | `.github/workflows/security.yml`, `scripts/codeql.mjs`                |
-| Workflow linters         | actionlint 1.7.12, ShellCheck 0.11.0, verified by archive digest              | `scripts/check-workflows.mjs`                                         |
+| Area                     | Version                                                                        | Pinned in                                                              |
+| ------------------------ | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| Node.js                  | 26.13.1; consumers need `^26.13.1`                                             | `.node-version`, `scripts/ensure-dependencies.mjs`                     |
+| npm                      | 12.2.2; CI installs it before any package command                              | `package.json` `packageManager`, workflows                             |
+| .NET SDK                 | 11.0.100, later 11.0.1xx patches allowed                                       | `global.json` (`rollForward: latestPatch`)                             |
+| .NET SDK client gates    | `net11.0`, restored with lock files                                            | `mirage/test-sdk/*/Gate/Gate.csproj`                                   |
+| Python SDK client        | CPython 3.15, locked with wheel SHA-256 hashes                                 | `mirage/test-sdk/python-dataverse/requirements.lock.txt`               |
+| CI runners               | `ubuntu-26.04`, `windows-2025`, `macos-26`; Docker arm64 on `ubuntu-26.04-arm` | workflows; `.github/actionlint.yaml` registers the Ubuntu 26.04 labels |
+| Root compiler and linter | TypeScript 6.0.3, typescript-eslint 8.74.0, ESLint 10.16.0                     | `package.json`                                                         |
+| Browser automation       | playwright-core 1.65.1 in the root, Mirage and the example project             | each `package.json`                                                    |
+| Code Apps                | Vite 8.4.0 (root), @microsoft/power-apps 1.6.0 (example project)               | `package.json`, `examples/project/package.json`                        |
+| PCF examples             | pcf-scripts and pcf-start 1.51.1, TypeScript 5.9.3, ESLint 9.39.5              | `examples/project/components/pcf-*/package.json`                       |
+| PCF/solution MSBuild     | Microsoft.PowerApps.MSBuild.Pcf and .Solution 2.15.1                           | `*.pcfproj`, `*.cdsproj`                                               |
+| Plug-in examples         | `net462`; Microsoft.CrmSdk.CoreAssemblies 9.0.2.60, ReferenceAssemblies 1.0.3  | `*.csproj`                                                             |
+| CodeQL                   | bundle 2.27.5 of the pinned `codeql-action`, verified by archive digest        | `.github/workflows/security.yml`, `scripts/codeql.mjs`                 |
+| Workflow linters         | actionlint 1.7.12, ShellCheck 0.11.0, verified by archive digest               | `scripts/check-workflows.mjs`                                          |
 
 GitHub Actions are pinned to full commit SHAs (the repository requires it). Dependabot (`.github/dependabot.yml`)
 proposes weekly updates for Actions, every npm project (root, Mirage, example projects, the four PCF controls, the SDK

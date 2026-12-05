@@ -21,7 +21,7 @@ observed:
 ```
 
 The value must follow RFC 6797: one `max-age`, plus `includeSubDomains` and `preload` if the site sends them. The value
-above is the one hosted sites sent on every response in hosted session F5. Mirage sends it on every response of its
+above is the one hosted sites sent on every response. Mirage sends it on every response of its
 http loopback listener: pages, redirects, errors, web files and Web API answers.
 
 Browsers ignore this header on loopback. RFC 6797 section 8.1 says that a user agent must ignore the header when it
@@ -36,12 +36,12 @@ only when its transport is the http loopback listener (`loopback`, the default).
 Learn's HTTP headers page lists the CORS settings: `HTTP/Access-Control-Allow-Origin`, `-Allow-Methods`,
 `-Allow-Headers`, `-Allow-Credentials`, `-Expose-Headers` and `-Max-Age`.
 
-Hosted sites send each of these settings with its value as written, as a fixed header on every response (hosted
-session F5, two runs). The header does not depend on the request's `Origin` (none, the allowed origin or another one),
-on the method (`GET`, `HEAD`, `POST`, `OPTIONS`), on the route or on the status (200, 302, 404). The platform does
-not echo the request's origin and sends no `Vary: Origin`. An `OPTIONS` request gets no preflight answer: the route
-answers it as it answers any request, for example `/_services/about` with 200 and its body, `/_layout/tokenhtml` with
-404 and a page of a private site with the sign-in redirect. A site without these settings sends no such header.
+Hosted sites send each of these settings with its value as written, as a fixed header on every response. The header does
+not depend on the request's `Origin` (none, the allowed origin or another one), on the method (`GET`, `HEAD`, `POST`,
+`OPTIONS`), on the route or on the status (200, 302, 404). The platform does not echo the request's origin and sends no
+`Vary: Origin`. An `OPTIONS` request gets no preflight answer: the route answers it as it answers any request, for
+example `/_services/about` with 200 and its body, `/_layout/tokenhtml` with 404 and a page of a private site with the
+sign-in redirect. A site without these settings sends no such header.
 
 Mirage sends the settings the same way on every response of the portal listener that its origin boundary admits:
 each value as written, with no origin logic and no `Vary: Origin`. It has no preflight answer either: an `OPTIONS`
@@ -54,9 +54,9 @@ warning `PORTAL_HTTP_CORS_LOOPBACK_BOUNDARY` with the setting names. `HTTP/Acces
 security best practices say not to combine them, and no hosted site was captured with it. Mirage sends the origin
 without the credentials header and reports `PORTAL_HTTP_CORS_WILDCARD_CREDENTIALS`.
 
-The cross-origin answer of a public site was not captured (F5 captured private sites, where every cross-origin request
-fails at the sign-in redirect). Mirage therefore refuses cross-origin requests by default and admits only the authored
-pages a public site was observed sharing:
+The cross-origin answer of a public site was not observed (the hosted sites observed were private, where every
+cross-origin request fails at the sign-in redirect). Mirage therefore refuses cross-origin requests by default and
+admits only the authored pages a public site was observed sharing:
 
 ```yaml
 observed:
@@ -142,8 +142,8 @@ observed:
 takes `{ allowed, withheld }` as `readPowerPagesEdge` reports it in `local.ipRestrictions.value`: `withheld` counts the
 rows the read could not report. A list without rows restricts nothing. With withheld rows, a visitor address that the
 known entries do not admit might be on one of them: Mirage refuses it, failing closed, logs why and reports
-`PORTAL_EDGE_IP_RESTRICTION_WITHHELD`. Hosted
-session F5 recorded the hosted behaviour twice: with an allow list that does not hold the caller, every path answers
+`PORTAL_EDGE_IP_RESTRICTION_WITHHELD`. On a hosted
+site, with an allow list that does not hold the caller, every path answers
 403 with the Azure "Web App - Unavailable" page, `content-type: text/html`, an `x-ms-forbidden-ip` header naming the
 caller and no site header. Mirage answers the same way, with a shortened page of the same title and text, on every
 method, before any site header, sign-in, cookie or cross-origin page answer (`observed.corsPages`). The visitor address
@@ -161,14 +161,15 @@ Power Platform API's shape (`matchValue` for `values`): `name`, `priority`, `ena
 and `matchConditions` (`matchVariable`, `operator` `Contains`, `EndsWith`, `Equals`, `GeoMatch` or `StartsWith`,
 `negateCondition`, `selector`, `transforms`, `values`). `mode` is the policy mode, `Prevention` or `Detection`.
 
-Hosted enforcement of a custom rule was not observed (in session F5 the firewall never reached `Created`), so the
-evaluation is a local model of Azure Front Door's custom rules, reported as `PORTAL_EDGE_FIREWALL_LOCAL_MODEL`: enabled
-rules run in priority order, the conditions of a rule must all match and any value of a condition matches; `Allow`
-admits the request without the later rules, `Block` answers 403 before the site, `Log` writes a `request` log line with
-`kind: edge` and goes on, and a rate-limit rule acts once one client address sent more than its threshold in its window.
-In `Detection` mode a `Block` rule is logged, not enforced. `RemoteAddr` and `SocketAddr` are the connection's address
-(`Equals` matches an address or a range that holds it), `RequestUri` is the path and query string, and `QueryString`,
-`RequestHeader` and `Cookies` (by `selector`) and `RequestMethod` are read from the request.
+Hosted enforcement of a custom rule was not observed (on the hosted site observed, the firewall never reached
+`Created`), so the evaluation is a local model of Azure Front Door's custom rules, reported as
+`PORTAL_EDGE_FIREWALL_LOCAL_MODEL`: enabled rules run in priority order, the conditions of a rule must all match and any
+value of a condition matches; `Allow` admits the request without the later rules, `Block` answers 403 before the site,
+`Log` writes a `request` log line with `kind: edge` and goes on, and a rate-limit rule acts once one client address sent
+more than its threshold in its window. In `Detection` mode a `Block` rule is logged, not enforced. `RemoteAddr` and
+`SocketAddr` are the connection's address (`Equals` matches an address or a range that holds it), `RequestUri` is the
+path and query string, and `QueryString`, `RequestHeader` and `Cookies` (by `selector`) and `RequestMethod` are read
+from the request.
 
 Where the local runtime cannot know the answer, the rule fails closed: a `Block` rule acts and an `Allow` rule does not,
 and the log line names the reason. That is the case for a `GeoMatch` condition (no geolocation of a local address),

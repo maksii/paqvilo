@@ -28,8 +28,12 @@ arguments after `--`.
 
 Mirage unit lanes fail when Python or OpenSSL is missing. On Linux, CI installs matching Chromium with
 `node node_modules/playwright-core/cli.js install --with-deps chromium`.
-For the macOS WebKit and Firefox rendering lanes and native protocol probes, see
-[Lense browser compatibility](docs/design/lense-safari.md).
+The macOS WebKit and Firefox rendering lanes run the Chromium loopback cases for Lense's panel, X-ray and setup UI:
+install the browsers with `node node_modules/playwright-core/cli.js install webkit firefox`, then run
+`npm run test:lense:webkit` or `npm run test:lense:firefox`. `npm run probe:lense:bidi` and
+`npm run probe:lense:firefox-transport` probe the installed Firefox and Safari over WebDriver BiDi; Safari needs
+**Allow remote automation and external agents** in its Developer settings, and `LENSE_FIREFOX_BINARY` selects another
+Firefox binary.
 
 ## Commits and pull requests
 

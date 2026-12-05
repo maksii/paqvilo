@@ -80,7 +80,8 @@ These are sample scenarios, not every Power Pages feature; [coverage](coverage.m
   [operation modes](../mirage/docs/operations.md) before enabling exported code.
 - **Plug-ins.** The same catalogue lists the plug-in steps. The sample pack supplies their local handlers, which is
   why the compiled assembly does not run until you choose **Execute trusted original CLR assembly** for a step
-  (Windows). See the [plug-in guide](../mirage/docs/dataverse-plugins.md).
+  (.NET Framework on Windows, the .NET 10 SDK or later on macOS and Linux). See the
+  [plug-in guide](../mirage/docs/dataverse-plugins.md).
 - **Empty state.** Under **Manage data and personas > Plugins & presets**, apply **Empty account workspace**, refresh,
   then apply **Populated account workspace** to restore.
 

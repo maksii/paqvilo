@@ -150,7 +150,7 @@ answer locally (`lib/portal-file-api.mjs`); a `live` runtime forwards them with 
 
 Settings (Learn): `Site/FileManagement/EnableWebAPI` must be `true`; otherwise the download route answers 501
 `{"ErrorCode":"FU0009","Message":"Azure webapi is not enabled for use"}` with the page cache headers, the code and body
-the hosted portal sent in session F2 (Learn lists `FU00009`). Only the download route was captured; Mirage assumes the
+a hosted portal sent (Learn lists `FU00009`). Only the download route was observed; Mirage assumes the
 same answer for the initialize, upload-block and delete routes;
 `BlobStorageAccountName` and `BlobStorageContainerName` are required (`FU00022`); `SupportedFileType` (comma separated
 extensions) and `SupportedMimeType` (`;` separated) are required (`FU00015`, `FU00016`) and checked against the file name

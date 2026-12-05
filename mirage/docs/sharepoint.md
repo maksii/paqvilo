@@ -49,13 +49,13 @@ install option is given. Its capability record requires `provider:storage/sharep
 Mirage treats the environment's SharePoint integration as on when the `sharepointDocuments` storage route is
 configured (the default `local` route included). The observed choice `sharePointIntegration: off` (see [observed query
 settings](dataverse-parity.md#observed-query-settings)) turns it off although the route exists, as on an environment
-whose admin center shows SharePoint Integration No. Hosted session F7 recorded every hosted answer below with the
+whose admin center shows SharePoint Integration No. Every hosted answer below was observed on a hosted site with the
 integration off; the answers with it on come from this module's folders, and their values are local.
 
 ### The sharepointdocument table
 
-The `sharepointdocument` table (`sharepoint-document-table.mjs`) is a Standard table with the columns hosted session F7
-recorded (primary name `fullname`). A read without a `regardingobjectid` condition answers no rows, and `/$count`
+The `sharepointdocument` table (`sharepoint-document-table.mjs`) is a Standard table with the columns a hosted site
+returned (primary name `fullname`). A read without a `regardingobjectid` condition answers no rows, and `/$count`
 answers -1. With the integration off, a `$filter` or FetchXML condition on `regardingobjectid` answers 400
 `0x80071017` (SharePointS2SIsDisabled). Through the portal Web API it answers 400 `9004010D` with cdscode
 `0x80071017`, and in Liquid `{% fetchxml %}` it prints "Exception has been thrown by the target of an invocation." A
@@ -68,8 +68,8 @@ Share and Unshare. A regarding value names its table: a bare id names no record,
 
 ### Power Pages document control
 
-A basic or multistep form subgrid on Document Locations renders the platform's document control as hosted session F7
-recorded it (diagnostic `PORTAL_SHAREPOINT_DOCUMENTS_LOCAL`, level `contract`, for the answers with the integration
+A basic or multistep form subgrid on Document Locations renders the platform's document control as a hosted site
+renders it (diagnostic `PORTAL_SHAREPOINT_DOCUMENTS_LOCAL`, level `contract`, for the answers with the integration
 on). The cell has the classes `sharepoint-documents table table-striped-cell`; inside it, `div.subgrid.sharepoint-grid`
 carries:
 
@@ -86,9 +86,9 @@ New folder, Delete file and Delete folder dialogs. Add is enabled with the uploa
 permission (below); a read-only form enables neither. Without add the toolbar is empty and the add dialogs are absent;
 without delete the template has no action column and the delete dialogs are absent. A create-mode form renders a
 multiple file input named like a form field (`…_EntityFormView$<control>`, class
-`sharepoint-documents table table-striped`) and the form shows "An unknown failure has occurred. Error ID # […]"; F7
-recorded that alert outside the page's forms without its exact place, and Mirage puts it before the form content. A
-multistep step that edits the record named in the query string renders the same grid and needs its
+`sharepoint-documents table table-striped`) and the form shows "An unknown failure has occurred. Error ID # […]"; a
+hosted site showed that alert outside the page's forms, its exact place not recorded, and Mirage puts it before the form
+content. A multistep step that edits the record named in the query string renders the same grid and needs its
 `adx_primarykeyattributelogicalname`; without it the page answers 500.
 
 The control's client (`entity-grid-compat.js`) lists on load and shows the error panel ("Error completing request.")
@@ -110,7 +110,7 @@ The services take POST only (any other method answers 404 with no body) and do n
 | `sharepoint-deleteitem` | JSON `{ regarding, id, folderPath }`                                                                                           |
 
 The list answers `{ SharePointItems, PageSize, PageNumber, PagingInfo: null, TotalCount, AccessDenied, ConfigError }`.
-Errors use the platform's `{ "Message": … }` body. The checks run in the order F7 recorded:
+Errors use the platform's `{ "Message": … }` body. The checks run in the order a hosted site applies them:
 
 | Request                                                                    | Answer                                                                                                  |
 | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -126,9 +126,9 @@ Errors use the platform's `{ "Message": … }` body. The checks run in the order
 | the integration off                                                        | 500 "SharePoint integration is not enabled. Please contact your system administrator for more details." |
 
 A write's token header is checked before its body is read, and a declared length over the limit answers 413 before
-any read; Add files without the header is read within that bound before its form field is checked. F7 recorded the
-missing record's 500 for a visitor who reads the whole table; for any other visitor a missing record gets the
-permission answer (inferred: an existing record the visitor cannot read was not recorded), so the answers never tell
+any read; Add files without the header is read within that bound before its form field is checked. A hosted site
+answered a missing record with 500 for a visitor who reads the whole table; for any other visitor a missing record gets
+the permission answer (inferred: an existing record the visitor cannot read was not recorded), so the answers never tell
 whether a record exists. An unexpected failure answers "Error completing request." and its detail goes to the local
 diagnostics (`SHAREPOINT_SERVICE_FAILED`).
 
@@ -141,7 +141,7 @@ services serve the record's folders:
   local download route `/_apps/portal-documents/<table>/<id>/<name>[?folder=<path>]`, the stand-in for its SharePoint
   URL. It answers a missing record, one the visitor may not list the documents of and a missing file alike (404); any
   other member of that route answers 501 `PortalDocumentMemberUnsupported`. A successful write answers 204.
-  These values and statuses are local: F7 could not record SharePoint on.
+  These values and statuses are local: SharePoint on was not observed on a hosted site.
 - **Folders.** `folderPath` (`a/b`) addresses a subfolder of the record folder (404 when absent; a new folder below the
   16th level → 400), and Add files takes it as a `folderPath` field (local). A blank, `.` or `..` segment or a `\` in
   the path answers 400 ("The folder path is not valid: … (path traversal is refused)."). Names follow SharePoint's
@@ -159,9 +159,9 @@ services serve the record's folders:
 - **Permissions** follow the documented Power Pages rules: the parent table permission needs Read and Append To (and
   Write to upload); the Document Location permission needs Read to list, Create, Write and Append to upload or create a
   folder, and Delete to delete. An upload or a new folder needs a default `sharepointsite` row (otherwise 400).
-- **Upload limits.** `SharePoint/MaxUploadSize` (MB, default 10, at most 50: F7 rendered 60 as 50 and 5 as 5) bounds
-  each file. The total is 50 MB: F7 rendered `SharePoint/MaxTotalUploadSize` 20 and 7 as 50, so a lower value does not
-  lower it, and a higher value raises it ([Manage SharePoint
+- **Upload limits.** `SharePoint/MaxUploadSize` (MB, default 10, at most 50: a hosted site rendered 60 as 50 and 5 as 5)
+  bounds each file. The total is 50 MB: a hosted site rendered `SharePoint/MaxTotalUploadSize` 20 and 7 as 50, so a
+  lower value does not lower it, and a higher value raises it ([Manage SharePoint
   documents](https://learn.microsoft.com/power-pages/configure/manage-sharepoint-documents)). A larger file or total
   answers 413. An extension in the organization's blocked list answers 400; without a configured `BlockedAttachments`
   the Dataverse default list applies (it blocks `exe`, `js`, `svg` and others), and any override, even an empty one,

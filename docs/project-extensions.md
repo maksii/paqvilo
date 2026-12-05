@@ -134,7 +134,7 @@ packs are an error.
 In local Power Pages invitation redemption, the `adx_redemptionworkflow` lookup can run an active, on-demand
 classic workflow targeting a Contact when the trusted pack registers the handler by exact workflow GUID. Mirage uses its
 local portal application user as the caller and supplies the redeemed contact as the target with empty inputs. The
-workflow starts after the redemption has committed, as on a hosted site (hosted session F4): a background workflow
+workflow starts after the redemption has committed, as on a hosted site: a background workflow
 becomes a system job owned by the application user, a real-time one runs in its own transaction. A failure rolls back
 the workflow's own writes and keeps its log, and the redemption, the account and the sign-in stay
 (`INVITATION_WORKFLOW_FAILED`, a warning). Other workflow configurations still emit `INVITATION_WORKFLOW_NOT_RUN`.

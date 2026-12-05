@@ -55,7 +55,7 @@ multi-table relationship gets the documented `<lookup>_<table>` navigation name 
 ## Token failures
 
 A portal Web API write that the anti-forgery check refuses answers 401 `90040107` with `Request validation failed : `
-and the reason, as hosted session F4 answered each case (two agreeing runs):
+and the reason, as a hosted site answered each case:
 
 | Token                                                             | Message after `Request validation failed : `                                                       |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -102,7 +102,7 @@ persona resolution reports the last row:
 | `MODERN_LIST_FEATURES_UNSERVED`     | A served modern list configures other action types; those actions are absent locally.                                                                                                                                                |
 | `EXECUTE_WORKFLOW_HOSTED_ACCESS`    | A post to `/_services/execute-workflow` under the default access: a hosted site runs any on-demand workflow posted with a token, as its application user; Mirage runs only the list's own action (`observed.executeWorkflowAccess`). |
 | `CMS_CONTENT_EDITOR_REMOVED`        | Pages and web templates whose Liquid uses `{% editable %}` or an `.editable` check, once each: the portal content editor is removed. Rendering is unchanged.                                                                         |
-| `PERSONA_ACCOUNT_ROLES_NOT_APPLIED` | Web roles of a persona's parent account are reported, not applied: a hosted site did not apply an account-linked role (session F1).                                                                                                  |
+| `PERSONA_ACCOUNT_ROLES_NOT_APPLIED` | Web roles of a persona's parent account are reported, not applied: a hosted site did not apply an account-linked role.                                                                                                               |
 
 See [capabilities and preflight](capabilities-and-preflight.md#report-shape). An exported server-logic endpoint that
 Mirage does not support answers 501 with the camelCase fields `requestId`, `success` (false), `serverLogicName`, `data`
@@ -340,7 +340,7 @@ Power Pages security with
 Dataverse](https://learn.microsoft.com/en-us/power-pages/security/unify-pages-security-with-dataverse)); 0, no value, 1
 (Migration in progress) and 2 (Migration Failed) run the standard model. A hosted site kept the standard model while its
 migration ran and with 2 written directly: it queried as its application user with the standard permission FetchXML and
-ignored Custom Access (hosted session F1, 2026-11-26). Each start records `PORTAL_AUTHORIZATION_MODEL` (info) naming the state and the model, and a
+ignored Custom Access. Each start records `PORTAL_AUTHORIZATION_MODEL` (info) naming the state and the model, and a
 denied request's `TABLE_PERMISSION_DENIED` diagnostic names the model.
 
 In the enhanced model every web role maps to a Dataverse security role whose privileges are derived from the role's
@@ -365,7 +365,7 @@ mapping succeeds. Any other `enhancedauthorization` value runs the standard mode
 warning `PORTAL_AUTHORIZATION_STATE_UNKNOWN`.
 
 Every privilege a table permission maps to has depth 16 (record filter) and a `recordfilter` row whose FetchXML
-selects the rows it reaches, in the shapes a hosted site generated for one web role per scope (hosted session F1):
+selects the rows it reaches, in the shapes a hosted site generated for one web role per scope:
 
 | Scope         | Record filter                                                                                                         |
 | ------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -390,7 +390,7 @@ missing or cannot be evaluated reaches none. Mirage names a generated role after
 A Custom Access permission whose FetchXML joins other tables (`link-entity`) is disabled
 (`PERMISSION_CUSTOM_ACCESS_FILTER_UNSUPPORTED`), and `PERMISSION_CUSTOM_ACCESS_HOSTED_JOIN_DROPPED` (warning) states
 what the live site grants instead: a hosted site drops the joins and keeps only the root filter, and a permission
-filtered only through joins grants every row (hosted session F1, a disposable site and a partially migrated one). The
+filtered only through joins grants every row (observed on a new site and on a partially migrated one). The
 refusal is a security decision: Mirage does not reproduce that wider grant. `paqvilo analyze` reports the same
 permissions as `PP-PERM-001`.
 
@@ -426,18 +426,18 @@ row holding the lookup, or the URL row of a `$ref`) and Append on the related ta
 settings and no Read. Either missing grant is 403 `90040106` "You don’t have permission to associate or disassociate
 table <related> to <request table>". A collection-valued `$ref` then needs Write on its URL row (403 `90040103` "You
 don’t have permission to create records for <table> table."), and a `$ref` navigation must be a listed Web API field
-(403 `90040101`, checked after the permissions). Native, captured 2026-11-23 through a site's `/_api` (Paqvilo
-developer workbench `feedback-251-252-parity`, Q3–Q8). A lookup that a create sets by a deep insert is checked like a
-bind; that case has no native capture. Grants imported from a portal export enforce these checks unless the state sets
-`settings.associationPermissions: "compatibility"`. Metadata-declared intersect rows do not
-require a separate Create/Delete grant for an association operation. Direct intersect-table writes and manually
-configured edge mappings retain their own CRUD checks. Export bootstrap preserves explicit Append and AppendTo flags,
-including false values.
+(403 `90040101`, checked after the permissions). These are the hosted answers,
+observed through a site's `/_api`. A lookup that a create sets by a deep insert is checked like a
+bind; that case was not observed on a hosted site. Grants imported from a portal export enforce these checks unless the
+state sets `settings.associationPermissions: "compatibility"`. Metadata-declared intersect rows do not require a
+separate Create/Delete grant for an association operation. Direct intersect-table writes and manually configured edge
+mappings retain their own CRUD checks. Export bootstrap preserves explicit Append and AppendTo flags, including false
+values.
 
 On the enhanced data model the web role memberships are the N:N `powerpagecomponent_mspp_webrole_contact`, which
 Mirage derives from the export and the personas. A `$ref`
-through it follows the checks above in the hosted order (hosted session F1, two runs without and two with Web API
-settings; replay cases `portal-webrole-refs`): a POST from the contact or the web role component is refused with
+through it follows the checks above in the hosted order (observed with and without Web API settings; replay cases
+`portal-webrole-refs`): a POST from the contact or the web role component is refused with
 `90040106` without the association grants and with `90040103` without Write on its URL row, and a DELETE checks the
 association grants and answers 204 without a change when the contact does not hold the role. A `$ref` through
 `mspp_webrole_contact` or `adx_webrole_contact` answers 400 `9004010A`, whatever the settings. With
@@ -448,12 +448,12 @@ reports `WEBAPI_WEBROLE_HOSTED_EXPOSURE` (warning) for the setting, as `paqvilo 
 `$ref` the permissions allow (the association grants, Write on the URL row and the navigation listed in the URL table's
 `Webapi/<table>/fields`) changes the membership: the first change stores the derived memberships as local data, so the
 visitor's web roles, Liquid `user.roles`, table permissions and the Web API read it, and it persists with the rest of the
-local state. The hosted runs did not reach a permitted association; the stored change is Mirage's model of it.
+local state. The hosted observations did not reach a permitted association; the stored change is Mirage's model of it.
 
 A collection-valued navigation read (`/_api/<set>(<id>)/<navigation>`) checks Read on the related table first (403
 `90040120`, before the related table's Web API settings), then refuses a navigation that is not a listed field of the
 URL table as an all-columns read of that table (403 `90040101` "Attribute All Columns in table <table> is not enabled for
-Web Api."), as a hosted site answered the read through a contact's web role memberships (hosted session F1).
+Web Api."), as a hosted site answered the read through a contact's web role memberships.
 
 `observed.webApiSelfNnPermissionErrors: { x_relationship: "native-classic" }` qualifies the captured portal denial
 envelope for specific imported self-referencing N:N relationships: a missing endpoint Append or AppendTo grant returns
@@ -463,21 +463,20 @@ the generic inner error, and SDK errors keep their independent contract.
 
 ## Select-less portal Web API reads
 
-Observed, contradicting the documentation, still to re-verify. Microsoft Learn (Power Pages read operations) says a
-read without `$select` returns an error unless `Webapi/<table>/fields` is `*`. One hosted Power Pages environment
-(2026-12-05, one signed-in session, four tables) answered a collection read without `$select` with 200 when the list
+Observed on one hosted environment, contradicting the documentation. Microsoft Learn (Power Pages read operations) says
+a read without `$select` returns an error unless `Webapi/<table>/fields` is `*`. One hosted Power Pages environment
+answered a collection read without `$select` with 200 when the list
 enables every listed column: the context URL names the listed columns in list order (a lookup once, as `_x_value`; its
 logical name and navigation name dropped), also for an empty result, and each row carries only those properties plus the
 usual annotations, never an unlisted system lookup such as `_ownerid_value`. The keyed read answers the same columns
 with the context `#<set>(<listed columns>)/$entity`. A list that names a lookup only by its logical name is still refused
 with 403 `90040101` naming `_x_value`. Mirage serves select-less collection and keyed reads that way; a listed column
 the caller's column permission cannot read is left out of the row, and an explicit `$select` of it stays refused.
-Re-capture this on another live environment before relying on it, to rule out site-specific or older-portal-version
-behaviour.
+Check this on your own environment before relying on it: it may be site-specific or depend on the portal version.
 
-Hosted captures of the same day (each read captured two or more times): `$select=*` on a table with a column list answers 403 `90040101` "Attribute All Columns in table
-<table> is not enabled for Web Api."; `$select=<column>,<lookup logical name>` answers 200 without the lookup's value
-and names both in the context URL.
+On the same environment (each read observed two or more times), `$select=*` on a table with a column list answers 403
+`90040101` "Attribute All Columns in table <table> is not enabled for Web Api."; `$select=<column>,<lookup logical
+name>` answers 200 without the lookup's value and names both in the context URL.
 
 Not modelled, because the Solution metadata Mirage reads cannot express them: a hosted `account` row carried
 `address1_composite` when address parts were listed, and `$select=name,address1_composite` answered 403 `90040101`
@@ -493,8 +492,8 @@ The portal `/_api` serves file and image columns:
   name keeps the stored file's name, else `Untitled.txt` for an image (as the hosted portal names it) and `<column>.bin`
   for a file. A file name with `/`, `\`, NUL, or `.`/`..` alone answers 400
   `9004010D` (inner `0x80040203`, "The file name must not contain a path.") before anything is stored.
-- `GET /_api/<set>(<id>)/<column>/$value` answers 200 with the bytes as `application/octet-stream`. As in hosted
-  session F1 (files runs a and b), a file or `size=full` read carries `Content-Disposition: inline; filename=<name>` and
+- `GET /_api/<set>(<id>)/<column>/$value` answers 200 with the bytes as `application/octet-stream`. As on a hosted
+  site, a file or `size=full` read carries `Content-Disposition: inline; filename=<name>` and
   `x-ms-file-name` (an image uploaded without a name is `Untitled.txt`), an image thumbnail carries neither, and no
   `mimetype` or `x-ms-file-size` header is sent. `size=thumbnail` answers 400
   `{"error":{"code":"9004010D","message":"Common Data Service error occurred.","cdscode":"0x80060888"}}`.
@@ -525,7 +524,7 @@ data](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/image
 The stored image is the upload byte for byte, Exif or `eXIf` included: `size=full` and the internal file seam answer it
 unchanged. The thumbnail, which the default read, the record projection and the organization `$value` read share, is a
 centered square of the shorter side, at most 144 pixels (400x200 gives 144x144, 91x130 gives 91x91, 200x120 gives
-120x120), in the source format, as hosted sessions F1 and F2 recorded it:
+120x120), in the source format, as hosted sites returned it:
 
 - PNG: 8-bit RGBA with `sRGB`, `gAMA` (1/2.2) and `pHYs` (3779 pixels per meter) chunks. Interlaced images keep their
   bytes.
@@ -626,7 +625,7 @@ single-valued navigation to a row of the same table: `/<column>`, a single-value
 collection-valued navigation to another table answer 403 `90040101` "Attribute All Columns in table `<table>` is not
 enabled for Web Api.", and a collection-valued navigation to the same table answers 403 naming the navigation. A
 navigation to a table the caller cannot read answers 403 `90040120` naming that table first. These refusals come before
-any read, a provider's included (hosted session F1, two runs: no backend query). A navigation's `/$count`, collection or
+any read, a provider's included: a hosted site makes no backend query. A navigation's `/$count`, collection or
 single-valued, to an ordinary or a provider-backed table, answers 400 `9004010A` whatever the caller can read. `observed.webApiMemberReads: "served"` (with `evidence`) keeps
 the former local model, which serves them. Read a column with `$select` or `/$value`, and related rows with `$expand`.
 Keyed reads accept and
@@ -652,13 +651,13 @@ grant even when the Solution does not list that column. Caller-authored query fi
 Every portal Web API response carries `x-ms-request-id`. A JSON answer to a GET, success or error of any status, also
 carries `Server-Timing: response-code; desc=<status>, correlationId; desc=<request id>`; an answer to a write (POST, PUT,
 PATCH, DELETE: 204 or error) carries `Server-Timing: response-code; desc=<status>` alone, and a text or binary answer
-neither (hosted session F1, runs a, b, a2 and b2); no response carries `OData-Version`. A file column upload with `x-ms-transfer-mode: chunked` answers 500
-`9004010A`: the portal takes a file in one request.
+neither, as on a hosted site; no response carries `OData-Version`. A file column upload with `x-ms-transfer-mode:
+chunked` answers 500 `9004010A`: the portal takes a file in one request.
 
 #### Provider-backed tables on the portal Web API
 
-What a hosted site answered for a custom-provider virtual table (hosted session F1 follow-up 2026-11-27, two runs each
-with the provider healthy and throwing):
+What a hosted site answered for a custom-provider virtual table, with the provider healthy and with the provider
+throwing:
 
 - A `$filter` path into the virtual table (`<lookup>/<column>`, `any`, `all`), on a collection read or `/$count`,
   answers 500 `9004010D` "Common Data Service error occurred." with `cdscode` `0x80044150`, and the provider is never
@@ -690,16 +689,21 @@ For a table exported as a custom activity, each inherited `activitypointer` colu
 own list says, and `Webapi/activitypointer/enabled` is not needed; a refusal names `activitypointer`. A selection, or a
 select-less read's list, that holds only inherited columns then answers 403 "Attribute All Columns in table `<table>` is
 not enabled for Web Api."; include a column defined directly on the custom activity table. A select-less read that
-passes returns the listed columns. The table's own list may name only inherited columns (hosted session F1); a list
+passes returns the listed columns. The table's own list may name only inherited columns, as on a hosted site; a list
 with any other entry that is no column of the table's own (a navigation, an unknown name, the `_x_value` alias of a
 column that is no lookup), or a `UseFieldsFromView` view without such a column, still refuses every request for the
-table (403 `90040122`, `X-Sim-Error-Code: WebApiWildcardDeprecated`), as no capture shows a hosted site accepting it. The existing evidence-backed wildcard exemption represents a site observation. Set
-`observed.webApiWildcardExpiresAt` to the observed ISO UTC expiration instant to enforce the response change on the
-Mirage clock. Exemptions without a timestamp retain the legacy site observation.
+table (403 `90040122`, `X-Sim-Error-Code: WebApiWildcardDeprecated`), as no capture shows a hosted site accepting it.
+The existing evidence-backed wildcard exemption represents a site observation. Set `observed.webApiWildcardExpiresAt`
+to the observed ISO UTC expiration instant to enforce the response change on the Mirage clock. Exemptions without a
+timestamp retain the legacy site observation.
 
 Portal-specific error text, anti-forgery behaviour and reference errors require evidence-backed `observed` settings
 (default first):
 
+- `webApiInnerError`: which errors carry `innererror` when `Webapi/error/innererror` is on. `dataverse-errors` adds
+  `{ code, message }` with the Dataverse code and message to Dataverse failures only; `all-errors` adds one to every
+  error, repeating the outer code and message with the error's `type` (a Dataverse failure keeps its Dataverse code and
+  message, without a type).
 - `webApiCdsErrorMessage`: the outer message of a `9004010D` CDS error, `Common Data Service error occurred.` (every
   hosted capture) or `CDS error occurred.`.
 - `webApiAntiForgery`: `decryption-401` (the default) or `cookie-mismatch-403` (see [token failures](#token-failures)).
@@ -723,9 +727,9 @@ responses. Without that evidence, Mirage derives a synthetic version from local 
 after the site's metadata changes. Frozen row `versionnumber` values supply entity ETags independently.
 
 A column list must name `_lookup_value` for OData selection, filtering and ordering of a lookup's value, and for reads
-without `$select`, `/$count` and `$apply` of a table that lists the lookup (the default `"explicit-wire"`; hosted session
-F1, two runs, on a Contact- and a Parent-scope table, refused before any backend query). A logical lookup remains usable
-in FetchXML, `$expand`, navigation paths and permitted navigation bindings; listing a wire read property alone does not
+without `$select`, `/$count` and `$apply` of a table that lists the lookup (the default `"explicit-wire"`, as a hosted
+site refused it on a Contact- and a Parent-scope table before any backend query). A logical lookup remains usable in
+FetchXML, `$expand`, navigation paths and permitted navigation bindings; listing a wire read property alone does not
 authorize writes. Imported eligible system-view lookup columns continue to enable their metadata-derived read
 properties. `observed.webApiLookupFields: "logical-aliases"` keeps the former local model, which derives `_lookup_value`
 from a listed logical name; it requires `observed.evidence`.

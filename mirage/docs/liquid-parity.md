@@ -74,8 +74,8 @@ Omitting a setting keeps the default.
 - **Page template type.** An explicit Type selects Rewrite or Web Template even when both references are set. Rewrite
   uses the ASP.NET layout and its page copy; the web template header/footer switch applies only to web template
   responses, and resource inspection leaves an unselected web template out of the include chain. A populated portal
-  route is not a physical rewrite target and answers a route-handler error. On the enhanced data model (hosted session
-  F3, two runs) `Page.aspx` and `Listing.aspx` answer 500 (`REWRITE_LAYOUT_TABLE_MISSING`: the model has no
+  route is not a physical rewrite target and answers a route-handler error. On the enhanced data model (as on a hosted
+  site) `Page.aspx` and `Listing.aspx` answer 500 (`REWRITE_LAYOUT_TABLE_MISSING`: the model has no
   `adx_webpage` table), an `.aspx` page the runtime does not ship (`Home.aspx`, a missing file) answers the
   route-handler 500, and `Search.aspx` renders the header and footer around its content region as captured on a
   second site (identical bodies in both runs): `div#content-container` and `div#content` holding a native controls
@@ -106,24 +106,24 @@ The selected page variant supplies its template, form/list bindings and publishi
 uses its `adx_meta_description` or `mspp_meta_description` when an authored head snippet has no meta description.
 Exported `robots.txt` and `sitemap.xml` web files follow ordinary web-file routing. Without an exported
 `robots.txt`, a site observed as private (`siteVisibility: private`) answers `/robots.txt` in any letter case and with
-any query as hosted session F3 captured it: 200 `text/plain`, `private, max-age=3600`, an inline disposition and the 26
-bytes `User-agent: *\r\nDisallow: /`. A public site's platform body was not capturable, so a public or unobserved site
+any query as a hosted site answers it: 200 `text/plain`, `private, max-age=3600`, an inline disposition and the 26
+bytes `User-agent: *\r\nDisallow: /`. A public site's platform body was not observed, so a public or unobserved site
 keeps the Page Not Found answer. An exported page, code-site route, redirect or canonical match at `/robots.txt`
 answers first. `/sitemap.xml` without an exported file is Page Not Found (404) on every site.
 
 `page.parent` passes the same access check as the page: under a draft parent a published child renders for an
 anonymous visitor with an empty `page.parent`, and an administrator who may preview unpublished content gets the
-parent (hosted session F3). `page.breadcrumbs` leaves out an ancestor the visitor may not read, with the same check;
-that is inferred (F3 captured `page.parent` only) and fails closed.
+parent, as on a hosted site. `page.breadcrumbs` leaves out an ancestor the visitor may not read, with the same check;
+that is inferred (only `page.parent` was observed) and fails closed.
 
 Header and footer output caching follows `Header/OutputCache/Enabled` and `Footer/OutputCache/Enabled` (literally
-`true`; the site template ships `True`, an upgraded site without the settings renders every request). Hosted session F3
-(two runs) observed one copy shared by every anonymous visitor whatever the path or query, a copy per signed-in
+`true`; the site template ships `True`, an upgraded site without the settings renders every request). A hosted site
+was observed with one copy shared by every anonymous visitor whatever the path or query, a copy per signed-in
 contact, an expiry 5:00 to 5:23 after the render that filled it that requests do not extend, `{% substitution %}`
 rendered on every request, a Liquid error kept in the cached copy, and a template write visible after 10 to 25
 seconds. Mirage keeps one copy per website, language and visitor (a contact with its web roles) for a fixed 5 minutes
 from its render. A changed template source or source revision replaces the copy at once, and so does a change of the
-contact's web roles (the hosted timing after a role removal differed between the two runs, so it is not modelled). A
+contact's web roles (the hosted timing after a role removal differed between observations, so it is not modelled). A
 cached copy is rendered again from the inputs of the request that filled it (page, URL, visitor, language and time):
 request values outside `{% substitution %}` stay those of that request and every substitution block reads the current
 request; data the template reads is read again. A cached copy whose template reads a request-dependent value outside
@@ -140,7 +140,7 @@ then has no URL, and a lower-priority web file does not take its place. Mirage d
 
 Authored `.webmanifest` files in an export use `application/manifest+json` when the source does not specify a media
 type; a compiled code site serves them as `application/octet-stream`, as described below. Mirage preserves the authored manifest link and file bytes. The `PWAFeature` site
-setting adds what hosted session F3 captured: `{"status":"enable"}` (Studio's **Enable PWA**) puts
+setting adds what a hosted site does: `{"status":"enable"}` (Studio's **Enable PWA**) puts
 `<link rel="manifest" href="/PWAManifest.json">` in the head and registers `/js/sw.js?languageCode=/&version=v<id>` at
 the end of the body, and `/js/sw.js` answers `application/x-javascript` with `Service-Worker-Allowed: /`;
 `{"status":"disable"}`, as the site template ships it, adds the script that unregisters every service worker of the
@@ -152,7 +152,7 @@ served. The registration's version is a stable ID of the website and the languag
 
 An exported `CodeSite/Enabled` setting of `true` sets the browser's `isSpaSite` flag, including on a PAC download
 without the original project. With a readable compiled landing page from `powerpages.config.json`, Mirage serves the
-local build as hosted sites serve it after `pac pages upload-code-site` (hosted session F5, four runs):
+local build as hosted sites serve it after `pac pages upload-code-site`:
 
 - The upload stores the landing page as the Home page copy. The root renders the Home page through the page pipeline,
   so the landing document sits inside the Home copy, with the portal scripts, the anti-forgery holder and the client
@@ -207,24 +207,24 @@ the linked page's place in the current page's ancestor chain. [Web links](https:
 
 For users granted **Manage Web Link Sets**, `set.editable` is true on accessible sets, so the authored navigation
 renders its editing branch for an eligible persona. The no-key `{% editable set %}` tag writes nothing, also for an
-administrator (hosted session F3).
+administrator, as on a hosted site.
 
-`{% editable %}` wrappers follow hosted session F3 (two runs). The wrapper's class value is attribute-encoded
+`{% editable %}` wrappers follow a hosted site. The wrapper's class value is attribute-encoded
 (`xrm-editable-html&#32;xrm-attribute`), `tag:` names both nested elements, and a content snippet carries the lowercase
 `data-languagecontext` with the request language's name. A visitor with the editing right adds only `data-encoded` and
 `data-liquid` (from `escape:` and `liquid:`), and a missing snippet with a default also gets `data-default` and the
 language context, the attributes in ordinal order; `page.editable` and `snippets.editable` follow the same rights. The
 rights come from the export and fail closed: a content snippet needs **Manage Content Snippets** website access, a web
 page a Grant Change page access rule on the page or an ancestor; **Preview Unpublished Entities** alone edits nothing.
-F3 observed an administrator holding both, so which right each object reads is inferred from the classic portal's
-permissions. An exported snippet named `editable` keeps its value in `snippets.editable`. No CMS service URLs, file
-browser links or editor scripts are written; `observed.liquidEditableMetadata: observed` still adds a site's captured
-current-page metadata. The legacy CMS services answer as hosted: `/_services/cms` and
+The hosted site observed had an administrator holding both, so which right each object reads is inferred from the
+classic portal's permissions. An exported snippet named `editable` keeps its value in `snippets.editable`. No CMS
+service URLs, file browser links or editor scripts are written; `observed.liquidEditableMetadata: observed` still adds a
+site's captured current-page metadata. The legacy CMS services answer as hosted: `/_services/cms` and
 `/_services/portal/<website>/__templates/...` are Page Not Found, and `/_services/portal/<website>/elFinder/connector`
 is a server exception ("The CMS inline editor file browser has been deprecated."). The `liquid-render` replay suite
-`power-pages-hosted-f3-editable` holds the missing-snippet case.
-[Editable tag contract](https://learn.microsoft.com/en-us/power-pages/configure/liquid/dataverse-liquid-tags#editable) ·
-[Website access permissions](https://learn.microsoft.com/en-us/power-pages/security/website-access-permission).
+`power-pages-hosted-f3-editable` holds the missing-snippet case. [Editable tag
+contract](https://learn.microsoft.com/en-us/power-pages/configure/liquid/dataverse-liquid-tags#editable) · [Website
+access permissions](https://learn.microsoft.com/en-us/power-pages/security/website-access-permission).
 
 ## Search
 
@@ -268,7 +268,7 @@ is a server exception ("The CMS inline editor file browser has been deprecated."
   account, their levels and the articles of those levels, read through the live data path; when that read fails (for
   example the live Web API does not expose the level tables to the visitor), every article is hidden and
   `KNOWLEDGE_CONTENT_ACCESS_LIVE_HIDDEN` is reported once. Local model, not documented and not observed (the hosted
-  site of session F3 used the enhanced model): an article needs any one of its levels, and an article with no level is
+  site observed used the enhanced model): an article needs any one of its levels, and an article with no level is
   hidden. `entities`, the `fetchxml` tag and the Knowledge Article page's "Article Unavailable" response are not
   filtered. Levels and their links come from data only: a new article carries no level and a Default level linked to no
   web role reaches no visitor, as a hosted site creates and installs them.
@@ -378,7 +378,7 @@ answer:
 ## Error pages
 
 `pageErrorPresentation: generic-error` replaces the simulator diagnostic for every HTTP 500 server exception of a GET
-page request with the page hosted session F3 (two runs) captured for each one: a rewrite layout or route handler
+page request with the page a hosted site returned for each one: a rewrite layout or route handler
 failure, a page-query rejection (with `observed.requestValidation: aspnet-query`), a site-marker redirect's null
 reference, the legacy CMS file browser and a failed page render. The page has the generic title and a dialog with the
 heading, `Error ID # [<id>]` (a fresh local UUID) and the UTC time; no exception text is shown. Before the dialog a
@@ -388,10 +388,10 @@ Dataverse error, then `RTGE01` "Error occurred : ", which names the exception on
 disabled` (the admin center's **Disable custom errors**). The hosted log's Dataverse request timings (`RTPMDV`), its
 telemetry scripts and stylesheet are not produced. An exported `Portal Generic Error` snippet replaces the heading inside
 the same dialog, after the same server log: Mirage chooses the localized snippet, honors its Text or HTML type and skips
-Liquid. F3 had no such snippet, so its place in the dialog is inferred; an earlier site's capture showed the snippet
-with `Error ID: [<id>]`, date and portal ID lines, which the F3 dialog replaces. Other methods, statuses and API responses retain their normal response; without the
-setting the simulator diagnostic names the exception.
-[Power Pages error log](https://learn.microsoft.com/en-us/power-pages/admin/view-portal-error-log).
+Liquid. The hosted site observed had no such snippet, so its place in the dialog is inferred; another hosted site showed
+the snippet with `Error ID: [<id>]`, date and portal ID lines, which the newer dialog replaces. Other methods, statuses
+and API responses retain their normal response; without the setting the simulator diagnostic names the exception. [Power
+Pages error log](https://learn.microsoft.com/en-us/power-pages/admin/view-portal-error-log).
 
 ## Golden-liquid conformance
 

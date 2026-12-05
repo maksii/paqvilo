@@ -50,7 +50,7 @@ For your own site, generate an empty project (a new folder with its own `package
 configure it in the browser:
 
 ```sh
-npx paqvilo@^0.9.8 init ./my-portal-project
+npx paqvilo@^0.9.9 init ./my-portal-project
 cd my-portal-project
 npm run setup
 npm run configure

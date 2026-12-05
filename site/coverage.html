@@ -46,7 +46,7 @@
       </nav>
     </header>
     <main id="main" class="wrap doc">
-      <p class="eyebrow">CAPABILITIES · PAQVILO 0.9.8</p>
+      <p class="eyebrow">CAPABILITIES · PAQVILO 0.9.9</p>
       <h1>Power Platform local development: what runs on your machine, and what does not</h1>
       <p class="lead">
         Paqvilo reads the Power Pages and Solution sources you export with the Power Platform CLI and runs a working
@@ -84,14 +84,18 @@
                 <th scope="row">Power Pages site on localhost</th>
                 <td><span class="mode m-sim">Simulated</span></td>
                 <td>
-                  Liquid, forms, lists, web roles, table permissions and the Power Pages Web API from your export.
+                  Liquid, forms, lists, search, documents, sign-in, web roles, table permissions and the Power Pages Web
+                  API from your export.
                 </td>
                 <td><a href="#power-pages">Power Pages ↓</a></td>
               </tr>
               <tr>
                 <th scope="row">Local edits on a deployed portal</th>
                 <td><span class="mode m-live">Live environment</span></td>
-                <td>Your local JavaScript, CSS and literal markup replace the deployed ones in one browser.</td>
+                <td>
+                  Your local JavaScript, CSS, markup, code component and code-site files replace the deployed ones in
+                  one browser, with the source of every element.
+                </td>
                 <td><a href="#lense">Live preview ↓</a></td>
               </tr>
               <tr>
@@ -104,7 +108,7 @@
                 <th scope="row">Dataverse plug-ins</th>
                 <td>
                   <span class="mode m-sim">Simulated</span><span class="mode m-local">Runs locally</span
-                  ><span class="mode m-limit">Windows for C#</span>
+                  ><span class="mode m-limit">.NET for C#</span>
                 </td>
                 <td>Registered steps in a local pipeline; original C# assemblies with VS Code breakpoints.</td>
                 <td><a href="#plugins">Plug-ins ↓</a></td>
@@ -134,9 +138,12 @@
                 <td><a href="#pcf">PCF ↓</a></td>
               </tr>
               <tr>
-                <th scope="row">Cloud flows and server logic</th>
+                <th scope="row">Cloud flows, classic workflows and server logic</th>
                 <td><span class="mode m-sim">Simulated</span><span class="mode m-local">Runs locally</span></td>
-                <td>Exported flows in a local interpreter; Power Pages server logic runs as written.</td>
+                <td>
+                  Exported flows and designer workflows in a local interpreter; Power Pages server logic runs as
+                  written.
+                </td>
                 <td><a href="#flows">Flows ↓</a></td>
               </tr>
               <tr>
@@ -156,6 +163,12 @@
                 <td><span class="mode m-local">Runs locally</span></td>
                 <td>Node tests against the local runtime, JSON output and a bounded browser API.</td>
                 <td><a href="#testing">Testing ↓</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Docker and several runtimes</th>
+                <td><span class="mode m-local">Runs locally</span></td>
+                <td>Mirage in a container for your own browser; every runtime says which one it is.</td>
+                <td><a href="#docker">Docker ↓</a></td>
               </tr>
               <tr>
                 <th scope="row">Dataverse schema as code</th>
@@ -188,6 +201,25 @@
                   and self scopes) applied.
                 </li>
                 <li>Call the Power Pages Web API at <code>/_api/</code> with its site-setting and token rules.</li>
+                <li>
+                  Sign in with local accounts (registration, confirmation, password reset, two-factor, invitations) or
+                  through the exported OpenID Connect, SAML 2.0, WS-Federation and OAuth 2.0 providers against a local
+                  identity provider, with the site's session lifetime and security stamp settings.
+                </li>
+                <li>
+                  Search with the portal syntax (proximity, fuzzy, word forms) and knowledge content access levels; read
+                  notes and the activity timeline, chart data, the SharePoint document control and Azure file uploads
+                  and downloads.
+                </li>
+                <li>
+                  Run the table actions of basic forms, lists and subgrids (cases, opportunities, quotes, orders) and
+                  on-demand workflows, and preview unpublished content as a contact allowed to.
+                </li>
+                <li>
+                  Send the site's Content Security Policy with a fresh nonce per page, and its HSTS, CORS, IP
+                  restriction and WAF rules from its settings and recorded observations.
+                </li>
+                <li>Serve a code site's uploaded build as the hosted platform does: landing page, routes and files.</li>
                 <li>Save a source file and have the open pages reload.</li>
               </ul>
             </div>
@@ -199,8 +231,12 @@
                   as a diagnostic instead of being guessed.
                 </li>
                 <li>
-                  A multistep form that starts on a Condition step is reported as unsupported; modern lists lack some
-                  actions.
+                  A multistep form that starts on a Condition step is reported as unsupported. Modern lists are drawn by
+                  a local grid and lack some actions.
+                </li>
+                <li>
+                  Microsoft-hosted services answer from fixtures or mocks you supply: search summaries, data
+                  summarization, site agents. Power BI renders Publish to web reports only.
                 </li>
                 <li>
                   Standard, enhanced and code-site (SPA) exports differ in what the sources reveal. Missing managed
@@ -221,8 +257,28 @@
                   Override the JavaScript and CSS blocks of pages, basic forms, multistep form steps and lists, and
                   patch literal markup in web templates, snippets and page copy.
                 </li>
+                <li>
+                  Lay a code site's local build, and a code component's bundle and style sheets, over the live site.
+                </li>
                 <li>See a saved stylesheet swap in place, and switch one key between Local and Online.</li>
-                <li>Pick an element and open the source file that produces it.</li>
+                <li>
+                  Pick any element and see its own tag in a template, snippet or page copy, the Liquid code that wrote
+                  it, its form, list or code component, the file it loads, or the script that created or moved it, also
+                  inside closed shadow roots and frames.
+                </li>
+                <li>
+                  List every request of the page by where its answer came from, and see why a local file was not laid
+                  over.
+                </li>
+                <li>
+                  See when the portal serves another version of a file than your Git baseline, and compare with the
+                  branch or tag that holds it.
+                </li>
+                <li>
+                  Use a toolkit profile, an existing profile or your running Edge or Chrome profile. Saved portal
+                  sign-ins are encrypted for your Windows account (DPAPI); on macOS and Linux only your account can read
+                  them.
+                </li>
               </ul>
             </div>
             <div class="no">
@@ -234,6 +290,10 @@
                 </li>
                 <li>It is the real site: submitting a form or calling the Web API changes real data.</li>
                 <li>Only your dedicated browser sees the overlay. Nothing is written to the environment.</li>
+                <li>
+                  Live overlays run in Edge, Chrome or Chromium. Firefox and Safari render the panel and rewritten pages
+                  but do not host a live overlay, and <code>lense dev</code> does not run in the Docker image.
+                </li>
               </ul>
             </div>
           </div>
@@ -270,6 +330,16 @@
                 device code and on-behalf-of.
               </li>
               <li>Test security roles, teams, sharing, impersonation and column security.</li>
+              <li>
+                Run classic workflows built in the designer (conditions, field reads, create, update, set state, stop),
+                real-time or in the background; read calculated and formula columns computed on read, and rollup
+                columns.
+              </li>
+              <li>
+                Answer what original SDK tools send to the Organization service (<code>ExecuteFetch</code>,
+                <code>UpdateMultiple</code>, <code>RetrieveTotalRecordCount</code>, <code>RetrieveUserPrivileges</code>,
+                the SDK message tables) and the requests of Power Platform ToolBox tools.
+              </li>
             </ul>
           </div>
           <div class="no">
@@ -281,19 +351,25 @@
               </li>
               <li>
                 The .NET SDK clients need <code>http_proxy</code> set to the endpoint, or port 80; MSAL clients need TLS
-                and the local CA file.
+                and trust of the local certificate (<code>dataverse-ca.crt</code>, also served in a dry run).
               </li>
               <li>
                 Search is a simple token matcher, TDS refuses CTEs, window functions and writes, and metadata writes
                 need the <code>deep</code> simulation level.
               </li>
               <li>Not a hosted service: no external federation, and tokens are local to the runtime.</li>
+              <li>
+                Classic workflow XAML outside the designer's steps keeps a placeholder. Power Platform ToolBox itself
+                still accepts only hosted organization URLs.
+              </li>
             </ul>
           </div>
           <p class="cap-links">
             <a href="guide.html#dataverse-api">Guide: start a local Dataverse API →</a
             ><a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/dataverse-api.md"
               >Dataverse API reference ↗</a
+            ><a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/power-platform-toolbox.md"
+              >Power Platform ToolBox ↗</a
             >
           </p>
         </div>
@@ -304,7 +380,7 @@
           <h2 id="plugins-title">Dataverse plug-in testing and debugging</h2>
           <p>Run the plug-in steps of your Solution on local writes, and debug the original C# in VS Code.</p>
           <span class="mode m-sim">Simulated pipeline</span><span class="mode m-local">Runs locally</span
-          ><span class="mode m-limit">Windows for C#</span>
+          ><span class="mode m-limit">.NET for C#</span>
         </div>
         <div class="cap-body">
           <div>
@@ -322,6 +398,15 @@
                 Set a breakpoint in your C# source and attach VS Code to the plug-in host, from a Debug DLL and PDB. No
                 Plug-in Profiler and no environment.
               </li>
+              <li>
+                Give original plug-ins the sandbox's culture data and the .NET Framework APIs they use
+                (<code>JavaScriptSerializer</code>, <code>HttpRuntime.Cache</code>, <code>ConfigurationManager</code>
+                and others), also on macOS and Linux.
+              </li>
+              <li>
+                Run your local build instead of the exported DLL (<code>pluginAssemblyBuilds</code>), or start uploaded
+                assemblies as placeholders (<code>uploadedAssemblies: placeholder</code>).
+              </li>
               <li>Evaluate low-code plug-ins (Power Fx) and read plug-in trace logs and the request trace.</li>
             </ul>
           </div>
@@ -333,6 +418,10 @@
                 compiler, on macOS and Linux with the .NET 10 SDK or later. Without either, use handlers or mocks.
               </li>
               <li>The plug-in host is not a sandbox: your assembly runs with your own user's rights.</li>
+              <li>
+                On modern .NET (macOS, Linux) some .NET Framework features are missing, such as
+                <code>System.Drawing</code>, AppDomains and the registry, and <code>double</code> formats differently.
+              </li>
               <li>
                 An SDK call the local pipeline does not model throws <code>LocalPluginSdkUnsupported</code>. Steps of
                 equal rank run in step-id order.
@@ -526,6 +615,10 @@
                 Run exported cloud flows in a local interpreter: Power Pages, manual, HTTP, recurrence and Dataverse row
                 triggers; conditions, loops, variables, expressions, child flows and approvals.
               </li>
+              <li>
+                Run classic workflows from the designer as their run-as user, real-time or in the background, with one
+                log row per step; a basic form or list action runs an on-demand workflow.
+              </li>
               <li>Have Dataverse connector actions read and write local rows.</li>
               <li>Execute Power Pages server logic JavaScript as exported.</li>
               <li>Replace any operation with a JSON mock or a provider from your project.</li>
@@ -537,8 +630,11 @@
               <li>
                 No cloud connector is ever called. Other connectors use loopback URLs, fixtures or your providers.
               </li>
-              <li>A closed set of expression functions; action retry policies and static results are not modelled.</li>
-              <li>Classic (XAML) workflows are not interpreted.</li>
+              <li>
+                A closed set of expression functions; action-level retry policies and enabled static results are not
+                modelled.
+              </li>
+              <li>Classic workflow XAML outside the supported designer steps keeps a placeholder or your mock.</li>
             </ul>
           </div>
           <p class="cap-links">
@@ -634,8 +730,9 @@
               </li>
               <li>Parse <code>--json</code> output from the status, inspection, trace and analysis commands.</li>
               <li>
-                Give a coding agent a bounded browser API: sessions, pages, events, snapshots, screenshots and
-                navigation, confined to one origin.
+                Give a coding agent a bounded browser API: sessions, pages, events, snapshots (also inside closed shadow
+                roots and cross-origin frames), screenshots, element identification counts and navigation, confined to
+                one origin.
               </li>
             </ul>
           </div>
@@ -643,7 +740,7 @@
             <p class="sub">Boundaries</p>
             <ul>
               <li>A passing local test is evidence about the local model, not proof of platform behaviour.</li>
-              <li>Browser tests need Edge or Chrome on the machine or runner.</li>
+              <li>Browser tests need Edge, Chrome or Chromium on the machine, runner or container.</li>
               <li>Neither tool grants an agent permission to change live data or deploy.</li>
             </ul>
           </div>
@@ -651,6 +748,54 @@
             <a href="guide.html#tests">Guide: write a repeatable test →</a
             ><a href="guide.html#agents">Guide: work with a coding agent →</a
             ><a href="https://github.com/maksii/paqvilo/blob/main/docs/public-api.md">Public API ↗</a>
+          </p>
+        </div>
+      </section>
+
+      <section class="cap" id="docker" aria-labelledby="docker-title">
+        <div class="cap-head">
+          <h2 id="docker-title">Docker images and several runtimes</h2>
+          <p>Run Mirage without installing Node, and tell side-by-side runtimes apart.</p>
+          <span class="mode m-local">Runs locally</span>
+        </div>
+        <div class="cap-body">
+          <div>
+            <p class="sub">You can</p>
+            <ul>
+              <li>
+                Run <code>ghcr.io/maksii/paqvilo</code> (amd64 and arm64) with Node, Git, the toolkit and a headless
+                Chromium; <code>-slim</code> has no browser and <code>-msedge</code> adds Edge.
+              </li>
+              <li>
+                Serve the demo, or your project and exports mounted from <code>docker/compose.example.yml</code>, to
+                your own browser through ports published on <code>127.0.0.1</code>.
+              </li>
+              <li>
+                Ask any Mirage address which one it is: <code>GET /.well-known/paqvilo</code> and
+                <code>paqvilo mirage whoami</code> name the version, the instance (<code>PAQVILO_MIRAGE_NAME</code>),
+                the site, its Git branch and commit, and the host or container.
+              </li>
+            </ul>
+          </div>
+          <div class="no">
+            <p class="sub">Boundaries</p>
+            <ul>
+              <li>
+                <code>lense dev</code> needs a visible signed-in browser and runs on the host; offline Lense commands
+                work in the container.
+              </li>
+              <li>Mirage still binds and answers loopback only; the container relays IPv4 <code>127.0.0.1</code>.</li>
+              <li>
+                The <code>-msedge</code> image is amd64 only, because Microsoft publishes no Edge for Linux arm64.
+              </li>
+            </ul>
+          </div>
+          <p class="cap-links">
+            <a href="guide.html#docker">Guide: run in Docker →</a
+            ><a href="https://github.com/maksii/paqvilo/blob/main/docs/docker.md">Docker guide ↗</a
+            ><a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/runtime-identity.md"
+              >Runtime identity ↗</a
+            >
           </p>
         </div>
       </section>
@@ -727,9 +872,9 @@
             Dataverse actions use local data; for the rest you supply a provider or a mock.
           </li>
           <li>
-            <strong>Windows, macOS and Linux.</strong> The toolkit needs Node.js 26.13.1 or later in the 26.x line and
-            Edge or Chrome. Original .NET Framework plug-in assemblies load on Windows x64, or on macOS and Linux with
-            the .NET 10 SDK or later.
+            <strong>Windows, macOS, Linux or Docker.</strong> The toolkit needs Node.js 26.13.1 or later in the 26.x
+            line (older versions stop with the required version) and Edge or Chrome, or the Docker image. Original .NET
+            Framework plug-in assemblies load on Windows x64, or on macOS and Linux with the .NET 10 SDK or later.
           </li>
           <li>
             <strong>Deployment and licensing are unchanged.</strong> Mirage and Lense do not deploy or host production

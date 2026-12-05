@@ -58,9 +58,9 @@ npx --no-install paqvilo mirage demo
 The demo needs no Power Pages account. It copies an editable sample portal into `paqvilo-example/`, loads invented
 records and opens a development browser on a free local port: native forms and lists, a Power Pages Web API workspace,
 PCF field components, plug-in steps and a cloud flow. Edit a portal source under `paqvilo-example/` and the page
-follows. Press **Alt+Shift+P** (**Option+Shift+P** on macOS) for Inspect and persona controls; close the browser or press **Ctrl+C** to stop. The
-[demo walkthrough](https://github.com/maksii/paqvilo/blob/main/docs/demo.md) covers what to try and the VS Code
-(`--scaffold`) workflow.
+follows. Press **Alt+Shift+P** (**Option+Shift+P** on macOS) for Inspect and persona controls; close the browser or
+press **Ctrl+C** to stop. The [demo walkthrough](https://github.com/maksii/paqvilo/blob/main/docs/demo.md) covers what
+to try and the VS Code (`--scaffold`) workflow.
 
 With Docker only, run the same demo from the published image (amd64 and arm64) and open <http://127.0.0.1:8787/>.
 [Docker](https://github.com/maksii/paqvilo/blob/main/docs/docker.md) covers your own project with a compose file, the
@@ -74,7 +74,7 @@ docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
 ## Use your own site
 
 ```sh
-npx paqvilo@^0.9.8 init ./my-portals   # empty project; installs nothing
+npx paqvilo@^0.9.9 init ./my-portals   # empty project; installs nothing
 cd my-portals
 npm run setup        # install the toolkit and check the browser
 npm run configure    # point the project at your export in the local /_setup/ workspace

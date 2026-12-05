@@ -7,8 +7,7 @@ you are writing, before it touches an environment.
 **Status:** Mirage answers the requests PPTB sends for its tools, but PPTB (checked at `desktop-app` `f59cbca`) accepts
 only hosted organization URLs. It always connects to port 443, signs in only through `login.microsoftonline.com` and
 sends no PKCE in interactive sign-in. Until PPTB accepts a loopback organization URL and takes its token authority from
-it, a Mirage connection cannot be added. The required PPTB changes, with files and checks, are in the
-[findings](../../docs/design/power-platform-toolbox-findings.md).
+it, a Mirage connection cannot be added.
 
 ## What a tool can rely on
 
@@ -80,7 +79,7 @@ with `--runtime dataverse-api` or `model-driven`. Then read the connection value
 | Tenant id            | `tenantId` (or leave PPTB's default, `organizations`)          |
 | Client id and secret | The application's `appId` and the value of `SIM_CLIENT_SECRET` |
 
-Once PPTB has the [findings](../../docs/design/power-platform-toolbox-findings.md)' T3, it reads the token authority
+Once PPTB takes the token authority from the organization, it reads it
 from `<origin>/<tenantId>/v2.0/.well-known/openid-configuration`. Nothing needs to be trusted: the http listener serves
 the API, the token endpoints and the account picker.
 

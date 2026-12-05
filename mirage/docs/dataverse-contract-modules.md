@@ -66,22 +66,22 @@ the non-resolving Solution XML reader and runs it on read; nothing is evaluated 
 | `AddDays`, `AddHours`, `AddWeeks`, `AddMonths`, `AddYears` and their `Subtract` forms (amount, date); `DiffInDays` to `DiffInYears` (from, to); `Now`                                 | Date arithmetic in UTC; every `DiffIn` function counts the UTC unit boundaries between the two times, to minus from  |
 | `TrimLeft`, `TrimRight` (text, count)                                                                                                                                                 | The text without that many characters at that end; a null text reads as empty text                                   |
 
-Hosted runs (2026-11-26) replay as the `dataverse-calculated` parity cases: every captured value of eleven designer
+Hosted observations replay as the `dataverse-calculated` parity cases: every captured value of eleven designer
 columns, a direct write ignored with 204, and `$filter` and `$orderby` on a calculated column. Columns saved by the
-classic calculated-field designer itself (2026-11-27, suite `designer-dc2`) add every `Add`/`Subtract` and `DiffIn`
+classic calculated-field designer itself add every `Add`/`Subtract` and `DiffIn`
 function, `TrimLeft`, `TrimRight`, `Concat` with a null, a Yes/No column (the designer writes its value as `"1"`/`"0"`),
 And/Or, column-to-column and text conditions and ELSE IF chains: a `DiffIn` function counts unit boundaries (23:30 to
 00:29 is one hour, one day and one year; weeks start on Sunday), and a text condition on a null column does not hold.
-`Now` stays uncaptured.
+`Now` was not observed.
 
 **Definition.** Creating a calculated column through `EntityDefinitions(...)/Attributes` refuses designer XAML in which
 an arithmetic, date or text function reads a `CreateCrmType` literal directly, with 400 `0x80060424` "The \<column\>
-field has an invalid XAML formula definition."; the designer wraps every literal in `SelectFirstNonNull` (hosted
-creates, 2026-11-26). Other definitions are accepted.
+field has an invalid XAML formula definition."; the designer wraps every literal in `SelectFirstNonNull`, as
+hosted creates show. Other definitions are accepted.
 
 **Stored text.** A column loaded from a Solution serves its `Formulas` file unchanged as `FormulaDefinition`: the
-exported text with its line ends and indentation and without an XML declaration, as an imported column reads (hosted
-import round trip, 2026-11-26).
+exported text with its line ends and indentation and without an XML declaration, as an imported column reads on a
+hosted environment.
 
 **Subset grammar.** Mirage also reads its own `FormulaDefinition` grammar, which uses XML elements. Element names are case-insensitive and namespace prefixes
 are ignored. The root element is either an optional `<Formula>` wrapper around exactly one expression, or the expression
@@ -101,7 +101,7 @@ itself.
 Arithmetic is exact decimal arithmetic.
 
 **Writes.** A create, update or upsert that includes a calculated column succeeds and ignores the value, as the
-Dataverse Web API and the portal `/_api` do (captured 2026-11-23): nothing is stored for the column, reads compute it,
+Dataverse Web API and the portal `/_api` do: nothing is stored for the column, reads compute it,
 and an update that carries only calculated columns changes no stored column while `modifiedon` and `versionnumber`
 advance, as for an empty update. `CALCULATED_WRITE_IGNORED` is reported once per column so the ignored value is
 visible locally.
@@ -334,12 +334,12 @@ answers it.
 **Delete.** A delete applies each relationship's Delete value (`mirage/lib/data.mjs`): `Cascade` deletes the children,
 `RemoveLink` clears their lookup and `Restrict` refuses the delete while one exists, with 405 `0x80040227` naming the
 deleted table and id, the first restricting row and the relationship, as the platform words it. The intersect rows of
-many-to-many relationships go with the row; the rows on the other side stay. Hosted runs (2026-11-26) of an Assign and
+many-to-many relationships go with the row; the rows on the other side stay. Hosted observations of an Assign and
 a delete over parental, referential, restrict and custom relationships replay as the `dataverse-cascade` parity cases.
 
 **One parent.** A relationship whose Assign, Delete, Reparent, Share or Unshare cascades is parental. Creating a second
 parental relationship from a table through `RelationshipDefinitions` is refused with 400 `0x80047007` naming the
-existing parent table (hosted probe, 2026-11-26); the lookups of one polymorphic or customer column may each be
+existing parent table, as on a hosted environment; the lookups of one polymorphic or customer column may each be
 parental.
 
 **Share, Unshare, Reparent, Merge** (Microsoft Learn "Configure table relationship cascading behavior"). A share of a
@@ -372,8 +372,8 @@ scheduler it is listed under `contractOperations`.
 
 **Behaviour.** A rollup column is a column whose metadata says SourceType 2. Its FormulaDefinition is the designer's
 exported XAML or an aggregate FetchXML (one child `<entity>`, one aggregate `<attribute>`, and a `<filter>` whose
-condition with `value="{id}"` names the child column that holds the parent id). The behaviour below follows two hosted
-runs of thirteen designer rollups (replay cases `dataverse-rollup/designer-f6`) and two runs of rollups saved by the
+condition with `value="{id}"` names the child column that holds the parent id). The behaviour below follows hosted
+observations of thirteen designer rollups (replay cases `dataverse-rollup/designer-f6`) and of rollups saved by the
 classic rollup designer itself (`dataverse-rollup/designer-dc2`):
 
 - **Definition.** Creating a rollup column through the metadata API whose designer Aggregate names an operator other
@@ -629,8 +629,8 @@ intersect table of a many-to-many Parent relationship, and an identity relations
 Tables a read only joins, expands or checks permissions through are read whole (`retrieveMultiple` with `select`,
 `filter`, `orderby` and `top` all `null`), so their predicates see every row. A collection read of the virtual table
 itself (Liquid `{% fetchxml %}`, the portal Web API's `fetchXml` and OData collection reads) instead
-passes the portal's translated query, as a hosted site passes it to a data provider plug-in (hosted session F1,
-recorded as the `portal-dataverse-query/hosted-f1-virtual` replay cases): `retrieveMultiple({ select, filter, orderby,
+passes the portal's translated query, as a hosted site passes it to a data provider plug-in (recorded as the
+`portal-dataverse-query/hosted-f1-virtual` replay cases): `retrieveMultiple({ select, filter, orderby,
 top, query }, ctx)` with the OData text as before and `query`, the QueryExpression (Mirage's SDK JSON shape: the
 authored columns followed by the primary key, one authored filter as the criteria and several as nested filters, the
 authored orders, no `topCount` and a `pageInfo` of page 1 with the authored `count`, `$top` or 5,000), or `null` when

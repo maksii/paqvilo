@@ -163,7 +163,7 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   record's grant is still checked before stage 40. A row-scope denial also revokes the request's independent PreValidation SDK writes. Scoped
   denials report permission name, scope and relationship. On Create and Update the Append/AppendTo check covers the
   lookups the request sends: a lookup that only a server-side step sets or changes is not checked against the
-  visitor's table permissions, as natively (captured 2026-11-23 for Create and Update: the portal checks the request
+  visitor's table permissions, as natively (observed for Create and Update: the portal checks the request
   before Dataverse runs the pipeline; the same lookup sent by the client is refused with 403 `90040106`).
 - **Transactions.** Top-level PreValidation runs outside the transaction (`IsInTransaction` false), and its SDK writes
   commit independently and survive a later rejection. Nested PreValidation and stages 20 and 40 join the caller's
