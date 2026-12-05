@@ -20,6 +20,19 @@ const SIGN_IN = `<div class='modal fade' id='SignInModal' tabindex='-1' role='di
     <div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button><h4 class="modal-title">Sign in</h4></div>
     <div class='modal-body'><form action="/Account/Login/ExternalLogin" method="post" class="welcome-signin"><button id="modal-signin-button" name="provider" type="submit">Sign in with work account</button></form></div>
   </div></div></div>`;
+// The platform Bootstrap bundle of a Bootstrap 5 site, and a Bootstrap 5 bundle an authored template loads itself.
+const PLATFORM_BOOTSTRAP5 = '/resource/powerappsportal/dist/bootstrap.BootstrapV5.bundle-0.js';
+const AUTHORED_BOOTSTRAP5 = '/cdn/bootstrap@5.2.0/dist/js/bootstrap.bundle.min.js';
+// The jQuery interface of a Bootstrap 5 build: it replaces the plugins and binds only data-bs-* itself.
+const AUTHORED_BOOTSTRAP5_BODY = `window.replaced = [];
+for (const name of ['modal', 'tab', 'collapse', 'dropdown']) {
+  const plugin = function (config) {
+    window.replaced.push(name + ':' + (typeof config === 'string' ? config : typeof config));
+    return this;
+  };
+  plugin.Constructor = { VERSION: '5.2.0' };
+  window.jQuery.fn[name] = plugin;
+}`;
 const PAGES = {
   '/modal': `<!doctype html><html lang="en"><head><title>Modal</title></head><body>
 <header><button type="button" id="nav-btn-signIn">Sign in</button><a href="#" id="toggleSignIn" data-toggle="modal" data-target="#SignInModal">Sign in (data API)</a></header>
@@ -86,6 +99,17 @@ $('#nav-btn-signIn').on('click', function () {
 <script src="/jquery.js"></script><script src="/compat.js"></script>
 <script>window.events = []; $(document).on('shown.bs.tab shown.bs.collapse hidden.bs.collapse', function (e) { window.events.push(e.type + '.' + e.namespace + ':' + e.target.id); });</script>
 </body></html>`,
+  // A Bootstrap 5 site page: the adapter is the local equivalent of the platform's BootstrapV5 bundle.
+  '/triggered-v5-site': `<!doctype html><html lang="en"><head><title>Triggered on a Bootstrap 5 site</title></head><body>
+<ul class="nav nav-tabs"><li class="nav-item"><a href="#v1" id="v1Tab" class="nav-link active" data-bs-toggle="tab">V1</a></li><li class="nav-item"><a href="#v2" id="v2Tab" class="nav-link" data-bs-toggle="tab">V2</a></li><li class="nav-item"><a href="#v3" id="v3Tab" class="nav-link" data-toggle="tab">V3</a></li><li class="nav-item"><a href="#v4" id="v4Tab" class="nav-link" data-toggle="pill">V4</a></li></ul>
+<div class="tab-content"><div class="tab-pane active" id="v1">One</div><div class="tab-pane" id="v2">Two</div><div class="tab-pane" id="v3">Three</div><div class="tab-pane" id="v4">Four</div></div>
+<button type="button" id="w5Button" data-bs-toggle="collapse" data-bs-target="#w5">Five</button><div id="w5" class="collapse">W5</div>
+<button type="button" id="w3Button" data-toggle="collapse" data-target="#w3">Three</button><div id="w3" class="collapse">W3</div>
+<a href="#w3" id="w3Link" data-toggle="collapse">Three link</a>
+<style>.collapse:not(.in):not(.show), .tab-pane:not(.active) { display: none; }</style>
+<script src="/jquery.js"></script><script src="${PLATFORM_BOOTSTRAP5}"></script>
+<script>window.events = []; $(document).on('show.bs.tab shown.bs.tab show.bs.collapse shown.bs.collapse', function (e) { window.events.push(e.type + '.' + e.namespace + ':' + e.target.id); });</script>
+</body></html>`,
 };
 
 async function open(t) {
@@ -96,9 +120,13 @@ async function open(t) {
       res.setHeader('content-type', 'text/html');
       return res.end(PAGES[req.url]);
     }
-    if (req.url === '/jquery.js' || req.url === '/compat.js') {
+    if (req.url === '/jquery.js' || req.url === '/compat.js' || req.url === PLATFORM_BOOTSTRAP5) {
       res.setHeader('content-type', 'text/javascript');
       return res.end(req.url === '/jquery.js' ? jquery : compat);
+    }
+    if (req.url === AUTHORED_BOOTSTRAP5) {
+      res.setHeader('content-type', 'text/javascript');
+      return res.end(AUTHORED_BOOTSTRAP5_BODY);
     }
     res.statusCode = 404;
     res.end();
@@ -448,7 +476,7 @@ test('collapse, dropdown, tab, popover and alert calls follow Bootstrap 3.4.1 de
   assert.deepEqual(errors, []);
 });
 
-// @test-kind observation: Bootstrap 3.4.1 binds its data API with $(document).on('click.bs.<plugin>.data-api', selector, ...); the hosted capture (2026-12-05, jQuery 3.6.2 + Bootstrap 3.4.1) showed $('#li_B>a').click() activating the tab and firing shown.bs.tab, although jQuery skips a link's native click
+// @test-kind observation: Bootstrap 3.4.1 binds its data API with $(document).on('click.bs.<plugin>.data-api', selector, ...); the hosted capture (2026-12-05, jQuery 3.6.2 + Bootstrap 3.4.1) showed $('#li_B>a').click() activating the tab and firing shown.bs.tab, although jQuery skips a link's native click. That capture is a Bootstrap 3 site page (platform Bootstrap 3 bundle); a Bootstrap 5 site page is the case below
 test('jQuery-triggered and native clicks on data API toggles act exactly once', async (t) => {
   const { page, errors, origin } = await open(t);
   await page.goto(`${origin}/triggered`);
@@ -601,22 +629,47 @@ test('Bootstrap 5 data-bs-* toggles act only on native clicks: a jQuery-triggere
   assert.deepEqual(errors, []);
 });
 
-// @test-kind observation: Bootstrap 3.4.1 data API handlers call their closure-captured Plugin (modal.js, tab.js, collapse.js data-api blocks), so a Bootstrap 5 jQuery interface loaded later (which replaces $.fn.<plugin> and ignores data-toggle) leaves data-toggle markup working; a hosted capture showed a data-toggle modal opening with Bootstrap 5.2.0 loaded after the platform Bootstrap 3
+// @test-kind observation: hosted capture 2026-12-05 of a Bootstrap 5 site page (platform BootstrapV5 bundles, Bootstrap 5.2.2, jQuery 3.6.2): a data-toggle tab link stayed inactive and fired no show/shown.bs.tab for $(link).click() and for a native click, a data-toggle collapse button stayed closed and fired nothing for $(button).click(); beside them a data-bs-toggle tab link switched on a native click only and a data-bs-toggle collapse button opened on $(button).click(). The data-toggle pill and the collapse link are the same Bootstrap 5 selectors and were not captured separately
+test('on a Bootstrap 5 site page data-toggle tabs and collapses are inert and data-bs-toggle works', async (t) => {
+  const { page, errors, origin } = await open(t);
+  await page.goto(`${origin}/triggered-v5-site`);
+  const take = () => page.evaluate(() => window.events.splice(0));
+  const trigger = (selector) => page.evaluate((value) => window.jQuery(value).click(), selector);
+  const state = () =>
+    page.evaluate(() => ({
+      pane: [...document.querySelectorAll('.tab-pane.active')].map((pane) => pane.id).join(','),
+      w3: /(?:^| )(?:in|show)(?: |$)/.test(document.getElementById('w3').className),
+    }));
+  // Bootstrap 3 markup: jQuery-triggered and native clicks do nothing.
+  for (const selector of ['#v3Tab', '#v4Tab', '#w3Button', '#w3Link']) {
+    await trigger(selector);
+    await page.evaluate((value) => document.querySelector(value).click(), selector);
+  }
+  assert.deepEqual(await state(), { pane: 'v1', w3: false });
+  assert.deepEqual(await take(), []);
+  // Bootstrap 5 markup: a triggered link does nothing, a native click switches; a triggered button opens.
+  await trigger('#v2Tab');
+  assert.deepEqual(await state(), { pane: 'v1', w3: false });
+  await page.locator('#v2Tab').click();
+  assert.equal(await page.locator('#v2').isVisible(), true);
+  await trigger('#w5Button');
+  assert.equal(await page.locator('#w5').isVisible(), true);
+  assert.deepEqual(await take(), [
+    'show.bs.tab:v2Tab',
+    'shown.bs.tab:v2Tab',
+    'show.bs.collapse:w5',
+    'shown.bs.collapse:w5',
+  ]);
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind observation: Bootstrap 3.4.1 data API handlers call their closure-captured Plugin (modal.js, tab.js, collapse.js data-api blocks), so a Bootstrap 5 jQuery interface loaded later (which replaces $.fn.<plugin> and ignores data-toggle) leaves data-toggle markup working; a hosted capture showed a data-toggle modal opening with Bootstrap 5.2.0 loaded after the platform Bootstrap 3. That is a Bootstrap 3 site page whose own template loads a Bootstrap 5 bundle: the platform Bootstrap 3 data API is still on the page, so data-toggle keeps working there
 test('data-toggle markup keeps the Bootstrap 3 plugins after a later Bootstrap 5 jQuery interface replaces them', async (t) => {
   const { page, errors, origin } = await open(t);
   await page.goto(`${origin}/triggered`);
-  await page.evaluate(() => {
-    // A later Bootstrap 5 build: its jQuery interface replaces the plugins and binds only data-bs-* itself.
-    window.replaced = [];
-    for (const name of ['modal', 'tab', 'collapse', 'dropdown']) {
-      const plugin = function (config) {
-        window.replaced.push(name + ':' + (typeof config === 'string' ? config : typeof config));
-        return this;
-      };
-      plugin.Constructor = { VERSION: '5.2.0' };
-      window.jQuery.fn[name] = plugin;
-    }
-  });
+  // A later Bootstrap 5 build, loaded by the page itself (not a platform BootstrapV5 bundle).
+  await page.addScriptTag({ url: AUTHORED_BOOTSTRAP5 });
+  assert.equal(await page.evaluate(() => window.jQuery.fn.tab.Constructor.VERSION), '5.2.0');
   // Native click on a data-toggle button (a script's element.click()) and a jQuery-triggered link.
   await page.evaluate(() => document.getElementById('m2Button').click());
   assert.equal(await page.locator('#m2').isVisible(), true);

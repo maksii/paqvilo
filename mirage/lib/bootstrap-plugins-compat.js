@@ -662,10 +662,16 @@
     if (instance(element, 'modal')) own($, 'modal', element, 'toggle', toggle);
     else own($, 'modal', element, dataOptions(toggle, ['backdrop', 'keyboard', 'show']), toggle);
   }
+  // A page of a Bootstrap 5 site loads the platform's BootstrapV5 bundles and no Bootstrap 3 data API: data-toggle tabs,
+  // pills and collapses are inert there for native and jQuery-triggered clicks alike (hosted capture, Bootstrap 5.2.2).
+  // A Bootstrap 3 site page keeps the Bootstrap 3 data API, also when its own template loads a Bootstrap 5 bundle.
+  const V5_INERT_TOGGLES = new Set(['tab', 'pill', 'collapse']);
+  const platformBootstrap5 = () => Boolean(document.querySelector('script[src*=".BootstrapV5."]'));
   function handleToggleCompatibilityClick(click, source, $) {
     const toggle = source.closest('[data-toggle],[data-bs-toggle]');
     if (!toggle) return;
     const kind = toggle.getAttribute('data-toggle') || toggle.getAttribute('data-bs-toggle'); // NOSONAR: actual attributes exclude inherited dataset values
+    if (toggle.hasAttribute('data-toggle') && V5_INERT_TOGGLES.has(kind) && platformBootstrap5()) return; // NOSONAR: actual attributes exclude inherited dataset values
     if (!local({ tab: 'tab', pill: 'tab', list: 'tab', collapse: 'collapse', modal: 'modal' }[kind], toggle)) return;
     if (['tab', 'pill', 'list'].includes(kind)) {
       handleTabCompatibilityClick(click, toggle, $);
