@@ -186,19 +186,24 @@ async function createLock(name, owner, io) {
   } catch (error) {
     if (error.code === 'EEXIST') return null;
     if (!LINK_UNSUPPORTED.has(error.code)) throw error;
-    try {
-      await io.writeFile(name, text, { flag: 'wx', mode: 0o600 });
-    } catch (error_) {
-      if (error_.code === 'EEXIST') return null;
-      // The staged record was just written in this directory, so it takes new files: the name is still held by a
-      // lock file that another process is deleting.
-      if (error_.code === 'EPERM') return { pending: error_ };
-      throw error_;
-    }
+    return await writeLockFile(name, text, io);
   } finally {
     await io.rm(staged, { force: true });
   }
   return text;
+}
+/** Writes the lock where links are not supported: `text` once it is written, otherwise as `createLock` answers. */
+async function writeLockFile(name, text, io) {
+  try {
+    await io.writeFile(name, text, { flag: 'wx', mode: 0o600 });
+    return text;
+  } catch (error) {
+    if (error.code === 'EEXIST') return null;
+    // The staged record was just written in this directory, so it takes new files: the name is still held by a lock
+    // file that another process is deleting.
+    if (error.code === 'EPERM') return { pending: error };
+    throw error;
+  }
 }
 
 async function readOptional(readText, file) {
