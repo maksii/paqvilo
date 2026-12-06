@@ -169,6 +169,21 @@ test('marked project code that never returns is named on standard error and the 
   assert.equal(stderr, stalledMessage('plug-in step Invented validation (00000000-0000-4000-8000-000000000001)', 200));
 });
 
+test('marked project code that never returns ends a process that listens for SIGTERM, and is named once', async (t) => {
+  // A served runtime shuts down on SIGTERM (lib/runtime-shutdown.mjs); its listener needs the blocked main thread.
+  const { code, signal, stderr, stdout } = await inProcess(
+    t,
+    `process.once('SIGTERM', () => console.log('shutdown listener ran'));
+     watch.watchProjectCode({ limitMs: 200, intervalMs: 5 });
+     console.log('entered');
+     watch.projectCode('plug-in step Invented validation (00000000-0000-4000-8000-000000000001)', () => { for (;;) {} });
+     console.log('returned');`,
+  );
+  assert.equal(stdout, 'entered\n', 'the endless section never returned');
+  assert.ok(code !== 0 || signal, `the process was ended (code ${code}, signal ${signal})`);
+  assert.equal(stderr, stalledMessage('plug-in step Invented validation (00000000-0000-4000-8000-000000000001)', 200));
+});
+
 test('a wait the runtime makes by design inside project code is not counted against that code', async (t) => {
   const { code, stderr, stdout } = await inProcess(
     t,

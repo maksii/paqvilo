@@ -9,14 +9,18 @@ const ACTIVE = 0;
 const WAITING = 1;
 const LENGTH = 2;
 
-setInterval(() => {
+const watch = setInterval(() => {
   if (!Atomics.load(flags, ACTIVE) || Atomics.load(flags, WAITING)) return;
   if (Date.now() - started[0] < limitMs) return;
+  // Once: the process can outlive this tick while the signal is delivered.
+  clearInterval(watch);
   const name = new TextDecoder().decode(label.slice(0, Atomics.load(flags, LENGTH)));
   try {
     fs.writeSync(2, stalledMessage(name, limitMs));
   } catch {
     /* Standard error may be closed; the process still ends. */
   }
-  process.kill(pid);
+  // SIGKILL: a served runtime listens for SIGTERM to shut down, and that listener runs on the blocked main thread, so
+  // SIGTERM would never end it. (Windows ends the process for either signal.)
+  process.kill(pid, 'SIGKILL');
 }, intervalMs);
