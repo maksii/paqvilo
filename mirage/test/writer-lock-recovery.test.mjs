@@ -328,3 +328,74 @@ test('starters racing to reclaim one stale lock: exactly one reclaims it and tak
   for (const starter of starters) starter.child.send('exit');
   await Promise.all(starters.map((starter) => starter.exited));
 });
+
+/** Windows' answer to a name whose file another process is deleting ("delete pending"). */
+const deletePending = (call, name) =>
+  Object.assign(new Error(`EPERM: operation not permitted, ${call} '${name}'`), { code: 'EPERM', syscall: call });
+
+test('a lock name still held by a lock file being deleted is taken once the deletion ends', async (t) => {
+  const file = path.join(await directory(t), 'data.json');
+  const name = `${file}.lock`;
+  // Another starter has just released this lock: its name refuses links and new files until the deletion ends.
+  let held = 3;
+  const io = {
+    ...fs,
+    link: async (from, to) => {
+      if (to === name && held > 0) throw deletePending('link', to);
+      return fs.link(from, to);
+    },
+    writeFile: async (target, ...rest) => {
+      if (target === name && held-- > 0) throw deletePending('open', target);
+      return fs.writeFile(target, ...rest);
+    },
+  };
+  const taken = await takeWriterLock(file, { io });
+  assert.equal(taken.busy, undefined);
+  assert.equal(held, 0, 'the take waited until the name was free');
+  assert.equal(await fs.readFile(name, 'utf8'), taken.text);
+  await releaseWriterLock(file, taken);
+  assert.deepEqual(await fs.readdir(path.dirname(file)), []);
+});
+
+test('a lock read while its owner deletes it is taken once the deletion ends', async (t) => {
+  const file = path.join(await directory(t), 'data.json');
+  const name = `${file}.lock`;
+  await fs.writeFile(name, 'the lock of another starter, released now');
+  let reads = 0;
+  const io = {
+    ...fs,
+    readFile: async (target, ...rest) => {
+      if (target === name && reads++ === 0) {
+        // The owner's deletion starts while this starter reads: the read is refused until it ends.
+        await fs.unlink(name);
+        throw deletePending('open', target);
+      }
+      return fs.readFile(target, ...rest);
+    },
+  };
+  const taken = await takeWriterLock(file, { io });
+  assert.equal(taken.busy, undefined);
+  assert.equal(await fs.readFile(name, 'utf8'), taken.text);
+  await releaseWriterLock(file, taken);
+});
+
+test('a lock name that stays refused is reported with its error instead of waited for without end', async (t) => {
+  const file = path.join(await directory(t), 'data.json');
+  const name = `${file}.lock`;
+  let refusals = 0;
+  const io = {
+    ...fs,
+    link: async (_from, to) => {
+      throw deletePending('link', to);
+    },
+    writeFile: async (target, ...rest) => {
+      if (target !== name) return fs.writeFile(target, ...rest);
+      refusals++;
+      throw deletePending('open', target);
+    },
+  };
+  await assert.rejects(takeWriterLock(file, { io }), { code: 'EPERM' });
+  assert.equal(refusals, 100, 'every attempt was refused before the error was reported');
+  // Nothing was left beside the data file: no lock and no staged record.
+  assert.deepEqual(await fs.readdir(path.dirname(file)), []);
+});

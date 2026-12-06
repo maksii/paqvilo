@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { randomUUID, createHash } from 'node:crypto';
@@ -143,6 +144,13 @@ async function ownerEnded(record) {
   return ticks !== null && ticks !== record.ticks;
 }
 const readLockText = (io, read) => read ?? ((name) => io.readFile(name, 'utf8'));
+/*
+ * Windows keeps the name of a file that another process deleted until the file's last handle closes ("delete
+ * pending"); opening, reading or linking that name answers EPERM meanwhile. A lock or reclaim guard that another
+ * starter released a moment ago is in that state, so EPERM on a lock name means "held a moment longer": the take is
+ * retried with capped exponential backoff (at most 100 ms a wait), and a hold that outlasts the attempts is reported.
+ */
+const DELETE_PENDING_ATTEMPTS = 100;
 async function removedFile(file, io) {
   try {
     await io.unlink(file);
@@ -182,6 +190,9 @@ async function createLock(name, owner, io) {
       await io.writeFile(name, text, { flag: 'wx', mode: 0o600 });
     } catch (error_) {
       if (error_.code === 'EEXIST') return null;
+      // The staged record was just written in this directory, so it takes new files: the name is still held by a
+      // lock file that another process is deleting.
+      if (error_.code === 'EPERM') return { pending: error_ };
       throw error_;
     }
   } finally {
@@ -225,14 +236,22 @@ async function discardLeftovers(file, nonce, journalOwner, io) {
 
 /**
  * Judges `<file>.lock` and reclaims it when its owner has ended (and `reclaim` allows it). Returns `{ free }` (no
- * lock), `{ changed }` (another lock replaced it meanwhile), `{ reclaimed }` (the diagnostic, also passed to
+ * lock), `{ changed }` (another lock replaced it meanwhile), `{ pending: error }` (the lock is being deleted; see
+ * DELETE_PENDING_ATTEMPTS), `{ reclaimed }` (the diagnostic, also passed to
  * `onReclaim`) or `{ busy: { kind, lock, record } }` with kind `live`, `reclaiming`, `foreign`, `unidentified` or
  * `ended` (stale, but not reclaimable here). `journalOwner` accepts an older toolkit's lock naming that owner.
  */
 async function reclaimWriterLock(file, { io = fs, read, onReclaim, reclaim = true, journalOwner } = {}) {
   const name = `${file}.lock`,
     readText = readLockText(io, read);
-  const text = await readOptional(readText, name);
+  let text;
+  try {
+    text = await readOptional(readText, name);
+  } catch (error) {
+    // The lock is being deleted by its owner or a reclaimer: see DELETE_PENDING_ATTEMPTS.
+    if (error.code === 'EPERM') return { pending: error };
+    throw error;
+  }
   if (text === null) return { free: true };
   const { record, busy } = await judgeLock(name, text, journalOwner);
   if (busy) return { busy };
@@ -312,10 +331,15 @@ export async function takeWriterLock(file, { owner = newLockOwner(), io = fs, re
   const name = `${file}.lock`;
   hold(owner);
   try {
-    for (;;) {
-      const text = await createLock(name, owner, io);
-      if (text) return { owner, text };
-      const found = await reclaimWriterLock(file, { io, read, onReclaim, reclaim });
+    for (let pending = 0; ;) {
+      const created = await createLock(name, owner, io);
+      if (typeof created === 'string') return { owner, text: created };
+      const found = created ?? (await reclaimWriterLock(file, { io, read, onReclaim, reclaim }));
+      if (found.pending) {
+        if (++pending >= DELETE_PENDING_ATTEMPTS) throw found.pending;
+        await delay(Math.min(2 ** Math.min(pending, 7), 100));
+        continue;
+      }
       if (found.busy) {
         drop(owner);
         return found;
@@ -484,7 +508,7 @@ async function durableWrite(file, value, io) {
   }
   for (const file of judged) {
     const found = await reclaimWriterLock(file, { io, read, onReclaim, journalOwner: journal.lockOwner });
-    if (found.busy || found.changed)
+    if (found.busy || found.changed || found.pending)
       throw failure('A pack lock changed before recovery.', 'PersistenceRecoveryRequired');
   }
 }
