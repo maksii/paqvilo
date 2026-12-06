@@ -3,11 +3,12 @@ import { renderInspectionEvidence } from './inspection-evidence-ui.mjs';
 import { lenseUiKit } from './ui-kit.mjs';
 import { observePortalNode } from './portal-node-observation.mjs';
 import { definitionQuery } from './definition-query.mjs';
+import { chooseXrayReport } from './xray-report-choice.mjs';
 
 // All embedded source is owned code; page data is passed as a separate argument.
 /* NOSONAR: intentional local script execution or generated handler */ export const xrayUi = new Function(
   'data',
-  `const {resolveInspectionEvidence}=(${inspectionEvidenceRuntime.toString()})(); const renderInspectionEvidence=(${renderInspectionEvidence.toString()}); const lenseUiKit=(${lenseUiKit.toString()}); const observePortalNode=(${observePortalNode.toString()}); const definitionQuery=(${definitionQuery.toString()}); return (${xrayBrowserImpl.toString()})(data);`,
+  `const {resolveInspectionEvidence}=(${inspectionEvidenceRuntime.toString()})(); const renderInspectionEvidence=(${renderInspectionEvidence.toString()}); const lenseUiKit=(${lenseUiKit.toString()}); const observePortalNode=(${observePortalNode.toString()}); const definitionQuery=(${definitionQuery.toString()}); const chooseXrayReport=(${chooseXrayReport.toString()}); return (${xrayBrowserImpl.toString()})(data);`,
 );
 
 // Self-contained browser function, like panelUi. Never reads page text or input values.
@@ -305,6 +306,8 @@ function xrayBrowserImpl(data) {
   };
   let d = data,
     report = null,
+    // The report a caller gave through setReport, with the inspection version it was read at.
+    givenReport = null,
     enabled = false,
     interacting = false,
     ctrlTap = false,
@@ -4389,11 +4392,14 @@ function xrayBrowserImpl(data) {
     identify,
     coverage,
     // The inspection report of this page, for a caller that asks for coverage without turning X-ray on.
-    setReport(next) {
+    // `version` is the inspection version the report was read at; while the page's inspection stays at it, a panel
+    // that has no report of its own (X-ray off, so it never asked) does not take this one away.
+    setReport(next, version) {
       if (next && next !== report) {
         report = next;
         needsScan = true;
       }
+      if (next) givenReport = { report: next, version };
     },
     hasReport: () => Boolean(report),
     /** Selects sample `index` of the last coverage, when it is still on the page; false when it is gone. */
@@ -4500,13 +4506,17 @@ function xrayBrowserImpl(data) {
         lifecycle('stale', 'source-revision-changed', identity);
         renderCard(true);
       }
-      const mismatchedRevision =
-        nextReport?.sourceRevision !== undefined &&
-        String(nextReport.sourceRevision) !== getSelectionScope(selected).sourceRevision;
-      const currentReport =
-        next.inspectionError || (next.inspection ?? next.mirage)?.active === false || mismatchedRevision
-          ? null
-          : nextReport;
+      // lense/xray-report-choice.mjs: a report given through setReport stays while its inspection version is current.
+      const choice = chooseXrayReport({
+        report,
+        given: givenReport,
+        nextReport,
+        inspection: next.inspection ?? next.mirage,
+        inspectionError: next.inspectionError,
+        scopeRevision: getSelectionScope(selected).sourceRevision,
+      });
+      givenReport = choice.given;
+      const currentReport = choice.report;
       if (currentReport !== undefined && currentReport !== report) {
         report = currentReport;
         needsScan = true;

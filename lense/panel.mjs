@@ -2726,13 +2726,17 @@ export function enablePanel(context, session, opts = {}) {
     coverageFor: async (page, { limit, samples } = {}) => {
       const inspected = await actions.inspect({}, page).catch((error) => ({ ok: false, error: error.message }));
       const coverage = await page.evaluate(
-        ({ report, options }) => {
+        ({ report, version, options }) => {
           const xray = globalThis.__paqviloXrayUi ?? document.getElementById('paqvilo-xray')?.__px;
           if (typeof xray?.coverage !== 'function') return null;
-          if (report) xray.setReport?.(report);
+          if (report) xray.setReport?.(report, version);
           return xray.coverage(options);
         },
-        { report: inspected.ok ? inspected.report : null, options: { limit, samples } },
+        {
+          report: inspected.ok ? inspected.report : null,
+          version: inspected.ok ? inspected.version : undefined,
+          options: { limit, samples },
+        },
       );
       if (!coverage)
         return { available: false, reason: 'The page has no Lense panel yet: load it in the dev browser first.' };

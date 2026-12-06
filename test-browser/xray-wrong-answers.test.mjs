@@ -587,3 +587,45 @@ test("a quick-view frame's table attribute is the framed table on a local page t
   assert.deepEqual(mirage[0].enclosing, live[0].enclosing);
   assert.ok(mirage[0].enclosing.includes('exact basic-form:' + FORM_ID));
 });
+
+// @test-kind contract: a report a caller hands X-ray (panel coverageFor, the agent's coverage) is not taken away by a panel update that has no report of its own; a new inspection version or an inspection error still ends it (lab night lite9 2026-12-05: the logo lost its web-file owner after a state push)
+test('a report given through setReport stays while the inspection version is the one it was read at', async (t) => {
+  const inspection = (version) => ({ origin, token: 'invented-wrong-answers', inspection: { active: true, version } });
+  const page = await xrayPage(t, '<img id="logo" src="/Logo.svg" alt="Invented logo">', null, inspection(3));
+  const result = await page.evaluate(
+    ({ given, at, later, failed }) => {
+      const api = document.getElementById('paqvilo-xray').__px;
+      const owner = () => {
+        const found = api.identify(document.getElementById('logo'));
+        return found.evidence.owner.status === 'exact' ? found.evidence.owner.component.name : null;
+      };
+      const steps = {};
+      api.setReport(given, 3);
+      steps.given = [api.hasReport(), owner()];
+      // The panel redraws with no report of its own: X-ray is off for it, so it never asked for one.
+      api.update(at, null);
+      steps.samePush = [api.hasReport(), owner()];
+      api.update(later, null);
+      steps.newVersion = [api.hasReport(), owner()];
+      api.setReport(given, 4);
+      api.update(failed, null);
+      steps.inspectionError = [api.hasReport(), owner()];
+      return steps;
+    },
+    {
+      given: {
+        ...report(),
+        assets: [{ url: '/Logo.svg', name: 'Site Logo', id: 'a1b2c3d4-0000-4000-8000-0000000000e1' }],
+      },
+      at: inspection(3),
+      later: inspection(4),
+      failed: { ...inspection(4), inspectionError: 'invented failure' },
+    },
+  );
+  assert.deepEqual(result, {
+    given: [true, 'Site Logo'],
+    samePush: [true, 'Site Logo'],
+    newVersion: [false, null],
+    inspectionError: [false, null],
+  });
+});
