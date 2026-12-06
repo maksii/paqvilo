@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isLoopbackOrigin } from './client.mjs';
 import { matchNamedLine } from '../../mirage/lib/text-scanning.mjs';
@@ -61,9 +61,55 @@ export function runProcess(executable, args, { input = '', timeout = 120_000 } =
   });
 }
 
+/** How this computer protects a stored credential, as a connection records it and as it is shown. */
+export const credentialStore = () =>
+  process.platform === 'darwin'
+    ? { source: 'keychain', protection: 'macOS Keychain' }
+    : { source: 'dpapi', protection: 'Windows DPAPI CurrentUser' };
+
+const KEYCHAIN_ITEM = ['-s', 'Paqvilo', '-a', 'credentials'];
+const KEYCHAIN_ITEM_MISSING = 44;
+const keychain = (args, input) => runProcess('/usr/bin/security', args, { input, timeout: 60_000 });
+
+// The key of this user's credentials is in their default keychain; like DPAPI, any program they run can use it.
+async function keychainKey(create) {
+  const read = () => keychain(['find-generic-password', ...KEYCHAIN_ITEM, '-w']);
+  let found = await read();
+  if (create && found.code === KEYCHAIN_ITEM_MISSING) {
+    // On standard input, so the key is in no process's arguments. Another process may store its key first: that one counts.
+    const key = randomBytes(32).toString('base64');
+    await keychain(['-i'], `add-generic-password ${KEYCHAIN_ITEM.join(' ')} -w ${key}\n`);
+    found = await read();
+  }
+  const key = Buffer.from(found.stdout.trim(), 'base64');
+  if (found.code !== 0 || found.timedOut || key.length !== 32) throw new Error('The keychain did not return the key.');
+  return key;
+}
+
+async function protectWithKeychain(value, decrypt) {
+  try {
+    const key = await keychainKey(!decrypt);
+    if (!decrypt) {
+      const iv = randomBytes(12),
+        cipher = createCipheriv('aes-256-gcm', key, iv),
+        text = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), text]).toString('base64');
+    }
+    const bytes = Buffer.from(value, 'base64'),
+      decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12), { authTagLength: 16 });
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8');
+  } catch {
+    throw new Error('macOS Keychain credential encryption/decryption failed; no plaintext fallback.');
+  }
+}
+
 export async function protectSecret(value, decrypt = false) {
+  if (process.platform === 'darwin') return protectWithKeychain(value, decrypt);
   if (process.platform !== 'win32')
-    throw new Error('Stored credentials require Windows DPAPI. On other hosts use environment-provided credentials.');
+    throw new Error(
+      'Stored credentials require Windows DPAPI or the macOS Keychain. On other hosts use environment-provided credentials.',
+    );
   const action = decrypt ? 'Unprotect' : 'Protect';
   const script = `$ErrorActionPreference='Stop'; try { [Console]::InputEncoding=New-Object Text.UTF8Encoding($false); [Console]::OutputEncoding=New-Object Text.UTF8Encoding($false); Add-Type -AssemblyName System.Security; $v=[Console]::In.ReadToEnd(); $b=${decrypt ? '[Convert]::FromBase64String($v)' : '[Text.Encoding]::UTF8.GetBytes($v)'}; $r=[Security.Cryptography.ProtectedData]::${action}($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write(${decrypt ? '[Text.Encoding]::UTF8.GetString($r)' : '[Convert]::ToBase64String($r)'}); } catch { exit 1; }`;
   // A cold Windows PowerShell startup can exceed 15 seconds on a busy host.
@@ -163,7 +209,8 @@ export function publicConnection(
     credentialSource,
   } = connection;
   const protection = () => {
-    if (connection.protectedSecret) return 'Windows DPAPI CurrentUser';
+    if (connection.protectedSecret)
+      return credentialSource === 'keychain' ? 'macOS Keychain' : 'Windows DPAPI CurrentUser';
     if (credentialSource === 'environment') return 'environment';
     return null;
   };
@@ -405,7 +452,7 @@ export async function registerApplication(
     role,
     expiration: credentials.expiration,
     createdAt: new Date().toISOString(),
-    credentialSource: 'dpapi',
+    credentialSource: credentialStore().source,
     protectedSecret: await protect(credentials.clientSecret),
   };
   await privateJson(connectionFile, connection, true);
@@ -452,7 +499,7 @@ export async function connectExistingApplication(
     role: role ?? registration.role,
     expiration: supplied.expiration ?? null,
     createdAt: new Date().toISOString(),
-    credentialSource: 'dpapi',
+    credentialSource: credentialStore().source,
     protectedSecret: await protectSecret(secret),
     state: 'Connected',
   };

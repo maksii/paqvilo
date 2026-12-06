@@ -56,8 +56,8 @@ Content snippets supply shared home, access and native-workflow copy. Inspect co
 controls to their source files.
 
 The sample demonstrates selected scenarios. It does not include every platform control or a PCF dataset host. The
-generic runtime supports explicitly bound standard dataset controls; native list/subgrid PCF hosting, React controls and
-external flow connectors have separate limits. See
+generic runtime mounts dataset controls on lists and form subgrids; React and virtual controls need project-supplied
+platform libraries, and external flow connectors have separate limits. See
 [coverage](https://github.com/maksii/paqvilo/blob/main/docs/coverage.md),
 [PCF hosting](https://github.com/maksii/paqvilo/blob/main/mirage/docs/code-components.md) and
 [operations](https://github.com/maksii/paqvilo/blob/main/mirage/docs/operations.md).

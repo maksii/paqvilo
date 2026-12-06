@@ -9,6 +9,7 @@ installed copy); in a toolkit checkout, as `node bin/paqvilo.mjs …`.
 | Explore the populated demo and its VS Code workflow                       | [Demo](demo.md)                                                                                |
 | Generate an empty consumer project, check readiness, refresh editor files | [Project scaffold](project-scaffold.md)                                                        |
 | Configure a project in the browser (`paqvilo setup`)                      | [Setup workspace](setup.md)                                                                    |
+| Run Mirage and project tests in one Docker container                      | [Docker](docker.md)                                                                            |
 | Set sources, environments, browsers and several sites                     | [Configuration](configuration.md)                                                              |
 | Command help, quoting, paths, JSON output and exit codes                  | [CLI](cli.md)                                                                                  |
 | Fix a failed install, demo or first run                                   | [Troubleshooting](getting-started.md#troubleshooting), [FAQ](faq.md)                           |

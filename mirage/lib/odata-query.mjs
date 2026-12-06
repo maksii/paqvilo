@@ -581,6 +581,12 @@ export function expressionPaths(ast, prefix = [], variables = new Map()) {
 export function columnValue(row, name) {
   return lookupColumnValue(row, name);
 }
+// `ishidden/Value`: the flag of a managed property column, the only member the Web API compares.
+const isManagedFlag = (ctx, mapping, column, rest) =>
+  ctx.dialect === 'dataverse' &&
+  rest.length === 1 &&
+  rest[0] === 'Value' &&
+  ctx.definition(mapping.logicalName, column)?.dataverseType === 'managedproperty';
 const isEmpty = (value) => value == null || value === '' || (Array.isArray(value) && !value.length);
 function pathNavigation(currentMapping, currentRow, head, ctx) {
   const navigation = ctx.navigate(currentMapping, currentRow, head);
@@ -620,6 +626,10 @@ export function compileODataPredicate(ast, mapping, ctx) {
       [head, ...rest] = rest;
     }
     while (rest.length) {
+      if (isManagedFlag(ctx, currentMapping, head, rest)) {
+        const flag = currentRow?.[head];
+        return { value: flag?.Value ?? flag, definition: { dataverseType: 'bit' } };
+      }
       if (depth++ > ODATA_LIMITS.navigationDepth)
         unsupported(`OData navigation exceeds ${ODATA_LIMITS.navigationDepth} relationship levels`);
       const navigation = pathNavigation(currentMapping, currentRow, head, ctx);
@@ -778,6 +788,18 @@ export function compileODataPredicate(ast, mapping, ctx) {
             return !(leftNull && rightNull);
           if (ctx.odataNullEquality && (leftNull || rightNull) && ['eq', 'ne'].includes(node.op))
             return node.op === 'eq' ? leftNull && rightNull : !(leftNull && rightNull);
+          // The portal Web API answers a text column `ne` a text literal with the rows whose column is null as well.
+          if (
+            ctx.textInequalityMatchesNull &&
+            node.op === 'ne' &&
+            (node.left.type === 'literal' || node.right.type === 'literal') &&
+            (leftNull || rightNull) &&
+            pathSide?.segments.length === 1 &&
+            !scope.has(pathSide.segments[0]) &&
+            fieldKind(definition) === 'string' &&
+            ctx.textInequalityMatchesNull(rowMapping, row, pathSide.segments[0])
+          )
+            return true;
           // SQL semantics: a comparison with a null operand is unknown, so neither it
           // nor its negation matches.
           if (leftNull || rightNull) return null;
@@ -879,6 +901,9 @@ export function compileODataPredicate(ast, mapping, ctx) {
         return (row, rowMapping, scope) => {
           const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope);
           if (!body) return rows.length > 0;
+          // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
+          // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none.
+          if (node.kind === 'all' && ctx.lambdaAllNeedsRows && rows.length === 0) return false;
           const test = (item) =>
             body(item, targetMapping, new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]));
           // any: true if one item is true; all: false if one item is false; else

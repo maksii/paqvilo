@@ -526,3 +526,50 @@ test('a Web API UpdateMultiple money write gives its stage-40 Targets the rate a
   assert.equal(bulkAt(40).exchangerate.value, '1.000000000000');
   assert.equal(bulkAt(40).x_amount_base.value, '3.5');
 });
+
+// @test-kind unproven: a stored lookup stays a named reference after a step hands its unnamed Target back (native Targets
+// carry Name null; the stored row is what FetchXML and Liquid read, so an unnamed copy renders an empty lookup name)
+test('a step that hands back an unnamed Target reference leaves the stored lookup named', async (t) => {
+  const f = await fixture(
+    t,
+    (context) => {
+      if (context.MessageName === 'Create' && context.Stage === 20)
+        context.InputParameters.Target.x_owneritem = {
+          $type: 'EntityReference',
+          logicalName: 'x_item',
+          id: keyed,
+          name: null,
+        };
+    },
+    { fields: { x_owneritem: { dataverseType: 'lookup', targets: ['x_item'] } } },
+  );
+  assert((await f.request('POST', '/x_items', { x_itemid: keyed, x_name: 'Referenced' })).status < 300);
+  const created = await f.request('POST', '/x_items', { x_itemid: id, x_name: 'Created' });
+  assert(created.status < 300, await created.text());
+  const row = f.store.tableRows('x_item').find((item) => item.x_itemid === id);
+  assert.equal(row.x_owneritem?.name, 'Referenced');
+  assert.equal(typeof row.createdby?.name, 'string');
+});
+
+// @test-kind contract: a reference whose row has no primary name value is stored as the step returned it, never with a
+// blank name (the earlier stored shape; an original-DLL lookup test compares it exactly)
+test('a step that hands back an unnamed Target reference to an unnamed row stores no blank name', async (t) => {
+  const f = await fixture(
+    t,
+    (context) => {
+      if (context.MessageName === 'Create' && context.Stage === 20 && context.PrimaryEntityId === id)
+        context.InputParameters.Target.x_owneritem = {
+          $type: 'EntityReference',
+          logicalName: 'x_item',
+          id: keyed,
+          name: null,
+        };
+    },
+    { fields: { x_owneritem: { dataverseType: 'lookup', targets: ['x_item'] } } },
+  );
+  assert((await f.request('POST', '/x_items', { x_itemid: keyed, x_note: 'No name' })).status < 300);
+  const created = await f.request('POST', '/x_items', { x_itemid: id, x_name: 'Created' });
+  assert(created.status < 300, await created.text());
+  const row = f.store.tableRows('x_item').find((item) => item.x_itemid === id);
+  assert.deepEqual(row.x_owneritem, { id: keyed, logical_name: 'x_item' });
+});

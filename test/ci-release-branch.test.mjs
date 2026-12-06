@@ -10,7 +10,7 @@ import { fullSdkGate, validationSteps, ciBrowser } from '../scripts/ci.mjs';
 test('maintenance PRs retain CI and every main CodeQL configuration', () => {
   for (const name of ['ci', 'security']) {
     const workflow = YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
-    for (const branch of ['main', '0.9.8'])
+    for (const branch of ['main', '0.9.9'])
       assert.ok(workflow.on.pull_request.branches.includes(branch), `${name}: ${branch}`);
     assert.equal(workflow.jobs.gate.name, name === 'ci' ? 'CI gate' : 'Security gate');
   }
@@ -84,7 +84,7 @@ test('applicable Mirage and shared PRs select the full SDK assertions locally an
   for (const file of ['mirage/lib/dataverse-soap.mjs', 'mirage/test/data.test.mjs', 'scripts/ci.mjs', 'package.json']) {
     const scope = classifyChanges([file]);
     assert.equal(scope.sdk, true, file);
-    for (const platform of ['win32', 'linux']) {
+    for (const platform of ['win32', 'linux', 'darwin']) {
       assert.equal(fullSdkGate(scope, platform), true, `${file}: ${platform}`);
       assert.ok(validationSteps(scope, ['mirage'], {}, platform).some((step) => step.label === 'sdk gates'));
     }

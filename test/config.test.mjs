@@ -164,6 +164,20 @@ test('a caution environment is flagged', async () => {
   assert.equal((await load({ env: 'prod' })).caution, true);
 });
 
+test("an environment names the export's deployment profile it is uploaded with", async () => {
+  assert.equal((await load({ env: 'prod' })).environmentDeploymentProfile, null);
+  write(
+    'paqvilo.config.local.yml',
+    'sites:\n  alpha:\n    environments:\n      prod: { url: https://alpha.example.com, deploymentProfile: prod-site }\n',
+  );
+  assert.equal((await load({ env: 'prod' })).environmentDeploymentProfile, 'prod-site');
+  write(
+    'paqvilo.config.local.yml',
+    'sites:\n  alpha:\n    environments:\n      prod: { url: https://alpha.example.com, deploymentProfile: ../x }\n',
+  );
+  await assert.rejects(load({ env: 'prod' }), /deploymentProfile must name a deployment profile of the export/);
+});
+
 test('.env can add an environment, repoint a site, and add a whole site', async () => {
   fs.mkdirSync(path.join(dir, 'elsewhere', 'web-pages'), { recursive: true });
   write(
@@ -264,7 +278,13 @@ test('tool variables read by scripts, Mirage and Code Apps are not settings, and
     PAQVILO_GIT_EXECUTABLE: 'git',
     PAQVILO_TOOL_CACHE: 'cache',
     PAQVILO_MIRAGE_URL: 'http://127.0.0.1:8787',
+    PAQVILO_MIRAGE_NAME: 'regression feature/login',
     PAQVILO_CODE_APP: 'alpha-app',
+    PAQVILO_CONTAINER_IMAGE: 'paqvilo:latest',
+    PAQVILO_CONTAINER_PORT_FIRST: '8800',
+    PAQVILO_CONTAINER_PORT_LAST: '8899',
+    PAQVILO_CONTAINER_RELAY_PORTS: '8787,8800-8899',
+    PAQVILO_CONTAINER_RELAY_LOG: '0',
   };
   assert.equal((await load({}, toolVariables)).siteName, 'alpha');
   await assert.rejects(load({}, { PAQVILO_SCOPEE: 'all' }), /Unknown setting PAQVILO_SCOPEE/);
@@ -680,6 +700,18 @@ test('profile fields are schema checked and CDP attachment cannot ignore a resol
     await assert.rejects(load(selector), /browser.cdpUrl.*cannot be combined/);
   }
   await assert.rejects(load({ 'cdp-url': 'https://user:secret@example.com' }), /credentials/);
+  // A channel names the running everyday browser, and a profile directory names the open profile to use in it.
+  const everyday = await load({ 'cdp-url': 'msedge', 'profile-directory': 'Profile 5' });
+  assert.equal(everyday.browser.cdpUrl, 'msedge');
+  assert.equal(everyday.browser.profileDirectory, 'Profile 5');
+  assert.equal(everyday.browser.userDataDir, null);
+  write('.env', '');
+  write('paqvilo.config.local.yml', 'browser: { cdpUrl: chrome, profileDirectory: Default, debugPort: null }');
+  const personal = await load();
+  assert.equal(personal.browser.cdpUrl, 'chrome');
+  assert.equal(personal.browser.profileDirectory, 'Default');
+  for (const unknown of ['firefox', 'edge', 'MSEDGE'])
+    await assert.rejects(load({ 'cdp-url': unknown }), /browser.cdpUrl is not a URL/);
 });
 
 test('CDP selection cannot silently ignore an inherited or explicit launch debugger port', async () => {
@@ -841,4 +873,18 @@ test('resolved catalogue reports effective paths and shell, env, local and catal
   assert.equal(resolved.sites[0].provenance.sourceDir, '.env');
   resolved = await resolveCatalogue({ config }, { PAQVILO_REPO: root });
   assert.equal(resolved.provenance.sourceRoot, 'shell');
+});
+
+test('a --config path typed in another letter case names the catalogue as its folder stores it', (t) => {
+  const root = tempDirSync('paqvilo-config-case-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, 'Project', 'paqvilo.config.yml');
+  fs.mkdirSync(path.dirname(config));
+  fs.writeFileSync(config, CATALOGUE);
+  const typed = path.join(root, 'PROJECT', 'paqvilo.config.yml');
+  if (!fs.existsSync(typed)) return t.skip('this file system tells letter cases apart');
+  const catalogue = loadCatalogue({ config: typed }, {});
+  assert.equal(catalogue.configFile, config);
+  assert.equal(catalogue.configDir, path.dirname(config));
+  assert.equal(loadCatalogue({ cwd: path.dirname(typed) }, {}).configFile, config, 'the same without --config');
 });

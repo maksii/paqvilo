@@ -295,6 +295,7 @@ test('cancel ends a queued job before it runs, and a completed job cannot change
   assert.equal(cancelled.status, 204);
   assert.equal(job(t, JobId).statecode, 3);
   assert.equal(job(t, JobId).statuscode, 32);
+  assert.equal(operation(t, JobId).statuscode, 32, 'the operation row reports the state of its job');
   await t.flush();
   assert.equal(widgetNames(t).length, 1, 'a cancelled job deletes nothing');
   assert.equal((await failure(t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 0 } }))).status, 400);
@@ -338,18 +339,37 @@ test('the operation row is read-only through the Web API', async () => {
   assert.equal(operation(t, JobId).successcount, 0);
 });
 
+// @test-kind observation: one hosted Dataverse environment, 2026-12-05, a plug-in step that sent BulkDeleteRequest and read its job rows back, each case run twice: a StartDateTime 120 s ahead gave asyncoperation.postponeuntil and bulkdeleteoperation.nextrun equal to StartDateTime truncated to whole seconds with both rows statecode 1 / statuscode 10, and the job then went 0/0, 2/20, 3/30 once due; a StartDateTime of now gave the same truncated time with both rows 0/0; no StartDateTime gave null in both columns and 0/0; the restart in between is the local model
 test('StartDateTime postpones a job until that time', async () => {
-  const t = await setup();
-  await t.widget('Old A', 2);
-  const startAt = new Date(t.time.now + 3600e3).toISOString();
-  const { JobId } = (await t.submit({ QuerySet: [retire(2)], StartDateTime: startAt })).body;
-  assert.equal(job(t, JobId).postponeuntil, startAt);
+  const first = await setup();
+  await first.widget('Old A', 2);
+  const startAt = new Date(first.time.now + 3600e3).toISOString();
+  const { JobId } = (
+    await first.submit({ QuerySet: [retire(2)], StartDateTime: new Date(first.time.now + 3600e3 + 400).toISOString() })
+  ).body;
+  const states = (t) => [job(t, JobId), operation(t, JobId)].map((row) => [row.statecode, row.statuscode]);
+  assert.equal(job(first, JobId).postponeuntil, startAt, 'whole seconds');
+  assert.equal(operation(first, JobId).nextrun, startAt);
+  await first.flush();
+  assert.deepEqual(
+    states(first),
+    [
+      [1, 10],
+      [1, 10],
+    ],
+    'Suspended and Waiting, not before StartDateTime',
+  );
+  assert.equal(widgetNames(first).length, 1);
+  // The process stops while the job waits: a new api over the same persisted state queues it for its time again.
+  const t = await setup({ state: first.store.state });
   await t.flush();
-  assert.equal(job(t, JobId).statecode, 0, 'not before StartDateTime');
-  assert.equal(widgetNames(t).length, 1);
+  assert.equal(job(t, JobId).statecode, 1);
   t.time.now += 3600e3;
   await t.flush();
-  assert.equal(job(t, JobId).statecode, 3);
+  assert.deepEqual(states(t), [
+    [3, 30],
+    [3, 30],
+  ]);
   assert.deepEqual(widgetNames(t), []);
 });
 
@@ -370,7 +390,8 @@ test('RecurrencePattern queues the next occurrence after each run', async () => 
   assert.equal(job(t, nextId).statecode, 3, 'the occurrence ran on its day');
 });
 
-test('a row that cannot be deleted is counted and kept as a bulkdeletefailure row', async () => {
+// @test-kind observation: one hosted Dataverse environment, 2026-12-05, two runs of a plug-in step sending BulkDeleteRequest over three rows of which a Delete plug-in refused one: the job ended statecode 3 / statuscode 30 with successcount 2 and failurecount 1, and bulkdeletefailure held two rows for the refused record, both with its regardingobjectid, the job, the operation and orderedqueryindex 0: one with errordescription "1 record(s) failed to be deleted. Error: <the plug-in message>" and errornumber -2147220891, one with the fixed "One or more records consistently failed to be deleted" text and errornumber -2147187659; read without an order, so the order of the two rows is not established, and only one failed record per job was measured; here a record hook refuses the delete, so the first row's error number is the hook's
+test('a row that cannot be deleted is counted once and kept as two bulkdeletefailure rows', async () => {
   const t = await setup();
   await t.widget('Old A', 2);
   await t.widget('Locked', 2);
@@ -384,9 +405,14 @@ test('a row that cannot be deleted is counted and kept as a bulkdeletefailure ro
   assert.equal(job(t, JobId).statuscode, 30, 'the job itself succeeds');
   assert.equal(operation(t, JobId).successcount, 1);
   assert.equal(operation(t, JobId).failurecount, 1);
-  const [failed] = t.store.state.tables.bulkdeletefailure;
+  const [failed, keptFailing, ...more] = t.store.state.tables.bulkdeletefailure;
+  assert.equal(more.length, 0);
   assert.equal(failed.asyncoperationid, JobId);
-  assert.equal(failed.errordescription, 'Refused by test hook.');
+  assert.equal(failed.errordescription, '1 record(s) failed to be deleted. Error: Refused by test hook.');
+  assert.equal(keptFailing.asyncoperationid, JobId);
+  assert.equal(keptFailing.errornumber, -2147187659);
+  assert.match(keptFailing.errordescription, /^One or more records consistently failed to be deleted\. /);
+  assert.deepEqual(keptFailing.regardingobjectid, failed.regardingobjectid);
   assert.deepEqual(widgetNames(t), ['Locked']);
 });
 
@@ -626,7 +652,7 @@ test('a failure row carries the Dataverse error number, the operation, the query
   await t.flush();
   const [failed] = t.store.state.tables.bulkdeletefailure;
   assert.equal(failed.errornumber, -2147220960, '0x80040220 as a signed int');
-  assert.equal(failed.errordescription, 'Access is denied.');
+  assert.equal(failed.errordescription, '1 record(s) failed to be deleted. Error: Access is denied.');
   assert.equal(failed.asyncoperationid, JobId);
   assert.equal(failed.bulkdeleteoperationid, operation(t, JobId).bulkdeleteoperationid);
   assert.deepEqual(failed.regardingobjectid, { id: widgetId, logical_name: 'widget' });
@@ -903,7 +929,7 @@ test("retained BulkDelete uses the submitter's row read and delete grants", asyn
       t.store.state.dataverse.retained.widget.map((row) => row.name),
       ['Other owner'],
     );
-    assert.equal(t.store.state.tables.bulkdeletefailure.length, expectedFailures);
+    assert.equal(t.store.state.tables.bulkdeletefailure.length, 2 * expectedFailures, 'two rows per failed record');
   }
 });
 

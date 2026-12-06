@@ -97,11 +97,13 @@ prove its answer falls back to a scan. Paging behaviour you can observe:
 - **Web API paging.** A page continuing from a cookie this runtime issued resumes after the previous page's last
   `$orderby` tuple and primary key, so a deleted or filtered-out cursor row skips nothing and an inserted row does not
   repeat; `@odata.nextLink` keeps its shape. Secured columns never travel in the cookie: such pages, orders over
-  navigation paths, multi-select choices, untyped columns and lookups without one N:1 target resume after the cursor row
-  by id, or by offset when it is gone; nested expansion cookies use the offset.
-- **FetchXML paging cookies** carry the last row's order values and primary key (a null sorts first ascending). Orders
-  on lookup, choice, state and status columns sort by label, which the cookie does not carry: those pages resume at
-  their offset, so a cursor row deleted between pages shifts the next page by one.
+  navigation paths, multi-select choices, untyped columns, polymorphic lookups and lookups whose target is gone resume
+  after the cursor row by id, or by offset when it is gone; nested expansion cookies use the offset.
+- **FetchXML paging cookies** carry the last row's order values and primary key (a null sorts first ascending; an empty
+  text, which Dataverse never stores, is marked `lastempty`, also in Web API cookies). Orders
+  on lookup, choice, state and status columns sort by label, which the cookie does not carry, and a join can return the
+  cursor's primary key on several rows: those pages resume at their offset, so a cursor row deleted between pages shifts
+  the next page by one.
 - **Computed columns** (calculated and formula) evaluate lazily once per row per query.
 
 Known cost: a table is an ordered array, so deleting k rows from a table of n rows moves up to k·n references (one

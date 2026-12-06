@@ -70,6 +70,14 @@
 .crmEntityFormView .actions:empty {
   display: none;
 }
+/* preform bundle: the actions row clears its floated button column (Bootstrap 3 .col-sm-6), so it has its height. */
+.crmEntityFormView .actions:after {
+  content: '.';
+  display: block;
+  height: 0;
+  clear: both;
+  visibility: hidden;
+}
 .crmEntityFormView .cell div.table-info.required div.validators {
   display: none;
 }
@@ -92,7 +100,7 @@
   background: #fff;
   color: #333;
 }
-.crmEntityFormView textarea.form-control {
+.crmEntityFormView textarea.form-control:where(:not([rows='1'])) {
   min-height: 80px;
 }
 .modal-form .modal-body iframe {

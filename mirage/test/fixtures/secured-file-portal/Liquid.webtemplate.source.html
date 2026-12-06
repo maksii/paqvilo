@@ -1,0 +1,2 @@
+<html><body>{% assign item = entities.x_item[request.params.id] %}<p id="entity">{{ item.x_name }}|{{ item.x_doc_name }}</p>
+{% fetchxml found %}<fetch><entity name="x_item"><attribute name="x_doc_name"/></entity></fetch>{% endfetchxml %}<p id="fetch">{{ found.results.entities.size }}|{{ found.results.entities[0].x_doc_name }}</p></body></html>

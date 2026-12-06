@@ -276,6 +276,8 @@ export const DATA_CONTRACTS = {
   Label: { ns: '2011/Contracts', base: null, members: ['LocalizedLabels', 'UserLocalizedLabel'] },
   LocalizedLabel: { ns: '2011/Contracts', base: 'MetadataBase', members: ['IsManaged', 'Label', 'LanguageCode'] },
   LookupAttributeMetadata: { ns: '2011/Metadata', base: 'AttributeMetadata', members: ['Format', 'Targets'] },
+  // ConstantsBase<string>: AttributeTypeDisplayName, StringFormatName, DateTimeBehavior.
+  ConstantsBase: { ns: '2013/Metadata', base: null, members: ['Value'] },
   ManagedProperty: {
     ns: '2011/Contracts',
     base: null,

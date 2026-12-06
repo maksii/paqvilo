@@ -57,6 +57,18 @@ export function observeReadAborts() {
 /** A portal page answers its slash-less path with a redirect to the trailing-slash
  * page, and the browser records the redirected read under its final path. */
 const comparablePath = (value) => String(value ?? '').replace(/\/(?=\?|$)/, '');
+/** jQuery `cache: false` gives every send of the same read its own numeric `_` parameter, so a reload's replacement read
+ * differs from the aborted one only there. */
+const comparableRead = (value) => {
+  const path = comparablePath(value);
+  const mark = path.indexOf('?');
+  if (mark < 0) return path;
+  const route = path.slice(0, mark);
+  const params = new URLSearchParams(path.slice(mark + 1));
+  if (/^\d+$/.test(params.get('_') ?? '') && params.getAll('_').length === 1) params.delete('_');
+  const rest = params.toString();
+  return rest ? `${route}?${rest}` : route;
+};
 // The start order of two CDP records: the browser's monotonic startedTimestamp when both carry it, so a wall clock stepped
 // back (an NTP or WSL time resync) cannot reorder them; otherwise their wallTime startedAt.
 const startOrder = (a, b) =>
@@ -188,7 +200,7 @@ export function reconcileIntentionalReadAbort(failure, { resources, cdpRecords, 
   const replacements = cdpRecords
     .filter(
       (row) =>
-        comparablePath(row.path) === comparablePath(before.path) &&
+        comparableRead(row.path) === comparableRead(before.path) &&
         row.method === before.method &&
         row.frameId === before.frameId &&
         row.loaderId === before.loaderId &&

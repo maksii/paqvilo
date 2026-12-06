@@ -158,6 +158,8 @@ test('Bootstrap 5 forms: the runtime adopts its form marker, dashes empty read-o
     ]),
     ['modal fade modal-lookup', 'true', false, 'none'],
   );
+  // The grid clears its chosen row on hidden.bs.modal, which a fading dialog announces after its transition.
+  await grid.locator('tbody tr').first().and(page.locator('tr:not(.selected)')).waitFor({ state: 'attached' });
   assert.deepEqual(
     await grid
       .locator('tbody tr')

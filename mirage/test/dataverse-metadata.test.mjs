@@ -111,6 +111,16 @@ test('wide lookup companions inspect target names without deriving unrelated tar
   assert.ok(labelsRead > 0, 'An explicit target read still derives all requested column bodies.');
 });
 
+// @test-kind observation: the columns a live organization reported for backgroundoperation (read 2026-12-04)
+test('a standard table gets only the system columns that it has', () => {
+  const mappings = { backgroundoperation: { idColumn: 'backgroundoperationid', fields: {} } };
+  const service = createMetadataService({ organizationId: ORG, schema: () => null, mappings: () => mappings });
+  const { Attributes } = service.retrieveEntityResponse('backgroundoperation', 'All').EntityMetadata;
+  const names = new Set(Attributes.map((attribute) => attribute.LogicalName));
+  for (const name of ['createdon', 'modifiedby', 'backgroundoperationstatecode']) assert.ok(names.has(name), name);
+  for (const name of ['statecode', 'statuscode', 'ownerid', 'owninguser']) assert.ok(!names.has(name), name);
+});
+
 test('registered fields supplement a source shell but complete source schemas remain authoritative', () => {
   const mappings = {
     x_probe: {

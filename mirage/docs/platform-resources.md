@@ -18,7 +18,8 @@ styles still control the authored layout. None of this establishes visual parity
   additions; captured stylesheet links win over duplicate exported links. Quick view frames follow lookup changes, and
   clearing one blanks its frame and removes it from the tab order.
 - **Forms.** Fields stack below 768px, read-only values stay borderless, and top and side multistep progress layouts
-  work with Bootstrap 3 and 5.
+  work with Bootstrap 3 and 5. The actions row clears its floated button column with the preform stylesheet's
+  `.crmEntityFormView .actions:after` clearfix, so it keeps its height above a footer.
 - **Calendar.** Month, week and year layouts of the platform client's markup, including event spans, date badges and
   narrow viewports. A captured native calendar stylesheet wins; the fallback does not repair invalid event data.
 - **Label markup.** Mirage keeps sanitized presentation markup in authored field, section and subgrid labels (scripts,
@@ -28,6 +29,18 @@ styles still control the authored layout. None of this establishes visual parity
 - **Bootstrap stylesheet.** A `Head/Bootstrap` content snippet wins. Otherwise the layout links the site's
   `bootstrap.min.css` web file when the home page has one, else the platform's `/css/bootstrap.min.css`. A site
   observed to differ sets `observed.bootstrapStylesheet: platform | web-file` with evidence.
+- **Hosting-platform paths.** The host answers some paths before the site, as hosted sites did. An observed setting
+  (with evidence from the site being modelled) selects the other answer:
+  - `/scripts`, `/css`, `/content`, `/xrm-adx`, `/js` and `/areas` (any case) answer before any portal page: 301 to the
+    folder with `/` without it; with it, the sign-in redirect for an anonymous visitor and 403 for a signed-in one.
+    `/bin/` answers an empty 404. With `observed.hostDirectories: portal` the site answers these paths as any other.
+  - `/_services/about` answers the platform's fixed status page. With `observed.servicesAbout: not-served` the site
+    answers it as any other path.
+  - `/xrm-adx/js/jquery-ui[-<version>][.min].js` answers 200 with an empty body and no content type, and a document
+    without the platform bundles gets the dialog adapter instead. A name the platform serves as a file is left out:
+    `jquery-ui-1.13.2.min.js` is answered as with `dialog-adapter`, and a captured platform file of such a name that
+    has a body is served from the capture. With `observed.legacyJqueryUiScript: dialog-adapter` the path serves the
+    dialog adapter when the sources open dialogs.
 - **CRM MDL2 font.** `AssetCache.capturePublicAlias()` can supply the observed CRM MDL2 font URLs from Microsoft's
   public WOFF asset after verifying its family, PostScript name and glyph coverage. A `.woff2` target served this way
   still sends the WOFF bytes as `font/woff` with the source format recorded. Captured native bytes win; ordinary font

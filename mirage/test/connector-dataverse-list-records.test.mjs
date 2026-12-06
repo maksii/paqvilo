@@ -1,3 +1,4 @@
+// @test-kind contract: Paqvilo's Dataverse List rows connector paging, FetchXML and $expand through the SDK service grants, answered as Web API rows
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
@@ -129,8 +130,18 @@ test('$expand reads related rows through the SDK service grants and keeps $selec
     $select: 'x_name',
     $expand: 'x_parent_children($select=x_name)',
   });
+  // Web API rows: the row and each expanded collection row carry their @odata.etag.
+  const [parent] = answer.body.value,
+    [child] = parent.x_parent_children;
+  assert.match(parent['@odata.etag'], /^W\/"\d+"$/);
+  assert.match(child['@odata.etag'], /^W\/"\d+"$/);
   assert.deepEqual(answer.body.value, [
-    { x_parentid: id(1000), x_name: 'p00000', x_parent_children: [{ x_childid: id(201), x_name: 'c-shown' }] },
+    {
+      '@odata.etag': parent['@odata.etag'],
+      x_parentid: id(1000),
+      x_name: 'p00000',
+      x_parent_children: [{ '@odata.etag': child['@odata.etag'], x_childid: id(201), x_name: 'c-shown' }],
+    },
   ]);
   await assert.rejects(async () => list({ $expand: 'x_parent_tags' }), { status: 501, code: 'LocalFlowUnsupported' });
   await assert.rejects(async () => list({ $expand: 'x_missing' }), { status: 400 });

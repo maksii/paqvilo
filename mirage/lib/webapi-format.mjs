@@ -2,8 +2,10 @@
 // row versions, following the documented Dataverse/Power Pages responses
 // (power-pages/configure/read-operations; data-platform/webapi/query/select-columns
 // and fetchxml/select-columns).
+import { columnOptions } from './column-options.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
+import { pickLabel } from './solution-xml.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -40,7 +42,31 @@ export const multiChoiceText = (value) => value.join(',');
  */
 export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {} }) {
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
-  const definition = (logical, attribute) => store.fieldDefinition(logical, attribute, metadata);
+  // A choice column created through the metadata API or a Solution import keeps its labels in its option set facts, or
+  // names a global set; its formatted value reads them there when the column has no options list of its own.
+  const choiceOptionsOf = (field, type) => {
+    const options = columnOptions(store, field);
+    if (!Array.isArray(options)) return null;
+    // Options parsed from a Solution file keep their labels per language; the formatted value uses the 1033 one.
+    if (type !== 'bit')
+      return options.map(({ value, label, labels }) => ({ value, label: label ?? pickLabel(labels) }));
+    // A Yes/No option without a label of its own formats as Yes or No.
+    return options.map(({ value, labels }) => ({ value, label: pickLabel(labels) })).filter((option) => option.label);
+  };
+  const choiceDefinitions = new Map();
+  const definition = (logical, attribute) => {
+    const field = store.fieldDefinition(logical, attribute, metadata);
+    if (!field || Array.isArray(field.options)) return field;
+    const type = String(field.dataverseType ?? field.type ?? '').toLowerCase();
+    if (type !== 'picklist' && type !== 'multiselectpicklist' && type !== 'bit') return field;
+    // One request formats many rows of the same column; resolve its options once.
+    const key = `${logical}\u0000${attribute}`;
+    if (!choiceDefinitions.has(key)) {
+      const options = choiceOptionsOf(field, type);
+      choiceDefinitions.set(key, options ? { ...field, options } : field);
+    }
+    return choiceDefinitions.get(key);
+  };
   const storedRows = new Map();
   const storedRow = (mapping, id) => {
     const key = rowKey(id);
@@ -212,7 +238,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       );
   };
 
-  const formatFetchValue = (out, key, value, column, info) => {
+  const formatFetchValue = (out, key, value, column, info, authoredPortalFetchXml) => {
     const { entity, attribute, rootColumn } = fetchColumnInfo(key, column, info);
     if (!rootColumn) out[`${key}${ATTRIBUTE_NAME}`] = attribute;
     if (column?.aggregate || column?.dategrouping) {
@@ -227,7 +253,12 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       });
       return;
     }
-    const columnDefinition = definition(entity, attribute);
+    // A generated lookup label is text even when the export has no field definition for it.
+    const columnDefinition =
+      definition(entity, attribute) ??
+      (authoredPortalFetchXml && column && store.fetchLookupDisplayField(mapping, attribute, metadata)
+        ? { dataverseType: 'nvarchar' }
+        : undefined);
     const text = formatted(value, columnDefinition, attribute);
     if (text != null) out[`${key}${FORMATTED}`] = text;
     out[key] = outputValue(value, columnDefinition, attribute);
@@ -262,7 +293,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    * Web API results omit null values; aliased and linked columns carry
    * AttributeName; only root lookups name their navigation property.
    */
-  function formatFetchRow(row, info) {
+  function formatFetchRow(row, info, { authoredPortalFetchXml = false } = {}) {
     const rootMapping = store.resolveMapping(info.root);
     const out = {};
     if (!info.aggregate && row[info.idColumn] != null) {
@@ -272,7 +303,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const byKey = new Map(info.columns.map((column) => [column.key, column]));
     for (const [key, value] of Object.entries(row)) {
       if (isPrivate(key) || key.includes('@') || value == null || value === '') continue;
-      formatFetchValue(out, key, value, byKey.get(key), info);
+      formatFetchValue(out, key, value, byKey.get(key), info, authoredPortalFetchXml);
     }
     return out;
   }

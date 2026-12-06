@@ -3,7 +3,9 @@
 // the token round trip and WhoAmI on the Dataverse origin, and isolation from the portal origin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import tls from 'node:tls';
 import { once } from 'node:events';
 import { X509Certificate, createHash, generateKeyPairSync } from 'node:crypto';
@@ -73,7 +75,8 @@ test('enabled runtime serves Dataverse on its own origin, lists the seeded secur
   );
   assert.deepEqual(
     listing.body.users.map((user) => user.fullname),
-    ['SYSTEM'],
+    // The site's host application user exists with the site from start (server.mjs).
+    ['SYSTEM', '# Portals-Dataverse server'],
   );
   assert.equal(listing.body.managedIdentity.endpoint, `${app.dataverse.origin}/msi/token`);
   assert.match(listing.body.managedIdentity.header, /^[0-9a-f]{48}$/);
@@ -104,6 +107,74 @@ test('a client-credentials token authenticates WhoAmI as the created application
       false,
     );
   assert.equal(JSON.stringify(body).includes(issued.body.access_token), false);
+});
+
+// One request as an HTTP proxy client sends it: the whole URL in the request line, and that URL's host in Host.
+async function throughProxy(origin, url, headers = {}, body = undefined) {
+  const { hostname, port } = new URL(origin);
+  const method = body === undefined ? 'GET' : 'POST';
+  const request = http
+    .request({ hostname, port, method, path: url, headers: { host: new URL(url).host, ...headers } })
+    .end(body);
+  const [response] = await once(request, 'response');
+  let text = '';
+  for await (const chunk of response) text += chunk;
+  return { status: response.statusCode, text };
+}
+
+// @test-kind contract+security: a client whose http_proxy is the listener keeps the listener's origin when it drops the port, and reaches no other host
+test('a request sent through http_proxy without a port is answered as one for the listener, and another host is refused', async (t) => {
+  const { app, admin } = await start(t, { dataverse: { enabled: true } });
+  const { secret } = await createApplication(admin);
+  const token = (await clientCredentials(app.dataverse, secret)).body.access_token;
+  const { origin } = app.dataverse;
+  const authorization = `Bearer ${token}`;
+  for (const base of ['http://127.0.0.1', 'http://127.0.0.1:80', origin]) {
+    const answer = await throughProxy(origin, `${base}/api/data/v9.2/WhoAmI`, { authorization });
+    assert.equal(answer.status, 200, base);
+    assert.ok(JSON.parse(answer.text)['@odata.context'].startsWith(`${origin}/`), base);
+  }
+  // ServiceClient hands its token provider the URL without the port: a scope built from it names the listener too.
+  for (const scope of ['http://127.0.0.1/.default', `${origin}/.default`]) {
+    const issued = await throughProxy(
+      origin,
+      `${app.dataverse.authority}/oauth2/v2.0/token`,
+      { 'content-type': 'application/x-www-form-urlencoded' },
+      new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: APP_ID,
+        client_secret: secret,
+        scope,
+      }).toString(),
+    );
+    assert.equal(issued.status, 200, scope);
+    const bearer = `Bearer ${JSON.parse(issued.text).access_token}`;
+    const answer = await throughProxy(origin, 'http://127.0.0.1/api/data/v9.2/WhoAmI', { authorization: bearer });
+    assert.equal(answer.status, 200, scope);
+  }
+  const other = await throughProxy(origin, 'http://portal.example.com/api/data/v9.2/WhoAmI', { authorization });
+  assert.equal(other.status, 403);
+  // Only the proxy form means the listener: a plain request that names port 80 is for another origin than the token's.
+  const direct = http
+    .request(`${origin}/api/data/v9.2/WhoAmI`, { headers: { host: '127.0.0.1', authorization } })
+    .end();
+  const [response] = await once(direct, 'response');
+  response.resume();
+  assert.equal(response.statusCode, 401);
+});
+
+// @test-kind contract: a port this account may not open names the setting that avoids it
+test('a Dataverse port that needs administrator rights is refused with the http_proxy alternative', async (t) => {
+  const probe = net.createServer();
+  const refusal = await new Promise((resolve) => {
+    probe.once('error', (error) => resolve(error.code));
+    probe.listen(80, '127.0.0.1', () => probe.close(() => resolve(null)));
+  });
+  if (process.platform === 'win32' || refusal !== 'EACCES') return t.skip('this account may open port 80');
+  await assert.rejects(start(t, { dataverse: { enabled: true, port: 80 } }), {
+    code: 'EACCES',
+    message: /Port 80 needs administrator rights.+http_proxy=http:\/\/127\.0\.0\.1:<that port>/,
+  });
 });
 
 test('users are created with an integer accessmode only, then disabled and given new roles', async (t) => {
@@ -251,14 +322,14 @@ test("Dataverse tables follow the portal's site settings and table permissions",
       endpoints: [],
     },
   });
-  const portal = async (settings, permissions) => {
+  const portal = async (settings, permissions, fields = 'fullname,businessunitid,_businessunitid_value') => {
     const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-dataverse-gating-'));
     ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
     await fs.writeFile(path.join(directory, 'website.yml'), 'adx_websiteid: site\nadx_name: Gating\n');
     if (settings)
       await fs.writeFile(
         path.join(directory, 'sitesetting.yml'),
-        "- adx_name: Webapi/systemuser/enabled\n  adx_value: 'true'\n- adx_name: Webapi/systemuser/fields\n  adx_value: 'fullname,businessunitid'\n",
+        `- adx_name: Webapi/systemuser/enabled\n  adx_value: 'true'\n- adx_name: Webapi/systemuser/fields\n  adx_value: '${fields}'\n`,
       );
     const app = await createSimulator({
       sourceDir: directory,
@@ -288,7 +359,13 @@ test("Dataverse tables follow the portal's site settings and table permissions",
     code: '90040120',
     message: "You don't have permission to read the systemuser table.",
   });
-  // Enabled with a grant: seeded rows, and the lookup alias of an allowed lookup column.
+  // Enabled with a grant: seeded rows, and an allowed lookup's _x_value once the list names it. The logical name alone
+  // does not enable it (hosted session F1, paqvilo-developer hosted-f1 summary-F1 API-02c, runs a and b).
+  get = await portal(true, read, 'fullname,businessunitid');
+  assert.deepEqual((await get('/_api/systemusers?$select=fullname,_businessunitid_value')).body.error, {
+    code: '90040101',
+    message: 'Attribute _businessunitid_value in table systemuser is not enabled for Web Api.',
+  });
   get = await portal(true, read);
   const users = await get('/_api/systemusers?$select=fullname,_businessunitid_value');
   assert.equal(users.status, 200);

@@ -37,6 +37,7 @@ never reads it.
 | `dev`            | Starts runtimes and opens the development browser; stops the runtimes it started when it ends  |
 | `start`          | Starts owned runtimes in the background                                                        |
 | `status`, `stop` | Inspects or stops the background runtimes of one selection (see below)                         |
+| `whoami`         | Asks a loopback address which Mirage serves it ([runtime identity](docs/runtime-identity.md))  |
 | `serve`          | Runs one foreground runtime without the development browser; stop with Ctrl+C                  |
 | `inspect`        | Prints what the importer read from the sources (`--json`)                                      |
 | `data`           | `data scaffold` and `data generate` write local datasets ([data packs](docs/data-packs.md))    |

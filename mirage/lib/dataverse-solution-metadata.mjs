@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifySolutionPath, parseSchemaDocument, buildSolutionSchema, tableFields } from './solution-schema.mjs';
@@ -301,7 +302,14 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
     const layers = state.dataverse?.solutionAssets?.layers ?? [];
     const baseline = state.dataverse?.sourceSolutionComponents?.baseline;
     const payloads = state.dataverse?.solutionPayloads;
-    if (!layers.length && !Object.keys(baseline ?? {}).length && !baseMappingMetadata(base, state)) return finish(base);
+    if (
+      !layers.length &&
+      !Object.keys(baseline ?? {}).length &&
+      !Object.keys(state.dataverse?.editedOptions ?? {}).length &&
+      !editedChoices(state).length &&
+      !baseMappingMetadata(base, state)
+    )
+      return finish(base);
     const rows = Object.fromEntries(
       ['systemform', 'savedquery', 'appmodule', 'sitemap'].map((table) => [table, state.tables?.[table] ?? []]),
     );
@@ -414,6 +422,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
           collectionLabel: pickLabel(dm.labels?.DisplayCollectionName, base.lcid) ?? entities[name].collectionLabel,
         });
     }
+    const choices = editedChoices(state);
     for (const [name, entity] of Object.entries(entities)) {
       const mapping = state.mappings?.[name];
       if (!mapping) continue;
@@ -432,6 +441,10 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
             ? { sourceOriginVerified: false }
             : {}),
         });
+      }
+      for (const [attribute, field] of Object.entries(next.fields)) {
+        const edited = withEditedOptions(mapping, attribute, field, choices);
+        if (edited !== field) next.fields[attribute] = { ...edited, sourceOriginVerified: false };
       }
       next.label = pickLabel(mapping.dataverseMetadata?.labels?.DisplayName, base.lcid) ?? next.label;
       next.collectionLabel =
@@ -489,7 +502,9 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
         if (
           (formxml != null && formxml !== form.xml) ||
           (name != null && name !== form.name) ||
-          (type != null && type !== form.systemFormType)
+          // A systemform without a <type> imports as type 2 (lib/dataverse-solution-components.mjs): that row type is
+          // the import's own, not a change of the exported form.
+          (type != null && type !== (form.systemFormType ?? 2))
         )
           form.sourceOriginVerified = false;
         Object.assign(form, {
@@ -519,7 +534,13 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       if (layoutxml) {
         const fields = descendants(parseSolutionXml(layoutxml), 'cell')
           .filter((cell) => cell.attrs.ishidden !== '1')
-          .map((cell) => ({ name: cell.attrs.name, width: Number(cell.attrs.width) || 180 }));
+          .map((cell) => ({
+            name: cell.attrs.name,
+            width: Number(cell.attrs.width) || 180,
+            // The same layout flags the exported view keeps (solution-metadata.mjs parseViewDocument).
+            ...(cell.attrs.width == null ? { widthless: true } : {}),
+            ...(cell.attrs.disableSorting === '1' ? { sortDisabled: true } : {}),
+          }));
         if (!isDeepStrictEqual(fields, view.fields)) view.sourceOriginVerified = false;
         view.fields = fields;
       }

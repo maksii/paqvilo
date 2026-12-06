@@ -1,7 +1,8 @@
 #!/usr/bin/env node
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import { reportCliError } from './cli-output.mjs';
 import { parseToolArgs } from './tool-options.mjs';
-import { assertToolOptions } from './tool-registry.mjs';
+import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { fileIdentity, sameFile } from '../lense/file-identity.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
 /**
@@ -315,7 +316,7 @@ async function assertDistinctOutput(output, inputs) {
   }
 }
 
-async function main(argv = process.argv.slice(2)) {
+async function main(argv = toolArguments('liquid-conformance')) {
   const options = parseArgs(argv);
   await assertDistinctOutput(options.out, [options.suite, options.rules ?? DEFAULT_RULES]);
   const report = await conformance(options);
@@ -330,7 +331,7 @@ async function main(argv = process.argv.slice(2)) {
   return report;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+if (isEntryPoint(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     if (error.usage) console.error(error.message);
     else reportCliError(error);

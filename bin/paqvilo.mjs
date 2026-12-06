@@ -2,16 +2,32 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
-import { parseOptions } from '../lense/cli-options.mjs';
-import {
-  MIRAGE_TOOLS,
-  MIRAGE_TOOL_USAGE_EXIT,
-  MIRAGE_LIFECYCLE,
-  MIRAGE_CORE_COMMANDS,
-  mirageToolHelp,
-} from '../mirage/tool-registry.mjs';
-import { parseToolHelp } from '../mirage/tool-options.mjs';
-import { exitOnUnhandledTermination, exitStatus, forwardTerminationSignals } from '../lense/signal-forwarding.mjs';
+
+// npm installs the toolkit on other Node versions too (package.json engines), so the requirement is checked here. The
+// toolkit's own modules are imported after it: an older Node may be unable to load them.
+// A newer major version only gets a warning. The minimum equals MINIMUM_NODE in scripts/ensure-dependencies.mjs, which is
+// not imported because help loads declarative modules only.
+const MINIMUM_NODE = '26.13.1';
+if (process.versions.node.localeCompare(MINIMUM_NODE, 'en', { numeric: true }) < 0) {
+  const message = `Paqvilo requires Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}. Install it from https://nodejs.org/en/download`;
+  if (process.argv.includes('--json'))
+    fs.writeSync(
+      1,
+      JSON.stringify({ schemaVersion: 1, ok: false, error: { code: 'unsupported_node', message } }) + '\n',
+    );
+  else fs.writeSync(2, `paqvilo: ${message}\n`);
+  process.exit(1);
+}
+if (!process.versions.node.startsWith('26.'))
+  console.error(
+    `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
+  );
+const { parseOptions } = await import('../lense/cli-options.mjs');
+const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =
+  await import('../mirage/tool-registry.mjs');
+const { parseToolHelp } = await import('../mirage/tool-options.mjs');
+const { exitOnUnhandledTermination, exitStatus, forwardTerminationSignals } =
+  await import('../lense/signal-forwarding.mjs');
 
 const HELP = `paqvilo — Power Platform source development
 
@@ -52,6 +68,8 @@ Review declared Power Platform sources locally, including standalone Dataverse p
   --repo DIR       Override the catalogue source checkout root; cannot be combined with --source or --project alone.
   --env NAME       Select the catalogue environment context; no request is made; cannot be combined with --source or --project alone.
   --fail-on LEVEL  none, error (default), warning or hint; incomplete inspection fails.
+  --analysis-limit CEILING=N
+                   Raise or lower one static analysis ceiling for this run (repeatable); see docs/static-analysis.md.
   --json           Include rule, domain, inventory and separate-evidence capability details.
 
 Analysis does not run builds, project modules, native tools, flows or live requests.

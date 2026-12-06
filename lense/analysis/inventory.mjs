@@ -8,29 +8,16 @@ import { componentPayload, componentContentSpan, componentIdentity, componentEnv
 import { COMPONENT_KINDS } from '../../mirage/lib/portal-component-types.mjs';
 import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from '../../mirage/lib/dataverse-solution-assets.mjs';
 
-export const ANALYSIS_LIMITS = Object.freeze({
-  roots: 128,
-  files: 10000,
-  directories: 10000,
-  entries: 100000,
-  fileBytes: 2 * 1024 * 1024,
-  totalBytes: 64 * 1024 * 1024,
-});
+import { ANALYSIS_LIMITS, parseAnalysisLimits } from './limits.mjs';
+
+export { ANALYSIS_LIMITS };
+// A caller may lower a ceiling or raise it up to its maximum (limits.mjs ANALYSIS_LIMIT_MAXIMUMS).
 function analysisLimits(overrides = {}) {
-  const limits = { ...ANALYSIS_LIMITS, ...overrides };
-  for (const [key, value] of Object.entries(limits)) {
-    if (
-      !Object.hasOwn(ANALYSIS_LIMITS, key) ||
-      !Number.isSafeInteger(value) ||
-      value < 1 ||
-      value > ANALYSIS_LIMITS[key]
-    )
-      throw new Error('Invalid static analysis limit');
-  }
-  return limits;
+  return { ...ANALYSIS_LIMITS, ...parseAnalysisLimits(overrides ?? {}) };
 }
 const privateNames = new Set(['node_modules', '.git', '.paqvilo', '.portalconfig', 'deployment-profiles']);
-const outputNames = new Set(['dist', 'build', 'out', 'coverage', 'artifacts', 'logs', 'metrics', 'tmp']);
+// Build outputs: bundlers and test tools (dist, build, out, coverage, ...) and .NET project builds (bin, obj).
+const outputNames = new Set(['dist', 'build', 'out', 'coverage', 'artifacts', 'logs', 'metrics', 'tmp', 'bin', 'obj']);
 // These folders hold authored records whose names the author chooses.
 const sourceContentFolders = new Set([
   'web-pages',
@@ -244,16 +231,20 @@ function addSourceBytes(state, bytes, file, type, relativeFile = file, archiveDe
 
 function readArchive(state, bytes, file, depth, rootId, container) {
   if (depth >= 3) return skip(state, file, 'archive-depth-limit');
+  const budget = {};
   try {
     const available = state.limits.totalBytes - state.stats.bytes;
     if (available < 1) return skip(state, file, 'total-size-limit');
     const remainingEntries = state.limits.entries - state.stats.entries;
     if (remainingEntries < 1) return skip(state, file, 'entry-count-limit');
+    // A raised analysis budget may exceed the archive reader's own ceiling, which refuses a larger value.
+    budget.totalBytes = Math.min(available, SOLUTION_ASSET_LIMITS.totalBytes);
+    budget.entries = Math.min(remainingEntries, SOLUTION_ASSET_LIMITS.entries);
     const entries = readSolutionAssetEntries(bytes, {
       archiveBytes: state.limits.fileBytes,
       entryBytes: state.limits.fileBytes,
-      totalBytes: available,
-      entries: Math.min(remainingEntries, SOLUTION_ASSET_LIMITS.entries),
+      totalBytes: budget.totalBytes,
+      entries: budget.entries,
       onEntry: (name) => {
         state.stats.entries++;
         if (name === 'manifest.json') container.nativeManifestPresent = true;
@@ -270,9 +261,20 @@ function readArchive(state, bytes, file, depth, rootId, container) {
       }
       addSourceBytes(state, entry.data, name, type, entry.name, depth + 1, `${rootId}!${file}`);
     }
-  } catch {
-    skip(state, file, 'unreadable-or-unsupported-archive');
+  } catch (error) {
+    skip(state, file, archiveSkipReason(error, budget));
   }
+}
+
+// An archive refused for a size or count names the analysis ceiling it exceeded, so the report says which one to
+// raise; a ceiling of the archive reader itself (larger than the analysis budget passed to it) cannot be raised.
+// Malformed, encrypted or unsupported packages stay unreadable.
+function archiveSkipReason(error, budget) {
+  if (error?.code !== 'ArchiveLimit') return 'unreadable-or-unsupported-archive';
+  if (error.limit === 'entryBytes' || error.limit === 'archiveBytes') return 'file-size-limit';
+  if (error.limit !== 'entries' && error.limit !== 'totalBytes') return 'unreadable-or-unsupported-archive';
+  if (budget[error.limit] === SOLUTION_ASSET_LIMITS[error.limit]) return 'archive-reader-limit';
+  return error.limit === 'entries' ? 'entry-count-limit' : 'total-size-limit';
 }
 
 function readSource(state, root, absolute, file, type, relativeFile) {
@@ -367,9 +369,14 @@ function inspectEntry(state, root, directory, pending, entry) {
   return true;
 }
 
+// A restored NuGet package: NuGet keeps the package's .nupkg in the folder it extracts it to (packages.config
+// `packages/<id>.<version>/`, the global and fallback package folders). A folder named packages without one is
+// authored source (a JavaScript workspace, for example) and is inventoried.
+const restoredPackage = (entries) => entries.some((entry) => entry.isFile() && /\.nupkg$/i.test(entry.name));
+
 function inspectDirectory(state, root, directory, pending) {
   const entries = readDirectoryEntries(state, root, directory);
-  if (!entries) return;
+  if (!entries || restoredPackage(entries)) return;
   for (const entry of entries) {
     if (!inspectEntry(state, root, directory, pending, entry)) return;
   }

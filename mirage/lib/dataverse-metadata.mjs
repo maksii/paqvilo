@@ -15,6 +15,7 @@ import { tableFields } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import {
   ACCESS_RIGHTS,
+  hasTablePrivileges,
   ownershipOf,
   ownershipTypeName,
   privilegeId,
@@ -23,7 +24,15 @@ import {
 } from './dataverse-security.mjs';
 import { expiredVersionStamp } from './dataverse-changes.mjs';
 import { DataError } from './data-error.mjs';
-import { relationshipsOf, standardFields, standardGlobalOptionSets, standardTableDef } from './dataverse-standard.mjs';
+import {
+  isCustomizableTable,
+  relationshipsOf,
+  standardFields,
+  standardGlobalOptionSets,
+  standardTableDef,
+} from './dataverse-standard.mjs';
+import { editedChoices, withEditedOptions } from './column-options.mjs';
+import { cascadeAction } from './relationship-cascade.mjs';
 import { ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
 import { withRollupCompanions } from './dataverse-rollup.mjs';
 import { platformCsdl } from './dataverse-operation-contracts.mjs';
@@ -59,12 +68,14 @@ const OBJECT_TYPE_CODES = {
   savedquery: 1039,
   systemform: 1030,
   solution: 7100,
+  sourcecontrolcomponentpayload: 34596, // its digest is the one of customapiresponseproperty
 };
 // dataverseType -> [AttributeType, @odata.type stem, AttributeTypeName], shared with attribute-metadata.mjs.
 // Multi-select, file, image and virtual columns report AttributeType Virtual.
 const TYPES = ATTRIBUTE_TYPE_NAMES;
 // Columns built from the compact shape even when exported (no file/image branch in attribute-metadata.mjs).
 const COMPACT_TYPES = new Set(['file', 'image', 'virtual', 'partylist', 'managedproperty']);
+const CHOICE_TYPES = new Set(['picklist', 'multiselectpicklist', 'state', 'status']);
 // EntityFilters flags (RetrieveEntity): Default and Entity are 1, All is 15.
 const ENTITY_FILTERS = { default: 1, entity: 1, attributes: 2, privileges: 4, relationships: 8, all: 15 };
 // DeletedMetadataFilters flags (Web API enum: no Entity member, Default stands for entities).
@@ -402,6 +413,7 @@ const optionOf = (o, lcid) => ({
   MetadataId: null,
   HasChanged: null,
   ...(o.state !== undefined ? { State: o.state } : {}),
+  ...(o.defaultStatus !== undefined ? { DefaultStatus: o.defaultStatus } : {}),
 });
 
 // $filter over metadata: eq/ne, and/or/not, parentheses, string/number/GUID/boolean/null and
@@ -964,6 +976,7 @@ export function createMetadataService({
   lcid = 1033,
   virtualTables,
   globalOptionSets,
+  deletedChoices,
   changeLog,
   extraCsdl,
   clock = () => Date.now(),
@@ -1002,6 +1015,32 @@ export function createMetadataService({
     return [...new Set(names.map((name) => name.toLowerCase()))].sort((a, b) => Number(a > b) - Number(a < b));
   }
 
+  // The columns of a table: s is its Solution schema table, m its mapping.
+  function columnsOf(root, logical, s, m) {
+    const thin = { ...m?.fields, ...m?.fieldMetadata };
+    for (const name of Object.keys(m?.fieldMetadata ?? {}))
+      if (m?.fields?.[name] && typeof m.fields[name] === 'object')
+        thin[name] = { ...m.fieldMetadata[name], ...m.fields[name] };
+    // API-created columns (customColumns, reapplied onto the mapping) stay above the standard columns.
+    const custom = Object.fromEntries(
+      Object.entries(thin).filter(
+        ([, f]) => f?.columnMetadata?.isManaged === false && f?.columnMetadata?.isCustomizable === true,
+      ),
+    );
+    const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
+    const fields = s
+      ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
+      : { ...thin, ...standardFields(logical), ...custom };
+    // A status or status reason without an exported definition has the system one.
+    const choices = editedChoices({ dataverse: { globalOptionSets: read(globalOptionSets) } });
+    const edited = choices.length ? { ...fields, ...m?.editedOptions } : (m?.editedOptions ?? {});
+    for (const name of Object.keys(edited)) {
+      const field = fields[name] ?? own(SYSTEM_COLUMNS, name);
+      if (field) fields[name] = withEditedOptions(m, name, field, choices);
+    }
+    return fields;
+  }
+
   // One table as the service sees it: Solution schema table first, then store mapping, then virtual table.
   function source(name) {
     const logical = String(name ?? '').toLowerCase();
@@ -1014,18 +1053,7 @@ export function createMetadataService({
     const std = standardTable(logical);
     // Standard file: Solution export > standard file > mapping. Its fields go under the Solution's.
     const def = standardTableDef(logical);
-    const thin = { ...m?.fields, ...m?.fieldMetadata };
-    for (const name of Object.keys(m?.fieldMetadata ?? {}))
-      if (m?.fields?.[name] && typeof m.fields[name] === 'object')
-        thin[name] = { ...m.fieldMetadata[name], ...m.fields[name] };
-    // API-created columns (customColumns, reapplied onto the mapping) stay above the standard columns.
-    const custom = Object.fromEntries(
-      Object.entries(thin).filter(
-        ([, f]) => f?.columnMetadata?.isManaged === false && f?.columnMetadata?.isCustomizable === true,
-      ),
-    );
     const tableType = s?.tableType ?? m?.tableType ?? m?.dataverseMetadata?.TableType ?? def?.tableType;
-    const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
     return {
       logical,
       s,
@@ -1051,9 +1079,7 @@ export function createMetadataService({
       // Forms/views can introduce a table shell without declaring its columns.
       // An actual column definition retains structural authority, even when its
       // export is partial; only empty table shells supplement registered fields.
-      fields: s
-        ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
-        : { ...thin, ...standardFields(logical), ...custom },
+      fields: columnsOf(root, logical, s, m),
     };
   }
 
@@ -1090,6 +1116,14 @@ export function createMetadataService({
       ObjectTypeCode: dm.ObjectTypeCode ?? objectTypeCode(src.logical),
       OwnershipType: src.ownershipType,
       IsCustomEntity: PREFIX.test(src.logical),
+      // Only an unmanaged custom table can change it. A supplied Solution or mapping value wins over the standard one.
+      IsCustomizable: {
+        Value: src.s?.isCustomizable ?? isCustomizableTable(src.logical),
+        CanBeChanged: PREFIX.test(src.logical) && !src.def && dm.managedLayer !== true,
+        ManagedPropertyLogicalName: 'iscustomizable',
+      },
+      // Native answers Local for every table that is not partitioned or replicated.
+      ClusterMode: 'Local',
       // Solution says so, else the standard table (the nine activitypointer-derived tables); false otherwise.
       IsActivity: Boolean(src.s?.isActivity ?? src.def?.isActivity),
       IsIntersect: Boolean(src.s?.isIntersect || src.m?.intersect),
@@ -1209,8 +1243,7 @@ export function createMetadataService({
       const defaults = { Owner: ['systemuser', 'team'], Customer: ['account', 'contact'] }[attrType] ?? [];
       meta.Targets = def.targets ?? def.lookupTargets ?? defaults;
     }
-    if (['picklist', 'multiselectpicklist', 'state', 'status'].includes(type))
-      meta.OptionSet = optionSetOf(src, name, type, def);
+    if (CHOICE_TYPES.has(type)) meta.OptionSet = optionSetOf(src, name, type, def);
     return meta;
   }
 
@@ -1234,6 +1267,24 @@ export function createMetadataService({
       HasChanged: null,
       Options: (options ?? []).map((o) => optionOf(o, lcid)),
     };
+  }
+
+  function bindOptionSet(meta, src, name, type, def) {
+    // Global binding: the mapping's globalOptionSet, or the column writer's columnMetadata.optionSet ({ isGlobal, name }).
+    const bound = def.columnMetadata?.optionSet;
+    const globalName = def.globalOptionSet ?? (bound?.isGlobal ? bound.name : null);
+    if (globalName) meta.GlobalOptionSet = globalNamed(globalName);
+    if (meta.GlobalOptionSet) meta.OptionSet = meta.GlobalOptionSet;
+    // A choice column has its choice even when the source lists no options. A local one is <table>_<column>.
+    if (CHOICE_TYPES.has(type)) meta.OptionSet ??= optionSetOf(src, name, type, def);
+    const set = meta.OptionSet;
+    if (set && (set.MetadataId == null || set.Name == null))
+      meta.OptionSet = {
+        ...set,
+        Name: set.Name ?? `${src.logical}_${name}`,
+        MetadataId:
+          set.MetadataId ?? metadataIdOf('optionset', ...(set.IsGlobal && set.Name ? [set.Name] : [src.logical, name])),
+      };
   }
 
   // Full AttributeMetadata from exported column facts when present, else the compact shape from the field.
@@ -1288,10 +1339,7 @@ export function createMetadataService({
       ...meta.IsAuditEnabled,
       Value: boolOf(dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
     };
-    // Global binding: the mapping's globalOptionSet, or the column writer's columnMetadata.optionSet ({ isGlobal, name }).
-    const globalName = def.globalOptionSet ?? (facts.optionSet?.isGlobal ? facts.optionSet.name : null);
-    if (globalName) meta.GlobalOptionSet = globalNamed(globalName);
-    if (meta.GlobalOptionSet) meta.OptionSet = meta.GlobalOptionSet;
+    bindOptionSet(meta, src, name, type, def);
     const shaped = Object.assign(withOverrides(meta, dm), {
       '@odata.type': `#Microsoft.Dynamics.CRM.${stem}AttributeMetadata`,
       MetadataId: metadataIdOf('attribute', src.logical, name),
@@ -1330,7 +1378,15 @@ export function createMetadataService({
   }
 
   function recordFieldsOf(src) {
-    const defaults = src.isVirtual ? {} : { ...SYSTEM_COLUMNS, ...(src.ownership === 'user' ? OWNER_COLUMNS : {}) };
+    // A table whose mapping lists every column the platform reports (mapping.metadataAttributes "declared": the captured
+    // sharepointdocument definition, sharepoint-document-table.mjs) gets no system or generated companion columns.
+    if (src.m?.metadataAttributes === 'declared')
+      return { [src.idColumn]: { dataverseType: 'primarykey' }, ...src.fields };
+    const system = src.isVirtual ? {} : { ...SYSTEM_COLUMNS, ...(src.ownership === 'user' ? OWNER_COLUMNS : {}) };
+    // The standard file lists every column of its tables: backgroundoperation, for one, has no statecode and no owner.
+    const defaults = src.def
+      ? Object.fromEntries(Object.entries(system).filter(([name]) => Object.hasOwn(src.def.attributes, name)))
+      : system;
     const targets = new Map();
     return implicitAttributes(
       src,
@@ -1434,6 +1490,17 @@ export function createMetadataService({
     return [...records.values()];
   }
 
+  // One expanded navigation collection of a table. These relationship collections declare their exact metadata type:
+  // OData JSON omits the redundant discriminator; internal/SDK metadata keeps it.
+  function expansionOf(src, nav, http) {
+    const values =
+      nav === 'OneToManyRelationships' && http
+        ? oneToManyOf(src.logical, httpRelationshipRecords())
+        : EXPANSIONS[nav](src);
+    if (nav === 'Attributes' && http) values.sort(compareLogicalNames);
+    return nav.endsWith('Relationships') ? values.map(({ '@odata.type': _type, ...value }) => value) : values;
+  }
+
   // HTTP relationship collections put platform reference templates before source
   // relationships, and the file/duplicate templates after them. SDK registration
   // order remains unchanged; every rank comes from the source-derived catalogue.
@@ -1525,7 +1592,7 @@ export function createMetadataService({
   }
 
   function oneToManyShape(r) {
-    const cascade = r.cascade ?? {};
+    const cascade = r.cascade;
     const behavior = Number.isInteger(r.relationshipBehavior) ? r.relationshipBehavior : 0;
     return {
       '@odata.type': '#Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata',
@@ -1543,14 +1610,14 @@ export function createMetadataService({
       IsHierarchical: r.hierarchical === true,
       AssociatedMenuConfiguration: menuShape(r.associatedMenu, r.dataverseMetadata?.AssociatedMenuConfiguration?.Label),
       CascadeConfiguration: {
-        Assign: cascade.assign ?? 'NoCascade',
-        Delete: cascade.delete ?? 'RemoveLink',
-        Archive: cascade.archive ?? 'NoCascade',
-        Merge: cascade.merge ?? 'NoCascade',
-        Reparent: cascade.reparent ?? 'NoCascade',
-        Share: cascade.share ?? 'NoCascade',
-        Unshare: cascade.unshare ?? 'NoCascade',
-        RollupView: cascade.rollupView ?? 'NoCascade',
+        Assign: cascadeAction(cascade, 'assign') ?? 'NoCascade',
+        Delete: cascadeAction(cascade, 'delete') ?? 'RemoveLink',
+        Archive: cascadeAction(cascade, 'archive') ?? 'NoCascade',
+        Merge: cascadeAction(cascade, 'merge') ?? 'NoCascade',
+        Reparent: cascadeAction(cascade, 'reparent') ?? 'NoCascade',
+        Share: cascadeAction(cascade, 'share') ?? 'NoCascade',
+        Unshare: cascadeAction(cascade, 'unshare') ?? 'NoCascade',
+        RollupView: cascadeAction(cascade, 'rollupView') ?? 'NoCascade',
       },
       DenormalizedAttributeName: null, // assumed always null natively
       EntityKey: null,
@@ -1625,6 +1692,7 @@ export function createMetadataService({
   });
 
   // Solution global sets first, then the sets created through the Web API (state.dataverse.globalOptionSets) that the schema does not name.
+  // A Solution's set the option actions changed is served as they left it.
   // Two stored shapes are read: the Web API one (Name, DisplayName, OptionSetType, Options [{ Value, Label }]) and the relationship/option-set
   // writer's (name, displayLabels, descriptionLabels, type 'picklist', options [{ value, label, labels }]).
   const storedSetOf = (set) => {
@@ -1672,13 +1740,31 @@ export function createMetadataService({
       HasChanged: null,
     };
   };
+  // A Yes/No set is a BooleanOptionSetMetadata: two options and no list, as GlobalOptionSetDefinitions returns it (live read, 2026-12-04).
+  const typedSet = (set) => {
+    if (set.OptionSetType !== 'Boolean') return set;
+    const { Options, ...base } = set;
+    delete base.ParentOptionSetName;
+    const of = (value) => Options.find((item) => item.Value === value) ?? null;
+    return {
+      ...base,
+      '@odata.type': '#Microsoft.Dynamics.CRM.BooleanOptionSetMetadata',
+      TrueOption: of(1),
+      FalseOption: of(0),
+    };
+  };
   const globalSets = () => {
-    const schemaSets = Object.values(schemaRoot()?.optionSets ?? {}).map(globalOptionSetOf);
+    const written = Object.values(read(globalOptionSets) ?? {});
+    const changed = new Set(written.filter((set) => set?.edited).map((set) => set.name.toLowerCase()));
+    for (const name of read(deletedChoices) ?? []) changed.add(name);
+    const schemaSets = Object.values(schemaRoot()?.optionSets ?? {})
+      .filter((set) => !changed.has(set.name.toLowerCase()))
+      .map(globalOptionSetOf);
     const names = new Set(schemaSets.map((set) => set.Name.toLowerCase()));
-    const stored = Object.values(read(globalOptionSets) ?? {})
+    const stored = written
       .filter((set) => (set?.Name ?? set?.name) && !names.has(String(set.Name ?? set.name).toLowerCase()))
       .map(storedSetOf);
-    return [...schemaSets, ...stored];
+    return [...schemaSets, ...stored].map(typedSet);
   };
   const globalNamed = (name) =>
     globalSets().find((set) => set.Name.toLowerCase() === String(name).toLowerCase()) ?? null;
@@ -1908,6 +1994,7 @@ export function createMetadataService({
   // Privileges (EntityFilters bit 4, or named in a RetrieveMetadataChanges query): the table's rights as dataverse-security seeds them,
   // with its ids and names. User-owned tables get all four depths; organization-owned tables get global only.
   function privilegesOf(src) {
+    if (!hasTablePrivileges(src.logical)) return [];
     const user = src.ownership === 'user';
     return (user ? Object.keys(ACCESS_RIGHTS) : ORGANIZATION_RIGHTS).map((right) => {
       const name = privilegeName(right, privilegeNounOf(src.logical, src.s, src.m));
@@ -1924,6 +2011,13 @@ export function createMetadataService({
       };
     });
   }
+
+  // The Web API writes the PrivilegeType enum by member name, as it writes OwnershipType; the SDK shapes keep the number.
+  const httpPrivilegesOf = (src) =>
+    privilegesOf(src).map((privilege) => ({
+      ...privilege,
+      PrivilegeType: Object.keys(PRIVILEGE_TYPE).find((right) => PRIVILEGE_TYPE[right] === privilege.PrivilegeType),
+    }));
 
   // Change log -> RetrieveMetadataChanges. The server stamp is the last seq with the UTC time of its entry (seq 0 = the seeded state, dated at creation).
   const logOf = () => read(changeLog) ?? [];
@@ -2108,25 +2202,27 @@ export function createMetadataService({
       return `"${BigInt('0x' + digest.slice(0, 13)).toString()}"`;
     },
 
-    entities() {
-      return logicalNames().map((name) => entityOf(source(name)));
+    // http: the Web API's EntityDefinitions shape, which carries the structural Privileges collection; the SDK shapes
+    // (RetrieveEntity, RetrieveAllEntities) add Privileges only when their EntityFilters ask for it.
+    entities({ http = false } = {}) {
+      return logicalNames().map((name) => {
+        const src = source(name);
+        return http ? { ...entityOf(src), Privileges: httpPrivilegesOf(src) } : entityOf(src);
+      });
+    },
+
+    // The EntityDefinitions(key)/Privileges property path.
+    privileges(key) {
+      const src = sourceFor(key);
+      return src ? httpPrivilegesOf(src) : null;
     },
 
     entity(key, { expand, labelLanguages, http = false } = {}) {
       const src = sourceFor(key);
       if (!src) return null;
       const out = entityOf(src);
-      for (const nav of listOf(expand))
-        if (EXPANSIONS[nav]) {
-          const values =
-            nav === 'OneToManyRelationships' && http
-              ? oneToManyOf(src.logical, httpRelationshipRecords())
-              : EXPANSIONS[nav](src);
-          if (nav === 'Attributes' && http) values.sort(compareLogicalNames);
-          // These navigation collections declare their exact relationship metadata type.
-          // OData JSON omits the redundant discriminator; internal/SDK metadata keeps it.
-          out[nav] = nav.endsWith('Relationships') ? values.map(({ '@odata.type': _type, ...value }) => value) : values;
-        }
+      if (http) out.Privileges = httpPrivilegesOf(src);
+      for (const nav of listOf(expand)) if (EXPANSIONS[nav]) out[nav] = expansionOf(src, nav, http);
       return limitLabels(out, labelLanguages);
     },
 
@@ -2229,10 +2325,16 @@ export function createMetadataService({
     oneToMany: (name) => oneToManyOf(String(name).toLowerCase()),
     manyToMany: (name) => manyToManyOf(String(name).toLowerCase()),
 
-    // RelationshipDefinitions(SchemaName=...): uncast, the RelationshipMetadataBase properties (as the list does); with a cast, the derived shape.
-    relationship(schemaName, { cast } = {}) {
-      const wanted = (keyName(schemaName) ?? String(schemaName)).toLowerCase();
-      const hit = relationshipRecords().find((r) => r.schemaName.toLowerCase() === wanted);
+    // RelationshipDefinitions(<MetadataId>) or (SchemaName=...): uncast, the RelationshipMetadataBase properties (as the
+    // list does); with a cast, the derived shape.
+    relationship(key, { cast } = {}) {
+      const text = String(key ?? '').trim();
+      const byId = !keyName(text) && GUID.test(text);
+      const wanted = (keyName(text) ?? text).toLowerCase();
+      const records = relationshipRecords();
+      const hit = byId
+        ? records.find((r) => metadataIdOf('relationship', r.schemaName).toLowerCase() === wanted)
+        : records.find((r) => r.schemaName.toLowerCase() === wanted);
       if (!hit) return null;
       const shape = relationshipShape(hit);
       if (cast) return shape['@odata.type'] === `#Microsoft.Dynamics.CRM.${castName(cast)}` ? shape : null;
@@ -2248,9 +2350,11 @@ export function createMetadataService({
 
     globalOptionSets: ({ labelLanguages } = {}) => limitLabels(globalSets(), labelLanguages),
 
-    globalOptionSet(name, { labelLanguages } = {}) {
-      const wanted = String(name).toLowerCase();
-      const hit = globalSets().find((set) => set.Name.toLowerCase() === wanted) ?? null;
+    globalOptionSet(nameOrId, { labelLanguages } = {}) {
+      const wanted = String(nameOrId).toLowerCase();
+      const hit =
+        globalSets().find((set) => set.Name.toLowerCase() === wanted || set.MetadataId.toLowerCase() === wanted) ??
+        null;
       return limitLabels(hit, labelLanguages);
     },
 

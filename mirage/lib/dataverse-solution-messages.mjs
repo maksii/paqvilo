@@ -28,19 +28,27 @@ import {
   solutionRowOf,
   SOLUTION_COMPONENT_TYPE,
   DEFAULT_SOLUTION,
+  declaredSets,
   assertUnpatched,
   boundFields,
+  choiceColumns,
   dropGlobalSet,
   dropRelationship,
   lastMetadataSeq,
   managedLayerId,
   layerStack,
   activeOnTop,
+  inSource,
   projectManagedFlags,
+  takeBackOptions,
 } from './dataverse-metadata-relationships.mjs';
-import { createColumn, dropColumn, dropTable, updateTable } from './dataverse-metadata-tables.mjs';
+import { dropColumn, dropTable, replaceColumn, updateTable } from './dataverse-metadata-tables.mjs';
 import { removeSolutionAssetLayers, reassignSolutionAssetLayers } from './dataverse-solution-assets.mjs';
 import { releaseCustomApiMessages } from './dataverse-plugin-registration.mjs';
+import { isStateColumn } from './column-options.mjs';
+import { ownsChange } from './dataverse-transaction-context.mjs';
+import { uninstalledSources } from './solution-schema.mjs';
+import { standardTable } from './solution-standard.mjs';
 import {
   payloadComponentsOf,
   PAYLOAD_COMPONENTS,
@@ -60,7 +68,7 @@ const invalid = (message) => new DataError(message, 400, 'InvalidRequest');
 function addMappingComponents(push, logical, mapping) {
   push({ kind: 'entity', logical, name: null });
   for (const name of Object.keys(mapping.fields ?? {}))
-    if (name !== mapping.idColumn) push({ kind: 'attribute', logical, name });
+    if (name !== mapping.idColumn && !isStateColumn(mapping, name)) push({ kind: 'attribute', logical, name });
   for (const key of mapping.alternateKeys ?? [])
     if (!key.builtIn) push({ kind: 'key', logical, name: key.name, attributes: key.attributes });
   for (const [nav, rel] of Object.entries(mapping.relationships ?? {})) {
@@ -70,7 +78,9 @@ function addMappingComponents(push, logical, mapping) {
   }
 }
 
-export function componentsOf(state, organizationId = organizationRecord(state)?.organizationid) {
+// choices: the global choices the Solution sources and the standard catalogue declare (declaredSets). The state names only the
+// ones that were changed or added to a solution.
+export function componentsOf(state, organizationId = organizationRecord(state)?.organizationid, choices = []) {
   const out = [];
   const seen = new Set();
   const push = (entry) => {
@@ -88,7 +98,11 @@ export function componentsOf(state, organizationId = organizationRecord(state)?.
     if (SOLUTION_TABLES.has(logical)) continue; // the solution service tables are not solution components
     addMappingComponents(push, logical, mapping);
   }
-  for (const name of Object.keys(state.dataverse?.globalOptionSets ?? {}))
+  const added = Object.values(state.dataverse?.solutionComponents ?? {})
+    .flat()
+    .filter((entry) => entry.kind === 'optionset')
+    .map((entry) => entry.logical);
+  for (const name of [...Object.keys(state.dataverse?.globalOptionSets ?? {}), ...added, ...choices])
     push({ kind: 'optionset', logical: name, name: null });
   for (const component of payloadComponentsOf(state)) push(component);
   return out;
@@ -146,11 +160,27 @@ const collection = (ctx, rows) => ({
   },
 });
 
+// Every component the organization has, the declared global choices included.
+const everyComponent = (api) =>
+  componentsOf(
+    api.store.state,
+    undefined,
+    [...declaredSets(api).values()].map((set) => set.name),
+  );
+
 const componentOf = (components, id, type) => {
   const found = components.find((c) => c.id === lower(id) && c.type === Number(type));
   if (!found) throw notFound(`The solution component ${id} of type ${type} does not exist.`, 'NotFound');
   return found;
 };
+// A flow, web resource, form or view created as a record is a component without an imported payload.
+function recordComponents(store, id, type) {
+  const kind = Object.keys(PAYLOAD_COMPONENTS).find((name) => PAYLOAD_COMPONENTS[name] === Number(type));
+  const idColumn = kind === 'systemform' ? 'formid' : `${kind}id`;
+  if (!store.state.tables[kind]?.some((row) => lower(row[idColumn]) === lower(id))) return [];
+  const name = lower(id);
+  return [{ kind, logical: kind, name, id: name, type: Number(type), key: `${kind}|${kind}|${name}` }];
+}
 const requireText = (value, name) => {
   if (value === undefined || value === null || value === '') throw invalid(`${name} is required.`);
   return String(value);
@@ -439,29 +469,42 @@ function promotable(store, uniquename) {
 const heldBy = (store, solutionid) => new Set(membersOf(store, solutionid).map((r) => lower(r.objectid)));
 // Metadata id of a table or column: the id the metadata reader gives it (dataverse-metadata.mjs metadataIdOf). Managed layers are keyed by it.
 
-// The plan for removing a set of solutions (uninstall deletes a managed solution's components; DeleteAndPromote deletes the
-// base solution and its patches). A component is removed when a removed solution holds it, no solution outside the removed ones
-// and the Default solution holds it (keptIds counts as holding), and the removed solutions introduced it (componentOrigin). A
-// table's columns that no other solution holds go with it. A component another component depends on, and that stays, blocks the
-// removal (0x8004F01D). Pure: the plan is checked before anything is written, so a blocked removal writes nothing.
-function planRemoval(store, removing, keptIds = new Set()) {
+// The components a solution outside the removed ones, or keptIds, holds; the Default solution does not count.
+function heldOutside(store, removing, keptIds) {
   const defaults = new Set(
     rowsOf(store, 'solution')
       .filter(isDefaultSolution)
       .map((s) => lower(s.solutionid)),
   );
-  const members = rowsOf(store, 'solutioncomponent');
   const held = new Set(keptIds);
-  for (const r of members)
+  for (const r of rowsOf(store, 'solutioncomponent'))
     if (!removing.has(lower(r.solutionid)) && !defaults.has(lower(r.solutionid))) held.add(lower(r.objectid));
+  return held;
+}
+
+// The plan for removing a set of solutions (uninstall deletes a managed solution's components; DeleteAndPromote deletes the
+// base solution and its patches). A component is removed when a removed solution holds it, no solution outside the removed ones
+// and the Default solution holds it (keptIds counts as holding), and the removed solutions introduced it (componentOrigin). A
+// table's columns that no other solution holds go with it. A component another component depends on, and that stays, blocks the
+// removal (0x8004F01D). Pure: the plan is checked before anything is written, so a blocked removal writes nothing.
+// sourced(component) is true for what only the removed solutions' source files define (sourcedOnlyBy): it goes whoever holds it,
+// as its definition leaves with those files.
+function planRemoval(
+  store,
+  removing,
+  keptIds = new Set(),
+  sourced = () => false,
+  components = componentsOf(store.state),
+) {
+  const held = heldOutside(store, removing, keptIds);
   const origin = store.state.dataverse?.componentOrigin ?? {};
-  const components = componentsOf(store.state);
   const byId = new Map(components.map((c) => [lower(c.id), c]));
   const removedIds = new Set();
-  for (const r of members) {
+  for (const r of rowsOf(store, 'solutioncomponent')) {
     const id = lower(r.objectid);
     if (removing.has(lower(r.solutionid)) && !held.has(id) && removing.has(lower(origin[id] ?? ''))) removedIds.add(id);
   }
+  for (const c of components) if (sourced(c)) removedIds.add(lower(c.id));
   const removedTables = new Set(
     [...removedIds]
       .map((id) => byId.get(id))
@@ -474,11 +517,8 @@ function planRemoval(store, removing, keptIds = new Set()) {
   const blocking = dependenciesOf(store.state, components).filter(
     (e) => removedIds.has(lower(e.required.id)) && !removedIds.has(lower(e.dependent.id)),
   );
-  if (blocking.length)
-    throw new DataError('Solution dependencies exist, cannot uninstall.', 400, 'InvalidRequest', {
-      innerCode: '0x8004F01D',
-    });
-  return { removing, defaults, removedIds, byId };
+  if (blocking.length) throw dependenciesExist();
+  return { removing, removedIds, byId };
 }
 // Applies a plan inside the caller's transaction: membership first, then the definitions in dependency order (relationships,
 // columns of the tables that stay, tables, option sets no column is bound to). The origins and managed layers of the removed
@@ -504,9 +544,7 @@ function applyRemoval(api, plan) {
   const state = store.state;
   removeWhere(
     tableOf(store, 'solutioncomponent'),
-    (r) =>
-      plan.removing.has(lower(r.solutionid)) ||
-      (plan.defaults.has(lower(r.solutionid)) && plan.removedIds.has(lower(r.objectid))),
+    (r) => plan.removing.has(lower(r.solutionid)) || plan.removedIds.has(lower(r.objectid)),
   );
   removeWhere(tableOf(store, 'solution'), (s) => plan.removing.has(lower(s.solutionid)));
   dropHoldingMarkers(store, plan.removing);
@@ -565,15 +603,21 @@ function popLayers(api, removing, removed = []) {
     if (kept.length === stack.length) continue;
     const topChanged = kept.at(-1) !== stack.at(-1);
     layer.stack = kept;
+    takeBackOptions(
+      api,
+      layer,
+      stack.filter((entry) => !kept.includes(entry)),
+    );
     if (popSecurityLayer(api, id, layer, kept, topChanged, layers)) continue;
     popOrdinaryLayer(api, id, layer, kept, topChanged, layers);
   }
   projectManagedFlags(api);
 }
-// The live definition a restore replaces exists: the column, or a table the metadata API owns (updateTable's guard).
+// The live definition a restore replaces exists: the column, or a table the metadata API owns (updateTable's guard). A system
+// column has no definition to restore, only options (takeBackOptions).
 function restorable(api, layer) {
   const mapping = api.store.state.mappings[layer.logical];
-  if (!mapping) return false;
+  if (!mapping || !layerStack(layer).at(-1).body) return false;
   return layer.kind === 'attribute'
     ? Object.hasOwn(mapping.fields ?? {}, layer.name)
     : mapping.dataverseMetadata?.createdByMetadataApi === true;
@@ -596,15 +640,101 @@ function promote(api, uniquename) {
 
 // Uninstall (UninstallSolutionAsync). Only a managed solution is uninstalled; its base and patches leave with the
 // definitions they introduced (planRemoval). Plan first, so a blocked uninstall writes nothing.
-function planUninstall(store, uniquename) {
+const dependenciesExist = () =>
+  new DataError('Solution dependencies exist, cannot uninstall.', 400, 'InvalidRequest', { innerCode: '0x8004F01D' });
+function planUninstall(api, uniquename) {
+  const { store } = api;
   const base = baseOrThrow(store, uniquename);
   if (base.ismanaged !== true)
     throw invalid(`Solution ${uniquename} is not managed; only a managed solution is uninstalled.`);
-  return planRemoval(store, new Set([base, ...patchesOf(store, base.solutionid)].map((s) => lower(s.solutionid))));
+  return planSolutionRemoval(api, base);
+}
+function planSolutionRemoval(api, base) {
+  const { store } = api;
+  const removing = new Set([base, ...patchesOf(store, base.solutionid)].map((s) => lower(s.solutionid)));
+  const source = sourcedOnlyBy(api, base.uniquename);
+  return { ...planRemoval(store, removing, undefined, source?.component, everyComponent(api)), source };
 }
 
-// Staged upgrade (StageAndUpgrade): the zip imports as the holding solution, and the base solution stays until
-// DeleteAndPromote applies the upgrade. The holding solution carries the zip's own version.
+// What only one Solution's source files define, for its uninstall: component(c) tells a table, its keys, columns and
+// relationships and the global choices; columns are the custom columns it adds to tables that stay. Null for a Solution no source holds. A table is the
+// Solution's when its files carry the primary key column: a file without it extends a table another Solution introduced.
+function sourcedOnlyBy(api, uniquename) {
+  const schema = typeof api.schema === 'function' ? api.schema() : api.schema;
+  const name = lower(uniquename);
+  const layers = schema?.layers ?? [];
+  const own = layers.filter((layer) => lower(layer.solution) === name);
+  if (!own.length) return null;
+  const others = layers.filter((layer) => !own.includes(layer));
+  const elsewhere = (item) =>
+    (item.sources ?? [item.source]).some((file) => others.some((layer) => inSource(file, layer)));
+  const ours = (item) =>
+    Boolean(item) &&
+    !elsewhere(item) &&
+    (item.sources ?? [item.source]).some((file) => own.some((layer) => inSource(file, layer)));
+  const introduced = Object.entries(schema.tables).filter(
+    ([logical, table]) => !standardTable(logical) && ours(table.attributes[table.primaryIdAttribute]),
+  );
+  const choices = new Set(Object.keys(schema.optionSets ?? {}).filter((name) => ours(schema.optionSets[name])));
+  // Another Solution source that builds on one of the tables or choices depends on it.
+  const uses = (table) =>
+    Object.values(table.attributes).some(
+      (attribute) => choices.has(lower(attribute.optionSetName)) && elsewhere(attribute),
+    );
+  if (introduced.some(([, table]) => elsewhere(table)) || Object.values(schema.tables).some(uses))
+    throw dependenciesExist();
+  const tables = new Set(introduced.map(([logical]) => logical));
+  const columns = Object.entries(schema.tables).flatMap(([logical, table]) =>
+    tables.has(logical)
+      ? []
+      : Object.values(table.attributes)
+          .filter((attribute) => attribute.isCustomField && ours(attribute))
+          .map((attribute) => [logical, attribute.name]),
+  );
+  const added = new Set(columns.map(([logical, column]) => `${logical}.${column}`));
+  return {
+    name,
+    columns,
+    component(c) {
+      const logical = lower(c.logical);
+      if (c.kind === 'attribute') return added.has(`${logical}.${lower(c.name)}`);
+      if (c.kind === 'relationship') {
+        const relationship = schema.relationships[lower(c.name)];
+        return (
+          tables.has(logical) ||
+          ours(relationship) ||
+          (tables.has(lower(c.rel.entity)) && Boolean(relationship) && !elsewhere(relationship))
+        );
+      }
+      if (c.kind === 'optionset') return choices.has(logical);
+      return tables.has(logical) && ['entity', 'key'].includes(c.kind);
+    },
+  };
+}
+
+// Uninstalls a planned solution. Its source files stay on disk: they are named in the state, so that no later start reads them,
+// and the host reads the remaining sources again once the uninstall has committed (rereadSources).
+function uninstall(api, plan) {
+  const { store } = api;
+  applyRemoval(api, plan);
+  if (!plan.source) return;
+  for (const [logical, column] of plan.source.columns)
+    for (const row of store.state.tables?.[logical] ?? []) delete row[column];
+  store.state.dataverse.uninstalledSources = [...new Set([...uninstalledSources(store.state), plan.source.name])];
+}
+// Awaited before the uninstall is answered as done, so that nothing the Solution defined is read after that. A $batch holds the
+// change slot the host needs: there the sources are read after it.
+async function rereadSources(api) {
+  const read = (options) =>
+    api.reloadSources(options).catch((error) => api.log(error, { code: 'SOURCE_RELOAD_FAILED' }));
+  const later = () => void setImmediate(read);
+  if (api.store.inTransaction()) api.store.onCommit(later);
+  else if (ownsChange()) later();
+  else await read({ settle: false });
+}
+
+// Staged upgrade (an import with HoldingSolution): the zip imports as the holding solution, and the base solution stays until
+// DeleteAndPromote applies the upgrade; StageAndUpgrade does both. The holding solution carries the zip's own version.
 // The id of an import's importjob row: a missing id gets a new one, and a given id must be a GUID that no import job has yet
 // and that no request in flight holds. The duplicate-id message is Mirage's own; the native text is not documented.
 const GUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -695,8 +825,23 @@ const asyncResponse = (ctx, fragment, body) => ({
 function lifecycleOperations(api, tools) {
   const { store } = api;
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
-  const edges = () => dependenciesOf(store.state, componentsOf(store.state));
-  const all = () => componentsOf(store.state);
+  // An upgrade that cannot be applied stays staged (Learn "Upgrade or update a solution").
+  const stageAndUpgrade = async (archive, ctx, jobId) => {
+    await tools.importArchive(holdingArchive(archive), {
+      overwrite: ctx.body.OverwriteUnmanagedCustomizations === true,
+      jobId,
+      origin: ctx.origin,
+      version: ctx.version,
+      caller: ctx.caller,
+    });
+    let id;
+    await write(() => {
+      id = promote(api, archive.solution.uniqueName);
+    });
+    return id;
+  };
+  const all = () => everyComponent(api);
+  const edges = () => dependenciesOf(store.state, all());
   const ops = [];
 
   // Patches (CloneAsPatch) and roll-up (CloneAsSolution).
@@ -825,20 +970,13 @@ function lifecycleOperations(api, tools) {
         const archive = tools.readArchive(body.CustomizationFile);
         assertStageable(store, archive);
         const jobId = reserveImportJobId(store, body.ImportJobId);
+        let SolutionId;
         try {
-          await tools.importArchive(holdingArchive(archive), {
-            overwrite: body.OverwriteUnmanagedCustomizations === true,
-            jobId,
-            origin: ctx.origin,
-            version: ctx.version,
-            caller: ctx.caller,
-          });
+          SolutionId = await stageAndUpgrade(archive, ctx, jobId);
         } finally {
           releaseImportJobId(store, jobId);
         }
-        return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.StageAndUpgradeResponse', {
-          SolutionId: holdingOf(store, archive.solution.uniqueName).solutionid,
-        });
+        return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.StageAndUpgradeResponse', { SolutionId });
       },
     },
     {
@@ -873,14 +1011,7 @@ function lifecycleOperations(api, tools) {
               operationtype: OPERATION_TYPE.stageAndUpgrade,
               callerId: ctx.caller.systemuserid,
             },
-            () =>
-              tools.importArchive(holdingArchive(archive), {
-                overwrite: body.OverwriteUnmanagedCustomizations === true,
-                jobId,
-                origin: ctx.origin,
-                version: ctx.version,
-                caller: ctx.caller,
-              }),
+            () => stageAndUpgrade(archive, ctx, jobId),
           );
         } catch (error) {
           releaseImportJobId(store, jobId);
@@ -942,11 +1073,12 @@ function lifecycleOperations(api, tools) {
       async handle(ctx) {
         requireMetadataPrivilege(api, ctx, 'prvDeleteSolution', 'solution');
         const name = requireText(ctx.body?.SolutionUniqueName, 'SolutionUniqueName');
-        planUninstall(store, name);
+        planUninstall(api, name);
         const asyncId = await api.systemJob(
           { name: `Uninstall ${name}`, operationtype: OPERATION_TYPE.uninstall, callerId: ctx.caller.systemuserid },
           async () => {
-            await write(() => applyRemoval(api, planUninstall(store, name)));
+            await write(() => uninstall(api, planUninstall(api, name)));
+            await rereadSources(api);
           },
         );
         return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.UninstallSolutionAsyncResponse', {
@@ -1051,7 +1183,7 @@ function lifecycleOperations(api, tools) {
         const asyncId = await api.systemJob(
           { name: `Export ${name}`, operationtype: OPERATION_TYPE.export, callerId: ctx.caller.systemuserid },
           async () => {
-            const zip = tools.exportArchive(row, { managed });
+            const zip = await tools.exportArchive(row, { managed });
             await write(() => {
               const state = store.state;
               let dataverse = state.dataverse;
@@ -1298,7 +1430,7 @@ function layerOf(api, kind, id) {
       'InvalidRequest',
       { innerCode: '0x8004F059' },
     ); // status is a guess
-  if (!layer || layer.kind !== kind || !layerStack(layer).length)
+  if (layer?.kind !== kind || !layerStack(layer).at(-1)?.body)
     throw new DataError(
       `RemoveActiveCustomization is not supported for solution layer {'${id}'} because it is not Active layer.`,
       400,
@@ -1313,12 +1445,8 @@ function restoreLayer(api, ctx, layer) {
   const c = { api, origin: ctx?.origin ?? '', version: ctx?.version ?? 'v9.2', headers: {}, caller: ctx?.caller };
   const key = `LogicalName='${layer.logical}'`;
   const body = layerStack(layer).at(-1).body;
-  if (layer.kind === 'attribute') {
-    const fields = api.store.state.mappings[layer.logical].fields;
-    const primary = fields[layer.name]?.columnMetadata?.isPrimaryName === true;
-    delete fields[layer.name];
-    createColumn(c, key, structuredClone(body), { primary });
-  } else updateTable(c, key, structuredClone(body));
+  if (layer.kind === 'attribute') replaceColumn(c, key, layer.name, structuredClone(body));
+  else updateTable(c, key, structuredClone(body));
   layer.activeOnTop = false;
   layer.seq = lastMetadataSeq(api);
 }
@@ -1462,9 +1590,24 @@ function layerOperations(api) {
   ];
 }
 
+/** Deleting the row of a managed solution uninstalls it (Learn "Uninstall or delete a solution"). */
+export function installSolutionDelete(api) {
+  const uninstalls = new WeakMap();
+  api.recordHooks.add('beforeWrite', (c, mapping, { operation, existing }) => {
+    if (mapping.logicalName === 'solution' && operation === 'delete' && existing.ismanaged === true)
+      uninstalls.set(c, planSolutionRemoval(api, existing));
+  });
+  api.recordHooks.add('afterWrite', (c) => {
+    if (uninstalls.has(c)) uninstall(api, uninstalls.get(c));
+  });
+  api.recordHooks.add('deleted', async (c) => {
+    if (uninstalls.delete(c)) await rereadSources(api);
+  });
+}
+
 export function installSolutionMessages(api, tools = {}) {
   const { store } = api;
-  const all = () => componentsOf(store.state);
+  const all = () => everyComponent(api);
   const edges = () => dependenciesOf(store.state, all());
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
 
@@ -1526,12 +1669,9 @@ export function installSolutionMessages(api, tools = {}) {
         requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
         const body = ctx.body ?? {};
         const solution = requireText(body.SolutionUniqueName, 'SolutionUniqueName');
-        const components = all();
-        const component = componentOf(
-          components,
-          requireText(body.ComponentId, 'ComponentId'),
-          requireText(body.ComponentType, 'ComponentType'),
-        );
+        const componentId = requireText(body.ComponentId, 'ComponentId');
+        const type = requireText(body.ComponentType, 'ComponentType');
+        const component = componentOf([...all(), ...recordComponents(store, componentId, type)], componentId, type);
         solutionOrThrow(store, solution);
         assertUnpatched(store, baseOrThrow(store, solution));
         const chosen = body.AddRequiredComponents === true ? requiredClosure(edges(), [component]) : [component];
@@ -1611,6 +1751,21 @@ export function installSolutionMessages(api, tools = {}) {
     },
   ];
 
+  // What depends on a component. The columns of a global choice count wherever they are defined.
+  const dependents = (component) => {
+    const found = edges().filter((e) => e.required.key === component.key);
+    if (component.kind !== 'optionset') return found;
+    const columns = choiceColumns(api, component.logical).map(([logical, name]) => ({
+      id: componentObjectId({ kind: 'attribute', logical, name }, api.settings.organizationId),
+      type: SOLUTION_COMPONENT_TYPE.attribute,
+    }));
+    const listed = new Set(found.map((e) => lower(e.dependent.id)));
+    return [
+      ...found,
+      ...columns.filter(({ id }) => !listed.has(lower(id))).map((dependent) => ({ dependent, required: component })),
+    ];
+  };
+
   // Dependency functions (RetrieveDependentComponents and siblings; each returns a collection of dependency rows).
   const functions = [
     {
@@ -1630,10 +1785,7 @@ export function installSolutionMessages(api, tools = {}) {
           requireText(ctx.params?.ObjectId, 'ObjectId'),
           requireText(ctx.params?.ComponentType, 'ComponentType'),
         );
-        return collection(
-          ctx,
-          edges().filter((e) => e.required.key === component.key),
-        );
+        return collection(ctx, dependents(component));
       },
     },
     {
@@ -1676,10 +1828,7 @@ export function installSolutionMessages(api, tools = {}) {
           requireText(ctx.params?.ObjectId, 'ObjectId'),
           requireText(ctx.params?.ComponentType, 'ComponentType'),
         );
-        return collection(
-          ctx,
-          edges().filter((e) => e.required.key === component.key),
-        );
+        return collection(ctx, dependents(component));
       },
     },
     {

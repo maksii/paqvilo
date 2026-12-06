@@ -10,7 +10,7 @@ import {
   systemFormSchemaFor,
   applySolutionMetadata,
 } from '../lib/solution-metadata.mjs';
-import { formCells } from '../lib/native-services.mjs';
+import { formCells, lookupModel } from '../lib/native-services.mjs';
 import { approximateFormSchema } from '../lib/form-schema-fallback.mjs';
 import { formattedValue, isDateOnlyField } from '../lib/dataverse-values.mjs';
 import { parseXmlDocument } from '../lib/fetchxml-engine.mjs';
@@ -434,6 +434,7 @@ test('rich text controls resolve their per-control managed configuration from sy
   assert.deepEqual(result.componentSchemas['basic-form'].fields[0].richText, {
     name: 'MscrmControls.RichTextEditor.RichTextEditorControl',
     configUrl: '/WebResources/custom-rte.json',
+    controlId: 'rich-control',
   });
 });
 test('native PCF bindings preserve desktop selection, static values and sibling form factors from exported FormXml', async (t) => {
@@ -531,6 +532,52 @@ test('metadata-only save attributes and Web API column views import their actual
   assert.equal(result.views.find((view) => view.id === 'api-view').name, 'Power Pages Web API Columns');
   assert.equal(result.views.find((view) => view.id === 'api-view').entity, 'account');
 });
+// @test-kind unproven: an inactive basic form metadata row (statecode 1) is ignored wherever form metadata applies (portal-field.mjs formMetadataApplies), so its on-save value is not a save field and its editor binding needs no editor assets
+test('an inactive basic form metadata row adds no on-save field and no rich text editor column', async (t) => {
+  const root = await fixture(t, {
+    'Solution/Entities/Contact/Entity.xml': entity.replace(
+      '</attributes>',
+      '<attribute PhysicalName="modifiedcontact"><LogicalName>modifiedcontact</LogicalName><Type>lookup</Type></attribute></attributes>',
+    ),
+    'Solution/Entities/Contact/FormXml/main/{form-id}.xml': form('Friendly name'),
+  });
+  const onSave = {
+    kind: 'basicformmetadata',
+    adx_entityform: 'basic-form',
+    adx_attributelogicalname: 'modifiedcontact',
+    adx_setvalueonsave: true,
+    adx_onsavetype: 100000002,
+    adx_onsavefromattribute: 'contactid',
+  };
+  const saveFields = async (records) => {
+    const site = portal();
+    site.records = records;
+    return (await importSolutionMetadata(root, { portal: site })).componentSchemas['basic-form'].onSaveFields ?? [];
+  };
+  assert.equal((await saveFields([onSave])).length, 1);
+  assert.deepEqual(await saveFields([{ ...onSave, statecode: 1 }]), []);
+  const { captureRichTextAssets } = await import('../lib/richtext-assets.mjs');
+  const live = { origin: 'https://portal.example.test', status: () => ({ connected: true }) };
+  const schemas = {
+    'basic-form': {
+      fields: [{ name: 'x_body', richText: { name: 'MscrmControls.RichTextEditor.RichTextEditorControl' } }],
+    },
+  };
+  const editor = {
+    kind: 'basicformmetadata',
+    adx_entityform: 'basic-form',
+    adx_type: 100000000,
+    adx_attributelogicalname: 'x_body',
+    adx_controlstyle: 756150001,
+  };
+  assert.equal((await captureRichTextAssets(null, live, { schemas, portal: { records: [editor] } })).required, true);
+  const inactive = await captureRichTextAssets(null, live, {
+    schemas,
+    portal: { records: [{ ...editor, adx_statecode: 1 }] },
+  });
+  assert.equal(inactive.skipped, 'NO_RICH_TEXT_FIELDS');
+});
+
 test('imports actual unpacked solution shapes and maps portal form tab and saved query', async (t) => {
   const root = await fixture(t, {
     'Solution/Entities/Contact/Entity.xml': entity,
@@ -705,6 +752,94 @@ test('lookup DefaultViewId imports its dependent table and preserves the exact s
   assert.match(field.lookupView.fetchXml, /<entity name="country">/);
 });
 
+test('a lookup control with related records filtering imports its relationship and dependent column', async (t) => {
+  const related = (parameters) =>
+    form('Country').replace('disabled="false"/>', `disabled="false"><parameters>${parameters}</parameters></control>`);
+  const imported = async (parameters) => {
+    const root = await fixture(t, {
+      'Entities/contact/Entity.xml': entity,
+      'Entities/contact/FormXml/main/{form-id}.xml': related(parameters),
+    });
+    const p = portal();
+    p.lists = [];
+    return (await importSolutionMetadata(root, { portal: p })).componentSchemas['basic-form'].fields[0];
+  };
+  const field = await imported(
+    '<AllowFilterOff>false</AllowFilterOff><FilterRelationshipName>sample_country_region</FilterRelationshipName>' +
+      '<DependentAttributeName>contact.sample_regionid</DependentAttributeName><DependentAttributeType>sample_region</DependentAttributeType>',
+  );
+  assert.deepEqual(field.lookupRelatedFilter, {
+    relationship: 'sample_country_region',
+    entity: 'sample_region',
+    attribute: 'sample_regionid',
+    allowFilterOff: false,
+  });
+  assert.equal((await imported('<AllowFilterOff>true</AllowFilterOff>')).lookupRelatedFilter, undefined);
+});
+
+// @test-kind unproven: a lookup control with the view picker enabled offers its other AvailableViewIds beside the default view; a portal script that selects a non-default view by name in the lookup dialog relies on it. No recorded capture.
+test('lookup AvailableViewIds join the default view unless the view picker is disabled', async (t) => {
+  const parameters = (picker) =>
+    `<parameters><DisableViewPicker>${picker}</DisableViewPicker><DefaultViewId>{country-view}</DefaultViewId><AvailableViewIds>{other-view},{country-view},{contact-view},{missing-view}</AvailableViewIds></parameters>`;
+  const countryView = (id, name) =>
+    view
+      .replaceAll('view-id', id)
+      .replaceAll('contact', 'country')
+      .replaceAll('fullname', 'shortname')
+      .replace('Portal countrys', name);
+  const lookup = async (picker) => {
+    const root = await fixture(t, {
+      'Entities/contact/Entity.xml': entity,
+      'Entities/contact/FormXml/main/{form-id}.xml': form('Country').replace(
+        'disabled="false"/>',
+        `disabled="false">${parameters(picker)}</control>`,
+      ),
+      'Entities/contact/SavedQueries/{contact-view}.xml': view.replaceAll('view-id', 'contact-view'),
+      'Entities/country/SavedQueries/{country-view}.xml': countryView('country-view', 'Default countries'),
+      'Entities/country/SavedQueries/{other-view}.xml': countryView('other-view', 'Other countries'),
+    });
+    const p = portal();
+    p.lists = [];
+    const metadata = await importSolutionMetadata(root, { portal: p });
+    const field = metadata.componentSchemas['basic-form'].fields[0];
+    const store = {
+      resolveMapping: (name) =>
+        name === 'country'
+          ? { entitySet: 'countries', idColumn: 'countryid' }
+          : { entitySet: 'contacts', idColumn: 'contactid' },
+    };
+    const model = lookupModel({
+      portal: { forms: [{ id: 'basic-form', name: 'Edit contact', mode: 100000000 }], records: [] },
+      // The fixture column is text; bind it as a lookup to the country table for the dialog model.
+      schemas: {
+        'basic-form': {
+          ...metadata.componentSchemas['basic-form'],
+          entity: 'contact',
+          fields: [{ ...field, type: 'lookup', lookupTargets: ['country'] }],
+        },
+      },
+      metadata,
+      store,
+      kind: 'entityform',
+      formId: 'basic-form',
+      field: 'fullname',
+    });
+    return { field, views: model.views.map((v) => [v.id, v.name]) };
+  };
+  const enabled = await lookup('false');
+  assert.deepEqual(
+    enabled.field.lookupOtherViews.map((v) => v.id),
+    ['other-view'],
+  );
+  assert.deepEqual(enabled.views, [
+    ['country-view', 'Default countries'],
+    ['other-view', 'Other countries'],
+  ]);
+  const disabled = await lookup('true');
+  assert.equal(disabled.field.lookupOtherViews, undefined);
+  assert.deepEqual(disabled.views, [['country-view', 'Default countries']]);
+});
+
 test('notes cells without datafieldname survive exported systemform parsing', async (t) => {
   const notes =
     '<row><cell colspan="2"><labels><label description="Related notes" languagecode="1033"/></labels><control id="notescontrol" classid="{06375649-C143-495E-A496-C962E5B4488E}"/></cell></row>';
@@ -718,6 +853,19 @@ test('notes cells without datafieldname survive exported systemform parsing', as
   assert.equal(cell.label, 'Related notes');
   assert.equal(cell.colspan, 2);
   assert.equal(metadata.componentSchemas['basic-form'].fields.length, 1);
+});
+
+// @test-kind unproven: a notescontrol with DefaultTabId ActivitiesTab is the activity timeline, as the open-sourced portal code reads it (FormXmlCellMetadata) and Learn's "Default tab: Activities" timeline step describes; no native capture.
+test('a notes cell keeps the timeline default tab of its control parameters', async (t) => {
+  const timeline =
+    '<row><cell><labels><label description="Timeline" languagecode="1033"/></labels><control id="notescontrol" classid="{06375649-C143-495E-A496-C962E5B4488E}"><parameters><DefaultTabId>ActivitiesTab</DefaultTabId></parameters></control></cell></row>';
+  const root = await fixture(t, {
+    'Entities/contact/Entity.xml': entity,
+    'Entities/contact/FormXml/main/{form-id}.xml': form('Name').replace('</rows>', timeline + '</rows>'),
+  });
+  const metadata = await importSolutionMetadata(root, { portal: portal() });
+  const cell = formCells(metadata.componentSchemas['basic-form']).find((c) => c.type === 'notes');
+  assert.equal(cell.defaultTab, 'ActivitiesTab');
 });
 
 test('hidden sections keep an empty place; subgrid and web resource cells resolve by control class; lookup views carry their query type', async (t) => {

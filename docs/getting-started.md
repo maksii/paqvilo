@@ -2,7 +2,8 @@
 
 Install Paqvilo into a project folder, try the demo, then connect your own Power Pages export. You do not need to clone
 the toolkit repository. For model-driven apps or the Dataverse Web API without a portal, follow the
-[standalone organization guide](../mirage/docs/standalone-organization.md) instead.
+[standalone organization guide](../mirage/docs/standalone-organization.md) instead. To run Mirage and your tests with
+Docker alone, without installing Node, follow [Docker](docker.md).
 
 ## 1. Install
 
@@ -28,7 +29,8 @@ Chrome), else the one in `./paqvilo.config.yml`; with neither, or when that file
 as not checked and why. Commit
 `package.json` and `package-lock.json` (use `npm ci --ignore-scripts` for repeatable installs) and ignore
 `node_modules/` and `.paqvilo/`. On Windows, run `git config core.longpaths true` in any repository that will hold deep
-portal exports.
+portal exports. On macOS, Inspect finds VS Code in `/Applications` or `~/Applications` when its `code` shell command is
+not installed, and the panel shortcuts written **Alt+Shift+…** use the Option key.
 
 ### Try the demo
 
@@ -48,7 +50,7 @@ For your own site, generate an empty project (a new folder with its own `package
 configure it in the browser:
 
 ```sh
-npx paqvilo@^0.9.8 init ./my-portal-project
+npx paqvilo@^0.9.9 init ./my-portal-project
 cd my-portal-project
 npm run setup
 npm run configure

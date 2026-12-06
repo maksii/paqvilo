@@ -631,3 +631,14 @@ test('RetrieveAllOptionSets returns an OptionSetMetadataBase array', () => {
   assert.equal(typeOfNode(value), 'm:ArrayOfOptionSetMetadataBase');
   assert.ok(value.children.every((item) => item.name === 'OptionSetMetadataBase' && item.ns === METADATA_NS));
 });
+
+// @test-kind observation: types as GlobalOptionSetDefinitions of a live organization returned them (read 2026-12-04)
+test('RetrieveAllOptionSets returns the standard choices, the Yes/No ones as BooleanOptionSetMetadata', () => {
+  const sets = valueOf(run('RetrieveAllOptionSets', []), 'OptionSetMetadata').children;
+  const named = (name) => sets.find((set) => child(set, 'Name').text === name);
+  assert.equal(typeOfNode(named('componenttype')), 'm:OptionSetMetadata');
+  assert.equal(typeOfNode(named('metric_type')), 'm:BooleanOptionSetMetadata');
+  assert.ok(child(named('metric_type'), 'TrueOption') && child(named('metric_type'), 'FalseOption'));
+  assert.equal(child(named('metric_type'), 'Options'), undefined);
+  assert.equal(named('team_type'), undefined);
+});

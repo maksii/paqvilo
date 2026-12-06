@@ -91,7 +91,17 @@ record session and removes that directory. If a session fails to close, the call
 can be retried. `createSimulator()` and the offline `data` commands close their own stores.
 
 Applying a business-data preset to a portal keeps the organization-owned tables, staff grants, credentials and imported
-schema it does not mention; explicit table or mapping entries replace their targets.
+schema it does not mention; explicit table or mapping entries replace their targets. A mapping's `fields` may declare
+columns of a table an imported Solution defines (a column the environment has but no exported Solution lists); they stay
+declared when the Solution is imported again, and the Solution's definition wins for a column both declare.
+
+Seeded rows receive what Dataverse records on create, so a preset spells out only business values. With Solution
+metadata (a site-bound context or runtime), omitted two-option and choice columns get their `AppDefaultValue`, the
+state its default status reason, and `createdon`/`modifiedon` and `{SEQNUM}` autonumbers are filled. Once the runtime's
+organization exists, rows without `ownerid`, `createdby` or `modifiedby` get its SYSTEM user (and, as owner, its
+business unit) in the columns their table declares (Solution attributes or mapping fields); the simulated platform's
+own tables are left alone. Values a row carries are kept. A pack-binding context without a site (no Solution metadata)
+leaves rows as written.
 
 ### Web-role assignments in a preset
 
@@ -247,7 +257,10 @@ httpFixtures: [
 A backend descriptor needs a GUID `userId`, non-empty `evidence` and explicit `grants` of
 `{ entity, operations, predicate? }`, with optional `bulkTables`. A connector function receives
 `{ connectorId, operationId, parameters, nextLink? }` and a context with `caller`, `principal`, `correlationId`,
-`actionPath`, `settings` and `timeoutMs`. Pack connectors cannot use the `http`, Dataverse or `flow` connector ids
+`actionPath`, `settings`, `timeoutMs` and `outbox`. When the runtime has an outbox, `context.outbox.capture(entry)`
+records what a messaging stand-in would send (for example `{ channel: 'outlook', to, subject, body }`) as a capture-only
+entry with the call's correlation and source `{ kind: 'connector', id: '<connectorId>/<operationId>' }`; nothing is
+sent. Without an outbox it is `null`. Pack connectors cannot use the `http`, Dataverse or `flow` connector ids
 (`flow` is reserved for child flows). Fixture URL patterns are regular expressions without the `g` or `y` flag, matched
 after connection rewrites; the first match answers.
 
@@ -270,12 +283,74 @@ or network access.
 its assembly. `pluginTypes: { '<Namespace.TypeName>': synchronousHandler }` covers every step of a plug-in type,
 including steps registered through the Dataverse API (see
 [project extensions](../../docs/project-extensions.md#plug-in-type-handlers)). Both receive the operation's
-`sharedVariables` (a `pluginTypes` handler also as `context.SharedVariables`). Create checks the table-level grant
+`sharedVariables` (a `pluginTypes` handler also as `context.SharedVariables`) and an organization `service` that writes
+other rows; on an asynchronous step those writes land after commit, from the step's System Job. Create checks the
+table-level grant
 before pack handlers run; stages 10 and 20 run before declarative rules, and row-scoped Create permission is checked
-before stage 40, so rules may establish the parent link. See
+before stage 40, so rules may establish the parent link, or after a synchronous stage 40 step when only that step's
+writes can meet it. See
 [plug-in contracts and rollback](dataverse-plugins.md#model-a-write).
 
+A declarative rule (`plugins` entry of a preset or state) that stands in for registered steps names them in
+`pluginSteps: ['<step-id>', ...]` (lowercase GUIDs without braces). On each evaluation the rule is skipped while every
+listed step is enabled, supported and in a mode other than placeholder or disabled (pack handler, original CLR, mock or
+web hook), so the rule and the step it models never both run. It applies when any listed step is a placeholder,
+disabled, unsupported or not registered, and without an organization. A `/_sim/` mode choice takes effect on the next
+write; reapplying the preset is not needed. The skipped evaluation's `rule` trace event and `plugin` log line carry
+`reason: 'pluginStepsExecuting'` and the step ids.
+
+A rule with `after: { delayMs }` (whole milliseconds, 0 to 600000; `id` required; create/update only; no `validate`)
+models an external service that writes a row's outcome later, such as a cloud flow whose HTTP call returns at once and
+whose function updates the row afterwards. It does not apply inside the write: once the write commits, each matching
+rule (`when` evaluated on the committed row) stages a durable job that the store's scheduler starts `delayMs` later
+(a manual scheduler's `advance()` in tests). The job applies `defaults` and `set` to the row as it stands then, as one
+Update through the record pipeline (rules, plug-in steps, flows), then `secondary`, in its own transaction. No native
+System Job corresponds, so the job row is removed when it ends; diagnostics `RULE_FOLLOW_UP_COMPLETED`, `_SKIPPED` and
+`_FAILED` report it. A failing job rolls back only its own writes, and a pending job survives a restart. It runs only
+on an organization backend (`mirage serve`/`dev`, `createSimulator`).
+
 Standard PCF controls come from Solution manifests, not packs; see [code components](code-components.md).
+
+## Portal search summary fixture
+
+Register one trusted `portalSearchSummary` function across the packs matched to a local portal. The function stands in
+for the AI; the HTTP contract, request filters and sources are the hosted API's, as a hosted site answers them. It
+serves `POST /_api/search/v1.0/summary` with an `application/x-www-form-urlencoded` body holding one `userQuery` or a
+JSON object `{ "userQuery": "..." }`, and `POST /_api/search/v1.0/summarystream` with `{ "UserQuery": "..." }`. Send
+`X-Requested-With: XMLHttpRequest` and the portal request-verification token, as the platform's scripts do: without
+`X-Requested-With` a signed-out request answers the platform's 500 error page and a signed-in one 401, and without the
+token the answer is 401. Another method answers 404. The local query limit is 1,024 characters and the request body
+limit is 16 KiB. An absent provider leaves ordinary route dispatch in effect.
+
+```js
+portalSearchSummary: ({ sources: [first] }) => ({
+  summary: 'The local search found a matching page.',
+  citationIds: [first.id],
+}),
+```
+
+The provider receives `{ query, sources }` with up to ten web pages and knowledge articles the visitor's portal
+search finds, as generative AI search grounds on the content keyword search indexes. A web page needs its web page
+access control rules (no table permission) and the publishing-state rule (`observed.searchUnpublishedPages`, which
+reports `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` when it leaves a page out); its source holds the page ID, title and
+copy as text and is cited by the page URL. A knowledge article needs a `knowledgearticle` read permission, its content
+access level and read access to its `content` column; its source holds the article ID, title (when readable) and
+indexed content, and is cited by the Knowledge Article page with the article id in `id`. Every citation page must be
+readable by the visitor. The provider never runs for an empty source set.
+
+Return plain summary text and a list of distinct IDs from `sources`. The answer has the hosted keys: `Summary` (the
+text, then each citation as `[[n]](page url)`), `SummaryTitle` "Summarized by AI", `SearchTitle` "Other results",
+`ErrorMessage`, `ResponseStatus { Code, Message }` ("Success"), `Citations` and `CitationTitleMapping` (both map
+`[n]` to the page URL) and `Chunks` null. When no page is found the answer is 200 with `ErrorMessage` "I'm sorry, I'm
+unable to process your question. Can you rephrase or ask another question?" and the status message "No relevant
+chunks found in dataverse."; an empty summary gives "No relevant responses were found."; a request without a query
+answers 500 with the same keys. `summarystream` answers `text/event-stream`: `data: <answer>` events, each a
+"Partial Message" piece of the summary, the first with the titles. The hosted stream's closing events were not
+captured, so the local stream ends after the last piece. An anonymous visitor's JSON answers send
+`Cache-Control: private`; a signed-in visitor's send `no-cache, no-store, must-revalidate` with `Expires: -1`, as
+every 401 does; `summarystream` is `private` for both. The data summarization answers, its 400 and 404 refusals
+included, send the same caching headers.
+[Power Pages Search Summary API](https://learn.microsoft.com/en-us/power-pages/configure/search/generative-ai#search-summary-api)
 
 ## Captured error templates
 
@@ -295,6 +370,55 @@ successful writes, permissions, SDK or flow errors.
 
 Both must be plain data properties; lazy accessors and duplicate method/descriptor keys across matching packs are
 rejected.
+
+## Portal data summarization fixture
+
+Register one trusted `portalDataSummary` function across the packs matched to a local portal.
+The fixture serves `POST /_api/summarization/data/v1.0/<entitySet>(<key>)` for one record (its primary key or a
+declared, active alternate key, resolved as the Web API resolves it) and
+`POST /_api/summarization/data/v1.0/<entitySet>` for a collection. The query is a portal Web API read: a record takes
+`$select` and `$expand`; a collection also takes `$filter` (lambdas included), `$orderby`, `$top`, `$count` and
+`$apply`; and each `$expand` takes its own `$select`, `$filter`, `$orderby`, `$top` and nested `$expand`. Every level
+except an `$apply` names an explicit `$select`. A collection summarizes the page a Web API GET of the same query returns:
+at most 5,000 rows, `Prefer: odata.maxpagesize` with `$top`, and the `$skiptoken` of an `@odata.nextLink` (bound to the
+visitor that read it). FetchXML is not a summary source. Send `X-Requested-With: XMLHttpRequest`, the normal portal
+verification token and a JSON object that may name a `Summarization/prompt/<identifier>` site setting as
+`InstructionIdentifier`: without one, or naming a setting the site does not have, the summary runs without a prompt
+(`instructionIdentifier` and `prompt` are null), as a hosted site answers it. The request filters are the search
+summary's. Enable the fixture with `Summarization/Data/Enable=true` and the Web API settings for the root and related
+tables. A site without the setting answers 400 `90041003` "Data summarization disabled for this site. Please enable
+using site setting." and a missing record 404 `9004010D` "Common Data Service error occurred.".
+
+```js
+portalDataSummary: ({ record, records, recommendation }) => ({
+  summary: (records ?? [record]).map((row) => row.x_description).join(' '),
+  recommendations: recommendation ? [] : ['Which item changed last?'],
+}),
+```
+
+The provider receives only `{ table, instructionIdentifier, prompt, record }` for a record and
+`{ table, instructionIdentifier, prompt, records }` for a collection (each `$apply` row holds its grouped columns and
+aggregate aliases), plus `recommendation` on a follow-up. The regular local Web API read checks apply to the visible
+projection, including row permissions on expanded records. The fixture removes masked
+or unreadable fields, implicit identifiers, annotations and binary attachments from the provider input. In local
+mode a signed-out request uses the visitor's anonymous permissions. An empty admitted projection does not call the
+handler. Input is capped at 100,000 serialized record characters by default and can be tuned with
+`Summarization/Data/ContentSizeLimit` up to the local ceiling of 1,000,000. The request JSON is capped at 16 KiB.
+
+Return a summary string of up to 8,000 characters and, optionally, `recommendations`: up to 10 follow-up prompts of up
+to 500 characters each, as strings or `{ text }`. The endpoint sends `Summary` and `Recommendations` as
+`[{ Text, Config }]`. `Config` is an opaque value that Mirage signs for the visitor (the signed-in contact and sign-in
+session, else the anonymous visitor cookie), the summary route and its exact query options. Pass it back unchanged as
+`{ "RecommendationConfig": "<Config>" }`, without `InstructionIdentifier`, to the same URL: the provider then receives
+the recommendation text with the prompt of the original `InstructionIdentifier`, and the data is read again with the
+visitor's current permissions. A changed, foreign or reused-elsewhere value is refused with 400
+`InvalidDataSummaryRequest` before any read, and a value is valid only while the simulator that signed it runs.
+
+Generative AI governance for site users (Copilot hub, at tenant, environment or site level) is not in the export. Record a
+site whose governance blocks it as `observed.siteUserGenerativeAi: disabled` with evidence: every summary request then
+answers 400 `90041001` `Generative AI features are disabled` before the site switch, any read or the pack. Hosted model
+output and the hosted recommendation format are not modelled. Without the pack, normal portal dispatch applies.
+[Power Pages Data Summarization API](https://learn.microsoft.com/en-us/power-pages/configure/data-summarization-api)
 
 ## OData property order
 
@@ -334,6 +458,7 @@ to `{ value, pack }`; `packProvides(packs)` lists `{ pack, export, key }`.
 | `hierarchies`, `transitions`                                                                                           | lower-case table name                                           | error                   |
 | `serviceFixtures`                                                                                                      | `<service>.<operation>`                                         | error                   |
 | `powerFx`                                                                                                              | `adapter` (one adapter per runtime)                             | error                   |
+| `portalSearchSummary`, `portalDataSummary`                                                                             | `provider` (one function per runtime)                           | error                   |
 | `capabilities`                                                                                                         | capability name (array) or map key                              | error                   |
 
 Provider exports are validated by their owning modules
@@ -342,7 +467,9 @@ configuration path. An export whose owning module has not loaded (a project test
 `paqvilo/mirage/packs`) is shape-checked only and reported as `PACK_EXPORT_PENDING`. `storageProviders` and
 `messageProviders` map names to factories ([storage](storage-providers.md#pack-storage-providers),
 [messaging](messaging-and-outbox.md)); `outboxHandlers` maps names to functions; `serviceFixtures` see
-[service fixtures](service-fixtures.md); `powerFx` see [canvas apps](canvas-apps.md); the Dataverse column, rule,
+[service fixtures](service-fixtures.md); `powerFx` see [canvas apps](canvas-apps.md); `portalSearchSummary` and
+`portalDataSummary` see the [search summary](#portal-search-summary-fixture) and
+[data summarization](#portal-data-summarization-fixture) fixtures; the Dataverse column, rule,
 hierarchy, transition and virtual-table exports see [Dataverse contract modules](dataverse-contract-modules.md).
 `capabilities` records need `name`, `kind` and a `level` of `inventory`, `contract`, `behaviour` or `native-qualified`
 ([capabilities](capabilities-and-preflight.md)).

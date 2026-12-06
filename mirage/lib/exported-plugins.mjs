@@ -6,6 +6,7 @@ import {
   BUSINESS_ENTITY_IMAGE,
   PRIMARY_NAME_IMAGE,
   imageAttributes,
+  isPrivateRowColumn,
   primaryNameAttributes,
   primaryNameSide,
   stageImageSet,
@@ -22,6 +23,7 @@ import { uploadedClrRuntime } from './plugin-uploaded.mjs';
 import { conditionsOf, publishedRules } from './dataverse-duplicate-rules.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { PLATFORM_SDK_MESSAGES } from './dataverse-sdk-message-catalogue.mjs';
 import {
   clrContext,
   deleteExecutionUser,
@@ -32,6 +34,7 @@ import {
   recordToSdkEntity,
   PLUGIN_MAX_DEPTH,
   pluginDepthFault,
+  pluginHandlerServices,
 } from './plugin-clr.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import {
@@ -66,6 +69,7 @@ import {
   unbridgeTargetInputs,
 } from './plugin-single-multiple.mjs';
 import { ownershipOf } from './dataverse-security.mjs';
+import { portalCall, portalCallerUserId } from './plugin-portal-caller.mjs';
 import {
   recordStepConstructorSettings,
   copyStepConstructorSettings,
@@ -82,6 +86,13 @@ const detachedRecord = (value) => {
     const column = value[key];
     copy[key] = column !== null && typeof column === 'object' ? cloneStateData(column) : column;
   }
+  return copy;
+};
+// A Target as a plug-in type handler receives it: without the row's private columns (plugin-images.mjs).
+const sdkTargetRecord = (value) => {
+  const copy = detachedRecord(value);
+  if (copy && typeof copy === 'object' && !Array.isArray(copy))
+    for (const key of Object.keys(copy)) if (isPrivateRowColumn(key)) delete copy[key];
   return copy;
 };
 const executionFrames = new WeakMap();
@@ -262,6 +273,16 @@ function pluginStepFact(step) {
   );
 }
 
+// An activated classic custom process action (workflow Category 3) defines its own SDK message: the Workflow file names its
+// SdkMessageId and UniqueName, and the message is <publisher prefix>_<UniqueName>, so its name is completed per layer.
+function customProcessActionMessage(root) {
+  if (root.name !== 'Workflow' || numeric(value(root, 'Category')) !== 3) return null;
+  const id = canonical(value(root, 'SdkMessageId')),
+    uniqueName = value(root, 'UniqueName');
+  if (!id || !uniqueName) return null;
+  return { id, name: null, customProcessAction: { uniqueName, primaryEntity: value(root, 'PrimaryEntity') ?? null } };
+}
+
 function pluginMessageFacts(root) {
   const messages = [],
     messageFilters = [];
@@ -271,6 +292,8 @@ function pluginMessageFacts(root) {
     const availability = numeric(value(message, 'Availability'));
     if (id && name) messages.push({ id, name, ...([0, 1, 2].includes(availability) ? { availability } : {}) });
   }
+  const processAction = customProcessActionMessage(root);
+  if (processAction) messages.push(processAction);
   for (const filter of nodes(root, 'SdkMessageFilter')) {
     const id = canonical(value(filter, 'SdkMessageFilterId')),
       messageId = lookupId(filter, 'SdkMessageId'),
@@ -346,6 +369,13 @@ export function parsePluginDocument(
  * in every Dataverse organisation. A project's observed.sdkMessages adds or overrides entries for
  * messages not listed here.
  */
+// Every platform message with a recorded native sdkmessageid (dataverse-sdk-message-catalogue.mjs), by id.
+const PLATFORM_MESSAGE_NAMES = new Map(
+  Object.entries(PLATFORM_SDK_MESSAGES).map(([name, message]) => [message.id.toLowerCase(), name]),
+);
+// Messages whose only native sdkmessagefilter is 'none' (no table filter exists for them).
+const NONE_FILTER_ONLY = new Set(['Associate', 'Disassociate']);
+
 export const SDK_MESSAGES = Object.freeze({
   '9ebdbb1b-ea3e-db11-86a7-000a3a5473e8': 'Create',
   '20bebb1b-ea3e-db11-86a7-000a3a5473e8': 'Update',
@@ -375,7 +405,13 @@ function importPluginDocument(document, maps, diagnostics, fingerprint) {
 }
 
 function importPluginLayer(layer, maps, diagnostics, fingerprint) {
+  const prefix = layer.documents?.find((document) => document.facts?.solution?.publisherPrefix)?.facts.solution
+    .publisherPrefix;
   for (const document of layer.documents ?? []) importPluginDocument(document, maps, diagnostics, fingerprint);
+  const files = new Set((layer.documents ?? []).map((document) => document.file));
+  for (const message of maps.messages.values())
+    if (message.customProcessAction && !message.name && prefix && files.has(message.sourceFile))
+      message.name = `${prefix}_${message.customProcessAction.uniqueName}`;
 }
 
 function diagnoseUnsupportedPluginSteps(steps, diagnostics) {
@@ -412,12 +448,15 @@ export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessL
       !type && exported.eventHandlerOnly ? { ...exported, eventHandlerId: exported.typeId, typeId: null } : exported;
     const assembly = type && maps.assemblies.get(type.assemblyId);
     const sourceMessage = maps.messages.get(step.messageId);
+    const platformName = SDK_MESSAGES[step.messageId] ?? PLATFORM_MESSAGE_NAMES.get(step.messageId);
     const observedMessage =
       sdkMessages[step.messageId] ??
-      (SDK_MESSAGES[step.messageId]
-        ? { name: SDK_MESSAGES[step.messageId], evidence: 'platform SDK message id' }
-        : undefined);
+      (platformName ? { name: platformName, evidence: 'platform SDK message id' } : undefined);
     const message = step.message || sourceMessage?.name || observedMessage?.name || null;
+    // A Solution step file names its table in PrimaryEntity; an Associate or Disassociate step has none because those
+    // messages have only the 'none' filter, so the missing binding is that filter, not an unresolved one.
+    if (!step.entity && !step.messageFilterId && step.unfiltered !== true && NONE_FILTER_ONLY.has(message))
+      step.unfiltered = true;
     const sourceFilter = maps.messageFilters.get(step.messageFilterId);
     const messageAvailability = sourceMessage?.availability ?? observedMessage?.availability;
     const filterAvailability =
@@ -606,6 +645,9 @@ function pluginDependencyIssue(step) {
 }
 
 export function pluginUnsupported(step, { images = false } = {}) {
+  // An exported assembly file that does not define the registered type (solution-metadata.mjs): native would fail to load it.
+  if (step.typeMissingFrom)
+    return `The registered plug-in type ${String(step.typeName).split(',')[0].trim()} is not defined in ${step.typeMissingBuild ? 'the local plug-in assembly build' : 'the exported assembly file'} ${step.typeMissingFrom}; the step cannot load until that file contains it.`;
   const { issue: executionIssue, customApi } = pluginExecutionIssue(step);
   if (executionIssue) return executionIssue;
   // Native accepts an asynchronous step on any message at stage 40; the message's pipeline decides below.
@@ -693,13 +735,13 @@ const registeredImages = (item, types, source, imageRows) =>
 function typedInputParameters({ operation, target, targets, previous, changedAttributes = [] }) {
   if (['create', 'update', 'delete', 'onexternalcreated', 'onexternalupdated', 'onexternaldeleted'].includes(operation))
     return {
-      Target: detachedRecord(target),
+      Target: sdkTargetRecord(target),
       ...(operation === 'onexternalupdated'
-        ? { PreImage: detachedRecord(previous), ChangedFields: [...changedAttributes] }
+        ? { PreImage: sdkTargetRecord(previous), ChangedFields: [...changedAttributes] }
         : {}),
     };
   if (['createmultiple', 'updatemultiple'].includes(operation))
-    return { Targets: Array.isArray(targets) ? targets.map(detachedRecord) : cloneStateData(targets) };
+    return { Targets: Array.isArray(targets) ? targets.map(sdkTargetRecord) : cloneStateData(targets) };
   return {};
 }
 // The shared variables of one operation frame (IPluginExecutionContext.SharedVariables), kept as the CLR host's
@@ -934,6 +976,7 @@ function typedContext({
   holder,
   changedAttributes = [],
   bridged = false,
+  portalCaller = null,
 }) {
   const idColumn = entity && !(customApi && entity === 'none') ? store?.resolveMapping(entity)?.idColumn : null;
   const images = (types, source) => registeredImages(item, types, source, frame?.imageRows);
@@ -946,7 +989,8 @@ function typedContext({
     frame?.delegatedParentContext ??
     (preValidationParent || store?.pluginParentContext || pluginInvocationSdkParent(store));
   initializePluginOperation(frame, store, parent);
-  const executing = identity?.systemUserId ?? identity?.id ?? parent?.values?.UserId?.value ?? null;
+  // A portal request runs as the site's host application user, not as the visitor's contact (plugin-portal-caller.mjs).
+  const executing = portalCaller ?? identity?.systemUserId ?? identity?.id ?? parent?.values?.UserId?.value ?? null;
   // A plug-in's SDK call: the service's user initiates the nested operation (recorded native sdkSurface, readNested).
   const initiating = store?.pluginExecutionUserId ?? parent?.values?.InitiatingUserId?.value ?? executing;
   const result = {
@@ -1336,7 +1380,12 @@ export function pluginCatalogue({
   runtimes = new Map(),
   descriptors = new Map(),
   overrides = {},
+  // The catalogue or project setting uploadedAssemblies: clr runs uploaded assembly bytes, as native runs registered
+  // plug-ins; placeholder keeps such a step a placeholder until a /_sim/ choice selects another mode.
+  uploadedAssemblies = 'clr',
 }) {
+  if (!['clr', 'placeholder'].includes(uploadedAssemblies))
+    throw new Error('uploadedAssemblies must be clr or placeholder');
   return (plugins?.steps ?? []).map((step) => {
     const key = `plugin-step:${step.id}`,
       configuration = overrides[key] ?? null,
@@ -1360,7 +1409,9 @@ export function pluginCatalogue({
           () => 'handler',
           () =>
             chooseLazily(
-              () => uploaded || (clrAvailable && (runtime?.descriptor ?? descriptor)?.defaultMode === 'clr'),
+              () =>
+                (uploaded && uploadedAssemblies === 'clr') ||
+                (clrAvailable && (runtime?.descriptor ?? descriptor)?.defaultMode === 'clr'),
               () => 'clr',
               () => 'placeholder',
             ),
@@ -1377,6 +1428,10 @@ export function pluginCatalogue({
       clrProvenance: runtime?.provenance ?? null,
       mode: configuration?.mode ?? defaultMode,
       defaultMode,
+      // What chose defaultMode when the uploadedAssemblies setting did; absent otherwise.
+      ...(uploaded && uploadedAssemblies !== 'clr' && defaultMode === 'placeholder'
+        ? { defaultModeSource: 'uploadedAssemblies' }
+        : {}),
       configuration,
       configurable: step.enabled,
       definitionAvailable: clrAvailable,
@@ -1476,7 +1531,7 @@ export function pluginPhaseRequiresCheckpoint(items, context) {
 
 function restoreMissingPluginAttributes(target, attributes, mapping, saved, record, stage) {
   for (const name of Object.keys(target)) {
-    if (Object.hasOwn(attributes, name)) continue;
+    if (Object.hasOwn(attributes, name) || isPrivateRowColumn(name)) continue;
     delete target[name];
     if (stage === 40 || name === mapping?.idColumn) continue;
     if (saved && Object.hasOwn(saved, name)) record[name] = cloneStateData(saved[name]);
@@ -1486,6 +1541,7 @@ function restoreMissingPluginAttributes(target, attributes, mapping, saved, reco
 
 function applyPluginAttributeChanges(attributes, target, record, stage, retainsEmptyPrimaryAttribute) {
   for (const [name, value] of Object.entries(attributes)) {
+    if (isPrivateRowColumn(name)) continue;
     if (!/^[a-z][a-z0-9_]*$/i.test(name) || ['__proto__', 'prototype', 'constructor'].includes(name.toLowerCase()))
       throw error('Invalid plugin target column.');
     const retainsIdentity = retainsEmptyPrimaryAttribute(name, value);
@@ -1579,6 +1635,8 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   customApi,
   messageParameters,
   portalRequest = false,
+  // A real-time workflow's operation inside a portal call: the call's contact and caller (dataverse-workflows.mjs).
+  inheritedPortalCall = null,
   sdkFromSandbox = false,
   preValidationSourceOperation,
   frameworkInputTarget,
@@ -1604,6 +1662,9 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   targetKeyAttributes,
   // A named message's other image records by message property ({ SubordinateId: { previous, record } }, Merge).
   imageRows,
+  // An asynchronous job's follow-up scheduler for a pack handler (plugin-async.mjs) and the follow-up a job runs.
+  deferJob = null,
+  deferred = null,
 }) {
   // A saved row can be reused by a later Delete; its previous request frame
   // must not supply shared variables, correlation or parent context to this one.
@@ -1655,6 +1716,19 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   // A request a plug-in issued through its IOrganizationService (plugin-clr.mjs InitiatingUserAgent); its asynchronous
   // jobs keep the fact.
   if (!asyncExecution) phaseFrame.sdkIssued ??= Boolean(store?.pluginParentContext || pluginInvocationSdkParent(store));
+  // A portal call's caller (plugin-portal-caller.mjs) travels with the operation, so its asynchronous jobs and web hooks
+  // report the same UserId as its synchronous steps.
+  const inherited = !asyncExecution && inheritedPortalCall?.contactId ? inheritedPortalCall : null;
+  if (inherited) {
+    phaseFrame.portalCallerUserId ??= inherited.callerUserId ?? null;
+    // Its asynchronous jobs keep the call's contact, as a direct portal call's do (below).
+    phaseFrame.portalCallContactId ??= inherited.contactId;
+  } else if (!asyncExecution && portalCall(store, identity, portalRequest)) {
+    phaseFrame.portalCallerUserId ??= portalCallerUserId(store, identity);
+    // And its contact: the call's asynchronous jobs report IsPortalsClientCall and PortalsContactId as its synchronous
+    // steps do (the CLR branch below restores both from the queued frame).
+    phaseFrame.portalCallContactId ??= identity?.contactId ?? identity?.id ?? null;
+  }
   executionFrames.set(record, phaseFrame);
   // UpsertMultiple's UpdateMultiple carries ConcurrencyBehavior on the message (dataverse-records.mjs bulkWrite).
   if (operation === 'updatemultiple' && bulkConcurrencyBehavior !== undefined) {
@@ -2266,6 +2340,9 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           record,
           previous,
           identity,
+          portalCaller:
+            inherited?.callerUserId ??
+            (portalCall(store, identity, portalRequest) ? portalCallerUserId(store, identity) : null),
           changedAttributes,
           bridged,
           depth: phaseFrame.operationDepth,
@@ -2358,11 +2435,27 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
               501,
             );
           const frame = executionFrames.get(record);
-          frame.portalContactId =
-            portalRequest && !store.pluginParentContext && !identity?.admin
-              ? (identity?.contactId ?? identity?.id ?? null)
+          // An asynchronous job of a portal call: the call's contact and caller its queued frame recorded.
+          const queuedPortalCall =
+            asyncExecution && frame.portalCallContactId
+              ? { contactId: frame.portalCallContactId, callerUserId: frame.portalCallerUserId ?? null }
               : null;
-          frame.portalRequest = portalRequest && !store.pluginParentContext && !identity?.admin;
+          frame.portalContactId = portalCall(store, identity, portalRequest)
+            ? (identity?.contactId ?? identity?.id ?? null)
+            : null;
+          frame.portalRequest = portalCall(store, identity, portalRequest);
+          // A portal request calls Dataverse as the site's host application user (plugin-portal-caller.mjs).
+          frame.portalCallerUserId = frame.portalRequest ? portalCallerUserId(store, identity) : null;
+          // A real-time workflow's operation keeps its portal call's facts at its depth (hosted F2 state 0 s0a/s0b).
+          // So does an asynchronous job of a portal call, whose context reports the call's portal facts and caller
+          // (dataverse-plugins.md, Portal context).
+          const keptPortalCall = inherited ?? queuedPortalCall;
+          if (keptPortalCall) {
+            frame.portalRequest = true;
+            frame.portalContactId = keptPortalCall.contactId;
+            frame.portalCallerUserId = keptPortalCall.callerUserId ?? null;
+            frame.portalInherited = true;
+          }
           frame.callerIdentity ??= identity;
           if (read) {
             frame.query = query;
@@ -2557,6 +2650,12 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
             columns,
             holder,
             bridged,
+            portalCaller:
+              inherited?.callerUserId ??
+              (portalCall(store, identity, portalRequest) ? portalCallerUserId(store, identity) : null) ??
+              // An asynchronous job of a portal request runs as the host application user its frame recorded, as a
+              // CLR step's job does (plugin-clr.mjs clrContext).
+              (asyncExecution ? (handlerFrame.portalCallerUserId ?? null) : null),
           };
           let handlerContext = typed ? typedContext(contextArguments) : undefined;
           const invocationContext = handlerContext ?? (store ? typedContext(contextArguments) : undefined);
@@ -2637,6 +2736,17 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           const rejectWrite = (message) => {
             throw new DataError(String(message), 400, 'PluginValidation', { declaredValidationMessage: true });
           };
+          // The handler's organization service (IOrganizationServiceFactory over plain records), open while it runs.
+          let serviceOpen = true;
+          const services = store
+            ? pluginHandlerServices({
+                store,
+                invokingUserId: invocationContext?.UserId ?? undefined,
+                initiatingUserId: invocationContext?.InitiatingUserId ?? undefined,
+                diagnostic,
+                active: () => serviceOpen,
+              })
+            : {};
           try {
             const bridgeTargets = () => {
               bridgedSent = bridgedPlainInputs(
@@ -2690,11 +2800,15 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
                     ...(typed ? { context: handlerContext } : {}),
                     trace,
                     reject: rejectWrite,
+                    ...services,
+                    ...(asyncExecution && deferJob ? { defer: deferJob } : {}),
+                    ...(deferred ? { deferred: cloneStateData(deferred) } : {}),
                   }),
                 ),
               ),
             );
           } finally {
+            serviceOpen = false;
             execution.close();
           }
           if (output?.then) {
@@ -2925,6 +3039,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           if (!output.target || typeof output.target !== 'object' || Array.isArray(output.target))
             throw error('Plugin target must be a field map.');
           for (const [name, value] of Object.entries(output.target)) {
+            if (isPrivateRowColumn(name)) continue;
             if (
               !/^[a-z][a-z0-9_]*$/i.test(name) ||
               ['__proto__', 'prototype', 'constructor'].includes(name.toLowerCase())

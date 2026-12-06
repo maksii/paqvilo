@@ -1,8 +1,12 @@
 // @test-kind contract: Paqvilo Mirage CLI design: every direct command has its own help, and help lists exactly the options the parser accepts (docs/cli.md)
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { MIRAGE_COMMAND_OPTIONS, runMirageCommand } from '../cli-command.mjs';
-import { MIRAGE_CORE_COMMANDS } from '../tool-registry.mjs';
+import { MIRAGE_CORE_COMMANDS, MIRAGE_TOOLS } from '../tool-registry.mjs';
 
 async function mirage(args) {
   let stdout = '',
@@ -30,6 +34,16 @@ for (const command of MIRAGE_CORE_COMMANDS)
     const refused = await mirage([command, '--invented-option']);
     assert.notEqual(refused.code, 0);
   });
+
+// @test-kind contract: the scripts point to --help when they refuse an option, so each one answers it
+test('a Mirage tool started as its own script answers --help with its usage', async () => {
+  for (const name of Object.keys(MIRAGE_TOOLS)) {
+    const script = fileURLToPath(new URL(`../${name}.mjs`, import.meta.url));
+    if (!fs.existsSync(script)) continue;
+    const { stdout } = await promisify(execFile)(process.execPath, [script, '--help'], { windowsHide: true });
+    assert.match(stdout, new RegExp(`^Usage: paqvilo mirage ${name} `), name);
+  }
+});
 
 test('mirage --help lists exactly the options the direct commands accept, --state-dir included', async () => {
   const help = await mirage(['--help']);

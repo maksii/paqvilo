@@ -18,7 +18,7 @@ keeps working: `paqvilo/mirage/lib/code-apps-client.js` (the same names as `paqv
 | `paqvilo/mirage/code-apps/vite`   | `codeApps`, `quietDependencySourcemaps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `paqvilo/mirage/code-apps/client` | `configure`, `getStatus`, `getContext`, `getToken`, `dataClient`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `paqvilo/lense`                   | `loadCatalogue`, `loadConfig`, `loadDevTargets`, `resolveMirageConfig`, `resolveCatalogue`, `analyzeProject`, `analysisRules`, `analysisCapabilities` ([static analysis](static-analysis.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `paqvilo/dataverse`               | `DataverseClient`, `connectedClient`, `loadConnection`, `publicConnection`, `registerApplication`, `connectExistingApplication`, `saveProtectedState`, `loadProtectedState`, `readPowerPagesSites`, `readPowerPagesSite`, `setPowerPagesSiteVisibility`, `readManifest`, `validateManifest`, `compileManifest`, `planManifest`, `applyManifest`, `publishManifest`, `checkKeys`, `exportSolution`, `completeLookupAuditing`, `scopeSolutionRoots`, `readCatalogue`, `validateCatalogue`, `planData`, `applyData`, `compareData`, `runDataQueries`, `retrieveFetchXml` ([Dataverse toolkit](dataverse-provisioning.md))                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `paqvilo/dataverse`               | `DataverseClient`, `connectedClient`, `loadConnection`, `publicConnection`, `registerApplication`, `connectExistingApplication`, `saveProtectedState`, `loadProtectedState`, `readPowerPagesSites`, `readPowerPagesSite`, `readPowerPagesEdge`, `setPowerPagesSiteVisibility`, `readManifest`, `validateManifest`, `compileManifest`, `planManifest`, `applyManifest`, `publishManifest`, `checkKeys`, `exportSolution`, `completeLookupAuditing`, `scopeSolutionRoots`, `readCatalogue`, `validateCatalogue`, `planData`, `applyData`, `compareData`, `runDataQueries`, `retrieveFetchXml` ([Dataverse toolkit](dataverse-provisioning.md))                                                                                                                                                                                                                                                                                                                                                                                            |
 
 A listed function or class called without an argument it requires throws (an asynchronous one rejects) with a
 `TypeError` that names the call and the argument, such as `TypeError: readStateFile(file) requires a state file path.`
@@ -201,12 +201,12 @@ never starts or stops a runtime. When something other than a Mirage runtime answ
 a portal), it fails with `code` `RuntimeNotMirage`, naming what answered. Writes send CSRF automatically. `timeoutMs`
 (default 30000; 0 = none) bounds each admin call and is inherited by `createSession` when it is 0–300000.
 
-| Group         | Methods                                                                                                                                                                                                                                                                                                                                |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime       | `status()`, `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness))                                       |
-| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                               |
-| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `transportDiagnostics()` |
-| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                  |
+| Group         | Methods                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime       | `status()`, `identity()` ([which Mirage](../mirage/docs/runtime-identity.md): instance, name, version, sources' branch), `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness)) |
+| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                                                                                                      |
+| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `transportDiagnostics()`                                                                        |
+| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                                                                                         |
 
 Configuration values follow [configuration experiments](../mirage/docs/configuration-experiments.md);
 site and snippet values are strings, `null` removes the effective entry and a reset restores the source.
@@ -250,15 +250,16 @@ Evidence reads return sanitized data without headers or row bodies:
 
 The `createSimulator` handle exposes fields fixed for the runtime's life:
 
-| Field                     | Power Pages host                                                                                      | Standalone host                   |
-| ------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `url`                     | Portal origin                                                                                         | Origin (also `origin`, `port`)    |
-| `adminOrigin`, `adminUrl` | Administration origin on its own ephemeral port; `adminUrl` ends in `/__sim/` (same page as `/_sim/`) | Same; `adminUrl` ends in `/_sim/` |
-| `setupUrl`                | `/_setup/` on the administration origin                                                               | Same                              |
-| `appsOrigin`, `appsUrl`   | Apps origin on its own ephemeral port, and its root                                                   | Absent                            |
-| `csrf`                    | Administration token, sent as `x-sim-csrf`; also in `state()` and status                              | Same                              |
-| `portalToken`             | The `__RequestVerificationToken` value portal forms send                                              | Absent                            |
-| `appsToken`               | Token the apps pages send                                                                             | Equals the main page token        |
+| Field                     | Power Pages host                                                                                            | Standalone host                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `url`                     | Portal origin                                                                                               | Origin (also `origin`, `port`)    |
+| `adminOrigin`, `adminUrl` | Administration origin on its own ephemeral port; `adminUrl` ends in `/__sim/` (same page as `/_sim/`)       | Same; `adminUrl` ends in `/_sim/` |
+| `setupUrl`                | `/_setup/` on the administration origin                                                                     | Same                              |
+| `appsOrigin`, `appsUrl`   | Apps origin on its own ephemeral port, and its root                                                         | Absent                            |
+| `csrf`                    | Administration token, sent as `x-sim-csrf`; also in `state()` and status                                    | Same                              |
+| `portalToken`             | The `__RequestVerificationToken` value for programmatic portal requests                                     | Absent                            |
+| `appsToken`               | Token the apps pages send                                                                                   | Equals the main page token        |
+| `instance`, `identity()`  | This run's id, name, start, host and container; the [identity document](../mirage/docs/runtime-identity.md) | Same                              |
 
 A client that sends neither `Sec-Fetch-Site` nor `Origin` (Node `fetch`, `connectRuntime`) uses `/_sim/api`
 on the portal origin with `csrf`; browsers use the separate origins
@@ -335,6 +336,19 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
 
 - `runAcceptance({ timeout })` (default 15000 ms) is each step's action deadline; a step's own positive
   `timeout`, larger than `navigationCommitReserveMs`, replaces it for that step.
+- `runAcceptance({ expectedConsole })` lists console messages the reference site also logs, each
+  `{ message, evidence, id? }`: the exact console text (origin included) and the evidence that shows it. A
+  matching message is recorded in the flow's `expectedConsole` instead of `unexpectedConsoleErrors`; the
+  run reports `expectedConsole` with match counts and fails when an entry matched nothing
+  (`unmatchedExpectedConsole`). Missing text or evidence and duplicate messages are rejected.
+- `runAcceptance({ expectedPageErrors })` lists uncaught page errors the run expects, each
+  `{ message, script | sourceFile, page, evidence, flow?, id? }`: the exact error message; the served
+  path of the script in the error's top stack frame (`script`), or, when the runtime labels that script
+  with its exported source file (a `file:` sourceURL), a relative path the file ends with
+  (`sourceFile`); the path of the top-level page; and the evidence for the expectation. `flow` limits
+  an entry to the flow of that name. `pageErrorDetails` record `page`, `script` and `scriptFile`. A match is recorded in the flow's
+  `expectedPageErrors` and left out of `unexpectedPageErrors` (`pageErrors` keeps every error); the run
+  reports match counts and fails when an entry matched nothing (`unmatchedExpectedPageErrors`).
 - `runAcceptance({ navigationCommitReserveMs })` reserves part of the triggering action for
   document/redirect commits. Without it, the reserve is at least 3 s or half the remaining time when that
   is shorter, and at most half the remaining time (15 s → 7.5 s, 4 s → 2 s); an earlier response-header
@@ -353,6 +367,62 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
   Detached frames and committed document replacements release their pending work; fragment and History
   API changes and a 204/205 document response (listed under `noContentNavigations`) keep the document.
   A cancelled write records browser lifecycle, not whether the server saved it.
+- A local read-only quick-view document that reports `net::ERR_ABORTED` can be reconciled when the
+  installed compatibility script's bound startup refresh commits and completes a successful GET in
+  the same child frame for the same entity, record, form and control. If the original document has
+  already committed, its abort must coincide with the successor's commit after the refresh starts.
+  `quickViewReplacements` records both request and loader IDs and the script digest. `failedRequests`
+  and the browser network file retain the original observations.
+
+To opt in to a native browser policy baseline, import `observeBrowserPolicyDiagnostics` from
+`paqvilo/mirage/acceptance`. Attach it to a read-only reference Chromium or Edge page before opening
+the reference placement. Use a fresh tab in the intended signed-in browser context.
+
+```js
+const capturedAssets = [
+  {
+    referenceUrl: 'https://static.example.test/client.js',
+    localPath: '/mirrored/client.js',
+    sha256: capturedClientDigest,
+  },
+];
+const observer = await observeBrowserPolicyDiagnostics(referencePage, { origin: referenceOrigin, capturedAssets });
+try {
+  await referencePage.goto(new URL('/example-page', referenceOrigin).href);
+  const report = await observer.report();
+  await runAcceptance({
+    localUrl,
+    outputDir,
+    flows,
+    channel: referenceBrowserChannel,
+    nativeBrowserDiagnosticBaseline: { referenceOrigin, report, capturedAssets },
+  });
+} finally {
+  await observer.dispose();
+}
+```
+
+The observer verifies the browser's unload policy violation, header policy context and executed
+static script bytes. The report includes the exact browser build and origin, and the page, frame
+and asset paths. Select the channel matching the reference browser and configure a distinct
+reference origin. Keep the report as project evidence. Reference observations expire after 30 days.
+When observing several placements, call `report()` at each placement before navigating again so
+its browser policy queries complete. Local runs record matched proofs in
+`nativeBrowserDiagnosticComparison` and retain the raw console errors.
+
+Pass `capturedAssets` when the reference document uses a script from an independent asset origin
+and Mirage serves the captured bytes under its own origin. Omit the option for same-origin
+scripts. Each of up to 128 mappings gives the credential-free HTTPS or loopback `referenceUrl`,
+the `localPath`, and the lowercase SHA-256 hex digest of the captured script. Each reference URL
+and each local path must be unique and omit query strings and fragments. Observed script requests
+can carry a query string. The observer binds the full request URL to the executed script in memory
+and records only the asset origin, path and verified digest. The local run verifies the same digest
+at the configured local path and records both assets in the comparison proof. Each mapped proof
+also requires an explicit unload denial in the received response for the document or ancestor
+identified by the browser. The proof compares that frame's kind, path and canonical unload
+allowlist digest. Capture this evidence with a fresh navigation that exposes the document's
+received headers to the browser observer. The report omits other policy directives and response
+headers.
 
 `observePageLifecycle(page, { origin, maxRecords: 10000 })` and `observeContextLifecycle(context, options)`
 are read-only Chromium observers. Await attachment (for a new page in an observed context,
@@ -382,6 +452,10 @@ Without a qualified capture (or a legacy core plus language resources), rich-tex
 serialization (scripts, event handlers, `javascript:` URLs, frames, objects, SVG and MathML are removed),
 keeps paragraphs, tables and preformatted blocks stable across save/reopen, writes nothing for unchanged
 content and stays read-only for read-only fields. A captured native editor uses CKEditor's own filtering.
+The compatibility editor renders the hosted frame chain (`iframe.fullPageContentEditorFrame` >
+`iframe.cke_wysiwyg_frame`), so `resolveRichTextMode` reports `native` for it and `richTextBody` reaches its
+body the same way; its hosted parity and image command are described in
+[forms and lists parity](../mirage/docs/forms-lists-parity.md).
 
 Runner helpers: `richTextBody`, `resolveRichTextMode`, `settleHostModal`, `editRichText` and
 `assertRichText`. Read-only observation helpers: `extractManagedRichTextControls(html)` (static control

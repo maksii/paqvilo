@@ -1,0 +1,17 @@
+- adx_webpageid: home
+  adx_name: Home
+  adx_partialurl: /
+  adx_isroot: true
+  adx_pagetemplateid: new
+- adx_webpageid: stepped
+  adx_name: Stepped
+  adx_partialurl: stepped
+  adx_parentpageid: home
+  adx_isroot: true
+  adx_pagetemplateid: stepped
+- adx_webpageid: wizard
+  adx_name: Wizard
+  adx_partialurl: wizard
+  adx_parentpageid: home
+  adx_isroot: true
+  adx_pagetemplateid: wizard

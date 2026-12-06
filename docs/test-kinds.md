@@ -127,8 +127,8 @@ A case file is data, and its surface and suite must match its path. Example, wit
 
 `validateParityCases` enforces these rules:
 
-- Only the keys `schema`, `surface`, `suite`, `oracle`, `captures`, `cases` and `history` are allowed. Every value is
-  JSON.
+- Only the keys `schema`, `surface`, `suite`, `oracle`, `captures`, `cases`, `history` and the optional `redaction`
+  ([recording](#recording)) are allowed. Every value is JSON.
 - `schema` is `paqvilo.parity-cases/1`. `surface` and `suite` match `[a-z0-9-]+` and equal the names in the path.
 - `oracle.kind` is `native`, `official-package` or `reference-engine`. `oracle.name`, `oracle.version` and
   `oracle.scope` are non-empty strings.
@@ -198,6 +198,12 @@ A revised case keeps every volatile pointer already recorded and adds the pointe
 remove a recorded pointer, add `--revise-drop-volatile "<case-id>#<pointer>"` (repeatable) to the revision. It is
 refused when the new captures still differ at that pointer or when the case records no such pointer. A recorded pointer
 that is absent from the new output must be dropped this way.
+
+A capture of a hosted site can name that site (its host or name in an evidence text or a URL). `--redact <term>`
+(repeatable, at least three characters) replaces every case-insensitive occurrence of each term in the captures' case
+ids, inputs, outputs and object keys with `"<redacted>"` before the cases are built, longest term first. The case file
+records `redaction: { placeholder, terms, occurrences }`, never the terms; the captures themselves are not changed, and
+the same captures and terms always build the same file. A file built with a redaction is refused a rebuild without one.
 
 ### Adapters
 
