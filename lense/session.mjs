@@ -784,6 +784,7 @@ export class OverlaySession extends EventEmitter {
 
   /** Handler for one request to the portal; `route` is what intercept.mjs hands over (the shape of a Playwright Route). */
   async route(route) {
+    this.#announceDocument(route);
     // Keep overlay faults local. Safe requests can fall back; form submissions and internal
     // endpoints are aborted if their outcome cannot be preserved without repeating them.
     try {
@@ -1319,6 +1320,21 @@ export class OverlaySession extends EventEmitter {
     if (merged.outcome === 'applied')
       return { html: merged.html, applied: { kind: 'code-site-build', rel, action: 'code-site-entry' } };
     return reasons[merged.outcome] ? { note: { rel, reason: reasons[merged.outcome] } } : null;
+  }
+
+  /**
+   * Announces a main-frame document (`document`: { page, url }) before anything answers it, so a listener can wait for
+   * its commit. The browser's own request notification is not ordered before that commit: it can trail the answer
+   * this process gives (lense/intercept.mjs answers on a DevTools session of its own).
+   */
+  #announceDocument(route) {
+    try {
+      const request = route.request();
+      if (this.#mainFrame(request, true, false))
+        this.emit('document', { page: request.frame().page(), url: request.url() });
+    } catch {
+      /* a listener's failure does not change how the request is answered */
+    }
   }
 
   #mainFrame(request, document, unknown) {

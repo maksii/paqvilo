@@ -516,16 +516,64 @@ export default async function verify(cfg, args, options) {
     // client-side redirect) starts a new one, and the overlay routes it through this process before it can commit.
     let displayed = null;
     const documents = new WeakMap();
+    // The browser's request notification is not ordered before the commit of the document it reports: the overlay
+    // answers documents on a DevTools session of its own (lense/intercept.mjs), and the notification can trail that
+    // answer. The overlay announces each main-frame document before answering it (session 'document'), so the wait
+    // for its commit starts there, and is handed to the notification of the same address when that arrives. While
+    // an announced document is not reported yet (`held`), `displayed` is a document the page is already replacing.
+    const armNavigation = () => {
+      const loaded = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: START_PAGE_NAVIGATION_GUARD_MS });
+      loaded.catch(() => {});
+      return loaded;
+    };
+    const held = new Map();
+    const notified = new Map();
+    const reportedWaits = new Set();
+    const documentKey = (url) => String(url).split('#')[0];
+    // The oldest entry of `key` not paired yet, removed; null when there is none.
+    const pair = (from, key) => {
+      const waiting = from.get(key);
+      if (!waiting?.length) return null;
+      if (waiting.length === 1) from.delete(key);
+      return waiting.shift();
+    };
+    const keep = (into, key, value) => {
+      if (into.size >= 64 && !into.has(key)) into.delete(into.keys().next().value);
+      into.set(key, [...(into.get(key) ?? []), value].slice(-16));
+    };
+    session.on('document', ({ page: owner, url }) => {
+      if (owner !== page) return;
+      const key = documentKey(url);
+      if (!pair(notified, key)) keep(held, key, armNavigation());
+    });
+    // Resolves once the browser has reported every document the overlay announced. One it never reports within the
+    // navigation guard is dropped, and `displayed` stays what the browser reported.
+    const reported = async () => {
+      if (!held.size) return;
+      const { promise, resolve } = Promise.withResolvers();
+      reportedWaits.add(resolve);
+      const guard = setTimeout(resolve, START_PAGE_NAVIGATION_GUARD_MS);
+      try {
+        await scope.until(promise);
+      } finally {
+        clearTimeout(guard);
+        reportedWaits.delete(resolve);
+      }
+      held.clear();
+    };
     page.on('request', (r) => {
       try {
         if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
         displayed = r;
         // Observe this navigation before its paused document can commit. A response's bytes may no longer be
         // readable after the page replaces it, so cache them as soon as they arrive, independently of DOM readiness.
-        const loaded = page.waitForNavigation({
-          waitUntil: 'domcontentloaded',
-          timeout: START_PAGE_NAVIGATION_GUARD_MS,
-        });
+        const key = documentKey(r.url());
+        let loaded = pair(held, key);
+        if (!loaded) {
+          loaded = armNavigation();
+          keep(notified, key, true);
+        }
+        if (!held.size) for (const resolve of reportedWaits) resolve();
         const content = r.response().then(async (response) => ({
           request: r,
           response,
@@ -542,7 +590,7 @@ export default async function verify(cfg, args, options) {
         /* a service worker request has no frame */
       }
     });
-    const isDisplayed = (response) => displayed === response.request();
+    const isDisplayed = (response) => displayed === response.request() && !held.size;
     const onTarget = () => {
       const u = new URL(page.url());
       return (
@@ -563,14 +611,20 @@ export default async function verify(cfg, args, options) {
         page.goto(cfg.origin + startPath, { waitUntil: 'domcontentloaded', timeout: START_PAGE_NAVIGATION_GUARD_MS }),
       );
       const request = res?.request?.() ?? null;
-      const observed = request && documents.get(request);
-      const document = observed
-        ? await scope.until(observed)
-        : { request, response: res, html: res ? await res.text().catch(() => null) : null };
+      await reported();
+      // A document the page has already replaced is not read (its body can stay unreadable until the replacement
+      // commits): the loop below reads the replacement.
+      const replaced = request && displayed && request !== displayed;
+      const observed = !replaced && request && documents.get(request);
+      let document;
+      if (replaced) document = { request, response: res, html: null };
+      else if (observed) document = await scope.until(observed);
+      else document = { request, response: res, html: res ? await res.text().catch(() => null) : null };
       await waitForDocumentLoad();
       return document;
     };
     const readDisplayedDocument = async () => {
+      await reported();
       const observed = displayed && documents.get(displayed);
       if (!observed) throw new Error(`${startPath} has no observed document navigation to read`);
       onPhase('start-page-document-wait');
