@@ -17,6 +17,7 @@ import { TDS, createMessageReader, encodePrelogin, writeMessage } from '../lib/d
 import { GRANT_TYPES } from '../lib/dataverse-settings.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { assertListenerClosed } from './support/closed-listener.mjs';
 
 const APP_ID = '44444444-4444-4444-8444-444444444444';
 const OBJECT_ID = '33333333-3333-4333-8333-333333333333';
@@ -443,11 +444,30 @@ test('the https listener serves discovery, token and WhoAmI with the certificate
   const second = await start(t, { dataverse: { enabled: true, tls: true }, dataverseCertificateFile: certificateFile });
   assert.equal(second.app.state().dataverse.certificateFingerprint, certificateFingerprint);
 
+  // Whether a listener answers as this runtime: WhoAmI with its token names its own user. Checked on both listeners
+  // while they run, so that after the close an answer from whatever took over a freed port can be told apart.
+  const authorization = `Bearer ${JSON.parse(issued.body).access_token}`;
+  const plain = await clientCredentials(app.dataverse, created.secret);
+  assert.equal(plain.status, 200);
+  const plainAuthorization = `Bearer ${plain.body.access_token}`;
+  const answersAsThisRuntime = {
+    [tlsOrigin]: () =>
+      httpsRequest(`${tlsOrigin}/api/data/v9.2/WhoAmI`, { ca, headers: { authorization } }).then(
+        ({ status, body }) => status === 200 && JSON.parse(body).UserId === created.systemuserid,
+        () => false,
+      ),
+    [app.dataverse.origin]: () =>
+      fetch(`${app.dataverse.origin}/api/data/v9.2/WhoAmI`, { headers: { authorization: plainAuthorization } }).then(
+        async (response) => response.status === 200 && (await response.json()).UserId === created.systemuserid,
+        () => false,
+      ),
+  };
+  for (const [origin, answers] of Object.entries(answersAsThisRuntime))
+    assert.equal(await answers(), true, `${origin} answers as this runtime before the close`);
+
   await app.close();
-  await assert.rejects(httpsRequest(`${tlsOrigin}/api/data/v9.2/WhoAmI`, { ca }), {
-    code: /^(ECONNREFUSED|ECONNRESET)$/,
-  });
-  await assert.rejects(fetch(`${app.dataverse.origin}/api/data/v9.2/WhoAmI`), TypeError);
+  for (const [origin, answers] of Object.entries(answersAsThisRuntime))
+    await assertListenerClosed(origin, answers, `${origin} still answers as this runtime after the close`);
 });
 
 // @test-kind security: secrets are hashed, never echoed and absent from the state export

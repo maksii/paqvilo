@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { runtimePort } from '../lib/runtime-port.mjs';
 import { withProcessSlot } from './process-slots.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { assertRuntimeClosed, mirageInstance } from './support/closed-listener.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 
 const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
@@ -466,6 +467,7 @@ test('CLI: explicit solution root resolves real form fixture and owned serve pro
   assert.equal(page.status, 200);
   assert.match(await page.text(), /Friendly name/);
   assert.ok(await fs.stat(discovery.discovery));
+  const instance = await mirageInstance(discovery.url);
   child.stdin.end('stop\n');
   const { code, error } = await within(
     completion,
@@ -476,7 +478,7 @@ test('CLI: explicit solution root resolves real form fixture and owned serve pro
   assert.equal(code, 0, output.stderr);
   assert.equal(JSON.parse(output.stdout).url, discovery.url);
   await assert.rejects(fs.stat(discovery.discovery), (error) => error.code === 'ENOENT');
-  await assert.rejects(fetch(discovery.url));
+  await assertRuntimeClosed(discovery.url, instance);
 });
 
 // @test-kind contract: CLI: the startup JSON names an administration address on a loopback port of its own, which answers

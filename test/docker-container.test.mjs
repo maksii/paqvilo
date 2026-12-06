@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
+import { assertListenerClosed } from '../mirage/test/support/closed-listener.mjs';
 import {
   containerAddresses,
   hostNetwork,
@@ -145,7 +146,11 @@ test('the relay mirrors a listener while it is listed, keeps the Host header and
   listed = false;
   await until(() => relay.ports().size === 0, 'the mirror to stop');
   await idleClosed;
-  await assert.rejects(request(mirror), { code: 'ECONNREFUSED' });
+  // The freed mirror port may already belong to another listener of the machine: no answer there is the runtime's.
+  await assertListenerClosed(`http://127.0.0.1:${mirror}`, async () => {
+    const answer = await request(mirror, { host: `127.0.0.1:${port}` }).catch(() => null);
+    return answer?.body === `127.0.0.1:${port} /probe`;
+  });
 
   listed = true;
   await until(() => relay.ports().size === 1, 'the mirror to return');

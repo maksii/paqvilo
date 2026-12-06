@@ -70,7 +70,7 @@ test('shell capture owns an anonymous temporary CDP browser and closes it after 
       }),
   );
   const echoUrl = `http://127.0.0.1:${echo.address().port}`;
-  let attached, endpoint;
+  let attached, endpoint, browserSocket;
   const bridge = {
     origin: 'https://invented.example.test',
     context: null,
@@ -82,6 +82,7 @@ test('shell capture owns an anonymous temporary CDP browser and closes it after 
     },
     async connect(cdp) {
       endpoint = cdp;
+      browserSocket = (await (await fetch(new URL('/json/version', cdp))).json()).webSocketDebuggerUrl;
       const browser = await chromium.connectOverCDP(cdp);
       attached = browser;
       // Resolves with the browser when its connection ends; close() clears the reference to it.
@@ -137,7 +138,9 @@ test('shell capture owns an anonymous temporary CDP browser and closes it after 
     });
     assert.equal(report.complete, true);
     assert.equal(bridge.context, null);
-    // The owned browser no longer listens on its CDP port: the raw socket is refused, judged by error code.
+    // The owned browser no longer listens on its CDP port: the raw socket is refused, judged by error code. The freed
+    // port can be handed to another listener of the machine at once (Windows reuses an ephemeral port, and other
+    // browsers of the test run listen on one): whatever answers there then is not that browser.
     const port = Number(new URL(endpoint).port);
     const outcome = await new Promise((resolve) => {
       const socket = net.connect(port, '127.0.0.1');
@@ -150,7 +153,12 @@ test('shell capture owns an anonymous temporary CDP browser and closes it after 
         resolve(error.code);
       });
     });
-    assert.equal(outcome, 'ECONNREFUSED', 'the owned browser no longer listens on its CDP port');
+    if (outcome === 'connected') {
+      const answer = await fetch(new URL('/json/version', endpoint))
+        .then((response) => response.json())
+        .catch(() => null);
+      assert.notEqual(answer?.webSocketDebuggerUrl, browserSocket, 'the owned browser still listens on its CDP port');
+    } else assert.equal(outcome, 'ECONNREFUSED', 'the owned browser no longer listens on its CDP port');
     // The bridge's connection to the owned browser has ended.
     const closed = await bridge.disconnected;
     assert.equal(closed.isConnected(), false);

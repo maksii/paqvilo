@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import http from 'node:http';
 import { createExternalSignIn } from '../lib/sign-in-flow.mjs';
+import { assertListenerClosed, identityProviderKey } from './support/closed-listener.mjs';
 import {
   authenticationSettings,
   contactFieldsFromClaims,
@@ -477,9 +478,11 @@ test('the local identity provider serves discovery, keys, the preset chooser, fo
   );
   assert.equal(refused.status, 200);
   assert.match(await refused.text(), /Signed out of the local identity provider[\s\S]*was not followed/);
+  const key = await identityProviderKey(idp.origin);
+  assert.ok(key, 'the identity provider names its signing key');
   await idp.close();
   closed = true;
-  await assert.rejects(fetch(`${idp.origin}/`), { name: 'TypeError', message: 'fetch failed' });
+  await assertListenerClosed(idp.origin, async () => (await identityProviderKey(idp.origin)) === key);
 });
 
 // ---- the portal side ----
@@ -1349,9 +1352,10 @@ test('the session roles override needs a signed-in browser and known web roles; 
   assert.deepEqual([cleared.roleSource, cleared.provider?.name], ['memberships', 'Local']);
   assert.equal((await browser.request('/members/')).status, 403);
   const origin = idp.origin;
-  assert.equal((await fetch(`${origin}/`)).status, 200);
+  const key = await identityProviderKey(origin);
+  assert.ok(key, 'the identity provider names its signing key');
   await close();
-  await assert.rejects(fetch(`${origin}/`), { name: 'TypeError', message: 'fetch failed' });
+  await assertListenerClosed(origin, async () => (await identityProviderKey(origin)) === key);
 });
 
 const sendHtml = (res, status, html) => {

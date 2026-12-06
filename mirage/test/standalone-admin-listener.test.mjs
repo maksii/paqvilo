@@ -173,6 +173,11 @@ test('a shutdown request on the admin origin is accepted with 202 and then the r
 test('after close the admin listener refuses connections', async (t) => {
   const sim = await fixture(t);
   const admin = sim.adminOrigin;
+  assert.equal((await send(admin, { target: '/_sim/api/status' })).json?.csrf, sim.csrf);
   await sim.close();
-  await assert.rejects(send(admin, { target: '/_sim/' }), { code: 'ECONNREFUSED' });
+  // The freed port can be handed to another listener of the machine at once (Windows reuses an ephemeral port): the
+  // connection is refused, or what answers there is not this runtime's administration.
+  const answer = await send(admin, { target: '/_sim/api/status' }).catch((error) => error);
+  if (answer instanceof Error) assert.equal(answer.code, 'ECONNREFUSED');
+  else assert.notEqual(answer.json?.csrf, sim.csrf, 'the closed runtime still answers its administration');
 });
