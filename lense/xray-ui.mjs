@@ -3,11 +3,12 @@ import { renderInspectionEvidence } from './inspection-evidence-ui.mjs';
 import { lenseUiKit } from './ui-kit.mjs';
 import { observePortalNode } from './portal-node-observation.mjs';
 import { definitionQuery } from './definition-query.mjs';
+import { chooseXrayReport } from './xray-report-choice.mjs';
 
 // All embedded source is owned code; page data is passed as a separate argument.
 /* NOSONAR: intentional local script execution or generated handler */ export const xrayUi = new Function(
   'data',
-  `const {resolveInspectionEvidence}=(${inspectionEvidenceRuntime.toString()})(); const renderInspectionEvidence=(${renderInspectionEvidence.toString()}); const lenseUiKit=(${lenseUiKit.toString()}); const observePortalNode=(${observePortalNode.toString()}); const definitionQuery=(${definitionQuery.toString()}); return (${xrayBrowserImpl.toString()})(data);`,
+  `const {resolveInspectionEvidence}=(${inspectionEvidenceRuntime.toString()})(); const renderInspectionEvidence=(${renderInspectionEvidence.toString()}); const lenseUiKit=(${lenseUiKit.toString()}); const observePortalNode=(${observePortalNode.toString()}); const definitionQuery=(${definitionQuery.toString()}); const chooseXrayReport=(${chooseXrayReport.toString()}); return (${xrayBrowserImpl.toString()})(data);`,
 );
 
 // Self-contained browser function, like panelUi. Never reads page text or input values.
@@ -4505,20 +4506,17 @@ function xrayBrowserImpl(data) {
         lifecycle('stale', 'source-revision-changed', identity);
         renderCard(true);
       }
-      const mismatchedRevision =
-        nextReport?.sourceRevision !== undefined &&
-        String(nextReport.sourceRevision) !== getSelectionScope(selected).sourceRevision;
-      const inspection = next.inspection ?? next.mirage;
-      // A report given through setReport stays while the page's inspection is the one it was read at.
-      const keptReport =
-        nextReport === null &&
-        givenReport?.report === report &&
-        givenReport.version === inspection?.version &&
-        (report?.sourceRevision === undefined ||
-          String(report.sourceRevision) === getSelectionScope(selected).sourceRevision);
-      if (!keptReport && nextReport !== undefined) givenReport = null;
-      let currentReport = keptReport ? report : nextReport;
-      if (next.inspectionError || inspection?.active === false || mismatchedRevision) currentReport = null;
+      // lense/xray-report-choice.mjs: a report given through setReport stays while its inspection version is current.
+      const choice = chooseXrayReport({
+        report,
+        given: givenReport,
+        nextReport,
+        inspection: next.inspection ?? next.mirage,
+        inspectionError: next.inspectionError,
+        scopeRevision: getSelectionScope(selected).sourceRevision,
+      });
+      givenReport = choice.given;
+      const currentReport = choice.report;
       if (currentReport !== undefined && currentReport !== report) {
         report = currentReport;
         needsScan = true;
