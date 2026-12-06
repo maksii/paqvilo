@@ -170,17 +170,25 @@ namespace PaqviloJson {
 #endif
 
 #if !PAQVILO_NETFX
-    // Modern .NET reads TZ=UTC on macOS and Linux; on Windows it reads the system zone, so the cached zone and the
-    // cached offset of DateTime.Now are replaced.
+    // Modern .NET reads TZ=UTC on macOS and Linux; on Windows it reads the system zone, so the cached zone is replaced,
+    // and so is the cached offset of DateTime.Now. Up to .NET 10 that is `_oneYearLocalFromUtc` (an OffsetAndRule;
+    // left empty, it is read again from the system zone); from .NET 11 it is `_dateTimeNowCache` (a public field of
+    // the internal CachedData), which, left empty, is computed again from the replaced zone.
     static void PinUtcModern() {
       if (TimeZoneInfo.Local.BaseUtcOffset != TimeSpan.Zero || TimeZoneInfo.Local.SupportsDaylightSavingTime) {
-        const BindingFlags S = BindingFlags.NonPublic | BindingFlags.Static, I = BindingFlags.NonPublic | BindingFlags.Instance;
+        const BindingFlags S = BindingFlags.NonPublic | BindingFlags.Static, I = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
         var data = typeof(TimeZoneInfo).GetField("s_cachedData", S).GetValue(null);
+        var type = data.GetType();
         var rule = typeof(TimeZoneInfo).GetNestedType("OffsetAndRule", BindingFlags.NonPublic);
-        data.GetType().GetField("_localTimeZone", I).SetValue(data, TimeZoneInfo.Utc);
-        data.GetType().GetField("_oneYearLocalFromUtc", I).SetValue(data, Activator.CreateInstance(rule, I | BindingFlags.Public, null, new object[] { DateTime.UtcNow.Year, TimeSpan.Zero, null }, null));
+        lock (data) {
+          type.GetField("_localTimeZone", I).SetValue(data, TimeZoneInfo.Utc);
+          if (rule != null) type.GetField("_oneYearLocalFromUtc", I).SetValue(data, Activator.CreateInstance(rule, I, null, new object[] { DateTime.UtcNow.Year, TimeSpan.Zero, null }, null));
+          var now = type.GetField("_dateTimeNowCache", I);
+          if (now != null) now.SetValue(data, null);
+        }
       }
-      if (TimeZoneInfo.Local.BaseUtcOffset != TimeSpan.Zero || (DateTime.Now - DateTime.UtcNow).Duration() > TimeSpan.FromMinutes(1)) throw new InvalidOperationException("The driver time zone is not UTC.");
+      var offset = DateTime.Now - DateTime.UtcNow;
+      if (TimeZoneInfo.Local.BaseUtcOffset != TimeSpan.Zero || offset.Duration() > TimeSpan.FromMinutes(1)) throw new InvalidOperationException("The driver time zone is not UTC (" + TimeZoneInfo.Local.Id + ", " + Environment.Version + ", DateTime.Now is UTC " + offset + ").");
     }
 #endif
 
