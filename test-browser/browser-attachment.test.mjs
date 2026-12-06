@@ -136,6 +136,23 @@ test('late inspection preserves an edited initial document and manual reload app
     const gate = new Promise((resolve) => {
       release = resolve;
     });
+    // The attachment is held open (onAttach awaits `gate`) for as long as this test's own steps take on the host. Its
+    // hang guards start counting at the release, so they still end a setup that never answers, but a slow host cannot
+    // turn the deliberately held attachment into a setup failure.
+    const clock = {
+      setTimeout(callback, ms, ...args) {
+        const timer = { id: null, cleared: false };
+        gate.then(() => {
+          if (!timer.cleared) timer.id = setTimeout(callback, ms, ...args);
+        });
+        return timer;
+      },
+      clearTimeout(timer) {
+        if (!timer) return;
+        timer.cleared = true;
+        clearTimeout(timer.id);
+      },
+    };
     let entered, reported;
     const installing = new Promise((resolve) => {
       entered = resolve;
@@ -162,6 +179,7 @@ test('late inspection preserves an edited initial document and manual reload app
           await configure('Page.addScriptToEvaluateOnNewDocument', { source: 'window.inspectionReady = true;' });
         },
         onError: reported,
+        clock,
       },
     );
     const page = await context.newPage();
