@@ -9,6 +9,8 @@ const maxTracked = 10000;
 const maxDiagnostics = 128;
 const maxCaptureLength = 2048;
 const maxPolicyHeaderLength = 16384;
+// Hang guard only: how long a proof waits for the script request it names to finish or fail.
+const settleGuardMs = 30_000;
 
 const allowedOrigin = (origin) => {
   try {
@@ -162,7 +164,26 @@ function storeScriptRecord(requests, { type, frameId, loaderId, requestId, reque
   const previous = requests.get(requestId);
   if (redirectResponse && previous) previous.redirected = true;
   if (type === 'Script' && request.method === 'GET' && resolveAsset(request.url))
-    requests.set(requestId, { frameId, loaderId, requestId, url: request.url, redirected: Boolean(redirectResponse) });
+    requests.set(requestId, {
+      frameId,
+      loaderId,
+      requestId,
+      url: request.url,
+      redirected: Boolean(redirectResponse),
+      settled: Promise.withResolvers(),
+    });
+}
+
+// The renderer logs a violation and the browser process reports the script's request finished: nothing orders the two
+// events, so a proof waits for the requests that can have delivered its script to finish or fail (or for the guard).
+async function settledRequests(rows) {
+  let guard;
+  const expired = new Promise((resolve) => (guard = setTimeout(resolve, settleGuardMs)));
+  try {
+    await Promise.race([Promise.all(rows.map((row) => row.settled.promise)), expired]);
+  } finally {
+    clearTimeout(guard);
+  }
 }
 
 function observeExecution(scripts, script, frames, resolveAsset) {
@@ -184,16 +205,11 @@ function observeExecution(scripts, script, frames, resolveAsset) {
 }
 
 async function verifiedAsset(cdp, script, requests) {
-  const matching = [...requests.values()].filter(
-    (row) =>
-      row.frameId === script.frame.id &&
-      row.loaderId === script.frame.loaderId &&
-      row.url === script.url &&
-      !row.redirected &&
-      row.status === 200 &&
-      row.finished &&
-      !row.failed,
+  const candidates = [...requests.values()].filter(
+    (row) => row.frameId === script.frame.id && row.loaderId === script.frame.loaderId && row.url === script.url,
   );
+  await settledRequests(candidates);
+  const matching = candidates.filter((row) => !row.redirected && row.status === 200 && row.finished && !row.failed);
   if (matching.length !== 1) return null;
   const { body, base64Encoded } = await cdp.send('Network.getResponseBody', { requestId: matching[0].requestId });
   const bytes = Buffer.from(body, base64Encoded ? 'base64' : 'utf8');
@@ -318,10 +334,12 @@ export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAs
   cdp.on('Network.loadingFinished', ({ requestId }) => {
     const row = requests.get(requestId);
     if (row) row.finished = true;
+    row?.settled.resolve();
   });
   cdp.on('Network.loadingFailed', ({ requestId }) => {
     const row = requests.get(requestId);
     if (row) row.failed = true;
+    row?.settled.resolve();
   });
   cdp.on(
     'Debugger.scriptParsed',
@@ -331,7 +349,10 @@ export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAs
     if (entry.source !== protocolSource || entry.level !== 'error' || entry.text !== unloadViolation) return;
     bounded(proofs, () => proofs.push(proveViolation(cdp, entry, { scripts, requests, frames }).catch(() => null)))();
   });
-  const dispose = () => cdp.detach().catch(() => {});
+  const dispose = () => {
+    for (const row of requests.values()) row.settled.resolve();
+    return cdp.detach().catch(() => {});
+  };
   try {
     const browser = browserBuild(await cdp.send('Browser.getVersion'));
     await cdp.send('Page.enable');

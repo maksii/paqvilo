@@ -253,6 +253,38 @@ test('a mapped captured script preserves native unload evidence across independe
     );
 });
 
+// The renderer logs the violation and the browser process reports the script's request finished: nothing orders the two
+// events, so here every 'Network.loadingFinished' reaches the observer only after the page has logged the violation.
+test('a violation logged before its script reports finishing is proven once the script finishes', async (t) => {
+  const { origin } = await loopbackServer(t, policyServer);
+  const page = await browser.page(t);
+  const context = page.context();
+  const newSession = context.newCDPSession.bind(context);
+  const logged = Promise.withResolvers();
+  context.newCDPSession = async (...args) => {
+    const session = await newSession(...args);
+    const on = session.on.bind(session);
+    const delivered = {
+      'Network.loadingFinished': (listener) => (event) => logged.promise.then(() => listener(event)),
+      'Log.entryAdded': (listener) => (event) => {
+        listener(event);
+        if (event.entry.text === MESSAGE) logged.resolve();
+      },
+    };
+    session.on = (type, listener) => on(type, delivered[type]?.(listener) ?? listener);
+    return session;
+  };
+  const observer = await observeBrowserPolicyDiagnostics(page, { origin });
+  ownedFixture(t).add(observer.dispose);
+  await page.goto(origin + '/policy');
+  await logged.promise;
+  const { diagnostics } = await observer.report();
+  assert.deepEqual(
+    diagnostics.map(({ feature, source, asset }) => ({ feature, source, path: asset.path })),
+    [{ feature: 'unload', source: 'violation', path: '/platform.js' }],
+  );
+});
+
 test('acceptance compares browser diagnostics to an independent page and retains raw failures and proofs', async (t) => {
   const outputRoot = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-policy-acceptance-'));
   ownedFixture(t).remove(() => fs.rm(outputRoot, { recursive: true, force: true }));
