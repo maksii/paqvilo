@@ -724,7 +724,9 @@ const unanswered = (error) => {
 /**
  * The versions one file has had in the repository, newest first: every commit on a branch or tag that changed the
  * file (followed through renames), with the blob the file was after it. A blob that several commits gave the file is
- * listed once, with the newest of them. Read-only; an empty list when Git has no history for the file (no
+ * listed once, with the newest of them. Newest is by history, not by date: a commit never comes after its parent,
+ * also when its committer date is older (a clock set back, commits from machines whose clocks differ), which Git's
+ * default date order would put first. Read-only; an empty list when Git has no history for the file (no
  * repository, an untracked file). Throws when Git could not be asked.
  * @returns {Promise<Array<{blob: string, commit: string, date: string}> & {limited?: boolean}>} `limited` when
  *   the history holds more commits than `limit`
@@ -737,6 +739,7 @@ export async function fileVersions(sourceDir, file, { limit = 40 } = {}) {
     output = await gitAsync(path.resolve(sourceDir), [
       'log',
       '--all',
+      '--topo-order',
       '--follow',
       '-n',
       String(limit),

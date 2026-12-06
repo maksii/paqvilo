@@ -2,6 +2,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { PortalModel } from '../lense/portal-model.mjs';
 import { GitBaseline, fileVersions, refVersions, blobText } from '../lense/git.mjs';
 import { HtmlRewriter } from '../lense/html-rewriter.mjs';
@@ -263,6 +264,39 @@ test('the file versions and the refs Git is asked for', async () => {
   assert.equal((await fileVersions(below, file)).length, 2);
   const fromBelow = await refVersions(below, [file]);
   assert.equal(fromBelow.find((ref) => ref.name === 'first').blobs.get(file), versions[1].blob);
+});
+
+test('a newer version is newest also when its commit has an older date than its parent', async () => {
+  banner(DEPLOYED);
+  fx.commit();
+  fx.git('tag', 'first');
+  banner(AHEAD);
+  fx.git('add', '-A');
+  // The committer's clock was set back (WSL under load, machines whose clocks differ): Git's date order would list
+  // the parent first.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'core.hooksPath=',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@localhost',
+      'commit',
+      '-q',
+      '-m',
+      'clock set back',
+    ],
+    { cwd: fx.dir, env: { ...env, GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' }, stdio: 'ignore', windowsHide: true },
+  );
+  const versions = await fileVersions(fx.dir, fx.file(BANNER));
+  assert.equal(versions.length, 2);
+  assert.equal(await blobText(fx.dir, versions[0].blob), AHEAD, 'the child commit is newest');
+  assert.equal(await blobText(fx.dir, versions[1].blob), DEPLOYED);
 });
 
 test('a session compares with another ref on request and keeps its baseline when the ref cannot be read', async () => {
