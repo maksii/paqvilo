@@ -409,6 +409,9 @@ export function watchSources(
   const refreshAbort = new AbortController();
   let lastActivity = Date.now();
   const idleWaiters = new Set();
+  // For a caller waiting on the effect of saves: Infinity while a save is queued or being refreshed, otherwise the
+  // time of the watcher's last activity (a save seen, a refresh started or finished).
+  watcher.progress = () => (busy || timer || pending.size || baselineChanged ? Infinity : lastActivity);
   // Verification must not start a no-reload probe while a previous save still has a browser
   // refresh queued. Wait for completed work and a short quiet period. Progress (a refresh completing,
   // a change queued or processed) restarts the silence guard, which is a hang guard only.

@@ -307,10 +307,15 @@ export async function closeLateBrowser(launching, close) {
 }
 
 /** Polls `fn` until it returns something truthy; survives reloads that destroy the page context. */
-async function until(fn, timeout = 30_000, signal) {
-  const end = Date.now() + timeout;
+/**
+ * Polls `fn` until it answers truthy, for `timeout` ms. `progress()` (optional) names work the answer waits for: the
+ * time of its last progress, or Infinity while it is still under way. The timeout then counts from the later of the
+ * call and that progress, so a slow host that keeps progressing is waited for, and only silence ends the wait.
+ */
+export async function until(fn, timeout = 30_000, signal, progress = () => 0) {
+  const started = Date.now();
   let last;
-  while (Date.now() < end) {
+  while (Date.now() < Math.max(started, progress()) + timeout) {
     signal?.throwIfAborted();
     try {
       last = await fn();
@@ -936,6 +941,9 @@ export default async function verify(cfg, args, options) {
     }
     if (snippet) editSource(snippet, () => `${snippet.text} [${token}]`);
     onPhase('edits-saved');
+    // The browser follows the edits through the source watcher (Git scans, reloads, swaps); each check below waits
+    // while the watcher still works on them and gives up only after its timeout of silence.
+    const followed = () => watcher.progress();
 
     const cssVar = (name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n), name);
     const servedBy = (url) => hits.find((h) => h.type === 'file' && urlKey(h.url) === urlKey(url));
@@ -946,6 +954,7 @@ export default async function verify(cfg, args, options) {
         async () => (await cssVar('--paqvilo-verify-css')).includes(token),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web file (CSS)  ${cssFile.url}  <-  ${session.rel(cssFile.file)}`,
@@ -959,6 +968,7 @@ export default async function verify(cfg, args, options) {
         () => page.evaluate((t) => globalThis.__paqviloVerifyJs === t, token),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web file (JS)   ${jsFile.url}  <-  ${session.rel(jsFile.file)}`,
@@ -986,6 +996,7 @@ export default async function verify(cfg, args, options) {
         },
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `${label} ${asset.url}  <-  ${session.rel(asset.file)}`,
@@ -1014,6 +1025,7 @@ export default async function verify(cfg, args, options) {
           )) && htmlHit(cssBlock.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `page custom CSS  <-  ${cssBlock.rel}`,
@@ -1031,6 +1043,7 @@ export default async function verify(cfg, args, options) {
           (await page.evaluate((t) => globalThis.__paqviloVerifyInlineJs === t, token)) && htmlHit(inlineJs.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `page custom JS   <-  ${inlineJs.rel}`,
@@ -1048,6 +1061,7 @@ export default async function verify(cfg, args, options) {
           })) && htmlHit(form.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `${form.kind}  <-  ${form.rel}`,
@@ -1066,6 +1080,7 @@ export default async function verify(cfg, args, options) {
         async () => (await page.content()).includes(`paqvilo-verify-template:${token}`),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web template literal patch  <-  ${template.rel}`,
@@ -1079,7 +1094,12 @@ export default async function verify(cfg, args, options) {
       );
 
     if (snippet) {
-      const ok = await until(async () => (await page.content()).includes(`[${token}]`), undefined, interrupt.signal);
+      const ok = await until(
+        async () => (await page.content()).includes(`[${token}]`),
+        undefined,
+        interrupt.signal,
+        followed,
+      );
       check(
         `content snippet  <-  ${snippet.rel}`,
         ok && htmlHit(snippet.rel),
@@ -1108,6 +1128,7 @@ export default async function verify(cfg, args, options) {
         async () => (await cssVar('--paqvilo-verify-css')).includes(token2),
         undefined,
         interrupt.signal,
+        followed,
       );
       const kept = await page.evaluate(() => globalThis.__paqviloNoReload === true).catch(() => false);
       check('second CSS edit is hot-swapped without a page reload', ok && kept);
@@ -1118,6 +1139,7 @@ export default async function verify(cfg, args, options) {
         () => page.evaluate((t) => globalThis.__paqviloVerifyJs === t, token2),
         undefined,
         interrupt.signal,
+        followed,
       );
       check('second JS edit reloads the page and runs', ok);
     }
