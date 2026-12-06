@@ -77,8 +77,8 @@ Run paqvilo dataverse <command> --help for what one command does, whether it cha
 the live environment, and exactly the options it accepts; any other option is refused (exit 1).
 All commands accept --json for machine-readable errors. Plans and data reports
 print the full result alongside --out when --json is set.
-Credentials use Windows DPAPI CurrentUser, or an environment-secret reference in a
-connection file. PAC output/tokens are never printed. Registration is not retried
+Credentials use Windows DPAPI or the macOS Keychain, or an environment-secret reference in
+a connection file. PAC output/tokens are never printed. Registration is not retried
 after an uncertain or partial outcome. Lense/Mirage commands do not provision.
 `;
 

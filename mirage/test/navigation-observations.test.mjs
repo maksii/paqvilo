@@ -187,3 +187,29 @@ test('A blocked read of another origin is hosted content, not a failure; blocked
     ['POST'],
   );
 });
+test("an authored reload with jQuery's cache: false is superseded by the replacement carrying the next `_` value only", () => {
+  const sent = 'http://127.0.0.1:8787/fetchorderactivities?id=order&_=1700000000790';
+  const scenario = (replacement) => {
+    const report = fixture();
+    report.failedRequests = [{ method: 'GET', url: sent, error: 'net::ERR_ABORTED', startedAt: 1502, at: 1600 }];
+    report.sourceAborts = [
+      {
+        method: 'GET',
+        url: sent,
+        at: 1500,
+        stack: 'Error: Authored XHR abort\nat De (http://127.0.0.1:8787/scripts/datatables.min.js:30:48604)',
+      },
+    ];
+    report.calls = [{ method: 'GET', url: replacement, status: 200, at: 1700 }];
+    return classifyNavigationObservations(report);
+  };
+  assert.equal(
+    scenario('http://127.0.0.1:8787/fetchorderactivities/?id=order&_=1700000000791').sourceSupersededReads.length,
+    1,
+  );
+  for (const other of [
+    'http://127.0.0.1:8787/fetchorderactivities/?id=other&_=1700000000791',
+    'http://127.0.0.1:8787/fetchorderactivities/?id=order&_=next',
+  ])
+    assert.equal(scenario(other).unexpectedFailedRequests.length, 1, other);
+});

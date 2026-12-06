@@ -35,9 +35,9 @@ on npm is skipped on rerun.
 
 | Build                 | Git tag                                                      | npm dist-tag             |
 | --------------------- | ------------------------------------------------------------ | ------------------------ |
-| Stable commit on main | `v0.9.8`, matching `package.json`                            | `latest`                 |
-| Main prerelease       | for example `v0.9.8-rc.1`, matching `package.json`           | `next`                   |
-| Branch preview        | `v0.9.8-preview.<branch-token>.<timestamp>.g<commit-prefix>` | `preview-<branch-token>` |
+| Stable commit on main | `v0.9.9`, matching `package.json`                            | `latest`                 |
+| Main prerelease       | for example `v0.9.9-rc.1`, matching `package.json`           | `next`                   |
+| Branch preview        | `v0.9.9-preview.<branch-token>.<timestamp>.g<commit-prefix>` | `preview-<branch-token>` |
 
 The branch token is the branch name lower-cased with each run of characters other than `a-z0-9` replaced by `-` (at most
 32 characters) plus 8 hex characters of the name's SHA-256, so `feature/a` and `feature-a` get different channels. The

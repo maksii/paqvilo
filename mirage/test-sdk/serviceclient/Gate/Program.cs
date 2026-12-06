@@ -1,5 +1,5 @@
 // SDK gate: Microsoft.PowerPlatform.Dataverse.Client 1.2.27 (ServiceClient) against the simulated Dataverse API.
-// Connects through the token-provider constructor on http://127.0.0.1 (port 80: ServiceClient drops the port).
+// Connects through the token-provider constructor (ServiceClient drops the port: port 80, or http_proxy for another one).
 // Two passes, chosen by SIM_USE_WEBAPI. "false" (default) runs CRUD, queries and messages over SOAP
 // (/XRMServices/2011/Organization.svc/web) after the raw Web API probes. "true" sets UseWebApi, so CRUD goes over the
 // Web API while RetrieveEntityRequest stays on SOAP.
@@ -63,10 +63,29 @@ QueryExpression PrefixQuery(string prefix, int page = 0, int count = 0, string? 
     return query;
 }
 
+// With SIM_TOKEN_ENDPOINT the token is requested as applications do: for the resource ServiceClient names (without its port).
+async Task<string> TokenFor(string resource)
+{
+    var endpoint = Environment.GetEnvironmentVariable("SIM_TOKEN_ENDPOINT");
+    if (string.IsNullOrEmpty(endpoint)) return token;
+    using var http = new HttpClient();
+    using var response = await http.PostAsync(endpoint, new FormUrlEncodedContent(new Dictionary<string, string>
+    {
+        ["grant_type"] = "client_credentials",
+        ["client_id"] = Environment.GetEnvironmentVariable("SIM_CLIENT_ID") ?? "",
+        ["client_secret"] = Environment.GetEnvironmentVariable("SIM_CLIENT_SECRET") ?? "",
+        ["scope"] = new Uri(resource).GetLeftPart(UriPartial.Authority) + "/.default",
+    }));
+    var body = await BodyOf(response);
+    if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"token request: {(int)response.StatusCode} {Truncate(body)}");
+    using var json = JsonDocument.Parse(body);
+    return json.RootElement.GetProperty("access_token").GetString() ?? "";
+}
+
 ServiceClient client;
 try
 {
-    client = new ServiceClient(new Uri(org), async resource => await Task.FromResult(token), useUniqueInstance: true);
+    client = new ServiceClient(new Uri(org), TokenFor, useUniqueInstance: true);
     client.UseWebApi = useWebApi;
     Report("construct", client.IsReady, $"IsReady={client.IsReady} UseWebApi={client.UseWebApi}");
 }

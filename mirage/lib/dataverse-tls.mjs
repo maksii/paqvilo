@@ -1,7 +1,10 @@
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { dirname } from 'node:path';
+import { userInfo } from 'node:os';
+import { dirname, join } from 'node:path';
+import { restrictToCurrentUser } from './flow-vault.mjs';
 
 // Self-signed loopback certificate for the Dataverse simulator. Node has no X.509 creation API,
 // so the DER structure is encoded here. Trust it with NODE_EXTRA_CA_CERTS, the `ca` option or REQUESTS_CA_BUNDLE.
@@ -202,15 +205,82 @@ async function readUsable(file, clock, hosts) {
   }
 }
 
-// A null file keeps the CA in memory only: nothing is written where another local user could plant a key.
+/** The public trust file beside a CA file: its certificate only, for clients that take a CA bundle path. */
+const trustCertificateFileOf = (file) => `${String(file).replace(/\.pem$/i, '')}.crt`;
+
+// The certificate alone, without the key: a client trusts this file and never holds the CA's private key.
+async function writeTrustCertificate(file, cert) {
+  const trust = trustCertificateFileOf(file);
+  const current = await readFile(trust, 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (current !== cert) await writeFile(trust, cert, { mode: 0o644 });
+  return trust;
+}
+
+// A reused CA may sit in a folder Mirage cannot write (a read-only mount): the listener still starts, with no trust
+// file reported, rather than naming a stale one.
+async function writeTrustCertificateIfAllowed(file, cert) {
+  try {
+    return await writeTrustCertificate(file, cert);
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+// The CA's private key is for the current user only. Windows ignores POSIX modes and gives a new file its folder's
+// permissions, so the file gets an access list of its own there. A folder without permissions (FAT, some shares) or a
+// read-only one keeps what it has, with a warning.
+async function restrictKeyFile(file) {
+  try {
+    if (process.platform !== 'win32') await chmod(file, 0o600);
+    else if (!isRestricted(file)) restrictToCurrentUser(file);
+  } catch (error) {
+    process.emitWarning(
+      `Other users of this computer may be able to read ${file}: its permissions cannot be changed.`,
+      {
+        code: 'PAQVILO_KEY_FILE_PERMISSIONS',
+        detail: error.message,
+      },
+    );
+  }
+}
+
+// Whether the one entry of a Windows file's access list is the current user's, set on the file: <computer>\<user>:(F).
+function isRestricted(file) {
+  const icacls = join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'icacls.exe');
+  const { status, stdout } = spawnSync(icacls, [file], { encoding: 'utf8', windowsHide: true });
+  if (status !== 0) return false;
+  const entries = stdout
+    .replace(file, '')
+    .trim()
+    .split(/\r?\n\s*\r?\n/)[0]
+    .split('\n');
+  return entries.length === 1 && entries[0].trim().toLowerCase().endsWith(`\\${userInfo().username.toLowerCase()}:(f)`);
+}
+
+// A null file keeps the CA in memory only: nothing is written where another local user could plant a key or a
+// certificate to trust. A file also gets its public trust file (trustCertificateFileOf), rewritten when the CA changes.
 export async function ensureCertificate(file, options = {}) {
   const clock = options.clock ?? (() => Date.now());
-  if (!file) return { ...createSelfSignedCertificate(options), file: null };
+  if (!file) return { ...createSelfSignedCertificate(options), file: null, trustFile: null };
   const reused = await readUsable(file, clock, options.hosts ?? DEFAULT_HOSTS);
-  if (reused) return { ...reused, file };
+  if (reused) await restrictKeyFile(file);
+  if (reused) return { ...reused, file, trustFile: await writeTrustCertificateIfAllowed(file, reused.cert) };
   const generated = createSelfSignedCertificate(options);
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, `${generated.cert}${generated.key}`, { mode: 0o600 });
-  await chmod(file, 0o600).catch(() => {}); // best effort: Windows ignores POSIX modes
-  return { ...generated, file };
+  // Written under a temporary name: the key exists only in a file that is already private, and a reader never sees a part.
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, '', { mode: 0o600 });
+    await restrictKeyFile(temporary);
+    await writeFile(temporary, `${generated.cert}${generated.key}`);
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+  return { ...generated, file, trustFile: await writeTrustCertificate(file, generated.cert) };
 }

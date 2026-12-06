@@ -36,6 +36,7 @@ export const runtimeEntries = [
   'mirage/lib/jqueryui-dialog-compat.js',
   'mirage/lib/jquery-timeago-compat.js',
   'mirage/lib/jquery-class-selection-compat.js',
+  'mirage/lib/jquery-migrate-compat.js',
   'mirage/lib/jquery-blockui-compat.js',
   'mirage/lib/footer-spacing-compat.js',
   'mirage/lib/fileuploadcontrol-compat.js',

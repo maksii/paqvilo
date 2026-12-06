@@ -15,6 +15,7 @@ import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { PROFILE_RELEASE_RETRIES } from './helpers/profile-cleanup.mjs';
 import { recordedRuntimeOwner } from '../test/helpers/mirage-runtimes.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../test/helpers/bounded-command.mjs';
+import { assertListenerClosed } from '../mirage/test/support/closed-listener.mjs';
 
 const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -219,6 +220,14 @@ test(
 test('mirage stop of a dev session runtime ends the dev command with its app servers and owned browser', async (t) => {
   const { dir, external, project, launch } = await devFixture(t);
   const { port, browser, closed, output } = await launch();
+  // The app server's own answer: after the stop, another listener on the freed port answers otherwise.
+  const envCheck = () =>
+    fetch(`http://127.0.0.1:${port}/env-check`).then(
+      (response) => response.text(),
+      () => null,
+    );
+  const served = await envCheck();
+  assert.match(served, /"app":"owned"/);
   const disconnected = once(browser, 'disconnected');
   const stop = spawn(process.execPath, [cli, 'mirage', 'stop', '--project', project], {
     cwd: dir,
@@ -239,6 +248,6 @@ test('mirage stop of a dev session runtime ends the dev command with its app ser
   assert.match(output.text, /already stopped/, output.text);
   assert.doesNotMatch(output.text, /could not stop/, output.text);
   await disconnected;
-  await assert.rejects(fetch(`http://127.0.0.1:${port}/env-check`));
+  await assertListenerClosed(`http://127.0.0.1:${port}`, async () => (await envCheck()) === served);
   assert.equal(await (await fetch(`http://127.0.0.1:${external.address().port}/`)).text(), 'external');
 });

@@ -12,7 +12,7 @@ const publishedLock = (root) => {
   const snapshot = path.join(root, 'paqvilo-lock.json');
   return fs.existsSync(snapshot) ? snapshot : path.join(root, 'npm-shrinkwrap.json');
 };
-const MINIMUM_NODE = '26.13.1';
+export const MINIMUM_NODE = '26.13.1';
 // Match the one-command Git hang guard used by lense/git.mjs. This bootstrap
 // stays built-in-only so readiness also works before toolkit dependencies exist.
 export const GIT_PREREQUISITE_HANG_GUARD_MS = 120_000;
@@ -486,5 +486,8 @@ async function main() {
   return installProjects(root, result.projects);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-  process.exitCode = await main();
+// Inline rather than lense/entry-point.mjs: this bootstrap is also used on its own, before the toolkit is installed.
+// Node loads the entry script from its real path (macOS /tmp and /var are links into /private).
+const startedHere = (started = process.argv[1], self = fileURLToPath(import.meta.url)) =>
+  Boolean(started) && (path.resolve(started) === self || (fs.existsSync(started) && fs.realpathSync(started) === self));
+if (startedHere()) process.exitCode = await main();

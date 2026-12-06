@@ -36,6 +36,8 @@ const IMAGE =
   '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="blue"/></svg>';
 const CSS_URL = '/theme space.css';
 const IMAGE_URL = '/Badge mark.svg';
+const FONT_URL = '/fixture.woff2';
+const FONT_BYTES = 'fixture font-response bytes';
 const CONFIGURATION_SNIPPET = 'a11b2222-c333-4444-5555-666666666666';
 const JS_URL = '/scripts/app.js';
 const HELD_JS_URL = '/scripts/held.js';
@@ -88,6 +90,11 @@ async function fixture(
       ['web-files/app.js', WEB_JS],
       ['web-files/theme space.css', WEB_CSS],
       ['web-files/Badge.svg', IMAGE],
+      ['web-files/fixture.woff2', FONT_BYTES],
+      [
+        'web-files/fixture.woff2.webfile.yml',
+        `adx_name: Fixture Font\nadx_partialurl: fixture.woff2\nadx_parentpageid: ${HOME_ID}\nfilename: fixture.woff2\n`,
+      ],
       [
         'web-files/theme space.css.webfile.yml',
         `adx_name: theme space.css\nadx_partialurl: theme space.css\nadx_parentpageid: ${HOME_ID}\nfilename: theme space.css\n`,
@@ -192,6 +199,7 @@ async function fixture(
   const html = `<!doctype html><html><head><title>Verification fixture</title>${startHeadMarkup}
 <link rel="stylesheet" href="${encodeURI(CSS_URL)}">${uncommittedInline ? '' : `<style>${PAGE_CSS}</style>`}
 <script>${PAGE_JS}</script><script src="${JS_URL}"></script>
+${classic ? `<script>fetch(${JSON.stringify(FONT_URL)}).then((response) => response.arrayBuffer());</script>` : ''}
 <script>window.instrumentationKey = "${CONFIGURATION_SNIPPET}"; document.addEventListener('DOMContentLoaded', () => { const display = document.createElement('p'); display.textContent = window.instrumentationKey; document.body.append(display); });</script>
 </head><body>
 <div class="fixture-shared-container">
@@ -213,6 +221,7 @@ ${heldScript ? `<script src="${HELD_JS_URL}"></script>` : ''}<script>throw new E
       [JS_URL]: ['application/javascript', WEB_JS],
       [CSS_URL]: ['text/css', WEB_CSS],
       [IMAGE_URL]: ['image/svg+xml', IMAGE],
+      [FONT_URL]: ['font/woff2', FONT_BYTES],
     };
     if (heldScript && pathname === HELD_JS_URL) {
       void Promise.resolve(heldScript()).then(() =>
@@ -398,7 +407,7 @@ for (const layout of ['classic', 'enhanced'])
         'content snippet',
       ];
       required.push('basic-form-js');
-      if (layout === 'classic') required.push('advanced-form-step-js', 'list-js');
+      if (layout === 'classic') required.push('advanced-form-step-js', 'list-js', 'web file (font)');
       for (const prefix of required) {
         const check = report.checks.find((entry) => entry.name.startsWith(prefix));
         assert.ok(check, `missing coverage: ${prefix}`);
@@ -452,112 +461,150 @@ for (const layout of ['classic', 'enhanced'])
     });
   }
 
-test('verify reads the displayed document when the start page reloads itself after its first document', async (t) => {
-  const reloadOnce = `<script>addEventListener('load', () => { if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); } });</script>`;
-  const secondRequested = Promise.withResolvers();
-  const secondResponse = Promise.withResolvers();
-  let documentRequests = 0;
-  let replacementReleased = false;
-  let replacementWaits = 0;
-  const fx = await fixture(t, 'classic', false, reloadOnce, null, () => {
-    documentRequests++;
-    if (documentRequests === 2) {
-      secondRequested.resolve();
-      return secondResponse.promise;
+// A request notification of the browser can trail the document it reports (lense/intercept.mjs answers documents on
+// a DevTools session of its own). `trail` delivers the page's request notifications that many milliseconds later, or,
+// as 'commit', each main-frame document's only once the page has committed it. `gated` holds the replacement document
+// until verify waits for it.
+for (const [name, trail, gated] of [
+  ['verify reads the displayed document when the start page reloads itself after its first document', 0, true],
+  ['verify waits for the replacement when the request notifications trail the documents they report', 400, true],
+  [
+    'verify reads the reloaded start page when its request notification trails the commit of its document',
+    'commit',
+    false,
+  ],
+])
+  test(name, async (t) => {
+    const reloadOnce = `<script>addEventListener('load', () => { if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); } });</script>`;
+    const secondRequested = Promise.withResolvers();
+    const secondResponse = Promise.withResolvers();
+    let documentRequests = 0;
+    let replacementReleased = false;
+    let replacementWaits = 0;
+    const fx = await fixture(t, 'classic', false, reloadOnce, null, () => {
+      documentRequests++;
+      if (documentRequests === 2) {
+        secondRequested.resolve();
+        if (gated) return secondResponse.promise;
+      }
+    });
+    fx.cfg.sourceDir = path.join(fx.work, 'source-root-junction');
+    fs.symlinkSync(fx.sourceDir, fx.cfg.sourceDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const launch = chromium.launchPersistentContext;
+    chromium.launchPersistentContext = async function (profileDir, options) {
+      assertCopyIsolation(path.dirname(profileDir));
+      const context = await launch.call(this, profileDir, {
+        ...options,
+        proxy: { server: fx.cfg.origin, bypass: '127.0.0.1,localhost' },
+        args: [
+          ...options.args,
+          '--disable-background-networking',
+          '--disable-component-update',
+          '--disable-sync',
+          '--disable-domain-reliability',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
+        ],
+      });
+      const page = context.pages()[0];
+      if (trail) {
+        const on = page.on.bind(page);
+        const committed = () =>
+          new Promise((resolve) => {
+            const navigated = (frame) => {
+              if (frame !== page.mainFrame()) return;
+              page.off('framenavigated', navigated);
+              resolve();
+            };
+            on('framenavigated', navigated);
+          });
+        const mainDocument = (request) => {
+          try {
+            return request.isNavigationRequest() && request.frame() === page.mainFrame();
+          } catch {
+            return false;
+          }
+        };
+        const later = (listener) => (request) => {
+          if (trail !== 'commit') setTimeout(() => listener(request), trail);
+          else if (mainDocument(request)) committed().then(() => listener(request));
+          else listener(request);
+        };
+        page.on = (type, listener) => on(type, type === 'request' ? later(listener) : listener);
+      }
+      const goto = page.goto.bind(page);
+      const load = page.waitForLoadState.bind(page);
+      let initialGoto = true;
+      let initialLoad = true;
+      page.goto = (...args) => {
+        if (!initialGoto && !replacementReleased) throw new Error('verify replaced a pending observed navigation');
+        initialGoto = false;
+        return goto(...args);
+      };
+      page.waitForLoadState = async (...args) => {
+        if (initialLoad && args[0] === 'load') {
+          initialLoad = false;
+          await secondRequested.promise;
+          return;
+        }
+        return load(...args);
+      };
+      return context;
+    };
+    const output = [];
+    const log = console.log;
+    const logError = console.error;
+    console.log = (...values) => output.push(values.join(' '));
+    console.error = (...values) => output.push(values.join(' '));
+    let result;
+    try {
+      result = await verify(
+        fx.cfg,
+        { strict: true },
+        {
+          onPhase: (phase) => {
+            if (phase === 'start-page-document-wait') {
+              replacementWaits++;
+              replacementReleased = true;
+              secondResponse.resolve();
+            }
+          },
+        },
+      );
+    } finally {
+      secondResponse.resolve();
+      chromium.launchPersistentContext = launch;
+      console.log = log;
+      console.error = logError;
+    }
+    const { report } = reportFor(fx.cfg);
+    assert.equal(replacementWaits, 1, 'verification waits for the already requested replacement document');
+    assert.doesNotMatch(output.join('\n'), /Response body is not available/);
+    assert.doesNotMatch(String(report.error ?? ''), /Response body is not available/);
+    assert.ok(
+      fx.requests.filter((request) => request.pathname === '/').length >= 2,
+      'the start page really reloaded itself',
+    );
+    assert.equal(result, 1);
+    assert.equal(report.passed, false, 'strict mode fails the newly observed post-edit console error');
+    assert.equal(report.checks.find((check) => check.name === 'page loads through the overlay')?.ok, true);
+    const required = [
+      'web file (CSS)',
+      'web file (JS)',
+      'web file (image)',
+      'page custom CSS',
+      'page custom JS',
+      'web template',
+      'content snippet',
+      'basic-form-js',
+      'advanced-form-step-js',
+      'list-js',
+    ];
+    for (const prefix of required) {
+      const check = report.checks.find((entry) => entry.name.startsWith(prefix));
+      assert.ok(check, `missing coverage: ${prefix}`);
+      assert.equal(check.ok, true, `${prefix}: ${check.detail}`);
     }
   });
-  fx.cfg.sourceDir = path.join(fx.work, 'source-root-junction');
-  fs.symlinkSync(fx.sourceDir, fx.cfg.sourceDir, process.platform === 'win32' ? 'junction' : 'dir');
-  const launch = chromium.launchPersistentContext;
-  chromium.launchPersistentContext = async function (profileDir, options) {
-    assertCopyIsolation(path.dirname(profileDir));
-    const context = await launch.call(this, profileDir, {
-      ...options,
-      proxy: { server: fx.cfg.origin, bypass: '127.0.0.1,localhost' },
-      args: [
-        ...options.args,
-        '--disable-background-networking',
-        '--disable-component-update',
-        '--disable-sync',
-        '--disable-domain-reliability',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
-      ],
-    });
-    const page = context.pages()[0];
-    const goto = page.goto.bind(page);
-    const load = page.waitForLoadState.bind(page);
-    let initialGoto = true;
-    let initialLoad = true;
-    page.goto = (...args) => {
-      if (!initialGoto && !replacementReleased) throw new Error('verify replaced a pending observed navigation');
-      initialGoto = false;
-      return goto(...args);
-    };
-    page.waitForLoadState = async (...args) => {
-      if (initialLoad && args[0] === 'load') {
-        initialLoad = false;
-        await secondRequested.promise;
-        return;
-      }
-      return load(...args);
-    };
-    return context;
-  };
-  const output = [];
-  const log = console.log;
-  const logError = console.error;
-  console.log = (...values) => output.push(values.join(' '));
-  console.error = (...values) => output.push(values.join(' '));
-  let result;
-  try {
-    result = await verify(
-      fx.cfg,
-      { strict: true },
-      {
-        onPhase: (phase) => {
-          if (phase === 'start-page-document-wait') {
-            replacementWaits++;
-            replacementReleased = true;
-            secondResponse.resolve();
-          }
-        },
-      },
-    );
-  } finally {
-    secondResponse.resolve();
-    chromium.launchPersistentContext = launch;
-    console.log = log;
-    console.error = logError;
-  }
-  const { report } = reportFor(fx.cfg);
-  assert.equal(replacementWaits, 1, 'verification waits for the already requested replacement document');
-  assert.doesNotMatch(output.join('\n'), /Response body is not available/);
-  assert.doesNotMatch(String(report.error ?? ''), /Response body is not available/);
-  assert.ok(
-    fx.requests.filter((request) => request.pathname === '/').length >= 2,
-    'the start page really reloaded itself',
-  );
-  assert.equal(result, 1);
-  assert.equal(report.passed, false, 'strict mode fails the newly observed post-edit console error');
-  assert.equal(report.checks.find((check) => check.name === 'page loads through the overlay')?.ok, true);
-  const required = [
-    'web file (CSS)',
-    'web file (JS)',
-    'web file (image)',
-    'page custom CSS',
-    'page custom JS',
-    'web template',
-    'content snippet',
-    'basic-form-js',
-    'advanced-form-step-js',
-    'list-js',
-  ];
-  for (const prefix of required) {
-    const check = report.checks.find((entry) => entry.name.startsWith(prefix));
-    assert.ok(check, `missing coverage: ${prefix}`);
-    assert.equal(check.ok, true, `${prefix}: ${check.detail}`);
-  }
-});
 
 test('verify writes failure evidence and removes its temporary copy when browser setup fails', async (t) => {
   const fx = await fixture(t, 'classic');

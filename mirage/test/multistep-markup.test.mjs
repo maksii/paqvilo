@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { renderComponent } from '../lib/platform.mjs';
 import { createWebFormSessions, webFormSession } from '../lib/form-service.mjs';
 import { emptyAnswerStore, surveySchemas } from './support/form-fixtures.mjs';
+import { boundedMarkup } from './support/bounded-markup.mjs';
 
 // A "survey" multistep form on a Bootstrap 5 site: one insert step with a metadata
 // description and a required radio choice, then a second step.
@@ -77,7 +78,7 @@ test('multistep step markup follows the platform control (row wrapper, form name
     html,
     /<div id="WebFormControl_survey"[^>]*>(<script[^>]*>[^<]*<\/script>)*<div class="row"><div id="WebFormControl_survey_ProgressIndicator"><ol class="progress list-group top">/,
   );
-  const panel = html.match(/<div id="WebFormPanel"[^>]*>/)[0];
+  const panel = boundedMarkup(html).match(/<div id="WebFormPanel"[^>]*>/)[0];
   // role and aria-label are added by the client script, not the server.
   assert.equal(
     panel,
@@ -108,6 +109,44 @@ test('a data reset forgets multistep sessions', () => {
   assert.equal(webFormSession({ webformId: 'survey', owner: 'contact:x', sessions }), session);
   sessions.clear();
   assert.equal(webFormSession({ webformId: 'survey', owner: 'contact:x', sessions }), null);
+});
+
+test('Bootstrap 3 keeps the row for attached and side-progress forms and places stacked progress in order', async () => {
+  for (const [position, code, attached, wrapped] of [
+    ['top', 756150000, false, false],
+    ['bottom', 756150001, false, false],
+    ['left', 756150002, false, true],
+    ['right', 756150003, false, true],
+    ['top', 756150000, true, true],
+  ]) {
+    const [definition] = portal.advancedForms;
+    const html = await renderComponent(
+      'webform',
+      definition.name,
+      { request: { params: {} } },
+      {
+        portal: {
+          ...portal,
+          settings: {},
+          advancedForms: [{ ...definition, metadata: { ...definition.metadata, adx_progressindicatorposition: code } }],
+        },
+        store,
+        schemas,
+        args: { pp_page_control: attached },
+        webFormSessions: createWebFormSessions(),
+        webFormOwner: () => 'visitor:a',
+      },
+    );
+    const progress = html.indexOf(`<ol class="progress list-group ${position}">`);
+    const panel = html.indexOf('id="WebFormPanel"');
+    assert.ok(progress >= 0 && panel >= 0, position);
+    assert.equal(progress < panel, position !== 'bottom', position);
+    const config = html.indexOf('data-paqvilo-mirage-form-config>');
+    const closeScript = '</script>';
+    const configEnd = html.indexOf(closeScript, config);
+    assert.ok(config >= 0 && configEnd > config, position);
+    assert.equal(html.startsWith('<div class="row">', configEnd + closeScript.length), wrapped, position);
+  }
 });
 
 test('a step without its source record redirects to msg=source-invalid and then shows the not-found message alone', async () => {

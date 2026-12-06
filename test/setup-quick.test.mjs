@@ -270,6 +270,14 @@ test('a created project and quick edits use the found exports, a local address a
     [],
     'equal paths in another spelling are unchanged',
   );
+  // Apps are on until they are turned off: a website alone needs no Solution, apps alone do.
+  const steps = (kind) => {
+    const site = { ...state.sites[0], runtime: { kind }, solutions: [], mirage: { port: 8801 } };
+    const without = { ...state, sites: [site] };
+    return quickSteps(without, targetOf(without, 'invented'), null).find((step) => step.id === 'files').status;
+  };
+  assert.equal(steps('power-pages'), 'done');
+  assert.equal(steps('model-driven'), 'current');
   assert.deepEqual(filesEdits(target, { website: 'exports/other', solutions: [] }), [
     { op: 'set', path: ['sites', 'invented', 'source'], value: 'exports/other' },
     { op: 'delete', path: ['sites', 'invented', 'mirage', 'solutionRoots'] },

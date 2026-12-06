@@ -515,18 +515,28 @@ test('screen navigation applies the selected transition and respects reduced mot
 
 test('slider, number input and radio drive native changes with keyboard access', async (t) => {
   const page = await player(t);
+  const idleStage = page.locator('[data-testid="canvas-stage"][aria-busy="false"]');
+  const sliderValues = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'POST' || !new URL(request.url()).pathname.startsWith('/_apps/api/canvas/')) return;
+    const action = request.postDataJSON();
+    if (action?.control === 'Range' && action.action === 'input') sliderValues.push(action.value);
+  });
   const range = page.locator('[data-control="Range"]');
+  // Filling a range emits change itself. A second change queues another render that can replace the next input.
   await range.fill('7');
-  await range.dispatchEvent('change');
   await page.waitForFunction(() =>
     document.querySelector('[data-testid="canvas-inspector"]')?.textContent.includes('"rangeValue": 7'),
   );
+  await idleStage.waitFor();
+  assert.deepEqual(sliderValues, [7]);
   const numeric = page.locator('[data-control="Numeric"]');
   await numeric.fill('9');
   await numeric.press('Tab');
   await page.waitForFunction(() =>
     document.querySelector('[data-testid="canvas-inspector"]')?.textContent.includes('"numericValue": 9'),
   );
+  await idleStage.waitFor();
   const radio = page.locator('[data-control="ChoiceRadio"]').getByRole('radio').nth(1);
   await radio.focus();
   await radio.press('Space');

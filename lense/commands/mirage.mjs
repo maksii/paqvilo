@@ -25,10 +25,12 @@ import { persistCommandPayload, pruneCommandPayloads } from '../command-payload.
 import { withMirageDebugOutput } from '../mirage-debug-output-scope.mjs';
 import { guardShutdownSignals } from '../signal-forwarding.mjs';
 import { watchRuntimeGone } from '../runtime-liveness.mjs';
+import { describeMirage, identifyMirage, imageName, printable } from '../mirage-identity.mjs';
 // Every identity read of a recorded PID is awaited, so a start keeps its heartbeat and cancellation responsive.
 import {
   endRecordedWindowsProcess,
   isAlive,
+  isForeignHost,
   lockHost,
   newStartIdentity,
   processIdentityAsync,
@@ -188,7 +190,7 @@ const DEFAULT_STARTUP_TIMEOUT = 120_000;
 // Start-up progress extends the silence bound, but never past this absolute cap.
 export const STARTUP_ABSOLUTE_CAP = 600_000;
 const STOP_DEADLINE = 5000;
-const ACTIONS = ['init', 'start', 'dev', 'status', 'inspect', 'stop'];
+const ACTIONS = ['init', 'start', 'dev', 'status', 'whoami', 'inspect', 'stop'];
 export function validateMirageAction(action) {
   if (!ACTIONS.includes(action))
     throw new Error(
@@ -324,32 +326,24 @@ const UNIX_EPOCH_TICKS = 621_355_968_000_000_000n; // .NET ticks (100 ns since 0
 const CLOCK_TICK_RATES = [100, 1000, 250, 300];
 const START_TIME_AGREEMENT_MS = 2000;
 const LSTART_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const localFields = (ms) => {
-  const date = new Date(ms);
-  return [date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()];
-};
-const sameFields = (left, right) => left.every((value, index) => value === right[index]);
 
-/** `ps -o lstart=` in the C locale ("Thu Nov 13 18:03:05 2026", local time), or null when it is not unambiguous. */
+/** `ps -o lstart=` in the C locale and in UTC ("Thu Nov 13 18:03:05 2026"), or null in any other form. */
 function lstartMs(text) {
   const match = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/.exec(
     text,
   );
   const month = match ? LSTART_MONTHS.indexOf(match[1]) : -1;
   if (month < 0) return null;
-  const fields = [Number(match[6]), month, Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5])];
-  const ms = new Date(fields[0], month, fields[2], fields[3], fields[4], fields[5]).getTime();
-  // A time that does not exist (a skipped hour) or exists twice (a repeated hour) is ambiguous.
-  if (!sameFields(localFields(ms), fields)) return null;
-  if (sameFields(localFields(ms - 3_600_000), fields) || sameFields(localFields(ms + 3_600_000), fields)) return null;
-  return ms;
+  const [day, hours, minutes, seconds, year] = match.slice(2).map(Number);
+  const ms = Date.UTC(year, month, day, hours, minutes, seconds);
+  return new Date(ms).getUTCDate() === day ? ms : null;
 }
 
 /**
  * The start time of process `pid` in milliseconds since the Unix epoch, derived from what processIdentityAsync()
  * reads, or null when it cannot be read or converted. Windows: StartTime ticks. Linux: field 22 of /proc/<pid>/stat
  * (clock ticks since boot) with `btime` from /proc/stat, at the tick rate that gives this process's own start time.
- * Elsewhere: `ps -o lstart=`, read only in the C locale's form.
+ * Elsewhere: `ps -o lstart=`, read only in the C locale's form and in UTC.
  */
 export async function processStartTimeMs(
   pid,
@@ -486,7 +480,7 @@ const lockStamp = (platform) => (platform === 'linux' ? Date.now() : performance
  * lock is: its PID names a process in another process namespace (Windows and WSL, or several runners sharing one
  * checkout), so it is never judged, pruned, removed or signalled here. A record without `host` counts as local.
  */
-const foreignRecord = (record, here) => typeof record?.host === 'string' && record.host !== here;
+const foreignRecord = (record, here) => typeof record?.host === 'string' && isForeignHost(record.host, here);
 
 /** Field 22 of /proc/<pid>/stat (`self`: this process): the start in clock ticks since boot, or null when unread. */
 async function procStartTicks(pid) {
@@ -534,7 +528,7 @@ export async function lockHolder(file, { host = lockHost() } = {}) {
     return { unreadable: true, pid: null, stale: false, ageMs: 0, key: 'unreadable' };
   }
   const record = lockRecord(text) ?? { pid: null, at: null, ticks: null, host: null };
-  const foreign = record.host !== null && record.host !== host;
+  const foreign = record.host !== null && isForeignHost(record.host, host);
   return {
     ...record,
     at: record.at ?? stat.mtimeMs,
@@ -881,6 +875,8 @@ function answeredRuntime(data, fallbackSite) {
     capabilities: status.capabilities ?? null,
     links: status.links ?? null,
     simulation: status.simulation ?? null,
+    // The runtime's instance (mirage/lib/runtime-identity.mjs): its id, name and container; null from older runtimes.
+    instance: status.instance ?? null,
   };
 }
 
@@ -1373,6 +1369,7 @@ export async function mirageCommandConfiguration(
   { env = process.env, pick = null, checkSource = true } = {},
 ) {
   if (action === 'status') return statusConfiguration(values, env);
+  if (action === 'whoami') return whoamiConfiguration(values, env);
   // A removed catalogue still names its ownership folder: stop selects there as status does (stopRemovedCatalogue).
   if (action === 'stop' && values.config && !isFile(values.config)) return null;
   if (values.project && action !== 'stop' && !isFile(values.project))
@@ -1391,6 +1388,133 @@ export async function mirageCommandConfiguration(
     cfg.portals = 'selected';
   }
   return cfg;
+}
+
+/**
+ * The catalogue site whoami asks about, or null: --url names the address itself, and without a selection or a
+ * catalogue in this folder the address is Mirage's default port. The sources need not exist.
+ */
+async function whoamiConfiguration(values, env) {
+  if (values.url) {
+    if (values.config || values.site || values.env)
+      throw new Error('--url names the address to ask; it cannot be combined with --config, --site or --env');
+    return null;
+  }
+  if (!values.config && !values.site && !values.env && !isFile(path.resolve('paqvilo.config.yml'))) return null;
+  const standalone = await standaloneConfiguration(values, 'whoami');
+  try {
+    if (!standalone) return await loadConfig(values, env, { checkSource: false });
+  } catch (error) {
+    if (error.code !== 'mirage_only_site') throw error;
+  }
+  if (values.env) throw new Error('--env selects a portal environment; this site is a Mirage site without a portal');
+  if (standalone) return standalone;
+  const catalogue = loadCatalogue(values, env);
+  const { standaloneCatalogueConfiguration } = await import('../standalone-mirage.mjs');
+  return standaloneCatalogueConfiguration(catalogue, values.site ?? catalogue.root.defaultSite, values);
+}
+
+/** The address whoami asks: --url, the selected environment, else the site's Mirage port (DEFAULT_PORT without one). */
+export function whoamiAddress(cfg, args) {
+  if (args.url) return args.url;
+  if (args.env && cfg?.origin) return cfg.origin;
+  const port = runtimePort(cfg?.mirageConfig?.port, DEFAULT_PORT);
+  if (port === 0)
+    throw new Error(
+      `Site ${cfg.siteName} gives its Mirage a free port (mirage.port 0), so there is no address to ask: pass --url with the address ${paqviloCommand(['mirage', 'status'])} prints.`,
+    );
+  return `http://127.0.0.1:${port}`;
+}
+
+/** A warning when the Mirage that answered runs another site than the selected one; null otherwise. */
+export function whoamiSiteWarning(cfg, args, identity) {
+  const served = identity?.runtime?.site;
+  if (args.url || !cfg?.siteName || !served || served === cfg.siteName) return null;
+  return `The Mirage at this address runs site ${printable(served)}, not the selected site ${cfg.siteName}: another runtime holds the port.`;
+}
+
+const WHOAMI_ERRORS = {
+  'not-mirage': 'NOT_MIRAGE',
+  'no-answer': 'NO_ANSWER',
+  'not-loopback': 'NOT_LOOPBACK',
+};
+
+/** The sentence that says what answered at the address, when it was not a Mirage. */
+function whoamiFailure(answer) {
+  if (answer.state === 'not-loopback')
+    return `${answer.origin} is not a loopback address. Mirage answers only on 127.0.0.1: reach a container, VM or another machine through a port forward that keeps that address (docs/docker.md), then ask that address.`;
+  if (answer.state === 'no-answer') return `Nothing answered at ${answer.origin} (${answer.detail}).`;
+  return `${answer.origin} is not a Mirage (${answer.detail}).`;
+}
+
+const gitLine = (git) => (git?.commit ? `${git.branch ?? 'detached'} @ ${git.commit}` : 'not in Git');
+const joined = (parts, separator = ', ') => parts.filter(Boolean).join(separator);
+
+/** The detail lines of `mirage whoami`, after its one-line description. */
+function whoamiDetails({ instance, runtime, sources, project }) {
+  const name = instance.name ? ` "${instance.name}"` : '';
+  const site = runtime.site ? `, site ${runtime.site}` : '';
+  const website = runtime.website ? ` (${runtime.website}, ${runtime.pages} pages)` : '';
+  const features = Object.keys(runtime.features ?? {}).filter((feature) => runtime.features[feature]);
+  const settings = joined([
+    runtime.simulation && `simulation ${runtime.simulation}`,
+    runtime.preset && `preset ${runtime.preset}`,
+  ]);
+  const image = instance.container?.image;
+  const built = image?.revision ? ` built from ${image.revision}` : '';
+  const container =
+    instance.container && joined([instance.container.engine, image && `image ${imageName(image)}${built}`]);
+  const config = project?.config ? ` (${project.config})` : '';
+  const addresses = Object.entries(runtime.origins ?? {})
+    .filter(([, value]) => value)
+    .map(([kind, value]) => kind + ' ' + value)
+    .join(', ');
+  return [
+    `  instance   ${instance.id}${name}, started ${instance.startedAt} on ${instance.hostname} (pid ${instance.pid})`,
+    `  runtime    ${runtime.kind}${site}${website}; this address is its ${runtime.listener} listener`,
+    features.length && `  features   ${features.join(', ')}`,
+    settings && `  settings   ${settings}`,
+    sources && `  sources    ${sources.folder}: ${gitLine(sources.git)}`,
+    project && `  project    ${project.folder}${config}: ${gitLine(project.git)}`,
+    container && `  container  ${container}`,
+    `  addresses  ${addresses}`,
+  ].filter(Boolean);
+}
+
+function printWhoami(identity, origin) {
+  console.log(`${origin} is ${describeMirage(identity)}`);
+  for (const line of whoamiDetails(printable(identity))) console.log(line);
+}
+
+/** `mirage whoami`: which Mirage serves an address. Exit status 0 when a Mirage answered, else 1. */
+export async function whoami(cfg, args, { identify = identifyMirage } = {}) {
+  const address = whoamiAddress(cfg, args);
+  const answer = await identify(address);
+  const ok = answer.state === 'mirage';
+  const warning = ok ? whoamiSiteWarning(cfg, args, answer.identity) : null;
+  if (args.json)
+    console.log(
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          command: 'mirage',
+          action: 'whoami',
+          ok,
+          errors: ok ? [] : [{ code: WHOAMI_ERRORS[answer.state], message: whoamiFailure(answer) }],
+          address: answer.origin,
+          state: answer.state,
+          mirage: answer.identity ?? null,
+          warnings: warning ? [{ code: 'OTHER_SITE', message: warning }] : [],
+        },
+        null,
+        2,
+      ),
+    );
+  else if (ok) {
+    printWhoami(answer.identity, answer.origin);
+    if (warning) console.log(`warning: ${warning}`);
+  } else console.log(whoamiFailure(answer));
+  return ok ? 0 : 1;
 }
 
 /** The configuration status selects with: stop's, without the source check (mirageCommandConfiguration). */
@@ -4138,6 +4262,12 @@ const foregroundLabel = (session) => {
   return session.processAlive ? ' · foreground' : '';
 };
 
+/** An instance as status prints it: its name, else its short id, and the container it runs in. */
+function instanceLabel(instance) {
+  const name = instance.name ? `"${instance.name}"` : String(instance.id).slice(0, 8);
+  return instance.container ? `${name} in ${instance.container.engine}` : name;
+}
+
 function printSessions(sessions) {
   if (!sessions.length) console.log('No Mirage sessions found.');
   for (const session of sessions) printSession(session);
@@ -4163,6 +4293,7 @@ function printSessions(sessions) {
     session.runtime?.links?.dataverseApi && `dataverse api ${session.runtime.links.dataverseApi}`,
     session.runtime?.links?.dataverseAuthority && `authority ${session.runtime.links.dataverseAuthority}`,
     session.runtime?.liveWrites && `live writes ${session.runtime.liveWrites}`,
+    session.runtime?.instance && `instance ${instanceLabel(session.runtime.instance)}`,
     session.project && `project ${session.project}`,
     session.portal && `portal ${session.portal}`,
     session.stateFile && `state ${session.stateFile}`,
@@ -4331,6 +4462,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
 /* NOSONAR */ export default async function mirage(cfg, args, positionals = [], runtimeHost = undefined) {
   const action = positionals[0] ?? 'status';
   validateMirageArguments(args, action);
+  if (action === 'whoami') return whoami(cfg, args);
   const paths = miragePaths(cfg, args);
   const host = runtimeHost ? hostOf(runtimeHost) : SYSTEM_HOST;
   if (action === 'status') {
@@ -4510,6 +4642,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       siteName: `${session.id ?? cfg.siteName} Mirage`,
       caution: false,
       mirage: true,
+      mirageSite: cfg.siteName,
       mirageSourceRoots,
       mirageSession,
     };

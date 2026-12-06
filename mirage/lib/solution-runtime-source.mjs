@@ -1,4 +1,4 @@
-import { scanSolutionSources, buildSolutionSchema } from './solution-schema.mjs';
+import { scanSolutionSources, buildSolutionSchema, withoutSolutions } from './solution-schema.mjs';
 import { solutionSideFileHashes } from './solution-content-fingerprint.mjs';
 import { importSolutionMetadata } from './solution-metadata.mjs';
 import { importSolutionData } from './solution-data.mjs';
@@ -17,12 +17,17 @@ export async function loadOrganizationSources({
   cacheFile,
   diagnostic = () => {},
   projectRoot = null,
+  uninstalled = [],
+  pluginAssemblyBuilds = null,
 } = {}) {
-  const scan = await scanSolutionSources(solutionRoots, { order: solutionOrder, cacheFile });
+  const scan = withoutSolutions(
+    await scanSolutionSources(solutionRoots, { order: solutionOrder, cacheFile }),
+    uninstalled,
+  );
   const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
   const schema = buildSolutionSchema(scan, { lcid, sideHashes });
   const [metadata, solutionData, workflows, operations] = await Promise.all([
-    importSolutionMetadata(solutionRoots, { scan, schema, sideHashes, lcid }),
+    importSolutionMetadata(solutionRoots, { scan, schema, sideHashes, lcid, pluginAssemblyBuilds }),
     importSolutionData(solutionRoots, { scan, schema, lcid }),
     importOperationWorkflows(scan.layers),
     importSolutionOperationSources(scan.layers),

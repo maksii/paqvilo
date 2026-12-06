@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { runtimePort } from '../lib/runtime-port.mjs';
 import { withProcessSlot } from './process-slots.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { assertRuntimeClosed, mirageInstance } from './support/closed-listener.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 
 const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
@@ -466,6 +467,7 @@ test('CLI: explicit solution root resolves real form fixture and owned serve pro
   assert.equal(page.status, 200);
   assert.match(await page.text(), /Friendly name/);
   assert.ok(await fs.stat(discovery.discovery));
+  const instance = await mirageInstance(discovery.url);
   child.stdin.end('stop\n');
   const { code, error } = await within(
     completion,
@@ -476,7 +478,7 @@ test('CLI: explicit solution root resolves real form fixture and owned serve pro
   assert.equal(code, 0, output.stderr);
   assert.equal(JSON.parse(output.stdout).url, discovery.url);
   await assert.rejects(fs.stat(discovery.discovery), (error) => error.code === 'ENOENT');
-  await assert.rejects(fetch(discovery.url));
+  await assertRuntimeClosed(discovery.url, instance);
 });
 
 // @test-kind contract: CLI: the startup JSON names an administration address on a loopback port of its own, which answers
@@ -729,6 +731,38 @@ test("CLI: catalogue serve without --port listens on the site's mirage.port", as
   ]);
   assert.notEqual(new URL(started.url).port, '8787');
   assert.equal((await fetch(started.url)).status, 200);
+  child.stdin.end('stop\n');
+  const { code, error } = await within(
+    completion,
+    HANG_GUARD_MS,
+    () => `CLI did not stop. stdout: ${output.stdout}\nstderr: ${output.stderr}`,
+  );
+  if (error) throw error;
+  assert.equal(code, 0, output.stderr);
+});
+
+// @test-kind contract: a Power Pages serve report names the organization API as a standalone one does, so a client (Power Platform ToolBox) can read its origin and authority from the startup JSON
+test('CLI: a Power Pages serve report carries the Dataverse API origin and authority', async (t) => {
+  const directory = await fixture(t, {
+    'portal/web-pages/home/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\n',
+    'paqvilo.config.yml':
+      'sourceRoot: .\nsites:\n  local:\n    source: portal\n    environments: { local: http://127.0.0.1:8787 }\n    mirage:\n      port: 0\n      dataverse: { enabled: true, port: 0, tls: false, tds: { enabled: false } }\n',
+  });
+  const { child, completion, output, started } = await startServe(t, directory, [
+    '--config',
+    path.join(directory, 'paqvilo.config.yml'),
+    '--site',
+    'local',
+    '--state',
+    'state.json',
+    '--no-watch',
+    '--json',
+  ]);
+  assert.match(started.dataverse.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(started.dataverse.authority, `${started.dataverse.origin}/${started.dataverse.tenantId}`);
+  assert.equal(started.dataverse.managedIdentity.header, null, 'the once-shown identity header stays hidden');
+  const discovery = await fetch(`${started.dataverse.authority}/v2.0/.well-known/openid-configuration`);
+  assert.equal(discovery.status, 200);
   child.stdin.end('stop\n');
   const { code, error } = await within(
     completion,

@@ -13,13 +13,16 @@ import { OverlaySession } from '../session.mjs';
 import { openBrowser, attachSession } from '../browser.mjs';
 import { enablePanel } from '../panel.mjs';
 import { watchSources } from './dev.mjs';
-import { pageKey } from '../html-rewriter.mjs';
+import { pageKey, sourcesForDocumentLanguage } from '../html-rewriter.mjs';
 import { PortalModel, sourceText, urlKey } from '../portal-model.mjs';
 import { GIT_HANG_GUARD_MS, GitBaseline } from '../git.mjs';
 import { editSource } from '../source-edit.mjs';
 import { portalResourceUrl } from '../online.mjs';
 import { replaceDelimitedAlternatives } from '../../mirage/lib/text-scanning.mjs';
 import { shutdownSignalCounter } from '../signal-forwarding.mjs';
+import { startPath as validateStartPath } from '../config-schema.mjs';
+import { inspectionSources } from '../source-inspection.mjs';
+import { deploymentDiagnosticCode } from '../resource-audit.mjs';
 
 /** Waits `ms`; an interrupt clears the timer at once and ends the wait with the interrupt reason. */
 function sleep(ms, signal) {
@@ -37,6 +40,62 @@ function sleep(ms, signal) {
   });
 }
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const FONT_PATH = /\.(?:woff2?|ttf|otf|eot)$/i;
+const FORM_SCRIPT_KINDS = ['basic-form-js', 'advanced-form-step-js', 'list-js'];
+const COPY_EXCLUSIONS = new Set(['.git', '.paqvilo', 'node_modules']);
+
+function copyVerificationSources(source, destination) {
+  fs.cpSync(fs.realpathSync.native(source), destination, {
+    recursive: true,
+    filter: (file) => !COPY_EXCLUSIONS.has(path.basename(file)) && !fs.lstatSync(file).isSymbolicLink(),
+  });
+}
+
+/**
+ * Commit `directory` as the baseline of a new verification repository. The repository takes file modes from its index,
+ * not from the file system (core.fileMode=false): `git init` enables core.fileMode wherever the file system keeps an
+ * executable bit (Linux, macOS), and the worktree-to-commit `git diff` of the change tracking then never sees a mode
+ * change staged by stageVerificationMode. It also commits every file as non-executable, so staging +x always changes it.
+ */
+export function commitVerificationBaseline(directory) {
+  git(directory, 'init', '-q');
+  git(directory, 'config', 'core.fileMode', 'false');
+  git(directory, 'add', '-A');
+  git(
+    directory,
+    '-c',
+    'user.name=paqvilo',
+    '-c',
+    'user.email=paqvilo@localhost',
+    'commit',
+    '-q',
+    '--allow-empty',
+    '-m',
+    'baseline',
+  );
+}
+
+async function copyVerificationControls(cfg, work) {
+  const { roots } = await inspectionSources(cfg);
+  const copies = [];
+  for (const root of roots) {
+    // The Controls folder in any letter case, as the catalogue reads it (mirage/lib/code-components.mjs).
+    const folder = fs.readdirSync(root, { withFileTypes: true }).find((entry) => /^controls$/i.test(entry.name));
+    const controls = folder ? path.join(root, folder.name) : path.join(root, 'Controls');
+    if (!fs.lstatSync(controls, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const copy = path.join(work, 'solutions', String(copies.length));
+    copyVerificationSources(controls, path.join(copy, 'Controls'));
+    commitVerificationBaseline(copy);
+    // Inspection canonicalizes Solution roots before returning assets to the verifier.
+    copies.push(await fs.promises.realpath(copy));
+  }
+  return copies;
+}
+
+/** Make `file` differ from the baseline of `root` without changing its bytes (see commitVerificationBaseline). */
+export function stageVerificationMode(root, file) {
+  git(root, 'update-index', '--chmod=+x', '--', path.relative(root, file));
+}
 const DIAGNOSTIC_LIMITS = { entriesPerCategory: 200, textCharacters: 1000 };
 // Hang guard for the evidence screenshot, which waits for the page's web fonts; matches the 120 s navigation guard.
 const EVIDENCE_SCREENSHOT_GUARD_MS = 120_000;
@@ -64,8 +123,12 @@ export function redactedPageUrl(value) {
   }
 }
 
-/** Copy only bounded diagnostic fields: never the panel token, activities, or source bodies. */
-export function diagnosticSnapshot(state) {
+/**
+ * Copy only bounded diagnostic fields: never the panel token, activities, or source bodies. Each needsDeploy row also
+ * gets the `deploymentCode` that `lense audit` reports for the same condition (deploymentDiagnosticCode of
+ * lense/resource-audit.mjs), or null; `sourceDir` (the verified source copy) lets inactive records be recognized.
+ */
+export function diagnosticSnapshot(state, { sourceDir } = {}) {
   const snapshot = { counts: {}, truncated: {} };
   for (const category of ['problems', 'notes', 'needsDeploy']) {
     const input = Array.isArray(state?.[category]) ? state[category] : [];
@@ -79,7 +142,13 @@ export function diagnosticSnapshot(state) {
         ),
       );
     snapshot[category] = input.slice(0, DIAGNOSTIC_LIMITS.entriesPerCategory).map((entry) => {
-      if (category !== 'problems') return { rel: diagnosticText(entry.rel), reason: diagnosticText(entry.reason) };
+      if (category === 'notes') return { rel: diagnosticText(entry.rel), reason: diagnosticText(entry.reason) };
+      if (category === 'needsDeploy')
+        return {
+          rel: diagnosticText(entry.rel),
+          reason: diagnosticText(entry.reason),
+          deploymentCode: deploymentDiagnosticCode(entry, { sourceDir }),
+        };
       const problem = {
         type: diagnosticText(entry.type),
         text: diagnosticText(entry.text),
@@ -122,7 +191,9 @@ export function assessVerification(checks, diagnostics, strict = false) {
   const exercised = checks.some(
     (check) =>
       check.ok &&
-      /^(?:web file|page custom|basic-form|advanced-form|list-js|web template|content snippet)/.test(check.name),
+      /^(?:web file|PCF resource|page custom|basic-form|advanced-form|list-js|web template|content snippet)/.test(
+        check.name,
+      ),
   );
   const comparison = diagnostics?.comparison;
   const diagnosticsComplete = Boolean(comparison) && Object.values(comparison).every((item) => !item.incomplete);
@@ -142,6 +213,17 @@ export function assessVerification(checks, diagnostics, strict = false) {
       skipped: checks.filter((check) => check.ok === null).length,
     },
   };
+}
+
+/** Choose the page blocks that belong to the displayed document and its language. */
+export function verificationPageBlocks(model, html, urlPath) {
+  const docKey = pageKey(urlPath, model);
+  const candidates = model.inlineSources.filter(
+    (source) => source.mode === 'block' && source.pageUrl && pageKey(source.pageUrl) === docKey,
+  );
+  return sourcesForDocumentLanguage(candidates, html, urlPath, model).sort(
+    (a, b) => Number(b.rel.includes('/content-pages/')) - Number(a.rel.includes('/content-pages/')),
+  );
 }
 
 function git(cwd, ...args) {
@@ -225,10 +307,15 @@ export async function closeLateBrowser(launching, close) {
 }
 
 /** Polls `fn` until it returns something truthy; survives reloads that destroy the page context. */
-async function until(fn, timeout = 30_000, signal) {
-  const end = Date.now() + timeout;
+/**
+ * Polls `fn` until it answers truthy, for `timeout` ms. `progress()` (optional) names work the answer waits for: the
+ * time of its last progress, or Infinity while it is still under way. The timeout then counts from the later of the
+ * call and that progress, so a slow host that keeps progressing is waited for, and only silence ends the wait.
+ */
+export async function until(fn, timeout = 30_000, signal, progress = () => 0) {
+  const started = Date.now();
   let last;
-  while (Date.now() < end) {
+  while (Date.now() < Math.max(started, progress()) + timeout) {
     signal?.throwIfAborted();
     try {
       last = await fn();
@@ -262,7 +349,36 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
 // the inline script, template and snippet edits are saved (the run waits for the promise it returns), 'edits-saved'
 // once every edit is saved, and 'after-edits-load' once every edit is applied and the run waits for the displayed
 // document to finish loading.
-/* NOSONAR */ export default async function verify(cfg, args, { source = process, onPhase = noop } = {}) {
+export default async function verify(cfg, args, options) {
+  if (!args['verify-path']) return verifyPage(cfg, args, options);
+
+  const paths = [...new Set(args['verify-path'])];
+  if (!paths.length) throw new Error('--verify-path requires at least one page');
+  for (const pagePath of paths) validateStartPath(pagePath, '--verify-path');
+  const reports = [];
+  for (const pagePath of paths) {
+    const report = await verifyPage(cfg, { ...args, path: pagePath }, { ...options, collectReport: true });
+    reports.push(report);
+    if (['VERIFY_INTERRUPTED', 'CLEANUP_FAILED'].includes(report.errorCode) || report.cleanup.errors.length) break;
+  }
+  const passed = paths.length === reports.length && reports.every((report) => report.passed);
+  if (args.json)
+    console.log(
+      JSON.stringify({
+        schemaVersion: 1,
+        site: cfg.siteName,
+        environment: cfg.envName,
+        passed,
+        paths: paths.map((path) => redactedPageUrl(cfg.origin + path)),
+        reports,
+        writesFiles: reports.flatMap((report) => report.writesFiles),
+      }),
+    );
+  else console.log(`Verified ${reports.filter((report) => report.passed).length}/${paths.length} requested pages.`);
+  return passed ? 0 : 1;
+}
+
+/* NOSONAR */ async function verifyPage(cfg, args, { source = process, onPhase = noop, collectReport = false } = {}) {
   const log = args.json ? (...values) => console.error(...values) : (...values) => console.log(...values);
   const signInTimeout = args['sign-in-timeout'] === undefined ? 900_000 : Number(args['sign-in-timeout']);
   if (!Number.isSafeInteger(signInTimeout) || signInTimeout < 1 || signInTimeout > 900_000)
@@ -297,7 +413,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
   };
   const captureDiagnostics = (phase) => {
     if (!panel || !page || page.isClosed()) return;
-    diagnostics[phase] = diagnosticSnapshot(panel.stateFor(page));
+    diagnostics[phase] = diagnosticSnapshot(panel.stateFor(page), { sourceDir: tempSource });
     diagnostics.comparison = compareDiagnostics(diagnostics.baseline, diagnostics.afterEdits);
   };
   const check = (name, ok, detail = '') => {
@@ -316,15 +432,12 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
   const stopInterruptListeners = abortOnInterrupt(interrupt, { source });
 
   try {
-    log(`verifying ${cfg.siteName} @ ${cfg.envName}  ${cfg.origin}${startPath}`);
+    log(`verifying ${cfg.siteName} @ ${cfg.envName}  ${redactedPageUrl(cfg.origin + startPath)}`);
     log(`copying sources to ${tempSource} ...`);
     // The selected extract itself may be reached through a junction. Resolve that root once,
     // while still excluding nested links so verification never copies another directory's data.
-    fs.cpSync(fs.realpathSync.native(cfg.sourceDir), tempSource, {
-      recursive: true,
-      filter: (file) =>
-        !['.git', '.paqvilo', 'node_modules'].includes(path.basename(file)) && !fs.lstatSync(file).isSymbolicLink(),
-    });
+    copyVerificationSources(cfg.sourceDir, tempSource);
+    const solutionCopies = await scope.until(copyVerificationControls(cfg, work));
     // the copy is synchronous, so the interrupt is observed once it has returned
     interrupt.signal.throwIfAborted();
     // A current local block may already differ from the served page. Preserve the caller's
@@ -363,14 +476,15 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         `inline baseline: ${inlineBaseline.requested} (${inlineBaseline.commit}); preserved ${inlineBaseline.seededSources.length} changed block sources`,
       );
     } else log(`inline baseline: using the copied working sources; ${inlineBaseline.fallbackReason}`);
-    git(tempSource, 'init', '-q');
-    git(tempSource, 'add', '-A');
-    git(tempSource, '-c', 'user.name=paqvilo', '-c', 'user.email=paqvilo@localhost', 'commit', '-q', '-m', 'baseline');
+    commitVerificationBaseline(tempSource);
 
     // scope 'changed': at first nothing is overridden, afterwards exactly the files edited below
     const vcfg = {
       ...cfg,
       sourceDir: tempSource,
+      ...(solutionCopies.length
+        ? { mirageSourceRoots: solutionCopies, mirageConfig: { ...cfg.mirageConfig, project: null } }
+        : {}),
       site: { ...cfg.site, routes: [], scope: 'changed', markup: { ...cfg.site.markup, baseline: 'HEAD' } },
     };
     const session = await scope.until(OverlaySession.create(vcfg));
@@ -407,16 +521,64 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
     // client-side redirect) starts a new one, and the overlay routes it through this process before it can commit.
     let displayed = null;
     const documents = new WeakMap();
+    // The browser's request notification is not ordered before the commit of the document it reports: the overlay
+    // answers documents on a DevTools session of its own (lense/intercept.mjs), and the notification can trail that
+    // answer. The overlay announces each main-frame document before answering it (session 'document'), so the wait
+    // for its commit starts there, and is handed to the notification of the same address when that arrives. While
+    // an announced document is not reported yet (`held`), `displayed` is a document the page is already replacing.
+    const armNavigation = () => {
+      const loaded = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: START_PAGE_NAVIGATION_GUARD_MS });
+      loaded.catch(() => {});
+      return loaded;
+    };
+    const held = new Map();
+    const notified = new Map();
+    const reportedWaits = new Set();
+    const documentKey = (url) => String(url).split('#')[0];
+    // The oldest entry of `key` not paired yet, removed; null when there is none.
+    const pair = (from, key) => {
+      const waiting = from.get(key);
+      if (!waiting?.length) return null;
+      if (waiting.length === 1) from.delete(key);
+      return waiting.shift();
+    };
+    const keep = (into, key, value) => {
+      if (into.size >= 64 && !into.has(key)) into.delete(into.keys().next().value);
+      into.set(key, [...(into.get(key) ?? []), value].slice(-16));
+    };
+    session.on('document', ({ page: owner, url }) => {
+      if (owner !== page) return;
+      const key = documentKey(url);
+      if (!pair(notified, key)) keep(held, key, armNavigation());
+    });
+    // Resolves once the browser has reported every document the overlay announced. One it never reports within the
+    // navigation guard is dropped, and `displayed` stays what the browser reported.
+    const reported = async () => {
+      if (!held.size) return;
+      const { promise, resolve } = Promise.withResolvers();
+      reportedWaits.add(resolve);
+      const guard = setTimeout(resolve, START_PAGE_NAVIGATION_GUARD_MS);
+      try {
+        await scope.until(promise);
+      } finally {
+        clearTimeout(guard);
+        reportedWaits.delete(resolve);
+      }
+      held.clear();
+    };
     page.on('request', (r) => {
       try {
         if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
         displayed = r;
         // Observe this navigation before its paused document can commit. A response's bytes may no longer be
         // readable after the page replaces it, so cache them as soon as they arrive, independently of DOM readiness.
-        const loaded = page.waitForNavigation({
-          waitUntil: 'domcontentloaded',
-          timeout: START_PAGE_NAVIGATION_GUARD_MS,
-        });
+        const key = documentKey(r.url());
+        let loaded = pair(held, key);
+        if (!loaded) {
+          loaded = armNavigation();
+          keep(notified, key, true);
+        }
+        if (!held.size) for (const resolve of reportedWaits) resolve();
         const content = r.response().then(async (response) => ({
           request: r,
           response,
@@ -433,7 +595,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         /* a service worker request has no frame */
       }
     });
-    const isDisplayed = (response) => displayed === response.request();
+    const isDisplayed = (response) => displayed === response.request() && !held.size;
     const onTarget = () => {
       const u = new URL(page.url());
       return (
@@ -454,14 +616,20 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         page.goto(cfg.origin + startPath, { waitUntil: 'domcontentloaded', timeout: START_PAGE_NAVIGATION_GUARD_MS }),
       );
       const request = res?.request?.() ?? null;
-      const observed = request && documents.get(request);
-      const document = observed
-        ? await scope.until(observed)
-        : { request, response: res, html: res ? await res.text().catch(() => null) : null };
+      await reported();
+      // A document the page has already replaced is not read (its body can stay unreadable until the replacement
+      // commits): the loop below reads the replacement.
+      const replaced = request && displayed && request !== displayed;
+      const observed = !replaced && request && documents.get(request);
+      let document;
+      if (replaced) document = { request, response: res, html: null };
+      else if (observed) document = await scope.until(observed);
+      else document = { request, response: res, html: res ? await res.text().catch(() => null) : null };
       await waitForDocumentLoad();
       return document;
     };
     const readDisplayedDocument = async () => {
+      await reported();
       const observed = displayed && documents.get(displayed);
       if (!observed) throw new Error(`${startPath} has no observed document navigation to read`);
       onPhase('start-page-document-wait');
@@ -528,11 +696,18 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
               const excluded =
                 'script,style,textarea,title,template,noscript,iframe,xmp,noembed,noframes,#paqvilo-panel';
               const tags = 'div,section,footer,header,nav,ul,p,h1,h2,h3,h4,h5,h6';
+              // The element as the portal sent it: without the mark Lense puts on an element it has identified.
+              const asServed = (node) => {
+                if (node.dataset.paqviloSource === undefined) return node.outerHTML;
+                const copy = node.cloneNode(true);
+                delete copy.dataset.paqviloSource;
+                return copy.outerHTML;
+              };
               const original = new DOMParser().parseFromString(html, 'text/html');
               const literals = new Set(
                 [...original.querySelectorAll(tags)]
                   .filter((node) => !node.childElementCount && !node.closest(excluded))
-                  .map((node) => node.outerHTML),
+                  .map(asServed),
               );
               const visibility = new WeakMap();
               const visible = (node) => {
@@ -554,7 +729,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
                     if (node.childElementCount || node.closest(excluded)) return false;
                     return node.getClientRects().length > 0 && visible(node);
                   })
-                  .map((node) => node.outerHTML),
+                  .map(asServed),
               );
               return candidates
                 .filter((candidate) => {
@@ -642,7 +817,11 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       }
       return snippet;
     };
-    const chooseEdits = async (rawHtml) => {
+    const chooseEdits = async (overlaid) => {
+      // The document as the portal sent it: Lense marks every element it has identified, and a template line is
+      // looked up in the page text as the template spells it.
+      const rawHtml =
+        typeof overlaid === 'string' ? overlaid.replace(/ data-paqvilo-source="[^"<>]{0,200}"/g, '') : overlaid;
       // ---- choose what to edit, from what this page really uses
       const used = [...requested].map((p) => model.findWebFile(p)).filter((w) => w?.file);
       const cssFile =
@@ -650,10 +829,17 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         used.find((w) => /\.css$/i.test(w.url));
       const jsFile = used.find((w) => /\.js$/i.test(w.url) && !/\.min\.js$/i.test(w.url));
       const imgFile = used.find((w) => /\.(?:png|jpe?g|gif|svg|ico)$/i.test(w.url));
+      const fontFile = used.find((w) => FONT_PATH.test(w.url));
+      const declaredPcf = session.pcfResourcesFor(page);
+      const pcfAssets = ['code', 'css'].flatMap((kind) => {
+        const resource = declaredPcf.find((item) => item.kind === kind && requested.has(item.url));
+        const asset = resource && session.solutionSourceForUrl(resource.url);
+        return asset && solutionCopies.includes(asset.solutionRoot) ? [asset] : [];
+      });
       // Exercise each rendered form/list category independently. A basic-form match must not hide
       // a broken list or advanced-step overlay on the same page, or imply those kinds were tested.
       const matchedForms = hits.findLast((h) => h.type === 'html' && h.navigation)?.matched ?? [];
-      const formScripts = ['basic-form-js', 'advanced-form-step-js', 'list-js'].flatMap((kind) => {
+      const formScripts = FORM_SCRIPT_KINDS.flatMap((kind) => {
         const match = matchedForms.find((entry) => entry.kind === kind);
         const source = editable.find((entry) => entry.rel === match?.rel);
         return source ? [source] : [];
@@ -665,7 +851,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       const templateCandidates = findTemplateCandidates(templates, rawHtml);
       const template = await renderedTemplate(rawHtml, templateCandidates);
       const snippet = await visibleSnippet(rawHtml);
-      return { cssFile, jsFile, imgFile, formScripts, template, snippet };
+      return { cssFile, jsFile, imgFile, fontFile, declaredPcf, pcfAssets, formScripts, template, snippet };
     };
     // The edits are chosen from the HTML of the document on display and from that document in the page. Choices
     // made from a document the page has replaced are thrown away and its observed replacement is read; three reads
@@ -697,7 +883,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         );
       started = await readDisplayedDocument();
     }
-    const { cssFile, jsFile, imgFile, formScripts, template, snippet } = choice;
+    const { cssFile, jsFile, imgFile, fontFile, declaredPcf, pcfAssets, formScripts, template, snippet } = choice;
     if (process.env.PAQVILO_DEBUG) fs.writeFileSync(path.join(work, 'last-page.html'), started.html);
     check(
       'page loads through the overlay',
@@ -709,11 +895,11 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       hits.every((h) => !(h.sources ?? []).length),
     );
     captureDiagnostics('baseline');
-    const docKey = pageKey(new URL(startPath, cfg.origin).pathname, model);
-    const pageSources = editable.filter((s) => s.pageUrl && pageKey(s.pageUrl) === docKey);
-    const preferLang = (a, b) => Number(b.rel.includes('/content-pages/')) - Number(a.rel.includes('/content-pages/'));
-    const pageCss = pageSources.filter((s) => s.kind === 'page-css').sort(preferLang);
-    const pageJs = pageSources.filter((s) => s.kind === 'page-js').sort(preferLang);
+    // The URL of the displayed document the edits were chosen from: the request the loop above proved is on display
+    // (isDisplayed compares response.request()); a Playwright response's url() is that request's URL.
+    const pageSources = verificationPageBlocks(model, started.html, new URL(started.response.request().url()).pathname);
+    const pageCss = pageSources.filter((s) => s.kind === 'page-css');
+    const pageJs = pageSources.filter((s) => s.kind === 'page-js');
     const cssBlock = pageCss.find((s) => workingText(s)?.trim()) ?? pageCss[0];
     const jsBlock = pageJs.find((s) => workingText(s)?.trim());
     const jsEmpty = pageJs.find((s) => !workingText(s)?.trim());
@@ -727,6 +913,14 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       // trailing bytes keep the image decodable while making the file differ from the online one
       fs.appendFileSync(imgFile.file, /\.svg$/i.test(imgFile.url) ? `\n<!-- ${token} -->\n` : Buffer.from(token));
     }
+    // Stage a mode change in the temporary Git repository so the changed-only overlay serves the
+    // font locally. Keeping the bytes intact avoids invalidating font checksums on reload.
+    if (fontFile) {
+      stageVerificationMode(tempSource, fontFile.file);
+      await scope.until(session.refreshChangeTracking([fontFile.file]));
+    }
+    for (const asset of pcfAssets) stageVerificationMode(asset.solutionRoot, asset.file);
+    if (pcfAssets.length) await scope.until(session.refreshAsync(pcfAssets.map((asset) => asset.file)));
     if (cssBlock)
       editSource(cssBlock, () => (workingText(cssBlock) ?? '') + `\nhtml{--paqvilo-verify-inline-css:"${token}"}\n`);
     await scope.until(Promise.resolve(onPhase('inline-script-edits')));
@@ -747,6 +941,9 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
     }
     if (snippet) editSource(snippet, () => `${snippet.text} [${token}]`);
     onPhase('edits-saved');
+    // The browser follows the edits through the source watcher (Git scans, reloads, swaps); each check below waits
+    // while the watcher still works on them and gives up only after its timeout of silence.
+    const followed = () => watcher.progress();
 
     const cssVar = (name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n), name);
     const servedBy = (url) => hits.find((h) => h.type === 'file' && urlKey(h.url) === urlKey(url));
@@ -757,6 +954,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         async () => (await cssVar('--paqvilo-verify-css')).includes(token),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web file (CSS)  ${cssFile.url}  <-  ${session.rel(cssFile.file)}`,
@@ -770,6 +968,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         () => page.evaluate((t) => globalThis.__paqviloVerifyJs === t, token),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web file (JS)   ${jsFile.url}  <-  ${session.rel(jsFile.file)}`,
@@ -778,8 +977,8 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       );
     } else skip('web file (JS)', 'the page loads no JS web file');
 
-    if (imgFile) {
-      const expected = sha(fs.readFileSync(imgFile.file));
+    const verifyAssetBytes = async (asset, label) => {
+      const expected = sha(fs.readFileSync(asset.file));
       const got = await until(
         async () => {
           const value = await page.evaluate(
@@ -791,19 +990,28 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
                 local: r.headers.get('x-paqvilo'),
               };
             },
-            portalResourceUrl(cfg.origin, imgFile.url),
+            portalResourceUrl(cfg.origin, asset.url),
           );
           return value.hash === expected && value.local ? value : null;
         },
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
-        `web file (image) ${imgFile.url}  <-  ${session.rel(imgFile.file)}`,
+        `${label} ${asset.url}  <-  ${session.rel(asset.file)}`,
         got?.hash === expected && got.local,
         'bytes in the browser equal the local file',
       );
-    } else skip('web file (image)', 'the page loads no image web file');
+    };
+    if (imgFile) await verifyAssetBytes(imgFile, 'web file (image)');
+    else skip('web file (image)', 'the page loads no image web file');
+    if (fontFile) await verifyAssetBytes(fontFile, 'web file (font)');
+    else if (model.webFiles.some((file) => FONT_PATH.test(file.url ?? '')))
+      skip('web file (font)', 'the page loads no mapped font from the export');
+    for (const asset of pcfAssets) await verifyAssetBytes(asset, `PCF resource (${asset.resourceKind})`);
+    if (declaredPcf.length && !pcfAssets.length)
+      skip('PCF resource', 'no requested declaration resolved to a code or CSS file in the copied Solution sources');
 
     if (cssBlock) {
       // looked up in the <style> text, not as a computed value: the existing CSS may not be well formed
@@ -817,6 +1025,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
           )) && htmlHit(cssBlock.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `page custom CSS  <-  ${cssBlock.rel}`,
@@ -834,6 +1043,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
           (await page.evaluate((t) => globalThis.__paqviloVerifyInlineJs === t, token)) && htmlHit(inlineJs.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `page custom JS   <-  ${inlineJs.rel}`,
@@ -851,6 +1061,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
           })) && htmlHit(form.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `${form.kind}  <-  ${form.rel}`,
@@ -860,12 +1071,16 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
     }
     if (!formScripts.length)
       skip('form / list custom JS', 'this page renders no basic form, advanced form step or list with custom JS');
+    for (const kind of FORM_SCRIPT_KINDS)
+      if (editable.some((entry) => entry.kind === kind) && !formScripts.some((entry) => entry.kind === kind))
+        skip(kind, 'the export contains this script kind but it was not observed on this page');
 
     if (template) {
       const ok = await until(
         async () => (await page.content()).includes(`paqvilo-verify-template:${token}`),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web template literal patch  <-  ${template.rel}`,
@@ -879,7 +1094,12 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       );
 
     if (snippet) {
-      const ok = await until(async () => (await page.content()).includes(`[${token}]`), undefined, interrupt.signal);
+      const ok = await until(
+        async () => (await page.content()).includes(`[${token}]`),
+        undefined,
+        interrupt.signal,
+        followed,
+      );
       check(
         `content snippet  <-  ${snippet.rel}`,
         ok && htmlHit(snippet.rel),
@@ -908,6 +1128,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         async () => (await cssVar('--paqvilo-verify-css')).includes(token2),
         undefined,
         interrupt.signal,
+        followed,
       );
       const kept = await page.evaluate(() => globalThis.__paqviloNoReload === true).catch(() => false);
       check('second CSS edit is hot-swapped without a page reload', ok && kept);
@@ -918,6 +1139,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
         () => page.evaluate((t) => globalThis.__paqviloVerifyJs === t, token2),
         undefined,
         interrupt.signal,
+        followed,
       );
       check('second JS edit reloads the page and runs', ok);
     }
@@ -963,7 +1185,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
-      url: cfg.origin + startPath,
+      url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,
       diagnostics,
@@ -1001,7 +1223,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
-      url: cfg.origin + startPath,
+      url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,
       diagnostics,
@@ -1068,6 +1290,7 @@ function findAnchorLine(text, html, accept, wholeLine = true) {
     failure = new Error(report.error, { cause: err });
     report.writesFiles = report.writesFiles.filter((file) => fs.existsSync(file));
   }
+  if (collectReport) return report;
   if (args.json) console.log(JSON.stringify(report, null, 2));
   else if (failure) {
     const reportFile = path.join(outDir, `${stamp}.json`);

@@ -1,9 +1,14 @@
 # Sources and bootstrap
 
-The importer accepts standard portal exports, enhanced unpacked component XML and short-key `.powerpages-site` code-site
-exports. It uses record types and IDs, exported page/template relationships, languages, settings, snippets, forms/lists,
-permissions and web-file metadata. Ambiguous or incomplete inputs produce diagnostics; `serve` rejects sources with no
-recognized pages.
+The importer accepts portal YAML records with `adx_` or `mspp_` keys, enhanced unpacked component XML, and short-key
+`.powerpages-site` exports. PAC 2.13.1 `pac pages download` writes `adx_` keys for both data models (`--modelVersion 2`
+or `Enhanced` included), so an `adx_` export does not record its data model: it imports as the standard data model
+unless `dataModel` is set. The `mspp_` layout, read as the enhanced data model, is not written by PAC 2.13.1.
+The importer resolves record IDs, relationships, languages, settings, snippets, forms, lists, permissions and web files. Use a separate source folder for each site. An enhanced Solution with records owned by different sites is
+refused. Its site and language records (`powerpagesites.xml`, `powerpagesitelanguages.xml`) are read only from
+`Assets/` (or the root) of the folder that holds `powerpagecomponents/`, which may sit below the source folder, as Lense
+reads them; a copy elsewhere is ignored and reported as `ENHANCED_SITE_METADATA_IGNORED`. A component file that cannot
+be parsed is skipped with a diagnostic and the rest of the Solution loads. `serve` also requires a recognized page.
 
 Solution roots contribute table/entity-set identities, columns, relationships, views, system forms, choices, environment
 variables and permission relationships. Roots are a set layered in dependency order; explicit ordering is an opt-in and
@@ -32,7 +37,8 @@ metadata and packs supply project behaviour. State writes follow the
   their activation rows, plug-in registrations, and Dataverse Functions from `fxexpressions/`; see
   [Dataverse plug-ins](dataverse-plugins.md)), removes rows a previous seed wrote whose definition is gone (state
   `dataverse.sourceSeeded` records them) and reports `SOURCE_EXTENSIONS_REFRESHED`. A reload equals a restart for these
-  registrations.
+  registrations. A definition that cannot be read fails the whole reload: the table permissions and other compiled state
+  stay as they were too.
 - Every Solution re-scan (a reload, or a deployment-profile change through `PUT /_sim/api/environment/profiles`) is
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a
   checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED`: portal, metadata, environment
@@ -112,7 +118,7 @@ one layer per solution, with `format: 'yaml'`, named by its `UniqueName`; each l
 `missingdependencies.yml` feed the same root-component and missing-dependency rows as `Solution.xml`. One adapter reads
 the YAML files by the XML-to-YAML element rule Learn shows for `publisher.yml` (element keys, `'@name'` attributes,
 lists for repeated elements) and hands the schema parser the classic shape: table folders
-(`entities/<table>/entity.yml`, `attributes/`, `formxml/`, `savedqueries/`) become tables, columns, forms and views;
+(`entities/<table>/entity.yml`, `attributes/`, `entitykeys/`, `formxml/`, `savedqueries/`) become tables, columns, keys, forms and views;
 `optionsets/` and `entityrelationships/` files become global choices and relationships; environment variable definitions
 and values are imported. A YAML file that yields no component is `SOLUTION_YAML_COMPONENT_NOT_IMPORTED` and an
 unparsable one `SOLUTION_YAML_INVALID`; a solution that loads nothing is `SOLUTION_YAML_EMPTY`. All three block strict

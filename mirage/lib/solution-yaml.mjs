@@ -4,9 +4,10 @@
 // Learn: https://learn.microsoft.com/power-platform/alm/solution-source-control-yaml-format ("Components stored as XML
 // internally are automatically converted between XML and YAML"); the documented publisher.yml shows the conversion: an
 // element is a key, an attribute is an '@name' key, a repeated element is a list and an empty element is null.
-// Learn documents per-file key shapes only for publisher.yml. Entity, attribute, form, view, option set and
-// relationship files are read by the same rule; a file that yields no component is reported (SOLUTION_YAML_COMPONENT_NOT_IMPORTED)
-// instead of guessed. Mixed text and attributes on one element ('#text') follow the common XML→YAML convention.
+// Learn documents per-file key shapes only for publisher.yml. Every other component file is read by the same rule, which is
+// how SolutionPackager (`pac solution pack`) reads them: a component has a folder of its own with one file named after its
+// element (optionsets/<name>/optionset.yml). A table, choice or relationship file that yields no component is reported
+// (SOLUTION_YAML_COMPONENT_NOT_IMPORTED) instead of guessed. Mixed text and attributes on one element ('#text') follow the common XML→YAML convention.
 // The file layout of modernflows/ (Power Automate cloud flows, YAML format only) is not described on Learn, so a
 // modern flow stays an inventory record (solution-inventory.mjs, MODERNFLOW_YAML_NOT_IMPORTED) that strict preflight blocks on.
 import YAML from 'yaml';
@@ -21,20 +22,32 @@ export const YAML_ROOTS = Object.freeze({
   view: 'savedquery',
   optionset: 'optionset',
   relationship: 'EntityRelationship',
+  key: 'EntityKey',
+  envdef: 'environmentvariabledefinition',
+  envvalue: 'environmentvariablevalue',
 });
 
 /**
  * `{ kind: 'yaml', part, entityDir?, formType? }` for a YAML-format repository path that carries runtime metadata, else null:
- * entities/<t>/entity.yml, entities/<t>/attributes/*.yml, entities/<t>/formxml/[<type>/]*.yml, entities/<t>/savedqueries/*.yml,
- * optionsets/*.yml and entityrelationships/**.yml.
+ * entities/<t>/entity.yml, entities/<t>/attributes/*.yml, entities/<t>/entitykeys/<key>/entitykey.yml,
+ * entities/<t>/formxml/[<type>/[<id>/]]*.yml, entities/<t>/savedqueries/[<id>/]*.yml, optionsets/[<name>/]*.yml,
+ * entityrelationships/**.yml, environmentvariabledefinitions/<name>/environmentvariabledefinition.yml and
+ * .../environmentvariablevalues/environmentvariablevalue.yml (with envDir).
  */
 export function classifyYamlPath(relative) {
   const parts = String(relative).replaceAll('\\', '/').split('/').filter(Boolean);
   const lower = parts.map((part) => part.toLowerCase());
   if (!YAML_FILE.test(lower.at(-1) ?? '')) return null;
   if (lower[0] === 'entities' && parts.length >= 3) return classifyYamlEntityPath(parts, lower);
-  if (lower[0] === 'optionsets' && parts.length === 2) return { kind: 'yaml', part: 'optionset' };
+  if (lower[0] === 'optionsets' && (parts.length === 2 || parts.length === 3))
+    return { kind: 'yaml', part: 'optionset' };
   if (lower[0] === 'entityrelationships' && parts.length >= 2) return { kind: 'yaml', part: 'relationship' };
+  if (lower[0] === 'environmentvariabledefinitions') {
+    const part = { 'environmentvariabledefinition.yml': 'envdef', 'environmentvariablevalue.yml': 'envvalue' }[
+      lower.at(-1)
+    ];
+    if (part) return { kind: 'yaml', part, envDir: parts[1] };
+  }
   return null;
 }
 
@@ -43,8 +56,10 @@ function classifyYamlEntityPath(parts, lower) {
   if (parts.length === 3 && /^entity\.ya?ml$/.test(lower[2])) return { kind: 'yaml', part: 'entity', entityDir };
   if (lower[2] === 'attributes' && parts.length === 4) return { kind: 'yaml', part: 'attribute', entityDir };
   if (lower[2] === 'formxml' && parts.length >= 4)
-    return { kind: 'yaml', part: 'form', entityDir, ...(parts.length === 5 ? { formType: lower[3] } : {}) };
-  if (lower[2] === 'savedqueries' && parts.length === 4) return { kind: 'yaml', part: 'view', entityDir };
+    return { kind: 'yaml', part: 'form', entityDir, ...(parts.length > 4 ? { formType: lower[3] } : {}) };
+  if (lower[2] === 'entitykeys' && parts.length === 5) return { kind: 'yaml', part: 'key', entityDir };
+  if (lower[2] === 'savedqueries' && (parts.length === 4 || parts.length === 5))
+    return { kind: 'yaml', part: 'view', entityDir };
   return null;
 }
 
@@ -73,12 +88,36 @@ function element(name, value) {
   return node;
 }
 
+// A value is XML text: a version 1.0 or a False stays as written. Only null has a meaning of its own (an empty element).
+const parseYaml = (text) => YAML.parse(String(text), { maxAliasCount: 100, schema: 'failsafe', customTags: ['null'] });
+
+/** What read returns, or null for text that is not valid YAML or no mapping. */
+export function readYaml(read) {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The XML node of a component file named after its element (role.yml holds a Role), else null: the file is content. So is one
+ * that is no plain YAML, such as Power Fx formulas.
+ */
+export function yamlComponentFile(name, text) {
+  const stem = /^(.+)\.ya?ml$/i.exec(name.split('/').at(-1))?.[1].toLowerCase();
+  if (!stem) return null;
+  const document = readYaml(() => parseYaml(text));
+  const [root, ...others] = document && typeof document === 'object' ? Object.keys(document) : [];
+  return root?.toLowerCase().startsWith(stem) && !others.length ? element(root, document[root]) : null;
+}
+
 /**
  * The XML node of one YAML document. A mapping whose single key names `root` or its plural (any case) wraps the element; any
  * other mapping is that element's content. Throws on invalid YAML or a non-mapping document.
  */
 export function yamlNode(text, root) {
-  const document = YAML.parse(String(text), { maxAliasCount: 100 });
+  const document = parseYaml(text);
   if (!document || typeof document !== 'object' || Array.isArray(document))
     throw new Error(`The YAML document is not a ${root} mapping.`);
   const keys = Object.keys(document);
@@ -92,9 +131,33 @@ const all = (node, name) => [...(node.name === name ? [node] : []), ...descendan
 const empty = (name) => ({ name, attrs: {}, children: [], text: '' });
 const ensure = (parent, name) => child(parent, name) ?? (parent.children.push(empty(name)), parent.children.at(-1));
 
+// The components in each kind of table part file, and where they go in the <Entity> node (header is its EntityInfo/entity).
+const TABLE_PARTS = {
+  attribute: {
+    find: (file) =>
+      all(file, 'attribute').filter(
+        (attribute) => attribute.attrs.PhysicalName || child(attribute, 'LogicalName') || child(attribute, 'Name'),
+      ),
+    add: ({ header }, named) => ensure(header, 'attributes').children.push(...named),
+  },
+  key: {
+    find: (file) => all(file, 'EntityKey').filter((key) => child(key, 'LogicalName') || child(key, 'Name')),
+    add: ({ header }, keys) => ensure(header, 'EntityKeys').children.push(...keys),
+  },
+  form: {
+    find: (file) => all(file, 'systemform').filter((form) => child(form, 'form')),
+    add: ({ node }, forms, type) =>
+      ensure(node, 'FormXml').children.push({ ...empty('forms'), attrs: type ? { type } : {}, children: forms }),
+  },
+  view: {
+    find: (file) => all(file, 'savedquery').filter((view) => child(view, 'savedqueryid')),
+    add: ({ node }, views) => ensure(ensure(node, 'SavedQueries'), 'savedqueries').children.push(...views),
+  },
+};
+
 /**
  * One table folder as a Customizations.xml <Entity> node: entity.yml (or an empty shell named after the folder), its attribute
- * files under EntityInfo/entity/attributes, form files under FormXml/forms[type] and view files under SavedQueries/savedqueries.
+ * files under EntityInfo/entity/attributes, key files under EntityInfo/entity/EntityKeys, form files under FormXml/forms[type] and view files under SavedQueries/savedqueries.
  * parts: [{ part, node, formType }]. Returns { node, unread: [{ part, index }] } where unread names part files that carry no
  * component (an attribute without a name, a form without <form>, a view without savedqueryid).
  */
@@ -105,26 +168,11 @@ export function yamlEntityNode(entityDir, parts) {
   if (!header.attrs.Name && !child(node, 'Name')?.text.trim()) header.attrs.Name = entityDir;
   const unread = [];
   parts.forEach((item, index) => {
-    if (item.part === 'attribute') {
-      const named = all(item.node, 'attribute').filter(
-        (attribute) => attribute.attrs.PhysicalName || child(attribute, 'LogicalName') || child(attribute, 'Name'),
-      );
-      if (named.length) ensure(header, 'attributes').children.push(...named);
-      else unread.push({ part: item.part, index });
-    } else if (item.part === 'form') {
-      const forms = all(item.node, 'systemform').filter((form) => child(form, 'form'));
-      if (forms.length)
-        ensure(node, 'FormXml').children.push({
-          ...empty('forms'),
-          attrs: item.formType ? { type: item.formType } : {},
-          children: forms,
-        });
-      else unread.push({ part: item.part, index });
-    } else if (item.part === 'view') {
-      const views = all(item.node, 'savedquery').filter((view) => child(view, 'savedqueryid'));
-      if (views.length) ensure(ensure(node, 'SavedQueries'), 'savedqueries').children.push(...views);
-      else unread.push({ part: item.part, index });
-    }
+    const part = TABLE_PARTS[item.part];
+    if (!part) return;
+    const found = part.find(item.node);
+    if (found.length) part.add({ node, header }, found, item.formType);
+    else unread.push({ part: item.part, index });
   });
   return { node, unread };
 }

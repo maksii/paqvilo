@@ -3,6 +3,7 @@
 // owner was ended without notice is recognised as stale by readers and removed by the next agent start.
 import fs from 'node:fs';
 import path from 'node:path';
+import { restrictToCurrentUser } from '../mirage/lib/flow-vault.mjs';
 import { isAlive, processIdentity } from './process-identity.mjs';
 import { stopOwners, TERMINATION_FALLBACK } from './signal-forwarding.mjs';
 
@@ -79,6 +80,28 @@ export function discoveryOwner() {
   return { pid: process.pid, processStart: ownProcessStart() };
 }
 
+// Windows ignores the mode and gives a new file its folder's permissions. There the token is written to a temporary file
+// that only the current user can read, which then gets the discovery name, so a reader never sees a partial file.
+function writePrivateFile(file, text) {
+  if (process.platform === 'win32') {
+    const temporary = `${file}.tmp`;
+    try {
+      fs.writeFileSync(temporary, '', { flag: 'wx' });
+      restrictToCurrentUser(temporary);
+      fs.writeFileSync(temporary, text);
+      fs.linkSync(temporary, file);
+      return;
+    } catch (error) {
+      if (error.code === 'EEXIST') throw error;
+      // A volume without permissions, such as exFAT: the session still needs its agent API.
+      console.error(`Other users of this computer may be able to read ${file}: its permissions cannot be changed.`);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+  }
+  fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
+}
+
 /**
  * Writes a discovery file that this process owns: it is removed when the process exits, when it is ended by
  * SIGINT, SIGTERM or SIGHUP, and by `release`. A process ended without notice (SIGKILL, TerminateProcess, a
@@ -100,7 +123,7 @@ export function writeOwnedDiscovery(file, discovery) {
   };
   try {
     observeOwnProcessStart();
-    fs.writeFileSync(file, JSON.stringify(discovery, null, 2), { flag: 'wx', mode: 0o600 });
+    writePrivateFile(file, JSON.stringify(discovery, null, 2));
   } catch (error) {
     live.delete(file);
     if (!live.size) unwatchProcess();

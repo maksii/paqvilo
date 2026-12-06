@@ -41,6 +41,14 @@ test(
     fx.commit();
     let runtime, origin, context, home, about, session, panel, pinned;
     const errors = [];
+    // The session's own log (saves, refreshes, errors it swallows), each refresh it reports and each document the tabs
+    // show are the evidence of a step that fails or never completes; they are printed only then.
+    const sessionLog = [];
+    const note = (line) => sessionLog.push(`${new Date().toISOString()} ${line}`);
+    let completed = false;
+    t.after(() => {
+      if (!completed) console.error(`Lense session log of the failed day session:\n${sessionLog.join('\n')}`);
+    });
     const step = workflowSteps(t, {
       guardMs: OPERATION_GUARD_MS,
       operations: DAY_OPERATIONS,
@@ -108,8 +116,20 @@ test(
         sourceMaps: false,
         caution: true,
       };
-      runtime = await startDevSessions(context, { mode: 'selected', initial: cfg, targets: [cfg] }, { log: () => {} });
+      runtime = await startDevSessions(
+        context,
+        { mode: 'selected', initial: cfg, targets: [cfg] },
+        {
+          log: note,
+        },
+      );
       ({ session, panel } = runtime.active.get(origin));
+      session.on('refreshed', ({ how, files }) => note(`refreshed ${how} ${files.map((file) => path.basename(file))}`));
+      for (const [name, page] of [
+        ['home', home],
+        ['about', about],
+      ])
+        page.on('framenavigated', (frame) => frame === page.mainFrame() && note(`${name} shows ${frame.url()}`));
       pinned = session.baseline.commit;
       // The first published comparison of the locally served web file is the result to check;
       // it is also observed local application before any draft is typed.
@@ -200,5 +220,6 @@ test(
         'runtime cleanup does not close user-owned tabs',
       );
     });
+    completed = true;
   },
 );

@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { randomUUID, createHash } from 'node:crypto';
 import { constants, readFileSync } from 'node:fs';
 import { writeJsonStream } from './state-stream.mjs';
 import { DataError } from './data-error.mjs';
+import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
 import { renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -87,7 +88,6 @@ const companion = (file, token, suffix) => `${file}.paqvilo-${token}.${suffix}`;
  * reclaimer per stale owner proceeds, and since no later lock records that nonce, the lock it removes is the one it
  * judged. It first discards the dead owner's unpublished `<file>.paqvilo-<nonce>.tmp`/`.bak` companions.
  */
-const lockHost = () => `${process.platform}/${os.hostname()}`;
 // Lock nonces this thread holds, counted; shared by every copy of this module loaded in the thread.
 const heldNonces = (globalThis[Symbol.for('paqvilo.writerLockNonces')] ??= new Map());
 const nonceOf = (owner) => owner.slice(owner.indexOf(':') + 1);
@@ -144,6 +144,13 @@ async function ownerEnded(record) {
   return ticks !== null && ticks !== record.ticks;
 }
 const readLockText = (io, read) => read ?? ((name) => io.readFile(name, 'utf8'));
+/*
+ * Windows keeps the name of a file that another process deleted until the file's last handle closes ("delete
+ * pending"); opening, reading or linking that name answers EPERM meanwhile. A lock or reclaim guard that another
+ * starter released a moment ago is in that state, so EPERM on a lock name means "held a moment longer": the take is
+ * retried with capped exponential backoff (at most 100 ms a wait), and a hold that outlasts the attempts is reported.
+ */
+const DELETE_PENDING_ATTEMPTS = 100;
 async function removedFile(file, io) {
   try {
     await io.unlink(file);
@@ -179,16 +186,24 @@ async function createLock(name, owner, io) {
   } catch (error) {
     if (error.code === 'EEXIST') return null;
     if (!LINK_UNSUPPORTED.has(error.code)) throw error;
-    try {
-      await io.writeFile(name, text, { flag: 'wx', mode: 0o600 });
-    } catch (error_) {
-      if (error_.code === 'EEXIST') return null;
-      throw error_;
-    }
+    return await writeLockFile(name, text, io);
   } finally {
     await io.rm(staged, { force: true });
   }
   return text;
+}
+/** Writes the lock where links are not supported: `text` once it is written, otherwise as `createLock` answers. */
+async function writeLockFile(name, text, io) {
+  try {
+    await io.writeFile(name, text, { flag: 'wx', mode: 0o600 });
+    return text;
+  } catch (error) {
+    if (error.code === 'EEXIST') return null;
+    // The staged record was just written in this directory, so it takes new files: the name is still held by a lock
+    // file that another process is deleting.
+    if (error.code === 'EPERM') return { pending: error };
+    throw error;
+  }
 }
 
 async function readOptional(readText, file) {
@@ -209,7 +224,7 @@ async function judgeLock(name, text, journalOwner) {
   if (journalOwner && record?.owner !== journalOwner)
     throw failure('A pack lock is not owned by the interrupted journal.', 'PersistenceRecoveryRequired');
   if (!record) return { busy: { kind: 'unidentified', lock: name } };
-  if (record.host !== lockHost()) return { busy: { kind: 'foreign', lock: name, record } };
+  if (isForeignHost(record.host)) return { busy: { kind: 'foreign', lock: name, record } };
   if (!(await ownerEnded(record))) return { busy: { kind: 'live', lock: name, record } };
   return { record };
 }
@@ -226,14 +241,22 @@ async function discardLeftovers(file, nonce, journalOwner, io) {
 
 /**
  * Judges `<file>.lock` and reclaims it when its owner has ended (and `reclaim` allows it). Returns `{ free }` (no
- * lock), `{ changed }` (another lock replaced it meanwhile), `{ reclaimed }` (the diagnostic, also passed to
+ * lock), `{ changed }` (another lock replaced it meanwhile), `{ pending: error }` (the lock is being deleted; see
+ * DELETE_PENDING_ATTEMPTS), `{ reclaimed }` (the diagnostic, also passed to
  * `onReclaim`) or `{ busy: { kind, lock, record } }` with kind `live`, `reclaiming`, `foreign`, `unidentified` or
  * `ended` (stale, but not reclaimable here). `journalOwner` accepts an older toolkit's lock naming that owner.
  */
 async function reclaimWriterLock(file, { io = fs, read, onReclaim, reclaim = true, journalOwner } = {}) {
   const name = `${file}.lock`,
     readText = readLockText(io, read);
-  const text = await readOptional(readText, name);
+  let text;
+  try {
+    text = await readOptional(readText, name);
+  } catch (error) {
+    // The lock is being deleted by its owner or a reclaimer: see DELETE_PENDING_ATTEMPTS.
+    if (error.code === 'EPERM') return { pending: error };
+    throw error;
+  }
   if (text === null) return { free: true };
   const { record, busy } = await judgeLock(name, text, journalOwner);
   if (busy) return { busy };
@@ -293,7 +316,7 @@ export async function recoverWriterLock(file, { io = fs, read, onReclaim, reclai
 async function removeStagedRecord(file, staged, readText, io, onReclaim) {
   const text = await readOptional(readText, staged);
   const record = text === null ? null : lockRecord(text);
-  if (record?.host !== lockHost() || !(await ownerEnded(record))) return;
+  if (!record || isForeignHost(record.host) || !(await ownerEnded(record))) return;
   if (await removedFile(staged, io))
     onReclaim?.({
       code: 'WRITER_LOCK_RECLAIMED',
@@ -313,10 +336,15 @@ export async function takeWriterLock(file, { owner = newLockOwner(), io = fs, re
   const name = `${file}.lock`;
   hold(owner);
   try {
-    for (;;) {
-      const text = await createLock(name, owner, io);
-      if (text) return { owner, text };
-      const found = await reclaimWriterLock(file, { io, read, onReclaim, reclaim });
+    for (let pending = 0; ;) {
+      const created = await createLock(name, owner, io);
+      if (typeof created === 'string') return { owner, text: created };
+      const found = created ?? (await reclaimWriterLock(file, { io, read, onReclaim, reclaim }));
+      if (found.pending) {
+        if (++pending >= DELETE_PENDING_ATTEMPTS) throw found.pending;
+        await delay(Math.min(2 ** Math.min(pending, 7), 100));
+        continue;
+      }
       if (found.busy) {
         drop(owner);
         return found;
@@ -485,7 +513,7 @@ async function durableWrite(file, value, io) {
   }
   for (const file of judged) {
     const found = await reclaimWriterLock(file, { io, read, onReclaim, journalOwner: journal.lockOwner });
-    if (found.busy || found.changed)
+    if (found.busy || found.changed || found.pending)
       throw failure('A pack lock changed before recovery.', 'PersistenceRecoveryRequired');
   }
 }

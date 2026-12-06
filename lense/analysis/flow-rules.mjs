@@ -380,7 +380,9 @@ const connectorPaths = [
 ];
 const jsonFile = /\.json$/i;
 const sourceAt = (entry) => ({ ...entry, exactLocation: false });
-const status = new Set(['Succeeded', 'Failed', 'Skipped', 'TimedOut']);
+// Run-after statuses compare case-insensitively: platform-activated cloud flow definitions carry upper-case
+// statuses ("SUCCEEDED") beside the documented Pascal-case spelling.
+const status = new Set(['succeeded', 'failed', 'skipped', 'timedout']);
 const actionLimit = 10000;
 const nodeLimit = 100000;
 const unresolvedSource = Symbol('unresolved source conversion');
@@ -437,7 +439,7 @@ function invalidAfter(action, actions) {
       !Object.hasOwn(actions, name) ||
       !Array.isArray(states) ||
       states.length === 0 ||
-      states.some((value) => !status.has(value)),
+      states.some((value) => typeof value !== 'string' || !status.has(value.toLowerCase())),
   );
 }
 

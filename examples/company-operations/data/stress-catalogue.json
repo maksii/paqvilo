@@ -24822,6 +24822,7 @@
         {
           "target": "EQ-A-RIV-00",
           "table": "pqvd_equipment",
+          "id": "76d2293b-0f07-5ef7-b112-72f38709b227",
           "privilege": "Read",
           "allowed": true,
           "reason": "Scoped technical/management role union"
@@ -24829,6 +24830,7 @@
         {
           "target": "EQ-B-LAKE-00",
           "table": "pqvd_equipment",
+          "id": "aa5cff1f-8080-59fa-be90-46f5c246ad35",
           "privilege": "Read",
           "allowed": false,
           "reason": "No Northstar role scope"

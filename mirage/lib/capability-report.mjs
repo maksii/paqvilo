@@ -3,6 +3,7 @@
 // description (organization-host.mjs composeHostDescription) and asks it, so offline and live preflight share one
 // composition. The report names requirements by id and status only: secrets, connection ids and other configured values
 // are never printed.
+import path from 'node:path';
 import { simulationSettings } from './simulation-settings.mjs';
 import { globMatcher } from './capability-registry.mjs';
 import { requireRuntimeSources } from './required-argument.mjs';
@@ -62,6 +63,12 @@ function addGraphRequirements(graph, push) {
     });
 }
 
+function placeholderMessage(item, status) {
+  if (status !== 'placeholder') return null;
+  const reason = item.reason ? ` ${item.reason}` : '';
+  return `The ${item.kind} answers through its ${item.mode}; it does not run.${reason}`;
+}
+
 function addOperationRequirements(operations, push) {
   for (const item of operations) {
     const status = operationStatus(item);
@@ -71,18 +78,25 @@ function addOperationRequirements(operations, push) {
       source: { file: item.sourceFile ?? null },
       status,
       resolution: {
+        // item.resolver: what runs a registered item when it is not a pack (interpreted classic workflow XAML).
         by: chooseLazily(
           () => item.registered,
-          () => 'pack',
+          () => item.resolver ?? 'pack',
           () => (item.mode === 'exported' ? 'source' : null),
         ),
         mode: item.mode,
+        // What set the mode when a project setting chose the default (uploadedAssemblies), or a /_sim/ choice over it.
+        ...(item.defaultModeSource
+          ? { modeSource: item.configuration ? 'runtime state' : item.defaultModeSource }
+          : {}),
       },
       message: chooseLazily(
         () => item.unsupported,
         () => String(item.unsupported),
-        () => (status === 'placeholder' ? `The ${item.kind} answers through its ${item.mode}; it does not run.` : null),
+        () => placeholderMessage(item, status),
       ),
+      // Why an operation is a placeholder (for a classic workflow, the first XAML step outside the interpreted subset).
+      ...(item.reason ? { reason: String(item.reason) } : {}),
     });
   }
 }
@@ -344,7 +358,7 @@ export function preflightExitCode(report) {
  * pack factories, outbox, service fixtures, inventory and storage readiness) and return its preflight report. Options use
  * the createSimulator names (spread `runtimeOptions()` output): runtime, simulation, solutionRoots, solutionOrder, sourceDir,
  * dataModel, lcid, project, dataPacks, packs (module paths, loaded as createSimulator loads them), environmentVariables, deploymentProfiles, modelDriven, localServices,
- * providers, connections, secrets, canvas, dataverse, projectRoot, initial (its `mappings` join the boot mappings, as on the running host), preset (the startup
+ * providers, connections, secrets, canvas, dataverse, uploadedAssemblies, pluginAssemblyBuilds, pluginSandboxAssemblies, projectRoot, initial (its `mappings` join the boot mappings, as on the running host), preset (the startup
  * preset a fresh host applies); plus scenario, strict and env (where env:NAME references
  * resolve, default process.env); observed (validated as serve validates it; a refusal throws); loadedPacks takes already discovered packs instead. The one difference from GET /_sim/api/preflight: operation modes are the source defaults.
  */
@@ -374,6 +388,9 @@ async function composePreflight({
   canvas,
   dataverse,
   connectorScripts,
+  uploadedAssemblies,
+  pluginAssemblyBuilds = null,
+  pluginSandboxAssemblies = null,
   projectRoot = process.cwd(),
   scenario = null,
   strict = false,
@@ -390,13 +407,22 @@ async function composePreflight({
     catalogue,
     { discoverPacks },
     { composeHostDescription, activeDeploymentProfile },
+    { readSandboxAssemblies },
   ] = await Promise.all([
     import('./solution-runtime-source.mjs'),
     import('./operation-catalogue.mjs'),
     import('./preset-registry.mjs'),
     import('./organization-host.mjs'),
+    import('./plugin-uploaded.mjs'),
   ]);
-  const sources = await loadOrganizationSources({ solutionRoots, solutionOrder, modelDriven, lcid, projectRoot });
+  const sources = await loadOrganizationSources({
+    solutionRoots,
+    solutionOrder,
+    modelDriven,
+    lcid,
+    projectRoot,
+    pluginAssemblyBuilds,
+  });
   let portal = null;
   if (sourceDir) {
     const [{ importPortal }, { assertPortalSource }] = await Promise.all([
@@ -436,10 +462,15 @@ async function composePreflight({
       initial,
       connectorScripts,
       modelDriven,
+      uploadedAssemblies,
     },
   });
   try {
-    return await description.preflight({ scenario, strict, env });
+    // The pluginSandboxAssemblies folder is read as the running host reads it at start (organization-host.mjs).
+    const sandbox = pluginSandboxAssemblies
+      ? readSandboxAssemblies(path.resolve(projectRoot, pluginSandboxAssemblies))
+      : null;
+    return await description.preflight({ scenario, strict, env, diagnostics: sandbox?.diagnostics ?? [] });
   } finally {
     await description.close();
   }

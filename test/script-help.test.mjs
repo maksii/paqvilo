@@ -43,6 +43,8 @@ const scripts = [
   ['check-workflows.mjs', /--cache-key[\s\S]*--provision/, 1],
   ['release-check.mjs', /Takes no options/, 1],
   ['codeql.mjs', /Takes no options/, 1],
+  ['docker-image.mjs', /tags[\s\S]*VARIANT[\s\S]*DIST_TAG[\s\S]*BRANCH, SHA/, 1],
+  ['docker-smoke.mjs', /--image <reference>[\s\S]*--variant[\s\S]*--range/, 1],
 ];
 
 for (const [script, usage, unknownExit] of scripts) {
@@ -220,7 +222,11 @@ const entryPoints = fs
 test('every module exemption names an existing script without a main guard', () => {
   for (const name of MODULES.keys()) {
     const source = fs.readFileSync(path.join(root, 'scripts', name), 'utf8');
-    assert.doesNotMatch(source, /path\.resolve\(process\.argv\[1\]\)|pathToFileURL\(process\.argv\[1\]\)/, name);
+    assert.doesNotMatch(
+      source,
+      /isEntryPoint\(|path\.resolve\(process\.argv\[1\]\)|pathToFileURL\(process\.argv\[1\]\)/,
+      name,
+    );
   }
 });
 

@@ -43,13 +43,16 @@ sources you trust.
 Server logic reaches the host only through these bridges. A bridge whose host service is absent answers status 501
 with `ServerError: true`, never success.
 
-| Bridge                                                                           | Local behaviour                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Server.Connector.Dataverse.InvokeCustomApi(httpMethod, url, payload)`           | Runs the custom API through the operation registry (unbound `name`, or `set(id)/Microsoft.Dynamics.CRM.name`; function parameters as inline literals) as the principal below. A bound row must be readable by the signed-in contact, else 403. Answers the server-object envelope (`StatusCode`, `Body`, `IsSuccessStatusCode`, `ReasonPhrase`, `ServerError`, `ServerErrorMessage`, `Headers`). |
-| `Server.Connector.CloudFlow.TriggerAsync(flowId, payload)`                       | Runs the site's cloud flow like `/_api/cloudflow/v1.0/trigger/<guid>`, with its web-role check; the payload carries `siteId` and `userId`. A flow without a Response answers 202 with an empty `Body`, reported as success.                                                                                                                                                                      |
-| `Server.Connector.HttpClient.GetAsync/PostAsync/PutAsync/PatchAsync/DeleteAsync` | Contract: the URL is rewritten by the connections' `settings.rewrites`, and only a loopback target is called (no redirects). Any other host answers `StatusCode` 502, `ServerError: true`, `ServerErrorMessage: 'HTTP target is not a declared local service'` and records `SERVER_LOGIC_HTTP_REFUSED`.                                                                                          |
-| `Server.Logger.Log/Warn/Error`                                                   | Lines go to the diagnostics stream (`SERVER_LOGIC_LOG`) with the operation id (`Server.Context.ActivityId`).                                                                                                                                                                                                                                                                                     |
-| `Server.EnvironmentVariable.get(name)`                                           | Non-secret effective values; see [environment variables and secrets](deployment-profiles.md#environment-variable-types-effective-values-and-secrets).                                                                                                                                                                                                                                            |
+For HTTP invocations, `Server.Context.Url` carries the full local request URL and `Server.Context.Headers` carries
+request headers with credential values redacted.
+
+| Bridge                                                                           | Local behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Server.Connector.Dataverse.InvokeCustomApi(httpMethod, url, payload)`           | Runs the custom API through the operation registry (unbound `name`, or `set(id)/Microsoft.Dynamics.CRM.name`; function parameters as inline literals) as the principal below. A bound row must be readable by the signed-in contact, else 403. Answers the server-object envelope (`StatusCode`, `Body`, `IsSuccessStatusCode`, `ReasonPhrase`, `ServerError`, `ServerErrorMessage`, `Headers`).                                                                                    |
+| `Server.Connector.CloudFlow.TriggerAsync(flowId, payload)`                       | Runs the site's cloud flow like `/_api/cloudflow/v1.0/trigger/<guid>` and answers the [flow API](#power-pages-flow-api)'s status and body in the envelope (a refusal, a run that ended without its Response and a Response status alike), with its web-role check. The payload carries `siteId` (the site's `Portal.id`), `siteUrl` (the local site origin, no trailing slash) and `userId` first. A flow without a Response answers 202 with an empty `Body`, reported as success. |
+| `Server.Connector.HttpClient.GetAsync/PostAsync/PutAsync/PatchAsync/DeleteAsync` | Contract: the URL is rewritten by the connections' `settings.rewrites`, and only a loopback target is called (no redirects). Any other host answers `StatusCode` 502, `ServerError: true`, `ServerErrorMessage: 'HTTP target is not a declared local service'` and records `SERVER_LOGIC_HTTP_REFUSED`.                                                                                                                                                                             |
+| `Server.Logger.Log/Warn/Error`                                                   | Lines go to the diagnostics stream (`SERVER_LOGIC_LOG`) with the operation id (`Server.Context.ActivityId`).                                                                                                                                                                                                                                                                                                                                                                        |
+| `Server.EnvironmentVariable.get(name)`                                           | Non-secret effective values; see [environment variables and secrets](deployment-profiles.md#environment-variable-types-effective-values-and-secrets).                                                                                                                                                                                                                                                                                                                               |
 
 ### Server logic site settings and principal
 
@@ -67,8 +70,8 @@ with `ServerError: true`, never success.
 - `InvokeCustomApi` never runs as SYSTEM. Under enhanced authorization it runs as the visitor's mapped Dataverse user
   when there is one; otherwise as the site's application user: the observed one
   (`observed.portalApplicationUserId`) when that row exists, else a local application user `# Portals-<site name>`
-  created once with System Administrator standing in for the native Portal Application User, Service Writer and
-  Service Deleter roles.
+  (the website record's name without a trailing ` - <subdomain>`) created once with System Administrator standing in
+  for the native Portal Application User, Service Writer and Service Deleter roles.
 - The capability record `serverLogic` lists Dataverse, InvokeCustomApi, CloudFlow, Logger, EnvironmentVariable and
   site settings at `behaviour`, HttpClient at `contract`.
 
@@ -79,19 +82,21 @@ scheduler or its retry service.
 
 ### Triggers
 
-| Trigger                                                           | Local behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Power Pages Request                                               | Runs from its portal consumer; a run that waits before its Response answers 202 `{ runId, status: 'Waiting' }`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Manual (`Button`)                                                 | Runs as a child flow or on demand (`POST /_sim/api/flow-runs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| HTTP Request (`kind: Http`)                                       | On demand through `POST /_sim/api/flow-triggers/<flowId>`; its signed callback URL is served only locally. The body is checked against the schema only with `operationOptions: EnableSchemaValidation` (400 `InvalidRequest`), as for [Schema Validation](https://learn.microsoft.com/en-us/azure/connectors/connectors-native-reqres#add-a-request-trigger); Button and Power Pages triggers always check it.                                                                                                                                                                                                                          |
-| `Recurrence`                                                      | Runs on the runtime scheduler once the flow has the exported choice and explicit local activation (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Dataverse row trigger                                             | Added, modified, deleted and combined messages, Organization scope, scalar submitted-column selection and saved-row OData filters (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Dataverse "When an action is performed" (`BusinessEventsTrigger`) | Each committed run of the named custom API (`catalog`, `category`, `entityname`, `sdkmessagename`; `entityname` `none` for an unbound action) stages a durable job that starts a run (trigger type `Automated`) with body `{ InputParameters, OutputParameters }`. A rolled-back action starts nothing. A trigger without `catalog` and `category` matches by action name. Otherwise the Solution's Dataverse "Catalog" and "Catalog Assignment" rows (`catalog`, `catalogassignment`) must assign the action to that category; when no `catalog` row is loaded it matches by action name and records `FLOW_TRIGGER_CATALOG_UNCHECKED`. |
-| Connector webhook or polling trigger                              | Contract, only when a pack `flowTriggers` export hosts its connector operation: subscribed on activation, a run per `fire(body)`, a polling `poll()` at the recurrence `frequency` and `interval` from `startTime` (a schedule does not apply), unsubscribed when the flow is disabled or the runtime closes.                                                                                                                                                                                                                                                                                                                           |
+| Trigger                                                           | Local behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Power Pages Request                                               | Runs from its portal consumer through the [Power Pages flow API](#power-pages-flow-api). The declared trigger schema is enforced at the run's start: input it refuses answers 400 `IncorrectPayload`, fails the run before its first action and reports the warning `FLOW_TRIGGER_SCHEMA_ENFORCED`, because a hosted site runs the flow with whatever was sent; `observed.powerPagesFlowTriggerSchema: not-enforced` reproduces that. A run that waits before its Response holds the request, on the runtime clock, until the resumed run answers its Response or ends, for up to 120 seconds after the request arrived; then the request answers 400 `BadGateway`, the run continues and its Response action fails the run. Without the run store the request answers 202 `Default`. |
+| Manual (`Button`)                                                 | Runs as a child flow or on demand (`POST /_sim/api/flow-runs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| HTTP Request (`kind: Http`)                                       | On demand through `POST /_sim/api/flow-triggers/<flowId>`; its signed callback URL is served only locally. The body is checked against the schema only with `operationOptions: EnableSchemaValidation` (400 `InvalidRequest`), as for [Schema Validation](https://learn.microsoft.com/en-us/azure/connectors/connectors-native-reqres#add-a-request-trigger); Button triggers always check it.                                                                                                                                                                                                                                                                                                                                                                                        |
+| `Recurrence`                                                      | Runs on the runtime scheduler once the flow has the exported choice and explicit local activation (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Dataverse row trigger                                             | Added, modified, deleted and combined messages, Organization scope, scalar submitted-column selection and saved-row OData filters (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Dataverse "When an action is performed" (`BusinessEventsTrigger`) | Each committed run of the named custom API (`catalog`, `category`, `entityname`, `sdkmessagename`; `entityname` `none` for an unbound action) stages a durable job that starts a run (trigger type `Automated`) with body `{ InputParameters, OutputParameters }`. A rolled-back action starts nothing. A trigger without `catalog` and `category` matches by action name. Otherwise the Solution's Dataverse "Catalog" and "Catalog Assignment" rows (`catalog`, `catalogassignment`) must assign the action to that category; when no `catalog` row is loaded it matches by action name and records `FLOW_TRIGGER_CATALOG_UNCHECKED`.                                                                                                                                               |
+| Connector webhook or polling trigger                              | Contract, only when a pack `flowTriggers` export hosts its connector operation: subscribed on activation, a run per `fire(body)`, a polling `poll()` at the recurrence `frequency` and `interval` from `startTime` (a schedule does not apply), unsubscribed when the flow is disabled or the runtime closes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 Without a host, another connector trigger answers `Unsupported trigger <type>/<operation> (<connector>; no pack
 flowTriggers entry hosts it); configure an explicit flow mock or disable it.` Request triggers with splitting,
-concurrency, recurrence, operation options or unsupported inputs are explicit capability errors.
+concurrency, recurrence, operation options or unsupported inputs are explicit capability errors. A Dataverse row
+trigger accepts `runtimeConfiguration.concurrency.runs` (1–100) and no other `runtimeConfiguration`: its committed-event
+runs are durable jobs started one at a time, though a run that waits (a `Wait` or approval) does not hold the next.
 
 **Activation.** Draft or unknown activation stays inactive. **Explicitly activate this source locally** (or
 `{ mode: 'exported', activation: 'local-enabled' }` through `PATCH /_sim/api/operations/<key>` or
@@ -112,7 +117,9 @@ back-filled.
 **Row triggers.** An unchanged submitted update column still matches selection; Create and Delete ignore update select
 columns; lookup-column selection needs metadata and is otherwise ignored. Other ownership scopes, runAs, Delete-filter
 payload semantics and unsupported source settings are reported unsupported. A row-triggered run can succeed without an
-HTTP Response; a request-triggered run cannot invent one.
+HTTP Response; a request-triggered run cannot invent one. The trigger body is the saved row as a Dataverse Web API row
+(see [Dataverse provider](#dataverse-provider)) plus `SdkMessage`, so `triggerOutputs()?['body/_<lookup>_value']` reads
+the lookup id.
 
 **Trigger conditions.** Source `conditions: [{ expression: '@...' }]` (at most 100) run before a run is created, for
 every trigger host. Each must evaluate to boolean true; false creates no run history or effects
@@ -132,9 +139,54 @@ before reload or stop. Job errors are separate from the original response. Tests
 scheduler (`createScheduler({ clock: fixedClock(), manual: true })` as the organization runtime's `scheduler`) and
 `runDue()`.
 
+### Power Pages flow API
+
+`POST /_api/cloudflow/<version>/trigger/<processid>` answers as hosted Power Pages does. Any
+version segment is routed; the id is the consumer's process id in any letter case, with or without a trailing slash.
+Error bodies are `{ "ErrorCode", "Message" }` as `application/json; charset=utf-8`.
+
+| Request                                                                                                                                                                                                                               | Answer                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Another method than POST                                                                                                                                                                                                              | 404, no body                                                                                                                         |
+| No `__RequestVerificationToken` of the session, no `X-Requested-With`, or a body that does not parse                                                                                                                                  | 500 with the platform error page; the flow does not run                                                                              |
+| An `eventData` string that is not JSON                                                                                                                                                                                                | 500, no body                                                                                                                         |
+| No id (`/trigger/`)                                                                                                                                                                                                                   | 400 `{ "error": { "code": "9004010A" } }`                                                                                            |
+| An id that is not a process id of the site's consumers (braced, a consumer id, unknown, malformed, another site's flow)                                                                                                               | 404 `00000005` `IncorrectFlowId`                                                                                                     |
+| A caller without one of the consumer's web roles                                                                                                                                                                                      | 403 `00000003` `MissingPermissions`; a signed-in visitor does not hold Anonymous Users                                               |
+| A workflow that is not activated: its `.data.xml` has a `StateCode` other than 1, or none (Mirage seeds its workflow row as Draft), or its workflow row was set to Draft through the Dataverse API; explicit local activation runs it | 400 `00000002` `FlowDisabled`                                                                                                        |
+| A consumer whose workflow is not in the sources                                                                                                                                                                                       | 404 `00000008` `FlowNotFound`, with `CLOUD_FLOW_DEFINITION_MISSING`: select the flow's Solution or configure a local mock or handler |
+| A body without an `eventData` string (raw JSON, `eventData` as an object, empty)                                                                                                                                                      | The flow runs and its Response action fails                                                                                          |
+
+The trigger body is `siteId` (the site's `Portal.id`: the
+[observed](../../docs/configuration.md#observed-platform-behaviour) `portalId`, else the website id), `siteUrl` (the
+site origin, no trailing slash) and `userId` (the contact id; `null` for an anonymous caller, which is not captured), then the event data; the injected values win over
+same-named event data. `Server.Connector.CloudFlow.TriggerAsync` sends the same three values.
+
+| Flow outcome                                                                                                                            | Answer                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Response 200                                                                                                                            | 200 with the body (a string as is, anything else as JSON text), `text/html; charset=utf-8`                              |
+| Response 204                                                                                                                            | 204, no body                                                                                                            |
+| Response 201 or 202 (another 2xx: inferred, not captured)                                                                               | That status, `0000000B` `Default`                                                                                       |
+| Response 404                                                                                                                            | 404 `00000008` `FlowNotFound`                                                                                           |
+| Response 400 or 409 (another 4xx except 404: inferred, not captured)                                                                    | That status, `00000006` `IncorrectPayload`                                                                              |
+| Response 500 or 503 (another 5xx: inferred, not captured)                                                                               | 400 `{ "ErrorCode": "IncorrectPayload", "Message": "BadGateway" }`                                                      |
+| No Response action in the definition, however the run ends                                                                              | 202 `0000000B` `Default`                                                                                                |
+| The run ends without answering its Response (a failed action, a computed 3xx, `Terminate` with any status, a cancelled run)             | 400 `IncorrectPayload`, "The server did not receive a response from an upstream server. Request tracking id '<runId>'." |
+| No Response within 120 seconds of the request (also a data pack's cloud-flow handler that does not answer within 120 seconds: inferred) | 400 `IncorrectPayload` `BadGateway`                                                                                     |
+
+Custom Response headers are dropped. Answers carry `cache-control: no-cache, no-store, must-revalidate`,
+`pragma: no-cache` and `expires: -1`; an anonymous caller's refusal (`MissingPermissions`, `IncorrectFlowId`) carries `cache-control: private` as captured; on
+other error answers to an anonymous caller (a flow's Response or outcome) that is inferred, not captured. The
+workflow-state checks (`FlowDisabled`, `FlowNotFound`) apply to exported and placeholder flows; a local mock or pack
+handler answers without reading the definition. A run that a
+`Terminate` ends with Succeeded or Cancelled keeps that status; a failure after the Response still fails the run. A
+Response whose caller no longer waits (the 120 seconds passed, or the body had no `eventData` string) fails, and the run
+ends Failed with `ActionFailed` "An action failed. No dependent actions succeeded."; the run record keeps that the
+caller stopped waiting, so a resume after a restart fails the Response too.
+
 ### Actions and limits
 
-Supported actions: variables, Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
+Supported actions: variables (an Initialize variable without `value`, as the designer saves an empty Value box, starts as `0`, `false`, `''` or `[]`, and an object as `null`, as measured on a hosted flow; a connector action's `authentication` input is not evaluated, since the local connection supplies identity), Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
 Response/Terminate, `Wait`, the data operations ParseJson, Select, Query (Filter array), Join and Table (CSV or HTML),
 child flows (`Workflow`), the `Http` action, the connector operations under
 [connections and connectors](#connections-and-connectors), and pack `flowActions` action types (contract; run with
@@ -176,8 +228,10 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
 - **Variables** must be declared at the global workflow level (nested declarations are rejected unless mocked or
   disabled) and get no inferred default without an initial value.
 - **Not approximated:** an action-level `retryPolicy`, `operationOptions`, `limit` (except on `Until`) or
-  `staticResults`, and arbitrary external connectors. A connector action accepts `runtimeConfiguration.secureData` and
-  `inputs.retryPolicy` ([flow runs](#flow-runs-waits-and-approvals)).
+  `staticResults`, an enabled `runtimeConfiguration.staticResult`, and arbitrary external connectors. A connector
+  action accepts `runtimeConfiguration.secureData` and `inputs.retryPolicy` ([flow runs](#flow-runs-waits-and-approvals)).
+  Any action accepts `runtimeConfiguration.staticResult` with `staticResultOptions` `Disabled` (and its `name`), which
+  has no effect: the action runs.
 
 ### Expressions
 
@@ -187,7 +241,8 @@ The interpreter implements these functions, and refuses an argument count outsid
 `greaterOrEquals`, `less`, `lessOrEquals`, `string`, `int`, `float`, `json`, `length`, `empty`, `contains`,
 `startsWith`, `endsWith`, `split`, `join`, `substring`, `skip`, `take`, `first`, `last`, `toLower`, `toUpper`, `trim`,
 `replace`, `ticks`, `utcNow`, `formatDateTime`, `addDays`, `addHours`, `addMinutes`, `addSeconds`, `addToTime`,
-`subtractFromTime`, `startOfDay`, `startOfHour`, `startOfMonth`, `dayOfWeek`, `dayOfMonth`, `dayOfYear` and `guid`
+`subtractFromTime`, `startOfDay`, `startOfHour`, `startOfMonth`, `dayOfWeek`, `dayOfMonth`, `dayOfYear`, `guid`,
+`base64ToString`, `decodeBase64`, `decodeUriComponent`, `union`, `workflow` and `result`
 ([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)).
 
 - **Dates and ids** read the run's `store.clock` and `store.ids`, so a fixed store repeats results. `utcNow([format])`
@@ -204,6 +259,40 @@ The interpreter implements these functions, and refuses an argument count outsid
   non-negative safe integers and reject overflow; `skip` and `take` keep collection types. `startsWith` and `endsWith`
   are case-insensitive and need two strings (null fails: use `coalesce(item()?['x_name'], '')`); `contains` is
   case-sensitive.
+- **Decoding and union.** `base64ToString` and `decodeBase64` decode base64 (whitespace ignored, padding required) to
+  UTF-8 text; `decodeUriComponent` decodes `%` escapes as UTF-8 and a `+` as a space; an invalid UTF-8 sequence becomes
+  U+FFFD and a `%` that starts no escape stays (`'100%'`, the `%A` of `'%E0%A4%A'`), as measured on a hosted flow.
+  `union` answers the distinct items of arrays in order of first appearance (deep JSON equality) or merges objects, a
+  later property winning. Of equal array items the last instance is kept, so an object item has the key order of its
+  last instance (measured for a single item; its position among several is not). A hosted flow keeps an integer and
+  a float of the same value apart (`union(createArray(1), createArray(1.0, '1'))` answers three items); locally a
+  JSON number is one value, so they are one item and that call answers `[1, "1"]`. Invalid base64, a non-string, null
+  and mixed collection types fail `LocalFlowExpression`.
+- **`workflow()`** answers `id`, `name`, `type`, `location`, `run` (`id`, `name`, `type`) and `tags`
+  (`flowDisplayName`, `environmentName`, `logicAppName`, `xrmWorkflowId`). `name` and `logicAppName` stand for the
+  flow's resource id, which a hosted flow answers as a GUID of its own: a Solution export does not carry it, so
+  both are the process id. `xrmWorkflowId` is the process id, `flowDisplayName` the
+  workflow's name and `environmentName` the local Dataverse environment id (`local` without one). `run.name` is the
+  tracked run's id, or the run's correlation id outside a tracked run: every action of one run reads the same value
+  and another run reads another one. `id` (`/workflows/<name>`), `run.id` (`<id>/runs/<run.name>`), `type`, `run.type`
+  and `location` (`local`) are local values; a hosted flow answers a subscription resource path, its region and a
+  run id in the platform's own format. A run without a flow identity has a null `name`, `logicAppName`,
+  `xrmWorkflowId` and `flowDisplayName`. The other tags a hosted flow carries (`capabilities`,
+  `licenseContextConfigName`, `environmentWorkflowId`, `environmentFlowSuspensionReason`, `sharingType`, `state`,
+  `createdTime`, `lastModifiedTime`, `createdBy`, `triggerType`, `createdByUserId`) cannot be derived from the sources
+  and are not set.
+- **`result(scope)`** answers the actions directly inside a completed `Scope`, in definition order, each with `name`,
+  `outputs`, `startTime`, `endTime`, `clientTrackingId`, `code`, `status` and, when it failed or was skipped, `error`.
+  `clientTrackingId` is the run's id (`workflow().run.name`). Measured on a hosted flow: a succeeded Compose has code
+  `OK`; an action whose expression failed has code `BadRequest`, the error code `InvalidTemplate` and no `outputs`
+  (the message is the local one); an action skipped by `runAfter` has code `ActionSkipped`, the error code
+  `ActionConditionFailed` with the platform's message for one accepted status (several are joined with `, `, which
+  is not measured) and no `outputs`. Other failures were not measured and keep the local shape: `code` is the error
+  code or the status code's reason phrase (`BadRequest`), with the local `error` and `outputs`; an action skipped
+  with its whole scope has no `error`. `inputs`, `trackingId`, `billableCount`, `failureCause` and
+  `error.messageTemplate` of a hosted entry are not set, and a `secureData` outputs action has no `outputs`. A tracked run keeps
+  the times on its volatile tape, so a resume reports the first run's times. An unknown or unfinished scope fails
+  `LocalFlowExpression`; `result()` of a `Foreach` or `Until` is not approximated (`LocalFlowUnsupported`).
 - **Syntax.** Interpolation keeps literal `@@{...}` escapes and exact numeric digits ([expression
   syntax](https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-schema#expressions)). Omitted
   arguments, including a trailing comma, are rejected; commas inside quoted strings and zero-argument calls are valid.
@@ -299,14 +388,20 @@ that principal's explicit backend grants.
   defaults, hooks, audit and version columns, alternate-key answers) and answer the row in the body. An asynchronous
   hook remainder that fails afterwards reports `SDK_DEFERRED_EFFECT`. Each operation keeps its own plug-in transaction
   boundary, so a later failed action keeps earlier completed writes.
-- `GetItem` (`$select` of direct columns, `partitionId`) and `ListRecords` (`$select`, `$filter`, `$orderby`, `$top`,
+- `GetItem` (`$select` of direct columns and `_<lookup>_value` properties, `partitionId`) and `ListRecords` (`$select`, `$filter`, `$orderby`, `$top`,
   `$expand`, `fetchXml`, `$skiptoken`) return the Web API read projection (computed columns, column security).
   `ListRecords` answers at most 5,000 rows per page with `@odata.nextLink`
   ([skip token](https://learn.microsoft.com/power-automate/dataverse/list-rows#skip-token)); the token format and link
   host differ from the platform's. `fetchXml` runs through the SDK FetchXML read and cannot combine with the OData
   options (400). `$expand` reads each expanded table with its own grants and keeps nested options; a many-to-many
-  navigation answers 501 `LocalFlowUnsupported`. `GetItem` rejects `$expand`, lookup aliases and other options.
+  navigation answers 501 `LocalFlowUnsupported`. `GetItem` rejects `$expand` and other options.
   Other parameters are rejected before the run (`Unsupported Dataverse parameter`).
+- Every answered row is a Dataverse Web API row, as the connector returns it: lookup, owner and customer columns as
+  `_<name>_value` with their `lookuplogicalname`, `associatednavigationproperty` and `FormattedValue` annotations,
+  choice, state and status columns as integers with a `FormattedValue`, the id column and `@odata.etag`
+  ([lookup properties](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/web-api-properties#lookup-properties),
+  [formatted values](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/query/select-columns#include-formatted-values-in-results)).
+  `_<name>_type` and `ItemInternalId` are not added.
 - `AssociateEntities`/`DisassociateEntities` take a related-row URL that is relative or on this organization's
   loopback origin (otherwise 400). A `ChangeSet` scope of Add, Update, Upsert and Delete actions on one connection,
   without dependencies between them, commits or rolls back together.
@@ -468,7 +563,8 @@ pass through `redactSecrets`.
 - `GET /search/` renders the default search page (`portal-search.mjs`) when the export has none, following the
   `Search/*` site settings and table permissions, with the usual portal response headers and
   `x-sim-route: portal-search-local`. See [Liquid parity](liquid-parity.md#search).
-- `/_apps/portal-documents/<table>/<id>[/<name>]` is the Power Pages document control; see
+- `/_services/sharepoint-data.json|addfiles|addfolder|deleteitem/<website>` are the Power Pages document control's
+  services, and `/_apps/portal-documents/<table>/<id>/<name>` downloads a listed file; see
   [SharePoint documents](sharepoint.md#power-pages-document-control).
 - `/__sim-static/pages-client-api.js` serves the `$pages` client API script for pages that do not load the platform
   bundles. See [forms and lists](forms-lists-parity.md#modern-lists-and-the-client-api).

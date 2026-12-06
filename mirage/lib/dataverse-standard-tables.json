@@ -132214,7 +132214,7 @@
     "_chat_instancetypecode": {
       "name": "_chat_instancetypecode",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Not Recurring" } },
         { "value": 1, "labels": { "1033": "Recurring Master" } },
@@ -132226,7 +132226,7 @@
     "_chat_isbilled": {
       "name": "_chat_isbilled",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132235,7 +132235,7 @@
     "_chat_ismapiprivate": {
       "name": "_chat_ismapiprivate",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132244,7 +132244,7 @@
     "_chat_isworkflowcreated": {
       "name": "_chat_isworkflowcreated",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132253,7 +132253,7 @@
     "_chat_leftvoicemail": {
       "name": "_chat_leftvoicemail",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132262,7 +132262,7 @@
     "_chat_prioritycode": {
       "name": "_chat_prioritycode",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Low" } },
         { "value": 1, "labels": { "1033": "Normal" } },
@@ -132272,7 +132272,7 @@
     "_chat_statecode": {
       "name": "_chat_statecode",
       "type": "state",
-      "isGlobal": true,
+      "isGlobal": false,
       "states": [
         { "value": 0, "labels": { "1033": "Open" }, "defaultStatus": 1, "invariantName": "Open" },
         { "value": 1, "labels": { "1033": "Completed" }, "defaultStatus": 2, "invariantName": "Completed" },
@@ -132283,7 +132283,7 @@
     "_chat_statuscode": {
       "name": "_chat_statuscode",
       "type": "status",
-      "isGlobal": true,
+      "isGlobal": false,
       "statuses": [
         { "value": 1, "labels": { "1033": "Open" }, "state": 0 },
         { "value": 2, "labels": { "1033": "Completed" }, "state": 1 },
@@ -132294,13 +132294,13 @@
     "_deleteditemreference_validforrestore": {
       "name": "_deleteditemreference_validforrestore",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [{ "value": 0 }, { "value": 1 }]
     },
     "_organization_enableipbasedstorageaccesssignaturerule": {
       "name": "_organization_enableipbasedstorageaccesssignaturerule",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [{ "value": 0 }, { "value": 1 }]
     },
     "activitypointer_deliveryprioritycode": {
@@ -132334,7 +132334,7 @@
     "backgroundoperation_statecode": {
       "name": "backgroundoperation_statecode",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Ready" } },
         { "value": 2, "labels": { "1033": "Locked" } },
@@ -132344,7 +132344,7 @@
     "backgroundoperation_statuscode": {
       "name": "backgroundoperation_statuscode",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Waiting For Resources" } },
         { "value": 20, "labels": { "1033": "In Progress" } },
@@ -132367,7 +132367,7 @@
     "chart_usage": {
       "name": "chart_usage",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "for data centric as well as interaction centric" } },
         { "value": 1, "labels": { "1033": "just for interaction centric" } }
@@ -132579,7 +132579,7 @@
     "email_followuserpreference": {
       "name": "email_followuserpreference",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "False" } },
         { "value": 1, "labels": { "1033": "True" } }
@@ -132588,7 +132588,7 @@
     "email_reminderstatus": {
       "name": "email_reminderstatus",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "NotSet" } },
         { "value": 1, "labels": { "1033": "ReminderSet" } },
@@ -132599,7 +132599,7 @@
     "email_remindertype": {
       "name": "email_remindertype",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "If I do not receive a reply by" } },
         { "value": 1, "labels": { "1033": "If the email is not opened by" } },
@@ -132628,7 +132628,7 @@
     "ipbasedstorageaccesssignaturemode": {
       "name": "ipbasedstorageaccesssignaturemode",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "IP Binding only" } },
         { "value": 1, "labels": { "1033": "IP Firewall only" } },
@@ -132684,7 +132684,7 @@
     "mailbox_status": {
       "name": "mailbox_status",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Not Run" } },
         { "value": 1, "labels": { "1033": "Success" } },
@@ -132704,7 +132704,7 @@
     "metric_trackstretchtarget": {
       "name": "metric_trackstretchtarget",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132731,7 +132731,7 @@
     "notification_iconid": {
       "name": "notification_iconid",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 100000000, "labels": { "1033": "Info" } },
         { "value": 100000001, "labels": { "1033": "Success" } },
@@ -132744,7 +132744,7 @@
     "notification_priority": {
       "name": "notification_priority",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 200000000, "labels": { "1033": "Normal" } },
         { "value": 200000001, "labels": { "1033": "High" } }
@@ -132753,7 +132753,7 @@
     "notification_toasttype": {
       "name": "notification_toasttype",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 200000000, "labels": { "1033": "Timed" } },
         { "value": 200000001, "labels": { "1033": "Hidden" } }
@@ -132768,7 +132768,7 @@
     "organization_allowvirtualentitypluginexecutiononnestedpipelines": {
       "name": "organization_allowvirtualentitypluginexecutiononnestedpipelines",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132777,7 +132777,7 @@
     "organization_enablequickfindrecordlimit": {
       "name": "organization_enablequickfindrecordlimit",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132795,7 +132795,7 @@
     "organization_fiscalperiodformat": {
       "name": "organization_fiscalperiodformat",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 1, "labels": { "1033": "Quarter \\{0\\}" } },
         { "value": 2, "labels": { "1033": "Q\\{0\\}" } },
@@ -132809,7 +132809,7 @@
     "organization_hierarchicalsecuritymodelenabled": {
       "name": "organization_hierarchicalsecuritymodelenabled",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132818,7 +132818,7 @@
     "organization_iscountrycodeselectionenabled": {
       "name": "organization_iscountrycodeselectionenabled",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132827,7 +132827,7 @@
     "organization_isdelegationaccessenabled": {
       "name": "organization_isdelegationaccessenabled",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132836,7 +132836,7 @@
     "organization_msteamssettingchangedbyuser": {
       "name": "organization_msteamssettingchangedbyuser",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132845,7 +132845,7 @@
     "organization_powerbifeature": {
       "name": "organization_powerbifeature",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Disable" } },
         { "value": 1, "labels": { "1033": "Enable" } }
@@ -132854,7 +132854,7 @@
     "organization_usebuiltinrulefordefaultpricelistselection": {
       "name": "organization_usebuiltinrulefordefaultpricelistselection",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132863,7 +132863,7 @@
     "organization_yammeroauthtokenexpired": {
       "name": "organization_yammeroauthtokenexpired",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132887,7 +132887,7 @@
     "processtrigger_scope": {
       "name": "processtrigger_scope",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 1, "labels": { "1033": "Form" } },
         { "value": 2, "labels": { "1033": "Entity" } }
@@ -132916,7 +132916,7 @@
     "reportentity_managedtype": {
       "name": "reportentity_managedtype",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Dataverse" } },
         { "value": 1, "labels": { "1033": "Customer" } }
@@ -132925,7 +132925,7 @@
     "rollupfield_isstatefromparent": {
       "name": "rollupfield_isstatefromparent",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -132998,7 +132998,7 @@
     "socialinsightsconfiguration_enabled": {
       "name": "socialinsightsconfiguration_enabled",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -133007,7 +133007,7 @@
     "socialinsightsconfiguration_termsaccepted": {
       "name": "socialinsightsconfiguration_termsaccepted",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -133035,7 +133035,7 @@
     "sourcecontrolbranchbonfiguration_statuscode": {
       "name": "sourcecontrolbranchbonfiguration_statuscode",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Connected" } },
         { "value": 1, "labels": { "1033": "Disconnect" } },
@@ -133056,7 +133056,7 @@
     "systemuser_deletestate": {
       "name": "systemuser_deletestate",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Not deleted" } },
         { "value": 1, "labels": { "1033": "Soft deleted" } }
@@ -133065,7 +133065,7 @@
     "systemuser_isuserlicensed": {
       "name": "systemuser_isuserlicensed",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -133074,7 +133074,7 @@
     "systemuser_isusersynced": {
       "name": "systemuser_isusersynced",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -133083,7 +133083,7 @@
     "team_type": {
       "name": "team_type",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Owner" } },
         { "value": 1, "labels": { "1033": "Access" } },
@@ -133094,7 +133094,7 @@
     "theme_defaultstatus": {
       "name": "theme_defaultstatus",
       "type": "bit",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "No" } },
         { "value": 1, "labels": { "1033": "Yes" } }
@@ -133112,7 +133112,7 @@
     "workflow_throttlingbehaviortype": {
       "name": "workflow_throttlingbehaviortype",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "None" } },
         { "value": 1, "labels": { "1033": "TenantPool" } },
@@ -133122,7 +133122,7 @@
     "workqueue_queuetype": {
       "name": "workqueue_queuetype",
       "type": "picklist",
-      "isGlobal": true,
+      "isGlobal": false,
       "options": [
         { "value": 0, "labels": { "1033": "Work Queue" } },
         { "value": 1, "labels": { "1033": "Run Queue" } }

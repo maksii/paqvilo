@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { importPortal } from '../lib/importer.mjs';
 import { createPortalRenderer, renderShellResource } from '../lib/liquid.mjs';
 import { observedHeaderNotifications } from '../lib/header-notification-capture.mjs';
@@ -273,10 +274,11 @@ test('standard PAC names, language copy, URL, annotation attachment, and rendere
   // (lib/footer-spacing-compat.js) is part of the app bundle's local equivalent.
   assert.match(rendered.html, /<footer>2026<\/footer>/);
   assert.doesNotMatch(rendered.html, /data-sim-footer-spacing/);
-  // The platform's after-footer bundles follow the footer; the page script comes last.
+  // The platform's after-footer bundles and the layout master's breadcrumb title script follow the footer; the page
+  // script comes last.
   assert.match(
     rendered.html,
-    /<footer>2026<\/footer>(?:<script(?: onerror="[^"]*")? src="\/resource\/powerappsportal\/dist\/[^"]+"[^>]*><\/script>){4}<script>window\.work = true;[\s\S]*?<\/script><\/body>/,
+    /<footer>2026<\/footer>(?:<script(?: onerror="[^"]*")? src="\/resource\/powerappsportal\/dist\/[^"]+"[^>]*><\/script>){4}<script>\(function \(\) \{\n {2}var suffix = [\s\S]*?<\/script><script>window\.work = true;[\s\S]*?<\/script><\/body>/,
   );
   assert.doesNotMatch(rendered.html, /\/__sim-static\//);
   assert.match(rendered.html, /\.work \{color: red\}/);
@@ -723,6 +725,55 @@ test('browser title suffix renders exported Liquid and retains entities without 
     result.html,
     /<title>Work title &nbsp;· Test &lt;\/title&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/title>/,
   );
+});
+
+// @test-kind observation: hosted Bootstrap 3 site pages (2026-12 capture, signed in) whose server title was "<page title> <suffix>" showed "<active breadcrumb text><suffix>" in the browser once loaded; the home page without a visible breadcrumb kept the server title.
+test('the after-footer title script retitles a page from its visible active breadcrumb and the title suffix', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  portal.snippets['Browser Title Suffix'] = '&nbsp;· {{ website.name }}';
+  const titleScript = async () => {
+    const { html } = await createPortalRenderer(portal).renderPage('/work/');
+    const scripts = [...html.matchAll(/<script>\(function \(\) \{\n {2}var suffix = [\s\S]*?<\/script>/g)];
+    assert.equal(scripts.length, 1);
+    // It follows the footer.
+    assert.ok(html.indexOf('<header>Hello</header>') < scripts[0].index);
+    return scripts[0][0].slice('<script>'.length, -'</script>'.length);
+  };
+  const run = (source, { visible = true } = {}) => {
+    const title = { innerHTML: 'Work title' };
+    const crumb = (text, active) => ({ tagName: 'LI', textContent: text, classList: { contains: () => active } });
+    const crumbs = {
+      children: [crumb('Home', false), crumb('Work', true)],
+      getClientRects: () => (visible ? [{}] : []),
+    };
+    const document = {
+      readyState: 'complete',
+      querySelector: (selector) => ({ '.breadcrumb': crumbs, title })[selector] ?? null,
+    };
+    const window = { location: { origin: 'https://site.test', pathname: '/work/', search: '?id=1', href: '' } };
+    vm.runInNewContext(source, { document, window });
+    return { title: title.innerHTML, window };
+  };
+  const source = await titleScript();
+  const shown = run(source);
+  assert.equal(shown.title, 'Work&nbsp;· Test');
+  shown.window.GoToNewEditor();
+  assert.equal(shown.window.location.href, 'https://site.test/EditInCms/work/?id=1');
+  assert.equal(run(source, { visible: false }).title, 'Work title');
+  // A suffix cannot close the script element or escape its string literal.
+  portal.snippets['Browser Title Suffix'] = '" + x + "</script><b>';
+  const hostile = await titleScript();
+  assert.doesNotMatch(hostile, /<\/script/i);
+  assert.equal(run(hostile).title, 'Work" + x + "</script><b>');
+});
+
+// @test-kind unproven: the breadcrumb retitling was observed on a Bootstrap 3 site only; a Bootstrap 5 site keeps its server title
+test('a Bootstrap 5 site gets no breadcrumb title script', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  portal.settings = { ...portal.settings, 'Site/BootstrapV5Enabled': 'true' };
+  const { html } = await createPortalRenderer(portal).renderPage('/work/');
+  assert.doesNotMatch(html, /GoToNewEditor/);
+  assert.match(html, /<title>Work title/);
 });
 
 test('metadata-only managed Page Copy renders source scripts and custom templates own landmarks', async (t) => {

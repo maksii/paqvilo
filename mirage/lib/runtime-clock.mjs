@@ -76,9 +76,10 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
  * manual mode only queues them, and runDue()/advance(ms) run the due ones in due order. close() cancels every task and
  * refuses new ones. faults({ task, name, attempt }) may return an Error: that attempt does not run the task, is counted
  * in status().faults and the task is queued again as due now (return null to let the next attempt run).
- * Manual mode: a running task that queued a task of its own which has not finished (a connector retry pause, a flow wait)
- * may be waiting on it, so runDue() runs due tasks without waiting for that task, and a task still queued and not due
- * makes it blocked once a quiet turn passes (no task settled or queued, no I/O request in flight). runDue(), advance()
+ * Manual mode: a running task that queued a task of its own which has not finished (a connector retry pause, a flow
+ * Response timeout) may be waiting on it, unless it was queued with `continuation: false`, so runDue() runs due tasks
+ * without waiting for that task, and a task still queued and not due makes it blocked once a quiet turn passes (no task
+ * settled or queued, no I/O request in flight). runDue(), advance()
  * and drain() return with blocked tasks still running; status().blocked counts them and status().pending leaves them
  * out. A later advance() that makes the continuation due runs it, and the blocked task then finishes.
  * ponytail: "blocked" is judged from continuations the task queued and process-wide I/O activity, not from what the task
@@ -233,7 +234,9 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
   const scheduler = {
     manual,
     clock,
-    schedule(task, delayMs = 0, { name = null } = {}) {
+    // continuation: false marks a task the scheduling task never awaits (a durable wake-up such as the next committed-job
+    // tick or a suspended flow run's wait timer), so it never makes that task count as blocked.
+    schedule(task, delayMs = 0, { name = null, continuation = true } = {}) {
       if (typeof task !== 'function') throw new TypeError('A scheduled task must be a function.');
       if (closed) return null;
       const delay = Math.max(0, Number(delayMs) || 0),
@@ -253,7 +256,7 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
       tasks.set(handle, entry);
       if (manual) {
         const parent = currentTask.getStore();
-        if (parent?.children && running.has(parent)) parent.children.add(entry);
+        if (continuation !== false && parent?.children && running.has(parent)) parent.children.add(entry);
         progressed();
       }
       arm(handle, entry, delay);

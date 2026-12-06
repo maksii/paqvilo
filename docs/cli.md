@@ -19,6 +19,7 @@ In a toolkit checkout, use `node bin/paqvilo.mjs`. Avoid `npm run` when parsing 
 | `paqvilo lense <command>`                       | `dev`, `list`, `use`, `map`, `status`, `verify`, `doctor`, `analyze`, `audit`, `resources`, `agent`, `model-driven inspect\|dev`                                                                                                                                                                                                              | [Lense](lense.md), [model-driven](model-driven-actions.md) |
 | `paqvilo mirage demo`                           | Copy the populated sample and open it                                                                                                                                                                                                                                                                                                         | [Demo](demo.md)                                            |
 | `paqvilo mirage init\|dev\|start\|status\|stop` | Catalogue-driven Mirage lifecycle; runs through the Lense CLI and shares its catalogue and browser options                                                                                                                                                                                                                                    | [Mirage](../mirage/README.md)                              |
+| `paqvilo mirage whoami`                         | Which Mirage serves a loopback address (`--url`, else the site's Mirage port or `--env`): version, instance and name, site, sources' Git branch, container; exits 1 when no Mirage answered                                                                                                                                                   | [Runtime identity](../mirage/docs/runtime-identity.md)     |
 | `paqvilo mirage <command>`                      | `serve`, `inspect`, `render`, `data generate\|scaffold`, `preflight`, `capture-stylesheets`, `capture-snippet-composition`                                                                                                                                                                                                                    | [Mirage](../mirage/README.md)                              |
 | `paqvilo mirage <tool>`                         | Public tools: `bootstrap-report`, `render-sweep`, `liquid-inventory`, `webapi-inventory`, `portal-matrix`, `parity-suite`, `baseline-suite`, `liquid-conformance`, `acceptance`, `enrich-reference`, `reference-parity`, `query-inventory`, `verify`, `verify-storage`, `capture-shell`, `trace`                                              | [Mirage reference](../mirage/docs/README.md)               |
 | `paqvilo init [dir]`                            | Generate an empty consumer project; `--check`, `--ready`, `--refresh-editor` maintain it                                                                                                                                                                                                                                                      | [Project scaffold](project-scaffold.md)                    |
@@ -111,11 +112,12 @@ is `invalid_argument`, `mirage data bogus` is `MIRAGE_FAILED` and `mirage trace 
 `lense agent` answers an unknown action in JSON on stdout, like its other errors (`invalid_argument`, exit 1).
 
 An unknown option fails in one line, also beside `--help`:
-`paqvilo: Unknown option '--bogus'. Run with --help to see supported options.` (the prefix names the command, such as
-`paqvilo mirage verify:`). An option of another action fails the same way (`--limit is not supported by list`), and so
-does an option without its value (`Option '--config <value>' argument missing. Run with --help to see supported
-options.`). The exit code is the command's argument-error code: 2 for `mirage preflight`, `render-sweep`,
-`portal-matrix`, `liquid-inventory` and `liquid-conformance`, 1 for every other command.
+`paqvilo: Unknown option '--bogus'. Run with --help to see supported options.` (the prefix can name the command, such as
+`paqvilo init:` or `paqvilo dataverse:`; direct Mirage commands and public tools print no prefix). An option of
+another action fails the same way (`--limit is not supported by list`), and so does an option without its value
+(`Option '--config <value>' argument missing. Run with --help to see supported options.`). The exit code is the
+command's argument-error code: 2 for `mirage preflight`, `render-sweep`, `portal-matrix`, `liquid-inventory` and
+`liquid-conformance`, 1 for every other command.
 
 In a command that accepts `--json`, the error is then JSON on stdout. An unknown option has the code
 `unsupported_option` in every such command, and a missing catalogue (no `--config` and no `paqvilo.config.yml` in the
@@ -132,6 +134,9 @@ workspace that creates that file. Other argument errors keep the code of their c
 | `mirage trace`                                                                  | `InvalidArguments` ([request tracing](../mirage/docs/tracing.md#cli)) |
 
 A repeated single-value option is `invalid_argument` in every command.
+
+On a Node.js version older than 26.13.1, every command prints the found and the required version and exits 1 (code
+`unsupported_node` with `--json`). On a newer major version it prints one warning line on stderr and continues.
 
 ## Defaults and validation
 
@@ -155,6 +160,7 @@ A repeated single-value option is `invalid_argument` in every command.
   the files it wrote in JSON `writesFiles`.
 - Which runtimes `mirage status` and `mirage stop` select:
   [Mirage in the Lense browser](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select).
+- `mirage whoami` asks only loopback addresses; `--url` cannot be combined with `--config`, `--site` or `--env`.
 - Output files must not overwrite inputs: Dataverse `--out` reports, journals and archives must differ from the
   manifest, catalogue and connection files (including links to them); `liquid-conformance --out` from its suite and
   rules; and Dataverse `connect` needs separate registration and secret files, also with `--consume-secret-file`.

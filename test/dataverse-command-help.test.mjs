@@ -10,6 +10,7 @@ import path from 'node:path';
 import { DATAVERSE_COMMAND_OPTIONS, DATAVERSE_OPTIONS } from '../lense/cli-options.mjs';
 import { privateJson } from '../lense/dataverse/connection.mjs';
 import { saveProtectedState } from '../lense/dataverse/index.mjs';
+import { temporaryKeychain } from './helpers/temporary-keychain.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
@@ -225,8 +226,12 @@ test('exclusive private JSON reports an existing file by path and keeps its EEXI
 
 test(
   'exclusive protected state reports an existing file by path and keeps its EEXIST code',
-  { skip: process.platform !== 'win32' && 'protected state requires Windows DPAPI' },
-  async () => {
+  {
+    skip:
+      !['win32', 'darwin'].includes(process.platform) && 'protected state requires Windows DPAPI or the macOS Keychain',
+  },
+  async (t) => {
+    temporaryKeychain(t);
     const file = path.join(fixture.root, '.paqvilo', 'protected.json');
     await saveProtectedState(file, { first: true }, { purpose: 'invented' });
     await assert.rejects(saveProtectedState(file, { second: true }, { purpose: 'invented' }), {

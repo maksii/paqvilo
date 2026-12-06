@@ -3,14 +3,17 @@
 // mirage/docs/dataverse-plugins.md "Uploaded assemblies run by default"). The runtime is built from the stored bytes only:
 // the assembly and, for a package, the other lib/ assemblies of the same target framework are written into an owned
 // directory under the cache root, next to the toolchain's Microsoft.Xrm.Sdk.dll, and the host is compiled there
-// (plugin-clr.mjs buildClrRuntime). Nothing else is loaded. A step whose assembly cannot be loaded fails the way a
+// (plugin-clr.mjs buildClrRuntime). Besides those, only the assemblies of the trusted pluginSandboxAssemblies folder (the ones
+// the platform sandbox supplies) are loaded. A step whose assembly cannot be loaded fails the way a
 // platform plug-in that cannot load fails: a 400 0x80040224 fault naming the type and assembly; its operation rolls back.
 import fs from 'node:fs';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DataError } from './data-error.mjs';
-import { inspectPackage } from './clr-assembly-reader.mjs';
+import { InvalidAssembly, inspectAssembly, inspectPackage } from './clr-assembly-reader.mjs';
+import { readLocalFileSync } from '../../lense/local-file.mjs';
 import { buildClrRuntime, releaseClrRuntime } from './plugin-clr.mjs';
 import { organizationRecord } from './organization-context.mjs';
 
@@ -105,6 +108,81 @@ function packageDependencies(packageContent, assemblyName) {
     .filter((entry) => !PLATFORM_ASSEMBLIES.has(entry.name.toLowerCase()));
 }
 
+// The pluginSandboxAssemblies folder: assemblies the platform sandbox supplies to every plug-in (a classic assembly that
+// references a library the sandbox provides runs online without carrying it). Trusted project content, read once per host.
+const SANDBOX_FILES = 100;
+const SANDBOX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The top-level *.dll files of a pluginSandboxAssemblies folder (at most 100, each a .NET assembly of at most 32 MiB, no
+ * links): { folder, files: [{ name, bytes, sha256 }], signature, diagnostics }. A missing folder is the warning
+ * PLUGIN_SANDBOX_ASSEMBLIES_MISSING, an unusable file PLUGIN_SANDBOX_ASSEMBLY_INVALID and files past the limit
+ * PLUGIN_SANDBOX_ASSEMBLIES_LIMIT; none of them stops the host. The signature (null without files) covers names and bytes.
+ */
+export function readSandboxAssemblies(folder) {
+  const result = { folder: folder ?? null, files: [], signature: null, diagnostics: [] };
+  if (folder == null) return result;
+  const warn = (code, message, extra = {}) =>
+    result.diagnostics.push({ code, severity: 'warning', folder, ...extra, message });
+  let entries;
+  try {
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    warn(
+      'PLUGIN_SANDBOX_ASSEMBLIES_MISSING',
+      `The pluginSandboxAssemblies folder ${folder} cannot be read (${error.code ?? error.message}); uploaded plug-in assemblies get no sandbox assemblies.`,
+    );
+    return result;
+  }
+  const dlls = entries
+    .filter((entry) => /\.dll$/i.test(entry.name) && !entry.isDirectory())
+    .sort((a, b) => {
+      if (a.name < b.name) return -1;
+      return a.name > b.name ? 1 : 0;
+    });
+  if (dlls.length > SANDBOX_FILES)
+    warn(
+      'PLUGIN_SANDBOX_ASSEMBLIES_LIMIT',
+      `The pluginSandboxAssemblies folder ${folder} has ${dlls.length} assemblies; only the first ${SANDBOX_FILES} by name are supplied.`,
+    );
+  const digest = createHash('sha256');
+  for (const entry of dlls.slice(0, SANDBOX_FILES)) {
+    const file = path.join(folder, entry.name);
+    const invalid = (reason) =>
+      warn('PLUGIN_SANDBOX_ASSEMBLY_INVALID', `The sandbox assembly ${file} ${reason}; it is not supplied.`, { file });
+    if (!entry.isFile()) {
+      invalid(entry.isSymbolicLink() ? 'is a link' : 'is not a file');
+      continue;
+    }
+    let bytes;
+    try {
+      bytes = readLocalFileSync(file, { root: folder, maxBytes: SANDBOX_BYTES });
+      inspectAssembly(bytes);
+    } catch (error) {
+      invalid(error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be read (${error.message})`);
+      continue;
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    result.files.push({ name: entry.name, bytes, sha256 });
+    digest.update(`${entry.name.toLowerCase()}\0${sha256}\n`);
+  }
+  if (result.files.length) result.signature = digest.digest('hex');
+  return result;
+}
+
+// The sandbox assemblies a plug-in gets: not the plug-in itself, the SDK, or a file name its own package supplies.
+function sandboxDependencies(sandbox, assemblyName, packaged) {
+  const taken = new Set([
+    `${assemblyName}.dll`.toLowerCase(),
+    SDK_NAME.toLowerCase(),
+    ...PLATFORM_ASSEMBLIES,
+    ...packaged.map((entry) => entry.name.toLowerCase()),
+  ]);
+  return (sandbox?.files ?? [])
+    .filter((file) => !taken.has(file.name.toLowerCase()))
+    .map(({ name, bytes }) => ({ name, bytes }));
+}
+
 // The organization facts a native context carries when no caller supplies them; the caller's identity wins at execution.
 function organizationContext(store) {
   const organizationId =
@@ -118,10 +196,11 @@ function organizationContext(store) {
   };
 }
 
-const sameSource = (runtime, assembly, packageContent) =>
+const sameSource = (runtime, assembly, packageContent, sandbox) =>
   canon(runtime.uploaded.assemblyId) === canon(assembly.pluginassemblyid) &&
   runtime.uploaded.content === assembly.content &&
-  runtime.uploaded.packageContent === packageContent;
+  runtime.uploaded.packageContent === packageContent &&
+  (runtime.uploaded.sandbox ?? null) === (sandbox?.signature ?? null);
 
 function loadFault(item, assemblyName, cause) {
   return new DataError(
@@ -134,8 +213,8 @@ function loadFault(item, assemblyName, cause) {
 
 /**
  * The prepared runtime of an uploaded step, prepared on first use and again when the stored content changed. Steps of the
- * same uploaded content share one prepared directory. `uploads` = { cacheRoot, sdkAssembly, env }. A failure is the
- * 0x80040224 load fault.
+ * same uploaded content share one prepared directory. `uploads` = { cacheRoot, sdkAssembly, env, sandbox } (sandbox:
+ * readSandboxAssemblies output). A failure is the 0x80040224 load fault.
  */
 export function uploadedClrRuntime({ store, item, runtimes, uploads = {}, diagnostic = () => {} }) {
   let assembly = null;
@@ -145,14 +224,14 @@ export function uploadedClrRuntime({ store, item, runtimes, uploads = {}, diagno
     const current = runtimes.get(item.id);
     if (
       current?.uploaded &&
-      sameSource(current, assembly, source.packageContent) &&
+      sameSource(current, assembly, source.packageContent, uploads?.sandbox) &&
       current.descriptor.typeName === item.typeName
     )
       return current;
     // The plug-in pipeline runs synchronously: the old directory's removal continues; the map's owner awaits it at close.
     if (current?.uploaded) releaseUploadedRuntime(runtimes, item.id, diagnostic);
     const shared = [...runtimes.values()].find(
-      (runtime) => runtime.uploaded && sameSource(runtime, assembly, source.packageContent),
+      (runtime) => runtime.uploaded && sameSource(runtime, assembly, source.packageContent, uploads?.sandbox),
     );
     const runtime = shared
       ? {
@@ -179,6 +258,7 @@ function prepareUploaded({ store, item, assembly, packageContent, uploads }) {
   const sdk = resolveXrmSdk(uploads);
   const cacheRoot = path.resolve(uploads.cacheRoot ?? path.join('.paqvilo', 'plugin-assemblies'));
   const dependencies = packageDependencies(packageContent, assembly.name);
+  const sandbox = sandboxDependencies(uploads.sandbox, assembly.name, dependencies);
   const context = organizationContext(store);
   const descriptor = {
     trust: 'execute-local-assembly',
@@ -208,7 +288,12 @@ function prepareUploaded({ store, item, assembly, packageContent, uploads }) {
     {
       assembly: { name: descriptor.assembly, bytes: Buffer.from(assembly.content, 'base64') },
       sdk: { path: sdk, bytes: read(sdk) },
-      dependencies: [...dependencies, ...(fs.existsSync(proxy) ? [{ path: proxy, bytes: read(proxy) }] : [])],
+      // Sandbox assemblies are snapshotted by bytes: the folder is read once per host start, so a change applies on restart.
+      dependencies: [
+        ...dependencies,
+        ...sandbox,
+        ...(fs.existsSync(proxy) ? [{ path: proxy, bytes: read(proxy) }] : []),
+      ],
     },
     {
       kind: 'uploaded-plugin-assembly',
@@ -220,6 +305,7 @@ function prepareUploaded({ store, item, assembly, packageContent, uploads }) {
     assemblyId: canon(assembly.pluginassemblyid),
     content: assembly.content,
     packageContent,
+    sandbox: uploads.sandbox?.signature ?? null,
   };
   return runtime;
 }

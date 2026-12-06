@@ -147,18 +147,16 @@ function fetchEntity(node, parent, context) {
   const attrs = node.children.filter((child) => child.name === 'attribute');
   if (attrs.some((attribute) => attribute.attrs.alias || attribute.attrs.aggregate || attribute.attrs.groupby))
     fail('Aliased/aggregate FetchXML attributes need an explicit QueryExpression conversion adapter.');
+  const filters = node.children
+    .filter((child) => child.name === 'filter')
+    .map((child) => fetchFilter(child, node.attrs.name, context));
   const result = {
     columnSet: {
       allColumns: (!parent && !attrs.length) || node.children.some((child) => child.name === 'all-attributes'),
       columns: attrs.map((attribute) => attribute.attrs.name),
     },
-    criteria: {
-      operatorName: 'And',
-      conditions: [],
-      filters: node.children
-        .filter((child) => child.name === 'filter')
-        .map((child) => fetchFilter(child, node.attrs.name, context)),
-    },
+    // Criteria is the one filter of the entity, or an And of several (native FetchXmlToQueryExpression).
+    criteria: filters.length === 1 ? filters[0] : { operatorName: 'And', conditions: [], filters },
     orders: node.children
       .filter((child) => child.name === 'order')
       .map((order) => ({

@@ -149,6 +149,11 @@ test('a foreign Host with a foreign Origin is refused with the Host answer on th
 test('after close the admin origin refuses connections', async (t) => {
   const app = await fixture(t);
   const adminOrigin = app.adminOrigin;
+  assert.equal((await send(adminOrigin, { target: '/_sim/api/status' })).json?.csrf, app.csrf);
   await app.close();
-  await assert.rejects(send(adminOrigin, { target: '/_sim/' }), { code: 'ECONNREFUSED' });
+  // The freed port can be handed to another listener of the machine at once (Windows reuses an ephemeral port): the
+  // connection is refused, or what answers there is not this runtime's administration.
+  const answer = await send(adminOrigin, { target: '/_sim/api/status' }).catch((error) => error);
+  if (answer instanceof Error) assert.equal(answer.code, 'ECONNREFUSED');
+  else assert.notEqual(answer.json?.csrf, app.csrf, 'the closed runtime still answers its administration');
 });

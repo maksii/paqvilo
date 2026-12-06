@@ -386,6 +386,16 @@ export async function connectRuntime({
     launchPersona: (options = requiredArgument('runtime.launchPersona(options)', 'the persona launch options')) =>
       request('/personas/launch', { method: 'POST', body: options }),
     status: () => request('/status'),
+    // Which Mirage answers at the origin (GET /.well-known/paqvilo, mirage/docs/runtime-identity.md): read each time,
+    // so a restarted runtime shows its new instance.
+    identity: async () => {
+      const { identifyMirage } = await import('../../lense/mirage-identity.mjs');
+      const answer = await identifyMirage(origin, { timeout: timeoutMs || 30_000 });
+      if (answer.state === 'mirage') return answer.identity;
+      throw Object.assign(new Error(`No Mirage identity at ${origin}: ${answer.detail ?? answer.state}.`), {
+        code: answer.state === 'no-answer' ? 'RuntimeUnreachable' : 'RuntimeNotMirage',
+      });
+    },
     state: ({ summary = false } = {}) => request(`/state${summary ? '?summary=1' : ''}`),
     witness: ({ tables } = {}) =>
       request(`/verification-witness?tables=${encodeURIComponent(Array.isArray(tables) ? tables.join(',') : '')}`),

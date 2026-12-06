@@ -739,6 +739,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             solutionOrder: project?.solutionOrder ?? args['solution-order'],
             modelDriven: project?.modelDriven ?? profileMirage?.modelDriven,
             lcid: project?.lcid,
+            pluginAssemblyBuilds: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblyBuilds,
           });
           out(
             JSON.stringify(
@@ -1026,7 +1027,11 @@ Live access uses the selected connected browser identity. Exact parity requires 
             {
               project: project.configFile,
               portals: sessions.map(({ portal, simulator, stateFile }) => {
-                const { config: startedConfig, status: startedStatus } = simulator.state({ summary: true });
+                const {
+                  config: startedConfig,
+                  status: startedStatus,
+                  dataverse: startedDataverse,
+                } = simulator.state({ summary: true });
                 return {
                   id: portal.id,
                   sourceDir: portal.sourceDir,
@@ -1045,6 +1050,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   },
                   // "disabled" unless started with --allow-live-writes.
                   liveWrites: simulator.live.status().liveWrites,
+                  // The organization API (origin, authority, tenant) the standalone report also prints; `enabled: false` when off.
+                  dataverse: startedDataverse,
                 };
               }),
               discovery,
@@ -1371,7 +1378,11 @@ Live access uses the selected connected browser identity. Exact parity requires 
                   2,
                 ),
               );
-              const { config: startedConfig, status: startedStatus } = simulator.state({ summary: true });
+              const {
+                config: startedConfig,
+                status: startedStatus,
+                dataverse: startedDataverse,
+              } = simulator.state({ summary: true });
               out(
                 JSON.stringify(
                   {
@@ -1392,6 +1403,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
                     },
                     // "disabled" unless started with --allow-live-writes.
                     liveWrites: simulator.live.status().liveWrites,
+                    // The organization API (origin, authority, tenant) the standalone report also prints; `enabled: false` when off.
+                    dataverse: startedDataverse,
                   },
                   null,
                   2,
