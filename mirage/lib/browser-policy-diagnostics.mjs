@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 const unloadViolation = 'Permissions policy violation: unload is not allowed in this document.';
 const protocolSource = 'violation';
 const maxProofAgeMs = 30 * 24 * 60 * 60 * 1000;
+// A host's wall clock can be set back after a proof was observed (time synchronisation steps it: Hyper-V steps a
+// loaded WSL guest by seconds), so a proof is fresh up to this far ahead of the clock; a later one is not trusted.
+const maxClockStepMs = 5 * 60 * 1000;
 const sha256 = /^[\da-f]{64}$/;
 const maxAssetBytes = 8 * 1024 * 1024;
 const maxTracked = 10000;
@@ -399,7 +402,7 @@ function validDiagnostic(proof, origin) {
 function validReference(referenceOrigin, report, local) {
   const fresh = (time) => {
     const age = Date.now() - Date.parse(time);
-    return age >= 0 && age <= maxProofAgeMs;
+    return age >= -maxClockStepMs && age <= maxProofAgeMs;
   };
   return (
     allowedOrigin(referenceOrigin) &&

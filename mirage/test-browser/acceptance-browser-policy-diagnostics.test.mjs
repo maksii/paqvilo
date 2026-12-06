@@ -358,6 +358,7 @@ test('acceptance compares browser diagnostics to an independent page and retains
   const badWitnesses = {
     absent: undefined,
     stale: { ...baseline, report: { ...report, observedAt: '2000-01-01T00:00:00.000Z' } },
+    future: { ...baseline, report: { ...report, observedAt: new Date(Date.now() + 86_400_000).toISOString() } },
     staleDiagnostic: {
       ...baseline,
       report: { ...report, diagnostics: [{ ...report.diagnostics[0], observedAt: '2000-01-01T00:00:00.000Z' }] },
@@ -379,4 +380,20 @@ test('acceptance compares browser diagnostics to an independent page and retains
     assert.match(flow.error, /consoleErrors/);
     assert.ok(flow.unexpectedConsoleErrors.some((item) => item.text === MESSAGE));
   }
+
+  // This host's clock was set back after the reference was observed (Hyper-V steps a loaded WSL guest's clock back by
+  // seconds): a reference a minute ahead of the clock is still the reference's.
+  const ahead = (time) => new Date(Date.parse(time) + 60_000).toISOString();
+  const stepped = await run('clock set back', [policyFlow('clock set back')], {
+    ...baseline,
+    report: {
+      ...report,
+      observedAt: ahead(report.observedAt),
+      diagnostics: report.diagnostics.map((diagnostic) => ({
+        ...diagnostic,
+        observedAt: ahead(diagnostic.observedAt),
+      })),
+    },
+  });
+  assert.equal(stepped.flows[0].passed, true, JSON.stringify(stepped.flows[0]));
 });
