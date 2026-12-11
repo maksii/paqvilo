@@ -25,13 +25,33 @@ function git(args, { raw = false, allowFailure = false } = {}) {
 
 const hookNames = ['pre-commit', 'pre-push', 'commit-msg'];
 
+export function executableHookMode({ mode, uid, gid }, user, groups) {
+  if (user === 0) return Boolean(mode & 0o111);
+  if (user === uid) return Boolean(mode & 0o100);
+  return Boolean(mode & (groups.includes(gid) ? 0o010 : 0o001));
+}
+
+function readHook(file) {
+  const descriptor = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(descriptor);
+    if (
+      !stat.isFile() ||
+      (process.platform !== 'win32' && !executableHookMode(stat, process.getuid(), process.getgroups()))
+    )
+      throw new Error(`Expected an executable hook file: ${file}`);
+    return fs.readFileSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
 export function checkAbsoluteHooks(directory, checkout, primary) {
   if (![checkout, primary].some((location) => path.relative(path.join(location, '.githooks'), directory) === ''))
     return false;
   for (const name of hookNames) {
     const configured = path.join(directory, name);
-    fs.accessSync(configured, fs.constants.X_OK);
-    if (!fs.readFileSync(configured).equals(fs.readFileSync(path.join(checkout, '.githooks', name))))
+    if (!readHook(configured).equals(fs.readFileSync(path.join(checkout, '.githooks', name))))
       throw new Error(
         `The shared ${name} hook differs from this checkout. Review git config --show-origin --get core.hooksPath and the linked worktree guidance in CONTRIBUTING.md.`,
       );

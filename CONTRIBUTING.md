@@ -80,7 +80,8 @@ verifies them. When `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent to `api.gith
 
 **Linked worktrees.** Git normally shares repository configuration across worktrees. The relative path `.githooks`
 uses each checkout's wrappers. If setup finds an absolute path to this or the primary checkout's `.githooks`, it
-verifies that the three wrappers are executable and identical to this checkout's copies and leaves the setting alone.
+compares the three wrappers with this checkout's copies and checks the applicable POSIX execute bits where available.
+It leaves the setting alone. Filesystem ACLs and mount restrictions can still prevent Git from executing the hooks.
 For a mismatch, run `git config --show-origin --get-all core.hooksPath` and compare the wrappers. If you manage the
 shared setting and want per-checkout wrappers, coordinate with other worktrees before running
 `git config --local core.hooksPath .githooks`. Keep any custom hooks and integrate the tracked checks with them.
@@ -169,6 +170,12 @@ The normal scoped push uses hosted Security and does not need a local CodeQL ins
   set `PAQ_CODEQL_THREADS` and `PAQ_CODEQL_RAM_MIB` to tune the local scan. Threads default to `0` for all available
   cores. A negative value leaves that many cores unused. RAM defaults to the CodeQL CLI's automatic limit.
   The run report records both values. These settings preserve the language and query suites.
+  Concurrent worktrees share the machine. The exclusive CodeQL step only pauses lanes in its own checkout.
+  Before starting another full run, check the active runs' `report.json` files and available memory. Divide
+  available CPUs across simultaneous scans with `PAQ_CODEQL_THREADS` in each shell. For example, on a 20-CPU
+  machine with three scans, six threads each leave two CPUs for other work. `PAQ_CI_JOBS` controls the other
+  validation steps and does not limit CodeQL. `PAQ_CODEQL_RAM_MIB` applies to analysis, not database creation
+  or the entire process tree. If scans compete for memory, stagger them before adding another scan.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
   the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the

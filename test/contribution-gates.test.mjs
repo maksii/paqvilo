@@ -10,7 +10,13 @@ import YAML from 'yaml';
 import { parse } from 'espree';
 import { parseSolutionXml, descendants } from '../mirage/lib/solution-xml.mjs';
 import { validateCommitMessage } from '../scripts/conventional-commit.mjs';
-import { checkAbsoluteHooks, releasePrBase, runStagedQuality, runStagedScript } from '../scripts/git-hooks.mjs';
+import {
+  checkAbsoluteHooks,
+  executableHookMode,
+  releasePrBase,
+  runStagedQuality,
+  runStagedScript,
+} from '../scripts/git-hooks.mjs';
 import { selectVerificationScope } from '../scripts/ci.mjs';
 import {
   classifyChanges as completeScope,
@@ -509,6 +515,51 @@ test('hook fixture copies the transitive local module closure without installing
   assert.equal(result.stdout.trim(), 'transitive closure');
 });
 
+test('POSIX hook execution uses the applicable permission class even when another class grants execution', () => {
+  const allowed = (mode, user, groups = []) => executableHookMode({ mode, uid: 101, gid: 10 }, user, groups);
+  assert.equal(allowed(0o655, 101, [10]), false);
+  assert.equal(allowed(0o700, 101), true);
+  assert.equal(allowed(0o705, 102, [10]), false);
+  assert.equal(allowed(0o750, 102, [10]), true);
+  assert.equal(allowed(0o750, 102), false);
+  assert.equal(allowed(0o705, 102), true);
+  assert.equal(allowed(0o644, 0), false);
+  assert.equal(allowed(0o700, 0), true);
+});
+
+test('shared hook verification reads the file it inspected even if its path is replaced', (t) => {
+  const { root, write } = fixture(t);
+  const hooks = path.join(root, '.githooks');
+  const linked = path.join(root, 'linked');
+  for (const name of ['pre-commit', 'pre-push', 'commit-msg']) {
+    write(`.githooks/${name}`, 'expected');
+    write(`linked/.githooks/${name}`, 'expected');
+    fs.chmodSync(path.join(hooks, name), 0o755);
+  }
+  const configured = path.join(hooks, 'pre-commit');
+  write('.githooks/pre-commit', 'different');
+  let replaced = false;
+  const replace = () => {
+    if (replaced) return;
+    fs.renameSync(configured, `${configured}.previous`);
+    write('.githooks/pre-commit', 'expected');
+    replaced = true;
+  };
+  const { accessSync, fstatSync } = fs;
+  t.mock.method(fs, 'accessSync', (...args) => {
+    accessSync(...args);
+    if (args[0] === configured) replace();
+  });
+  t.mock.method(fs, 'fstatSync', (...args) => {
+    const stat = fstatSync(...args);
+    replace();
+    return stat;
+  });
+  assert.throws(() => checkAbsoluteHooks(hooks, linked, root), /pre-commit/);
+  assert.equal(replaced, true);
+  assert.equal(fs.readFileSync(configured, 'utf8'), 'expected');
+});
+
 test('hook installation recognizes equivalent absolute toolkit hooks without rewriting shared or custom settings', (t) => {
   const { root, git, env, write } = hookFixture(t);
   for (const name of ['pre-commit', 'commit-msg', 'pre-push']) {
@@ -537,6 +588,11 @@ test('hook installation recognizes equivalent absolute toolkit hooks without rew
   assert.equal(shared.status, 0, shared.stderr);
   assert.match(shared.stdout, /shared|absolute/i);
   assert.equal(git('config', '--get', 'core.hooksPath'), hooks);
+  if (process.platform !== 'win32') {
+    fs.chmodSync(path.join(hooks, 'pre-push'), 0o644);
+    assert.throws(() => checkAbsoluteHooks(hooks, linked, root), /executable hook file/);
+    fs.chmodSync(path.join(hooks, 'pre-push'), 0o755);
+  }
   write('.githooks/pre-push', '#!/bin/sh\nexit 7\n');
   assert.throws(() => checkAbsoluteHooks(hooks, linked, root), /pre-push/);
   const different = install(linked);
