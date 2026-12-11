@@ -75,7 +75,11 @@ credentials, path or query`), external paths and caution environments are refuse
   waiting (`0` disables it) but does not guarantee server cancellation.
 - **Rich text.** Rich-text schema discovery is cycle-safe and bounded to 20,000 objects or 100,000 properties;
   `RICHTEXT_SCHEMA_TRUNCATED` leaves the remaining fields unverified without blocking. `--no-rich-text` skips rich-text
-  capture.
+  capture. When a settled native editor is already open, capture checks its toolbar and reads static resource timings
+  from its same-origin frames. A font family that the initialized editor did not request is optional for readiness. If
+  the native editor renders with a missing CRM icon font, an observed HTTP 404 is preserved in the local native profile.
+  An enabled qualified profile loads its verified PCF framework in order, and the editor loads its own assets inside
+  its frame. Native telemetry stays local.
 - **Safety.** No credentials, inline page data or bearer tokens are saved. Excluded resources show only their host and
   reason (credentials, unsupported scheme, disallowed origin). Never commit cached live bundles, cookies or capture data
   to the toolkit.

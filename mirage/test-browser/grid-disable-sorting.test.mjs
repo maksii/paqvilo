@@ -47,6 +47,13 @@ test('with observed gridDisableSorting ignored a header click re-queries the ser
   });
   assert.match(await header.getAttribute('class'), /sort-enabled/);
   assert.deepEqual(await names(), ['Pending child', 'Accepted child']);
+  const bounds = await header.evaluate((cell) => {
+    const grid = cell.closest('.view-grid').getBoundingClientRect();
+    const tab = cell.closest('.tab').getBoundingClientRect();
+    return { width: grid.width, inViewport: grid.right <= innerWidth, inTab: grid.bottom <= tab.bottom };
+  });
+  assert.ok(bounds.width > 0 && bounds.inViewport, 'a form section with missing column widths keeps the grid visible');
+  assert.ok(bounds.inTab, 'the tab contains its floated columns even without Bootstrap');
   const requested = page.waitForResponse(
     (response) =>
       response.url().includes('/_services/entity-subgrid-data.json') &&

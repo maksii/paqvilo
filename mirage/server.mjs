@@ -2625,6 +2625,7 @@ export async function createSimulator(options) {
             fetchCache: fetchOptions.fetchCache,
             diagnostic: fetchOptions.diagnostic,
             liquidTag: fetchOptions.liquidTag,
+            nativeGridIntersection: fetchOptions.nativeGridIntersection,
           }),
         ),
         xml,
@@ -6226,6 +6227,7 @@ export async function createSimulator(options) {
                 nativeReady: richText.nativeReady === true,
                 capturedAt: new Date().toISOString(),
                 origin: live.origin,
+                ...(richText.nativeMissingCrmIconFont ? { nativeMissingCrmIconFont: true } : {}),
               };
             report.complete = report.complete && richText.complete;
             report.shellProfile = mergeShellProfile(config().shellProfile, report.shellProfile, {
@@ -8226,6 +8228,8 @@ export async function createSimulator(options) {
         change,
         origin: localOrigin,
         cache,
+        nativeManagedRichText: () =>
+          config().mode === 'local' && config().pageMode !== 'live' && !richTextCompatibility(),
         recordDiagnostic,
         implicitGrant: settingOptionsRest.implicitGrant,
         decorateDocument: (html) =>
@@ -8987,6 +8991,7 @@ export async function createSimulator(options) {
         built(`${styles}${headScripts}`),
         proving ? layout.headFragment : layout.head,
         built(modalPlatform.headEnd),
+        built(/MultiSelectPicklist\.UpdMSPicklistControl/.test(html) ? modalPlatform.controlsStyle : ''),
         `</head>${layout.body}`,
         built(modalPlatform.bodyOpen),
         layout.chromeFragment ?? layout.chrome,
@@ -9395,6 +9400,21 @@ export async function createSimulator(options) {
       captchaResource(req, res, url, portal)
     )
       return;
+    if (
+      url.pathname === '/uclient/resources/styles/CRMMDL2.woff' &&
+      !url.search &&
+      ['GET', 'HEAD'].includes(req.method)
+    ) {
+      const readiness = config().shellProfile?.richTextReadiness;
+      if (
+        readiness?.nativeReady === true &&
+        readiness.origin === live.origin &&
+        readiness.nativeMissingCrmIconFont === true
+      ) {
+        res.writeHead(404, { 'content-length': 0 });
+        return res.end();
+      }
+    }
     if (cache && !deniedRoute) {
       const cached = await cache.get(url.pathname + url.search, {
         origin: live.origin,
@@ -9749,6 +9769,13 @@ export async function createSimulator(options) {
           },
         )
       : html;
+    if (isDocument && !renderedSource.isSpaSite && !route)
+      responseBody = frameReadiness.decorate(responseBody, {
+        path: url.pathname,
+        head: req.method === 'HEAD',
+        jqueryOnly: true,
+        ...injected,
+      });
     // The toolkit's scripts added above get the nonce too (render-provenance.mjs nonceInjectedScripts).
     if (scriptPolicy) responseBody = nonceInjectedScripts(responseBody, scriptNonce);
     if (rendered.provenance) {

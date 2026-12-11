@@ -156,8 +156,8 @@ test('an exported Two Options column imports as a boolean option set and reports
 
 test('entity sets come from Entity.xml, then the documented catalogue, then pluralization', async (t) => {
   const root = await tree(t, {
-    'Entities/sample_epiversions/Entity.xml': entityXml('sample_epiversions', {
-      set: 'sample_epiversionses',
+    'Entities/sample_itemversions/Entity.xml': entityXml('sample_itemversions', {
+      set: 'sample_itemversionses',
       full: true,
     }),
     'Entities/sample_box/Entity.xml': entityXml('sample_box', {
@@ -171,8 +171,8 @@ test('entity sets come from Entity.xml, then the documented catalogue, then plur
   const schema = buildSolutionSchema(await scanSolutionSources([root]));
   const table = (name) => schema.tables[name];
   assert.deepEqual(
-    [table('sample_epiversions').entitySet, table('sample_epiversions').entitySetSource],
-    ['sample_epiversionses', 'solution'],
+    [table('sample_itemversions').entitySet, table('sample_itemversions').entitySetSource],
+    ['sample_itemversionses', 'solution'],
   );
   assert.deepEqual(
     [table('sample_box').entitySet, table('sample_box').entitySetSource],
@@ -199,7 +199,7 @@ test('entity sets come from Entity.xml, then the documented catalogue, then plur
   assert.equal(table('sample_category_box').entitySet, 'sample_category_boxes');
   assert.equal(table('sample_category_box').isIntersect, true);
   for (const [name, plural] of [
-    ['sample_epifhirpayloads', 'sample_epifhirpayloadses'],
+    ['sample_itempayloads', 'sample_itempayloadses'],
     ['sample_box', 'sample_boxes'],
     ['sample_batch', 'sample_batches'],
     ['sample_category', 'sample_categories'],

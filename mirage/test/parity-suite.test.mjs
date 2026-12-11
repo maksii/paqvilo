@@ -133,7 +133,7 @@ test('normalisers generalise identifiers, dates, tokens and origins', () => {
     normalizeText(value, { origins: ['https://reference.example'] }),
     'Open {guid} on {datetime} ({date} {time}) by {email} ref {n} at @portal token {token}',
   );
-  assert.equal(normalizeText('  Owned\n   products  '), 'Owned products');
+  assert.equal(normalizeText('  Browse\n   items  '), 'Browse items');
   assert.equal(normalizeText('12 October 2025'), '{date}');
 });
 
@@ -149,10 +149,10 @@ test('a token that holds a GUID or a "/" is replaced as one token', () => {
 // @test-kind tooling: URL redaction keeps names and shapes but never query values
 test('URL redaction keeps names and shapes but never query values', () => {
   assert.equal(
-    redactUrl(`https://reference.example/requests/itemselection-ro/?id=${GUID_A}&orderId=1`, {
+    redactUrl(`https://reference.example/catalogue/item-selection/?id=${GUID_A}&orderId=1`, {
       origins: ['https://reference.example'],
     }),
-    '/requests/itemselection-ro/?id=…&orderId=…',
+    '/catalogue/item-selection/?id=…&orderId=…',
   );
   assert.equal(redactUrl(`/_api/contacts(${GUID_A})`), '/_api/contacts({guid})');
   assert.equal(
@@ -161,21 +161,21 @@ test('URL redaction keeps names and shapes but never query values', () => {
   );
   assert.equal(redactUrl('javascript:alert(1)'), 'javascript:');
   assert.equal(
-    redactUrl(`/fetchchangerequest-async/?count=10&page=2&status=${GUID_A}&top=x1`, { keepPaging: true }),
-    '/fetchchangerequest-async/?count=10&page=2&status=…&top=…',
+    redactUrl(`/catalogue/items.json?count=10&page=2&status=${GUID_A}&top=x1`, { keepPaging: true }),
+    '/catalogue/items.json?count=10&page=2&status=…&top=…',
   );
-  assert.deepEqual(projectJson(JSON.stringify({ morerecords: true, changeRequests: [{ a: 1 }, { a: 2 }] })).arrays, {
-    changeRequests: 2,
+  assert.deepEqual(projectJson(JSON.stringify({ morerecords: true, catalogueItems: [{ a: 1 }, { a: 2 }] })).arrays, {
+    catalogueItems: 2,
   });
   assert.equal(redactUrl('#tab-1'), '#tab-1');
 });
 
 // @test-kind tooling: live text is revealed only when source-derived, local-equal or trivially short
 test('live text is revealed only when source-derived, local-equal or trivially short', () => {
-  const corpus = { has: (value) => value === 'Owned products' };
+  const corpus = { has: (value) => value === 'Browse items' };
   const redactor = createRedactor({ corpus, key: Buffer.alloc(32, 1) });
   redactor.rememberLocal('Alex Local');
-  assert.equal(redactor.reveal('Owned products'), 'Owned products');
+  assert.equal(redactor.reveal('Browse items'), 'Browse items');
   assert.equal(redactor.reveal('Alex Local'), 'Alex Local');
   assert.equal(redactor.reveal('Yes'), 'Yes');
   const hidden = redactor.reveal('Maria Example (real user)');
@@ -297,10 +297,10 @@ test('semantic trees collapse data rows, redact control values and report struct
   const row = (name) =>
     element('tr', { class: 'row' }, [
       element('td', {}, [text(name)]),
-      element('td', {}, [element('a', { href: `/medicinalproduct-RO/?id=${GUID_A}`, title: 'View' }, [text('View')])]),
+      element('td', {}, [element('a', { href: `/catalogue/item/?id=${GUID_A}`, title: 'View' }, [text('View')])]),
     ]);
   const live = element('main', { id: 'content', class: 'sample b' }, [
-    element('h1', {}, [text('Owned products')]),
+    element('h1', {}, [text('Browse items')]),
     element('input', { type: 'hidden', id: 'userroles', value: 'Review ManagerAuthenticated Users' }, [], {
       p: { value: 'secret', checked: false, disabled: false },
     }),

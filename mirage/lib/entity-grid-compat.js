@@ -648,7 +648,7 @@
     .join('');
 
   class EntityGrid {
-    constructor(element) {
+    constructor(element, { prepare = false } = {}) {
       this.element = element;
       element.__ppEntityGrid = this;
       // A lookup dialog grid announces its count under the lookup field's name.
@@ -706,7 +706,8 @@
         this.layout?.Configuration?.FilterSettings?.FilterQueryStringParameterName || 'mf',
       );
       if (initialFilter) this.state.metaFilter = initialFilter;
-      this.render(!this.deferLoading);
+      this.initialLoadPending = prepare && !this.deferLoading && !this.pcfHost;
+      this.render(!prepare && !this.deferLoading);
     }
 
     get layout() {
@@ -770,6 +771,10 @@
       if (select) toolbar.append(select);
       // A Bootstrap 5 page grid shows the list's create page (InsertActionLink) as its own toolbar button.
       const insert = config.InsertActionLink;
+      if (this.isLookup && insert) {
+        const create = this.element.closest('.modal-lookup')?.querySelector('.modal-footer .new-value');
+        if (create) create.hidden = insert.Enabled !== true;
+      }
       if (this.bs5 && !this.dialog && this.enableActions && insert?.Enabled && insert.URL?.PathWithQueryString) {
         const link = document.createElement('a');
         link.href = this.withReference(insert.URL.PathWithQueryString);
@@ -1092,21 +1097,18 @@
       for (const column of layout.Columns ?? []) row.append(this.renderColumnHeader(column, row, sortParts, layout));
       head.append(row);
       table.append(head, document.createElement('tbody'));
-      if (this.bs5) {
-        // A Bootstrap 5 dialog grid is responsive and, for a single selection, states the task first.
-        container.classList.add('table-responsive');
-        const hint =
-          this.selectMode === 'Single'
-            ? resource('Lookup_Modal_Single_Select_Hint', 'Choose one record and click Select to continue')
-            : '';
-        if (hint) {
-          const label = document.createElement('span');
-          label.setAttribute('aria-label', hint);
-          label.setAttribute('tabindex', '0');
-          label.textContent = hint;
-          container.replaceChildren(label, table);
-          return;
-        }
+      if (this.bs5) container.classList.add('table-responsive');
+      const hint =
+        this.selectMode === 'Single'
+          ? resource('Lookup_Modal_Single_Select_Hint', 'Choose one record and click Select to continue')
+          : '';
+      if (hint) {
+        const label = document.createElement('span');
+        label.setAttribute('aria-label', hint);
+        label.setAttribute('tabindex', '0');
+        label.textContent = hint;
+        container.replaceChildren(label, table);
+        return;
       }
       container.replaceChildren(table);
     }
@@ -1255,6 +1257,7 @@
     }
 
     load(page = 1) {
+      this.initialLoadPending = false;
       if (!this.layout || this.pcfHost) return Promise.resolve();
       if (!this.layout.Base64SecureConfiguration) {
         this.showMessage('.view-error');
@@ -1626,7 +1629,7 @@
       // once so a saved modal cannot make the next toggle open and immediately close.
       if (tbody.__ppRowActionsBound) return;
       tbody.__ppRowActionsBound = true;
-      tbody.addEventListener('click', (event) => this.handleRowActionClick(event, tbody));
+      onClick(tbody, (event) => this.handleRowActionClick(event, tbody));
     }
 
     handleRowActionClick(event, tbody) {
@@ -1666,7 +1669,7 @@
       if (!action) return;
       if ((action.Type === ACTION.Details || action.Type === ACTION.Edit) && !link.classList.contains('launch-modal'))
         return;
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isDefaultPrevented?.()) return;
       event.preventDefault();
       this.runAction(action, record, link);
     }
@@ -2181,6 +2184,7 @@
       on(createModal, 'hidden.bs.modal', detachCreateListener);
       createButton.addEventListener('click', (event) => {
         event.preventDefault();
+        if (grid.config.InsertActionLink?.Enabled === false) return;
         const source = grid.formModalSource(createModal, {
           lookup: 'true',
           entityformid: container.getAttribute('data-lookup-reference_entityformid') ?? null, // NOSONAR: actual attributes exclude inherited dataset values
@@ -2954,15 +2958,23 @@
   });
 
   // ---- initialisation
+  function initialisePageGrids(root, { prepare = false } = {}) {
+    for (const element of root.querySelectorAll('.entity-grid')) {
+      if (element.closest('.entity-lookup, .entity-associate')) continue;
+      const grid = element.__ppEntityGrid;
+      if (grid) {
+        if (!prepare && grid.initialLoadPending) void grid.load(1);
+      } else if (!prepare || element.dataset.deferLoading !== 'true') {
+        new EntityGrid(element, { prepare });
+      }
+    }
+  }
+
   function initialise(root = document) {
     // Notes load before the grids: the notes POST precedes the subgrid POST.
     for (const notes of root.querySelectorAll('.entity-notes')) initNotes(notes);
     for (const documents of root.querySelectorAll('.sharepoint-grid')) initSharePoint(documents);
-    for (const element of root.querySelectorAll('.entity-grid')) {
-      if (element.__ppEntityGrid) continue;
-      if (element.closest('.entity-lookup, .entity-associate')) continue;
-      new EntityGrid(element);
-    }
+    initialisePageGrids(root);
     for (const lookup of root.querySelectorAll('.entity-lookup')) initLookup(lookup);
     for (const associate of root.querySelectorAll('.entity-associate')) initAssociate(associate);
   }
@@ -2970,9 +2982,12 @@
   globalThis.__portalSimulation.nativeGrid = { initialise, EntityGrid };
   const start = () => {
     const $ = jq();
-    if ($) $(() => initialise());
-    else initialise();
+    if (!$) return initialise();
+    // Authored ready handlers can tag the grid's table and subscribe before the first row request.
+    initialisePageGrids(document, { prepare: true });
+    $(() => initialise());
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', start, { capture: true, once: true });
   else start();
 })();
