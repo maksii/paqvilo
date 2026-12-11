@@ -157,6 +157,87 @@ test('a project with only a website export saves its files; a project with only 
   assert.deepEqual(errors, []);
 });
 
+// @test-kind contract: optional Quick setup choices remain reachable, trusted modules require selection, and malformed links recover
+test('Quick setup recovers from a malformed fragment and saves optional data choices explicitly', async (t) => {
+  const { directory, config, page, errors } = await setupFixture(t, 'paqvilo-quick-data-', '#%E0%A4%A');
+  await fs.mkdir(path.join(directory, 'data'));
+  await fs.writeFile(path.join(directory, 'data', 'pack.mjs'), 'export default {};\n');
+  await page.reload();
+  const create = page.locator('form[data-form=quick-create]');
+  const pack = create.locator('input[name=pack]');
+  await pack.waitFor();
+  assert.equal(await pack.isChecked(), false);
+  let discoveryReads = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/_setup/api/quick') discoveryReads++;
+  });
+  await create.getByRole('button', { name: 'Create project', exact: true }).click();
+  await page.locator('#quick-files.is-done').waitFor();
+  const read = async () => {
+    const written = YAML.parse(await fs.readFile(config, 'utf8'));
+    return written.sites[written.defaultSite].mirage;
+  };
+  assert.equal((await read()).dataPacks, undefined);
+  await page.getByRole('button', { name: 'Change data', exact: true }).click();
+  const data = page.locator('form[data-form=quick-data]');
+  await data.locator('input[name=pack]').check();
+  const all = page.getByRole('button', { name: 'All settings' });
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await all.click();
+  assert.equal(await all.getAttribute('aria-pressed'), 'false', 'declining to discard keeps the edited view');
+  assert.equal(await data.locator('input[name=pack]').isChecked(), true);
+  await data.getByRole('button', { name: 'Save', exact: true }).click();
+  await setupNotice(page, /^Saved\./);
+  assert.deepEqual((await read()).dataPacks, ['./data/pack.mjs']);
+  assert.equal(discoveryReads, 0, 'creation leaves the next step usable without a second discovery and repaint');
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: overlapping folder reads show the newest result and return keyboard focus to the opening control
+test('the folder picker ignores an older response and cannot use a stale folder after an error', async (t) => {
+  const { directory, page, errors } = await setupFixture(t, 'paqvilo-quick-folder-');
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await page.getByRole('button', { name: 'Change your exported files', exact: true }).click();
+  const chooser = page.locator('button[data-pick-folder=website]');
+  await chooser.click();
+  const dialog = page.getByRole('dialog');
+  const input = dialog.getByRole('textbox', { name: 'Folder' });
+  const use = dialog.getByRole('button', { name: 'Use this folder' });
+  await dialog.getByRole('button', { name: /exports/ }).waitFor();
+  let unblock, reached;
+  const gate = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  const first = new Promise((resolve) => {
+    reached = resolve;
+  });
+  ownedFixture(t).add(() => unblock());
+  await page.route('**/_setup/api/folders?*', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('path') !== 'older-folder') return route.continue();
+    reached();
+    await gate;
+    await route.fulfill({ json: { path: 'older-folder', files: [], folders: [] } }).catch(() => {});
+  });
+  await input.fill('older-folder');
+  await input.press('Enter');
+  await first;
+  assert.equal(await use.isDisabled(), true, 'a read in flight cannot select the previous directory');
+  const exportDir = path.join(directory, 'exports', 'site');
+  await input.fill(exportDir);
+  await input.press('Enter');
+  await dialog.getByRole('status').filter({ hasText: 'This folder is a Website export' }).waitFor();
+  unblock();
+  assert.equal(await input.inputValue(), exportDir);
+  await input.fill(path.join(directory, 'no-such-folder'));
+  await input.press('Enter');
+  await dialog.getByRole('status').filter({ hasText: 'Check the path and choose Open again' }).waitFor();
+  assert.equal(await use.isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await chooser.evaluate((button) => button === document.activeElement), true);
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind contract: a Setup repaint waits for the current stage link's click even when a previous release is pending
 test('a delayed Refresh release leaves the next pressed stage link in place', async (t) => {
   const { page } = await setupFixture(t, 'paqvilo-refresh-press-', '#overview');
@@ -196,7 +277,7 @@ test('a delayed Refresh release leaves the next pressed stage link in place', as
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     const gate = await page.evaluateHandle(() => {
-      const reads = new Set(['/_setup/api/quick', '/_setup/api/preview']);
+      const reads = new Set(['/_setup/api/status', '/_setup/api/preview']);
       const parse = Response.prototype.json;
       const channel = new MessageChannel();
       const handled = new Promise((resolve) => {

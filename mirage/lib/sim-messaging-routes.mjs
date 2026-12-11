@@ -2,7 +2,7 @@
 // (outbox.mjs), plus a CSRF-guarded purge of one bus entity. Credentials never leave: authvalue, connection strings, keys,
 // passwords and secrets are redacted wherever they appear (message bodies carry RemoteExecutionContext entities, which may
 // be a serviceendpoint row).
-import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE } from './message-bus.mjs';
+import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, localMessageBusDescriptor } from './message-bus.mjs';
 import { messagingOf } from './dataverse-webhooks.mjs';
 import { auditText } from './audit-log.mjs';
 
@@ -88,7 +88,7 @@ export function createMessagingRoutes({ api, csrf }) {
     try {
       if (area === 'outbox') return handleOutboxRequest(api, res, url, rest, method);
       const messaging = messagingOf(api.providers?.messaging ?? null);
-      if (method === 'GET' && !rest) return handleMessagesGet(api, res, url, messaging);
+      if (method === 'GET' && !rest) return await handleMessagesGet(api, res, url, messaging);
       if (method === 'DELETE' && rest) {
         const deletion = prepareMessageDeletion(req, res, rest, messaging, csrf);
         if (deletion.response) return deletion.response;
@@ -120,9 +120,15 @@ export function createMessagingRoutes({ api, csrf }) {
 }
 
 function handleOutboxRequest(api, res, url, rest, method) {
-  if (rest) return false;
   if (method !== 'GET') return fail(res, 405, 'MethodNotAllowed', 'The outbox is read-only.');
   const outbox = api.providers?.outbox ?? null;
+  if (rest) {
+    const id = decode(rest);
+    const entry = id && !rest.includes('/') ? outbox?.get?.(id) : null;
+    return entry
+      ? send(res, 200, entry)
+      : fail(res, 404, 'OutboxEntryNotFound', 'This outbox message is no longer retained.');
+  }
   if (!outbox) return send(res, 200, { configured: false, entries: [] });
   const query = (name) => url.searchParams.get(name) ?? undefined;
   return send(res, 200, {
@@ -131,31 +137,52 @@ function handleOutboxRequest(api, res, url, rest, method) {
       correlationId: query('correlationId'),
       channel: query('channel'),
       since: query('since'),
+      summary: query('summary') === '1',
     }),
   });
 }
 
-function handleMessagesGet(api, res, url, messaging) {
+async function handleMessagesGet(api, res, url, messaging) {
   if (!messaging) return send(res, 200, { configured: false, entities: [], endpoints: {} });
   const entity = url.searchParams.get('entity');
   const { bus } = messaging; // ponytail: inspects the default bus only; list per provider when buses holds more than one.
-  if (entity)
+  if (entity) {
+    if (typeof bus.peek !== 'function')
+      return fail(res, 501, 'MessagePeekUnavailable', 'The configured message bus does not provide a peek operation.');
     return send(res, 200, {
       entity,
-      messages: bus.peek(entity, { max: Math.min(Number(url.searchParams.get('max')) || 100, 1000) }),
+      messages: await bus.peek(entity, { max: Math.min(Number(url.searchParams.get('max')) || 100, 1000) }),
     });
-  const rows = api.store?.state?.tables?.[QUEUE_MESSAGE_TABLE] ?? [];
-  const names = new Set(
-    rows.map((row) =>
-      row.entity.endsWith(DEAD_LETTER_SUFFIX) ? row.entity.slice(0, -DEAD_LETTER_SUFFIX.length) : row.entity,
-    ),
+  }
+  const names = new Set();
+  const external = new Map();
+  const defaultId = bus.id ?? 'local';
+  for (const target of Object.values(messaging.endpoints ?? {})) {
+    const path = String(target),
+      slash = path.indexOf('/'),
+      provider = slash < 0 ? defaultId : path.slice(0, slash),
+      queue = path.slice(slash + 1);
+    const targetBus = Object.hasOwn(messaging.buses, provider) ? messaging.buses[provider] : null;
+    if (provider === defaultId || targetBus?.descriptor === localMessageBusDescriptor) names.add(queue);
+    else external.set(path, { entity: queue, provider, management: 'external', stats: null });
+  }
+  const snapshot = bus.statsByEntity?.(names);
+  for (const queue of snapshot?.keys() ?? localQueueNames(api)) names.add(queue);
+  const entities = [...names].sort(/* NOSONAR: preserve default string coercion */).map((name) => ({
+    entity: name,
+    stats: snapshot?.get(name) ?? (typeof bus.stats === 'function' ? bus.stats(name) : null),
+  }));
+  return send(res, 200, {
+    configured: true,
+    entities: entities.concat([...external.values()]),
+    endpoints: messaging.endpoints ?? {},
+  });
+}
+
+function localQueueNames(api) {
+  return (api.store?.state?.tables?.[QUEUE_MESSAGE_TABLE] ?? []).map((row) =>
+    row.entity.endsWith(DEAD_LETTER_SUFFIX) ? row.entity.slice(0, -DEAD_LETTER_SUFFIX.length) : row.entity,
   );
-  for (const target of Object.values(messaging.endpoints ?? {}))
-    names.add(String(target).slice(String(target).indexOf('/') + 1));
-  const entities = [...names]
-    .sort(/* NOSONAR: preserve default string coercion */)
-    .map((name) => ({ entity: name, stats: typeof bus.stats === 'function' ? bus.stats(name) : null }));
-  return send(res, 200, { configured: true, entities, endpoints: messaging.endpoints ?? {} });
 }
 
 function prepareMessageDeletion(req, res, rest, messaging, csrf) {

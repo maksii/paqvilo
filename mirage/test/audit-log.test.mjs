@@ -6,6 +6,27 @@ import { execFileSync } from 'node:child_process';
 import { redactSecrets } from '../lib/sim-messaging-routes.mjs';
 import { workerAnswer } from './support/worker-answer.mjs';
 
+test('multiple outcomes and time bounds filter the complete audit before paging and export', () => {
+  const audit = new AuditLog();
+  const statuses = [404, 403, 200, 500, 200, 200];
+  for (const [index, status] of statuses.entries()) {
+    const request = audit.begin({ kind: 'api', path: '/_api/test_rows' });
+    audit.byId(request.id).startedAt = new Date(Date.UTC(2026, 0, index + 1)).toISOString();
+    request.finish({ status });
+  }
+  const filters = new URLSearchParams({ outcome: 'error,denied', from: '2026-01-02T00:00:00Z', pageSize: '1' });
+  const latest = audit.list(filters);
+  assert.deepEqual([latest.total, latest.pageCount, latest.items[0].status], [2, 2, 500]);
+  filters.set('page', '2');
+  assert.equal(audit.list(filters).items[0].status, 403);
+  filters.set('to', '2026-01-03T00:00:00Z');
+  assert.deepEqual(
+    audit.export(filters).items.map((entry) => entry.status),
+    [403],
+  );
+  assert.throws(() => audit.list({ from: 'invalid' }), { code: 'InvalidAuditFilter', parameter: 'from' });
+});
+
 test('audit correlates nested calls, records outcomes, bounds retention and paginates detached entries', () => {
   const audit = new AuditLog({ limit: 3 });
   const request = audit.begin({

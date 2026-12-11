@@ -29,6 +29,9 @@
 }
 .lazy-detail summary {
   cursor: pointer;
+  min-height: 24px;
+  line-height: 1.4;
+  padding-block: 4px;
   font-size: 12px;
   color: var(--accent);
 }
@@ -102,7 +105,7 @@
 }
 .record-count {
   font-size: 11px;
-  color: var(--ui-t-8590a4, #8590a4);
+  color: var(--ui-muted);
 }
 .chip-list {
   display: flex;
@@ -267,6 +270,10 @@
   margin: 4px 0;
   padding-left: 20px;
 }
+.help-list li,
+.help-list code {
+  overflow-wrap: anywhere;
+}
 .help-list li {
   margin: 3px 0;
 }
@@ -327,12 +334,12 @@ tr.is-selected td {
   font-weight: 600;
 }
 .sim-steps .step-detail {
-  color: var(--ui-t-67758a, #67758a);
+  color: var(--ui-muted);
   font-size: 13px;
 }
 .badge.neutral {
-  background: var(--ui-c-eef1f8, #eef1f8);
-  color: var(--ui-t-60708d, #60708d);
+  background: var(--ui-neutral-bg);
+  color: var(--ui-neutral);
 }
 .ui-guide-details {
   margin: 8px 0;
@@ -460,7 +467,27 @@ label + .ui-field-info {
     margin-bottom: 6px;
   }
 }
+.sim-workspace .ui-data-table .ui-table thead th {
+  padding-block: 6px;
+}
+@media (max-width: 759px) {
+  .sim-workspace [data-panel='rules'] > .panel-heading {
+    margin-bottom: 6px;
+  }
+}
+
 /* The first block after the page chrome sits right under it (the chrome keeps the gap). */
 #content > .ui-page-chrome + :is(.section-gap, section, .panel, .grid-two, .ui-card, .ui-data-table) {
   margin-top: 0 !important;
+}
+
+.sim-workspace .ui-info.is-dismissed .ui-info-pop {
+  display: none;
+}
+.sim-workspace .ui-info-pop.is-above::before {
+  top: auto;
+  bottom: -8px;
+}
+.sim-workspace .ui-info-pop.is-scrollable {
+  overflow: auto;
 }

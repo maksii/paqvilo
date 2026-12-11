@@ -99,12 +99,12 @@ const HELP = {
   // ---- Monitor
   health: {
     intro:
-      'Is this runtime wired and up: a live map of every part it runs, whether each one answers and how much it did since start. It reads local state only, works with tracing off and changes nothing.',
+      'Check which local components are available, inspect their connections and open the activity behind each count.',
     steps: [
       'Read the status of each part: listening, ready, declared (configured, not started by Paqvilo), disabled, placeholder (answers 501), missing, error or planned.',
       'Select a counter to open the matching activity in Activity, or its failures to see only those.',
       'Select a part to see its facts and open the view that manages it.',
-      'Under Blocking, run preflight to see what your sources still need from this runtime.',
+      'Run preflight to see which requirements your sources still need.',
     ],
     doc: `${STACK}#scope-boundary`,
   },
@@ -120,7 +120,7 @@ const HELP = {
   },
   'health.blocking': {
     intro:
-      'Preflight checks what your sources need from this runtime and which needs block. It probes declared local services, so it runs only when you ask; Strict makes every unmet requirement in scope blocking.',
+      'Run preflight to check compatibility with your sources and probe configured local services. Enable the checkbox to treat every unmet requirement as blocking.',
     doc: `${CAPS}#preflight`,
   },
   'health.configuration': {
@@ -146,9 +146,8 @@ const HELP = {
     doc: `${TRACING}#reading-a-trace`,
     fields: {
       exportFormat:
-        'What Export filtered downloads for the current filters. Bundle: the activities, their request audit entries, log lines and findings, saved rendering evidence, the runtime revision and fingerprints, the filters and the time zone, as NDJSON documents. Bundle (OTLP): the same with the activities as OTLP. Activities NDJSON / JSON / OTLP: the activities alone. At most 200 activities.',
-      exportFormatActivities:
-        'What Export filtered downloads for the current filters: the activities as NDJSON (one per line), JSON or OTLP JSON. At most 200 activities.',
+        'Bundle includes up to 200 matching activities and their request audit entries, log lines, findings, rendering evidence and runtime details. Bundle (OTLP) represents the activities as OTLP. The other formats contain only activities.',
+      exportFormatActivities: 'Download up to 200 matching activities as NDJSON (one per line), JSON or OTLP JSON.',
     },
   },
   'activity.filters': {
@@ -423,7 +422,7 @@ const HELP = {
       'The outside services your organization uses and their local stand-ins: storage, the local message bus, the outbox, connections, secret references, local services you run yourself and service fixtures. Only names, counts and status are shown; secrets and connection strings never are.',
     steps: [
       'Check each provider is ready or declared as expected.',
-      'Probe declared local services with preflight (Health, Blocking).',
+      'Probe declared local services with preflight (Health, Preflight).',
       'Change providers in /_setup/ (Providers & services) and restart.',
     ],
     doc: STACK,
@@ -435,17 +434,13 @@ const HELP = {
   },
   'services.messaging': {
     intro:
-      'The local message bus: first in, first out per queue, a 60 second lock while a message is read, retries and dead-lettering. Service endpoints (contracts 2, 5 and 6) send to the queue mapped under providers.messaging.endpoints; an unmapped endpoint records SERVICE_ENDPOINT_UNMAPPED. Purging a queue cannot be undone.',
+      'The local message bus: first in, first out per queue, with a lock during delivery, retries and dead-lettering. Service endpoints send to their mapped queue. You can peek at local queues and dead letters without changing them. Purging a local queue cannot be undone. Use the provider’s tools for external queues.',
     doc: `${MESSAGING}#local-message-bus`,
   },
   'services.outbox': {
     intro:
       'Email, Teams and Outlook messages your flows and pages would send, captured here for inspection; the outbox never sends anything. Filter by correlation id, channel or time; only the newest entries are kept (1000 by default).',
     doc: `${MESSAGING}#outbox`,
-    fields: {
-      channel:
-        'Only entries captured for this channel: email, teams, outlook or portal-email. Any channel lists all of them.',
-    },
   },
   'services.connectors': {
     intro:
@@ -501,7 +496,7 @@ const HELP = {
   },
   'flows.waits': {
     intro:
-      'Runs paused on an approval, a delay or a webhook. An approval offers its response options (Approve or Reject, or its custom responses), its assignees and who has responded; answering it with one option resumes the run (202). A delay or webhook wait takes outputs JSON. Overdue compares each timeout with the runtime clock.',
+      'Runs paused on an approval, delay or webhook. An approval shows its response options, assignees and responses. A run waiting for everyone stays paused until all required replies are recorded. A delay or webhook accepts a JSON object as its output. A wait becomes overdue when it passes its deadline on the runtime clock.',
     example: '{ "outcome": "Approve", "responder": "reviewer@example.test", "comments": "Looks right" }',
     doc: `${SIM}#flow-runs-and-waits`,
     fields: {

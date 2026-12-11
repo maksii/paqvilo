@@ -3559,6 +3559,7 @@ export async function createSimulator(options) {
       modelDriven: modelDrivenSettingsValue.enabled === false ? null : `${appsOrigin}/main.aspx`,
       canvas:
         organizationHost.canvas.enabled && organizationHost.canvasApps().length ? `${appsOrigin}/_apps/canvas/` : null,
+      codeApps: `${appsOrigin}/_apps/code/`,
       powerPages: '/',
       dataverseApi: dataverse?.origin ?? null,
       // The token authority that mirage/docs/dataverse-api.md tells clients to read (mirage status prints it).

@@ -1,28 +1,59 @@
-// The shell's sidebar and top-bar menus, shared by the administration (/_sim/) and the Canvas pages. A classic script:
-// every selector is optional, so it is safe on a page without a sidebar or a top bar.
+// In the Simulator and Canvas shells the sidebar and action disclosures collapse at phone widths.
 (() => {
-  const $ = (selector) => document.querySelector(selector);
-  // Below 760 px the sidebar collapses behind Menu (shell.css); choosing a view closes it again.
-  const setNavOpen = (open) => {
-    $('.sidebar')?.classList.toggle('is-open', open);
-    $('#nav-toggle')?.setAttribute('aria-expanded', String(open));
+  const sidebar = document.querySelector('.sidebar');
+  const topbar = document.querySelector('.topbar');
+  const navToggle = document.getElementById('nav-toggle');
+  const topToggle = document.getElementById('top-more');
+  const menus = [
+    { panel: sidebar, toggle: navToggle },
+    { panel: topbar, toggle: topToggle },
+  ].filter(({ panel, toggle }) => panel && toggle);
+  const isOpen = ({ panel, toggle }) => toggle.offsetWidth > 0 && panel.classList.contains('is-open');
+  const setOpen = ({ panel, toggle }, open) => {
+    panel.classList.toggle('is-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
   };
-  $('#nav-toggle')?.addEventListener('click', () => setNavOpen(!$('.sidebar')?.classList.contains('is-open')));
-  globalThis.addEventListener('hashchange', () => setNavOpen(false));
-  // Below 760 px the top bar's apps and actions are one menu; a choice or a click elsewhere closes it.
-  const setTopMenu = (open) => {
-    $('.topbar')?.classList.toggle('is-open', open);
-    $('#top-more')?.setAttribute('aria-expanded', String(open));
-  };
-  $('#top-more')?.addEventListener('click', () => setTopMenu(!$('.topbar')?.classList.contains('is-open')));
+
+  for (const menu of menus) {
+    menu.toggle.addEventListener('click', () => {
+      const open = !isOpen(menu);
+      for (const item of menus) setOpen(item, item === menu && open);
+    });
+  }
+  globalThis.addEventListener('hashchange', () => {
+    for (const menu of menus) setOpen(menu, false);
+  });
+  document.addEventListener('focusin', (event) => {
+    for (const menu of menus) {
+      if (isOpen(menu) && !menu.panel.contains(event.target)) setOpen(menu, false);
+    }
+  });
   document.addEventListener('click', (event) => {
-    if (!event.target.closest?.('#top-more') && ($('.topbar')?.classList.contains('is-open') ?? false))
-      setTopMenu(false);
+    for (const menu of menus) {
+      if (!isOpen(menu)) continue;
+      if (!menu.panel.contains(event.target)) setOpen(menu, false);
+      else if (event.target.closest?.('#top-actions a, #top-actions button, #navigation a')) {
+        const selectedView = event.target.closest('#navigation a');
+        const heading = document.getElementById('view-title');
+        setOpen(menu, false);
+        if (selectedView?.hash === location.hash && heading) heading.focus();
+        else menu.toggle.focus({ preventScroll: true });
+      }
+    }
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && $('.topbar')?.classList.contains('is-open')) {
-      setTopMenu(false);
-      $('#top-more')?.focus();
-    }
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    const menu = menus.find((item) => isOpen(item));
+    if (!menu) return;
+    event.preventDefault();
+    setOpen(menu, false);
+    menu.toggle.focus({ preventScroll: true });
+  });
+  document.querySelector('.sim-workspace .skip-link')?.addEventListener('click', (event) => {
+    const main = document.getElementById('main');
+    if (!main) return;
+    event.preventDefault();
+    main.focus();
+    main.scrollIntoView({ block: 'start' });
   });
 })();

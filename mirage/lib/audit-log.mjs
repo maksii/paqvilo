@@ -375,7 +375,12 @@ export class AuditLog {
     const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
     const kind = get('kind'),
       provider = get('provider'),
-      outcome = get('outcome'),
+      outcomes = new Set(
+        String(get('outcome') ?? '')
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean),
+      ),
       status = get('status'),
       method = String(get('method') ?? '')
         .trim()
@@ -430,10 +435,22 @@ export class AuditLog {
       });
     const afterSequence = sequenceBound('afterSequence'),
       throughSequence = sequenceBound('throughSequence');
+    const timeBound = (key) => {
+      const value = get(key);
+      if (!value) return null;
+      const timestamp = Date.parse(value);
+      if (!Number.isFinite(timestamp))
+        throw Object.assign(new RangeError(`${key} must be a valid date and time.`), {
+          status: 400,
+          code: 'InvalidAuditFilter',
+          parameter: key,
+        });
+      return new Date(timestamp).toISOString();
+    };
     const filter = {
       kind,
       provider,
-      outcome,
+      outcomes,
       status,
       method,
       correlationId,
@@ -443,6 +460,8 @@ export class AuditLog {
       contactId,
       afterSequence,
       throughSequence,
+      from: timeBound('from'),
+      to: timeBound('to'),
       pathFilter,
       entities,
       search,
@@ -501,7 +520,7 @@ function matchesAuditEntry(entry, filter) {
   const {
     kind,
     provider,
-    outcome,
+    outcomes,
     status,
     method,
     correlationId,
@@ -511,6 +530,8 @@ function matchesAuditEntry(entry, filter) {
     contactId,
     afterSequence,
     throughSequence,
+    from,
+    to,
     pathFilter,
     entities,
     search,
@@ -518,7 +539,7 @@ function matchesAuditEntry(entry, filter) {
   return (
     (!kind || entry.kind === kind) &&
     (!provider || entry.provider === provider) &&
-    (!outcome || entry.outcome === outcome) &&
+    (!outcomes.size || outcomes.has(entry.outcome)) &&
     statusMatches(entry.status, status) &&
     (!method || entry.method === method) &&
     (!correlationId || entry.correlationId === correlationId) &&
@@ -531,6 +552,8 @@ function matchesAuditEntry(entry, filter) {
         .toLowerCase() === contactId) &&
     (afterSequence === null || entry.sequence > afterSequence) &&
     (throughSequence === null || entry.sequence <= throughSequence) &&
+    (!from || entry.startedAt >= from) &&
+    (!to || entry.startedAt <= to) &&
     (!pathFilter || entry.path.toLowerCase().includes(pathFilter)) &&
     (!entities || entities.has(String(entry.entity ?? '').toLowerCase())) &&
     (!search || JSON.stringify(entry).toLowerCase().includes(search))

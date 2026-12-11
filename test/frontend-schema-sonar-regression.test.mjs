@@ -224,7 +224,17 @@ test('the declared panel diff state accepts pending requests and the closed null
 test('folder response becomes the picker data and website selection retains its custom-folder path', async () => {
   const elements = new Map();
   const element = (selector) => {
-    if (!elements.has(selector)) elements.set(selector, { close() {}, className: '', textContent: '', value: '' });
+    if (!elements.has(selector))
+      elements.set(selector, {
+        close() {},
+        contains: () => false,
+        setAttribute() {},
+        removeAttribute() {},
+        replaceChildren() {},
+        className: '',
+        textContent: '',
+        value: '',
+      });
     return elements.get(selector);
   };
   const data = {
@@ -237,13 +247,17 @@ test('folder response becomes the picker data and website selection retains its 
   };
   const picker = { kind: 'website', data: null };
   const PICK = { website: { noun: 'website export' } };
-  const open = await privateFunction('lense/setup/app.mjs', 'openFolder', {
+  const setupApp = 'lense/setup/app.mjs';
+  const folderHint = await privateFunction(setupApp, 'folderHint', { kindText: () => 'Website export' });
+  const open = await privateFunction(setupApp, 'openFolder', {
     $: element,
     picker,
     PICK,
+    document: { activeElement: null },
+    AbortController,
     URLSearchParams,
     request: async () => data,
-    kindText: () => 'Website export',
+    folderHint,
     esc: String,
     // No control is pressed: the list is written at once.
     released: async () => {},
@@ -259,13 +273,13 @@ test('folder response becomes the picker data and website selection retains its 
     querySelector: element,
     classList: { add: () => (changed = true) },
   };
-  const use = await privateFunction('lense/setup/app.mjs', 'useFolder', {
+  const use = await privateFunction(setupApp, 'useFolder', {
     $: element,
     picker,
     PICK,
     document: {},
     quickUi: { normalPath: (value) => value },
-    confirm: () => assert.fail('matching website needs no confirmation'),
+    ask: () => assert.fail('matching website needs no confirmation'),
     esc: String,
   });
   use();

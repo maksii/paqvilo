@@ -148,6 +148,8 @@ function localMessageState(row, locked, now) {
   if (row.visibleat > now) return 'scheduled';
   return 'active';
 }
+const emptyMessageStats = () => ({ active: 0, locked: 0, scheduled: 0, deadLettered: 0 });
+const countMessage = (row, at) => localMessageState(row, row.locktoken != null && row.lockeduntil > at, at);
 function emulatorMessageState(entity, lockToken) {
   if (entity.endsWith(DEAD_LETTER_SUFFIX)) return 'deadLettered';
   if (lockToken) return 'locked';
@@ -356,10 +358,21 @@ export function createLocalMessageBus({
     stats(entity) {
       entityName(entity);
       const at = now(),
-        counts = { active: 0, locked: 0, scheduled: 0, deadLettered: 0 };
+        counts = emptyMessageStats();
       for (const row of rowsOf())
-        if (row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) counts[view(row, at).state] += 1;
+        if (row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) counts[countMessage(row, at)] += 1;
       return counts;
+    },
+    statsByEntity(knownNames = []) {
+      const at = now();
+      const queues = new Map([...knownNames].map((entity) => [entity, emptyMessageStats()]));
+      for (const row of rowsOf()) {
+        const state = countMessage(row, at);
+        const entity = state === 'deadLettered' ? row.entity.slice(0, -DEAD_LETTER_SUFFIX.length) : row.entity;
+        if (!queues.has(entity)) queues.set(entity, emptyMessageStats());
+        queues.get(entity)[state] += 1;
+      }
+      return queues;
     },
   };
   return bus;

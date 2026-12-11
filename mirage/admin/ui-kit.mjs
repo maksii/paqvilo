@@ -123,7 +123,7 @@ export function table({
     return `<tr${rowAttributes}>${cells}</tr>${afterRow?.(item) ?? ''}`;
   };
   return (
-    `${tools}<div class="ui-table-wrap"><table class="ui-table" data-table="${e(key)}">${captionHtml}` +
+    `${tools}<div class="ui-table-wrap" data-scroll-table="${e(key)}" data-scroll-label="${e(caption ?? key)}"><table class="ui-table" data-table="${e(key)}">${captionHtml}` +
     `<thead><tr>${columns.map(headCell).join('')}</tr></thead>` +
     `<tbody>${rows.map(bodyRow).join('')}</tbody></table></div>`
   );

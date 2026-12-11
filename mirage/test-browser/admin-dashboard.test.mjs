@@ -204,6 +204,13 @@ test('the dashboard lands first, renders every node, opens a node drawer, runs p
   const requests = page.locator('.dm-kpi[data-kpi="requests"] .dm-kpi-value');
   assert.equal(await requests.innerText(), '3');
 
+  // At desktop size only one group can expand, so member lists cannot overlap one another.
+  const groups = page.locator('.dm-group > summary');
+  await groups.first().click();
+  await groups.last().click();
+  assert.equal(await page.locator('.dm-group[open]').count(), 1);
+  await groups.last().click();
+
   // A node opens its drawer (click, then Escape closes it and returns focus; Enter reopens).
   await page.locator('[data-node="host:portal"]').click();
   const drawer = page.locator('#dashboard-node-detail .ui-drawer');
@@ -224,13 +231,15 @@ test('the dashboard lands first, renders every node, opens a node drawer, runs p
   await drawer.waitFor({ state: 'detached' });
 
   // Preflight runs on demand through GET /preflight and renders a kit table.
-  await page.getByLabel(/Requirements/).fill('table:* cloud-flow:*');
-  await page.getByLabel(/Strict/).check();
+  await page.getByRole('textbox', { name: 'Requirement IDs or patterns (optional)' }).fill('table:* cloud-flow:*');
+  await page.getByRole('checkbox', { name: 'Treat all unmet requirements as blocking' }).check();
   await page.getByRole('button', { name: 'Run preflight', exact: true }).click();
   const results = page.locator('table[data-table="dashboard-preflight"] tbody tr');
   await results.nth(1).waitFor();
   assert.equal(await results.count(), 2);
   await page.getByText('2 requirements · 1 blocking (strict).', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'dashboard-preflight-summary');
+  await page.getByText('Scope: table:*, cloud-flow:*', { exact: true }).waitFor();
   assert.ok(
     calls.some((call) => call === '/__sim/api/preflight?requires=table%3A*&requires=cloud-flow%3A*&strict=true'),
   );
@@ -275,8 +284,14 @@ test('the dashboard lands first, renders every node, opens a node drawer, runs p
     'a focused node keeps focus across a poll',
   );
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+      `${width} px fits`,
+    );
+  }
   assert.deepEqual(errors, []);
 });
 
@@ -369,5 +384,97 @@ test('a host answering 404 for the dashboard hides Health and lands on Home', as
   await page.getByRole('heading', { name: 'Home', exact: true }).waitFor();
   assert.equal(await page.locator('#navigation').getByRole('link', { name: 'Health', exact: true }).count(), 0);
   await page.getByRole('link', { name: 'Data records', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('idle Health polls preserve focused component nodes and a failed refresh marks the last snapshot', async (t) => {
+  let failed = false;
+  const { origin } = await host(t, {
+    dashboard: (res) =>
+      failed
+        ? res.writeHead(502).end(JSON.stringify({ error: 'Fixture could not read runtime health.' }))
+        : res.end(JSON.stringify(payload(7))),
+  });
+  const { page, errors } = await open(t, origin, { clock: true });
+  const node = page.locator('[data-node="host:portal"]');
+  await node.waitFor();
+  const poll = async () => {
+    const now = await page.evaluate(() => Date.now());
+    const answered = page.waitForResponse((r) => r.url().endsWith('/__sim/api/dashboard'));
+    await page.clock.fastForward(5000);
+    await answered;
+    if (!failed) {
+      const updated = await page.evaluate((time) => 'Updated at ' + new Date(time + 5000).toLocaleTimeString(), now);
+      await page.getByText(updated, { exact: true }).waitFor();
+    }
+  };
+
+  // The first repeat establishes the unchanged comparison. Further refreshes only update the checked time.
+  await poll();
+  await node.focus();
+  await node.evaluate((item) => item.setAttribute('data-browser-test', 'same-dom-instance'));
+  await poll();
+  assert.equal(await node.getAttribute('data-browser-test'), 'same-dom-instance');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.node), 'host:portal');
+
+  failed = true;
+  await poll();
+  await page.getByText(/Could not refresh Health.*Fixture could not read runtime health/).waitFor();
+  await page.getByText('Showing last available snapshot', { exact: true }).waitFor();
+  assert.equal(await page.locator('.dm-kpi[data-kpi="requests"] .dm-kpi-value').innerText(), '7');
+  failed = false;
+  await page.getByRole('button', { name: 'Refresh now', exact: true }).click();
+  await page.getByText('Showing last available snapshot', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'dashboard-refresh');
+  assert.deepEqual(errors, []);
+});
+
+test('the phone shell keeps the view URL, accessible menus, and readable help', async (t) => {
+  const { origin } = await host(t, { dashboard: (res) => res.end(JSON.stringify(payload(7))) });
+  const { page, errors } = await open(t, origin);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.locator('.dm-hero').waitFor();
+  // Use an explicit deep link so a skip action replacing the hash would lose the current route.
+  await page.evaluate(() => {
+    location.hash = 'health';
+  });
+  await page.waitForURL('**/#health');
+  const skip = page.getByRole('link', { name: 'Skip to workspace' });
+  await skip.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(new URL(page.url()).hash, '#health');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'main');
+  const nav = page.getByRole('button', { name: 'Menu' });
+  await nav.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => !!document.activeElement?.closest('#navigation')), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await nav.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'nav-toggle');
+
+  const actions = page.getByRole('button', { name: 'Apps & actions' });
+  await actions.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => !!document.activeElement?.closest('#top-actions')), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await actions.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'top-more');
+
+  const help = page.locator('#breadcrumb-help .ui-info-button');
+  await help.focus();
+  const popup = page.locator('#breadcrumb-help .ui-info-pop');
+  await popup.waitFor();
+  assert.equal(
+    await popup.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+    }),
+    true,
+  );
+  await page.keyboard.press('Escape');
+  await popup.waitFor({ state: 'hidden' });
+  assert.equal(await help.evaluate((button) => button === document.activeElement), true);
   assert.deepEqual(errors, []);
 });
