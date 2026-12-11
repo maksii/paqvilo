@@ -17,6 +17,9 @@
   align-items: center;
   column-gap: 4px;
 }
+.ui-activity-fields > div[hidden] {
+  display: none;
+}
 .ui-activity-fields > div > :not(label, .ui-info) {
   grid-column: 1 / -1;
 }
@@ -50,18 +53,8 @@
   border-top: 1px solid var(--ui-line);
 }
 .ui-chip.is-dimmed {
-  opacity: 0.6;
+  color: var(--ui-muted);
   border-style: dashed;
-}
-.ui-activity-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.ui-activity-actions .ui-help {
-  margin: 0;
-  font-size: 13px;
 }
 .ui-activity-note {
   margin: 4px 0;
@@ -198,6 +191,10 @@
   border-radius: var(--ui-radius);
   background: var(--ui-surface);
 }
+#activity-span-drawer,
+#activity-detail-title {
+  scroll-margin-top: 10px;
+}
 .ui-activity-detail > .ui-drawer-head h3 {
   overflow-wrap: anywhere;
 }
@@ -271,6 +268,10 @@
 .ui-finding-group > summary code {
   overflow-wrap: anywhere;
 }
+.ui-finding-group > summary {
+  min-height: 24px;
+  cursor: pointer;
+}
 .ui-finding-first {
   color: var(--ui-muted);
   font-size: 13px;
@@ -321,11 +322,6 @@
 .ui-activity-tabstrip .ui-tab {
   font-size: 13px;
 }
-.ui-activity-actions select {
-  max-width: 8em;
-  padding-top: 3px;
-  padding-bottom: 3px;
-}
 .ui-trace-main .ui-table[data-table^='activity-'] thead th {
   padding-top: 6px;
   padding-bottom: 6px;
@@ -340,51 +336,120 @@
   color: var(--ui-muted);
   font-size: 13px;
 }
-
-/* Phone width (first row in the top quarter): the tabs become one select, the actions keep one row with
-   symbols instead of words, and the Live status shows only while it says something. */
-.ui-narrow,
-.ui-activity-tabselect {
+.ui-activity-metric {
   display: none;
 }
-@media (max-width: 700px) {
-  .ui-wide,
+
+.ui-activity-tabselect,
+.ui-activity-live-status:empty {
+  display: none;
+}
+.ui-activity-live-status {
+  margin: 2px 0 6px;
+}
+.ui-activity-tools {
+  max-width: 100%;
+}
+.ui-page-actions:has(.ui-activity-tools[open]) {
+  align-items: start;
+}
+.ui-activity-tools > summary {
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+.ui-activity-tools > summary::after {
+  content: ' ▾';
+}
+.ui-activity-tools[open] > summary {
+  border-color: var(--ui-accent);
+}
+.ui-activity-tools-body {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  width: min(260px, calc(100vw - 36px));
+  margin-top: 4px;
+  padding: 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius);
+  background: var(--ui-surface);
+}
+.ui-activity-tools-body > :is(.ui-toolbar, select, a) {
+  grid-column: 1 / -1;
+}
+.ui-activity-tools-body > .ui-toolbar {
+  margin: 0;
+}
+.ui-activity-tools-body > label {
+  font-weight: 600;
+}
+.ui-activity-tools-body > a {
+  justify-self: start;
+}
+.ui-compare :is(.ui-tree-head, .ui-tree-label, .ui-tree-facts) {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-activity-settings] .ui-check > input {
+  width: 24px;
+  height: 24px;
+  margin: 2px 0;
+  accent-color: var(--ui-accent);
+}
+.ui-table[data-table='activity-pages'] td a {
+  min-height: 24px;
+}
+.ui-activity-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--ui-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ui-activity-pick > input {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  accent-color: var(--ui-accent);
+}
+.ui-activity-live-status,
+.ui-table[data-table^='activity-'] td {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .ui-page-actions:has(.ui-activity-tabstrip) {
+    position: relative;
+    gap: 0 6px;
+  }
   .ui-activity-tabstrip {
     display: none;
   }
-  .ui-narrow {
-    display: inline;
-  }
   .ui-activity-tabselect {
     display: block;
-    flex: 1 1 6em;
+    flex: 1 1 100px;
     min-width: 0;
-    height: 32px;
-    padding: 4px 8px;
-    border: 1px solid var(--ui-line);
-    border-radius: 8px;
-    background: var(--ui-surface);
-    color: var(--ui-ink);
-    font: inherit;
-    font-size: 13px;
   }
-  .ui-activity-actions {
-    flex-wrap: nowrap;
+  .ui-page-actions:has(.ui-activity-tabstrip) > :is(.ui-button, .ui-activity-tabselect),
+  .ui-activity-tools > summary {
+    min-height: 28px;
+    padding-block: 4px;
   }
-  /* Narrower symbol buttons leave the tab select room for its longest tab name. */
-  .ui-activity-actions .ui-button.ui-small {
-    padding-inline: 7px;
+  .ui-activity-tools[open] {
+    flex: 0 0 100%;
+    min-width: 0;
   }
-  .ui-activity-actions .ui-help:empty,
-  .ui-activity-actions .ui-info {
-    display: none;
+  .ui-activity-tools-body :is(button, select, a) {
+    min-height: 32px;
   }
-  /* One row: the tab select, Live, Refresh, Export, Settings and Filters (the export keeps its chosen format). */
-  .ui-page-actions:has(.ui-activity-tabstrip) {
-    flex-wrap: nowrap;
-    gap: 6px;
-  }
-  .ui-activity-actions select {
+  .ui-table[data-table='activity-list'] .ui-trace-extra {
     display: none;
   }
 }
@@ -451,19 +516,98 @@
   font: inherit;
   font-size: 13px;
 }
-@media (max-width: 700px) {
-  .ui-page-actions:has(.ui-activity-tabstrip) {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
+
+@media (max-width: 900px) {
   .ui-activity-search {
-    order: 1;
-    flex: 1 0 100%;
+    flex: 1 1 calc(100% - 12.25rem);
+    min-width: 6em;
     width: auto;
-    height: 26px;
+    height: 30px;
   }
   .ui-page-chrome:has(.ui-activity-tabstrip) {
-    margin-bottom: 2px;
+    margin-bottom: 0;
+  }
+}
+@media (max-width: 450px) {
+  .ui-trace-main .ui-table[data-table^='activity-'] thead th {
+    padding-block: 0;
+    vertical-align: middle;
+  }
+  .ui-trace-main .ui-table[data-table^='activity-'] .ui-sort {
+    min-height: 24px;
+  }
+  .ui-table[data-table='activity-list'],
+  .ui-table[data-table='activity-list'] > :is(thead, tbody) {
+    display: block;
+    width: 100%;
+  }
+  .ui-table[data-table='activity-list'] tr {
+    display: grid;
+    grid-template-columns: minmax(6.5em, auto) 1fr;
+    align-items: start;
+  }
+  .ui-table[data-table='activity-list'] thead tr {
+    grid-template-columns: auto auto 1fr;
+  }
+  .ui-table[data-table='activity-list'] tbody tr + tr {
+    border-top: 1px solid var(--ui-line);
+  }
+  .ui-table[data-table='activity-list'] td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+  .ui-table[data-table='activity-list'] :is(th, td):nth-child(-n + 2) {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .ui-table[data-table='activity-list'] td:nth-child(3) {
+    border-bottom: 0;
+    padding-top: 4px;
+  }
+
+  .ui-table:is([data-table='activity-reads'], [data-table='activity-rendered']) {
+    table-layout: fixed;
+    width: 100%;
+  }
+  .ui-table:is([data-table='activity-reads'], [data-table='activity-rendered']) :is(th, td) {
+    padding-inline: 4px;
+  }
+  .ui-table[data-table='activity-reads'] th:first-child {
+    width: 34%;
+  }
+  .ui-table[data-table='activity-rendered'] th:nth-child(-n + 2) {
+    width: 29%;
+  }
+  .ui-table[data-table='activity-breakdown'],
+  .ui-table[data-table='activity-breakdown'] > :is(thead, tbody) {
+    display: block;
+    width: 100%;
+  }
+  .ui-table[data-table='activity-breakdown'] thead tr {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .ui-table[data-table='activity-breakdown'] tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-bottom: 1px solid var(--ui-line);
+  }
+  .ui-table[data-table='activity-breakdown'] tbody td {
+    padding: 4px 8px;
+    border: 0;
+  }
+  .ui-table[data-table='activity-breakdown'] tbody td:first-child {
+    grid-column: 1 / -1;
+  }
+  .ui-table[data-table='activity-breakdown'] tbody .ui-actions {
+    position: static;
+    min-width: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .ui-activity-metric {
+    display: block;
+    color: var(--ui-muted);
+    font-size: 11px;
   }
 }
 /* Compare with its own (i) right after it, as one control. */

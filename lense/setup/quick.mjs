@@ -35,18 +35,10 @@ const LEVELS = Object.freeze({
 });
 // Findings in plain words and the step that fixes them; other findings link to All settings.
 const PLAIN = Object.freeze({
-  'missing-source': ['The website export folder was not found.', 'files'],
-  'source-layout': ['The chosen folder does not hold a website export.', 'files'],
-  'missing-solution': ['A Solution folder was not found.', 'files'],
-  'missing-project': ['A linked project file was not found.', null],
-  'missing-pack': ['The sample data module was not found.', 'data'],
-  'duplicate-port': ['Two targets use the same port; change one in All settings.', null],
-  'placeholder-origin': [
-    'The live site address is still the example placeholder. Only live previews (Lense) use it.',
-    null,
-  ],
-  'no-sites': ['Nothing is configured to run yet.', 'kind'],
-  'missing-config': ['There is no project configuration yet.', 'kind'],
+  'missing-source': 'files',
+  'source-layout': 'files',
+  'missing-solution': 'files',
+  'missing-pack': 'data',
 });
 const LOCAL = 'http://127.0.0.1:';
 export function stripTrailingCharacter(text, character) {
@@ -91,6 +83,11 @@ const partsOf = (kind, settings) => ({
 });
 // A website runs without a Solution, and its apps are on until they are turned off: only apps alone need one.
 export const needsSolutions = (parts) => !parts.website && (parts.modelDriven || parts.canvas);
+const filesReady = (target) =>
+  Boolean(target) &&
+  (!target.parts.website || Boolean(target.sourceStatus?.format)) &&
+  target.solutions.every((item) => item.exists) &&
+  (!needsSolutions(target.parts) || target.solutionRoots.length > 0);
 
 /** The values Quick setup shows for one target: a catalogue site, or the project file of a standalone project. */
 export function targetOf(state, siteId) {
@@ -148,15 +145,10 @@ export function targetOf(state, siteId) {
 /** Quick steps with their state: done, current (the first open one) or todo. */
 export function quickSteps(state, target, session) {
   const created = state.layers?.shared?.exists === true;
-  const filesReady =
-    Boolean(target) &&
-    (!target.parts.website || Boolean(target.sourceStatus?.format)) &&
-    target.solutions.every((item) => item.exists) &&
-    (!needsSolutions(target.parts) || target.solutionRoots.length > 0);
   const running = Boolean(session?.ready) || state.runtime?.product === 'Lense';
   const steps = [
     { id: 'kind', title: created ? 'What you want to run' : 'Create your project', done: created && Boolean(target) },
-    { id: 'files', title: 'Your exported files', done: created && filesReady },
+    { id: 'files', title: 'Your exported files', done: created && filesReady(target) },
     {
       id: 'data',
       title: 'Data',
@@ -201,7 +193,7 @@ export function quickView(ctx) {
     .join('');
   const picker =
     sites.length > 1
-      ? `<label class="quick-target">Target <select id="quick-site" class="compact-select">${siteOptions}</select></label>`
+      ? `<label class="quick-target">Project <select id="quick-site" class="compact-select">${siteOptions}</select></label>`
       : '';
   const body = {
     kind: () => kindStep(ctx, created),
@@ -210,8 +202,13 @@ export function quickView(ctx) {
     run: () => runStep(ctx),
     check: () => checkStep(ctx),
   };
-  const head = `<div class="quick-head"><div><h2>Set up and run your project</h2><p class="muted">Paqvilo runs a copy of your Power Platform project on this computer, from files you exported. It never changes your live environment. Each answer below is saved straight away, and you can change it later.</p></div>${picker}</div>`;
+  const head = `<div class="quick-head"><div><h2>Set up and run your project</h2><p>Choose what to run, point to your exports, and start a local preview.</p></div>${picker}</div>`;
   if (!quick && created) return `${head}<p class="muted">Looking for your project files…</p>`;
+  const invalid = state.findings?.find((item) => item.code === 'configuration');
+  if (invalid)
+    return `${head}<div class="quick-error"><p>${esc(invalid.message)}</p><a href="#advanced" data-quick-all>Open the settings file</a></div>`;
+  if (created && !target)
+    return `${head}<p>The settings file has no projects yet. <a href="#portals" data-quick-all>Add a project in All settings</a>.</p>`;
   return `${head}<ol class="quick-steps">${steps
     .map((step, index) => {
       const open =
@@ -219,19 +216,18 @@ export function quickView(ctx) {
       const summary = summaryOf(ctx, step);
       const locked = !created && step.id !== 'kind';
       const change =
-        step.done && !open && ['kind', 'files', 'data'].includes(step.id)
+        target && (step.done || step.optional) && !open && ['kind', 'files', 'data'].includes(step.id)
           ? `<button type="button" class="button quiet small" data-quick-edit="${step.id}" aria-label="Change ${esc(step.title.toLowerCase())}">Change</button>`
           : '';
       let stateText = 'to do';
       if (step.done) stateText = 'done';
       else if (step.status === 'current') stateText = 'next step';
       const summaryHtml =
-        summary && !(open && ['kind', 'files', 'data'].includes(step.id))
+        summary && (!open || (step.id === 'run' && !session?.ready && !locked))
           ? `<p class="quick-summary">${summary}</p>`
           : '';
       let bodyHtml = '';
       if (open && !locked) bodyHtml = `<div class="quick-step-body">${body[step.id]()}</div>`;
-      else if (locked) bodyHtml = '<p class="quick-locked muted small">Available after you create the project.</p>';
       return (
         `<li class="quick-step is-${step.status}${locked ? ' is-locked' : ''}" id="quick-${step.id}"><div class="quick-step-head"><span class="quick-num" aria-hidden="true">${step.done ? '✓' : index + 1}</span>` +
         `<div class="quick-title"><h3>${esc(step.title)}${step.optional ? ' <span class="muted small">(optional)</span>' : ''}</h3>${summaryHtml}</div>` +
@@ -292,10 +288,6 @@ function summaryOf({ state, esc, target, session, operation, checking, presets =
   if (step.id === 'files') return fileSummary(target, esc);
   if (step.id === 'data') return dataSummary(target, presets, esc);
   if (step.id === 'run') return runSummary({ state, esc, session, operation, checking });
-  if (step.id === 'check') {
-    if ((state.findings ?? []).length) return `${plural(state.findings.length, 'thing')} to fix`;
-    return session?.ready ? 'Running' : 'Setup looks complete';
-  }
   return '';
 }
 
@@ -359,18 +351,19 @@ function kindStep({ state, esc, target, quick }, created) {
     .split(/[\\/]/)
     .findLast(Boolean);
   const seenText = seen.length
-    ? `In this project folder we found ${esc(seen.join(', '))}. We ticked what they contain and will use those folders; you can check or change them in step 2.`
-    : 'No exported files were found in this project folder yet. Choose what you want to run; in the next step you point to your exported files.';
+    ? `In this project folder we found ${esc(seen.join(', '))}. Check or change the selected folders in the next step.`
+    : 'This folder has no detected exports. Choose what you want to run, then browse to your exports in the next step.';
   return (
     `<form data-form="quick-create" class="quick-form"><p>${seenText}</p>` +
     partsFieldset(esc, parts, foundText(found)) +
     websitesFieldset(esc, found.portals) +
-    String.raw`<label class="quick-field">Project name <span class="muted small">The name of this setup in its settings file and in the simulator. Keep the suggestion if unsure: letters, numbers, - and _.</span><input name="name" value="${esc(slugName(folder))}" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*"></label>` +
+    packFieldset(esc, found.packs) +
+    String.raw`<label class="quick-field">Project name<input name="name" value="${esc(slugName(folder))}" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" aria-describedby="quick-name-help"></label><p class="field-hint" id="quick-name-help">Start with a letter or number. Use letters, numbers, hyphens and underscores.</p>` +
     `<div class="toolbar"><button type="submit" class="button primary">Create project</button></div><p class="muted small">Creates the settings file <code>${esc(
       String(state.layers?.shared?.file ?? '')
         .split(/[\\/]/)
         .pop() || 'paqvilo.config.yml',
-    )}</code> in <code>${esc(state.directory ?? '')}</code>.</p></form>`
+    )}</code> in the project folder.</p></form>`
   );
 }
 
@@ -396,8 +389,8 @@ function filesStep({ esc, target, quick }) {
         const pickedText = other ? `<code>${esc(other)}</code>` : '<span class="muted">No folder chosen</span>';
         return (
           `<fieldset class="quick-group"><legend>Website export</legend><p class="muted small">The folder your website was downloaded into from Power Pages (with the Power Platform CLI: <code>pac pages download</code>).</p>${options || '<p class="quick-warn">No website export was found in this project folder. Choose its folder below.</p>'}` +
-          `<label class="quick-choice compact"><input type="radio" name="website" value="" ${known ? '' : 'checked'}><span><strong>${options ? 'Another folder' : 'Website export folder'}</strong><span class="quick-picked" data-picked="website">${pickedText}</span>` +
-          `<input type="hidden" name="website-other" value="${esc(other)}"><button type="button" class="button small" data-pick-folder="website">Choose folder…</button></span></label></fieldset>`
+          `<label class="quick-choice compact"><input type="radio" name="website" value="" ${known ? '' : 'checked'}><span><strong>${options ? 'Another folder' : 'Website export folder'}</strong><span class="quick-picked" data-picked="website">${pickedText}</span></span></label>` +
+          `<input type="hidden" name="website-other" value="${esc(other)}"><button type="button" class="button small" data-pick-folder="website">Choose folder…</button></fieldset>`
         );
       })();
   const chosen = new Set(target.solutionRoots.map(normalPath));
@@ -461,6 +454,16 @@ function presetPickerHtml(esc, presets, target) {
     return `<p>Starts with the data set <code>${esc(target.preset)}</code>. Start the preview to choose another.</p>`;
   return '<p class="muted">The data sets this module offers are listed here once the preview runs (step 4). Until then the preview starts with empty tables.</p>';
 }
+export function packFieldset(esc, found) {
+  if (!found.length) return '';
+  const items = found
+    .map(
+      (item) =>
+        `<label class="quick-choice compact"><input type="checkbox" name="pack" value="${esc(item.value)}"><span><strong><code>${esc(item.path)}</code></strong></span></label>`,
+    )
+    .join('');
+  return `<fieldset class="quick-group"><legend>Sample data modules (optional)</legend><p class="muted small">Choose only modules you trust. Their code runs when the preview starts.</p>${items}</fieldset>`;
+}
 function dataStep({ state, esc, target, quick, presets }) {
   const found = quick?.candidates?.packs ?? [];
   const intro =
@@ -475,19 +478,25 @@ function dataStep({ state, esc, target, quick, presets }) {
       .join(', ');
     packs = `<p>Sample data module: ${packItems}</p>` + presetPickerHtml(esc, presets, target);
   } else if (found.length) {
-    const foundItems = found
-      .map(
-        (item) =>
-          `<label class="quick-choice compact"><input type="checkbox" name="pack" value="${esc(item.value)}"><span><strong>Use the data module in <code>${esc(item.path)}</code></strong><span class="muted">Only use a module you trust: its code runs when the preview starts.</span></span></label>`,
-      )
-      .join('');
-    packs = `<fieldset class="quick-group"><legend>Sample data</legend>${foundItems}</fieldset>`;
+    packs = packFieldset(esc, found);
   } else {
     packs =
       '<p class="muted">No sample data module was found. The preview starts with empty tables; you can add records while it runs.</p>';
   }
-  const level = target.level ?? 'dry-run';
-  const levels = Object.entries(LEVELS)
+  const level = target.level ?? 'local-state';
+  const localState =
+    level === 'local-state'
+      ? [
+          [
+            'local-state',
+            [
+              'Keep changes in local state',
+              'Restarting the preview keeps your record changes in its local state file.',
+            ],
+          ],
+        ]
+      : [];
+  const levels = [...localState, ...Object.entries(LEVELS)]
     .filter(([value]) => value !== 'deep' || level === 'deep')
     .map(([value, [title, text]]) =>
       choiceBox(esc, 'level', value, value === level, title, text, 'radio').replace(
@@ -552,7 +561,7 @@ function operationFailure(operation, target, esc) {
   const verb = operation.step === 'stop' ? 'stop' : 'start';
   const details =
     reason !== operation.message
-      ? `<details><summary>Technical details</summary><pre>${esc(operation.message)}</pre></details>`
+      ? `<details><summary>Technical details</summary><pre tabindex="0" aria-label="Preview error details">${esc(operation.message)}</pre></details>`
       : '';
   return `<div class="quick-error" role="alert"><p>The preview could not ${verb}. ${esc(reason)}</p>${details}</div>`;
 }
@@ -632,44 +641,53 @@ function renderRunStep({ state, esc, target, session, operation, restartHint, pr
   // A failed start shows its reason without the startup log lines; the full message stays one click away.
   const failed = operationFailure(operation, target, esc);
   const error = previewError ? kitNotice(esc, previewError) : '';
+  if (!session && !filesReady(target))
+    return `${failed}${error}<p>Choose the exported files for this project before starting the preview. <a href="#portals" data-quick-all>Review exported files in All settings</a>.</p>`;
   if (!session)
     return `${failed}${error}<p>Start runs your project on this computer, at an address only you can open. It never changes your live environment.</p><div class="toolbar"><button type="button" class="button primary" data-preview="start">Start preview</button></div>`;
   return renderStartedPreview({ state, esc, target, session, restartHint, presets, apps, failed, error });
 }
 const kitNotice = (esc, text) => `<p class="quick-error" role="alert">${esc(text)}</p>`;
 
-export function checkStep({ state, esc, session, dashboard, productName, mapHtml, mapOpen }) {
-  const findings = (state.findings ?? []).map((item) => {
-    const [text, step] = PLAIN[item.code] ?? [item.message, null];
+function previewHealth(nodes, esc, productName) {
+  const by = (status) => nodes.filter((node) => node.status === status);
+  const bad = [...by('missing'), ...by('error')];
+  const ready = nodes.filter((node) => ['ready', 'listening'].includes(node.status)).length;
+  const stand = by('placeholder').length;
+  const standNote = stand
+    ? `, ${stand} run as simplified local stand-ins for cloud services (fine for trying things out)`
+    : '';
+  const badItems = bad
+    .map((node) => {
+      const nodeStatus = String(node.id).startsWith('external:')
+        ? 'is an outside service you start yourself; it is only needed if your project uses it.'
+        : 'is not available.';
+      return `<li><span><strong>${esc(productName(node))}</strong> ${nodeStatus}</span></li>`;
+    })
+    .join('');
+  return (
+    `<p>${bad.length ? 'Your preview runs, with things to look at.' : 'Your preview runs and everything it needs answered.'} <span class="muted">${ready} parts ready${standNote}.</span></p>` +
+    (bad.length ? `<ul class="quick-list">${badItems}</ul>` : '')
+  );
+}
+
+export function checkStep({ state, esc, target, session, dashboard, dashboardError, productName, mapHtml, mapOpen }) {
+  const matching = (state.findings ?? []).filter((item) => !item.site || !target || item.site === target.id);
+  const findings = matching.map((item) => {
+    const step = PLAIN[item.code];
     const fix = step
-      ? `<button type="button" class="button quiet small" data-quick-edit="${step}">Fix</button>`
-      : `<a href="${esc(item.section ?? '#overview')}" data-quick-all>Fix in All settings</a>`;
-    return `<li><span>${esc(text)}</span>${fix}</li>`;
+      ? `<button type="button" class="button quiet small" data-quick-edit="${step}">${{ kind: 'Edit what to run', files: 'Review files', data: 'Review sample data' }[step]}</button>`
+      : `<a href="${esc(item.section ?? '#overview')}" data-quick-all>Review in All settings</a>`;
+    return `<li><span>${esc(item.message)}</span>${fix}</li>`;
   });
   let health;
-  if (session?.ready && dashboard?.nodes) {
-    const nodes = dashboard.nodes,
-      by = (status) => nodes.filter((node) => node.status === status);
-    const bad = [...by('missing'), ...by('error')],
-      ready = nodes.filter((node) => ['ready', 'listening'].includes(node.status)).length,
-      stand = by('placeholder').length;
-    const standNote = stand
-      ? `, ${stand} run as simplified local stand-ins for cloud services (fine for trying things out)`
-      : '';
-    const badItems = bad
-      .map((node) => {
-        const nodeStatus = String(node.id).startsWith('external:')
-          ? 'is an outside service you start yourself; it is only needed if your project uses it.'
-          : 'is not available.';
-        return `<li><span><strong>${esc(productName(node))}</strong> ${nodeStatus}</span></li>`;
-      })
-      .join('');
-    health =
-      `<p>${bad.length ? 'Your preview runs, with things to look at.' : 'Your preview runs and everything it needs answered.'} <span class="muted">${ready} parts ready${standNote}.</span></p>` +
-      (bad.length ? `<ul class="quick-list">${badItems}</ul>` : '');
-  } else if (session?.ready) health = '<p class="muted">Reading the running preview…</p>';
+  if (session?.ready && dashboard?.nodes) health = previewHealth(dashboard.nodes, esc, productName);
+  else if (session?.ready)
+    health = dashboardError
+      ? '<p class="muted">Setup could not read the preview health. It will try again automatically.</p>'
+      : '<p class="muted">Reading the running preview…</p>';
   else
-    health = `<p class="muted">${findings.length ? 'Fix these, then start the preview.' : 'Your setup looks complete. Start the preview to check it live.'}</p>`;
+    health = `<p class="muted">${matching.some((item) => !['#environments', '#packs'].includes(item.section)) ? 'Review these findings before you start the preview.' : 'Start the preview to check which project features are available.'}</p>`;
   const findingsHtml = findings.length ? `<ul class="quick-list">${findings.join('')}</ul>` : '';
   const openAttribute = mapOpen ? ' open' : '';
   return (
@@ -730,11 +748,12 @@ export function createDocument({
   ports = [],
   apiPort = null,
   websites = null,
+  packPaths = [],
 }) {
   const kind = kindFor(parts),
     found = candidates?.portals ?? [],
     solutions = (candidates?.solutions ?? []).map((item) => item.value),
-    packs = (candidates?.packs ?? []).slice(0, 1);
+    packs = (candidates?.packs ?? []).filter((item) => packPaths.includes(item.value));
   let chosen = [];
   if (kind === 'power-pages') chosen = websites ? found.filter((item) => websites.includes(item.value)) : found;
   // A data module is registered by its path, so the runtime uses the id the module declares.
@@ -846,6 +865,6 @@ export function dataEdits(target, { preset, packs = [], level }) {
     if (preset && !target.presetMode) edits.push(set([...prefix, 'presetMode'], 'bootstrap'));
   }
   if (packs.length) edits.push(set([...prefix, 'dataPacks'], packs));
-  if (level && level !== target.level) edits.push(set([...prefix, 'simulation'], { level }));
+  if (level && level !== 'local-state' && level !== target.level) edits.push(set([...prefix, 'simulation'], { level }));
   return edits;
 }

@@ -530,7 +530,7 @@ test('scenarios, environment variables, references, enrichment, state transfer a
   const variable = page.locator('tr').filter({ hasText: 'sample_ApiUrl' });
   await variable.getByText('https://default.example.test', { exact: true }).first().waitFor();
   await variable.getByRole('button', { name: 'Edit value', exact: true }).click();
-  await page.locator('#editor-json').fill(JSON.stringify({ value: 'https://local.example.test' }));
+  await page.getByLabel('Local value').fill('https://local.example.test');
   // The variable editor stays open until the environment has been read back: the read is held to observe that.
   const environmentReadHeld = Promise.withResolvers();
   const environmentRelease = Promise.withResolvers();
@@ -626,6 +626,21 @@ test('scenarios, environment variables, references, enrichment, state transfer a
   assert.equal(exported.suggestedFilename(), 'simulator-state.json');
   const snapshot = JSON.parse(await fs.readFile(await exported.path(), 'utf8'));
   snapshot.tables.item = snapshot.tables.item.filter((row) => row.itemid === 'local-item');
+  const pickState = page.getByRole('button', { name: 'Import state JSON', exact: true });
+  const picking = page.waitForEvent('filechooser');
+  await pickState.focus();
+  await page.keyboard.press('Enter');
+  const chooser = await picking;
+  await chooser.setFiles({
+    name: 'broken.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{'),
+  });
+  const confirm = page.getByRole('dialog', { name: 'Import this state?' });
+  await confirm.getByRole('button', { name: 'Import state', exact: true }).click();
+  await confirm.getByRole('alert').waitFor();
+  assert.match(await confirm.getByRole('alert').innerText(), /JSON/i);
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.locator('#state-import-file').setInputFiles({
     name: 'rolled-back.json',
     mimeType: 'application/json',
@@ -757,4 +772,166 @@ test('the live-writes switch is disabled, with the reason, unless the runtime wa
   assert.equal(allowed.app.state().config.live.allowWrites, true);
   assert.equal((await (await fetch(`${allowed.app.url}/_sim/api/status`)).json()).liveWrites, 'enabled');
   assert.deepEqual(allowed.errors, []);
+});
+
+test('record search supersedes slow results and describes an empty search at phone width', async (t) => {
+  const fixtureResult = await fixture(t);
+  const { page, errors } = fixtureResult;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWorkspace(fixtureResult, t, 'records?entity=contact');
+
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/__sim/api/records/contact?**', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('search') !== 'Alex') return route.fallback();
+    held.resolve();
+    await release.promise;
+    await route.fulfill({ status: 500, contentType: 'application/json', body: '{"message":"Superseded"}' });
+  });
+  const query = page.getByRole('searchbox', { name: 'Search record values' });
+  try {
+    await query.fill('Alex');
+    await held.promise;
+    await query.fill('Blair');
+    await page.getByRole('row', { name: /Blair Local/ }).waitFor();
+  } finally {
+    release.resolve();
+  }
+  assert.equal(await page.getByRole('row', { name: /Alex Local/ }).count(), 0);
+  assert.equal(await query.evaluate((input) => input === document.activeElement), true);
+  await query.fill('no-such-contact');
+  await page.getByText('No matching records', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Superseded|This table is empty/).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('an invalid simulator address leads to Home while preserving Back', async (t) => {
+  const workspace = await fixture(t);
+  const { page, errors } = workspace;
+  await openWorkspace(workspace, t, 'records');
+  await page.getByRole('heading', { name: 'Data records', exact: true }).waitFor();
+  await page.evaluate(() => {
+    location.hash = 'unknown-tool';
+  });
+  await page.getByText('This workspace link does not match a view.').waitFor();
+  assert.equal(new URL(page.url()).hash, '#home');
+  await page.getByRole('heading', { name: 'Home', exact: true }).waitFor();
+  await page.goBack();
+  await page.getByRole('heading', { name: 'Data records', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#records');
+  assert.deepEqual(errors, []);
+});
+
+test('a late record read cannot consume a newer deep link', async (t) => {
+  const workspace = await fixture(t);
+  const { page, errors } = workspace;
+  await openWorkspace(workspace, t, 'records?entity=contact');
+  await page.getByRole('row', { name: /Alex Local/ }).waitFor();
+
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/__sim/api/records/contact?**', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('search') !== 'blair') return route.fallback();
+    held.resolve();
+    await release.promise;
+    await route.fallback();
+  });
+  try {
+    await page.evaluate(() => {
+      location.hash = 'records?entity=contact&id=blair';
+    });
+    await held.promise;
+    await page.evaluate(() => {
+      location.hash = 'records?entity=item&id=local-item';
+    });
+    const editor = page.getByRole('dialog', { name: 'Edit item record' });
+    await editor.waitFor();
+    assert.match(await editor.getByLabel('JSON definition').inputValue(), /Local item/);
+  } finally {
+    release.resolve();
+  }
+  assert.equal(await page.getByText(/has ID local-item/).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('opening a second preset supersedes a slow editor without changing the save target', async (t) => {
+  const workspace = await fixture(t);
+  const { app, page, errors } = workspace;
+  await app.store.transact(() => {
+    app.store.state.presets['only-blair'] = { name: 'Only Blair', userConfigured: true, tables: { contact: [] } };
+  });
+  await openWorkspace(workspace, t, 'plugins');
+  const alex = page.getByRole('row', { name: /Only Alex/ });
+  const blair = page.getByRole('row', { name: /Only Blair/ });
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/__sim/api/presets/only-alex', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    held.resolve();
+    await release.promise;
+    await route.fallback();
+  });
+  try {
+    await alex.getByRole('button', { name: /Edit/ }).click();
+    await held.promise;
+    await blair.getByRole('button', { name: /Edit/ }).click();
+    await page.getByRole('dialog', { name: 'Edit preset' }).waitFor();
+  } finally {
+    release.resolve();
+  }
+  await page.locator('#content[aria-busy=false]').waitFor();
+  const editor = page.getByLabel('JSON definition');
+  const data = JSON.parse(await editor.inputValue());
+  assert.equal(data.name, 'Only Blair');
+  await editor.fill(JSON.stringify({ ...data, name: 'Blair edited' }));
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByRole('row', { name: /Blair edited/ }).waitFor();
+  await alex.waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('state import confirmation follows the latest file selection', async (t) => {
+  const workspace = await fixture(t);
+  const { page, errors } = workspace;
+  await openWorkspace(workspace, t, 'runtime');
+  // Hold the first read in the browser while a second selection completes normally.
+  await page.evaluate(() => {
+    const text = File.prototype.text;
+    File.prototype.text = function () {
+      if (this.name !== 'first.json') return text.call(this);
+      const { promise, resolve } = Promise.withResolvers();
+      window.releaseFirstFile = resolve;
+      return promise;
+    };
+  });
+  const input = page.locator('#state-import-file');
+  await input.setInputFiles({ name: 'first.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.waitForFunction(() => typeof window.releaseFirstFile === 'function');
+  await input.setInputFiles({ name: 'second.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  const confirmation = page.getByRole('dialog', { name: 'Import this state?' });
+  await confirmation.getByText(/second\.json/).waitFor();
+  await page.evaluate(async () => {
+    window.releaseFirstFile('{}');
+    await Promise.resolve();
+  });
+  assert.match(await confirmation.innerText(), /second\.json/);
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.deepEqual(errors, []);
+});
+
+test('refreshing a scenario cannot replace an unresolved contact draft with the default action', async (t) => {
+  const workspace = await fixture(t);
+  const { app, page, errors } = workspace;
+  await app.store.transact(() => {
+    for (let i = 0; i < 22; i++)
+      app.store.state.tables.contact.push({ contactid: 'invented-' + i, fullname: 'Invented contact ' + i });
+  });
+  await openWorkspace(workspace, t, 'scenarios?panel=scenario-save');
+  const search = page.locator('#scenario-persona-search');
+  await search.fill('Unresolved choice');
+  await page.locator('#refresh').click();
+  await page.getByText('Workspace refreshed.', { exact: true }).waitFor();
+  assert.equal(await search.inputValue(), 'Unresolved choice');
+  assert.equal(await search.evaluate((input) => input.validity.valid), false);
+  assert.deepEqual(errors, []);
 });

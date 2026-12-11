@@ -725,12 +725,16 @@ Earlier hashes are replaced in place (`history.replaceState`), so bookmarks and 
   (`/_apps/api/webapi` and `/_apps/api/offline`; see [model-driven apps](model-driven-apps.md#routes)), listed only when
   the model-driven surface is enabled (empty on an API-only runtime).
 - `traceHosts`: the values the trace `host` filter accepts; the Activity view's host filter lists them.
-- `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `powerPages`, `dataverseApi` and
+- `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `codeApps`, `powerPages`, `dataverseApi` and
   `dataverseAuthority` addresses, each `null` when the runtime does not serve it.
 - `modelDrivenApps`: the imported model-driven apps as `{ id, uniqueName, name }`.
 - `docs`: documentation keys mapped to `{ href, path, label }`; `href` points at the release tag of the installed
   version (`main` for a prerelease). The Power Pages `GET /_sim/api/state` carries it too.
 - `csrf` (see [tokens](#tokens)), `adminUrl` (`<adminOrigin>/_sim/`) and, on the Power Pages host only, `appsUrl`.
+
+The Organization identity & API view reads `GET /_sim/api/dataverse?summary=1`. It returns retained and failed request
+counts in `requestCounts` and omits the requests array. This read also leaves the one-time managed identity header
+available for an explicit `GET /_sim/api/dataverse`.
 
 ## Capabilities and preflight
 
@@ -764,10 +768,11 @@ The Power Pages host also serves the reads that join other facts to an activity.
 `/logs`, `/render-sources` and `/audit`; its `/activity/export` answers the bundle without audit or log documents.
 `GET /_sim/api/diagnostics` answers on both hosts.
 
-- `GET /_sim/api/logs?since=<sequence>&limit=<n>&type=<type,…>&traceId=<id>` answers the retained lines of the runtime
+- `GET /_sim/api/logs?since=<sequence>&before=<sequence>&limit=<n>&type=<type,…>&traceId=<id>` answers the retained lines of the runtime
   log stream (`mirage.logs.retain`, default 2000) as
   `{ items, latestSequence, oldestSequence, retained, dropped, retain, more }`, oldest first. With `since`, the lines
-  after that sequence; without it, the newest `limit` lines (default 500, 1 to 50000). A line is
+  after that sequence; without it, the newest `limit` lines (default 500, 1 to 50000). With `before`, only lines
+  before that sequence are eligible. Activity's **Older log window** reads up to 500 older lines at a time. A line is
   `{ sequence, type, time, level, traceId, spanId, … }`, with `traceId` and `spanId` `null` outside any activity; its
   `type` is `startup` (one per startup step, with `phase`, `elapsedMs` and `message`), `request`, `liquid` or `data`
   (the finished audit `entry`), `plugin` (one declarative plug-in rule evaluated: `entity`, `operation`, `rule`,
@@ -781,7 +786,8 @@ The Power Pages host also serves the reads that join other facts to an activity.
   `FLOW_TRIGGER_SKIPPED`), connector calls (`CONNECTOR_INVOKE`) and flow actions (`FLOW_ACTION`) also carry `name`,
   `entity` (when there is one) and, for plug-in steps, `message`.
 - `GET /_sim/api/audit?traceId=<id>[,<id>…]` and `/audit/export` select the audit entries of up to 200 activities (more
-  answers 400 `InvalidAuditFilter`).
+  answers 400 `InvalidAuditFilter`). `outcome` accepts a comma-separated list of outcomes. `from` and `to` are
+  inclusive bounds on the request start time. These filters apply before pagination or export.
 - `GET /_sim/api/render-sources?refs=<id>[,<id>…]` resolves the `sourceRefId` of up to 100 render template steps to
   `{ sourceDir, items: [{ id, path, file, line, column, kind, name, recordId, field, languageId }], missing }`; `line`
   and `column` are `null` when the file no longer holds the loaded text; unresolved ids are listed in `missing`. Without

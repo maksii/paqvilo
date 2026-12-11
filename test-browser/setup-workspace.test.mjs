@@ -438,6 +438,9 @@ test('Space held on a button when a dialog opens leaves no press that blocks the
 test('a preview start answer arriving during a press leaves the pressed control in place', async (t) => {
   const work = await temporary(t);
   await prepareProject(work, { name: 'press-start', sites: ['example'], noPack: true });
+  await fs.cp(path.join(root, 'examples/project/portal'), path.join(work, 'sources', 'example-portal'), {
+    recursive: true,
+  });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
   const page = await newPage(t);
@@ -982,13 +985,12 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
     await route.continue();
   });
   await page.goto(server.url + '#advanced');
-  await page.locator('#notice.pending').filter({ hasText: 'Loading project configuration' }).waitFor();
+  const loading = page.locator('#content [role=status]').filter({ hasText: 'Loading project configuration' });
+  await loading.waitFor();
+  assert.equal(await page.locator('#notice').isHidden(), true, 'initial loading is announced once');
   assert.equal(await page.locator('#content').getAttribute('aria-busy'), 'true');
   assert.equal(await page.locator('#refresh').isDisabled(), true);
-  assert.equal(
-    await page.locator('#notice').evaluate((node) => getComputedStyle(node, '::before').animationName),
-    'none',
-  );
+  assert.equal(await loading.evaluate((node) => getComputedStyle(node, '::before').animationName), 'none');
   releaseRead();
   await page.getByRole('heading', { name: 'Exported files', exact: true }).waitFor();
   const form = page.locator('form[data-form=yaml]'),
@@ -1046,6 +1048,8 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
   const site = page.locator('form[data-form=runtime][data-site=example]');
   await site.locator('[name=port]').fill('0');
   await saveForm(page, site);
+  assert.equal(await textarea.inputValue(), draft, 'saving the runtime does not discard the unsaved document');
+  assert.equal(await textarea.isDisabled(), false, 'the retained draft remains editable after the other save');
   // Read in one page task. locator.evaluate() resolves its element and evaluates it in two round trips; a repaint
   // between the two round trips moves the focus to the replacing button, so the resolved node would be the replaced one.
   assert.deepEqual(
@@ -1058,6 +1062,13 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
     }),
     { open: true, focused: true },
   );
+  await form.locator('button[type=submit]').click();
+  await setupNotice(page, /Another form saved changes to this document/);
+  assert.equal(await textarea.inputValue(), draft, 'the stale document remains available to copy');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('#refresh').click();
+  await page.locator('#notice[hidden]').waitFor({ state: 'attached' });
+  assert.notEqual(await textarea.inputValue(), draft, 'refresh loads the updated document after confirmation');
   // A hung local write must release the editor without silently retrying an unknown outcome.
   await page.clock.install();
   let releaseTimeout,

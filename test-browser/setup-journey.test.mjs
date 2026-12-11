@@ -379,13 +379,20 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
   const verify = page.locator('#guidance');
   await stageLink(page, /^Start & check/).click();
   assert.match(
-    await verify.getByRole('link', { name: /Check what the project needs/ }).getAttribute('href'),
+    await verify.getByRole('link', { name: /View simulation capabilities/ }).getAttribute('href'),
     /\/_sim\/#capabilities$/,
   );
   assert.match(
     await verify.getByRole('link', { name: /Open the live system map/ }).getAttribute('href'),
     /\/_sim\/#health$/,
   );
+  await verify.getByLabel('Requirement IDs or patterns').fill('table:x_item, connector:*');
+  await verify.getByRole('checkbox', { name: 'Strict mode', exact: true }).check();
+  await verify.getByRole('button', { name: 'Check requirements', exact: true }).click();
+  await verify.getByRole('row').filter({ hasText: 'Invented requirement is not satisfied.' }).waitFor();
+  const sent = new URLSearchParams(server.fake.preflight.at(-1));
+  assert.deepEqual(sent.getAll('requires'), ['table:x_item', 'connector:*']);
+  assert.equal(sent.get('strict'), 'true');
 
   // Narrow screens keep every opened section inside the viewport.
   if (process.env.PAQVILO_SETUP_SCREENSHOTS) {
@@ -396,6 +403,25 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
     });
   }
   await page.setViewportSize({ width: 390, height: 844 });
+  const menu = page.getByRole('button', { name: 'Navigation', exact: true });
+  const runtimeStage = stageLink(page, /^What to run/);
+  assert.equal(await runtimeStage.isHidden(), true);
+  await menu.press('Enter');
+  await runtimeStage.waitFor();
+  assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+  await runtimeStage.press('Enter');
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  assert.equal(
+    await page.locator('#runtime-configuration > summary').evaluate((node) => node === document.activeElement),
+    true,
+  );
+  const actions = page.getByRole('button', { name: 'Actions', exact: true });
+  await actions.press('Enter');
+  const refresh = page.getByRole('button', { name: 'Refresh status', exact: true });
+  await refresh.waitFor();
+  await refresh.press('Escape');
+  assert.equal(await actions.getAttribute('aria-expanded'), 'false');
+  assert.equal(await actions.evaluate((button) => button === document.activeElement), true);
   // Every disclosure open, including the setting examples whose rows hold visually hidden labels.
   await page.evaluate(() => {
     for (const node of document.querySelectorAll('details')) node.open = true;

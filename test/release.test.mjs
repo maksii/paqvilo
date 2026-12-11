@@ -183,6 +183,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
     'mirage/admin/Unreviewed.mjs',
     'mirage/admin/nested/unreviewed.mjs',
     'lense/setup/unreviewed.js',
+    'lense/setup/unreviewed.svg',
     '.env',
     '.paqvilo/agents/session.json',
     'profiles/Default/Cookies',
@@ -204,6 +205,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
   }
   assert.throws(() => validateReleaseFiles(required.slice(1)), /Required release file/);
   for (const requiredPath of [
+    'lense/setup/favicon.svg',
     'mirage/lib/model-driven/icons.mjs',
     'mirage/lib/model-driven/control-descriptors.mjs',
     'mirage/lib/model-driven/providers.mjs',

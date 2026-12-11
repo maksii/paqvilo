@@ -322,6 +322,7 @@ test('module views render their data on first entry, act through the real app an
   const answered = 'POST /__sim/api/flow-waits/fx-approval';
   const refreshHeld = Promise.withResolvers();
   const refreshRelease = Promise.withResolvers();
+  t.after(() => refreshRelease.resolve());
   const holdRefresh = async (route) => {
     if (calls.includes(answered)) {
       refreshHeld.resolve();
@@ -329,7 +330,7 @@ test('module views render their data on first entry, act through the real app an
     }
     await route.fallback();
   };
-  await page.route('**/__sim/api/state*', holdRefresh);
+  await page.route('**/__sim/api/flow-waits', holdRefresh);
   await page.getByRole('button', { name: 'Approve', exact: true }).click();
   await refreshHeld.promise;
   assert.match(await page.locator('#notification').textContent(), /Run \S+ (is scheduled to resume|keeps waiting)/);
@@ -345,7 +346,7 @@ test('module views render their data on first entry, act through the real app an
     'the stale answer form cannot be used',
   );
   refreshRelease.resolve();
-  await page.unroute('**/__sim/api/state*', holdRefresh);
+  await page.unroute('**/__sim/api/flow-waits', holdRefresh);
   await page.getByText('No run is waiting.').waitFor();
   assert.equal(await page.locator('[data-ui-section="flows:waits"] .ui-section-summary').innerText(), '0 waiting');
   await page.waitForFunction(
@@ -405,11 +406,24 @@ test('module views render their data on first entry, act through the real app an
   await page.getByRole('button', { name: 'Details of run run-1' }).click();
   await page.getByRole('heading', { name: 'Run of p1 run-1' }).waitFor();
   await page.locator('dl.ui-kv code').getByText('p1', { exact: true }).waitFor();
+  await page.locator('[data-ui-section="flows:journal"] > summary').click();
+  await page.getByRole('button', { name: 'Outputs of Invented_step' }).click();
+  assert.match(await page.getByLabel('Action outputs').textContent(), /"ok": true/);
+  await page.getByRole('button', { name: 'Close outputs' }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.flowAction), 'Invented_step');
   // A run deep link loads that run.
   await page.evaluate(() => {
     location.hash = 'flows?run=run-2';
   });
   await page.getByRole('heading', { name: 'Run of p1 run-2' }).waitFor();
+  const failedRun = '**/__sim/api/flow-runs/missing-run';
+  await page.route(failedRun, (route) => route.fulfill({ status: 404, json: { error: { message: 'Run expired.' } } }));
+  await page.evaluate(() => {
+    location.hash = 'flows?run=missing-run';
+  });
+  await page.getByText('Flow run could not be read: Run expired. (HTTP 404)').waitFor();
+  await page.getByRole('button', { name: 'Close run' }).click();
+  assert.equal(await page.getByText('Flow run could not be read:', { exact: false }).count(), 0);
 
   // Data packs: the registered pack is listed on first entry and its details expand.
   await nav(page, 'Data packs');
@@ -829,10 +843,9 @@ test('Home guides the first run, Health counters and the places that change thin
 
   // Organization identity & API: the request ring is a count with links into Activity, not a fifth request list.
   await nav(page, 'Organization identity & API');
-  await page
-    .locator('[data-panel="dv-requests"]')
-    .getByText('2 requests on the Dataverse origin (newest 500)', { exact: false })
-    .waitFor();
+  const requestPanel = page.locator('[data-panel="dv-requests"]');
+  await requestPanel.getByText('2 retained', { exact: true }).waitFor();
+  assert.equal(await requestPanel.getByText('1 failed', { exact: true }).count(), 1);
   assert.equal(
     await page.getByRole('link', { name: 'Activity of the Dataverse API →' }).getAttribute('href'),
     '#activity?host=dataverse-api',
@@ -1475,7 +1488,7 @@ test('Health: Errors counts failed activities, Expand graphs timelines since sta
   assert.match(await trend('diagnostics').innerText(), /findings per \d+ s since start/);
   assert.equal(await page.locator('[data-kpi="diagnostics"] .dm-spark').count(), 1);
 
-  // Each (i) on the line of its label: the preflight fields and every band count.
+  // The preflight patterns have associated help, the blocking checkbox names its effect, and each band has help beside its count.
   const sameLine = (selector) =>
     page.evaluate((query) => {
       return [...document.querySelectorAll(query)].map((info) => {
@@ -1485,7 +1498,22 @@ test('Health: Errors counts failed activities, Expand graphs timelines since sta
         return a.top < b.bottom && a.bottom > b.top;
       });
     }, selector);
-  assert.deepEqual(await sameLine('#dashboard-preflight .ui-field-info'), [true, true]);
+  assert.deepEqual(await sameLine('#dashboard-preflight .ui-field-info'), [true]);
+  const requirement = page.getByRole('textbox', { name: 'Requirement IDs or patterns (optional)' });
+  assert.equal(await requirement.getAttribute('aria-describedby'), 'dashboard-preflight-requires-help');
+  const requirementHelp = page.locator('#dashboard-preflight .ui-field-info button');
+  await requirementHelp.focus();
+  const guidance = page.locator('#dashboard-preflight-requires-help');
+  await guidance.waitFor();
+  assert.match(
+    await guidance.innerText(),
+    /Leave blank to check everything\. Separate multiple IDs or patterns with spaces/,
+  );
+  assert.equal(
+    await page.getByRole('checkbox', { name: 'Treat all unmet requirements as blocking' }).isVisible(),
+    true,
+  );
+  await page.keyboard.press('Escape');
   const bands = await sameLine('.dm-band-health > .ui-info');
   assert.ok(bands.length > 0 && bands.every(Boolean), `band (i) beside the count: ${bands}`);
   assert.deepEqual(errors, []);
@@ -1708,5 +1736,136 @@ test('the console answers a Custom approval as one assignee with a chosen option
   assert.equal(answered.responses[0].approverResponse, 'Decline');
   assert.equal(answered.responses[0].responder.email, 'b@example.test');
   assert.equal(answered.responses[0].comments, 'Invented note');
+  assert.deepEqual(errors, []);
+});
+
+test('switching approval waits clears the previous answer draft and requires an assignee on a narrow screen', async (t) => {
+  const wait = (id) => ({
+    id,
+    runId: 'run-1',
+    kind: 'approval',
+    approval: {
+      title: `Approval ${id}`,
+      options: ['Accept', 'Decline'],
+      awaiting: ['a@example.test', 'b@example.test'],
+      responses: [],
+    },
+  });
+  const { origin, calls } = await host(t, {
+    state: { csrf: 'fixture-csrf', capabilities: { powerPages: true } },
+    status: { routes: POWER_PAGES_ROUTES, docs },
+    answers: { '/flow-waits': [wait('wait-a'), wait('wait-b')] },
+  });
+  const { page, errors } = await open(t, origin, '#flows?panel=waits');
+  await page.setViewportSize({ width: 320, height: 720 });
+  await workspaceSettled(page);
+  const first = page.getByRole('button', { name: 'Answer wait wait-a' });
+  const second = page.getByRole('button', { name: 'Answer wait wait-b' });
+  const responder = page.getByLabel('Responder');
+  const comments = page.getByLabel('Comments');
+  await first.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'flow-wait-detail');
+  await responder.selectOption('a@example.test');
+  await comments.fill('Draft for wait A');
+  await second.click();
+  assert.equal(await responder.inputValue(), '');
+  assert.equal(await comments.inputValue(), '');
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  assert.equal(await responder.evaluate((input) => input.validity.valueMissing), true);
+  assert.equal(
+    calls.some((call) => call.startsWith('POST /__sim/api/flow-waits/')),
+    false,
+  );
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.flowAnswer), 'wait-b');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+});
+
+test('outbox filters and pack details update their view without reloading the whole workspace', async (t) => {
+  const { origin, calls } = await host(t, {
+    state: { csrf: 'fixture-csrf', capabilities: { powerPages: true } },
+    status: { routes: POWER_PAGES_ROUTES, docs },
+  });
+  const { page, errors } = await open(t, origin, '#services?panel=outbox');
+  await workspaceSettled(page);
+  calls.length = 0;
+  const correlation = page.getByLabel('Correlation id', { exact: true });
+  await correlation.fill('fixture');
+  await page.getByRole('button', { name: 'Filter outbox' }).click();
+  await workspaceSettled(page);
+  assert.equal(await correlation.inputValue(), 'fixture');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await workspaceSettled(page);
+  assert.equal(await correlation.inputValue(), '');
+  assert.deepEqual(calls, ['GET /__sim/api/outbox?summary=1&correlationId=fixture', 'GET /__sim/api/outbox?summary=1']);
+
+  await nav(page, 'Data packs');
+  await page.getByRole('button', { name: 'Details of pack fx-pack' }).waitFor();
+  await workspaceSettled(page);
+  calls.length = 0;
+  await page.getByRole('button', { name: 'Details of pack fx-pack' }).click();
+  await page.getByRole('button', { name: 'Close details' }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.packDetails), 'fx-pack');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(errors, []);
+});
+
+test('preflight locks competing requests, explains scope and keeps the last result when a retry fails', async (t) => {
+  const { origin } = await host(t, {
+    state: {
+      csrf: 'fixture-csrf',
+      capabilities: { powerPages: true },
+      scenarios: [{ id: 'fx-scenario', name: 'Invented scenario' }],
+    },
+    status: { routes: POWER_PAGES_ROUTES, docs },
+  });
+  const { page, errors } = await open(t, origin, '#capabilities?panel=preflight');
+  const requested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let checks = 0;
+  await page.route('**/__sim/api/preflight*', async (route) => {
+    checks++;
+    if (checks > 1) {
+      await route.fulfill({ status: 503, json: { error: { message: 'Provider unavailable.' } } });
+      return;
+    }
+    requested.resolve();
+    await release.promise;
+    await route.fulfill({
+      json: {
+        summary: { total: 2, blocking: 1, missing: 2 },
+        requirements: [
+          { id: 'table:selected', status: 'missing', inScope: true, blocking: true },
+          { id: 'table:outside', status: 'missing', inScope: false, blocking: false },
+        ],
+      },
+    });
+  });
+  const requiresField = page.getByLabel('Requirements', { exact: true });
+  const check = page.getByRole('button', { name: 'Run preflight' });
+  const scenario = page.getByRole('button', { name: 'Preflight this scenario: Invented scenario' });
+  await requiresField.fill('table:selected');
+  await check.click();
+  await requested.promise;
+  assert.equal(await scenario.isDisabled(), true);
+  assert.equal(await requiresField.isDisabled(), true);
+  release.resolve();
+  await page.getByText('table:selected', { exact: true }).waitFor();
+  assert.equal(await page.getByText('table:outside', { exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Show 1 additional requirement' }).click();
+  await page.getByText('table:outside', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Strict').isChecked(), false);
+  await scenario.click();
+  await page
+    .getByRole('alert')
+    .getByText(/Provider unavailable.*previous result/)
+    .waitFor();
+  assert.equal(await requiresField.inputValue(), 'table:selected');
+  assert.equal(await page.getByLabel('Strict').isChecked(), false);
+  await page.getByText('table:selected', { exact: true }).waitFor();
+  assert.equal(checks, 2);
   assert.deepEqual(errors, []);
 });

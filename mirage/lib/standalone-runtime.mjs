@@ -454,6 +454,7 @@ function profileDefaultLocation({ setup, project }) {
     setup: '/_setup/',
     modelDriven: caps.modelDriven ? '/main.aspx' : null,
     canvas: organizationHost.canvas.enabled && organizationHost.canvasApps().length ? '/_apps/canvas/' : null,
+    codeApps: '/_apps/code/',
     powerPages: null,
     dataverseApi: dataverse?.origin ?? null,
     // The token authority that mirage/docs/dataverse-api.md tells clients to read (mirage status prints it).

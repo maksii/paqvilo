@@ -359,9 +359,7 @@ test('tracing off lists the request audit with a banner; Live shows a new activi
   await settings('off');
   t.after(() => settings('full'));
   await page.goto(`${sim.url}/_sim/#activity`);
-  await page
-    .getByText('Tracing is off: showing the request audit only; turn it on in ⚙ Settings to see steps.')
-    .waitFor();
+  await page.getByText('Tracing is off. To see steps, turn it on in Tools › Tracing settings.').waitFor();
   assert.ok((await page.locator('table[data-table="activity-list"] tbody tr').count()) > 0, 'never a blank page');
   await settings('full');
   // A new page load reads the settings again (the view keeps them while it is open).
@@ -413,6 +411,16 @@ test('1,000 retained activities render one page of rows and stay responsive to t
   await page.locator('.ui-table-count', { hasText: 'Page 2 of' }).waitFor();
   await page.locator('#activity-tabs-tab-stats').click();
   await page.locator('#activity-slowest-title').waitFor();
+  await page.getByRole('tab', { name: 'Log stream' }).click();
+  const firstLine = page.locator('[data-log-sequence]').first();
+  await firstLine.waitFor();
+  const newest = Number(await firstLine.getAttribute('data-log-sequence'));
+  await page.getByRole('button', { name: 'Older log window' }).click();
+  await page.getByRole('button', { name: 'Newer log window' }).waitFor();
+  assert.ok(Number(await firstLine.getAttribute('data-log-sequence')) <= newest - 500);
+  await page.getByRole('button', { name: 'Newer log window' }).click();
+  await page.getByText(/^Latest window ·/).waitFor();
+  assert.equal(Number(await firstLine.getAttribute('data-log-sequence')), newest, 'return to the newest log window');
   if (SHOTS)
     console.log(`long tasks over 1,000 activities: ${JSON.stringify(await page.evaluate(() => globalThis.longTasks))}`);
   assert.deepEqual(errors, []);
@@ -535,6 +543,7 @@ test('a denied request shows its code and portal code, audit filters narrow, and
   assert.equal(await page.evaluate(() => window.__pwned), undefined);
   // Export filtered downloads the bundle of the current filters.
   await page.goto(`${sim.url}/_sim/#activity?result=error`);
+  await page.locator('#activity-tools-trigger').click();
   await page.locator('#activity-export').waitFor();
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#activity-export').click()]);
   assert.equal(download.suggestedFilename(), 'simulator-activity-bundle.ndjson');
@@ -566,6 +575,7 @@ test('the Log stream filters by type, follows Live and opens a line’s activity
   await page.locator('#activity-log-type').selectOption('request');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => location.hash.includes('type=request'));
+  await page.locator('.ui-log-row').first().waitFor();
   const types = await page.locator('.ui-log-row .ui-badge').allInnerTexts();
   assert.ok(types.length > 0 && types.every((type) => type === 'request'), types.join());
   // The newest line: lines are newest first, so a line that arrives Live becomes the first one.
@@ -810,4 +820,102 @@ test('at phone width a log line takes the row and its action sits under it', asy
   assert.equal(await sideways(page), 0);
   await shot(page, 'activity-390-log-rows');
   assert.deepEqual(errors, []);
+});
+
+test('at 320 px comparison, sort, format selection and downloads are reachable', async (t) => {
+  const { sim } = run;
+  const { page, errors } = await pageOf(t, { width: 320, height: 800 });
+  await page.goto(`${sim.url}/_sim/#activity`);
+  const selectors = page.getByRole('checkbox', { name: /^Compare activity/ });
+  await selectors.first().waitFor();
+  assert.equal(await sideways(page), 0);
+  await selectors.nth(0).check();
+  await selectors.nth(1).check();
+  await page.getByRole('button', { name: 'Compare selected (2/2)' }).click();
+  await page.getByText('Compare activities', { exact: true }).waitFor();
+
+  const tools = page.locator('#activity-tools-trigger');
+  await tools.press('Enter');
+  const format = page.getByLabel('Export format');
+  await format.selectOption('json');
+  await page.getByLabel('Sort activities').selectOption('duration:desc');
+  await page.waitForFunction(() => location.hash.includes('sort=duration'));
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download export' }).click();
+  assert.equal((await download).suggestedFilename(), 'simulator-traces.json');
+  await page.getByRole('link', { name: 'Download export' }).press('Escape');
+  await format.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'activity-tools-trigger');
+  assert.equal(await sideways(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('the detailed Activity tables fit a 320 px phone without horizontal scrolling', async (t) => {
+  const { sim, member, orderId } = run;
+  const response = await fetch(`${sim.url}/order/?id=${orderId}`, { headers: { cookie: member } });
+  assert.equal(response.status, 200);
+  await response.text();
+  const traceId = response.headers.get('x-trace-id');
+  await endedTree(sim.trace, traceId);
+  const { page, errors } = await pageOf(t, { width: 320, height: 800 });
+  for (const [hash, table] of [
+    ['#activity?tab=stats', 'activity-breakdown'],
+    [`#activity/${traceId}?detail=request`, 'activity-reads'],
+    [`#activity/${traceId}?detail=rendered`, 'activity-rendered'],
+  ]) {
+    await page.goto(`${sim.url}/_sim/${hash}`);
+    const view = page.locator(`[data-table="${table}"]`);
+    await view.waitFor();
+    assert.ok(
+      (await view.evaluate((node) => node.scrollWidth - node.closest('.ui-table-wrap').clientWidth)) <= 1,
+      `${table} fits its frame`,
+    );
+    assert.equal(await sideways(page), 0);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('an invalid log type has its own recovery and does not block Activities', async (t) => {
+  const { sim } = run;
+  const { page, errors } = await pageOf(t);
+  let findingsReads = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/__sim/api/diagnostics') findingsReads++;
+  });
+  await page.goto(`${sim.url}/_sim/#activity?tab=log&type=unknown-type`);
+  const remove = page.getByRole('button', { name: 'Remove the Log type filter' });
+  await remove.waitFor();
+  await page.getByRole('tab', { name: 'Activities' }).click();
+  await page.locator('[data-activity-row]').first().waitFor();
+  assert.equal(await remove.count(), 0);
+  assert.equal(findingsReads, 0, 'unopened Findings requires no diagnostics payload');
+  await page.getByRole('tab', { name: 'Log stream' }).click();
+  await remove.click();
+  await page.locator('.ui-log-row').first().waitFor();
+  assert.equal(new URLSearchParams(await page.evaluate(() => location.hash.split('?')[1])).get('type'), null);
+  assert.deepEqual(errors, []);
+});
+
+test('switching tabs abandons an unanswered log read and does not hold up Activities', async (t) => {
+  const { sim } = run;
+  const { page, errors } = await pageOf(t);
+  await page.goto(`${sim.url}/_sim/#activity`);
+  await page.locator('[data-activity-row]').first().waitFor();
+  const { promise: gate, resolve: release } = Promise.withResolvers();
+  const { promise: reached, resolve: entered } = Promise.withResolvers();
+  await page.route('**/__sim/api/logs?*', async (route) => {
+    entered();
+    await gate;
+    await route.abort().catch(() => {});
+  });
+  try {
+    await page.getByRole('tab', { name: 'Log stream' }).click();
+    await reached;
+    await page.getByRole('tab', { name: 'Activities' }).click();
+    await page.locator('[data-activity-row]').first().waitFor({ timeout: 5_000 });
+    assert.equal(await page.getByText('Loading log lines…').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+  }
 });
