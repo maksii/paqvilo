@@ -100,16 +100,7 @@
           request the guide.{% endif %}
         </p>
       </noscript>
-      <section
-        id="contact-guide"
-        class="contact-demo__guide"
-        data-testid="contact-guide"
-        aria-labelledby="contact-guide-title"
-        hidden
-      >
-        <h3 id="contact-guide-title"></h3>
-        <p></p>
-      </section>
+      <section id="contact-guide" class="contact-demo__guide" data-testid="contact-guide" hidden></section>
       <div class="contact-demo__reference" data-testid="action-reference" hidden>
         <p>
           <span>{% if demo_german %}Anfragereferenz{% else %}Request reference{% endif %}</span>
@@ -123,29 +114,35 @@
     </section>
     <section class="contact-demo__panel contact-demo__panel--stages" aria-labelledby="request-stages-heading">
       <h2 id="request-stages-heading">{% if demo_german %}Ablauf der Anfrage{% else %}Request stages{% endif %}</h2>
-      <ol class="contact-demo__stages" role="list">
+      <ol class="contact-demo__stages">
         <li data-contact-stage="token">
-          <strong>Power Pages</strong>
-          <span
-            >{% if demo_german %}Identitätstoken für den angemeldeten Kontakt ausstellen{% else %}Issue an identity
-            token for the signed-in contact{% endif %}</span
-          >
-          <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          <div class="contact-demo__stage">
+            <strong>Power Pages</strong>
+            <span
+              >{% if demo_german %}Identitätstoken für den angemeldeten Kontakt ausstellen{% else %}Issue an identity
+              token for the signed-in contact{% endif %}</span
+            >
+            <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          </div>
         </li>
         <li data-contact-stage="function">
-          <strong>Azure Functions</strong>
-          <span
-            >{% if demo_german %}Token und seine Ansprüche prüfen{% else %}Validate the token and its claims{% endif %}</span
-          >
-          <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          <div class="contact-demo__stage">
+            <strong>Azure Functions</strong>
+            <span
+              >{% if demo_german %}Token und seine Ansprüche prüfen{% else %}Validate the token and its claims{% endif %}</span
+            >
+            <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          </div>
         </li>
         <li data-contact-stage="dataverse">
-          <strong>Dataverse</strong>
-          <span
-            >{% if demo_german %}Aktuelle Berechtigung des Kontakts lesen{% else %}Read the contact’s current guide
-            permission{% endif %}</span
-          >
-          <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          <div class="contact-demo__stage">
+            <strong>Dataverse</strong>
+            <span
+              >{% if demo_german %}Aktuelle Berechtigung des Kontakts lesen{% else %}Read the contact’s current guide
+              permission{% endif %}</span
+            >
+            <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          </div>
         </li>
       </ol>
     </section>

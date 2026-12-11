@@ -40,7 +40,9 @@ async function requestGuide(page, demo, expected) {
     .getByTestId('action-status')
     .and(page.locator(`[data-state=${expected.decision}]`))
     .waitFor();
-  assert.equal(await page.getByTestId('contact-guide').isVisible(), expected.status === 200);
+  const guide = page.getByTestId('contact-guide');
+  assert.equal(await guide.isVisible(), expected.status === 200);
+  if (expected.status !== 200) assert.equal(await guide.locator('h3').count(), 0);
   assert.equal(await page.getByTestId('action-reference').locator('code').innerText(), correlationId);
   assert.ok(
     await page.evaluate(() => {
@@ -192,6 +194,10 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
       await page.locator(`button[name=personaKey][value=${viewer.persona}]`).click();
       const status = page.getByTestId('action-status');
       await status.and(page.locator('[data-state=ready]')).waitFor();
+      const stages = page.locator('.contact-demo__stages').and(page.getByRole('list'));
+      assert.equal(await stages.getByRole('listitem').count(), 3);
+      assert.equal(await stages.evaluate((list) => getComputedStyle(list).listStyleType), 'decimal');
+      assert.equal(await page.getByTestId('contact-guide').locator('h3').count(), 0);
       const tokenResponse = page.waitForResponse(
         (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === TOKEN_PATH,
         { timeout: 15_000 },
@@ -210,7 +216,10 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
       if (viewer.path) {
         assert.match(await status.ariaSnapshot(), /status: Zugriff gewährt/);
         assert.equal(
-          await page.getByTestId('contact-guide').getByRole('heading').innerText(),
+          await page
+            .getByRole('region', { name: 'Leitfaden für den sicheren Zugriff' })
+            .getByRole('heading', { level: 3 })
+            .innerText(),
           'Leitfaden für den sicheren Zugriff',
         );
       }

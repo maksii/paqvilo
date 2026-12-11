@@ -122,7 +122,7 @@
 
   function randomChallenge() {
     const bytes = crypto.getRandomValues(new Uint8Array(15));
-    return btoa(String.fromCharCode(...bytes))
+    return btoa(String.fromCodePoint(...bytes))
       .replaceAll('+', '-')
       .replaceAll('/', '_');
   }
@@ -201,8 +201,8 @@
     if (button.getAttribute('aria-disabled') === 'true') return;
     button.setAttribute('aria-disabled', 'true');
     guide.hidden = true;
-    guide.querySelector('h3').textContent = '';
-    guide.querySelector('p').textContent = '';
+    guide.removeAttribute('aria-labelledby');
+    guide.replaceChildren();
     showReference(null);
     setStage('token', 'waiting');
     setStage('function', 'waiting');
@@ -232,8 +232,13 @@
       }
 
       setStage('dataverse', 'passed');
-      guide.querySelector('h3').textContent = result.guide.title;
-      guide.querySelector('p').textContent = result.guide.text;
+      const title = document.createElement('h3');
+      title.id = 'contact-guide-title';
+      title.textContent = result.guide.title;
+      const content = document.createElement('p');
+      content.textContent = result.guide.text;
+      guide.append(title, content);
+      guide.setAttribute('aria-labelledby', title.id);
       guide.hidden = false;
       setStatus('allowed', copy.allowed);
     } catch (error) {

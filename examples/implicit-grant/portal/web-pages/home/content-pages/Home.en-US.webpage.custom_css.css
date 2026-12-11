@@ -236,17 +236,24 @@
 }
 
 .contact-demo__stages {
-  display: grid;
   margin: 0;
-  padding: 0;
-  list-style: none;
+  padding-inline-start: 1.5rem;
+  list-style: decimal outside;
 }
 
 .contact-demo__stages li {
+  display: list-item;
+  padding: 12px 0;
+}
+
+.contact-demo__stages li::marker {
+  color: var(--contact-muted);
+}
+
+.contact-demo__stage {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 8px;
-  padding: 12px 0;
 }
 
 .contact-demo__stages li + li {

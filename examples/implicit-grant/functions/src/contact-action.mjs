@@ -64,13 +64,13 @@ export function createContactAction(env = process.env, fetcher = fetch) {
     const startedAt = performance.now();
     const correlationId = randomUUID();
     const headers = { 'Cache-Control': 'no-store', Vary: 'Origin' };
-    const reply = (status, code, body = { code }, detail = {}) => {
+    const reply = (status, code, body, detail) => {
       headers['X-Correlation-Id'] = correlationId;
       if (headers['Access-Control-Allow-Origin'])
         headers['Access-Control-Expose-Headers'] = 'X-Correlation-Id, Retry-After';
       const durationMs = Math.round(performance.now() - startedAt);
       context.log(JSON.stringify({ event: 'contact_action', status, code, correlationId, durationMs, ...detail }));
-      return { status, headers, jsonBody: { ...body, correlationId } };
+      return { status, headers, jsonBody: { ...(body === undefined ? { code } : body), correlationId } };
     };
     try {
       const portal = portalOrigin(env);
