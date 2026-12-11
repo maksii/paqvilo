@@ -307,7 +307,10 @@ test('documentation CI retains required CodeQL configurations without scheduling
   const runtime = "needs.changes.outputs.runtime == 'true'";
   for (const name of ['test', 'windows', 'browser']) assert.equal(ci.jobs[name].if, runtime, name);
   assert.equal(ci.jobs.package.if, "needs.changes.outputs.smoke == 'true'");
-  assert.equal(ci.jobs.checks.steps.find((step) => step.name === 'Install locked dependencies').if, undefined);
+  assert.equal(
+    ci.jobs.checks.steps.find((step) => step.name === 'Install locked dependencies').if,
+    "needs.changes.outputs.quality == 'true' || needs.changes.outputs.dependencies == 'true'",
+  );
   assert.equal(security.jobs.codeql.if, "needs.changes.outputs.codeql == 'true'");
   const documentation = completeScope(['docs/faq.md']);
   assert.equal(documentation.runtime, false);
@@ -691,7 +694,7 @@ test('quoted file, directory and template references select the suites that read
   assert.equal(completeScope(['docs/other.md'], { root }).runtime, false);
 });
 
-test('main, explicit full, scheduled and manual runs select every gate', () => {
+test('unknown push ranges, explicit full, scheduled and manual runs select every gate', () => {
   for (const [eventName, event, env] of [
     ['push', {}, { GITHUB_REF: 'refs/heads/main' }],
     ['workflow_dispatch', {}, {}],
@@ -885,7 +888,7 @@ test('the pre-push hook refuses a different pushed commit and allows branch dele
   assert.equal(fs.existsSync(resultFile), false);
   const current = run(`refs/heads/topic ${git('rev-parse', 'HEAD')} refs/heads/topic ${'b'.repeat(40)}\n`);
   assert.equal(current.status, 0, current.stderr);
-  assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, 'utf8')), ['run', 'ci:verify', '--']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, 'utf8')), ['run', 'ci:verify', '--', '--pre-push']);
 });
 
 test('the pre-push hook qualifies an annotated tag by the commit it peels to', (t) => {
@@ -909,7 +912,7 @@ test('the pre-push hook qualifies an annotated tag by the commit it peels to', (
     });
   const current = push('refs/tags/v-current', git('rev-parse', 'refs/tags/v-current'));
   assert.equal(current.status, 0, current.stderr);
-  assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, 'utf8')), ['run', 'ci:verify', '--']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, 'utf8')), ['run', 'ci:verify', '--', '--pre-push']);
   fs.rmSync(resultFile);
   const previous = push('refs/tags/v-previous', git('rev-parse', 'refs/tags/v-previous'));
   assert.equal(previous.status, 1);
@@ -918,6 +921,14 @@ test('the pre-push hook qualifies an annotated tag by the commit it peels to', (
   const missing = push('refs/tags/v-missing', 'c'.repeat(40));
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /does not peel to a commit/);
+
+  write('package.json', '{"type":"module","version":"1.0.0"}');
+  git('add', 'package.json');
+  git('commit', '-qm', 'test: prepare versioned release');
+  git('tag', '-a', 'v1.0.0', '-m', 'versioned release');
+  const release = push('refs/tags/v1.0.0', git('rev-parse', 'refs/tags/v1.0.0'));
+  assert.equal(release.status, 0, release.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, 'utf8')), ['run', 'release:check']);
 });
 
 test('CI command rejects conflicting, incomplete and unknown options before running validation', () => {

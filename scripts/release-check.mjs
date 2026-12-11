@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
+import { baseVersion } from './release-version.mjs';
 
 // The C# sources the plug-in hosts compile at run time: the host and the compatible .NET Framework assemblies.
 const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|clr-compat-[a-z0-9-]+)\.cs$/;
@@ -691,10 +692,14 @@ export function checkPackageMetadata(pkg) {
     throw new Error('package.json repository.url must be git+https://github.com/<owner>/<repo>.git for npm provenance');
 }
 
-function checkLockConsistency(root) {
+function checkLockConsistency(root, pkg) {
   const packageLock = fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8');
   const shrinkwrap = fs.readFileSync(path.join(root, 'paqvilo-lock.json'), 'utf8');
   if (packageLock !== shrinkwrap) throw new Error('paqvilo-lock.json must match package-lock.json');
+  baseVersion(pkg.version);
+  const lock = JSON.parse(packageLock);
+  if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version)
+    throw new Error('The package and lockfile versions must agree');
 }
 
 if (isEntryPoint(import.meta.url)) {
@@ -711,8 +716,9 @@ documentation links. Takes no options; --help prints this help.`);
   }
   try {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-    checkLockConsistency(root);
-    checkPackageMetadata(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')));
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    checkLockConsistency(root, pkg);
+    checkPackageMetadata(pkg);
     checkEditorTasks(root);
     checkEditorTasks(path.join(root, 'examples/project'));
     const npmCli = process.env.npm_execpath;

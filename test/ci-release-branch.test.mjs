@@ -2,9 +2,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import YAML from 'yaml';
 import { spawnSync } from 'node:child_process';
-import { classifyChanges, ciLanes, browserLanes } from '../.github/scripts/change-scope.mjs';
+import {
+  classifyChanges,
+  ciLanes,
+  browserLanes,
+  githubScope,
+  preCommitScripts,
+} from '../.github/scripts/change-scope.mjs';
 import { fullSdkGate, validationSteps, ciBrowser } from '../scripts/ci.mjs';
 
 test('maintenance PRs retain CI and every main CodeQL configuration', () => {
@@ -17,6 +25,120 @@ test('maintenance PRs retain CI and every main CodeQL configuration', () => {
   const scope = classifyChanges(['docs/cli.md']);
   assert.equal(scope.codeql, true);
   assert.deepEqual(JSON.parse(scope.languages), ['actions', 'csharp', 'javascript-typescript']);
+});
+
+test('standalone SDK fixture updates retain their audits and Mirage gate without unrelated test suites', () => {
+  for (const file of [
+    'mirage/test-sdk/tds/package-lock.json',
+    'mirage/test-sdk/serviceclient/Gate/packages.lock.json',
+    'mirage/test-sdk/python-dataverse/requirements.lock.txt',
+  ]) {
+    const scope = classifyChanges([file]);
+    assert.equal(scope.dependencies, true, file);
+    assert.equal(scope.mirage, true, file);
+    assert.equal(scope.sdk, true, file);
+    for (const lane of ['examples', 'lense', 'smoke']) assert.equal(scope[lane], false, `${file}: ${lane}`);
+  }
+});
+
+test('only irrelevant secondary paths skip Sonar analysis', () => {
+  assert.equal(classifyChanges(['docs/faq.md', 'site/media/screenshot.webp']).sonar, false);
+  assert.equal(classifyChanges(['site/main.js']).sonar, true);
+  assert.equal(classifyChanges(['sonar-project.properties']).sonar, true);
+});
+
+test('only synchronized Git version changes narrow the release and PR validation lanes', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paq-version-scope-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const files = ['package.json', 'package-lock.json', 'paqvilo-lock.json'];
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const write = (version, dependencies, lockVersion = version) => {
+    const manifest = { name: 'paqvilo', version, dependencies };
+    for (const file of files) {
+      const data =
+        file === 'package.json' ? manifest : { ...manifest, packages: { '': { ...manifest, version: lockVersion } } };
+      fs.writeFileSync(path.join(root, file), JSON.stringify(data));
+    }
+    git('add', '--', ...files);
+  };
+  const commit = () => {
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      '-c',
+      'core.hooksPath=.no-hooks',
+      'commit',
+      '-qm',
+      'fixture',
+    );
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  write('0.9.9', { example: '1.0.0' });
+  const base = commit();
+  write('1.0.0', { example: '1.0.0' });
+  const staged = git('write-tree');
+  assert.deepEqual(preCommitScripts(files, { root, base, head: staged }), ['release:check']);
+  const head = commit();
+  for (const [event, eventName] of [
+    [{ pull_request: { base: { sha: base }, head: { sha: head } } }, 'pull_request'],
+    [{ before: base }, 'push'],
+  ]) {
+    const scope = githubScope(event, eventName, { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: head }, root);
+    assert.equal(scope.versionOnly, true);
+    assert.equal(scope.package, true);
+    assert.equal(scope.codeql, true);
+    for (const lane of [
+      'quality',
+      'dependencies',
+      'runtime',
+      'lense',
+      'mirage',
+      'examples',
+      'sdk',
+      'smoke',
+      'sonar',
+      'localCodeql',
+    ])
+      assert.equal(scope[lane], false, lane);
+    const steps = validationSteps(scope, [], { env: {} }).map((step) => step.label);
+    assert.deepEqual(steps, ['test kinds', 'release:check']);
+  }
+  const mixed = classifyChanges([...files, 'mirage/lib/dataverse-soap.mjs'], { root, base, head });
+  assert.equal(mixed.versionOnly, false);
+  assert.equal(mixed.dependencies, false);
+  assert.equal(mixed.mirage, true);
+  assert.equal(mixed.sdk, true);
+  assert.equal(mixed.policyOnly, false);
+  const policy = classifyChanges([...files, '.github/workflows/release.yml'], { root, base, head });
+  assert.equal(policy.policyOnly, true);
+  assert.equal(policy.mirage, true, 'hosted coverage is retained for shared workflow changes');
+  for (const [dependencies, lockVersion] of [
+    [{ example: '2.0.0' }, '1.1.0'],
+    [{ example: '1.0.0' }, '1.0.0'],
+  ]) {
+    write('1.1.0', dependencies, lockVersion);
+    const scope = classifyChanges(files, { root, base: head, head: git('write-tree') });
+    assert.equal(scope.versionOnly, false);
+    assert.equal(scope.dependencies, true);
+    assert.equal(scope.sdk, true);
+  }
+  write('01.0.0', { example: '1.0.0' });
+  assert.equal(classifyChanges(files, { root, base: head, head: git('write-tree') }).versionOnly, false);
+  const full = githubScope({ before: base }, 'workflow_dispatch', { GITHUB_SHA: head }, root);
+  assert.equal(full.sdk, true);
+  assert.equal(full.localCodeql, true);
+  const pack = githubScope({}, 'workflow_dispatch', { VALIDATE_PACKAGE_ONLY: 'true' }, root);
+  assert.equal(pack.package, true);
+  assert.equal(pack.smoke, true);
+  assert.equal(pack.sdk, false);
+  assert.equal(pack.runtime, false);
 });
 
 test(

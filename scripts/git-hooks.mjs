@@ -143,7 +143,7 @@ async function preCommit() {
     const { preCommitScripts } = await import(
       pathToFileURL(path.join(snapshot, '.github', 'scripts', 'change-scope.mjs')).href
     );
-    const scripts = preCommitScripts(files);
+    const scripts = preCommitScripts(files, { base: 'HEAD', head: stagedTree, revisionRoot: root });
     console.log(`Staged validation: ${scripts.join(', ') || 'no applicable checks'}.`);
     // Changed test files declare their kind; parity assertions change only with recorded proof (docs/test-kinds.md).
     checkStagedTags(snapshot);
@@ -173,7 +173,6 @@ function pushedCommit(oid) {
 function assertPushedCommitsMatchHead(updates, head) {
   for (const line of updates) {
     const [, localOid] = line.split(' ');
-    if (/^0+$/.test(localOid)) continue;
     const commit = pushedCommit(localOid);
     if (commit === null)
       throw new Error(
@@ -186,22 +185,43 @@ function assertPushedCommitsMatchHead(updates, head) {
   }
 }
 
+function pushValidationArguments(updates, head) {
+  const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+  const releaseTag = typeof version === 'string' && !version.includes('-preview.') ? `refs/tags/v${version}` : null;
+  const isRelease = (line) => {
+    const [localRef, , remoteRef] = line.split(' ');
+    return localRef === releaseTag && remoteRef === releaseTag;
+  };
+  // Hosted Release verifies the exact commit's main-branch gates before publication.
+  if (updates.every(isRelease)) return ['run', 'release:check'];
+
+  const args = ['run', 'ci:verify', '--', '--pre-push'];
+  const main = updates.find((line) => line.split(' ')[2] === 'refs/heads/main');
+  if (!main) return args;
+  const previous = main.split(' ')[3];
+  const range = git(['merge-base', '--is-ancestor', previous, head], { allowFailure: true }) === null;
+  return range ? [...args, '--full'] : [...args, '--base', previous];
+}
+
 function prePush() {
   const head = git(['rev-parse', 'HEAD']);
-  const updates = fs.readFileSync(0, 'utf8').trim().split('\n').filter(Boolean);
+  const updates = fs
+    .readFileSync(0, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .filter((line) => !/^0+$/.test(line.split(' ')[1]));
   assertPushedCommitsMatchHead(updates, head);
-  if (updates.length && updates.every((line) => /^0+$/.test(line.split(' ')[1]))) return;
+  if (!updates.length) return;
   if (git(['status', '--porcelain']))
     throw new Error(
       'Pre-push validation requires a clean worktree and index; the pushed HEAD must be the verified source tree.',
     );
   const npmCli = process.env.npm_execpath;
   if (!npmCli || !fs.existsSync(npmCli)) throw new Error('Run this hook through npm run hooks:push.');
-  const branch = git(['branch', '--show-current']);
-  const args = ['run', 'ci:verify', '--', ...(branch === 'main' ? ['--full'] : [])];
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name];
-  const result = spawnSync(process.execPath, [npmCli, ...args], {
+  const result = spawnSync(process.execPath, [npmCli, ...pushValidationArguments(updates, head)], {
     cwd: root,
     env,
     stdio: 'inherit',
@@ -215,7 +235,7 @@ answerHelp(process.argv.slice(2), {
   usage: `Usage: node scripts/git-hooks.mjs install|pre-commit|pre-push
   install      sets core.hooksPath to .githooks in this checkout (writes the Git configuration)
   pre-commit   checks the staged snapshot: test kinds and the quality scripts its change scope selects
-  pre-push     runs npm run ci:verify on a clean worktree (--full on main)
+  pre-push     runs scoped validation, or release:check for a matching release tag, on a clean worktree
 Offline. Takes no options; --help prints this help. See CONTRIBUTING.md.`,
 });
 try {

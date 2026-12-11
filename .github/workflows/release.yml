@@ -10,7 +10,7 @@ on:
         description: Existing stable or generated preview tag (run the workflow on this tag)
         required: true
       dry_run:
-        description: Run every gate and npm publish --dry-run without publishing
+        description: Verify release readiness and run npm publish --dry-run without publishing
         type: boolean
         default: true
 permissions:
@@ -23,11 +23,16 @@ jobs:
     name: Resolve immutable release
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
       distTag: ${{ steps.plan.outputs.distTag }}
       sha: ${{ steps.plan.outputs.sha }}
       preview: ${{ steps.plan.outputs.preview }}
+      run_id: ${{ steps.gates.outputs.run_id }}
+      artifact_id: ${{ steps.gates.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -38,34 +43,36 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Install the pinned npm version
-        working-directory: ${{ runner.temp }}
-        run: |
-          npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
-          test "$(npm --version)" = "12.2.2"
-      - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          cache: npm
-          cache-dependency-path: package-lock.json
       - name: Validate tag and main or preview provenance
         id: plan
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: node scripts/release-version.mjs plan
+      - name: Verify the tagged main commit passed its gates
+        id: gates
+        if: steps.plan.outputs.preview != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.plan.outputs.sha }}
+        run: node scripts/release-gates.mjs
   ci:
     name: Gates
     needs: plan
+    if: needs.plan.outputs.preview == 'true' || needs.plan.outputs.artifact_id == ''
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
       package_version: ${{ needs.plan.outputs.preview == 'true' && needs.plan.outputs.version || '' }}
-      full: true
+      full: ${{ needs.plan.outputs.preview == 'true' }}
+      package_only: ${{ needs.plan.outputs.preview != 'true' }}
   publish:
     name: Publish to npm
     needs:
       - plan
       - ci
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.plan.outputs.artifact_id != ''))
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment:
@@ -75,6 +82,7 @@ jobs:
       group: npm-${{ needs.plan.outputs.distTag }}
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
       id-token: write
     env:
@@ -104,7 +112,17 @@ jobs:
         with:
           cache: npm
           cache-dependency-path: package-lock.json
-      - name: Download the archive built and tested by Gates
+      - name: Download the tested archive from main CI
+        if: needs.plan.outputs.artifact_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact_id }}
+          run-id: ${{ needs.plan.outputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Download the archive tested by Gates
+        if: needs.plan.outputs.artifact_id == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: package
@@ -154,7 +172,6 @@ jobs:
     name: Docker image
     needs:
       - plan
-      - ci
       - publish
     # Images follow the npm dist-tag: a stable release moves latest, a dry run builds and tests without pushing.
     permissions:

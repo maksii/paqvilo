@@ -82,12 +82,16 @@ verifies them. When `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent to `api.gith
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pre-commit` | In a snapshot of the index: `check-test-tags --staged`, then `quality`, `release:check` and `site:build` as the staged paths require. Unstaged edits cannot make staged code pass. |
 | `commit-msg` | `scripts/conventional-commit.mjs`                                                                                                                                                  |
-| `pre-push`   | `npm run ci:verify` (`--full` on `main`). Needs a clean worktree and index, and every pushed ref must be the checked-out commit.                                                   |
+| `pre-push`   | Scoped `ci:verify` for branch pushes and `release:check` for a matching release tag. Requires a clean index and worktree at the pushed commit.                                     |
 
 ## Local validation
 
-`ci:verify` selects suites with the same classifier as GitHub (`.github/scripts/change-scope.mjs`): shared
-configuration, dependency, build and unknown paths select every suite; isolated Lense overlay changes select Lense.
+`ci:verify` selects suites with the same classifier as GitHub (`.github/scripts/change-scope.mjs`). Shared configuration,
+runtime dependencies, build and unknown paths select every suite. Isolated Lense overlay changes select Lense and
+standalone Dataverse SDK fixture changes select Mirage and the SDK gates. When Git shows that only the root package
+version changed consistently across the manifest and both lockfiles, the package boundary check verifies the result.
+For changes confined to Git hooks, CI or release policy and their contract tests, the push hook runs the policy tests
+and static checks locally. Hosted CI exercises the affected application lanes.
 `--full` prepares every fixture, runs every unit and browser lane, audits all lockfiles and registry signatures,
 smoke-tests the package and builds the site. Hosted CI runs the same `ci.mjs verify --suite <suite> --unit|--browser`
 process per job; `node scripts/ci.mjs --help` lists its commands and options.
@@ -99,7 +103,7 @@ By default one step runs per four CPUs and per 4 GiB of memory. Set `git config 
 failed step's log tail is printed. Hosted CI runs one step at a time.
 
 **Receipts.** A successful run writes a receipt for the source tree, toolchain and platform. A later scoped pre-push of
-the same clean tree reuses it after refreshing dependency audits and signatures. `--full` always runs fresh, and
+the same clean tree can reuse it. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
 starting any validation revokes the previous receipt, so a failed rerun never leaves a qualifying pass. A `--full` run
 can qualify a fully staged tree before you split it into commits: worktree files must match the index and no non-ignored
 file may be untracked; the final clean `HEAD` tree must then match the receipt. A local pass qualifies that tree on that
@@ -114,7 +118,8 @@ while a push validates: a changed tree fails the run.
 
 **What local validation adds to the hosted lanes:**
 
-- **CodeQL.** `scripts/codeql.mjs` runs the Security workflow's `security-extended` analysis for every language with the
+- **CodeQL.** Scoped pre-push runs leave the scan to the hosted Security workflow. Explicit local source validation
+  and `--full` run the same `security-extended` analysis for every language through `scripts/codeql.mjs`, using the
   bundle pinned by the workflow's `codeql-action`, downloaded once (digest-verified) into the main checkout's
   `.paqvilo/tools/`. It needs the GitHub CLI signed in. Results are matched by fingerprint against alerts dismissed on
   `main` and open PRs; any other result fails, as `Security gate` would. Runs are kept under
@@ -192,8 +197,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 | [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch           | none            |
 | [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes in pushes and PRs; release; dispatch   | none            |
 
-- PR runs select Lense, Mirage and example suites from the complete base-to-head diff and literal import consumers.
-  Pushes to `main`, manual runs and release calls run every suite and the package smoke.
+- PR runs select Lense, Mirage and example suites from the complete merge-base-to-head diff and literal import consumers.
+  Pushes to `main` use the pushed range. Manual runs and preview releases run all suites and package smoke. Stable
+  and prerelease tags require successful hosted gates on the exact tagged `main` commit.
 - Lanes: Ubuntu 26.04 and Windows 2025 unit lanes, browser lanes on Linux Chromium, Windows Chromium and Windows Edge
   (`PAQ_CI_BROWSER`), Lense rendering lanes on macOS WebKit and Firefox when Lense changes, the SDK client gates on both
   platforms when Mirage or shared code changes, and the package smoke.
@@ -204,7 +210,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   skips. Never use CI skip tokens to bypass required gates.
 - Security runs CodeQL (`security-extended`) for `actions`, `csharp` and `javascript-typescript` on every PR, including
   documentation-only ones, and dependency review (moderate or higher fails) when dependencies change.
-- When a SonarQube quality gate fails, the job's last step prints the failed conditions, new-code issues and hotspots.
+- SonarQube collects every coverage shard for changes that affect analysis. `Sonar gate` also reports success for
+  a verified version-only or documentation change with no analysis inputs affected. On analysis failures the last
+  step prints the failed conditions, new-code issues and hotspots.
 - Before reporting a PR green, run `npm run check:pr -- --pr <number>` with the GitHub CLI signed in. It requires the PR
   head to equal your checked-out `HEAD`, both gates successful, no pending or failed checks, and merge state `CLEAN`;
   `BLOCKED` or `UNKNOWN` is not ready. A matrix job cancelled by an edit right after a push counts as replaced once a

@@ -68,7 +68,10 @@ Vulnerability reports go through [private reporting](https://github.com/maksii/p
 ## Packages
 
 The [Release workflow](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml) resolves an immutable
-tag, runs the full CI gates on it and publishes the archive those gates built and tested:
+tag and publishes a package smoke tested on that commit. Stable and prerelease tags require successful `CI gate`,
+`Security gate` and applicable Sonar checks from the exact commit's `main` push. Release reuses that CI run's tested
+archive when available. If the archive is absent or expired, release runs package validation and smoke on the same
+commit. Preview tags run the full CI gate with their stamped package version.
 
 | Tag                                     | Condition                                                      | npm dist-tag             | GitHub release |
 | --------------------------------------- | -------------------------------------------------------------- | ------------------------ | -------------- |
@@ -76,7 +79,7 @@ tag, runs the full CI gates on it and publishes the archive those gates built an
 | `v<version>-<pre>` (not `-preview.`)    | Same                                                           | `next`                   | prerelease     |
 | `v<base>-preview.<token>.<time>.g<sha>` | Created by [the preview helper](branch-packages.md)            | `preview-<branch-token>` | no             |
 
-Pushing a stable or prerelease tag publishes it; pushing a preview tag starts nothing, the helper dispatches its run. A
+Wait for the exact `main` commit's checks before pushing a stable or prerelease tag. The preview helper dispatches its run. A
 manual run takes an existing tag as both ref and input (`gh workflow run release.yml --ref <tag> -f tag=<tag>`; the
 plan step refuses a ref that differs from the input) and defaults to `npm publish --dry-run`. A
 version already on npm is skipped. Publishing uses npm provenance through the trusted publisher configured for

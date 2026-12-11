@@ -7,7 +7,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { parseOptions } from '../lense/cli-options.mjs';
-import { classifyChanges, suitesForScope } from '../.github/scripts/change-scope.mjs';
+import {
+  classificationBase,
+  classifyChanges,
+  suitesForScope,
+  validationPolicyTests,
+} from '../.github/scripts/change-scope.mjs';
 import { dependencyReadiness, browserExecutable } from './ensure-dependencies.mjs';
 import { ensureVerifiedArchive, extractZipOnWindows } from './verified-download.mjs';
 import { acquireCiWorkspaceLease, assertOwnedCiState, leaseAcquiredHere } from './ci-workspace-lease.mjs';
@@ -703,7 +708,7 @@ export function validationSteps(
   const steps = [];
   // CodeQL uses all CPUs (--threads=0), as its dedicated hosted job does. It
   // must not compete with timed CLR/browser lanes in a local parallel run.
-  if (scope.codeql && env.GITHUB_ACTIONS !== 'true')
+  if (scope.localCodeql && env.GITHUB_ACTIONS !== 'true')
     steps.push({ label: 'codeql', exclusive: true, commands: [['scripts/codeql.mjs']] });
   // The hosted change-scope job checks test kinds over the whole pull request range. A release line's own pull
   // request targets the default branch, so local validation compares with it, not only with the staged index.
@@ -711,8 +716,9 @@ export function validationSteps(
     steps.push({ label: 'test kinds', commands: [['scripts/check-test-tags.mjs', '--base', base]] });
   // The hosted SonarQube gate is a server that local validation cannot reach. Its rule profile is approximated on the
   // files that differ from the same base, so new findings appear before a push; hosted CI keeps the server only.
-  if (env.GITHUB_ACTIONS !== 'true')
+  if (scope.sonar && env.GITHUB_ACTIONS !== 'true')
     steps.push({ label: 'sonar rules', commands: [['scripts/sonar-rules.mjs', '--base', base]] });
+  if (scope.policyTests) steps.push({ label: 'validation policy', commands: [['--test', ...validationPolicyTests]] });
   for (const suite of ['mirage', 'lense'].filter((suite) => suites.includes(suite))) {
     appendSuiteSteps(steps, suite, { unit, channels, changed, repeat, verify, coverage });
   }
@@ -1408,6 +1414,8 @@ function saveVerificationReceipt(file, receipt) {
 }
 
 function validateRunOptions(command, values) {
+  if (values['pre-push'] && (command !== 'verify' || values.suite || values.unit || values.browser || values.prepared))
+    throw new Error('--pre-push requires whole selected lanes on a clean worktree.');
   if (
     values.quality &&
     (command !== 'prepare' || values.suite || values.unit || values.browser || values.full || values.base)
@@ -1487,6 +1495,7 @@ function parseRunArgs(args) {
     args,
     options: {
       full: { type: 'boolean' },
+      'pre-push': { type: 'boolean' },
       suite: { type: 'string' },
       base: { type: 'string' },
       browser: { type: 'boolean' },
@@ -1521,8 +1530,20 @@ function selectVerificationScope(suite, full, values) {
     if (diff.status !== 0) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
     if (checkedGitStatus(root))
       throw new Error('Scoped pre-push validation requires a clean checkout; commit changes or use --full.');
-    scope = classifyChanges(diff.stdout.split('\0').filter(Boolean));
+    scope = classifyChanges(diff.stdout.split('\0').filter(Boolean), {
+      base: classificationBase(root, base, 'HEAD'),
+      head: 'HEAD',
+    });
     changed = unpushedFiles();
+  }
+  // Hosted Security owns the three-language scan on every PR. Keep the explicit local equivalent.
+  if (values['pre-push'] && !full) {
+    scope.localCodeql = false;
+    if (scope.policyOnly) {
+      // Local contract tests cover policy changes; hosted CI still exercises each applicable lane.
+      scope.lense = scope.mirage = scope.examples = scope.smoke = scope.sdk = false;
+      scope.policyTests = true;
+    }
   }
   return { scope, changed };
 }
@@ -1560,7 +1581,7 @@ async function verificationPreflight({
 }) {
   let securityChecked = false;
   const ready = dependencyReadiness(root).ready;
-  if (!suite && ready) {
+  if (!suite && scope.dependencies && ready) {
     runOnlineChecks();
     securityChecked = true;
   }
@@ -1574,8 +1595,10 @@ async function verificationPreflight({
     if (!matchingVerification(receipt, await verificationIdentity(Boolean(full)), scope))
       throw new Error('Source, toolchain or fixtures changed during dependency audits; rerun validation.');
     saveVerificationReceipt(receiptFile, receipt);
+    const kind = receipt.full ? 'full' : 'scoped';
+    const audits = securityChecked ? ' after refreshing dependency audits/signatures' : '';
     console.log(
-      `Refreshed dependency audits/signatures and reused ${receipt.full ? 'full' : 'scoped'} deterministic validation for the identical source tree ${identity.tree}, toolchain and fixtures.`,
+      `Verification receipt reused ${kind} deterministic validation for the identical source tree ${identity.tree}, toolchain and fixtures${audits}.`,
     );
     return { reused: true, securityChecked };
   }
@@ -1605,7 +1628,7 @@ function runVerificationLanes({ suite, suites, scope, changed, unit, browser, sh
     verifyLane(suite, { unit, browser, shard });
     return null;
   }
-  if (!securityChecked) runOnlineChecks();
+  if (scope.dependencies && !securityChecked) runOnlineChecks();
   // Repeated changed tests run outside their lane process, so this process carries the lane fixture settings.
   for (const selected of suites) requireFixtures(selected, { unit, browser, shard });
   const temporary = runnerTemporaryDirectory();
@@ -1717,6 +1740,7 @@ Options for verify:
   --full                 every suite, unit and browser lanes (npm run validate)
   --base <ref>           compare HEAD with <ref> to select suites (not with --suite)
   --prepared             skip preparation that an earlier prepare completed
+  --pre-push             leave CodeQL to hosted Security for a scoped Git push
 Options for prepare and fixtures:
   --quality              the standalone quality lane
   --sdk                  also prepare the full SDK client gates (only with --suite mirage --unit)

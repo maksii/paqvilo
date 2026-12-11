@@ -22,6 +22,8 @@ function ciFixture(t) {
     'scripts/ci.mjs',
     'scripts/ci-workspace-lease.mjs',
     'scripts/npm-cli.mjs',
+    'scripts/release-version.mjs',
+    'scripts/script-help.mjs',
     '.github/scripts/change-scope.mjs',
     // The lane stop and signal helpers that scripts/ci.mjs imports.
     'lense/code-app-dev-stop.mjs',
@@ -250,7 +252,7 @@ test(
     // independently covered by the contribution-gate and parity suites.
     write(
       '.github/scripts/change-scope.mjs',
-      'export const classifyChanges = (_files, { full = false } = {}) => ({ full, codeql: true }); export const suitesForScope = () => [];',
+      'export const classifyChanges = (_files, { full = false } = {}) => ({ full, localCodeql: true }); export const suitesForScope = () => []; export const classificationBase = (_root, base) => base; export const validationPolicyTests = [];',
     );
     write('scripts/sdk-preparation.mjs', 'export function requireSdkFixtures() {}');
     write(
@@ -298,6 +300,10 @@ test(
 
 test('cached validation cannot restore a receipt after source changes during dependency audits', async (t) => {
   const { directory, write, env } = ciFixture(t);
+  write(
+    '.github/scripts/change-scope.mjs',
+    'export const classifyChanges = (files) => ({dependencies: files.includes("package.json")}); export const suitesForScope = () => []; export const classificationBase = (_root, base) => base; export const validationPolicyTests = [];',
+  );
   write('.gitignore', '.paqvilo/\nnode_modules/\n');
   write('README.md', 'Previously verified source');
   write('package.json', '{}');
@@ -315,6 +321,9 @@ test('cached validation cannot restore a receipt after source changes during dep
   `,
   );
   const git = commitReceiptFixture({ directory, env }, 'test: receipt fixture');
+  write('package.json', '{"dependencies":{"loopback-fixture":"1.0.0"}}');
+  git('add', 'package.json');
+  git('commit', '-qm', 'test: change fixture dependency');
   const receipt = write(
     '.paqvilo/ci/runs/verification.json',
     JSON.stringify({
@@ -325,7 +334,7 @@ test('cached validation cannot restore a receipt after source changes during dep
   const result = await boundedCommand(
     t,
     process.execPath,
-    [path.join(directory, 'scripts/ci.mjs'), 'verify', '--base', 'HEAD', '--prepared'],
+    [path.join(directory, 'scripts/ci.mjs'), 'verify', '--base', 'HEAD~1', '--prepared'],
     { cwd: directory, env },
   );
   assert.equal(result.status, 1, result.error?.message ?? result.stderr);
@@ -369,7 +378,7 @@ test(
     write('examples/project/package.json', JSON.stringify({ dependencies: { 'linked-cli-fixture': 'file:../..' } }));
     write(
       '.github/scripts/change-scope.mjs',
-      'export const classifyChanges = () => ({quality: true}); export const suitesForScope = () => [];',
+      'export const classifyChanges = () => ({quality: true}); export const suitesForScope = () => []; export const classificationBase = (_root, base) => base; export const validationPolicyTests = [];',
     );
     write('scripts/check-test-tags.mjs', '');
     write('scripts/sonar-rules.mjs', '');
@@ -754,7 +763,7 @@ test('matching cached receipts lose qualification when an SDK fixture disappears
 
 test('all-CPU analysis drains other work and runs alone while ordinary lanes retain concurrency', async () => {
   const { runStepBatches, validationSteps } = await import('../scripts/ci.mjs');
-  const plan = validationSteps({ codeql: true }, [], { browser: false, env: { GITHUB_ACTIONS: 'false' } });
+  const plan = validationSteps({ localCodeql: true }, [], { browser: false, env: { GITHUB_ACTIONS: 'false' } });
   assert.equal(plan.find((step) => step.label === 'codeql').exclusive, true);
   const before = Promise.withResolvers(),
     beforeRelease = Promise.withResolvers();

@@ -183,11 +183,14 @@ test('a coverage directory that cannot be removed is left to the next run and do
   }
 });
 
-test('local validation runs the Security workflow CodeQL analysis first, except on hosted runners', () => {
-  const scope = classifyChanges(['docs/faq.md']);
+test('explicit local source validation runs CodeQL first and hosted Security still scans documentation PRs', () => {
+  const scope = classifyChanges(['mirage/lib/dataverse-soap.mjs']);
   assert.equal(labels(steps(scope, []))[0], 'codeql');
   assert.deepEqual(steps(scope, [])[0].commands, [['scripts/codeql.mjs']]);
   assert.equal(labels(steps(scope, [], { env: { GITHUB_ACTIONS: 'true' } })).includes('codeql'), false);
+  const docs = classifyChanges(['docs/faq.md']);
+  assert.equal(docs.codeql, true);
+  assert.equal(labels(steps(docs, [])).includes('codeql'), false);
 });
 
 test('local validation checks test kinds against the default branch, as the hosted change scope does', () => {
@@ -203,11 +206,12 @@ test('local validation checks test kinds against the default branch, as the host
 });
 
 test('local validation approximates the SonarQube rules on changes from the default branch, hosted CI does not', () => {
-  const scope = classifyChanges(['docs/faq.md']);
+  const scope = classifyChanges(['lense/panel-ui.mjs']);
   const sonar = (options) => steps(scope, [], options).find((step) => step.label === 'sonar rules');
   assert.deepEqual(sonar({}).commands, [['scripts/sonar-rules.mjs', '--base', 'origin/main']]);
   assert.deepEqual(sonar({ base: 'origin/0.9.8' }).commands, [['scripts/sonar-rules.mjs', '--base', 'origin/0.9.8']]);
   assert.equal(labels(steps(scope, [], { env: { GITHUB_ACTIONS: 'true' } })).includes('sonar rules'), false);
+  assert.equal(labels(steps(classifyChanges(['docs/faq.md']), [])).includes('sonar rules'), false);
   // Hosted runs reach the SonarQube server itself, so no workflow runs the approximation.
   for (const name of ['ci', 'security', 'sonarqube']) {
     const workflow = fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
