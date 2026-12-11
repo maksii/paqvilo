@@ -161,7 +161,23 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
     });
     const page = await context.newPage();
     try {
-      await page.goto(demo.simulator.url + (viewer.path ?? '/'));
+      await page.goto(demo.simulator.url);
+      if (viewer.path) {
+        const panel = page.locator('[data-contact-demo]');
+        const switchLanguage = async (name, code) => {
+          await page.getByRole('link', { name, exact: true }).click();
+          assert.equal(new URL(page.url()).searchParams.get('lang'), code);
+          assert.equal(await panel.getAttribute('lang'), code);
+        };
+        await switchLanguage('Deutsch', 'de-DE');
+        await switchLanguage('English', 'en-US');
+        await switchLanguage('Deutsch', 'de-DE');
+
+        const signInUrl = new URL(await page.locator('[data-contact-sign-in]').getAttribute('href'), page.url());
+        const returnUrl = new URL(signInUrl.searchParams.get('returnUrl'), page.url());
+        assert.equal(returnUrl.origin, demo.simulator.url);
+        assert.equal(returnUrl.searchParams.get('lang'), 'de-DE');
+      }
       const language = viewer.path ? 'de-DE' : 'en-US';
       assert.equal(await page.locator('[data-contact-demo]').getAttribute('lang'), language);
       await page.locator('[data-contact-sign-in]').click();

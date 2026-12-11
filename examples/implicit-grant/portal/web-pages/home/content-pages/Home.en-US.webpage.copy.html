@@ -1,8 +1,20 @@
 {% assign demo_language = website.selected_language.code | downcase %}
+{% assign requested_language = request.params.lang | downcase %}
+{% if requested_language == 'de-de' or requested_language == 'en-us' %}
+  {% assign demo_language = requested_language %}
+{% endif %}
+{% assign demo_locale = 'en-US' %}
 {% assign demo_german = false %}
-{% if demo_language == 'de-de' %}{% assign demo_german = true %}{% endif %}
-{% assign sign_in_return = website.selected_language.url | default: page.url | default: '/' %}
-{% assign sign_in_return = sign_in_return | remove_first: '/' | prepend: '/' %}
+{% if demo_language == 'de-de' %}
+  {% assign demo_locale = 'de-DE' %}
+  {% assign demo_german = true %}
+{% endif %}
+{% assign demo_path = page.url | default: '/' | prepend: '/' | replace_first: '//', '/' %}
+{% assign display_language_code = settings['MultiLanguage/DisplayLanguageCodeInURL'] | downcase %}
+{% assign sign_in_return = demo_path | append: '?lang=' | append: demo_locale %}
+{% if display_language_code == 'true' %}
+  {% assign sign_in_return = website.selected_language.url_substitution | prepend: '/' | replace_first: '//', '/' %}
+{% endif %}
 <div
   class="contact-demo"
   data-contact-demo
@@ -22,8 +34,12 @@
       {% for option in website.languages %}
       {% assign option_code = option.code | downcase %}
       {% if option_code == 'en-us' or option_code == 'de-de' %}
+      {% assign option_url = demo_path | append: '?lang=' | append: option.code %}
+      {% if display_language_code == 'true' %}
+        {% assign option_url = option.url_substitution | prepend: '/' | replace_first: '//', '/' %}
+      {% endif %}
       <a
-        href="/{{ option.url | remove_first: '/' | escape }}"
+        href="{{ option_url | escape }}"
         lang="{{ option.code | escape }}"
         aria-current="{% if option_code == demo_language %}page{% else %}false{% endif %}"
       >

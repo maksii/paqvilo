@@ -1564,6 +1564,7 @@ function runOnlineChecks() {
   npmScript('audit:dependencies');
   npm(['audit', 'signatures']);
   npm(['audit', 'signatures', '--prefix', 'mirage']);
+  npm(['audit', 'signatures', '--prefix', 'examples/implicit-grant/functions']);
 }
 
 function canReuseVerification({ suite, full, unit, browser, ready, fixturesReady, receipt, identity, scope }) {
@@ -1593,16 +1594,16 @@ async function verificationPreflight({
 }) {
   let securityChecked = false;
   const ready = dependencyReadiness(root).ready;
-  if (!suite && scope.dependencies && ready) {
-    runOnlineChecks();
-    securityChecked = true;
-  }
   const fixturesReady = await verificationFixturesReady(scope, suites, {
     unit,
     browser,
     shard,
     quality: !suite,
   });
+  if (!suite && scope.dependencies && ready && fixturesReady) {
+    runOnlineChecks();
+    securityChecked = true;
+  }
   if (canReuseVerification({ suite, full, unit, browser, ready, fixturesReady, receipt, identity, scope })) {
     if (!matchingVerification(receipt, await verificationIdentity(Boolean(full)), scope))
       throw new Error('Source, toolchain or fixtures changed during dependency audits; rerun validation.');

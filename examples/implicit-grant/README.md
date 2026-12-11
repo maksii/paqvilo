@@ -48,6 +48,9 @@ In the Function terminal, use [the local settings template](functions/local.sett
 3. Enable the Function app's managed identity and register its **application (client) ID** as a Dataverse application user. Assign the Contact read role. Set `DATAVERSE_MANAGED_IDENTITY=system` for the system-assigned identity, or its application GUID for a user-assigned identity. Alternatively, configure `DATAVERSE_TENANT_ID`, `DATAVERSE_CLIENT_ID` and `DATAVERSE_CLIENT_SECRET` for an Entra application user. Leave `DATAVERSE_AUTHORITY_ORIGIN` unset when using Entra. [Managed identity in Azure Functions](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity) · [Dataverse application users](https://learn.microsoft.com/en-us/power-platform/admin/manage-application-users)
 4. Add a demo page to the target website using the [localized page assets](portal/web-pages/home/content-pages/). Add the two example site settings for the client ID and trigger URL. For the deployed demo, set the URL to `https://<function-app>/api/contact-action` and verify the two contacts receive their respective decisions.
 
+To offer both English and German, publish both website languages and add the same demo assets to each localized page.
+Use the page's **English** and **Deutsch** links to check switching languages and returning from sign-in.
+
 For private sites where the Function cannot read the public-key endpoint, set `PORTAL_PUBLIC_KEY_PEM` to the site's
 verified RSA **public** key from an administrator-controlled source. Update the pinned key when rotating the site's
 signing certificate. With no pin, the Function retrieves the key from the configured portal's public-key endpoint.
