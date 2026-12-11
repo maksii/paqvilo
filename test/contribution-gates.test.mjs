@@ -853,11 +853,12 @@ test('every PR retains all main CodeQL configurations regardless of changed lang
   assert.equal(analysis.with.category, '/language:${{ matrix.language }}');
 });
 
-test('CI and security run required gates for baseline PRs targeting 0.9.9', () => {
-  for (const file of ['ci', 'security']) {
+test('CI, Security, Sonar, and Docker cover main and both release lines', () => {
+  for (const file of ['ci', 'security', 'sonarqube', 'docker']) {
     const workflow = YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${file}.yml`, import.meta.url), 'utf8'));
-    assert.ok(workflow.on.pull_request.branches.includes('0.9.9'), file);
-    assert.ok(workflow.on.pull_request.branches.includes('main'), file);
+    for (const branch of ['main', '0.9.9', '1.0.0'])
+      assert.ok(workflow.on.pull_request.branches.includes(branch), `${file}: ${branch}`);
+    if (file === 'sonarqube') assert.ok(workflow.on.push.branches.includes('1.0.0'));
   }
 });
 
