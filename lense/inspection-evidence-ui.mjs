@@ -14,6 +14,9 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       summary.gh > .inspection-evidence[data-evidence-headline] { flex-basis: 100%; padding-left: 18px; }
     }
     .ie-row .name > span:first-child, .ie-row .name .what, .ie-row .ie-rel { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+    /* A focused action needs its whole path. Skipped files have no focusable action. */
+    .ie-row:has(:focus-visible) .sub.path, summary:focus-visible [data-evidence-source-context],
+    [data-evidence-role=limits] .sub.path { direction: ltr; white-space: normal; overflow-wrap: anywhere; }
     .ie-row .ie-state:focus-visible { max-width: 100%; margin-block: 3px; padding-block: 2px; }
     .ie-row .ie-state:focus-visible::after { content: attr(title); display: block; white-space: pre-line; overflow-wrap: anywhere; font-size: 12px; }
   `;
@@ -58,10 +61,26 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       stale: 'The page or your sources changed after this match. Select the element again.',
     },
   };
-  const badge = (value, row, how) => {
+  const closedReason = {
+    stale: 'The page or your sources changed. Select the element again to open this file.',
+    conflicting: 'Several files match this element, so none opens. Check the matches first.',
+    unavailable: 'This file is not available in your sources. Refresh inspection.',
+  };
+  const openBlocker = (ref, state) => {
+    if (closedReason[state]) return closedReason[state];
+    const key = ref.sourceKey ?? ref.key;
+    const guarded =
+      typeof key === 'string' && key && ref.sourceRevision !== undefined && ref.contentRevision !== undefined;
+    return guarded && ['exact', 'candidate'].includes(state)
+      ? ''
+      : 'Refresh inspection, then select the element again to open this file.';
+  };
+  const badge = (value, row, how, ref) => {
     const state = status(value);
     const help = stateHelp[row]?.[state] ?? stateHelp.any[state] ?? stateHelp.any.unavailable;
-    const meaning = help + (how ? '\n' + how : '');
+    // A match may be exact even though the editor cannot verify the revision. Disabled buttons are skipped by Tab.
+    const blocked = ref && !closedReason[state] && openBlocker(ref, status(ref.status ?? state));
+    const meaning = help + (blocked ? ' ' + blocked : '') + (how ? '\n' + how : '');
     // The meaning is the accessible name: a tooltip alone reaches only a mouse, not a screen reader.
     return `<span class="c ${stateChip[state]} ie-state" data-status="${state}" title="${escape(meaning)}" role="img" tabindex="0" aria-label="${escape(stateLabel[state] + ': ' + meaning)}">${stateLabel[state]}</span>`;
   };
@@ -218,11 +237,6 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       : '';
   const panel = options.context === 'panel';
   const action = panel ? 'data-act' : 'data-action';
-  const closedReason = {
-    stale: 'The page or your sources changed. Select the element again to open this file.',
-    conflicting: 'Several files match this element, so none opens. Check the matches first.',
-    unavailable: 'This file is not available in your sources. Refresh inspection.',
-  };
   // One open/copy pair for a file; the same controls on component, enclosing and source rows. The accessible
   // names carry the row, so a screen reader tells the buttons of different rows apart.
   /* NOSONAR: markup template composed inline, kept as authored */ const sourceActions = (
@@ -232,13 +246,11 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     name,
   ) => {
     const key = ref.sourceKey ?? ref.key;
-    const guarded =
-      typeof key === 'string' && key && ref.sourceRevision !== undefined && ref.contentRevision !== undefined;
-    const enabled = guarded && ['exact', 'candidate'].includes(certainty);
+    const blocked = openBlocker(ref, certainty);
+    const enabled = !blocked;
     const openName = `Open ${name} in the editor`;
     const where = ref.region ? ' at the matching line' : '';
-    let title = closedReason[certainty] ?? 'Refresh inspection, then select the element again to open this file.';
-    if (enabled) title = openName + where;
+    const title = blocked || openName + where;
     const attributes = `data-source-key="${escape(key)}" data-source-revision="${escape(ref.sourceRevision)}" data-content-revision="${escape(ref.contentRevision)}"${ref.region ? ` data-source-region="${escape(JSON.stringify(ref.region))}"` : ''}`; // NOSONAR: markup template composed inline, kept as authored
     const copyWhat = ref.path ? 'file path' : 'source reference';
     const open = `<button class="ib" ${action}="open" ${panel ? 'data-rel' : 'data-ref'}="${escape(ref.ref)}" ${attributes} data-focus-key="${focusKey}-open" aria-label="${escape(openName)}" title="${escape(title)}"${enabled ? '' : ' disabled'}>${icon('code')}</button>`;
@@ -250,11 +262,21 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     return open + copy;
   };
   const sourceOrder = { exact: 0, candidate: 1, conflicting: 2, stale: 3, unavailable: 4 };
-  // The file a component row opens: the most certain one; the producer lists a component's definition first.
-  const bestRef = (refs) =>
-    (Array.isArray(refs) ? refs : [])
-      .filter((ref) => ref?.ref)
-      .sort((a, b) => sourceOrder[status(a.status)] - sourceOrder[status(b.status)])[0];
+  // The first exact definition wins. The panel's collapsed headline also accepts a plain reference string.
+  const bestRef = (refs, fallback) => {
+    let best,
+      rank = Infinity;
+    for (const ref of Array.isArray(refs) ? refs : []) {
+      if (!ref?.ref && !(fallback && typeof ref === 'string')) continue;
+      const order = sourceOrder[status(ref.status ?? fallback)];
+      if (order === 0) return ref;
+      if (order < rank) {
+        rank = order;
+        best = ref;
+      }
+    }
+    return best;
+  };
   // The part of a shared file that opens, when it tells parts apart: a whole-file field (a template's source, a record's
   // name), an internal one ($record) or one that ends in the row's own name (controls.x_budget on the x_budget row)
   // says nothing to the person.
@@ -328,7 +350,7 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       // A tooltip that only repeats the kind shown next to the name says nothing.
       nameTitle: full.length > 1 ? full.join(' · ') : '',
       what: name === kind ? '' : kind,
-      chips: relationBadge(relation(row.relationship)) + (row.status ? badge(row.status, row.kind, row.how) : ''),
+      chips: relationBadge(relation(row.relationship)) + (row.status ? badge(row.status, row.kind, row.how, ref) : ''),
       subs: [subLine(facts.join(' · '), full.join(' · ')), row.extra],
       path: row.showRef ? ref?.ref : undefined,
       actions,
@@ -336,20 +358,19 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
   };
   const source = valid ? (evidence.source ?? {}) : {};
   const sourceStatus = status(source.status);
-  const sourceRows = Array.isArray(source.refs)
-    ? [...source.refs].sort(
-        (a, b) => sourceOrder[status(a?.status ?? sourceStatus)] - sourceOrder[status(b?.status ?? sourceStatus)],
-      )
-    : [];
+  const sourceRefs = Array.isArray(source.refs) ? source.refs : [];
   if (options.part === 'headline') {
     if (!panel) return '';
-    const selectedSource = sourceRows[0];
+    const selectedSource = bestRef(sourceRefs, sourceStatus);
     const reference = typeof selectedSource === 'string' ? selectedSource : selectedSource?.ref;
     const field = fieldOf(selectedSource);
-    const text = `${reference ? shownPath(reference) : 'No source file found'}${field ? ' · Field: ' + field : ''}${sourceRows.length > 1 ? ` · +${sourceRows.length - 1} more file${sourceRows.length > 2 ? 's' : ''}` : ''}`; // NOSONAR: nested ternary kept as authored
+    const text = `${reference ? shownPath(reference) : 'No source file found'}${field ? ' · Field: ' + field : ''}${sourceRefs.length > 1 ? ` · +${sourceRefs.length - 1} more file${sourceRefs.length > 2 ? 's' : ''}` : ''}`; // NOSONAR: nested ternary kept as authored
     // No style attribute: a page whose CSP has no 'unsafe-inline' style source reports one as an error.
     return `<span class="inspection-evidence" data-evidence-headline><span class="sub path" data-evidence-source-context title="${escape(reference ? text.replace(shownPath(reference), () => reference) : text)}"><bdi>${escape(text)}</bdi></span></span>`;
   }
+  const sourceRows = [...sourceRefs].sort(
+    (a, b) => sourceOrder[status(a?.status ?? sourceStatus)] - sourceOrder[status(b?.status ?? sourceStatus)],
+  );
   const sourceName = (ref) => ref?.name ?? ref?.label ?? ref?.kind ?? 'Source file';
   const sourceCounts = new Map();
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const sourceRow = (item, index) => {
@@ -389,14 +410,15 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     const shownIdentity = identityDetails.filter((item) => /^(?:Field|LCID|Line)\b/.test(item));
     const name = sourceName(ref);
     // Two Solution paths can look identical after replacing their GUIDs.
-    const actionName =
-      sourceCounts.get(name) > 1
-        ? [name, `file ${index + 1}`, shownPath(ref.ref), ...shownIdentity].filter(Boolean).join(' · ')
-        : name;
+    const repeated = sourceCounts.get(name) > 1;
+    const actionName = repeated
+      ? [name, `file ${index + 1}`, shownPath(ref.ref), ...shownIdentity].filter(Boolean).join(' · ')
+      : name;
     return rowHtml({
       attrs: ` data-evidence-source data-rel="${escape(ref.ref)}" data-path="${escape(ref.path)}"`,
       name,
-      chips: badge(certainty, 'source'),
+      what: repeated ? `File ${index + 1}` : '',
+      chips: badge(certainty, 'source', '', ref),
       path: ref.ref ?? 'No file path',
       subs: [
         subLine(shownIdentity.join(' · '), identityDetails.join(' · '), ' data-source-identity'),
@@ -406,10 +428,11 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     });
   };
   // A disclosure with nothing in it is not rendered. Its header is the panel's group header.
-  const disclosure = (role, title, body) => {
+  const disclosure = (role, title, body, label) => {
     if (!body) return '';
     const open = options.openGroups ? options.openGroups.includes(role) : role === 'enclosing';
-    return `<details data-evidence-role="${role}" data-disclosure="evidence-${role}"${open ? ' open' : ''}><summary class="gh" data-focus-key="evidence-${role}-summary">${icon('right')}<span>${title}</span></summary>${body}</details>`;
+    const accessible = label ? ` aria-label="${escape(label)}"` : '';
+    return `<details data-evidence-role="${role}" data-disclosure="evidence-${role}"${open ? ' open' : ''}><summary class="gh" data-focus-key="evidence-${role}-summary"${accessible}>${icon('right')}<span>${title}</span></summary>${body}</details>`;
   };
   // Limit reasons the person can act on; every other reason is a detail of the search, not news.
   const limitHelp = {
@@ -439,7 +462,8 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     ([kind, count]) => omissionLabel[kind] && Number.isSafeInteger(count) && count > 0,
   );
   const omittedCount = omissions.reduce((total, [, count]) => total + count, 0);
-  const limitSources = (valid && Array.isArray(evidence.limits?.sources) ? evidence.limits.sources : []).slice(0, 32);
+  // The resolver retains up to 64 paths. Do not silently drop the second half of that list here.
+  const limitSources = (valid && Array.isArray(evidence.limits?.sources) ? evidence.limits.sources : []).slice(0, 64);
   const truncated = valid && evidence.limits?.truncated;
   const omissionText = ([kind, count]) => count + ' ' + omissionLabel[kind][count === 1 ? 0 : 1];
   const skippedRow = (item) =>
@@ -506,7 +530,10 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
   const sourceHeading = shownSources.length > 1 ? 'Source files' : 'Source file';
   // Disabled controls cannot receive keyboard focus. Keep recovery in the file group, before a long list of matches.
   const guidance =
-    shownSources.length && closedReason[sourceStatus] && !notices.length
+    shownSources.length &&
+    closedReason[sourceStatus] &&
+    !notices.includes(closedReason[sourceStatus]) &&
+    !notices.includes(stateHelp.any[sourceStatus])
       ? `<div class="banner">${escape(closedReason[sourceStatus])}</div>`
       : '';
   const sourceBody = shownSources.length
@@ -567,7 +594,7 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       attrs: ` data-evidence-context data-rel="${escape(ref.ref)}"`,
       name,
       what: refKindLabel[ref.kind] && refKindLabel[ref.kind] !== name ? refKindLabel[ref.kind] : '',
-      chips: badge(certainty, 'context', labelOf(item)),
+      chips: badge(certainty, 'context', labelOf(item), ref),
       path: ref.ref,
       subs: [subLine([labelOf(item), line ? `line ${line}` : ''].filter(Boolean).join(' · '))],
       actions: sourceActions(
@@ -622,7 +649,7 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       ),
     )}
     ${disclosure('context', 'Context', rows(valid ? evidence.facts : [], contextRow))}
-    ${disclosure('limits', 'Search limits' + notShown, limitsBody)}
+    ${disclosure('limits', 'Search limits' + notShown, limitsBody, omittedCount ? 'Search limits, ' + omissions.map(omissionText).join(', ') : '')}
   </section>`;
 }
 

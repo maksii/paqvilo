@@ -237,11 +237,12 @@ export function modelDrivenActionsUi(data) {
       results.append(heading);
     }
     if (titled && value.message) results.append(make('p', String(value.message)));
-    if (table) appendResultTable(value, heading.isConnected ? null : close);
+    const directory = table && directoryRows(value);
+    if (table) appendResultTable(value, heading.isConnected ? null : close, directory);
     if (value.text != null) results.append(make('pre', String(value.text)));
     appendResultCopy(value);
     appendResultLinks(value);
-    appendResultUsers(value);
+    if (!directory) appendResultUsers(value);
   }
   // Close removes the result; a Built-in result also folds its action's card, so no empty card stays, and the focus
   // goes back to that action's Run, or in another view to its first control.
@@ -261,7 +262,22 @@ export function modelDrivenActionsUi(data) {
     });
     return node;
   };
-  function appendResultTable(value, close) {
+  // Put the selector in its own result row only when the displayed directory ID matches that choice.
+  function directoryRows({ users, rows }) {
+    return (
+      Array.isArray(users) &&
+      users.length === rows.length &&
+      users.every(
+        (user, index) =>
+          typeof user?.label === 'string' &&
+          typeof user.objectId === 'string' &&
+          Array.isArray(rows[index]) &&
+          rows[index][0] === user.label &&
+          rows[index][3] === user.objectId,
+      )
+    );
+  }
+  function appendResultTable(value, close, directory) {
     const wrap = make('div', null, 'actions-table-wrap'),
       table = make('table'),
       header = make('tr');
@@ -281,11 +297,12 @@ export function modelDrivenActionsUi(data) {
     const blank = (item) => item == null || item === '' || item === '[NULL]';
     const searchable = new Map();
     let emptyRows = 0;
-    for (const row of value.rows.slice(0, 200)) {
+    for (const [index, row] of value.rows.slice(0, 200).entries()) {
       const tr = make('tr'),
         cells = (Array.isArray(row) ? row : [row]).slice(0, 30);
       for (const item of cells) tr.append(cell('td', String(item ?? '')));
-      searchable.set(tr, tr.textContent.toLocaleLowerCase());
+      searchable.set(tr, cells.join(' ').toLocaleLowerCase());
+      if (directory) tr.firstElementChild.replaceChildren(userButton(value.users[index], true));
       if (value.hideEmpty === true && cells.length > 1 && cells.slice(1).every(blank)) {
         tr.dataset.empty = 'true';
         emptyRows++;
@@ -297,8 +314,9 @@ export function modelDrivenActionsUi(data) {
     let showEmpty = false;
     const filter = make('input');
     filter.type = 'search';
-    filter.setAttribute('aria-label', 'Filter results');
-    filter.placeholder = 'Filter results';
+    filter.placeholder = directory ? 'Filter returned users' : 'Filter results';
+    filter.setAttribute('aria-label', filter.placeholder);
+    if (directory) navigateChoices(filter, body, 'tr:not([hidden]) button');
     const apply = (announce) => {
       const term = filter.value.trim().toLocaleLowerCase();
       let count = 0;
@@ -306,7 +324,9 @@ export function modelDrivenActionsUi(data) {
         row.hidden = (!showEmpty && row.dataset.empty === 'true') || !text.includes(term);
         if (!row.hidden) count++;
       }
-      if (announce) status.textContent = `${count} result ${count === 1 ? 'row' : 'rows'} shown.`;
+      if (!announce) return;
+      const summary = `${count} result ${count === 1 ? 'row' : 'rows'} shown.`;
+      status.textContent = directory ? `${count} of ${searchable.size} users shown.` : summary;
     };
     filter.addEventListener('input', () => apply(true), { signal });
     const tools = make('div', null, 'actions-result-tools');
@@ -369,19 +389,24 @@ export function modelDrivenActionsUi(data) {
       /* Untrusted result links remain inert. */
     }
   }
+  function userButton(user, inTable = false) {
+    const name = user.label || user.domain || user.objectId;
+    const account = user.domain && user.domain !== '[NULL]' ? user.domain : user.objectId;
+    const label = inTable && account !== name ? `${name} (${account})` : name;
+    const pick = button(name, () => {
+      selectedUser = { objectId: user.objectId, label };
+      view = 'Identity';
+      renderView();
+      content.querySelector('.actions-selected')?.focus();
+    });
+    pick.setAttribute('aria-label', label);
+    return pick;
+  }
   function appendResultUsers(value) {
     if (!Array.isArray(value.users)) return;
     const list = make('div', null, 'actions-users');
     for (const user of value.users.slice(0, 200))
-      if (typeof user.objectId === 'string' && typeof user.label === 'string')
-        list.append(
-          button(user.label, () => {
-            selectedUser = { objectId: user.objectId, label: user.label };
-            view = 'Identity';
-            renderView();
-            content.querySelector('.actions-selected')?.focus();
-          }),
-        );
+      if (typeof user?.objectId === 'string' && typeof user.label === 'string') list.append(userButton(user));
     results.append(list);
   }
   const OUTCOMES = { ok: '', cancelled: 'Cancelled.', unsupported: 'Not available here.' };
@@ -400,7 +425,9 @@ export function modelDrivenActionsUi(data) {
     }
     if (value?.status === 'ok' && !request.undo && current.actions?.find((item) => item.id === request.actionId)?.undo)
       applied.add(request.actionId);
-    const shown = value ?? { message: 'The action completed without a result.' };
+    const shown = { ...(value ?? { message: 'The action completed without a result.' }) };
+    if (request.actionId === 'identity:users' && shown.status === 'ok' && shown.users?.length === 0)
+      shown.message = 'No enabled users matched. Try a different name or domain.';
     renderResult(shown.title === request.label ? { ...shown, title: undefined } : shown);
     lastResultRequest = id;
     // A completed run shows only its result; a status line names the other outcomes.
@@ -490,6 +517,8 @@ export function modelDrivenActionsUi(data) {
     const values = given === undefined ? { ...defaults(action), ...params.get(action.id) } : given;
     const supported = availability(action);
     if (!supported.available || busy()) return;
+    // Starting a new directory lookup retires the prior choice, even if the next lookup finds nobody.
+    if (action.id === 'identity:users') selectedUser = undefined;
     // A Reset is not a choice to list under Recent.
     if (!undoOf) remember(action.label);
     return dispatch(
@@ -591,7 +620,34 @@ export function modelDrivenActionsUi(data) {
     const box = make('label', null, 'search actions-search');
     box.innerHTML = icon('search');
     box.append(input);
+    input.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key !== 'Escape' || event.isComposing || !input.value) return;
+        event.preventDefault();
+        event.stopPropagation();
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+      { signal },
+    );
     return box;
+  }
+  // Arrow keys skip secondary controls. Tab still reaches every control, and only activation runs an action.
+  function navigateChoices(search, list, selector) {
+    search.setAttribute('aria-description', 'Use the up and down arrow keys to move between available choices.');
+    const move = (event) => {
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      if (event.target !== search && !event.target.matches(selector)) return;
+      const choices = [search, ...list.querySelectorAll(selector)];
+      if (choices.length === 1) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      choices[(choices.indexOf(event.target) + step + choices.length) % choices.length].focus();
+    };
+    search.addEventListener('keydown', move, { signal });
+    list.addEventListener('keydown', move, { signal });
   }
   function inFilter(action) {
     if (actionFilter === 'hidden') return hidden.has(action.label);
@@ -604,12 +660,20 @@ export function modelDrivenActionsUi(data) {
     const search = make('input');
     search.type = 'search';
     search.placeholder = 'Find actions';
-    search.title = 'Search actions, groups and reasons an action is unavailable';
+    search.title =
+      'Search actions, groups and reasons an action is unavailable. Use arrow keys to move between actions.';
+    search.dataset.actionsFind = '';
+    search.setAttribute('aria-keyshortcuts', '/');
     search.setAttribute('aria-label', 'Find actions');
     search.value = actionSearch;
     const list = make('div', null, 'actions-list'),
       detail = make('div', null, 'actions-inline');
-    content.append(searchBox(search));
+    const box = searchBox(search);
+    box.append(make('kbd', '/'));
+    navigateChoices(search, list, 'details[open] .actions-run:enabled');
+    const count = make('span', '', 'sr');
+    count.setAttribute('role', 'status');
+    content.append(box, count);
     const controls = make('div', null, 'filters actions-toolbar'),
       filters = [
         ['All', 'all', 'Every action except the ones you hid'],
@@ -861,6 +925,7 @@ export function modelDrivenActionsUi(data) {
       // the rest stays reachable, with each reason, in one collapsed group at the end.
       const usable = entries.filter((action) => availability(action).available),
         unusable = entries.filter((action) => !availability(action).available);
+      count.textContent = entries.length ? `${usable.length} available, ${unusable.length} unavailable.` : '';
       const rows = new Map();
       for (const group of new Set(usable.map((action) => action.group)))
         list.append(groupSection(group, usable, term, rows));
@@ -1149,6 +1214,8 @@ export function modelDrivenActionsUi(data) {
           renderResult(null);
           status.textContent = 'Stopped waiting. The action may still finish in the app.';
           renderView();
+          if (view === 'Actions' && selectedAction) focusRun(selectedAction);
+          else content.querySelector('input,select,textarea')?.focus();
         }),
       );
     tabs.replaceChildren();
@@ -1186,7 +1253,8 @@ export function modelDrivenActionsUi(data) {
     focusRun(id);
   }
   function focusRun(id) {
-    content.querySelector(`.actions-run[data-action="${CSS.escape(id)}"]`)?.focus();
+    const run = content.querySelector(`.actions-run[data-action="${CSS.escape(id)}"]:enabled`);
+    (run ?? content.querySelector('[data-actions-find]'))?.focus();
   }
   // The panel does not emit a render event on collapse. Keep Stop reachable beside the pill or in the open panel.
   const wrapper = root.querySelector('.wrap');

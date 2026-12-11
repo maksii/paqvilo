@@ -88,8 +88,20 @@ test('narrow Tweaks wraps catalogue labels and confirms the visible choice after
     ...tweaks('enforce'),
     session: { supported: true, signedIn: true, name: label, roles: [label] },
     personas: [{ contactId: 'a', label: 'Member', name: label, roles: [label] }],
+    preview: { eligible: true, enabled: false },
+    scenarios: [
+      { id: 'guest', name: 'Guest' },
+      {
+        id: 'review',
+        name: 'Review',
+        catalogue: true,
+        preset: 'one',
+        persona: 'Member',
+        description: '<Review> ' + label,
+      },
+    ],
     presets: [
-      { id: 'one', name: label },
+      { id: 'one', name: label, description: 'Invented data' },
       { id: 'old', name: 'Old preset' },
     ],
   };
@@ -108,6 +120,18 @@ test('narrow Tweaks wraps catalogue labels and confirms the visible choice after
   const fits = () => panel.locator('.body').evaluate((body) => body.scrollWidth <= body.clientWidth);
   await panel.locator('[data-act="persona-filters"]').click();
   assert.equal(await fits(), true, 'session name, contact and filter can wrap');
+  for (const kind of ['permissions', 'preview']) {
+    const group = panel.locator(`[role="group"][aria-describedby="pp-${kind}-note"]`);
+    assert.equal(await group.locator('[aria-pressed="true"]').count(), 1);
+    assert.match(await panel.locator(`#pp-${kind}-note`).innerText(), /reloads the page/);
+  }
+  const scenario = panel.getByRole('combobox', { name: 'Scenario' });
+  assert.equal(await scenario.getAttribute('aria-describedby'), null);
+  await scenario.selectOption('review');
+  assert.equal(await scenario.getAttribute('aria-describedby'), 'pp-scenario-note');
+  assert.equal(await panel.locator('#pp-scenario-note').innerText(), '<Review> ' + label);
+  assert.match(await scenario.locator('option:checked').textContent(), /isolated setup/);
+  assert.equal(await fits(), true, 'long scenario descriptions wrap without truncation');
   const preset = panel.getByRole('combobox', { name: 'Preset' });
   await preset.selectOption('old');
   runtime.presets.pop();
@@ -115,6 +139,8 @@ test('narrow Tweaks wraps catalogue labels and confirms the visible choice after
   await page.evaluate(panelUi, state);
   await preset.locator('option[value="old"]').waitFor({ state: 'detached' });
   assert.equal(await preset.inputValue(), 'one');
+  assert.equal(await preset.getAttribute('aria-describedby'), 'pp-preset-note');
+  assert.equal(await panel.locator('#pp-preset-note').innerText(), 'Invented data');
   await panel.locator('[data-act="ask"][data-kind="preset"]').click();
   const dialog = panel.getByRole('alertdialog');
   assert.equal(await dialog.count(), 1);
@@ -126,4 +152,11 @@ test('narrow Tweaks wraps catalogue labels and confirms the visible choice after
   await preset.locator('option').filter({ hasText: 'Different preset' }).waitFor({ state: 'attached' });
   await dialog.locator('[data-act="confirm-yes"]').click();
   await panel.locator('.toast.bad').filter({ hasText: 'This choice changed' }).waitFor();
+  assert.equal(await panel.locator('[data-act="ask"][data-kind="preset"]:focus').count(), 1);
+  runtime.personas = [];
+  state.mirage.version++;
+  await page.evaluate(panelUi, state);
+  const manage = panel.getByRole('button', { name: 'Manage personas in Mirage admin' });
+  assert.equal(await manage.getAttribute('data-hash'), 'access');
+  assert.equal(await panel.locator('[data-panel-persona-query]').count(), 0);
 });

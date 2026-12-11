@@ -368,6 +368,7 @@ function renderPreservingContext() {
       const draft = drafts.get(formKey(replacement));
       if (draft) {
         replacement.replaceWith(draft);
+        for (const policy of draft.querySelectorAll('[data-env-policy]')) policy.textContent = customerDataPolicy();
       }
     }
     for (const node of document.querySelectorAll('#content details[data-section-key]'))
@@ -577,9 +578,13 @@ const PRESET_HELP =
 const pickButton = (kind, into) =>
   `<button type="button" class="button small" data-pick-folder="${esc(kind)}" data-pick-into="${esc(into)}">${kind === 'solution' ? 'Add a Solution folder…' : 'Choose folder…'}</button>`;
 const LOCAL_URL = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i;
+const customerDataPolicy = () =>
+  state.settings.includeCaution
+    ? 'Project settings include marked environments when targeting all environments.'
+    : 'Commands targeting all environments skip marked environments unless you select one explicitly.';
 function envRow(id = '', settings = {}, siteId = '') {
   const key = `env-${slug(siteId)}-${++newRows}`;
-  return `<div class="environment-editor"><div class="inline-fields">${field('Environment name', 'env-id', id, 'A short name, such as dev or test.', 'text', { id: key + '-name' })}${field('Website address', 'env-url', settings.url ?? '', 'Enter the website origin, such as https://contoso.powerappsportals.com. Omit the path and sign-in details.', 'text', { id: key + '-url' })}</div>${LOCAL_URL.test(settings.url ?? '') ? '<p class="muted small">This address points to a local preview. Lense can show your files there too.</p>' : ''}<div class="row"><label class="checkbox-line"><input name="env-caution" type="checkbox" ${settings.caution ? 'checked' : ''}>Holds real customer data. Paqvilo skips this environment when you target all environments.</label><button class="button" type="button" data-remove-env>Remove</button></div>
+  return `<div class="environment-editor"><div class="inline-fields">${field('Environment name', 'env-id', id, 'A short name, such as dev or test.', 'text', { id: key + '-name' })}${field('Website address', 'env-url', settings.url ?? '', 'Enter the website origin, such as https://contoso.powerappsportals.com. Omit the path and sign-in details.', 'text', { id: key + '-url' })}</div>${LOCAL_URL.test(settings.url ?? '') ? '<p class="muted small">This address points to a local preview. Lense can show your files there too.</p>' : ''}<div class="row"><label class="checkbox-line"><input name="env-caution" type="checkbox" ${settings.caution ? 'checked' : ''}><span>Holds real customer data. <span data-env-policy>${customerDataPolicy()}</span></span></label><button class="button" type="button" data-remove-env>Remove</button></div>
      <details class="disclosure" ${id && siteId ? 'data-section-key="env-' + esc(siteId) + '-' + esc(id) + '"' : ''}><summary>Advanced: compared version, scope and first page</summary><div class="inline-fields">${field('Baseline', 'env-baseline', settings.baseline ?? '', 'Optional Git ref to compare in changed-only mode.', 'text', { id: key + '-baseline' })}${field('Start page', 'env-start', settings.startPath ?? '', 'Optional path of the first page to open, such as /contact.', 'text', { id: key + '-start' })}</div>${choice(
        'Source scope',
        'env-scope',
@@ -3146,12 +3151,18 @@ function handlePickAndProfileClick(target) {
 function handleEnvironmentAndServiceClick(target) {
   if (target.closest('[data-add-env]')) {
     const form = target.closest('form');
-    form.querySelector('[data-environments]').insertAdjacentHTML('beforeend', envRow('', {}, form.dataset.site));
+    const list = form.querySelector('[data-environments]');
+    list.insertAdjacentHTML('beforeend', envRow('', {}, form.dataset.site));
     form.classList.add('is-changed');
+    list.lastElementChild.querySelector('[name=env-id]').focus();
   }
   if (target.closest('[data-remove-env]')) {
-    target.closest('form')?.classList.add('is-changed');
-    target.closest('.environment-editor').remove();
+    const form = target.closest('form'),
+      row = target.closest('.environment-editor'),
+      next = row.nextElementSibling?.querySelector('[name=env-id]') ?? form.querySelector('[data-add-env]');
+    form.classList.add('is-changed');
+    row.remove();
+    next.focus();
   }
   if (target.closest('[data-add-service]')) {
     target.closest('form').querySelector('[data-services]').insertAdjacentHTML('beforeend', serviceRow());
@@ -3582,17 +3593,25 @@ const SUBMIT = {
   environments({ form, id, site, value, edits, set, save }) {
     const prefix = ['sites', id];
     if (value('defaultEnv')) set([...prefix, 'defaultEnv'], value('defaultEnv'));
-    else edits.push({ op: 'delete', path: [...prefix, 'defaultEnv'] });
+    else if (site.defaultEnv) edits.push({ op: 'delete', path: [...prefix, 'defaultEnv'] });
     set([...prefix, 'startPath'], value('startPath') || '/');
     const environments = collectEnvironments(form, site);
-    if (value('defaultEnv') && !environments[value('defaultEnv')])
-      throw new Error('The default live environment must be one of the environments below.');
+    if (value('defaultEnv') && !Object.hasOwn(environments, value('defaultEnv')))
+      invalidEnvironmentField(
+        form.elements.defaultEnv,
+        'The default live environment must be one of the environments below.',
+      );
     writeEnvironments(prefix, environments, edits, set);
     deleteRemovedEnvironments(prefix, environments, site, edits);
     set([...prefix, 'scope'], value('scope'));
     // Route YAML is passed through the document editor's validator via a string operation.
     edits.push({ op: 'set', path: [...prefix, 'routes'], yaml: value('routes') || '[]' });
-    return save({ operations: changedOnly(site, edits) });
+    const operations = changedOnly(site, edits);
+    if (!operations.length) {
+      form.classList.remove('is-changed');
+      return notice('Nothing to save: live environments unchanged.');
+    }
+    return save({ operations });
   },
   // Sample data: modules (a found one ticked in), the starting data and when it loads.
   data({ data, value, site, edits, save }) {
@@ -3624,12 +3643,16 @@ const SUBMIT = {
     return save({ operations: edits });
   },
 };
-function environmentOrigin(url, name) {
+function invalidEnvironmentField(input, message) {
+  input.focus();
+  throw new Error(message);
+}
+function environmentOrigin(input, name) {
   let origin;
   try {
-    origin = new URL(url);
+    origin = new URL(input.value.trim());
   } catch {
-    throw new Error(`Enter a valid website address for ${name}.`);
+    invalidEnvironmentField(input, `Enter a valid website address for ${name}.`);
   }
   if (
     !['http:', 'https:'].includes(origin.protocol) ||
@@ -3639,13 +3662,14 @@ function environmentOrigin(url, name) {
     origin.search ||
     origin.hash
   )
-    throw new Error(
-      'Use the start of the website address only (https://…), without sign-in links, paths or query text.',
+    invalidEnvironmentField(
+      input,
+      `For ${name}, use the start of the website address only (https://…), without sign-in links, paths or query text.`,
     );
   return origin;
 }
-function environmentFromRow(row, site, name, url) {
-  const origin = environmentOrigin(url, name),
+function environmentFromRow(row, site, name) {
+  const origin = environmentOrigin(row.querySelector('[name=env-url]'), name),
     optional = (selector) => row.querySelector(selector)?.value.trim() || undefined;
   return {
     ...site.environments[name],
@@ -3659,11 +3683,11 @@ function environmentFromRow(row, site, name, url) {
 function collectEnvironments(form, site) {
   const environments = {};
   for (const row of form.querySelectorAll('.environment-editor')) {
-    const name = row.querySelector('[name=env-id]').value.trim(),
-      url = row.querySelector('[name=env-url]').value.trim();
+    const input = row.querySelector('[name=env-id]'),
+      name = input.value.trim();
     if (!identifier(name) || Object.hasOwn(environments, name))
-      throw new Error('Environment names must be valid and unique.');
-    environments[name] = environmentFromRow(row, site, name, url);
+      invalidEnvironmentField(input, 'Environment names must be valid and unique.');
+    environments[name] = environmentFromRow(row, site, name);
   }
   return environments;
 }

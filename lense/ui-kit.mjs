@@ -97,6 +97,8 @@ export function lenseUiKit() {
     subgrid: ['Grid', 'Subgrid'],
     quickform: ['Quick view', 'Quick view form'],
     notes: ['Notes', 'Notes control'],
+    lookup: ['Lookup', 'Lookup control'],
+    'web-role': ['Role', 'Web role'],
     'grid-action': ['Action', 'Grid action'],
     metadata: ['Metadata', 'Column metadata'],
     fetchxml: ['FetchXML', 'FetchXML query'],

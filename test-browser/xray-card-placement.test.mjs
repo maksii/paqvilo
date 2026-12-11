@@ -136,6 +136,23 @@ const rectOf = (locator) =>
     return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: r.width };
   });
 
+test('a logical-name button next to a model-driven label selects the caption instead of the entire form', async (t) => {
+  const { page, pick, boxes } = await fixture(t, { width: 1280, height: 800 });
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<form><button id="badge" data-paq-model-logical-name="x_name" style="position:absolute;left:410px;top:320px;z-index:2">x_name</button><label data-id="x_name" style="position:absolute;left:410px;top:320px;width:135px;height:32px">Name</label></form>',
+    );
+  });
+  await pick('#badge');
+  const field = await rectOf(page.locator('[data-id=x_name]'));
+  const { selected } = await boxes();
+  assert.ok(
+    Math.abs(selected.x - field.x) <= 2 && Math.abs(selected.right - field.right) <= 2,
+    JSON.stringify({ selected, field }),
+  );
+});
+
 test('the hover summary sits beside the hovered element, left of it first, and never on the rows above or below', async (t) => {
   const { page } = await fixture(t, { width: 1280, height: 800 });
   const tip = page.locator('#paqvilo-xray .tip');
@@ -441,4 +458,98 @@ test('outlines leave the Lense pill uncovered, and stop doing so when it is gone
   await page.mouse.move(700, 700, { steps: 2 });
   await painted(page);
   assert.equal(await clip(), '');
+});
+
+test('X-ray keeps the selected card reachable when a rotation puts its field outside the viewport', async (t) => {
+  const { page, pick, boxes } = await fixture(t, { width: 1280, height: 900 });
+  await pick('#right');
+  const xray = page.locator('#paqvilo-xray');
+  await xray.locator('[data-action=dock]').click();
+  const portrait = { width: 320, height: 420 };
+  await page.setViewportSize(portrait);
+  await painted(page);
+  const { card } = await boxes();
+  assert.ok(inside(card, portrait), JSON.stringify(card));
+  assert.ok(apart(card, await rectOf(xray.locator('.bar'))));
+  assert.ok(apart(card, await rectOf(xray.locator('.legend'))));
+  await xray.locator('[data-action=reveal]').click();
+  await page.waitForFunction(() => window.scrollY > 0);
+  assert.equal(await xray.evaluate((host) => host.__px.selectedNode().id), 'right');
+});
+
+test('X-ray lets keyboard users read long failures without selecting a different element', async (t) => {
+  const { page, pick, data } = await fixture(t, { width: 375, height: 600 });
+  const xray = page.locator('#paqvilo-xray');
+  await pick('#left');
+  await xray.evaluate((host, data) => host.__px.update({ ...data, inspectionError: 'read failed '.repeat(60) }), data);
+  const error = xray.locator('.scan-state [tabindex]');
+  await error.focus();
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await xray.evaluate((host) => host.__px.selectedNode()?.id), 'left');
+  await page.keyboard.press('End');
+  await page.waitForFunction(
+    () => document.getElementById('paqvilo-xray').shadowRoot.querySelector('.scan-state [tabindex]').scrollTop > 0,
+  );
+  await page.keyboard.press('Tab');
+  assert.equal(await xray.getByRole('button', { name: 'Retry' }).evaluate((node) => node.matches(':focus')), true);
+});
+
+test('X-ray keeps stationary outlines intact, updates moved geometry and describes the active layer', async (t) => {
+  const { page } = await fixture(t, { width: 1280, height: 900 });
+  const xray = page.locator('#paqvilo-xray');
+  await page.evaluate(() => {
+    const grid = document.createElement('section');
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(20,42px);margin-top:70px';
+    for (let i = 0; i < 100; i++) {
+      const input = document.createElement('input');
+      input.style.width = '32px';
+      grid.append(input);
+    }
+    document.body.append(grid);
+  });
+  await page.waitForFunction(
+    () => document.getElementById('paqvilo-xray').shadowRoot.querySelectorAll('.marks > div > .mark').length === 100,
+  );
+  await xray.evaluate((host) => {
+    const background = host.shadowRoot.querySelector('.marks > div');
+    window.outlineChanges = 0;
+    new MutationObserver((records) => {
+      for (const record of records)
+        window.outlineChanges +=
+          record.addedNodes.length + record.removedNodes.length + Number(record.type === 'attributes');
+    }).observe(background, { attributes: true, childList: true, subtree: true });
+  });
+  await page.mouse.move(16, 77);
+  await painted(page);
+  assert.equal(await page.evaluate(() => window.outlineChanges), 0, 'unchanged background outlines');
+  await page
+    .locator('section input')
+    .first()
+    .evaluate((node) => {
+      node.style.position = 'relative';
+      node.style.left = '4px';
+    });
+  await painted(page);
+  assert.equal((await xray.locator('.marks > div > .mark').first().boundingBox()).x, 4);
+  await page.keyboard.press('ArrowLeft');
+  await painted(page);
+  const legend = xray.locator('.legend');
+  assert.match(await legend.innerText(), /Outline 100 of 100/);
+  await page.keyboard.press('ArrowRight');
+  await painted(page);
+  assert.match(await legend.innerText(), /Outline 1 of 100/);
+  const layer = xray.getByRole('combobox', { name: 'Highlight layer' });
+  await layer.selectOption('data');
+  await painted(page);
+  assert.match(await legend.innerText(), /No visible outlines/);
+  assert.doesNotMatch(await legend.innerText(), /Generated by Liquid/);
+  await layer.selectOption('none');
+  await painted(page);
+  assert.match(await legend.innerText(), /Selection only/);
+  assert.doesNotMatch(await legend.innerText(), /cycle outlines/);
+  assert.equal(await xray.locator('.marks > div > .mark').count(), 0);
+  await layer.selectOption('all');
+  await painted(page);
+  assert.equal(await xray.locator('.marks > div > .mark').count(), 100);
+  assert.match(await legend.innerText(), /Outline 1 of 100/);
 });

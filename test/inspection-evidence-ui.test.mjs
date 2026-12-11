@@ -397,6 +397,63 @@ test('same-named Solution files remain distinguishable after both identifiers ar
   }));
   const html = renderInspectionEvidence(input, { context: 'panel' });
   for (const id of [1, 2]) assert.ok(html.includes(`file ${id} · forms/{…}.xml`));
+  for (const id of [1, 2]) assert.ok(visible(html).includes(`Invented source File ${id}`));
+});
+
+test('a compact summary stops at the first exact source and still counts every match', () => {
+  const input = evidence('candidate');
+  input.source.refs[0].status = 'candidate';
+  const exact = { ref: 'first.xml', status: 'exact' };
+  input.source.refs.push(
+    exact,
+    ...Array.from({ length: 126 }, () => ({
+      get status() {
+        return assert.fail('the first exact match already wins');
+      },
+    })),
+  );
+  assert.match(renderInspectionEvidence(input, { context: 'panel', part: 'headline' }), /first.xml · \+127 more files/);
+});
+
+test('the panel and X-ray disclose all 64 retained skipped files and name the omissions on the summary', () => {
+  const input = evidence();
+  input.limits = {
+    truncated: true,
+    omitted: { markupSources: 64, candidates: 1 },
+    sources: Array.from({ length: 64 }, (_, index) => ({ ref: 'file-' + index + '.html' })),
+  };
+  for (const context of ['panel', 'xray']) {
+    const html = renderInspectionEvidence(input, { context });
+    assert.equal(visible(html).match(/file-\d+\.html/g)?.length, 64);
+    assert.match(html, /<summary[^>]+aria-label="Search limits, 64 large files skipped, 1 more match not shown"/);
+  }
+});
+
+test('an unrelated notice cannot suppress stale file recovery or duplicate a matching instruction', () => {
+  const input = evidence('stale');
+  input.limits.reasons = ['script-hash-conflict'];
+  const instruction = 'The page or your sources changed. Select the element again to open this file.';
+  for (const unavailable of [[], [{ label: instruction }]]) {
+    const text = visible(renderInspectionEvidence({ ...input, unavailable }));
+    assert.match(text, /same as several of your files/);
+    assert.equal(text.split(instruction).length, 2);
+  }
+});
+
+test('exact enclosing components explain a blocked file independently of component certainty', () => {
+  const input = evidence();
+  input.enclosing = [
+    { status: 'exact', component: { kind: 'form', name: 'Entry' }, refs: [{ ref: 'entry.xml', status: 'stale' }] },
+  ];
+  for (const context of ['panel', 'xray']) {
+    const html = renderInspectionEvidence(input, { context });
+    const enclosing = html.split('data-evidence-role="enclosing"')[1].split('</details>')[0];
+    assert.match(
+      enclosing,
+      /aria-label="Exact: Identified on this page around the selected element\. The page or your sources changed\./,
+    );
+    assert.match(enclosing, /aria-label="Open form Entry in the editor"[^>]* disabled/);
+  }
 });
 
 test('a header certainty chip does not read or prepare source rows', () => {

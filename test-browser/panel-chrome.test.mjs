@@ -739,6 +739,7 @@ test('a large override list filters all sources before limiting rendered rows', 
   await input.fill('');
   await panel.getByRole('button', { name: 'Show all 1000' }).click();
   assert.equal(await rows.count(), 1000);
+  assert.equal(await rows.nth(80).evaluate((node) => node.matches(':focus')), true);
 });
 
 test('comparison exposes local line actions to the keyboard and returns to its original row', async (t) => {
@@ -753,6 +754,8 @@ test('comparison exposes local line actions to the keyboard and returns to its o
           lines: [
             ['-', 1, null, 'before'],
             ['+', null, 7, 'after'],
+            [' ', 2, 8, 'context'],
+            [' ', 3, 9, 'end'],
           ],
         };
       if (name === 'open') window.openedLine = body.line;
@@ -767,6 +770,14 @@ test('comparison exposes local line actions to the keyboard and returns to its o
   assert.equal(await panel.locator('.tools input').isVisible(), false);
   assert.equal(await panel.locator('[data-act=closediff]').evaluate((node) => node.matches(':focus')), true);
   assert.equal(await panel.locator('.dl.r[data-act]').count(), 0);
+  const activeLine = panel.locator('button.dl:focus');
+  await line.press('ArrowDown');
+  assert.equal(await activeLine.getAttribute('data-line'), '8');
+  await activeLine.press('End');
+  assert.equal(await activeLine.getAttribute('data-line'), '9');
+  await activeLine.press('Home');
+  assert.equal(await activeLine.getAttribute('data-line'), '7');
+  assert.equal(await panel.locator('button.dl[tabindex="0"]').count(), 1);
   await line.press('Enter');
   assert.equal(await page.evaluate(() => window.openedLine), 7);
   await panel.locator('[data-act=closediff]').press('Escape');
@@ -796,4 +807,58 @@ test('Explore offers one navigation action per page and keeps opening files sepa
   await panel.locator('.tools input').fill('CSS');
   assert.equal(await panel.locator('.search-status').textContent(), '1 row shown');
   assert.equal(await rows.getAttribute('data-rel'), 'styles/invented.css');
+});
+
+test('Explore reaches the full catalogue, ranks names and resets the page when filtering', async (t) => {
+  const page = await open(t, '/plain', panelState(false));
+  await page.setViewportSize({ width: 320, height: 640 });
+  const entries = Array.from({ length: 161 }, (_, i) => ({ t: 'file', rel: 'styles/example-' + i + '.css' }));
+  entries.push({ t: 'file', rel: 'alternate/0.css' });
+  await page.route('**/__paqvilo/api/catalog', (route) => route.fulfill({ json: { ok: true, entries } }));
+  const panel = page.locator('#paqvilo-panel');
+  await panel.locator('[data-v=explore]').click();
+  const next = panel.getByRole('button', { name: 'Next', exact: true });
+  await next.press('Enter');
+  assert.equal(await panel.locator('.row .main:focus').count(), 1);
+  await panel.getByRole('button', { name: 'Next results' }).click();
+  assert.equal(await next.isDisabled(), true);
+  const rows = panel.locator('.content .row');
+  assert.equal(await rows.count(), 2);
+  assert.equal(await rows.first().getAttribute('data-rel'), 'styles/example-160.css');
+  await panel.getByRole('button', { name: 'Previous' }).press('Enter');
+  assert.equal(await rows.first().getAttribute('data-rel'), 'styles/example-80.css');
+  await panel.locator('.tools input').fill('0.css');
+  assert.equal(await rows.first().getAttribute('data-rel'), 'alternate/0.css');
+  await panel.locator('.tools input').fill('');
+  assert.equal(await rows.first().getAttribute('data-rel'), 'styles/example-0.css');
+});
+
+test('Issues matches the displayed file position and HTTP status', async (t) => {
+  const page = await open(
+    t,
+    '/plain',
+    panelState(false, {
+      problems: [
+        { type: 'http', status: 403, text: 'Denied' },
+        { type: 'error', text: 'Script error', rel: 'scripts/file.js', line: 91 },
+      ],
+    }),
+  );
+  const panel = page.locator('#paqvilo-panel');
+  await panel.locator('[data-v=issues]').click();
+  const input = panel.locator('.tools input');
+  await input.fill('403');
+  assert.match(await panel.locator('.content').innerText(), /Denied/);
+  await input.fill('file.js:91');
+  assert.match(await panel.locator('.content').innerText(), /Script error/);
+});
+
+test('keyboard launch and hide restore the host control that opened Lense', async (t) => {
+  const page = await open(t, '/plain', panelState(false, { ui: { open: false } }));
+  const host = page.locator('body > button').first();
+  await host.press('Alt+Shift+KeyP');
+  const tab = page.locator('#paqvilo-panel [role=tab][aria-selected=true]');
+  assert.equal(await tab.evaluate((node) => node.matches(':focus')), true);
+  await tab.press('Alt+Shift+KeyL');
+  assert.equal(await host.evaluate((node) => node.matches(':focus')), true);
 });

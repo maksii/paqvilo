@@ -59,6 +59,7 @@ function panelBrowserImpl(data) {
       .pp-persona-picker, .tw.who { overflow-wrap: anywhere; }
       .pp-persona-picker [data-panel-persona-count].dim { margin: 0; }
       .pp-skip { color: var(--link); padding: 4px 0; text-decoration: underline; }
+      .pp-choice-note { overflow-wrap: anywhere; }
       .acts span.ib[data-act] { cursor: pointer; }
       .pp-persona-picker .group { margin: 8px 0 0; }
       .pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--radius);
@@ -97,7 +98,7 @@ function panelBrowserImpl(data) {
 
       .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; -webkit-user-drag: none; touch-action: none; }
       /* The controls stay one row; on a narrow screen that row moves below the name as a whole. */
-      .ident { flex: 1 1 90px; min-width: 0; line-height: 1.3; }
+      .ident { flex: 1 1 155px; min-width: 0; line-height: 1.3; }
       .ident > div { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
       .ident .where { padding-left: 14px; font-size: 12px; }
       .ctl { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
@@ -111,7 +112,7 @@ function panelBrowserImpl(data) {
       @media (max-width: 520px) { .foot .stats { display: none; } .pill .branch { max-width: 70px; } }
       .grow { flex: 1; min-width: 4px; }
 
-      .tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--line); }
+      .tabs { text-wrap: balance; padding: 0 6px; border-bottom: 1px solid var(--line); }
       .targets { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
       .target-confirm { flex-basis:100%; padding:8px; border:1px solid var(--danger); border-radius:var(--radius); }
       .target-confirm p { margin:0 0 8px; }
@@ -130,7 +131,7 @@ function panelBrowserImpl(data) {
       .gitline:empty { display: none; }
       .gitline .branch { min-width: 0; flex: 1; max-width: none; }
       .gitline .commit { flex: none; }
-      .tab { padding: 8px 8px 6px; color: var(--fg); border-bottom: 3px solid transparent; display: inline-flex; gap: 5px; align-items: center; flex: none; white-space: nowrap; }
+      .tab { vertical-align: middle; margin-inline-end: 2px; padding: 8px 8px 6px; color: var(--fg); border-bottom: 3px solid transparent; display: inline-flex; gap: 5px; align-items: center; flex: none; white-space: nowrap; }
       .tab:hover { color: var(--primary); }
       .tab.on { color: var(--fg); border-bottom-color: var(--primary); font-weight: 600; }
 
@@ -286,6 +287,7 @@ function panelBrowserImpl(data) {
       q: '',
       terms: [],
       catalog: null,
+      catalogOffset: 0,
       catalogLoading: null,
       catalogError: null,
       /** @type {null | { rel: string, loading?: boolean, [key: string]: unknown }} */
@@ -335,6 +337,7 @@ function panelBrowserImpl(data) {
       S.q = value.trim();
       S.terms = S.q.toLowerCase().split(/\s+/).filter(Boolean);
       S.searchCollapsed = {};
+      if (S.ui.tab === 'explore') S.catalogOffset = 0;
     };
     const matches = (...texts) => {
       if (!S.q) return true;
@@ -409,7 +412,8 @@ function panelBrowserImpl(data) {
     const attr = (name, value, visible = '') =>
       value && String(value) !== String(visible) ? ` ${name}="${esc(value)}"` : '';
     // A file row opens with its own click; its buttons are only what the row cannot do itself: Copy, on every tab.
-    const fileActs = () => `<button class="ib" data-act="copy" title="Copy the file path">${icon('copy')}</button>`;
+    const fileActs = (rel) =>
+      `<button class="ib" data-act="copy" aria-label="Copy the file path of ${esc(rel)}" title="Copy the file path">${icon('copy')}</button>`;
 
     const api = async (name, body) => {
       if (lifetime.signal.aborted) return { ok: false, error: 'the dev loop has stopped' };
@@ -903,7 +907,7 @@ function panelBrowserImpl(data) {
       const toggleButton = () => {
         if (!it.canPause) return '';
         const label = it.paused ? 'Use the local file again' : servedWords().pause;
-        return `<button class="ib" data-act="toggle" data-off="${it.paused ? '' : '1'}" title="${label}">${icon(it.paused ? 'play' : 'pause')}</button>`;
+        return `<button class="ib" data-act="toggle" data-off="${it.paused ? '' : '1'}" aria-label="${label}: ${esc(it.rel)}" title="${label}">${icon(it.paused ? 'play' : 'pause')}</button>`;
       };
       return `<div class="row${it.fresh ? ' fresh' : ''}${it.paused ? ' off' : ''}" data-rel="${esc(it.rel)}" data-path="${esc(it.path ?? '')}" data-url="${esc(it.url ?? '')}" data-label="${esc(title)}">
         ${ico(kind)}
@@ -911,7 +915,7 @@ function panelBrowserImpl(data) {
           <div class="name"><span>${hl(title)}</span>${whatTag}${chips(it)}</div>
           ${pathLine(sub, hl(displayPath(sub)))}
         </button>
-        <div class="acts">${diffButton}${toggleButton()}${fileActs()}</div>
+        <div class="acts">${diffButton}${toggleButton()}${fileActs(it.rel)}</div>
       </div>`;
     };
     const emptyState = (title, text) => `<div class="empty"><b>${esc(title)}</b>${text}</div>`;
@@ -1012,7 +1016,7 @@ function panelBrowserImpl(data) {
           <div class="sub">${esc(where)}${version ? ' · ' + esc(version) : ''}</div>
           ${file.places.slice(0, 6).map(servedPlace).join('')}${more}
         </button>
-        <div class="acts">${fileActs()}</div>
+        <div class="acts">${fileActs(file.rel)}</div>
       </div>`;
     };
     const servedGroup = (d) => {
@@ -1175,13 +1179,13 @@ function panelBrowserImpl(data) {
       url && loaderOf(url)
         ? `<button class="ib" data-act="select-loader" data-url="${esc(url)}" aria-label="${esc('Select the element that loads ' + name)}" title="Select the element that loads this file">${icon('locate')}</button>`
         : '';
-    const requestRow = (item) => {
+    const requestFacts = (item) => {
       const reason = REQUEST_REASONS[item.reason] ?? '';
       let status = `HTTP ${item.status}`;
       if (item.status == null) status = 'no answer yet';
       else if (item.status === 'failed') status = 'failed';
       const what = item.platform ? platformWords(item.platform) : '';
-      const facts = [
+      return [
         item.method && item.method !== 'GET' ? item.method : '',
         item.type && item.type !== 'other' ? item.type : '',
         what,
@@ -1190,6 +1194,9 @@ function panelBrowserImpl(data) {
       ]
         .filter(Boolean)
         .join(' · ');
+    };
+    const requestRow = (item) => {
+      const facts = requestFacts(item);
       const count =
         item.count > 1
           ? `<span class="c act" title="This page requested it ${item.count} times">${item.count} requests</span>`
@@ -1203,7 +1210,7 @@ function panelBrowserImpl(data) {
         ? `<button class="main" data-act="open" data-rel="${esc(item.rel)}" title="Open ${esc(name)} in the editor">${body}</button>`
         : `<div class="main" title="${esc(item.url ?? '')}">${body}</div>`;
       const copyButton = item.rel
-        ? `<button class="ib" data-act="copy" data-rel="${esc(item.rel)}" title="Copy the file path">${icon('copy')}</button>`
+        ? `<button class="ib" data-act="copy" data-rel="${esc(item.rel)}" aria-label="Copy the file path of ${esc(item.rel)}" title="Copy the file path">${icon('copy')}</button>`
         : '';
       return `<div class="row wrapt" data-request="${esc(item.class)}" data-request-rel="${esc(item.rel ?? '')}" data-url="${esc(item.url ?? '')}" data-label="${esc(name)}">${ico(kind, '', name)}${main}<div class="acts">${loaderButton(item.url, name)}${copyButton}</div></div>`;
     };
@@ -1223,8 +1230,8 @@ function panelBrowserImpl(data) {
       const summary = total
         ? `${total.toLocaleString('en-US')} request${plural}: ${parts.join(', ')}`
         : 'No request of this page was recorded yet.';
-      const items = (requests.items ?? []).filter((item) =>
-        matches(item.url ?? '', item.rel ?? '', item.platform ?? '', item.reason ?? ''),
+      const items = (requests.items ?? []).filter(
+        (item) => !S.q || matches(item.url, item.rel, item.platform, item.reason, item.method, requestFacts(item)),
       );
       const listed = (requests.items ?? []).length;
       const notes = [
@@ -1240,7 +1247,7 @@ function panelBrowserImpl(data) {
         const groupTitle = id === 'export' && d.mirageMode ? 'Served by Mirage' : title;
         // What needs a look is open: files of your sources that were not laid over and requests nothing names.
         out += rgroup(`requests-${id}`, groupTitle, rows, requestRow, {
-          count: requests.counts[id],
+          count: S.q ? rows.reduce((sum, item) => sum + (item.count ?? 1), 0) : requests.counts[id],
           collapsed: !['export', 'unidentified'].includes(id),
         });
       }
@@ -1252,16 +1259,15 @@ function panelBrowserImpl(data) {
       let out = '';
       if (d.page) {
         // The page's own files, as the file rows of every tab (X-ray lists them as "Page files" too).
-        const files = d.page.sources.map(
-          (s) =>
-            `<div class="row${s.empty ? ' off' : ''}" data-rel="${esc(s.rel)}" data-label="${esc(s.label)}">${ico(kindLabel(s.kind) ? s.kind : 'page-metadata', '', s.label)}<button class="main" data-act="open" title="Open ${esc(s.label)} in the editor"><div class="name"><span>${esc(s.label)}</span>${s.empty ? '<span class="what">empty</span>' : ''}</div>${pathLine(s.rel)}</button><div class="acts">${fileActs()}</div></div>`,
-        );
+        const files = d.page.sources.filter((s) => matches(s.label, s.rel));
+        const pageRow = (s) =>
+          `<div class="row${s.empty ? ' off' : ''}" data-rel="${esc(s.rel)}" data-label="${esc(s.label)}">${ico(kindLabel(s.kind) ? s.kind : 'page-metadata', '', s.label)}<button class="main" data-act="open" title="Open ${esc(s.label)} in the editor"><div class="name"><span>${hl(s.label)}</span>${s.empty ? '<span class="what">empty</span>' : ''}</div>${pathLine(s.rel, hl(displayPath(s.rel)))}</button><div class="acts">${fileActs(s.rel)}</div></div>`;
         // A model-driven app has one address for every page: its table or form names the page, not /main.aspx.
         const pageDir = d.page.dir ? ' &middot; ' + esc(d.page.dir) : '';
         out += d.modelDriven
           ? `<div class="card"><div class="path">${esc(d.page.title ?? d.page.name ?? '')}</div></div>`
           : `<div class="card"><div class="path">${esc(d.page.path)} <span class="dim">&nbsp;${esc(d.page.name ?? '')}${pageDir}</span></div></div>`;
-        out += rgroup('page-files', 'Page files', files);
+        out += rgroup('page-files', 'Page files', files, pageRow);
       } else {
         out += `<div class="card"><div class="path">${esc(location.pathname)} <span class="dim">&nbsp;no web page with this address in the local sources</span></div></div>`;
       }
@@ -1370,9 +1376,13 @@ function panelBrowserImpl(data) {
         d.pausedElsewhere > 0 && !S.q ? `<div class="sub group-note">${pausedWords} paused on other pages.</div>` : '';
       const requests = elsewhere + requestsHtml(d);
       if (!lists) {
-        if (S.q || filter !== 'all')
-          out += emptyState('Nothing matches', 'Clear the filter to see every override of this page.');
-        else if (!d.online) {
+        if (S.q || filter !== 'all') {
+          const hint =
+            filter === 'all'
+              ? 'Clear the search to see all overrides.'
+              : 'Choose All and clear the search to see all overrides.';
+          out += emptyState('No matching overrides', hint);
+        } else if (!d.online) {
           let hint = 'No web file, script, template or snippet of the local sources was found in this page.';
           if (d.scope === 'changed')
             hint =
@@ -1480,7 +1490,7 @@ function panelBrowserImpl(data) {
       return `<div class="row${wrap ? ' wrapt' : ''}${depthClass}" data-rel="${esc(ref)}" data-path="${esc(item?.path ?? '')}" data-find="${esc(findText)}" data-label="${esc(title)}">
         ${ico(kind, tone, title)}
         ${mainHtml}
-        <div class="acts">${acts}${ref ? fileActs() : ''}</div>
+        <div class="acts">${acts}${ref ? fileActs(ref) : ''}</div>
       </div>`;
     };
     const simButton = (hash, title) =>
@@ -1512,6 +1522,8 @@ function panelBrowserImpl(data) {
         return `: ${list.slice(0, max).join(', ')}${more}`;
       };
       const lines = [
+        (report.modelDriven?.limits?.truncated || report.modelDriven?.catalogue?.limits?.truncated) &&
+          'The Solution catalogue is incomplete. Some files and form details may be missing.',
         read.renderedReadFailed && 'The page itself could not be read: only your sources were inspected.',
         limits.renderedTruncated &&
           'Only part of the page was read: it has more elements or controls than Inspect reads.',
@@ -1535,21 +1547,25 @@ function panelBrowserImpl(data) {
     const runCoverage = () => {
       const xray = document.getElementById('paqvilo-xray')?.__px;
       if (S.coverage?.running) return;
+      const inspection = S.inspect;
       if (!xray?.coverage) {
-        S.coverage = { error: 'X-ray is not available on this page.' };
+        S.coverage = { inspection, error: 'X-ray is not available on this page.' };
         render();
         return;
       }
-      S.coverage = { running: true };
+      S.coverage = { inspection, running: true };
       render();
       let done = false;
       const go = () => {
-        if (done || lifetime.signal.aborted) return;
+        if (done || lifetime.signal.aborted || inspection !== S.inspect) return;
         done = true;
         try {
-          S.coverage = { result: xray.coverage(), at: Date.now() };
+          S.coverage = { inspection, result: xray.coverage(), at: Date.now() };
         } catch (error) {
-          S.coverage = { error: 'The check could not finish: ' + String(error?.message ?? error).split('\n')[0] };
+          S.coverage = {
+            inspection,
+            error: 'The check could not finish: ' + String(error?.message ?? error).split('\n')[0],
+          };
         }
         render();
       };
@@ -1568,7 +1584,7 @@ function panelBrowserImpl(data) {
       const [state, tone] = COVERAGE_STATE[sample.state] ?? COVERAGE_STATE.none;
       const where = [sample.path, sample.frame ? 'in a frame' : ''].filter(Boolean).join(' · ');
       const label = `Select ${sample.tag} element ${index + 1} in X-ray`;
-      return `<div class="row" data-coverage-sample="${index}">${ico('element', '', sample.tag)}<div class="main"><div class="name"><span>${esc(sample.tag)}</span><span class="c ${tone}">${esc(state)}</span></div><div class="sub">${esc(where)}</div></div><div class="acts"><button class="ib" data-act="coverage-select" data-index="${index}" aria-label="${esc(label)}" title="Select this element in X-ray">${icon('locate')}</button></div></div>`;
+      return `<div class="row wrapt" data-coverage-sample="${index}">${ico('element', '', sample.tag)}<div class="main"><div class="name"><span>${esc(sample.tag)}</span><span class="c ${tone}">${esc(state)}</span></div><div class="sub">${esc(where)}</div></div><div class="acts"><button class="ib" data-act="coverage-select" data-index="${index}" aria-label="${esc(label)}" title="Select this element in X-ray">${icon('locate')}</button></div></div>`;
     };
     // The summary line and the sample rows of a finished identification check.
     const coverageResultHtml = (r) => {
@@ -1586,28 +1602,32 @@ function panelBrowserImpl(data) {
         r.report ? '' : 'X-ray has not read this page’s inspection yet: check again once Inspect has loaded.',
       ].filter(Boolean);
       const samples = r.unidentified ?? [];
-      const open = (k.none ?? 0) + (k.likely ?? 0) + (k.conflict ?? 0);
+      const open = (k.none ?? 0) + (k.likely ?? 0) + (k.conflict ?? 0) + (k.failed ?? 0);
       if (samples.length && samples.length < open)
-        notes.push(`The first ${count(samples.length, 'of them is', 'of them are')} listed.`);
+        notes.push(`Showing the first ${samples.length} of ${count(open, 'element')} without a definite match.`);
       const body =
         notes.map((note) => `<div class="sub group-note">${esc(note)}</div>`).join('') +
         samples.map(coverageSampleRow).join('');
       return { line, body };
     };
     const identificationHtml = () => {
+      // A refresh can replace the inspection without changing its version. Samples belong to one report only.
+      if (S.coverage?.inspection !== S.inspect) S.coverage = null;
       const c = S.coverage;
-      const elements = document.getElementsByTagName('*').length;
-      const button = `<button class="btn sec" data-act="coverage-run" title="Check how X-ray identifies every element of this page, its frames and open shadow roots. On a large page this takes a moment."${c?.running ? ' disabled aria-busy="true"' : ''}>${c?.result ? 'Check again' : 'Check identification'}</button>`;
-      const intro = `Checks every element of this page (about ${count(elements, 'element')}) the way X-ray identifies a selection.`;
-      let line = `<span class="dim">${esc(intro)}</span>`;
+      const button = `<button class="btn sec" data-act="coverage-run" title="Check up to 20,000 elements, including accessible frames and open shadow roots. On a large page this takes a moment."${c?.running ? ' disabled aria-busy="true"' : ''}>${c?.result ? 'Check again' : 'Check identification'}</button>`;
+      let line;
       let body = '';
       if (c?.running)
-        line = '<span class="spinner" aria-hidden="true"></span><span>Checking every element of this page…</span>';
+        line = '<span class="spinner" aria-hidden="true"></span><span>Checking elements on this page…</span>';
       else if (c?.error) line = `<span class="dim">${esc(c.error)}</span>`;
       else if (c?.result) {
         const shown = coverageResultHtml(c.result);
-        line = shown.line;
+        line = shown.line + `<span class="dim">Checked at ${esc(clock(c.at))}</span>`;
         body = shown.body;
+      } else {
+        const elements = document.getElementsByTagName('*').length;
+        const intro = `Checks every element of this page (about ${count(elements, 'element')}), up to 20,000 including accessible frames and open shadow roots.`;
+        line = `<span class="dim">${esc(intro)}</span>`;
       }
       return `<div class="card" data-identification><div class="srcs"><span class="lbl2">Identification</span><span class="cov" role="status" aria-live="polite">${line}</span>${button}</div>${body}</div>`;
     };
@@ -1657,17 +1677,23 @@ function panelBrowserImpl(data) {
         const table = (catalogue.tables ?? []).find((item) => item.logicalName === c.entity || item.name === c.entity);
         const appName = c.appName ?? app?.name ?? app?.label ?? app?.uniqueName;
         const formName = c.formName ?? form?.name;
-        const formType = c.formType ?? form?.formType ?? form?.type;
+        const formType = typeof c.formType === 'string' ? c.formType : (form?.formType ?? form?.type);
+        const view = (report.views ?? []).find((item) => item.evidence === 'rendered-view-id');
+        const unknownForm = !formName && (c.formId || c.pageType === 'entityrecord');
         // Only names: an app or form without one in your sources is left out (its ID is in the tooltip).
         const facts = [
           appName && `App: ${appName}`,
           formName && 'Form: ' + formName + (formType ? ' (' + formType + ')' : ''),
+          unknownForm && 'The open form could not be identified. Listed forms are candidates.',
+          c.pageType === 'entitylist' &&
+            (view?.name ? 'View: ' + view.name : 'The current view could not be identified.'),
         ].filter(Boolean);
         const ids = [c.appId && 'App ID ' + c.appId, c.formId && 'Form ID ' + c.formId].filter(Boolean).join(' · ');
         const tableLabel = c.entityLabel ?? table?.label ?? table?.displayName;
-        const logical = tableLabel && c.entity ? ' <span class="dim">' + esc(c.entity) + '</span>' : '';
+        const logical =
+          tableLabel && tableLabel !== c.entity && c.entity ? ' <span class="dim">' + esc(c.entity) + '</span>' : '';
         const factLine = facts.length
-          ? '<div class="sub" title="' + esc(ids) + '">' + esc(facts.join(' · ')) + '</div>'
+          ? '<div class="sub"' + attr('title', ids) + '>' + esc(facts.join(' · ')) + '</div>'
           : '';
         out += `<div class="card"><div class="path">${esc(tableLabel ?? c.entity ?? 'App context')}${logical}</div>${factLine}</div>`;
       }
@@ -1676,12 +1702,20 @@ function panelBrowserImpl(data) {
         report.modelDriven
           ? ['source', 'Solution sources', 'The form, view and table files this app page comes from']
           : ['source', 'Page & templates', 'The page, its template chain and related metadata'],
-        ['components', 'Forms & controls', 'Forms, views, fields, grids, code components and server logic'],
-        ['data', 'Tables & access', 'Tables, table permissions, page access rules and Web API references'],
+        report.modelDriven
+          ? ['components', 'Forms & controls', 'Forms, events, views, fields, grids and code components']
+          : [
+              'components',
+              'Forms & controls',
+              'Forms, views, fields, lookups, grids, code components and server logic',
+            ],
+        report.modelDriven
+          ? ['data', 'Tables', 'Table definitions in your Solution sources']
+          : ['data', 'Tables & access', 'Tables, permissions, web roles, page access rules and Web API references'],
         report.modelDriven
           ? ['assets', 'Resources', 'Web resources of your Solutions']
           : ['assets', 'Files & snippets', 'Web files, content snippets and site settings'],
-        ['unresolved', 'Not found', 'References that no file of your sources matches'],
+        ['unresolved', 'Unresolved', 'Missing or ambiguous references and source diagnostics'],
       ];
       const sectionButtons = sections
         .map(
@@ -1697,7 +1731,11 @@ function panelBrowserImpl(data) {
       const page = report.page;
       if (page) {
         const access = page.access ?? {};
-        const why = accessWords(access);
+        const matched = access.rules?.some((rule) => rule.right === 2 && rule.matches);
+        const why =
+          matched && access.reason === 'public-or-role'
+            ? 'This persona matches the applicable read restrictions'
+            : accessWords(access);
         let verdict = '';
         if (access.allowed === true) verdict = '<span class="c ok">allowed</span>';
         else if (access.allowed === false) verdict = '<span class="c bad">denied</span>';
@@ -1726,6 +1764,9 @@ function panelBrowserImpl(data) {
       out += inspectionLimitsHtml(report) + identificationHtml();
       const keep = (...texts) => matches(...texts.map((text) => String(text ?? '')));
       const groups = [];
+      // Skip row markup, loader lookups and highlighting outside the selected section.
+      const inspectGroup = (section, ...args) =>
+        S.inspectSection === 'all' || S.inspectSection === section ? rgroup(...args) : '';
       // Names, never IDs: a record the report names by ID is looked up among the records it lists.
       const plainId = (value) =>
         String(value ?? '')
@@ -1780,22 +1821,27 @@ function panelBrowserImpl(data) {
       };
       const sourceRows = (report.pageSources ?? []).filter((item) => keep(item.name, item.ref));
       groups.push(
-        rgroup('runtime-page-sources', 'Page source files', sourceRows, (item) =>
-          rrow(item, {
-            kind: pageSourceKind(item.name, item.kind),
-            title: item.name,
-            sub: item.ref ?? item.fieldPath ?? '',
-          }),
+        inspectGroup(
+          'source',
+          'runtime-page-sources',
+          report.modelDriven ? 'Solution source files' : 'Page source files',
+          sourceRows,
+          (item) =>
+            rrow(item, {
+              kind: pageSourceKind(item.name, item.kind),
+              title: item.name,
+              sub: item.ref ?? item.fieldPath ?? '',
+            }),
         ),
       );
       const rules = (page?.access?.rules ?? []).filter((rule) =>
         keep(rule.name, rule.rightLabel, rule.page?.url, ...(rule.roles ?? []).map((role) => role.name ?? role.id)),
       );
       groups.push(
-        rgroup('runtime-access', 'Page access rules', rules, (rule) =>
+        inspectGroup('data', 'runtime-access', 'Page access rules', rules, (rule) =>
           rrow(rule, {
             kind: rule.right === 1 ? 'access-grant' : 'access-rule',
-            title: rule.name,
+            title: isGuid(rule.name) ? 'Unnamed access rule' : rule.name,
             sub: ruleSub(rule),
             chips: `${rule.matches ? '<span class="c ok">current persona</span>' : ''}${rule.overridden ? '<span class="c info">local override</span>' : ''}`,
             find: rule.id,
@@ -1809,7 +1855,7 @@ function panelBrowserImpl(data) {
       );
       const chain = (report.templateChain ?? []).filter((row) => keep(row.name, row.kind, row.via, row.ref));
       groups.push(
-        rgroup('runtime-chain', 'Template chain', chain, (row) =>
+        inspectGroup('source', 'runtime-chain', 'Template chain', chain, (row) =>
           rrow(row, {
             kind: row.kind === 'root' ? 'page' : row.kind,
             title: row.name,
@@ -1822,7 +1868,7 @@ function panelBrowserImpl(data) {
         keep(table.logicalName, table.displayName, table.entitySet, table.ref),
       );
       groups.push(
-        rgroup('runtime-tables', 'Tables', tables, (table) => {
+        inspectGroup('data', 'runtime-tables', 'Tables', tables, (table) => {
           const operations = table.permissions?.operations ?? {};
           const chips = PERMISSION_CHIPS.map((op) => {
             const result = operations[op];
@@ -1851,14 +1897,18 @@ function panelBrowserImpl(data) {
                   .join('')
               : '';
           const inferred = table.entitySetInferred ? ' (inferred)' : '';
-          const entitySetText = table.entitySet ? `entity set ${table.entitySet}${inferred}` : 'no entity set';
+          const entitySetText = table.entitySet ? `entity set ${table.entitySet}${inferred}` : 'entity set unknown';
+          let fieldCount =
+            table.fieldCount == null ? 'column count unknown' : count(table.fieldCount, 'column') + ' in your sources';
+          if (table.metadataState === 'not-requested') fieldCount = 'table definition not loaded';
+          if (table.metadataState === 'not-in-solution-sources') fieldCount = 'table definition unavailable';
           const accessNote = !live && table.permissions?.mode === 'permissive' ? ' · permissions not enforced' : '';
           const reasonNote = reasons ? ` · ${reasons}` : '';
           return rrow(table, {
             kind: 'table',
             title: table.displayName || table.logicalName,
             what: table.displayName ? table.logicalName : '',
-            sub: `${entitySetText} · ${table.fieldCount ?? 0} columns in your sources${accessNote}${reasonNote}`,
+            sub: `${entitySetText} · ${fieldCount}${accessNote}${reasonNote}`,
             chips,
             wrap: true,
             acts:
@@ -1879,7 +1929,7 @@ function panelBrowserImpl(data) {
         return `${rule.entity} · ${rule.scope} · ${operations} · roles ${roles}${relationship}${parent}`;
       };
       groups.push(
-        rgroup('runtime-permissions', 'Table permissions and web roles', grants, (rule) =>
+        inspectGroup('data', 'runtime-permissions', 'Table permissions and web roles', grants, (rule) =>
           rrow(rule, {
             kind: 'table-permission',
             title: rule.name,
@@ -1888,14 +1938,39 @@ function panelBrowserImpl(data) {
           }),
         ),
       );
+      const roles = (report.webRoles ?? []).filter((role) => keep(role.name, role.ref, ...(role.usedBy ?? [])));
+      groups.push(
+        inspectGroup(
+          'data',
+          'runtime-roles',
+          'Web role definitions',
+          roles,
+          (role) => {
+            const owners = (role.usedBy ?? []).filter((name) => !isGuid(name));
+            let status = '';
+            if (!role.resolved) status = '<span class="c warn">not found</span>';
+            else if (role.active === false) status = '<span class="c warn">inactive</span>';
+            return rrow(role, {
+              kind: 'web-role',
+              title: role.name || 'Unnamed web role',
+              chips: status,
+              sub: owners.length ? 'Used by ' + owners.join(', ') : '',
+              find: role.id,
+              wrap: true,
+            });
+          },
+          { collapsed: roles.length > 25 },
+        ),
+      );
       const formSub = (form) => {
         let kind = 'basic form';
         if (form.kind === 'advanced-form') kind = 'advanced form';
         else if (form.kind === 'model-driven-form') kind = `${form.formType ?? 'main'} form`;
         const mode = FORM_MODE[form.mode] ? ` · ${FORM_MODE[form.mode]}` : '';
-        const formName = form.formName ? ` · form ${form.formName}` : '';
+        const formName = form.formName && form.formName !== form.name ? ` · form ${form.formName}` : '';
         let evidence = '';
-        if (form.evidence === 'rendered-component-id') evidence = ' · open on this page';
+        if (form.evidenceLabel) evidence = ' · ' + form.evidenceLabel;
+        else if (form.evidence === 'rendered-component-id') evidence = ' · open on this page';
         else if (form.evidence === 'configured-modal-form') evidence = ' · opens as a pop-up';
         return `${kind}${mode} · table ${form.entity ?? 'unknown'}${formName}${evidence}`;
       };
@@ -1908,12 +1983,13 @@ function panelBrowserImpl(data) {
         keep(form.name, form.entity, form.formName, form.kind, ...(form.steps ?? []).map((step) => step.name)),
       );
       groups.push(
-        rgroup('runtime-forms', 'Forms', forms, (form) =>
+        inspectGroup('components', 'runtime-forms', 'Forms', forms, (form) =>
           [
             rrow(form, {
-              kind: form.kind === 'advanced-form' ? 'advanced-form' : 'basic-form',
+              kind: form.kind === 'model-driven-form' || form.kind === 'advanced-form' ? form.kind : 'basic-form',
               title: form.name,
               sub: formSub(form),
+              wrap: true,
               acts: form.entity
                 ? simButton(recordsHash(form.entity), `Open ${form.entity} records in Mirage admin`)
                 : '',
@@ -1962,17 +2038,40 @@ function panelBrowserImpl(data) {
           ].join(''),
         ),
       );
+      // Model-driven exports describe registrations. They do not establish which handlers ran.
+      const handlerText = (handler) => {
+        const name = handler.functionName || 'Unnamed handler';
+        return [name + (handler.enabled === false ? ' (disabled)' : ''), handler.library].filter(Boolean).join(' · ');
+      };
+      const events = (report.components ?? []).filter(
+        (event) =>
+          event.kind === 'form-event' &&
+          keep(event.name, event.owner, event.entity, event.ref, ...(event.handlers ?? []).map(handlerText)),
+      );
+      groups.push(
+        inspectGroup('components', 'runtime-events', 'Configured form events', events, (event) =>
+          rrow(event, {
+            kind: 'script',
+            title: event.name || 'Unnamed event',
+            sub: [event.owner, ...(event.handlers?.length ? event.handlers.map(handlerText) : ['No handlers listed'])]
+              .filter(Boolean)
+              .join(' · '),
+            wrap: true,
+          }),
+        ),
+      );
       const viewSub = (view) => {
         const columnNames = (view.fields ?? []).map((field) => field.name).join(', ');
         const usedBy = view.usedBy?.length ? ` · used by ${[...new Set(view.usedBy)].join(', ')}` : '';
         const observed = view.evidence === 'rendered-view-id' ? ' · shown on this page' : '';
-        return `${view.entity} · ${(view.fields ?? []).length} columns: ${columnNames}${usedBy}${observed}`;
+        const names = columnNames ? ': ' + columnNames : '';
+        return `${view.entity} · ${count(view.fields?.length, 'column')}${names}${usedBy}${observed}`;
       };
       const views = (report.views ?? []).filter((view) =>
         keep(view.name, view.entity, ...(view.fields ?? []).map((field) => field.name)),
       );
       groups.push(
-        rgroup('runtime-views', 'Views', views, (view) =>
+        inspectGroup('components', 'runtime-views', 'Views', views, (view) =>
           rrow(view, {
             kind: 'view',
             title: view.name,
@@ -1981,8 +2080,18 @@ function panelBrowserImpl(data) {
           }),
         ),
       );
-      const nativeKind = (item) => (['subgrid', 'quickform'].includes(item.kind) ? item.kind : 'notes');
+      const nativeKind = (item) => (['subgrid', 'quickform', 'lookup'].includes(item.kind) ? item.kind : 'notes');
       const nativeSub = (item) => {
+        if (item.kind === 'lookup') {
+          const targets = item.targets?.length ? 'targets ' + item.targets.join(', ') : '';
+          const defaults = (item.defaultViews ?? []).map((view) => view.entity + ' · ' + view.name);
+          const selected = item.viewId && nameOf(item.viewId);
+          const view =
+            item.viewSource === 'table-default'
+              ? 'default lookup view' + (defaults.length ? ': ' + defaults.join(', ') : '')
+              : 'configured view' + (selected ? ': ' + selected : '');
+          return [item.owner, targets, view].filter(Boolean).join(' · ');
+        }
         const relationship = item.relationship ? ` · relationship ${item.relationship}` : '';
         const lookup = item.lookup ? ` · lookup ${item.lookup}` : '';
         const control = item.evidence === 'rendered-control-id' ? 'on this page' : 'in the form layout';
@@ -1990,10 +2099,21 @@ function panelBrowserImpl(data) {
         return `${item.owner} · table ${item.entity ?? 'unknown'}${relationship}${lookup} · ${control}${hidden}`;
       };
       const native = (report.nativeComponents ?? []).filter((item) =>
-        keep(item.name, item.id, item.kind, item.entity, item.owner, item.relationship),
+        keep(
+          item.name,
+          item.id,
+          item.kind,
+          item.entity,
+          item.owner,
+          item.relationship,
+          item.lookup,
+          ...(item.targets ?? []),
+          ...(item.defaultViews ?? []).map((view) => view.name),
+          ...(item.actions ?? []).flatMap((action) => [action.name, action.formName]),
+        ),
       );
       groups.push(
-        rgroup('runtime-native', 'Native grids, quick views and notes', native, (item) =>
+        inspectGroup('components', 'runtime-native', 'Grids, lookups, quick views and notes', native, (item) =>
           [
             rrow(item, {
               kind: nativeKind(item),
@@ -2021,7 +2141,6 @@ function panelBrowserImpl(data) {
       );
       const columnSub = (column) => {
         if (column.resolved === false) return 'column not found in your Solution sources';
-        const required = column.required ? ' · required' : '';
         const maxLength = column.maxLength ? ` · max ${column.maxLength}` : '';
         let options = '';
         if (column.optionCount) {
@@ -2029,13 +2148,14 @@ function panelBrowserImpl(data) {
           const labels = (column.options ?? []).map((option) => option.label).join(', ');
           options = ` · ${column.optionCount} options: ${labels}${more}`;
         }
-        return `${column.label ?? column.name} · ${column.type ?? 'unknown type'}${required}${maxLength}${options}`;
+        return `${column.label ?? column.name} · ${column.type ?? 'unknown type'}${maxLength}${options}`;
       };
       const columns = (report.columns ?? []).filter((column) =>
         keep(column.entity, column.name, column.label, column.type),
       );
       groups.push(
-        rgroup(
+        inspectGroup(
+          'components',
           'runtime-columns',
           'Fields and columns',
           columns,
@@ -2044,9 +2164,10 @@ function panelBrowserImpl(data) {
               kind: 'column',
               title: `${column.entity}.${column.name}`,
               sub: columnSub(column),
+              wrap: true,
               chips: column.required ? '<span class="c info">required</span>' : '',
               find: `<LogicalName>${column.name}</LogicalName>`,
-              acts: `<button class="ib" data-act="inspect-locate" data-field="${esc(column.name)}" title="Find this field on the page">${icon('locate')}</button>`,
+              acts: `<button class="ib" data-act="inspect-locate" data-field="${esc(column.name)}" aria-label="Find field ${esc(column.entity)}.${esc(column.name)} on the page" title="Find this field on the page">${icon('locate')}</button>`,
             }),
           { collapsed: columns.length > 25 },
         ),
@@ -2074,7 +2195,8 @@ function panelBrowserImpl(data) {
         keep(usage.kind, usage.reference, usage.expression, usage.owner, usage.target),
       );
       groups.push(
-        rgroup(
+        inspectGroup(
+          'components',
           'runtime-components',
           'Components and controls',
           [...lists.map((list) => ({ list })), ...usages.map((usage) => ({ usage }))],
@@ -2106,7 +2228,7 @@ function panelBrowserImpl(data) {
       const unmatched = allControls.filter((item) => item.evidence !== 'rendered-and-source');
       const locateButton = (item) =>
         item.id || item.name
-          ? `<button class="ib" data-act="inspect-locate" data-field="${esc(item.id || item.name)}" title="Find this control on the page">${icon('locate')}</button>`
+          ? `<button class="ib" data-act="inspect-locate" data-field="${esc(item.id || item.name)}" aria-label="Find control ${esc(item.field || item.name || item.id)} on the page" title="Find this control on the page">${icon('locate')}</button>`
           : '';
       // A control without a source says why: nothing matches it (Not found), or several definitions claim it
       // (Conflict, with the columns that match).
@@ -2133,7 +2255,8 @@ function panelBrowserImpl(data) {
         });
       };
       groups.push(
-        rgroup(
+        inspectGroup(
+          'components',
           'runtime-rendered',
           'Rendered controls',
           controls,
@@ -2146,18 +2269,26 @@ function panelBrowserImpl(data) {
             }),
           { collapsed: controls.length > 25 },
         ),
-        rgroup('runtime-rendered-unmatched', 'Rendered controls without a source', unmatched, unmatchedRow, {
-          collapsed: unmatched.length > 25,
-        }),
+        inspectGroup(
+          'components',
+          'runtime-rendered-unmatched',
+          'Rendered controls without a source',
+          unmatched,
+          unmatchedRow,
+          {
+            collapsed: unmatched.length > 25,
+          },
+        ),
       );
       const apiSub = (item) => {
-        const target = item.entity ? `table ${item.entity}` : 'table not found in your Solution sources';
+        const target = item.entity ? `table ${item.entity}` : 'table could not be confirmed from your Solution sources';
         const evidence =
           item.evidence === 'observed-api-request' ? 'requested by this page' : 'referenced in source code';
         return `${target} · ${evidence}`;
       };
       groups.push(
-        rgroup(
+        inspectGroup(
+          'data',
           'runtime-api',
           'Web API references',
           (report.apiReferences ?? []).filter((item) => keep(item.name, item.entity)),
@@ -2173,7 +2304,8 @@ function panelBrowserImpl(data) {
       const logicSourceKind = (source) =>
         ['plugin-type', 'plugin-code'].includes(source.kind) ? source.kind : 'plugin-assembly';
       groups.push(
-        rgroup(
+        inspectGroup(
+          'components',
           'runtime-logic',
           'Server logic, flows and plugin registrations',
           (report.logic ?? []).filter((item) =>
@@ -2203,7 +2335,9 @@ function panelBrowserImpl(data) {
       );
       const pcfSub = (item) => {
         let binding = 'not bound in your Solution sources';
-        if (item.binding === 'native-formxml') {
+        if (item.binding === 'exported-formxml')
+          binding = `Configured on the form ${item.owner ?? ''} · activation unknown`;
+        else if (item.binding === 'native-formxml') {
           binding = `Bound on the form · ${item.selectedDesktop ? 'desktop' : 'other device type'} · portal ${item.enablement}`;
         } else if (item.binding === 'declared-schema-name') binding = 'Matched by schema name';
         else if (item.schemaName) binding = 'Matched by component setting';
@@ -2218,7 +2352,8 @@ function panelBrowserImpl(data) {
         return `${dataset.binding || 'no binding'} · ${detail}`;
       };
       groups.push(
-        rgroup(
+        inspectGroup(
+          'components',
           'runtime-pcf',
           'Code components',
           (report.codeComponents ?? []).filter((item) => keep(item.name, item.schemaName, item.owner)),
@@ -2263,16 +2398,29 @@ function panelBrowserImpl(data) {
         ),
       );
       const assetKind = (item) => (report.modelDriven ? 'web-resource' : fileKind({ url: item.url }));
+      const assetSub = (item) => {
+        if (report.modelDriven)
+          return item.evidence === 'rendered-asset'
+            ? 'Current revision served from your file'
+            : 'Declared in your Solution';
+        let evidence = 'referenced in source';
+        if (item.evidence === 'rendered-asset') evidence = 'on this page';
+        else if (item.observed === 'requested') evidence = 'requested by this page';
+        else if (item.evidence === 'platform-linked-stylesheet') evidence = 'linked by the portal';
+        return `${evidence} · ${item.ref ?? 'no local file'}`;
+      };
       groups.push(
-        rgroup(
+        inspectGroup(
+          'assets',
           'runtime-assets',
           report.modelDriven ? 'Web resources of your Solutions' : 'Web files used on this page',
           (report.assets ?? []).filter((item) => keep(item.name, item.url, item.ref)),
           (item) =>
             rrow(item, {
               kind: assetKind(item),
-              title: item.url,
-              sub: `${item.evidence === 'rendered-asset' ? 'loaded on this page' : 'referenced in source'} · ${item.ref ?? 'no local file'}`,
+              title: item.url || item.name,
+              sub: assetSub(item),
+              wrap: true,
               acts: report.modelDriven ? '' : loaderButton(item.url, item.name ?? item.url),
             }),
         ),
@@ -2291,7 +2439,8 @@ function panelBrowserImpl(data) {
       };
       const snippets = (report.snippets ?? []).filter((snippet) => keep(snippet.name, snippet.value, snippet.ref));
       groups.push(
-        rgroup(
+        inspectGroup(
+          'assets',
           'runtime-snippets',
           'Content snippets',
           snippets,
@@ -2316,7 +2465,8 @@ function panelBrowserImpl(data) {
       );
       const settings = (report.siteSettings ?? []).filter((setting) => keep(setting.name, setting.value));
       groups.push(
-        rgroup(
+        inspectGroup(
+          'assets',
           'runtime-settings',
           'Site settings',
           settings,
@@ -2368,50 +2518,40 @@ function panelBrowserImpl(data) {
         }
         return rrow(item, { kind: 'shortcut', title: item.title ?? item.name, find: item.id });
       };
-      groups.push(rgroup('runtime-related', 'Related metadata', relatedItems, relatedRow));
+      groups.push(inspectGroup('source', 'runtime-related', 'Related metadata', relatedItems, relatedRow));
       const unresolved = (report.unresolved ?? []).filter((item) =>
-        keep(item.name, item.expression, item.kind, item.reason, item.owner),
+        keep(item.name, item.expression, item.kind, item.reason, item.message, item.owner, item.ref),
       );
       groups.push(
-        rgroup(
+        inspectGroup(
+          'unresolved',
           'runtime-unresolved',
-          'Not found in your sources',
+          'Unresolved references and source diagnostics',
           unresolved,
           (item) => {
+            if (report.modelDriven)
+              return rrow(
+                {},
+                {
+                  kind: 'diagnostics',
+                  title: displayPath(item.name || 'Solution sources'),
+                  sub: [item.message ?? item.reason, item.name === item.ref ? '' : item.ref]
+                    .filter(Boolean)
+                    .join(' · '),
+                  wrap: true,
+                },
+              );
             const owner = item.owner ? ` · ${esc(ownerName(item.owner))}` : '';
             const kindName = (kindLabel(USAGE_KIND[item.kind] ?? item.kind) ?? [])[1] ?? '';
             const kindTag = kindName ? '<span class="what">' + esc(kindName) + '</span>' : '';
-            return `<div class="row wrapt">${ico('unresolved', 'warn')}<div class="main"><div class="name"><span>${hl(item.expression ?? item.name ?? kindName ?? 'Dependency')}</span>${kindTag}</div><div class="sub">${hl(item.reason ?? item.message ?? '')}${owner}</div></div></div>`;
+            const reference = item.expression || item.name;
+            const label = isGuid(reference) ? nameOf(reference) : reference;
+            return `<div class="row wrapt">${ico('diagnostics', 'warn')}<div class="main"><div class="name"><span>${hl(label || 'Unknown reference')}</span>${kindTag}</div><div class="sub">${hl(item.reason ?? item.message ?? '')}${owner}</div></div></div>`;
           },
           { collapsed: unresolved.length > 20 },
         ),
       );
-      const sectionOf = {
-        'runtime-page-sources': 'source',
-        'runtime-chain': 'source',
-        'runtime-access': 'data',
-        'runtime-tables': 'data',
-        'runtime-permissions': 'data',
-        'runtime-api': 'data',
-        'runtime-forms': 'components',
-        'runtime-views': 'components',
-        'runtime-native': 'components',
-        'runtime-columns': 'components',
-        'runtime-components': 'components',
-        'runtime-rendered': 'components',
-        'runtime-rendered-unmatched': 'components',
-        'runtime-logic': 'components',
-        'runtime-pcf': 'components',
-        'runtime-assets': 'assets',
-        'runtime-snippets': 'assets',
-        'runtime-settings': 'assets',
-        'runtime-related': 'source',
-        'runtime-unresolved': 'unresolved',
-      };
-      const shownGroups = groups.filter(
-        (group) =>
-          S.inspectSection === 'all' || sectionOf[/data-group="([^"]+)"/.exec(group)?.[1]] === S.inspectSection,
-      );
+      const shownGroups = groups.filter(Boolean);
       const listed = shownGroups.join('');
       // A closed group draws its header without the "openg" class; the search row's fold button follows it.
       S.inspectAnyClosed = shownGroups.some((group) => group.includes('class="gh"'));
@@ -2460,9 +2600,9 @@ function panelBrowserImpl(data) {
     };
     const personaCollator = new Intl.Collator('en', { sensitivity: 'base' });
     let personaOrderCache;
-    const personaMatches = (query = S.personaFilters ?? { q: '', roles: [], tags: [], groups: [], subgroups: [] }) => {
-      const terms = personaFold(query.q).trim().split(/\s+/).filter(Boolean),
-        people = S.tweaks?.personas ?? [];
+    const orderedPersonas = () => {
+      const people = S.tweaks?.personas ?? [];
+      if (personaOrderCache?.people === people) return personaOrderCache.ordered;
       const index =
         S.tweaks?.personaIndex ??
         people.map((person) => ({
@@ -2480,54 +2620,59 @@ function panelBrowserImpl(data) {
             new Map((group.subgroups ?? []).map((sub, index) => [personaFold(sub.id), index])),
           ]),
         );
-      if (personaOrderCache?.people !== people)
-        personaOrderCache = {
-          people,
-          ordered: index
-            .map((entry, i) => ({ ...entry, persona: people[i] }))
-            .filter((entry) => entry.persona)
-            .sort(
-              (a, b) =>
-                (groupOrder.get(a.group) ?? groups.length) - (groupOrder.get(b.group) ?? groups.length) ||
-                (a.subgroup ? (subgroups.get(a.group)?.get(a.subgroup) ?? 1000) : -1) -
-                  (b.subgroup ? (subgroups.get(b.group)?.get(b.subgroup) ?? 1000) : -1) ||
-                (a.persona.order ?? 1000) - (b.persona.order ?? 1000) ||
-                personaCollator.compare(
-                  String(a.persona.label ?? a.persona.name ?? a.key),
-                  String(b.persona.label ?? b.persona.name ?? b.key),
-                ) ||
-                a.key.localeCompare(b.key, 'en'),
-            ),
-        };
-      return personaOrderCache.ordered.filter(
+      personaOrderCache = {
+        people,
+        ordered: index
+          .map((entry, i) => ({ ...entry, persona: people[i] }))
+          .filter((entry) => entry.persona)
+          .sort(
+            (a, b) =>
+              (groupOrder.get(a.group) ?? groups.length) - (groupOrder.get(b.group) ?? groups.length) ||
+              (a.subgroup ? (subgroups.get(a.group)?.get(a.subgroup) ?? 1000) : -1) -
+                (b.subgroup ? (subgroups.get(b.group)?.get(b.subgroup) ?? 1000) : -1) ||
+              (a.persona.order ?? 1000) - (b.persona.order ?? 1000) ||
+              personaCollator.compare(
+                String(a.persona.label ?? a.persona.name ?? a.key),
+                String(b.persona.label ?? b.persona.name ?? b.key),
+              ) ||
+              a.key.localeCompare(b.key, 'en'),
+          ),
+      };
+      return personaOrderCache.ordered;
+    };
+    const personaMatches = (query = S.personaFilters ?? {}) => {
+      const terms = personaFold(query.q).trim().split(/\s+/).filter(Boolean);
+      const selected = PERSONA_FACETS.filter((name) => query[name]?.length).map((name) => [
+        name,
+        new Set(query[name].map(personaFold)),
+      ]);
+      return orderedPersonas().filter(
         (entry) =>
           entry.persona &&
           entry.persona.active !== false &&
           terms.every((term) => entry.text.includes(term)) &&
-          ['roles', 'tags', 'accounts'].every(
-            (facet) => !query[facet]?.length || query[facet].some((value) => entry[facet].includes(personaFold(value))), // NOSONAR: callbacks capture request-scoped state
-          ) &&
-          (query.any ?? []).every((facet) => personaFacetValues(entry, facet).length > 0) &&
-          (!query.groups?.length || query.groups.map(personaFold).includes(entry.group)) &&
-          (!query.subgroups?.length ||
-            query.subgroups.some((value) => personaFold(value) === `${entry.group}:${entry.subgroup}`)),
+          selected.every(([name, keys]) => personaFacetValues(entry, name).some((key) => keys.has(key))) &&
+          (query.any ?? []).every((facet) => personaFacetValues(entry, facet, true).length > 0),
       );
     };
     const PERSONA_FACETS = ['roles', 'tags', 'accounts', 'groups', 'subgroups'];
     const personaFilterCount = (query = S.personaFilters ?? {}) =>
       PERSONA_FACETS.reduce((total, key) => total + (query[key]?.length ?? 0), 0) + (query.any?.length ?? 0);
-    const personaFacetValues = (entry, name) => {
-      if (name === 'groups') return entry.group && entry.group !== '__other' ? [entry.group] : [];
+    const personaFacetValues = (entry, name, any = false) => {
+      if (name === 'groups') return entry.group && !(any && entry.group === '__other') ? [entry.group] : [];
+      if (name === 'accounts' && any && entry.accounts?.includes('__none')) return [];
       if (name === 'subgroups') return entry.subgroup ? [`${entry.group}:${entry.subgroup}`] : [];
       return entry[name] ?? [];
     };
+    const filteringPersonas = () => Boolean(S.personaFilters?.q) || personaFilterCount() > 0;
+    const filteredPersonaFolds = new Set();
     // The persona list: pinned, recent and default personas first (each listed once), then the catalogue groups as the
     // panel's group headers, 50 rows a page. A row signs this browser in (or sets the runtime persona) in one click.
     const personaRowsHtml = () => {
       const matching = personaMatches(),
         preferences = personaPreferences(),
         session = S.tweaks?.session?.supported ? S.tweaks.session : null,
-        filtering = Boolean(S.personaFilters?.q) || personaFilterCount() > 0,
+        filtering = filteringPersonas(),
         paged = matching.length > 50;
       const row = (entry) => {
         const p = entry.persona,
@@ -2564,7 +2709,7 @@ function panelBrowserImpl(data) {
       const section = (id, title, entries, count = entries.length, more = '') => {
         if (!count) return '';
         S.defaults[id] = !filtering && (!entries.length || (!paged && count > 25));
-        const closed = S.ui.collapsed[id] ?? S.defaults[id];
+        const closed = filtering ? filteredPersonaFolds.has(id) : (S.ui.collapsed[id] ?? S.defaults[id]);
         return `<div class="group" data-group="${esc(id)}"><button class="gh${closed ? '' : ' openg'}" data-act="fold" data-id="${esc(id)}" aria-expanded="${!closed}">${icon('right')}<span>${esc(title)}</span><span class="n dimn">${count}</span><span class="line"></span></button>${closed ? '' : entries.map(row).join('') + more}</div>`;
       };
       // Shortcuts are extra rows on the first page only. Exclude them from every catalogue slice.
@@ -2590,36 +2735,30 @@ function panelBrowserImpl(data) {
         offset = Math.max(0, Math.min(S.personaPage ?? 0, Math.floor((remaining.length - 1) / 50) * 50)),
         pageRows = new Set(remaining.slice(offset, offset + 50));
       S.personaPage = offset;
-      const groups = [
-        ...(S.tweaks?.personaCatalog?.groups ?? []).filter((group) =>
-          matching.some((entry) => entry.persona.group === group.id),
-        ),
-        { id: '__other', label: 'Other contacts' },
-      ];
-      // The entries of one group and subgroup not listed above, and those of them on this page.
-      const sectionEntries = (groupId, subId) => {
-        const all = [],
-          shown = [];
-        for (const entry of matching) {
-          if ((entry.group || '__other') !== groupId || (entry.persona.subgroup || '') !== subId || listed.has(entry))
-            continue;
-          all.push(entry);
-          if (pageRows.has(entry)) shown.push(entry);
-        }
-        return { all, shown };
-      };
+      const groups = [...(S.tweaks?.personaCatalog?.groups ?? []), { id: '__other', label: 'Other contacts' }];
+      // Count each entry once regardless of how many sections the catalogue contains.
+      const sections = new Map();
+      for (const entry of remaining) {
+        const key = `${entry.group || '__other'}:${entry.subgroup || ''}`;
+        const bucket = sections.get(key) ?? { count: 0, shown: [] };
+        bucket.count++;
+        if (pageRows.has(entry)) bucket.shown.push(entry);
+        sections.set(key, bucket);
+      }
       // One header per group and subgroup ("Group / Subgroup"): a single level, like every other list in the panel.
       const groupHtml = (group) =>
         [{ id: '', label: '' }, ...(group.subgroups ?? [])]
           .map((sub) => {
-            const { all, shown } = sectionEntries(group.id, sub.id);
+            const key = `${group.id}:${sub.id}`;
+            const bucket = sections.get(key);
+            if (!bucket) return '';
             const label = sub.id ? `${group.label} / ${sub.label}` : group.label;
             // The group filter includes subgroups and promoted shortcuts, unlike the section's row count.
             const more =
-              paged && shown.length < all.length
+              paged && bucket.shown.length < bucket.count
                 ? `<button class="morebtn" data-act="persona-group" data-group="${esc(group.id)}" data-subgroup="${esc(sub.id)}">Filter by ${esc(label)}</button>`
                 : '';
-            return section(`persona:${group.id}:${sub.id}`, label, shown, all.length, more);
+            return section(`persona:${key}`, label, bucket.shown, bucket.count, more);
           })
           .join('');
       const first = offset ? listed.size + offset + 1 : Number(matching.length > 0);
@@ -2631,22 +2770,17 @@ function panelBrowserImpl(data) {
         offset + 50 < remaining.length
           ? '<button class="btn sec" data-act="persona-page" data-direction="1">Next</button>'
           : '';
-      const skip =
-        matching.length > 6 ? '<button class="pp-skip" data-act="persona-skip">Skip to local settings</button>' : '';
       // The count is announced always and shown only when the list is paged.
       const count = `<p class="${paged ? 'dim' : 'sr'}" role="status" data-panel-persona-count>${range}</p>`;
-      const paging = skip ? `<div class="tw">${count}${previous}${following}${skip}</div>` : count;
+      const paging = paged ? `<div class="tw">${count}${previous}${following}</div>` : count;
       return `${paging}${offset ? '' : shortcuts}${groups.map(groupHtml).join('')}${matching.length ? '' : '<p class="dim">No personas match. Clear a filter or use fewer terms.</p>'}`;
     };
     const personaFacetsHtml = (query) => {
       const people = S.tweaks?.personas ?? [],
+        activeGroups = new Set(people.filter((person) => person.active !== false).map((person) => person.group)),
         groups = [
-          ...(S.tweaks?.personaCatalog?.groups ?? []).filter((group) =>
-            people.some((person) => person.active !== false && person.group === group.id),
-          ),
-          ...(people.some((person) => person.active !== false && person.group === '__other')
-            ? [{ id: '__other', label: 'Other contacts' }]
-            : []),
+          ...(S.tweaks?.personaCatalog?.groups ?? []).filter((group) => activeGroups.has(group.id)),
+          ...(activeGroups.has('__other') ? [{ id: '__other', label: 'Other contacts' }] : []),
         ];
       const facets = [
         ['roles', 'Web role', [...new Set(people.flatMap((p) => p.roles ?? []))].map((id) => ({ id, label: id }))],
@@ -2672,14 +2806,12 @@ function panelBrowserImpl(data) {
           ),
         ],
       ];
-      const facetValues = (entry, name) => (name === 'groups' ? [entry.group] : personaFacetValues(entry, name));
       // A filter offers only values that still match something (and keeps the ones selected).
       for (const facet of facets) {
         const [name] = facet,
           available = new Set();
         for (const entry of personaMatches({ ...query, [name]: [] })) {
-          const values = facetValues(entry, name);
-          for (const value of values) available.add(personaFold(value));
+          for (const value of personaFacetValues(entry, name)) available.add(value);
         }
         facet[2] = facet[2].filter((item) => available.has(personaFold(item.id)) || query[name]?.includes(item.id));
       }
@@ -2698,7 +2830,7 @@ function panelBrowserImpl(data) {
         return `<div class="pp-facet" role="group" aria-label="${label}"><span class="lbl2">${label}</span><div class="pp-chips">${any}${shown.map((item) => chip(name, item)).join('')}${more}</div></div>`;
       };
       return `<div class="pp-facets" data-panel-persona-facets>${facets
-        .filter(([, , options]) => options.length)
+        .filter(([name, , options]) => options.length || query.any?.includes(name))
         .map(facetHtml)
         .join('')}</div>`;
     };
@@ -2706,7 +2838,11 @@ function panelBrowserImpl(data) {
       const query = S.personaFilters ?? { q: '', roles: [], tags: [], groups: [], subgroups: [] },
         active = personaFilterCount(query),
         open = S.personaFilterDisclosureOpen ?? active > 0,
-        facetArea = open ? personaFacetsHtml(query) : '';
+        skip =
+          S.tweaks.personas.length > 6
+            ? '<button class="pp-skip" data-act="persona-skip">Skip to local settings</button>'
+            : '',
+        facetArea = skip + (open ? personaFacetsHtml(query) : '');
       const activeNote = active ? ` · ${active} active` : '';
       const clear =
         active || query.q
@@ -2715,6 +2851,7 @@ function panelBrowserImpl(data) {
       return `<div class="pp-persona-picker"><div class="pp-find"><label class="search">${icon('search')}<input type="search" data-panel-persona-query value="${esc(query.q)}" aria-label="Find a persona" placeholder="Find a persona: name, account, role, tag"><kbd>/</kbd></label><button class="ib${active ? ' on' : ''}" data-act="persona-filters" aria-expanded="${open}" aria-label="Filters${activeNote}" title="Filter by web role, tag, account or group${activeNote}">${icon('filter')}</button>${clear}<button class="ib" data-act="sim" data-hash="identity" title="Open the persona picker in Mirage admin: details, editing and isolated setups">${icon('sim')}</button></div>${facetArea}<div data-panel-persona-results>${personaRowsHtml()}</div></div>`;
     };
     /* NOSONAR: single-pass routine, splitting it would change shared state */ const refreshPersonaRows = () => {
+      filteredPersonaFolds.clear();
       // Recompute available facets as well as rows, preserving the focused search/control.
       const picker = el.panel.querySelector('.pp-persona-picker');
       if (!picker) return;
@@ -2782,17 +2919,35 @@ function panelBrowserImpl(data) {
       let out = '';
       if (S.confirm)
         out += `<div class="banner" role="alertdialog" aria-label="Confirm local setup" aria-describedby="pp-confirm-text"><span class="grow" id="pp-confirm-text">${esc(S.confirm.text)}</span><button class="btn" data-act="confirm-yes">${esc(S.confirm.label)}</button><button class="btn sec" data-act="confirm-no">Cancel</button></div>`;
-      const option = (value, label, selected) =>
-        `<option value="${esc(value)}"${selected ? ' selected' : ''}>${esc(label)}</option>`;
-      const scenarioLabel = (item) => {
+      const choiceLabel = (item) => {
         const name = item.name ?? item.id;
         if (!item.catalogue) return name;
-        const context = item.context ? ', isolated setup' : '';
+        const context = item.context || item.preset ? ', isolated setup' : '';
         return `${name} (${item.persona} at ${item.startPath ?? '/'}${context})`;
+      };
+      const choiceCard = (kind, label, items, title) => {
+        if (!items.length) return '';
+        const chosen = selectedTweak(kind);
+        const current =
+          kind === 'scenario' && t.activeScenario
+            ? ` <span class="dim">active: ${esc(t.activeScenario.name ?? t.activeScenario.id)}</span>`
+            : '';
+        const options = items
+          .map(
+            (item) =>
+              `<option value="${esc(item.id)}"${item === chosen ? ' selected' : ''}>${esc(choiceLabel(item))}</option>`,
+          )
+          .join('');
+        const note = chosen.description
+          ? `<div class="dim pp-choice-note" id="pp-${kind}-note">${esc(chosen.description)}</div>`
+          : '';
+        const described = note ? ` aria-describedby="pp-${kind}-note"` : '';
+        return `<div class="card"><div class="path">${label}${current}</div><div class="tw"><select data-pick="${kind}" aria-label="${label}"${described}>${options}</select><button class="btn" data-act="ask" data-kind="${kind}" title="${title}">Apply ${kind}</button></div>${note}</div>`;
       };
       const session = t.session?.supported ? t.session : null;
       const noPersonas =
-        '<div class="dim">No local personas yet: create one in Mirage admin, Identity &amp; permissions.</div>';
+        '<div class="dim">No local personas available.</div><button class="pp-skip" data-act="sim" data-hash="access" aria-description="Opens Mirage admin in a new tab">Manage personas in Mirage admin</button>';
+      const picker = () => (t.personas.some((p) => p.active !== false) ? personaPickerHtml() : noPersonas);
       if (session) {
         // This browser's own sign-in session (a cookie): not the Mirage default persona. One line says who this browser
         // is; how the portal signs in is its tooltip: the site's identity provider (the local stand-in on loopback), or
@@ -2812,21 +2967,21 @@ function panelBrowserImpl(data) {
           : '';
         const account = session.accountId ? ` · account ${session.accountId}` : '';
         const sessionError = session.error ? '<div class="dim">' + esc(session.error) + '</div>' : '';
-        out += `<div class="card"><div class="path">Browser session</div><div class="tw who" data-idp="${provider ? 'external' : 'local'}" title="${esc(via + account)}"><span class="grow">${who} · ${esc((session.roles ?? []).join(', ') || 'no web roles')}${override}</span>${signout}</div>${sessionError}${t.personas.length ? personaPickerHtml() : noPersonas}</div>`;
+        out += `<div class="card"><div class="path">Browser session</div><div class="tw who" data-idp="${provider ? 'external' : 'local'}" title="${esc(via + account)}"><span class="grow">${who} · ${esc((session.roles ?? []).join(', ') || 'no web roles')}${override}</span>${signout}</div>${sessionError}${picker()}</div>`;
         // Publishing preview (Enable / Disable preview), offered only to a contact whose web roles hold the right.
         if (session.signedIn && t.preview?.eligible) {
           const previewButton = ([value, label, title]) => {
             const pressed = t.preview.enabled === (value === 'on');
             return `<button class="${pressed ? 'on' : ''}" data-act="preview" data-v="${value}" aria-pressed="${pressed}" title="${title}">${label}</button>`;
           };
-          out += `<div class="card"><div class="path">Publishing preview</div><div class="tw"><span class="seg" role="group" aria-label="Publishing preview">${[
+          out += `<div class="card"><div class="path">Publishing preview</div><div class="tw"><span class="seg" role="group" aria-label="Publishing preview" aria-describedby="pp-preview-note">${[
             ['on', 'On', 'This browser sees unpublished pages, snippets and web files; the page reloads'],
             ['off', 'Off', 'This browser sees published content only; the page reloads'],
           ]
             .map(previewButton)
             .join(
               '',
-            )}</span><span class="dim">Show unpublished content in this browser. Changing this reloads the page.</span></div></div>`;
+            )}</span><span class="dim" id="pp-preview-note">Show unpublished content in this browser. Changing this reloads the page.</span></div></div>`;
         }
       } else {
         // No sign-in sessions: the runtime persona serves every request without one.
@@ -2836,7 +2991,7 @@ function panelBrowserImpl(data) {
         const anonymous = t.identity?.contactId
           ? '<button class="btn sec" data-act="persona" data-contact="" title="Run pages without their own sign-in anonymously; pages reload">Anonymous</button>'
           : '';
-        out += `<div class="card"><div class="path">Persona</div><div class="tw who"><span class="grow">${current} · ${esc((t.identity?.roles ?? []).join(', ') || 'no web roles')}</span>${anonymous}</div>${t.personasAvailable ? personaPickerHtml() : '<div class="dim">This Mirage does not report personas.</div>'}</div>`;
+        out += `<div class="card"><div class="path">Persona</div><div class="tw who"><span class="grow">${current} · ${esc((t.identity?.roles ?? []).join(', ') || 'no web roles')}</span>${anonymous}</div>${t.personasAvailable ? picker() : '<div class="dim">This Mirage does not report personas.</div>'}</div>`;
       }
       const permissionButton = ([value, label]) => {
         const title =
@@ -2853,28 +3008,16 @@ function panelBrowserImpl(data) {
       const permissionSource = PERMISSION_SOURCE[t.permissionSource]
         ? `<span class="dim">${PERMISSION_SOURCE[t.permissionSource]}</span>`
         : '';
-      out += `<div class="card"><div class="path">Table permissions</div><div class="tw"><span class="seg" role="group" aria-label="Table permissions">${[
+      out += `<div class="card"><div class="path">Table permissions</div><div class="tw"><span class="seg" role="group" aria-label="Table permissions" aria-describedby="pp-permissions-note">${[
         ['enforce', 'Enforce'],
         ['permissive', 'Permissive'],
       ]
         .map(permissionButton)
         .join(
           '',
-        )}</span>${permissionSource}</div><div class="dim">Permissive lets every visitor read and write all local tables. Changing modes reloads the page.</div></div>`;
-      if (t.scenarios.length) {
-        const pick = selectedTweak('scenario').id;
-        const activeNote = t.activeScenario ? `active: ${esc(t.activeScenario.name ?? t.activeScenario.id)}` : '';
-        const scenarioOptions = t.scenarios
-          .map((item) => option(item.id, scenarioLabel(item), pick === item.id))
-          .join('');
-        out += `<div class="card"><div class="path">Scenario <span class="dim">${activeNote}</span></div><div class="tw"><select data-pick="scenario" aria-label="Scenario">${scenarioOptions}</select><button class="btn" data-act="ask" data-kind="scenario" title="Apply its preset, persona and permission mode in one step; pages reload">Apply scenario</button></div></div>`;
-      }
-      if (t.presets.length) {
-        const chosen = selectedTweak('preset');
-        const pick = chosen.id;
-        const presetNote = chosen?.description ? `<div class="dim">${esc(chosen.description)}</div>` : '';
-        out += `<div class="card"><div class="path">Preset</div><div class="tw"><select data-pick="preset" aria-label="Preset">${t.presets.map((item) => option(item.id, item.name ?? item.id, pick === item.id)).join('')}</select><button class="btn" data-act="ask" data-kind="preset" title="Replace the local data with this preset; pages reload">Apply preset</button></div>${presetNote}</div>`;
-      }
+        )}</span>${permissionSource}</div><div class="dim" id="pp-permissions-note">Permissive lets every visitor read and write all local tables. Changing modes reloads the page.</div></div>`;
+      out += choiceCard('scenario', 'Scenario', t.scenarios, 'Review the scenario before applying it');
+      out += choiceCard('preset', 'Preset', t.presets, 'Review the preset before replacing local data');
       return out;
     };
 
@@ -3031,7 +3174,10 @@ function panelBrowserImpl(data) {
     };
     const issuesHtml = () => {
       const d = S.d;
-      const keep = (p) => (!S.ui.localOnly || p.rel) && matches(p.text, p.rel ?? '', p.where ?? '');
+      const keep = (p) =>
+        (!S.ui.localOnly || p.rel) &&
+        (!S.q ||
+          matches(p.text, p.rel, p.where, p.status, p.type, p.line && `${p.rel}:${p.line}`, p.at && clock(p.at)));
       const deploy = d.needsDeploy.map((n) => ({ type: 'deploy', text: n.reason, rel: n.rel })).filter(keep);
       const notes = d.notes
         .filter((n) => n.kind !== 'baseline')
@@ -3071,7 +3217,7 @@ function panelBrowserImpl(data) {
     };
     const activityHtml = () => {
       const rows = S.d.activity
-        .filter((a) => matches(a.text, (a.files ?? []).join(' ')))
+        .filter((a) => !S.q || matches(a.text, a.type, clock(a.at), (a.files ?? []).join(' ')))
         .map((a) => {
           const kind = activityKind(a);
           const files = a.files?.length ? `<div class="sub">${hl(a.files.join(', '))}</div>` : '';
@@ -3085,6 +3231,27 @@ function panelBrowserImpl(data) {
       );
     };
 
+    const catalogMatches = () => {
+      if (!S.q) return S.catalog;
+      const q = S.q.toLowerCase();
+      const exact = [],
+        prefixes = [],
+        other = [];
+      for (const c of S.catalog) {
+        if (!matches(c.title, c.url, c.rel)) continue;
+        const url = (c.url ?? '').toLowerCase();
+        const names = [
+          url,
+          url.replace(/^\/|\/$/g, ''),
+          (c.title ?? '').toLowerCase(),
+          baseName(c.rel ?? '').toLowerCase(),
+        ];
+        if (names.includes(q)) exact.push(c);
+        else if (names.some((name) => name.startsWith(q))) prefixes.push(c);
+        else other.push(c);
+      }
+      return exact.concat(prefixes, other);
+    };
     const exploreHtml = () => {
       if (S.catalogLoading !== null)
         return loadingState(
@@ -3099,16 +3266,10 @@ function panelBrowserImpl(data) {
           '<button class="btn" data-act="catalog-retry">Retry</button>'
         );
       if (!S.catalog) return loadingState('Reading the source catalogue…', '');
-      const q = S.q.trim().toLowerCase();
-      // an address or name that is exactly what was typed comes first, then the ones starting with it
-      const rank = (c) => {
-        const names = [c.url ?? '', (c.url ?? '').replace(/^\/|\/$/g, ''), c.title ?? ''].map((s) => s.toLowerCase());
-        if (names.includes(q)) return 0;
-        return names.some((n) => n.startsWith(q)) ? 1 : 2;
-      };
-      const found = S.catalog.filter((c) => matches(c.title ?? '', c.url ?? '', c.rel ?? ''));
-      if (q) found.sort((a, b) => rank(a) - rank(b));
-      const rows = found.slice(0, 150).map((c) => {
+      const found = catalogMatches();
+      const start = S.catalogOffset;
+      const end = Math.min(start + RUNTIME_LIMIT, found.length);
+      const rows = found.slice(start, end).map((c) => {
         const kind = c.t === 'page' ? 'page' : fileKind(c);
         const sub = [c.url, c.rel].filter(Boolean).join(' · ');
         const isPage = c.t === 'page';
@@ -3125,19 +3286,26 @@ function panelBrowserImpl(data) {
           </button>
           <div class="acts">
             ${goButton}
-            <button class="ib" data-act="${c.rel ? 'copy' : 'copyurl'}" title="Copy the ${c.rel ? 'file path' : 'address'}">${icon('copy')}</button>
+            <button class="ib" data-act="${c.rel ? 'copy' : 'copyurl'}" aria-label="Copy the ${c.rel ? 'file path' : 'address'} of ${esc(c.rel || c.url)}" title="Copy the ${c.rel ? 'file path' : 'address'}">${icon('copy')}</button>
           </div>
         </div>`;
       });
-      // The count says something only when the search narrows the list or the list is cut.
-      const cut = found.length > 150 ? '<span class="lbl2">first 150 shown</span>' : '';
-      const head =
-        found.length < S.catalog.length || cut
-          ? `<div class="filters"><span class="lbl2">Matches</span><span class="n dimn">${found.length}</span>${cut}</div>`
+      const paged = found.length > RUNTIME_LIMIT;
+      let head = '';
+      if (paged) {
+        head = `<div class="filters"><span role="status">${start + 1} to ${end} of ${found.length}</span><span class="grow"></span>
+          <button class="btn" data-act="catalog-page" data-offset="${start - RUNTIME_LIMIT}"${start ? '' : ' disabled'}>Previous</button>
+          <button class="btn" data-act="catalog-page" data-offset="${end}"${end < found.length ? '' : ' disabled'}>Next</button></div>`;
+      } else if (found.length && found.length < S.catalog.length) {
+        head = `<div class="filters"><span class="lbl2">Matches</span><span class="n dimn">${found.length}</span></div>`;
+      }
+      const next =
+        end < found.length
+          ? `<button class="morebtn" data-act="catalog-page" data-offset="${end}">Next results</button>`
           : '';
       return (
         head +
-        (rows.join('') ||
+        (rows.join('') + next ||
           emptyState(
             'Nothing found',
             S.d.modelDriven
@@ -3169,6 +3337,7 @@ function panelBrowserImpl(data) {
               )
             : emptyState('No difference', `The local file has the same content as the ${esc(f.against)} version.`))
         );
+      let firstLocal = true;
       const diffLine = ([t, a, b, s]) => {
         if (t === '@') return `<div class="dl g"><span>${esc(s)}</span></div>`;
         let tone = '';
@@ -3176,13 +3345,18 @@ function panelBrowserImpl(data) {
         else if (t === '-') tone = 'r';
         const target = t !== '-' && b ? ` data-act="open" data-rel="${esc(f.rel)}" data-line="${b}"` : '';
         const line = `<i>${a ?? ''}</i><i>${b ?? ''}</i><span>${t}${esc(s)}</span>`;
+        const tabStop = firstLocal ? 0 : -1;
+        if (target) firstLocal = false;
         return target
-          ? `<button class="dl ${tone}"${target} title="Open line ${b} in the editor"><span class="sr">Open local line ${b} in the editor</span>${line}</button>`
+          ? `<button class="dl ${tone}"${target} tabindex="${tabStop}" title="Open line ${b} in the editor"><span class="sr">Open local line ${b} in the editor</span>${line}</button>`
           : `<div class="dl ${tone}">${line}</div>`;
       };
       const lines = f.lines.map(diffLine).join('');
       return (
         head +
+        (firstLocal
+          ? ''
+          : '<div class="sub group-note">Use Up or Down to select a local line and Enter to open it.</div>') +
         `<div class="difft">${lines}</div>${f.truncated ? '<div class="sub group-note">The comparison is long; only its beginning is shown.</div>' : ''}`
       );
     };
@@ -3411,7 +3585,9 @@ function panelBrowserImpl(data) {
       const localClass = d.online ? '' : 'on live';
       const onlineClass = d.online ? 'on online' : '';
       const liveClass = d.live ? 'on' : 'warn';
-      const liveState = d.live ? 'on: saving a file reloads the page' : 'off: reload the page yourself';
+      const liveState = d.live
+        ? 'on: local changes can refresh styles or reload the page'
+        : 'off: reload the page yourself';
       const liveIcon = icon(d.live ? 'bolt' : 'pause');
       // What each side serves: the session's overrides switched on or off (session.bypass, or the model-driven overlay's
       // online flag), for every tab of this target in this browser. The environment's name stays out: the header shows
@@ -3420,11 +3596,11 @@ function panelBrowserImpl(data) {
       const key = esc(d.keys.mode);
       const [localTip, onlineTip] = d.modelDriven
         ? [
-            `Load web resources from your local Solution files (${key})`,
+            `Load local Solution web resources in all tabs of this app (${key})`,
             `Load the deployed web resources, without your local files. All tabs of this app switch (${key})`,
           ]
         : [
-            `Show the site with your local files applied (${key})`,
+            `Apply local files to all tabs of this site (${key})`,
             `Show the site as deployed, without your local files. All tabs of this site switch (${key})`,
           ];
       // Against a local Mirage (portal or model-driven local simulation) Online would show the same local sources.
@@ -3540,9 +3716,9 @@ function panelBrowserImpl(data) {
       else body = overridesHtml();
       let toolButtons = '';
       if (ui.tab === 'issues')
-        toolButtons = `<button class="f${ui.localOnly ? ' on' : ''}" data-act="localonly" aria-pressed="${Boolean(ui.localOnly)}" title="Show only issues that come from your local files">Local files only</button> <button class="ib" data-act="clear" data-v="problems" title="Clear the list"${d.problems.length ? '' : ' disabled'}>${icon('clear')}</button>`;
+        toolButtons = `<button class="f${ui.localOnly ? ' on' : ''}" data-act="localonly" aria-pressed="${Boolean(ui.localOnly)}" title="Show only issues that come from your local files">Local files only</button> <button class="ib" data-act="clear" data-v="problems" title="Clear all recorded errors, warnings and failed requests, including filtered ones"${d.problems.length ? '' : ' disabled'}>${icon('clear')}</button>`;
       else if (ui.tab === 'activity')
-        toolButtons = `<button class="ib" data-act="clear" data-v="activity" title="Clear the list"${d.activity.length ? '' : ' disabled'}>${icon('clear')}</button>`;
+        toolButtons = `<button class="ib" data-act="clear" data-v="activity" title="Clear all activity, including filtered entries"${d.activity.length ? '' : ' disabled'}>${icon('clear')}</button>`;
       else if (ui.tab === 'runtime' && S.inspect?.report && !S.diff)
         // Inspect's commands are icon buttons beside its filter; the fold button follows the groups below.
         toolButtons = inspectToolButtons();
@@ -3624,7 +3800,11 @@ function panelBrowserImpl(data) {
     const setHidden = (hidden) => {
       S.ui.hidden = hidden;
       // Hiding wins over the panel coming back when X-ray, which this also turns off, ends.
-      if (hidden) S.restoreAfterXray = null;
+      if (hidden) {
+        S.restoreAfterXray = null;
+        if (root.activeElement && previousFocus?.isConnected && previousFocus.getRootNode() !== root)
+          previousFocus.focus({ preventScroll: true });
+      }
       saveUi();
       render();
       if (hidden) float(`paqvilo is hidden &middot; <kbd>${S.d.keys.hide}</kbd> brings it back`, 3200);
@@ -3749,6 +3929,7 @@ function panelBrowserImpl(data) {
         if (S.ui.open && S.ui.tab === 'explore') void loadCatalog();
         return;
       }
+      S.catalogOffset = 0;
       S.catalog = r.ok ? r.entries : null;
       S.catalogError = r.ok ? null : (r.error ?? 'No source catalogue was returned.');
       render();
@@ -3789,6 +3970,7 @@ function panelBrowserImpl(data) {
       const control = (node) => node.matches('input,select,textarea,button,[contenteditable=true]');
       return found.find((node) => visible(node) && control(node)) ?? found.find(visible) ?? found[0] ?? null;
     };
+    let clearHighlight;
     const locateElement = (field) => {
       const node = findControl(field);
       if (!node) return toast('This field is not present in the rendered page.', true);
@@ -3799,14 +3981,30 @@ function panelBrowserImpl(data) {
         frame = frame.ownerDocument.defaultView?.frameElement
       )
         frame.scrollIntoView({ block: 'center' });
-      node.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      const prior = { outline: node.style.outline, offset: node.style.outlineOffset };
-      node.style.outline = '3px solid #c38a2e';
-      node.style.outlineOffset = '4px';
-      setTimeout(() => {
-        node.style.outline = prior.outline;
-        node.style.outlineOffset = prior.offset;
-      }, 2500);
+      const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+      node.scrollIntoView({ block: 'center', behavior });
+      // End a previous Locate first, even for the same node. Preserve page changes made during the highlight.
+      clearHighlight?.();
+      const style = node.style;
+      const prior = ['outline-color', 'outline-width', 'outline-style', 'outline-offset'].map((name) => ({
+        name,
+        value: style.getPropertyValue(name),
+        priority: style.getPropertyPriority(name),
+      }));
+      style.outline = '3px solid #c38a2e';
+      style.outlineOffset = '4px';
+      for (const entry of prior) entry.highlight = style.getPropertyValue(entry.name);
+      const restore = () => {
+        clearTimeout(timer);
+        lifetime.signal.removeEventListener('abort', restore);
+        for (const { name, value, priority, highlight } of prior)
+          if (style.getPropertyValue(name) === highlight && !style.getPropertyPriority(name))
+            style.setProperty(name, value, priority);
+        clearHighlight = null;
+      };
+      const timer = setTimeout(restore, 2500);
+      lifetime.signal.addEventListener('abort', restore, { once: true });
+      clearHighlight = restore;
     };
     /* NOSONAR */ const performAction = async (name, t) => {
       const row = t.closest('[data-rel]');
@@ -3827,9 +4025,11 @@ function panelBrowserImpl(data) {
           S.ui.open = false;
           render();
           break;
-        case 'persona-skip':
-          el.body.querySelector('[data-act="preview"], [data-act="permissions"]')?.focus();
+        case 'persona-skip': {
+          const firstSetting = el.body.querySelector('.tw .seg');
+          (firstSetting?.querySelector('[aria-pressed="true"]') ?? firstSetting?.querySelector('button'))?.focus();
           break;
+        }
         case 'persona-filters':
           S.personaFilterDisclosureOpen = !(S.personaFilterDisclosureOpen ?? personaFilterCount() > 0);
           refreshPersonaRows();
@@ -3913,6 +4113,11 @@ function panelBrowserImpl(data) {
           }
           break;
         }
+        case 'catalog-page':
+          S.catalogOffset = Number(t.dataset.offset);
+          fresh();
+          el.content.querySelector('.row .main')?.focus();
+          break;
         case 'catalog-retry':
           void loadCatalog();
           render();
@@ -4004,7 +4209,9 @@ function panelBrowserImpl(data) {
           break;
         case 'fold': {
           const id = t.dataset.id;
-          if (S.q) S.searchCollapsed[id] = !S.searchCollapsed[id];
+          if (id.startsWith('persona:') && filteringPersonas()) {
+            if (!filteredPersonaFolds.delete(id)) filteredPersonaFolds.add(id);
+          } else if (S.q) S.searchCollapsed[id] = !S.searchCollapsed[id];
           else {
             S.ui.collapsed[id] = !(S.ui.collapsed[id] ?? S.defaults[id] ?? false);
             saveUi();
@@ -4012,10 +4219,20 @@ function panelBrowserImpl(data) {
           render();
           break;
         }
-        case 'more':
-          S.more[t.dataset.id] = true;
+        case 'more': {
+          const id = t.dataset.id;
+          // A single result can include several rows, e.g. a form with its event handlers.
+          const rows = () => el.content.querySelectorAll(`[data-group="${globalThis.CSS.escape(id)}"] .row`);
+          const previousCount = rows().length;
+          S.more[id] = true;
           render();
+          const firstNew = rows()[previousCount];
+          if (firstNew) {
+            firstNew.tabIndex = -1;
+            firstNew.focus();
+          }
           break;
+        }
         case 'sim':
           // Deep links into the Mirage administration open beside the page being inspected.
           window.open(`${location.origin}/_sim/#${t.dataset.hash}`, '_blank', 'noopener');
@@ -4096,18 +4313,14 @@ function panelBrowserImpl(data) {
           cancel?.focus({ preventScroll: true });
           break;
         }
-        case 'confirm-no': {
-          const kind = S.confirm?.kind;
-          S.confirm = null;
-          render();
-          el.body.querySelector(`[data-act="ask"][data-kind="${kind}"]`)?.focus();
-          break;
-        }
+        case 'confirm-no':
         case 'confirm-yes': {
           const pending = S.confirm;
           S.confirm = null;
           render();
           if (!pending) break;
+          el.body.querySelector(`[data-act="ask"][data-kind="${pending.kind}"]`)?.focus();
+          if (name === 'confirm-no') break;
           const chosen = selectedTweak(pending.kind);
           if (!chosen || JSON.stringify(chosen) !== JSON.stringify(pending.item)) {
             toast('This choice changed. Review the current options and try again.', true);
@@ -4246,7 +4459,11 @@ function panelBrowserImpl(data) {
         }
         case 'clear': {
           const r = await api('clear', { what: t.dataset.v });
-          toast(r.ok ? 'List cleared' : (r.error ?? 'Could not clear the list'), !r.ok);
+          const cleared =
+            t.dataset.v === 'activity'
+              ? 'All activity cleared'
+              : 'Recorded errors, warnings and failed requests cleared';
+          toast(r.ok ? cleared : (r.error ?? 'Could not clear the list'), !r.ok);
           break;
         }
         case 'diff': {
@@ -4399,17 +4616,30 @@ function panelBrowserImpl(data) {
       updateQuery(el.input.value);
       fresh();
     });
-    // The search "/" goes to: the tab's filter box, the persona search on Tweaks, none on Mirage and Actions.
+    // Route the shortcut to the active tab's own search field.
     const searchBox = () => {
       if (S.diff) return null;
       if (S.ui.tab === 'tweaks') return el.panel.querySelector('[data-panel-persona-query]');
-      return MIRAGE_TABS.has(S.ui.tab) || S.ui.tab === 'actions' ? null : el.input;
+      if (S.ui.tab === 'actions') return el.panel.querySelector('[data-actions-find]');
+      return MIRAGE_TABS.has(S.ui.tab) ? null : el.input;
     };
     // typing in the panel must not trigger shortcuts of the portal page
     for (const type of ['keydown', 'keyup', 'keypress']) {
       /* NOSONAR */ el.panel.addEventListener(type, (e) => {
         e.stopPropagation();
         if (type !== 'keydown') return;
+        if (e.target.matches('button.dl') && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
+          e.preventDefault();
+          const lines = [...el.content.querySelectorAll('button.dl')];
+          const index = lines.indexOf(e.target);
+          const next = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: lines.length - 1 }[e.key];
+          if (lines[next]) {
+            e.target.tabIndex = -1;
+            lines[next].tabIndex = 0;
+            lines[next].focus();
+          }
+          return;
+        }
         if (e.target.matches('[role=tab]') && moveToEdge(e)) return;
         if (e.target.matches('[role=tab]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
           const tabs = [...el.tabs.querySelectorAll('[role=tab]')],
@@ -4538,8 +4768,8 @@ function panelBrowserImpl(data) {
       if (
         S.ui.open &&
         !S.ui.hidden &&
-        searchBox() &&
         e.key === '/' &&
+        searchBox() &&
         !e.altKey &&
         !e.ctrlKey &&
         !e.metaKey &&

@@ -161,6 +161,26 @@ async function fixture(t) {
   return { page, origin, requests, waits, run };
 }
 
+test('diagnostics ask to discard a draft only when an option would actually change', async (t) => {
+  const { page, run } = await fixture(t);
+  const dialogs = [];
+  page.on('dialog', async (dialog) => {
+    dialogs.push(dialog.message());
+    await dialog.dismiss();
+  });
+  await page.evaluate(() => history.replaceState(null, '', location.href + '&view=My%20records'));
+  const before = page.url();
+  assert.equal((await run('debugging:clear-flags')).message, 'No diagnostic options are on.');
+  assert.deepEqual(dialogs, []);
+  assert.equal((await run('debugging:forms-monitor')).status, 'cancelled');
+  assert.deepEqual(dialogs, ['Reload the app and discard your unsaved changes?']);
+  assert.equal(page.url(), before);
+  await page.evaluate(() => history.replaceState(null, '', location.href + '&monitor=true'));
+  assert.equal((await run('debugging:forms-monitor')).message, 'This option is already on.');
+  assert.equal(dialogs.length, 1);
+  assert.equal(await page.evaluate(() => window.nativeFixture.dirty), true);
+});
+
 test('passive action availability never reads record identity or form values; explicit results remain outside acknowledgements', async (t) => {
   const { page, origin, run, requests } = await fixture(t);
   const availability = await page.evaluate(modelDrivenActionAvailability, { origin, actions: MODEL_DRIVEN_ACTIONS });
@@ -430,11 +450,13 @@ test('a failed Pin to side pane or Logical names run removes the side pane and t
   assert.match(pinned.message, /Invented pane failure/);
   assert.deepEqual(await owned(), { panes: 0, labels: 0, badges: 0, closed: 1 }, 'the blank pane is closed');
   assert.equal((await run('navigation:close-side-panes')).message, 'This session has no open side pane.');
-  // The second field's label refuses the badge after the first field got one.
+  // Fail after inserting the second badge. Both fields must be restored.
   const field = () => page.evaluate(() => document.querySelector('[data-id="x_name"]').outerHTML);
   await page.evaluate(() => {
     document.body.insertAdjacentHTML('afterbegin', '<div data-id="x_zero"><label>Zero</label><input></div>');
-    document.querySelector('[data-id="x_zero"] label').prepend = () => {
+    const label = document.querySelector('[data-id="x_zero"] label');
+    label.before = (badge) => {
+      Element.prototype.before.call(label, badge);
       throw new Error('Invented label failure');
     };
   });

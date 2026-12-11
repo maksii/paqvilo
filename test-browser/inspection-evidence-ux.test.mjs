@@ -411,7 +411,7 @@ test('Tab brings overflowing source controls into view without scrolling or acti
           matchKind: 'id',
           kind: 'template',
           name: 'Candidate ' + index,
-          ref: 'synthetic/' + index + '.html',
+          ref: 'synthetic/' + (index === 0 ? 'a-very-long-subfolder/'.repeat(5) : '') + index + '.html',
         })),
       });
     },
@@ -419,6 +419,8 @@ test('Tab brings overflowing source controls into view without scrolling or acti
   );
   await select(page);
   const xray = page.locator('#paqvilo-xray');
+  const firstPath = xray.locator('[data-evidence-source] .path').first();
+  assert.ok(await firstPath.evaluate((node) => node.scrollWidth > node.clientWidth), 'a compact path at rest');
   await xray.locator('[data-evidence-source] [data-action=copy]').first().focus();
   await page.keyboard.press('Shift+Tab');
   const chip = xray.locator('[data-evidence-source] .ie-state').first();
@@ -429,11 +431,20 @@ test('Tab brings overflowing source controls into view without scrolling or acti
     'the focused chip explains the match without requiring a mouse or screen reader',
   );
   assert.ok(await chip.evaluate((node) => node.scrollWidth <= node.clientWidth), 'the explanation fits the row');
+  assert.ok(
+    await firstPath.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    'keyboard users see the whole path',
+  );
+  assert.match(await chip.getAttribute('aria-label'), /Refresh inspection, then select the element again/);
   if (process.env.PAQVILO_EVIDENCE_DIR) {
     await fs.mkdir(process.env.PAQVILO_EVIDENCE_DIR, { recursive: true });
     await page.screenshot({ path: path.join(process.env.PAQVILO_EVIDENCE_DIR, 'xray-match-explanation.png') });
   }
   await page.keyboard.press('Tab');
+  assert.ok(
+    await firstPath.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    'the file stays readable on Copy',
+  );
   const portalScroll = await page.evaluate(() => window.scrollY);
   // Tab to the copy button of the last of the 30 source rows, well below the card's visible area: each row is its
   // certainty badge (reachable by keyboard for its meaning) and its copy button.

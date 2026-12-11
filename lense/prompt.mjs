@@ -11,10 +11,9 @@ import readline from 'node:readline/promises';
 export async function choose(title, items, current, option) {
   if (!items.length) throw new Error(`${title}: nothing to choose from`);
   if (items.length === 1) return items[0].value;
+  const fallback = items.some((i) => i.value === current) ? current : items[0].value;
   if (!process.stdin.isTTY) {
-    throw new Error(
-      `${title}: cannot ask here (no interactive terminal). Name it instead, e.g. ${option} ${items[0].value}`,
-    );
+    throw new Error(`${title}: cannot ask here (no interactive terminal). Name it instead, e.g. ${option} ${fallback}`);
   }
   const width = Math.max(...items.map((i) => i.value.length));
   console.log(`\n${title}`);
@@ -26,7 +25,6 @@ export async function choose(title, items, current, option) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     for (;;) {
-      const fallback = items.some((i) => i.value === current) ? current : items[0].value;
       const answer = (await rl.question(`number or name [${fallback}]: `)).trim();
       if (!answer) return fallback;
       const byNumber = /^\d+$/.test(answer) ? items[Number(answer) - 1] : null;
@@ -37,6 +35,12 @@ export async function choose(title, items, current, option) {
   } finally {
     rl.close();
   }
+}
+
+function environmentHint(environment) {
+  const url = URL.parse(environment.url);
+  const location = url ? `${url.origin}${url.pathname}${url.search ? '?[redacted]' : ''}` : '[redacted URL]';
+  return location + (environment.caution ? '   CAUTION: real data' : '');
 }
 
 /** Asks for site and environment; values already given (command line) are not asked again. */
@@ -58,9 +62,9 @@ export async function pickSiteAndEnv(catalogue, given = {}, current = {}) {
       `Which environment of ${site}?`,
       Object.entries(chosen.environments).map(([name, e]) => ({
         value: name,
-        hint: e.url + (e.caution ? '   CAUTION: real data' : ''),
+        hint: environmentHint(e),
       })),
-      current.site === site ? current.env : chosen.defaultEnv,
+      current.site === site && Object.hasOwn(chosen.environments, current.env) ? current.env : chosen.defaultEnv,
       '--env',
     ));
   if (!chosen.environments[env])

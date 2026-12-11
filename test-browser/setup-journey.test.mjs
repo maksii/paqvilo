@@ -613,6 +613,59 @@ test('identity and persona forms write only changed keys and leave declared user
   assert.deepEqual(errors, []);
 });
 
+test('Lense environment warnings follow project settings and focus follows edits and address errors', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-live-'));
+  const file = path.join(directory, 'paqvilo.config.yml');
+  const environments = { dev: { url: 'http://127.0.0.1:8787', caution: true } };
+  const original = YAML.stringify({
+    sourceRoot: '.',
+    includeCaution: true,
+    sites: { invented: { source: '.', environments } },
+  });
+  await fs.writeFile(file, original);
+  const server = await startSetupServer({ directory, processEnv: {} });
+  const { page, errors } = await openSetup(t, directory, server, { width: 320, height: 568 });
+  await page.goto(server.url + '#environments');
+  const form = page.locator('[data-form=environments]'),
+    add = form.locator('[data-add-env]'),
+    name = form.locator('[name=env-id]').last(),
+    url = form.locator('[name=env-url]').last(),
+    save = form.locator('[type=submit]'),
+    focused = (locator) => locator.evaluate((node) => node === document.activeElement);
+  assert.equal(await form.getByRole('checkbox', { name: /include marked environments/ }).isChecked(), true);
+  await add.press('Enter');
+  assert.equal(await focused(name), true);
+  await name.fill('dev');
+  await save.click();
+  assert.equal(await focused(name), true);
+  await name.fill('second');
+  await url.fill('http://127.0.0.1:8788/wrong');
+  await save.click();
+  assert.equal(await focused(url), true);
+  assert.match(await page.getByRole('alert').innerText(), /For second, use the start/);
+  await form.locator('[data-remove-env]').last().press('Enter');
+  assert.equal(await focused(add), true);
+  const selected = form.locator('[name=defaultEnv]');
+  await selected.fill('removed');
+  await save.click();
+  assert.equal(await focused(selected), true);
+  await selected.fill('');
+  await save.click();
+  await setupNotice(page, 'Nothing to save: live environments unchanged.');
+  assert.equal(await form.evaluate((node) => node.classList.contains('is-changed')), false);
+  assert.equal(await fs.readFile(file, 'utf8'), original);
+  // A saved project setting must also update the warning in an unsaved environment draft.
+  await name.fill('unsaved');
+  await page.goto(server.url + '#settings');
+  await page.locator('#settings-include-caution').uncheck();
+  await saved(page, () => page.locator('[data-form=settings] [type=submit]').click());
+  await page.goto(server.url + '#environments');
+  assert.equal(await form.getByRole('checkbox', { name: /skip marked environments/ }).isChecked(), true);
+  assert.equal(await name.inputValue(), 'unsaved');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind contract+security: setup shows secret references only, never values
 test('setting rows show current values, references only for secrets, and Settings reflect the file', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-values-'));

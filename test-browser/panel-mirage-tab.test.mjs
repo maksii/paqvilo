@@ -25,6 +25,7 @@ const people = [
     subgroup: 's1',
     roles: ['Readers'],
     tags: ['reader'],
+    account: { id: 'club', name: 'Invented Club' },
   },
   {
     contactId: 'bo',
@@ -48,7 +49,7 @@ const tweaks = (session) => ({
     text: person.name.toLowerCase(),
     roles: person.roles.map((role) => role.toLowerCase()),
     tags: person.tags ?? [],
-    accounts: [],
+    accounts: [person.account?.id ?? '__none'],
     group: person.group,
     subgroup: person.subgroup,
   })),
@@ -120,6 +121,35 @@ test('Inspect starts with the inspection, and the Mirage tab holds the runtime a
   );
   assert.equal(await panel('.row').filter({ hasText: 'Local URL' }).locator('.ib[data-act="copypage"]').count(), 1);
   assert.equal(await panel('.body .src, .body .srcs').count(), 0, 'no text-link rows');
+  const destinations = panel('.body button.main');
+  assert.deepEqual(
+    await destinations.evaluateAll((buttons) => buttons.map((button) => button.dataset.hash ?? button.dataset.act)),
+    [
+      'activity?tab=findings',
+      'audit?path=%2Fentries%2F',
+      'connection',
+      'access',
+      'portal',
+      'admin',
+      'records?entity=sample_entry',
+    ],
+  );
+  assert.equal(await panel('.body [aria-description="Opens Mirage admin in a new tab"]').count(), 7);
+
+  state.mirage.status = {
+    ...state.mirage.status,
+    pendingReload: true,
+    reloading: true,
+    confinePortalPages: true,
+    externalAssets: false,
+    externalFrameOrigins: 2,
+  };
+  await page.evaluate(panelUi, state);
+  assert.match(await runtime.innerText(), /another reload queued/);
+  assert.match(
+    await panel('[data-policy="confined"]').innerText(),
+    /external assets blocked · 2 online embed origins allowed/,
+  );
 
   details = { ok: false, error: 'Invented offline runtime' };
   state.mirage.version++;
@@ -218,6 +248,15 @@ test('Tweaks says who this browser is on one line, and each persona row signs in
     'only personas with a tag',
   );
   await card.locator('[data-act="persona-any"][data-facet="tags"]').click();
+  const anyAccount = card.getByRole('button', { name: 'Any account', exact: true });
+  await anyAccount.click();
+  assert.equal(await card.locator('[data-panel-persona-row]').count(), 1, 'Any account excludes unassigned contacts');
+  await card.locator('[data-panel-persona-query]').fill('bo');
+  assert.equal(await card.locator('[data-panel-persona-row]').count(), 0);
+  assert.equal(await anyAccount.count(), 1, 'even an empty result keeps its active filter available to clear');
+  await anyAccount.press('Space');
+  assert.equal(await bo.count(), 1, 'clearing only the account filter keeps the search');
+  await card.locator('[data-panel-persona-query]').fill('');
   await card.locator('[data-act="persona-facet"][data-facet="roles"][data-v="Writers"]').click();
   assert.deepEqual(
     await card
@@ -242,6 +281,18 @@ test('Tweaks says who this browser is on one line, and each persona row signs in
   assert.equal(await search.inputValue(), '');
   assert.equal(await card.locator('[data-panel-persona-row]').count(), 3);
   assert.equal(await panel('.panel').isVisible(), true);
+  const team = card.locator('[data-id="persona:g1:s1"]');
+  await team.press('Enter');
+  assert.equal(await ann.count(), 0);
+  await search.fill('ann');
+  assert.equal(await ann.count(), 1, 'a stored collapse never hides a matching persona');
+  await team.press('Enter');
+  assert.equal(await ann.count(), 0, 'a search result can be folded temporarily');
+  await search.fill('bo');
+  assert.equal(await bo.count(), 1, 'a different query reveals its results again');
+  await search.press('Escape');
+  assert.equal(await team.getAttribute('aria-expanded'), 'false', 'the unfiltered list keeps its original folds');
+  await team.press('Enter');
   // "/" on Tweaks goes to the persona search.
   await panel('[role=tab][data-v=tweaks]').focus();
   await page.keyboard.press('/');

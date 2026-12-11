@@ -57,8 +57,8 @@ function xrayBrowserImpl(data) {
   sheet.replaceSync(`
     :host{color-scheme:normal}*{box-sizing:border-box}.ui{${kit.tokens}--tone-source:#29805b;--tone-generated:#8a5cb8;--tone-component:#3975ad;--tone-portal:#7a7f87;--tone-runtime:#a87a22;--tone-none:#c4473a;--tone-field:#29805b;--tone-content:#947330;font:13px/1.45 var(--font);color:var(--fg);text-align:left;letter-spacing:0}
     .ui:focus{outline:none}.shield{position:fixed;inset:0;pointer-events:auto;cursor:crosshair}.ui.interact .shield{display:none}.ui.interact .marks{opacity:.35}.ui.passthrough .shield{pointer-events:none}.bar,.card,.tip,.legend{background:var(--bg);border:1px solid var(--panel-line);border-radius:var(--radius);box-shadow:var(--shadow)}.bar,.card{pointer-events:auto}.bar{position:fixed;width:max-content;top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 8px;max-width:calc(100vw - 16px);white-space:nowrap}.brand{display:flex;align-items:center;gap:8px;padding-right:7px}.brand strong{color:var(--link);font-size:14px}.brand span{color:var(--muted)}.hint,.muted{color:var(--muted)}.hint{font-size:11px}.bar select{flex:none;max-width:100%}.selection-status{position:absolute;overflow:hidden;clip-path:inset(50%);height:1px;width:1px}
-    .card{position:fixed;right:12px;top:64px;width:410px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 80px);display:flex;flex-direction:column;overflow:hidden}.card[hidden],.tip[hidden]{display:none}.cardhead{display:flex;gap:6px;align-items:center;padding:9px 10px 9px 12px;border-bottom:1px solid var(--line);background:var(--head-bg);cursor:move;touch-action:none}.grow{flex:1;min-width:0}.eyebrow{font-size:11px;color:var(--muted)}.title{font-size:14px;font-weight:600;overflow-wrap:anywhere}.content{overflow:auto;overscroll-behavior:contain;min-height:0;padding:0 12px 12px;scrollbar-width:thin}.section{margin-top:12px}.section h3{font-size:12px;font-weight:600;margin:0 0 6px}.section h3 small{font-size:11px;font-weight:400;color:var(--muted)}.binding{padding:7px 9px;background:color-mix(in srgb,var(--primary) 6%,var(--bg));border-left:3px solid var(--primary)}.binding strong{font-weight:600;display:block;overflow-wrap:anywhere}.binding .muted{font-size:11.5px;margin-top:3px}.details{display:grid;grid-template-columns:66px 1fr;gap:4px 8px;margin:7px 0;font-size:12px}.details dt{color:var(--muted)}.details dd{margin:0;overflow-wrap:anywhere}.mono{font:11.5px/1.5 Consolas,monospace;overflow-wrap:anywhere;color:var(--muted)}.titlerow{display:flex;align-items:center;gap:6px;min-width:0}.note{font-size:11.5px;color:var(--muted);margin:4px 0 0;line-height:1.5}.foot{display:flex;align-items:center;gap:4px;padding:5px 8px;border-top:1px solid var(--line);background:var(--head-bg)}.foot .hint{margin-left:auto}.status{padding:0 12px 7px;font-size:11.5px;color:var(--muted)}.status:empty{display:none}.actions{display:flex;align-items:center;gap:6px;margin-top:6px}
-    details{margin-top:8px}summary{cursor:pointer}.crumb[data-depth='1']{padding-left:15px}.crumb[data-depth='2']{padding-left:23px}.crumb[data-depth='3']{padding-left:31px}.crumb[data-depth='4']{padding-left:39px}.crumb[data-depth='5']{padding-left:47px}.crumb[data-depth='6']{padding-left:55px}.crumb{display:block;width:100%;min-height:24px;font:12px Consolas,monospace;margin-top:3px;padding:2px 4px;border-radius:var(--radius);overflow-wrap:anywhere}.crumb:hover{background:var(--tint);color:var(--link)}.welcome{padding:12px}.welcome .hero{font-size:14px;font-weight:600;margin:0 0 6px}.welcome p{margin:5px 0}.welcome .counts{padding-top:8px;border-top:1px solid var(--line);margin-top:10px}.marks{position:fixed;inset:0;pointer-events:none}.mark{position:fixed;border:1px solid var(--tone,var(--primary));background:transparent;pointer-events:none}.selected{border:2px solid var(--primary);background:color-mix(in srgb,var(--primary) 6%,transparent)}.hover{border:2px dashed var(--primary);background:color-mix(in srgb,var(--primary) 3%,transparent)}.tip{position:fixed;pointer-events:none;max-width:min(370px,calc(100vw - 16px));padding:5px 8px;font-size:12px;overflow-wrap:anywhere}.tip b{display:block;font-weight:600}.tip .mono{font-size:11px}.legend.covered{visibility:hidden}.legend{position:fixed;width:max-content;bottom:12px;left:50%;transform:translateX(-50%);pointer-events:none;font-size:11px;color:var(--muted);padding:5px 9px;max-width:min(960px,calc(100vw - 16px))}.legend .key{display:inline-block;margin-right:6px}.legend i{display:inline-block;width:7px;height:7px;margin-right:4px}.legend .tone-source{background:var(--tone-source)}.legend .tone-generated{background:var(--tone-generated)}.legend .tone-component{background:var(--tone-component)}.legend .tone-portal{background:var(--tone-portal)}.legend .tone-runtime{background:var(--tone-runtime)}.legend .tone-none{background:var(--tone-none)}.mark.unidentified{border-style:dashed}
+    .card{position:fixed;right:12px;top:64px;width:410px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 80px);display:flex;flex-direction:column;overflow:hidden}.card[hidden],.tip[hidden]{display:none}.cardhead{display:flex;gap:6px;align-items:center;padding:9px 10px 9px 12px;border-bottom:1px solid var(--line);background:var(--head-bg);cursor:move;touch-action:none}.grow{flex:1;min-width:0}.eyebrow{font-size:11px;color:var(--muted)}.title{font-size:14px;font-weight:600;overflow-wrap:anywhere;max-height:2.9em;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}.title[tabindex]{cursor:text}.content{overflow:auto;overscroll-behavior:contain;min-height:0;padding:0 12px 12px;scrollbar-width:thin}.section{margin-top:12px}.section h3{font-size:12px;font-weight:600;margin:0 0 6px}.section h3 small{font-size:11px;font-weight:400;color:var(--muted)}.binding{padding:7px 9px;background:color-mix(in srgb,var(--primary) 6%,var(--bg));border-left:3px solid var(--primary)}.binding strong{font-weight:600;display:block;overflow-wrap:anywhere}.binding .muted{font-size:11.5px;margin-top:3px}.details{display:grid;grid-template-columns:66px 1fr;gap:4px 8px;margin:7px 0;font-size:12px}.details dt{color:var(--muted)}.details dd{margin:0;overflow-wrap:anywhere}.mono{font:11.5px/1.5 Consolas,monospace;overflow-wrap:anywhere;color:var(--muted)}.titlerow{display:flex;align-items:center;gap:6px;min-width:0}.note{font-size:11.5px;color:var(--muted);margin:4px 0 0;line-height:1.5}.foot{display:flex;align-items:center;gap:4px;padding:5px 8px;border-top:1px solid var(--line);background:var(--head-bg)}.foot .hint{margin-left:auto}.status{padding:0 12px 7px;font-size:11.5px;color:var(--muted)}.status:empty{display:none}.actions{display:flex;align-items:center;gap:6px;margin-top:6px}
+    details{margin-top:8px}summary{cursor:pointer}.crumb[data-depth='1']{padding-left:15px}.crumb[data-depth='2']{padding-left:23px}.crumb[data-depth='3']{padding-left:31px}.crumb[data-depth='4']{padding-left:39px}.crumb[data-depth='5']{padding-left:47px}.crumb[data-depth='6']{padding-left:55px}.crumb{display:block;width:100%;min-height:24px;font:12px Consolas,monospace;margin-top:3px;padding:2px 4px;border-radius:var(--radius);overflow-wrap:anywhere}.crumb:hover{background:var(--tint);color:var(--link)}.welcome{padding:12px}.welcome .hero{font-size:14px;font-weight:600;margin:0 0 6px}.welcome p{margin:5px 0}.welcome .counts{padding-top:8px;border-top:1px solid var(--line);margin-top:10px}.marks{position:fixed;inset:0;pointer-events:none}.mark{position:fixed;border:1px solid var(--tone,var(--primary));background:transparent;pointer-events:none}.selected{border:2px solid var(--primary);background:color-mix(in srgb,var(--primary) 6%,transparent)}.hover{border:2px dashed var(--primary);background:color-mix(in srgb,var(--primary) 3%,transparent)}.tip{position:fixed;pointer-events:none;max-width:min(370px,calc(100vw - 16px));padding:5px 8px;font-size:12px;overflow-wrap:anywhere}.tip b{display:block;font-weight:600}.tip .mono{font-size:11px}.legend.covered{visibility:hidden}.legend{position:fixed;width:max-content;bottom:12px;left:50%;transform:translateX(-50%);pointer-events:none;font-size:11px;color:var(--muted);padding:5px 9px;max-width:min(960px,calc(100vw - 16px))}.legend .key:not([hidden]){display:inline-block;margin-right:6px}.legend .position{font-weight:600;color:var(--fg);margin-right:6px}.legend i{display:inline-block;width:7px;height:7px;margin-right:4px}.legend .tone-source{background:var(--tone-source)}.legend .tone-generated{background:var(--tone-generated)}.legend .tone-component{background:var(--tone-component)}.legend .tone-portal{background:var(--tone-portal)}.legend .tone-runtime{background:var(--tone-runtime)}.legend .tone-none{background:var(--tone-none)}.mark.unidentified{border-style:dashed}
     .scan-wash{position:fixed;inset:0;pointer-events:none;background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--primary) 7%,transparent),transparent);height:45vh;bottom:auto;animation:xray-scan 2.8s ease-in-out infinite}.scan-state{position:fixed;left:50%;bottom:55px;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);padding:14px 18px;display:flex;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);pointer-events:auto}.scan-state{overflow-wrap:anywhere;max-height:45dvh;overflow:auto;overscroll-behavior:contain}.scan-state p{max-height:22dvh;overflow:auto}.content:has(>.scan-state:not([hidden])){container-type:size;flex:auto;height:320px}.card .scan-state{position:static;transform:none;box-shadow:none;margin-top:6px;max-width:100%;max-height:min(100px,calc(100cqh - 6px));gap:8px;padding:6px}.card .scan-state>div{max-height:min(86px,calc(100cqh - 20px));overflow:auto}.card .scan-state p{max-height:none}.card .scan-state.error .scan-orbit{display:none}.scan-state strong{display:block;font-weight:600}.scan-state p{margin:2px 0 0;color:var(--muted);font-size:12px}.scan-state .btn{margin-left:8px}.scan-orbit{display:inline-block;width:24px;height:24px;flex:none;border:2px solid var(--line);border-top-color:var(--primary);border-radius:50%;animation:xray-orbit .9s linear infinite}.scan-state.error .scan-orbit{animation:none;border-color:var(--muted);border-radius:4px}.scan-state[hidden],.scan-wash[hidden]{display:none}.ui.loading .tip{display:none}.ui.loading .legend{opacity:.7}@keyframes xray-scan{from{transform:translateY(-100%)}to{transform:translateY(100vh)}}@keyframes xray-orbit{to{transform:rotate(360deg)}}
     @media(max-width:850px){.bar{top:8px;gap:3px;padding:5px}.bar .hint:not([data-using=true]),.brand span{display:none}.brand{padding-right:3px}.card{top:auto;bottom:44px;max-height:46dvh;width:380px;right:8px}.scan-state{bottom:55px}.legend{bottom:8px;font-size:10px}.legend .hint{display:none}}
     @media(max-width:600px){
@@ -92,16 +92,20 @@ function xrayBrowserImpl(data) {
     ['runtime', 'Created at runtime'],
     ['none', 'Not identified'],
   ]
-    .map(([tone, text]) => '<span class="key"><i class="tone-' + tone + '"></i>' + text + '</span>')
+    .map(
+      ([tone, text]) =>
+        '<span class="key" data-tone="' + tone + '"><i class="tone-' + tone + '"></i>' + text + '</span>',
+    )
     .join(' ');
   // What the page does now, in the toolbar: inspecting, or used normally until Ctrl is tapped again.
   const modeText = (using) =>
     using ? 'Using the page · tap <kbd>Ctrl</kbd> to inspect' : 'Tap <kbd>Ctrl</kbd> to use the page';
-  root.innerHTML = `<div class="ui" hidden><div class="shield"></div><div class="marks"></div><div class="bar" role="toolbar" aria-label="Lense X-ray"><div class="brand"><strong>paqvilo</strong><span>X-ray</span></div><button class="f on" data-action="mode" aria-pressed="true" aria-keyshortcuts="ArrowLeft ArrowRight">Inspect</button><select aria-label="Highlight layer" title="Which matched elements get an outline"><option value="all">All sources</option><option value="data">${dataLayer}</option><option value="content">${contentLayer}</option><option value="none">Selection only</option></select><button class="f on" data-action="details" aria-pressed="true" title="Show the details card of the selected element. Off: hover summaries only.">Details</button><button class="ib" data-action="refresh" aria-label="Refresh source inspection" title="Re-read your local sources and match this page again">${kit.icon('reload')}</button><span class="hint mode-state" role="status">${modeText(false)}</span><button class="ib" data-action="exit" aria-label="Turn off X-ray" title="Turn off X-ray">${kit.icon('close')}</button></div><span class="selection-status" role="status"></span><aside class="card" aria-label="Lense source details"></aside><div class="tip" hidden></div><div class="legend">${legendKeys} <span class="hint"></span><span class="limit-note" role="status"></span></div></div>`;
+  root.innerHTML = `<div class="ui" hidden><div class="shield"></div><div class="marks"></div><div class="bar" role="toolbar" aria-label="Lense X-ray"><div class="brand"><strong>paqvilo</strong><span>X-ray</span></div><button class="f on" data-action="mode" aria-pressed="true" aria-keyshortcuts="ArrowLeft ArrowRight">Inspect</button><select aria-label="Highlight layer" title="Which matched elements get an outline"><option value="all">All sources</option><option value="data">${dataLayer}</option><option value="content">${contentLayer}</option><option value="none">Selection only</option></select><button class="f on" data-action="details" aria-pressed="true" title="Show the details card of the selected element. Off: hover summaries only.">Details</button><button class="ib" data-action="refresh" aria-label="Refresh source inspection" title="Re-read your local sources and match this page again">${kit.icon('reload')}</button><span class="hint mode-state" role="status">${modeText(false)}</span><button class="ib" data-action="exit" aria-label="Turn off X-ray" title="Turn off X-ray">${kit.icon('close')}</button></div><span class="selection-status" role="status"></span><aside class="card" aria-label="Lense source details"></aside><div class="tip" hidden></div><div class="legend"><span class="position" role="status"></span>${legendKeys} <span class="hint"></span><span class="limit-note" role="status"></span></div></div>`;
 
   const ui = call(root, 'querySelector', '.ui'),
     bar = call(root, 'querySelector', '.bar'),
     legend = call(root, 'querySelector', '.legend'),
+    position = call(legend, 'querySelector', '.position'),
     selectionStatus = call(root, 'querySelector', '.selection-status'),
     marks = call(root, 'querySelector', '.marks'),
     card = call(root, 'querySelector', '.card'),
@@ -1547,16 +1551,20 @@ function xrayBrowserImpl(data) {
         });
       })
       .join('');
+  const countLabel = (items, noun) => {
+    const count = items?.length ?? 0;
+    return count + ' ' + noun + (count === 1 ? '' : 's');
+  };
   const countPill = (count) => `<span class="n dimn">${count}</span>`;
   const disclosureState = new Map(),
     contextPages = new Map();
-  const pageRows = (key, rows, render) => {
+  const pageRows = (key, name, rows, render) => {
     const size = 8,
       pages = Math.max(1, Math.ceil(rows.length / size));
     const page = Math.min(contextPages.get(key) ?? 0, pages - 1);
     const pageControls = () => {
       if (pages <= 1) return '';
-      return `<div class="actions"><button class="btn sec" data-action="context-page" data-context="${esc(key)}" data-page="${page - 1}" ${page ? '' : 'disabled'}>Previous</button><span class="note">${page * size + 1}–${Math.min(rows.length, (page + 1) * size)} of ${rows.length}</span><button class="btn sec" data-action="context-page" data-context="${esc(key)}" data-page="${page + 1}" ${page < pages - 1 ? '' : 'disabled'}>Next</button></div>`;
+      return `<div class="actions"><button class="btn sec" data-action="context-page" data-context="${esc(key)}" data-page="${page - 1}" aria-label="Previous ${esc(name)}" ${page ? '' : 'disabled'}>Previous</button><span class="note">${page * size + 1}–${Math.min(rows.length, (page + 1) * size)} of ${rows.length}</span><button class="btn sec" data-action="context-page" data-context="${esc(key)}" data-page="${page + 1}" aria-label="Next ${esc(name)}" ${page < pages - 1 ? '' : 'disabled'}>Next</button></div>`;
     };
     return render(rows.slice(page * size, (page + 1) * size)) + pageControls();
   };
@@ -2692,7 +2700,7 @@ function xrayBrowserImpl(data) {
                   '</strong><p class="note">' +
                   esc(
                     dataset.resolved
-                      ? [dataset.entity, dataset.viewName, `${dataset.fields?.length ?? 0} columns`]
+                      ? [dataset.entity, dataset.viewName, countLabel(dataset.fields, 'column')]
                           .filter(Boolean)
                           .join(' · ')
                       : 'Table or view not found',
@@ -2714,15 +2722,36 @@ function xrayBrowserImpl(data) {
         '<details class="pcf-context" data-disclosure="pcf-context"><summary>Page code components ' +
         countPill(report.codeComponents.length) +
         '</summary>' +
-        pageRows('pcf', report.codeComponents, codeHtml) +
+        pageRows('pcf', 'page code components', report.codeComponents, codeHtml) +
         '</details>';
     const api = (report?.apiReferences ?? []).filter((item) => !b.entity || norm(item.entity) === norm(b.entity));
+    // Several calls on the same page can use the same table. Give that table one permission list
+    // and one pair of navigation buttons, while preserving each individual API reference.
+    const listedTables = new Set();
+    const permissions = (entity) => {
+      const table = norm(entity);
+      if (!table || listedTables.has(table)) return '';
+      listedTables.add(table);
+      return pageRows(
+        'api-permissions:' + table,
+        'permissions for ' + entity,
+        (report?.permissionRules ?? []).filter((rule) => norm(rule.entity) === table),
+        (rules) =>
+          sourceRows(
+            rules.map((rule) => ({
+              ...rule,
+              kind: 'permission',
+              evidenceLabel: [rule.scope, rule.effective].filter(Boolean).join(' · '),
+            })),
+          ),
+      );
+    };
     if (api.length)
       out +=
         '<details class="api-context" data-disclosure="api-context"><summary>Web API calls ' +
         countPill(api.length) +
         '</summary>' +
-        pageRows('api', api, (items) =>
+        pageRows('api', 'Web API calls', api, (items) =>
           items
             .map(
               (item) =>
@@ -2734,21 +2763,7 @@ function xrayBrowserImpl(data) {
                 (item.evidence === 'observed-api-request' ? 'Requested by this page' : 'Referenced in source code') +
                 '</p></div>' +
                 sourceRows([item, ...(item.sources ?? [])]) +
-                // A table's permission rules page like other context, once per table.
-                pageRows(
-                  'api-permissions:' + norm(item.entity),
-                  (report?.permissionRules ?? []).filter(
-                    (rule) => item.entity && norm(rule.entity) === norm(item.entity),
-                  ),
-                  (rules) =>
-                    sourceRows(
-                      /* NOSONAR: callbacks capture request-scoped state */ rules.map((rule) => ({
-                        ...rule,
-                        kind: 'permission',
-                        evidenceLabel: rule.scope + (rule.effective ? ' · ' + rule.effective : ''),
-                      })),
-                    ),
-                ),
+                permissions(item.entity),
             )
             .join(''),
         ) +
@@ -2767,9 +2782,9 @@ function xrayBrowserImpl(data) {
             '</dd><dt>Template</dt><dd>' +
             esc(page?.pageTemplateName ?? report.pageTemplate?.name ?? 'None found') +
             '</dd></dl>') +
-        pageRows('page-sources', report.pageSources ?? [], (rows) => sourceRows(rows)) +
-        pageRows('page-assets', report.assets ?? [], (rows) => sourceRows(rows)) +
-        pageRows('page-templates', report.webTemplates ?? [], (rows) =>
+        pageRows('page-sources', 'page sources', report.pageSources ?? [], (rows) => sourceRows(rows)) +
+        pageRows('page-assets', 'page assets', report.assets ?? [], (rows) => sourceRows(rows)) +
+        pageRows('page-templates', 'web templates', report.webTemplates ?? [], (rows) =>
           sourceRows(rows.map((item) => ({ ...item, kind: 'template' }))),
         ) +
         '</details>';
@@ -2786,14 +2801,14 @@ function xrayBrowserImpl(data) {
         ? '<details data-disclosure="static-candidates"><summary>Markup matches ' +
           countPill(markup.length) +
           '</summary><p class="note">Files whose markup matches this element\'s ID or classes. Check before you edit.</p>' +
-          pageRows('markup-candidates', markup, (rows) => sourceRows(rows)) +
+          pageRows('markup-candidates', 'markup matches', markup, (rows) => sourceRows(rows)) +
           '</details>'
         : '') +
       (scripts.length
         ? '<details data-disclosure="declared-scripts"><summary>Script references ' +
           countPill(scripts.length) +
           '</summary>' +
-          pageRows('script-candidates', scripts, (rows) => sourceRows(rows)) +
+          pageRows('script-candidates', 'script references', scripts, (rows) => sourceRows(rows)) +
           '</details>'
         : '') +
       declaredContextHtml(node, found.b, found.evidence)
@@ -2816,6 +2831,7 @@ function xrayBrowserImpl(data) {
         return false;
       if (action === 'context-page')
         return item.dataset.context === context && item.textContent === focused.textContent;
+      if (focused.matches('.title')) return item.matches('.title');
       if (item.localName === 'summary') return item.textContent === focused.textContent;
       if (focused.matches('.ie-state'))
         return (
@@ -2862,10 +2878,10 @@ function xrayBrowserImpl(data) {
       const welcomeCounts = () => {
         if (report)
           return [
-            app ? '' : `${(report.webTemplates ?? []).length} templates`,
-            `${(report.forms ?? []).length} forms`,
-            `${(report.views ?? []).length} views`,
-            `${(report.columns ?? []).length} columns`,
+            app ? '' : countLabel(report.webTemplates, 'template'),
+            countLabel(report.forms, 'form'),
+            countLabel(report.views, 'view'),
+            countLabel(report.columns, 'column'),
           ]
             .filter(Boolean)
             .join(' · ');
@@ -2899,7 +2915,7 @@ function xrayBrowserImpl(data) {
       frameNote =
         '<p class=note>' + note + '</p><button class="btn sec" data-action="frame-open">Open frame in new tab</button>';
     }
-    card.innerHTML = `<div class="cardhead"><div class="grow"><div class="eyebrow">${esc(identity.kind)}</div><div class="titlerow"><div class="title">${esc(heading)}</div>${renderInspectionEvidence(identity.evidence, { part: 'badge' })}</div></div><button class="ib" data-action="dock" title="Move details to the other side" aria-label="Move details">${kit.icon('swap')}</button><button class="ib" data-action="clear" aria-label="Clear selection" title="Clear selection">${kit.icon('close')}</button></div><div class="content">${frameNote}${piercedHtml(below)}${sourcesHtml(selected)}<details class="ancestry"${identity.matched ? '' : ' open'}><summary>Parent elements</summary><div class="mono element-label">${esc(label(selected))}</div><p class="note">Select an enclosing element to inspect its source. [ and ] cycle overlapping elements.</p>${lineage(
+    card.innerHTML = `<div class="cardhead"><div class="grow"><div class="eyebrow">${esc(identity.kind)}</div><div class="titlerow"><div class="title" role="heading" aria-level="2">${esc(heading)}</div>${renderInspectionEvidence(identity.evidence, { part: 'badge' })}</div></div><button class="ib" data-action="dock" title="Move details to the other side" aria-label="Move details">${kit.icon('swap')}</button><button class="ib" data-action="clear" aria-label="Clear selection" title="Clear selection">${kit.icon('close')}</button></div><div class="content">${frameNote}${piercedHtml(below)}${sourcesHtml(selected)}<details class="ancestry"${identity.matched ? '' : ' open'}><summary>Parent elements</summary><div class="mono element-label">${esc(label(selected))}</div><p class="note">Select an enclosing element to inspect its source. [ and ] cycle overlapping elements.</p>${lineage(
       selected,
     )
       .slice(1)
@@ -2925,8 +2941,24 @@ function xrayBrowserImpl(data) {
     const body = call(card, 'querySelector', '.content');
     if (!card.hidden) body.prepend(scanState);
     if (body && scroll) body.scrollTop = scroll;
-    if (focused && !card.hidden) restoreCardFocus(focused, preserve);
     placeCard(selectedRect, !preserve);
+    syncCardTitle();
+    if (focused && !card.hidden) restoreCardFocus(focused, preserve);
+  };
+  // Resizing can change wrapping without rebuilding the selection. Only a scrollable heading needs a Tab stop.
+  let titleNeedsLayout = false;
+  const syncCardTitle = () => {
+    titleNeedsLayout = false;
+    if (card.hidden) return;
+    const title = card.querySelector('.title');
+    if (!title) return;
+    if (title.scrollHeight > title.clientHeight) {
+      title.tabIndex = 0;
+      title.title = title.textContent;
+    } else {
+      title.removeAttribute('tabindex');
+      title.removeAttribute('title');
+    }
   };
   // Zoom, narrow windows and translated system fonts can make the toolbar or legend wrap.
   const cardBounds = () => ({ top: bar.offsetTop + bar.offsetHeight + 8, bottom: legend.offsetTop - 8 });
@@ -2934,7 +2966,17 @@ function xrayBrowserImpl(data) {
   // viewport and under the toolbar, so it never covers the element when any side has room. It follows the element on
   // scroll and resize; an element larger than every free side gets the card on the side with the most room.
   const placeCard = (rect, force = false) => {
-    if (!rect || card.hidden || cardMoved || drag) return;
+    if (card.hidden || cardMoved || drag) return;
+    if (!rect) {
+      // After rotation the old position can be outside the viewport along with its element.
+      // Keep Reveal reachable until the element is visible again.
+      if (!cardPlacement) {
+        const { top, bottom } = cardBounds();
+        card.style.cssText = `top:${top}px;right:8px;max-height:${bottom - top}px`;
+        cardPlacement = 'offscreen';
+      }
+      return;
+    }
     // A clipped visible rectangle carries only its origin and size.
     const right = rect.left + rect.width,
       below = rect.top + rect.height;
@@ -2950,6 +2992,7 @@ function xrayBrowserImpl(data) {
     card.style.maxHeight = '';
     const { top, bottom } = cardBounds();
     const height = Math.min(card.scrollHeight || card.offsetHeight, bottom - top);
+    const minHeight = Math.min(160, bottom - top);
     const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
     const sides = [
       { room: innerWidth - gap - right - gap, need: width, x: right + gap, y: null },
@@ -2960,12 +3003,12 @@ function xrayBrowserImpl(data) {
     const side = sides.find((item) => item.room >= item.need) ?? [...sides].sort((a, b) => b.room - a.room)[0];
     if (side.x === null) {
       card.style.left = clamp(rect.left, gap, innerWidth - gap - width) + 'px';
-      card.style.maxHeight = Math.max(160, side.room) + 'px';
+      card.style.maxHeight = Math.max(minHeight, Math.min(side.room, bottom - top)) + 'px';
       // Above the element the card hangs from its bottom edge, so a card shorter than the room stays next to it.
-      if (side === sides[2]) card.style.top = clamp(side.y, top, bottom - 160) + 'px';
+      if (side === sides[2]) card.style.top = clamp(side.y, top, bottom - minHeight) + 'px';
       else {
         card.style.top = 'auto';
-        card.style.bottom = innerHeight - Math.max(top + 160, rect.top - gap) + 'px';
+        card.style.bottom = innerHeight - clamp(rect.top - gap, top + minHeight, bottom) + 'px';
       }
     } else {
       card.style.left = clamp(side.x, gap, innerWidth - gap - width) + 'px';
@@ -3067,11 +3110,21 @@ function xrayBrowserImpl(data) {
       );
     return notes.map((note) => ' · ' + note).join('');
   };
-  const rectNode = (r, tone, type = '') => {
-    const mark = call(document, 'createElement', 'div');
-    mark.className = type === 'none' ? 'mark unidentified' : 'mark';
-    mark.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;--tone:${tone}`;
-    return mark;
+  const markStyle = (r, tone) =>
+    `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;--tone:${tone}`;
+  // Read every host rectangle before updating the overlay. Reuse unchanged slots during hover,
+  // scrolling and animations. The outline carries no identity, only a box and an evidence colour.
+  let previousOutlines = [];
+  const drawOutlines = (next) => {
+    while (backgroundMarks.childElementCount > next.length) backgroundMarks.lastElementChild.remove();
+    for (const [index, { style, type }] of next.entries()) {
+      if (previousOutlines[index]?.style === style && previousOutlines[index].type === type) continue;
+      const mark = backgroundMarks.children[index] ?? call(document, 'createElement', 'div');
+      mark.className = type === 'none' ? 'mark unidentified' : 'mark';
+      mark.style.cssText = style;
+      if (!mark.parentNode) backgroundMarks.append(mark);
+    }
+    previousOutlines = next;
   };
   // Keep selection nodes stable across paints: replacing their DOM on every
   // frame can invalidate readers between locating an outline and measuring it.
@@ -3081,7 +3134,7 @@ function xrayBrowserImpl(data) {
       mark.remove();
       return;
     }
-    mark.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;--tone:${tone}`;
+    mark.style.cssText = markStyle(r, tone);
     if (mark.parentNode !== marks) marks.append(mark);
   };
   const backgroundClipped = (node) =>
@@ -3178,6 +3231,14 @@ function xrayBrowserImpl(data) {
   const LAYERS = {
     data: new Set(['component']),
     content: new Set(['source', 'generated', 'portal', 'runtime']),
+  };
+  const outlinePosition = (waiting) => {
+    if (layer === 'none') return 'Selection only';
+    if (!report || waiting) return '';
+    if (!outlined.length) return 'No visible outlines';
+    const index = outlined.indexOf(selected);
+    if (index >= 0) return `Outline ${index + 1} of ${outlined.length}`;
+    return countLabel(outlined, 'outline');
   };
   const tooltipFormDetails = (binding) => {
     if (binding.fields.length !== 1 || !binding.forms.length) return '';
@@ -3375,9 +3436,8 @@ function xrayBrowserImpl(data) {
       notifySelection(true);
     }
     if (needsScan && report) scan();
-    const background = call(document, 'createDocumentFragment');
-    let count = 0,
-      computed = 0,
+    const background = [];
+    let computed = 0,
       waiting = false;
     outlined = [];
     outlineLimits.drawn = false;
@@ -3397,18 +3457,23 @@ function xrayBrowserImpl(data) {
           type = category(node);
         }
         if (LAYERS[layer] && !LAYERS[layer].has(type)) continue;
-        if (count >= 250) {
+        if (background.length >= 250) {
           outlineLimits.drawn = true;
           break;
         }
         outlined.push(node);
-        background.append(rectNode(r, markColor(type), type));
-        count++;
+        background.push({ style: markStyle(r, markColor(type)), type });
       }
-    backgroundMarks.replaceChildren(background);
+    drawOutlines(background);
+    const current = outlinePosition(waiting);
+    if (position.textContent !== current) {
+      position.textContent = current;
+      cardPlacement = '';
+    }
     // The keys and hints may wrap away on a narrow window; what the outlines leave out stays in view.
-    const hint = ' · click to select · Left and Right arrows cycle outlines · ' + escText,
-      note = legendHint();
+    const keys = outlined.length ? 'Left and Right arrows cycle outlines · ' : '';
+    const hint = ' · click to select · ' + keys + escText,
+      note = layer === 'none' ? '' : legendHint();
     const hintNode = call(root, 'querySelector', '.legend .hint'),
       noteNode = call(root, 'querySelector', '.legend .limit-note');
     if (hintNode.textContent !== hint) hintNode.textContent = hint;
@@ -3431,6 +3496,7 @@ function xrayBrowserImpl(data) {
     marks.style.clipPath = holes ? `path(evenodd, "M0 0H${innerWidth}V${innerHeight}H0Z${holes}")` : '';
     updateMark(selectedMark, selected, 'var(--primary)');
     if (selected) placeCard(visibleRect(selected));
+    if (titleNeedsLayout) syncCardTitle();
     let formContext = null;
     for (const anchor of selectionAnchors.get(selected) ?? []) {
       if (
@@ -3699,7 +3765,11 @@ function xrayBrowserImpl(data) {
   };
   // A logical-name label that Lense added to a model-driven field stands for that field: picking or hovering it
   // inspects the field it was added to, not the label itself.
-  const annotated = (node) => get(call(node, 'closest', '[data-paq-model-logical-name]'), 'parentElement') ?? node;
+  const annotated = (node) => {
+    const badge = call(node, 'closest', '[data-paq-model-logical-name]'),
+      caption = get(badge, 'nextElementSibling');
+    return get(caption, 'tagName') === 'LABEL' ? caption : (get(badge, 'parentElement') ?? node);
+  };
   const setDetails = (show) => {
     if (details === show) return;
     details = show;
@@ -3778,7 +3848,7 @@ function xrayBrowserImpl(data) {
       passThrough(false);
       ctrlTap = false;
       interacting = false;
-      backgroundMarks.replaceChildren();
+      drawOutlines([]);
       outlined = [];
       selectedMark.remove();
       selectedFormMark.remove();
@@ -3999,6 +4069,7 @@ function xrayBrowserImpl(data) {
     () => {
       cardMoved = false;
       cardPlacement = '';
+      titleNeedsLayout = true;
       needsScan = true;
       schedule();
     },
@@ -4050,7 +4121,13 @@ function xrayBrowserImpl(data) {
         } else toggle(false);
         return;
       }
-      if (interacting) return;
+      // Reading a long title or failure should scroll that text without changing the selection.
+      if (
+        interacting ||
+        call(scanState, 'contains', node) ||
+        (call(card, 'contains', node) && call(node, 'matches', '.title'))
+      )
+        return;
       // Reuse the painted layer. Never activate the underlying control or scan the host page on a keypress.
       if (
         outlined.length &&
@@ -4195,7 +4272,7 @@ function xrayBrowserImpl(data) {
   });
   listen(root, 'pointerdown', (event) => {
     const header = event.target.closest('.cardhead');
-    if (!header || event.target.closest('button')) return;
+    if (!header || event.target.closest('button,.title[tabindex]')) return;
     const r = call(card, 'getBoundingClientRect');
     drag = { x: event.clientX - r.left, y: event.clientY - r.top };
     header.setPointerCapture(event.pointerId);
@@ -4211,6 +4288,12 @@ function xrayBrowserImpl(data) {
   listen(root, 'change', (event) => {
     if (event.target.matches('select')) {
       layer = event.target.value;
+      // Only show colours that the chosen layer can draw. Clear the previous traversal order
+      // synchronously so a quick arrow key cannot select an element from the old layer.
+      for (const key of legend.querySelectorAll('[data-tone]'))
+        key.hidden = layer !== 'all' && !LAYERS[layer]?.has(key.dataset.tone);
+      outlined = [];
+      cardPlacement = '';
       schedule();
     }
   });

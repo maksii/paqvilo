@@ -100,16 +100,15 @@ test('Logical names badges take the place of the label text, never cover the con
   await run('form:show-logical-names', 'show');
   const badges = await page.evaluate(() =>
     [...document.querySelectorAll('[data-paq-model-logical-name]')].map((badge) => {
-      const label = badge.closest('label'),
-        field = label.closest('[data-id]'),
+      const field = badge.closest('[data-id]'),
+        label = field.querySelector('label'),
         control = field.querySelector('input').getBoundingClientRect(),
         own = badge.getBoundingClientRect(),
         caption = label.getBoundingClientRect(),
         style = getComputedStyle(label),
         // The label's text, without the badge.
         text = document.createRange();
-      text.setStartAfter(badge);
-      text.setEndAfter(label.lastChild);
+      text.selectNodeContents(label);
       const words = text.getBoundingClientRect();
       return {
         name: badge.textContent,
@@ -154,8 +153,71 @@ test('Logical names badges take the place of the label text, never cover the con
   );
   assert.equal(badges[0].title, 'Name · click to copy x_name', 'the required marker is not part of the display name');
   assert.deepEqual(await layout(), before, 'no label, control or cell moved or resized');
+  // A narrow caption must contain even a long logical name and copy denial. Neither belongs to the input's name.
+  const badge = page.getByRole('button', { name: 'Copy x_portalcontactid' });
+  const field = page.locator('[data-id=x_portalcontactid]');
+  const shrunk = await field.evaluate((element) => {
+    element.style.gridTemplateColumns = '90px 185px';
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async () => {
+          throw new Error('blocked');
+        },
+      },
+    });
+    window.keys = [];
+    document.addEventListener('keydown', (event) => window.keys.push(event.key));
+    return element.querySelector('label').getBoundingClientRect().width;
+  });
+  assert.equal(shrunk, 90);
+  await page.waitForFunction(() => document.querySelector('[data-id=x_portalcontactid] button').offsetWidth <= 90);
+  const verifyCaption = async () => {
+    assert.equal(await page.getByRole('textbox', { name: 'Portal contact', exact: true }).count(), 1);
+    const rect = await field.locator('button').boundingBox(),
+      input = await field.locator('input').boundingBox(),
+      caption = await field.locator('label').boundingBox();
+    assert.ok(rect.x + rect.width <= input.x);
+    assert.ok(rect.y + rect.height <= caption.y + caption.height);
+  };
+  await verifyCaption();
+  await badge.press('Enter');
+  await field.getByRole('button', { name: 'x_portalcontactid: Copy blocked' }).waitFor();
+  await verifyCaption();
+  assert.deepEqual(await page.evaluate(() => window.keys), []);
+  await field.evaluate((element) => element.removeAttribute('style'));
   await run('form:clear-logical-names', 'clear');
   assert.equal(await page.locator('[data-paq-model-logical-name]').count(), 0);
   assert.deepEqual(await markup(), markupBefore, 'every field is back to its markup: no badge, no inline style');
   assert.deepEqual(await layout(), before);
+
+  // Some hosts wrap the input in its label. An annotation must fit on either side of it and follow nested scrolling.
+  await page.evaluate(() => {
+    const scroll = document.createElement('section');
+    scroll.style.cssText = 'height:70px;overflow:auto';
+    const caption = document.createElement('label');
+    caption.dataset.id = 'x_name';
+    caption.style.cssText = 'display:block;width:150px;margin:28px 0 90px';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    caption.append(input, 'Consent to changes');
+    scroll.append(caption);
+    document.querySelector('[data-id=x_name]').replaceWith(scroll);
+  });
+  await run('form:show-logical-names', 'implicit');
+  const consent = page.getByRole('checkbox', { name: 'Consent to changes', exact: true });
+  assert.equal(await consent.count(), 1);
+  const button = page.getByRole('button', { name: 'Copy x_name' });
+  const original = await button.boundingBox(),
+    control = await consent.boundingBox();
+  assert.ok(original.x >= control.x + control.width);
+  await page.locator('section').evaluate(
+    (section) =>
+      new Promise((resolve) => {
+        section.addEventListener('scroll', () => resolve(), { once: true });
+        section.scrollTop = 20;
+      }),
+  );
+  const moved = await button.boundingBox();
+  assert.equal(moved.y, original.y - 20);
+  await run('form:clear-logical-names', 'clear-implicit');
 });

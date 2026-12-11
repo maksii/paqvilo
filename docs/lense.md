@@ -11,7 +11,8 @@ For model-driven apps, the
 exported JavaScript, PCF bundles and styles to the environment's observed resource paths with the same panel, X-ray,
 reload and agent/debugger workflow; its [Actions tab](model-driven-actions.md) adds native inspection and form tools.
 Installation and a first catalogue are in [getting started](getting-started.md); settings are in
-[configuration](configuration.md).
+[configuration](configuration.md). The [interaction review](lense-ux-review.md) includes the grading criteria,
+scenario coverage and per-function evidence.
 
 ## Your edit-preview loop
 
@@ -379,12 +380,15 @@ the search box. While the page uses no local file they are hidden, unless **chan
 nothing to show is hidden, and without a Git baseline **Edited** and **changed vs Git** are not offered. The footer
 counts what is laid over the site, so a paused override leaves it. Every file row, on every tab, opens its file with a
 click on the row and copies its path with the copy button. In Explore, select a page or address row to navigate.
-In a comparison, select a local line to open it in the editor. **Esc** returns focus to the comparison button.
+Explore searches the entire catalogue. Use **Next** and **Previous** for more than 80 matches. Changing the search
+returns to the first page. In a comparison, use **Up** and **Down** to move between local lines or **Home** and
+**End** for the first and last. **Enter** opens the line in the editor. **Esc** returns to the comparison button.
 The first column names a row's kind in words (Template, Snippet, Script, Style, Table, ...), with the full name in the
 tooltip, unless the row's own name already says it. A Solution file named by an ID shows `{…}` in its place
 (`FormXml/main/{…}.xml`); the full path is its tooltip and what Copy copies.
 
-**Page requests** lists every request of the open page by where its answer came from: **From your sources**,
+**Page requests** groups recorded requests by response source. Search by method, resource type, address,
+status or reason. The page total stays fixed while group counts reflect the matches. The groups are **From your sources**,
 **Pages**, **In your sources, not laid over** (under Mirage: **Served by Mirage**), **Portal data**, **Portal runtime
 files**, **Other sites** and **Not identified**, each with its count. **Pages** also holds a request a script makes
 to an address that is a web page of your sources (a web template that answers JSON, a page loaded into a dialog).

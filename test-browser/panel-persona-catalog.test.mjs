@@ -138,6 +138,11 @@ test('Lense picker searches 500 personas, combines facets and opens a catalogue 
   await root.locator('[data-act="persona-clear"]').click();
   assert.equal(await root.locator('[data-panel-persona-facets]').count(), 0, 'clearing closes the filter chips');
   await root.locator('[data-act="persona-filters"]').click();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  assert.equal(await root.locator('[data-act="persona-skip"]:focus').count(), 1, 'skip precedes all filter chips');
+  await page.keyboard.press('Enter');
+  assert.equal(await root.locator('[data-act="permissions"][aria-pressed="true"]:focus').count(), 1);
   await root.locator('[data-panel-persona-query]').fill('requester');
   await root.locator('[data-panel-persona-count]').filter({ hasText: 'of 1 personas' }).waitFor();
   await root.locator('[data-act="persona-facet"][data-facet="roles"][data-v="Reviewer"]').click();

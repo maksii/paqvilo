@@ -212,6 +212,7 @@ test('Actions groups, reasons, label-only favorites, inert results, responsive l
   });
   await page.getByRole('button', { name: 'Run Read values', exact: true }).click();
   await page.getByRole('button', { name: 'Stop waiting', exact: true }).click();
+  assert.equal(await active(page), 'Run Read values', 'stopping returns focus to the action for retry');
   await page.evaluate(() =>
     document.getElementById('paqvilo-panel').__paqModelActions.receive(window.stalledRequest.requestId, {
       status: 'ok',
@@ -802,6 +803,93 @@ test('Availability updates preserve the focused control and describe input forma
   assert.equal(await active(page), 'Custom');
   await page.setViewportSize({ width: 320, height: 568 });
   await capture(page, 'custom-mobile');
+  assert.deepEqual(errors, []);
+});
+
+test('Keyboard navigation skips folded and unavailable actions and never runs a command on focus', async (t) => {
+  const { page, update, errors } = await fixture(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(modelDrivenActionsUi, {
+    ...update,
+    actions: MODEL_DRIVEN_ACTIONS,
+    availability: MODEL_DRIVEN_ACTIONS.map(({ id }) => ({ id, available: id !== 'debugging:clear-flags' })),
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.locator('.actions-group summary').first().click();
+  const search = page.getByRole('searchbox', { name: 'Find actions' });
+  await page.keyboard.press('/');
+  assert.equal(await active(page), 'Find actions');
+  await search.press('ArrowUp');
+  assert.equal(await active(page), 'Run Dark theme');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(page), 'Find actions');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(page), 'Run Form overrides');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await active(page), 'Find actions');
+  await search.fill('record id');
+  assert.match(await page.locator('.actions-panel .sr[role=status]').textContent(), /1 available, 0 unavailable/);
+  await search.press('ArrowDown');
+  assert.equal(await active(page), 'Run Record ID');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 0);
+  await page.keyboard.press('Enter');
+  const filter = page.getByRole('searchbox', { name: 'Filter results' });
+  await filter.fill('PRIVATE');
+  await filter.press('Escape');
+  assert.equal(await active(page), 'Filter results');
+  assert.equal(await filter.inputValue(), '');
+  assert.equal(await page.locator('.actions-table-wrap tbody tr:visible').count(), 2);
+  await search.press('Escape');
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await page.locator('.actions-result').isVisible(), true);
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('Local filtering of 100 returned users requires no new requests or implicit identity change', async (t) => {
+  const { page, errors } = await fixture(t, true);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async (request) => {
+      window.uiRequests.push(request);
+      const users = Array.from({ length: request.params.query ? 0 : 100 }, (_, index) => ({
+        label: 'Invented person',
+        domain: 'example' + (index + 1),
+        id: 'user' + index,
+        objectId: 'object' + index,
+      }));
+      document.getElementById('paqvilo-panel').__paqModelActions.receive(request.requestId, {
+        status: 'ok',
+        users,
+        columns: ['Name', 'Domain', 'User ID', 'Directory object ID'],
+        rows: users.map((user) => [user.label, user.domain, user.id, user.objectId]),
+      });
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  const filter = page.getByRole('searchbox', { name: 'Filter returned users' });
+  assert.equal(await filter.isVisible(), true);
+  assert.equal(await page.locator('.actions-result input[type=search]').count(), 1);
+  await filter.fill('missing');
+  assert.match(await page.locator('.actions-status').textContent(), /0 of 100/);
+  await filter.press('Escape');
+  assert.equal(await page.locator('.actions-result tbody button:visible').count(), 100);
+  await filter.fill(' EXAMPLE100 ');
+  assert.equal(await page.locator('.actions-result tbody button:visible').count(), 1);
+  assert.match(await page.locator('.actions-status').textContent(), /1 of 100/);
+  await filter.press('ArrowDown');
+  assert.equal(await active(page), 'Invented person (example100)');
+  await page.keyboard.press('Enter');
+  assert.equal(await active(page), 'Selected user: Invented person (example100)');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  await page.getByRole('textbox', { name: 'Directory search' }).fill('missing');
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  assert.equal(await page.getByText(/No enabled users matched/).isVisible(), true);
+  assert.equal(await page.getByRole('button', { name: 'Start acting as selected user' }).count(), 0);
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 2);
   assert.deepEqual(errors, []);
 });
 
