@@ -1,11 +1,12 @@
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { availableParallelism, tmpdir, totalmem } from 'node:os';
+import { availableParallelism, freemem, tmpdir, totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import { parseOptions } from '../lense/cli-options.mjs';
 import {
   classificationBase,
@@ -709,7 +710,11 @@ export function validationSteps(
   { unit = true, browser = true, changed = [], repeat = 0, env = process.env, base = 'origin/main' } = {},
   platform = process.platform,
 ) {
-  const npmRun = (script) => [npmCliPath(), 'run', script];
+  let cli;
+  const npmRun = (script) => {
+    cli ??= npmCliPath();
+    return [cli, 'run', script];
+  };
   const coverage = env.GITHUB_ACTIONS !== 'true';
   const verify = (suite, kind, channel = 'chromium') => ({
     args: ['scripts/ci.mjs', 'verify', '--suite', suite, `--${kind}`, '--prepared'],
@@ -752,6 +757,7 @@ function appendSuiteSteps(steps, suite, { unit, channels, changed, repeat, verif
   for (const channel of channels)
     steps.push({
       label: channel === 'chromium' ? `${suite} browser` : `${suite} browser ${channel}`,
+      fileConcurrency: 2,
       commands: [
         verify(suite, 'browser', channel),
         ...(channel === 'chromium' ? changedTests(changed, repeat, suite, true) : []),
@@ -859,6 +865,16 @@ export function validationJobs(env = process.env, configured = gitConfig('paqvil
   return Math.max(1, Math.min(Math.floor(cpus / 4), Math.floor(memory / 2 ** 32)));
 }
 
+// Unit lanes run four files at once. Browser lanes run two, so their four-CPU share can serve
+// two isolated flows per file. Only add that second slot with at least 8 GiB free per concurrent lane.
+export function fixtureSlots(step, jobs, cpus, freeBytes, inherited) {
+  const lanes = step.exclusive ? 1 : jobs;
+  const normal = Math.max(1, Math.floor(cpus / lanes / 4));
+  const pair = step.fileConcurrency === 2 && cpus / lanes >= 4 && freeBytes / lanes >= 8 * 2 ** 30;
+  const slots = pair ? Math.max(normal, 2) : normal;
+  return inherited === undefined ? slots : Math.min(slots, Number(inherited));
+}
+
 /**
  * Runs every step, at most `jobs` at a time, so one pass reports every failure. With one job the output streams as
  * before; otherwise each step writes its own log, and a failed step's log tail is printed when it ends.
@@ -901,11 +917,7 @@ export async function runSteps(
     const start = performance.now();
     const log = path.join(logs, step.label.replace(/[^\w.-]+/g, '-') + '.log');
     const { output, logError } = openStepLog(parallel, log);
-    // A suite already runs four test files concurrently. Divide the process pool
-    // by outer lanes too, rather than letting every file claim the whole machine.
-    const slots = Math.max(1, Math.floor(cpus / (step.exclusive ? 1 : jobs) / 4));
-    const inherited = process.env.PAQ_TEST_PROCESS_SLOTS;
-    const budget = inherited === undefined ? slots : Math.min(slots, Number(inherited));
+    const budget = fixtureSlots(step, jobs, cpus, freemem(), process.env.PAQ_TEST_PROCESS_SLOTS);
     const boundedStep = {
       ...step,
       env: { PAQ_TEST_PROCESS_SLOTS: String(budget), ...step.env },
@@ -1399,12 +1411,18 @@ async function verificationIdentity(allowStaged = false) {
 }
 
 export function matchingVerification(receipt, identity, scope) {
+  // An explicit scoped pass also ran local CodeQL. Only the push may accept that extra work.
+  const required = { ...scope };
+  if (scope.localCodeql === false && receipt?.scope?.localCodeql === true) required.localCodeql = true;
+  // Once pushed, the same tree may have no remaining tests to repeat.
+  if (scope.changedDigest === null && receipt?.scope?.changedDigest)
+    required.changedDigest = receipt.scope.changedDigest;
   return Boolean(
     !scope.full &&
     identity &&
     receipt?.identity &&
     Object.entries(identity).every(([name, value]) => receipt.identity[name] === value) &&
-    (receipt.full || JSON.stringify(receipt.scope) === JSON.stringify(scope)),
+    (receipt.full || isDeepStrictEqual(receipt.scope, required)),
   );
 }
 
@@ -1522,34 +1540,37 @@ function parseRunArgs(args) {
 }
 
 function selectVerificationScope(suite, full, values) {
-  let scope;
-  let changed = [];
   if (suite) {
     if (!['lense', 'mirage', 'examples'].includes(suite)) throw new Error(`Unknown CI suite: ${suite}`);
-    scope = { [suite]: true };
-  } else if (full) scope = classifyChanges([], { full: true });
-  else {
-    const base = values.base ?? 'origin/main';
-    const diff = spawnSync(
-      'git', // NOSONAR: fixed tool name resolved through PATH by developer tooling
-      ['--no-optional-locks', 'diff', '--name-only', '--no-renames', '-z', `${base}...HEAD`, '--'],
-      {
-        cwd: root,
-        encoding: 'utf8',
-        windowsHide: true,
-      },
-    );
-    if (diff.status !== 0) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
-    if (checkedGitStatus(root))
-      throw new Error('Scoped pre-push validation requires a clean checkout; commit changes or use --full.');
-    scope = classifyChanges(diff.stdout.split('\0').filter(Boolean), {
-      base: classificationBase(root, base, 'HEAD'),
-      head: 'HEAD',
-    });
-    changed = unpushedFiles();
+    return { scope: { [suite]: true }, changed: [] };
   }
+  const base = values.base ?? 'origin/main';
+  const comparisonBase = classificationBase(root, base, 'HEAD');
+  if (full) {
+    const scope = classifyChanges([], { full: true });
+    // Test kinds compare committed HEAD. A fully staged pass must recheck the range after commit.
+    if (!checkedGitStatus(root)) scope.comparisonBase = comparisonBase;
+    return { scope, changed: [] };
+  }
+  if (!comparisonBase) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
+  const diff = spawnSync(
+    'git', // NOSONAR: fixed tool name resolved through PATH by developer tooling
+    ['--no-optional-locks', 'diff', '--name-only', '--no-renames', '-z', comparisonBase, 'HEAD', '--'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+    },
+  );
+  if (diff.status !== 0) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
+  if (checkedGitStatus(root))
+    throw new Error('Scoped pre-push validation requires a clean checkout; commit changes or use --full.');
+  const scope = classifyChanges(diff.stdout.split('\0').filter(Boolean), {
+    base: comparisonBase,
+    head: 'HEAD',
+  });
   // Hosted Security owns the three-language scan on every PR. Keep the explicit local equivalent.
-  if (values['pre-push'] && !full) {
+  if (values['pre-push']) {
     scope.localCodeql = false;
     if (scope.policyOnly) {
       // Local contract tests cover policy changes; hosted CI still exercises each applicable lane.
@@ -1557,7 +1578,20 @@ function selectVerificationScope(suite, full, values) {
       scope.policyTests = true;
     }
   }
+  const changed = scope.lense || scope.mirage ? unpushedFiles() : [];
+  scope.comparisonBase = comparisonBase;
+  scope.repeat = validationRepeat();
+  scope.changedDigest = repeatDigest(scope, changed);
   return { scope, changed };
+}
+
+// Use the lane's own glob and flags. Unpushed files which never participate in a repeat cannot invalidate a pass.
+function repeatDigest(scope, changed) {
+  if (!scope.repeat || !changed.length) return null;
+  const commands = ['lense', 'mirage']
+    .filter((suite) => scope[suite])
+    .flatMap((suite) => [...changedTests(changed, 1, suite), ...changedTests(changed, 1, suite, true)]);
+  return commands.length ? createHash('sha256').update(JSON.stringify(commands)).digest('hex') : null;
 }
 
 function runOnlineChecks() {
@@ -1578,6 +1612,17 @@ function canReuseVerification({ suite, full, unit, browser, ready, fixturesReady
     fixturesReady &&
     matchingVerification(receipt, identity, scope)
   );
+}
+
+async function recheckReceipt(receipt, scope) {
+  if (!matchingVerification(receipt, await verificationIdentity(), scope))
+    throw new Error('Source, toolchain or fixtures changed during dependency audits; rerun validation.');
+  if (!receipt.full || receipt.scope?.comparisonBase === scope.comparisonBase) return;
+  // A full run covers every suite, but these checks depend on the PR range.
+  execute(process.execPath, ['scripts/check-test-tags.mjs', '--base', scope.comparisonBase]);
+  if (scope.sonar) execute(process.execPath, ['scripts/sonar-rules.mjs', '--base', scope.comparisonBase]);
+  if (!matchingVerification(receipt, await verificationIdentity(), scope))
+    throw new Error('Source, toolchain or fixtures changed during range checks; rerun validation.');
 }
 
 async function verificationPreflight({
@@ -1605,8 +1650,7 @@ async function verificationPreflight({
     securityChecked = true;
   }
   if (canReuseVerification({ suite, full, unit, browser, ready, fixturesReady, receipt, identity, scope })) {
-    if (!matchingVerification(receipt, await verificationIdentity(Boolean(full)), scope))
-      throw new Error('Source, toolchain or fixtures changed during dependency audits; rerun validation.');
+    await recheckReceipt(receipt, scope);
     saveVerificationReceipt(receiptFile, receipt);
     const kind = receipt.full ? 'full' : 'scoped';
     const audits = securityChecked ? ' after refreshing dependency audits/signatures' : '';
@@ -1651,7 +1695,13 @@ function runVerificationLanes({ suite, suites, scope, changed, unit, browser, sh
   }
   if (scope.smoke) assertOwnedCiState(root, 'npm-cache-smoke');
   return runSteps(
-    validationSteps(scope, suites, { unit, browser, changed, repeat: validationRepeat(), base }),
+    validationSteps(scope, suites, {
+      unit,
+      browser,
+      changed,
+      repeat: scope.repeat ?? validationRepeat(),
+      base: scope.comparisonBase ?? base,
+    }),
     validationJobs(),
   );
 }

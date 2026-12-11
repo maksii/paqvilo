@@ -441,12 +441,13 @@ function copyLocalModules(sourceRoot, entries, write) {
   return seen;
 }
 
-function hookFixture(t, { classifier, readyDependencies = false } = {}) {
+function hookFixture(t, { classifier, readyDependencies = false, quality = false } = {}) {
   const { root, env, git, write } = fixture(t);
   copyLocalModules(
     fileURLToPath(new URL('..', import.meta.url)),
     [
       'scripts/git-hooks.mjs',
+      ...(quality ? ['scripts/ci.mjs'] : []),
       'scripts/ensure-dependencies.mjs',
       'scripts/check-test-tags.mjs',
       '.github/scripts/change-scope.mjs',
@@ -532,6 +533,54 @@ test('README-only hook isolates staged sources and gate selection from unstaged 
   assert.equal(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), 'unstaged');
   assert.equal(git('show', ':README.md'), 'staged');
   assertCleaned();
+});
+
+test('staged quality overlaps independent checks, waits for both workers and preserves custom npm chains', (t) => {
+  const { root, git, write, run, assertCleaned } = hookFixture(t, { readyDependencies: true, quality: true });
+  const { scripts } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const stage = (overrides) => {
+    write('package.json', JSON.stringify({ type: 'module', scripts: { ...scripts, ...overrides } }));
+    git('add', 'package.json');
+  };
+  stage({});
+  // Each of the first two checks waits for the other to start. A serial runner cannot pass this handshake.
+  write(
+    'fake-npm.mjs',
+    `import fs from 'node:fs';
+    import { once } from 'node:events';
+    const name = process.argv[3];
+    const peer = { 'format:check': 'lint', lint: 'format:check' }[name];
+    if (peer) {
+      const events = fs.watch('.');
+      try {
+        fs.writeFileSync(name.replace(':', '-') + '.ready', '');
+        const signal = AbortSignal.timeout(30000);
+        while (!fs.existsSync(peer.replace(':', '-') + '.ready')) await once(events, 'change', { signal });
+      } finally { events.close(); }
+    }
+    console.log('ran ' + name);
+    if (name === process.env.FAIL_CHECK) process.exitCode = 1;`,
+  );
+  const check = (extra) => {
+    const result = run({ npm_execpath: path.join(root, 'fake-npm.mjs'), PAQ_CI_JOBS: '8', ...extra });
+    assertCleaned();
+    return { ...result, ran: [...result.stdout.matchAll(/^ran (.+)$/gm)].map((match) => match[1]) };
+  };
+  write('package.json', '{}'); // Selection must use the staged package.
+  const passed = check();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(passed.ran.at(-1), 'release:check');
+  assert.deepEqual(passed.ran.slice(0, -1).sort(), ['check:workflows', 'format:check', 'lint', 'review:code']);
+  const failed = check({ FAIL_CHECK: 'lint' });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /lint/);
+  assert.ok(failed.ran.includes('format:check'));
+  assert.ok(!failed.ran.includes('release:check'));
+  assert.deepEqual(check({ PAQ_CI_JOBS: '1' }).ran, ['quality', 'release:check']);
+  for (const override of [{ prequality: 'node prepare.mjs' }, { lint: 'node custom.mjs' }]) {
+    stage(override);
+    assert.deepEqual(check().ran, ['quality', 'release:check']);
+  }
 });
 
 test('staged path leading whitespace remains unknown and receives full validation', (t) => {
@@ -890,6 +939,45 @@ test('the pre-push hook refuses a different pushed commit and allows branch dele
   const current = run(`refs/heads/topic ${git('rev-parse', 'HEAD')} refs/heads/topic ${'b'.repeat(40)}\n`);
   assert.equal(current.status, 0, current.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, 'utf8')), ['run', 'ci:verify', '--', '--pre-push']);
+});
+
+test('a feature push uses only its explicit release PR target and keeps ambiguous pushes conservative', (t) => {
+  const { root, env, git, write } = hookFixture(t, { readyDependencies: true });
+  write('fake-npm.mjs', 'console.log(JSON.stringify(process.argv.slice(2)));');
+  write('package.json', '{"name":"paqvilo","version":"1.0.0"}');
+  git('add', '.');
+  git('commit', '-qm', 'chore: release baseline');
+  const release = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/1.0.0', release);
+  git('checkout', '-qb', 'topic/feature');
+  write('README.md', 'feature');
+  git('commit', '-qam', 'docs: feature');
+  const head = git('rev-parse', 'HEAD');
+  const standard = ['run', 'ci:verify', '--', '--pre-push'];
+  const ref = 'refs/heads/topic/feature';
+  const push = (...targets) => {
+    const result = spawnSync(process.execPath, ['scripts/git-hooks.mjs', 'pre-push'], {
+      cwd: root,
+      input: targets.map((target) => `${ref} ${head} ${target} ${release}\n`).join(''),
+      env: { ...env, npm_execpath: path.join(root, 'fake-npm.mjs') },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout.trim().split('\n').at(-1));
+  };
+  const configure = (target) => git('config', 'branch.topic/feature.gh-merge-base', target);
+  assert.deepEqual(push(ref), standard, 'release ancestry alone does not establish PR intent');
+  configure('1.0.0');
+  assert.deepEqual(push(ref), [...standard, '--base', release]);
+  assert.deepEqual(push('refs/heads/1.0.0'), standard);
+  assert.deepEqual(push(ref, 'refs/heads/other'), standard);
+  assert.deepEqual(push('refs/heads/main'), [...standard, '--base', release]);
+  configure('HEAD');
+  assert.deepEqual(push(ref), standard);
+  configure('1.0.0');
+  git('update-ref', '-d', 'refs/remotes/origin/1.0.0');
+  assert.deepEqual(push(ref), standard, 'a missing remote target cannot narrow validation');
 });
 
 test('the pre-push hook qualifies an annotated tag by the commit it peels to', (t) => {

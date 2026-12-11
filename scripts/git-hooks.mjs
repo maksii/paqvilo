@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { forwardTerminationSignals } from '../lense/signal-forwarding.mjs';
 import { dependencyReadiness } from './ensure-dependencies.mjs';
 import { answerHelp } from './script-help.mjs';
 
@@ -118,15 +120,52 @@ function clearGitEnvironment(env) {
   for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name];
 }
 
-function runStagedScript(snapshot, npmCli, script, env) {
-  const result = spawnSync(process.execPath, [npmCli, 'run', script], {
+async function runStagedScript(snapshot, npmCli, script, env) {
+  const child = spawn(process.execPath, [npmCli, 'run', script], {
     cwd: snapshot,
     env,
     stdio: 'inherit',
     windowsHide: true,
   });
-  if (result.status !== 0)
-    throw new Error(result.error?.message ?? `Staged validation failed (${script}). Commit stopped.`);
+  const stopForwarding = forwardTerminationSignals(child);
+  try {
+    const [status] = await once(child, 'close');
+    if (status !== 0) throw new Error(`Staged validation failed (${script}). Commit stopped.`);
+  } finally {
+    stopForwarding();
+  }
+}
+
+// Only these read-only checks are independent. Leave custom commands and npm lifecycle ordering to npm.
+const qualityChecks = {
+  'format:check': 'prettier . --check',
+  lint: 'eslint --config eslint.config.mjs . --max-warnings=0',
+  'check:workflows': 'node scripts/check-workflows.mjs',
+  'review:code': 'node scripts/generate-compat-watchers.mjs --check && node scripts/code-review.mjs --check',
+};
+
+async function runStagedQuality(snapshot, env, run) {
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(snapshot, 'package.json'), 'utf8'));
+  const checks = Object.keys(qualityChecks);
+  if (
+    scripts?.quality !== checks.map((name) => `npm run ${name}`).join(' && ') ||
+    checks.some((name) => scripts[name] !== qualityChecks[name]) ||
+    ['quality', ...checks].some((name) => scripts[`pre${name}`] || scripts[`post${name}`])
+  )
+    return run('quality');
+  const { validationJobs, runStepBatches } = await import(pathToFileURL(path.join(snapshot, 'scripts', 'ci.mjs')).href);
+  if (validationJobs(env) < 2) return run('quality');
+  // Stop scheduling on failure, but drain the other worker before deleting its snapshot.
+  let failure;
+  await runStepBatches(checks, 2, async (name) => {
+    if (failure) return;
+    try {
+      await run(name);
+    } catch (error) {
+      failure ??= error;
+    }
+  });
+  if (failure) throw failure;
 }
 
 // Export the index instead of testing unstaged edits. Never stash or mutate contributor files.
@@ -156,7 +195,11 @@ async function preCommit() {
     const env = { ...process.env };
     env.PAQVILO_TOOL_CACHE = path.join(root, '.paqvilo', 'tools');
     clearGitEnvironment(env);
-    for (const script of scripts) runStagedScript(snapshot, npmCli, script, env);
+    const run = (script) => runStagedScript(snapshot, npmCli, script, env);
+    for (const script of scripts) {
+      if (script === 'quality') await runStagedQuality(snapshot, env, run);
+      else await run(script);
+    }
     if (git(['write-tree']) !== stagedTree)
       throw new Error('The staged index changed during validation. Review the index and commit again.');
   } finally {
@@ -186,6 +229,22 @@ function assertPushedCommitsMatchHead(updates, head) {
   }
 }
 
+// GitHub CLI's explicit PR base survives push -u, unlike the upstream. Never infer a target from
+// ancestry alone. Pin the comparison so a concurrent fetch cannot move it between checks.
+function releasePrBase(updates, head, version) {
+  if (updates.length !== 1 || !/^\d+\.\d+\.\d+$/.test(version)) return;
+  const [local, , remote] = updates[0].split(' ');
+  if (!remote.startsWith('refs/heads/') || (local !== remote && local !== 'HEAD')) return;
+  const branch = remote.slice('refs/heads/'.length);
+  if (/^\d+\.\d+\.\d+$/.test(branch) || git(['symbolic-ref', '-q', 'HEAD'], { allowFailure: true }) !== remote) return;
+  const target = git(['config', '--get', `branch.${branch}.gh-merge-base`], { allowFailure: true });
+  if (target !== version) return;
+  const base = git(['merge-base', '--all', `refs/remotes/origin/${target}`, head], { allowFailure: true });
+  if (!base || base.includes('\n') || base === head) return;
+  console.log(`Pre-push PR base: origin/${target} (merge base ${base}).`);
+  return base;
+}
+
 function pushValidationArguments(updates, head) {
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
   const releaseTag = typeof version === 'string' && !version.includes('-preview.') ? `refs/tags/v${version}` : null;
@@ -198,7 +257,10 @@ function pushValidationArguments(updates, head) {
 
   const args = ['run', 'ci:verify', '--', '--pre-push'];
   const main = updates.find((line) => line.split(' ')[2] === 'refs/heads/main');
-  if (!main) return args;
+  if (!main) {
+    const base = releasePrBase(updates, head, version);
+    return base ? [...args, '--base', base] : args;
+  }
   const previous = main.split(' ')[3];
   const range = git(['merge-base', '--is-ancestor', previous, head], { allowFailure: true }) === null;
   return range ? [...args, '--full'] : [...args, '--base', previous];

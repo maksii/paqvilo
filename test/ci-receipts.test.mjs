@@ -114,6 +114,22 @@ function receiptFixtureIdentity({ directory, env }, git) {
   };
 }
 
+test('a scoped CodeQL pass covers the same push, never the reverse or another range or repeat plan', async () => {
+  const { matchingVerification } = await import('../scripts/ci.mjs');
+  const identity = { tree: 'source' };
+  const push = { lense: true, comparisonBase: 'base', localCodeql: false, repeat: 2, changedDigest: 'tests' };
+  const explicit = { ...push, localCodeql: true };
+  const receipt = { identity, scope: explicit };
+  assert.equal(matchingVerification(receipt, identity, push), true);
+  const pushed = { ...push, changedDigest: null };
+  assert.equal(matchingVerification(receipt, identity, pushed), true);
+  assert.equal(matchingVerification({ identity, scope: pushed }, identity, push), false);
+  assert.equal(matchingVerification({ identity, scope: push }, identity, explicit), false);
+  for (const change of [{ comparisonBase: 'other' }, { repeat: 3 }, { changedDigest: 'more' }, { sdk: true }])
+    assert.equal(matchingVerification(receipt, identity, { ...push, ...change }), false);
+  assert.equal(matchingVerification(receipt, { tree: 'other' }, push), false);
+});
+
 test('a redirected receipt directory is rejected before even invalid verification can delete its receipt', async (t) => {
   const { directory, env } = ciFixture(t),
     outside = tempDirSync('paq-external-receipt-');
@@ -266,6 +282,10 @@ test(
     );
     write('scripts/sdk-preparation.mjs', 'export function requireSdkFixtures() {}');
     write(
+      'scripts/check-test-tags.mjs',
+      'import assert from "node:assert/strict"; assert.deepEqual(process.argv.slice(2), ["--base", "HEAD"]); console.log("checked new range");',
+    );
+    write(
       'scripts/codeql.mjs',
       'import fs from "node:fs"; fs.writeFileSync(".paqvilo/fresh-full-step", "executed"); console.error("Invented fresh full-gate failure"); process.exitCode = 42;',
     );
@@ -297,6 +317,7 @@ test(
     const cached = await ci('verify', '--base', 'HEAD', '--prepared');
     assert.equal(cached.status, 0, cached.error?.message ?? cached.stdout + cached.stderr);
     assert.match(cached.stdout, /reused full deterministic validation/);
+    assert.match(cached.stdout, /checked new range/);
     assert.equal(fs.existsSync(path.join(directory, '.paqvilo/fresh-full-step')), false);
     assert.equal(fs.existsSync(receipt), true, 'the same identity qualifies for scoped reuse');
     const result = await ci('verify', '--full', '--prepared');

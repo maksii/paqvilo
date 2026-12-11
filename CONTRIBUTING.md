@@ -86,6 +86,21 @@ verifies them. When `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent to `api.gith
 
 ## Local validation
 
+**Feature PRs into a release branch.** Set GitHub CLI's PR base once per topic branch. For example, on a branch
+created from `1.0.0`, run these commands before the first push. Replace `my-topic` with your current branch name.
+
+```sh
+git fetch origin 1.0.0
+git config --local branch.my-topic.gh-merge-base 1.0.0
+```
+
+This also sets the default base for `gh pr create`. Update the setting if you retarget the PR. A single push of the
+current topic to the same branch name compares the entire PR with the merge base of `origin/1.0.0`. The hook prints
+the selected commit. The target must match the package version and have a unique merge base different from HEAD.
+Otherwise the usual `origin/main` comparison applies. Pushing the release line itself still checks it against main.
+For explicit local verification use `npm run ci:verify -- --base origin/1.0.0`. A push already runs its own scoped
+checks, so a separate verification command is optional for tooling changes.
+
 `ci:verify` selects suites with the same classifier as GitHub (`.github/scripts/change-scope.mjs`). Shared configuration,
 runtime dependencies, build and unknown paths select every suite. Isolated Lense overlay changes select Lense and
 standalone Dataverse SDK fixture changes select Mirage and the SDK gates. When Git shows that only the root package
@@ -102,8 +117,16 @@ By default one step runs per four CPUs and per 4 GiB of memory. Set `git config 
 `PAQ_CI_JOBS=<n>`; `1` gives serial streamed output. Each step logs to `.paqvilo/ci/runs/<run>/logs/<step>.log`, and a
 failed step's log tail is printed. Hosted CI runs one step at a time.
 
+The commit hook runs up to two independent quality checks together. One job, custom quality commands or additional
+npm lifecycle hooks keep the serial chain. Local Lense and Mirage browser lanes run two test files at once. With at
+least four CPUs and 8 GiB of free memory per lane they can run two fixture processes per file. An inherited
+`PAQ_TEST_PROCESS_SLOTS` limit still caps them.
+
 **Receipts.** A successful run writes a receipt for the source tree, toolchain and platform. A later scoped pre-push of
-the same clean tree can reuse it. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
+the same clean tree can reuse it. A scoped receipt also matches the comparison commit, suites, repeat count and
+tests selected for repeats. An explicit scoped run with local CodeQL covers the equivalent push. A push alone
+cannot qualify an explicit CodeQL run. Reusing a full pass for a different range reruns test kinds and applicable
+Sonar rules. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
 starting any validation revokes the previous receipt, so a failed rerun never leaves a qualifying pass. A `--full` run
 can qualify a fully staged tree before you split it into commits: worktree files must match the index and no non-ignored
 file may be untracked; the final clean `HEAD` tree must then match the receipt. A local pass qualifies that tree on that
