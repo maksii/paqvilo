@@ -154,7 +154,7 @@
       const style = document.createElement('link');
       style.rel = 'stylesheet';
       style.href = `${origin}/__sim-static/jqueryui-dialog-compat.css`;
-      style.setAttribute('data-paqvilo-dialog-style', '');
+      style.dataset.paqviloDialogStyle = '';
       style.setAttribute('blocking', 'render');
       document.head.prepend(style);
     }
