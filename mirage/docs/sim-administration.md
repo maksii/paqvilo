@@ -324,6 +324,12 @@ and profile, `aud` and `appid` (both empty without a client ID), and the observe
 `lp_sdes` claims. `scp` uses `observed.portalId` when known and the exported website ID for a
 local-only site. The public key endpoint returns the PEM-encoded RSA public key.
 
+Parameter names, registered client matching and the `token` response type are case-insensitive. Form values take
+precedence over query values. The first occurrence in each source wins when a key repeats. The token preserves the
+supplied client ID's case. Power Pages sends Unicode state as UTF-8 bytes in the HTTP response header and browsers
+trim leading and trailing spaces and tabs from the value. Use URL-safe ASCII for a state that can be compared directly
+with the browser's header value.
+
 A refusal is 400
 with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts, checked in this order:
 
@@ -339,12 +345,18 @@ with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts,
 A missing `client_id` or `response_type` passes. The hosted site used for the refusal observations answered
 every request that passed these checks with `PortalSTS0018` ("The Implicit Grant certificate was not found. …"). That
 includes a `state` with control characters or spaces. Mirage signs with its key instead, except for a `state` with a
-control character, which cannot be returned as the `state` header and is refused with `PortalSTS0018`. A `state` with
-spaces is returned. A body over 64 KiB is refused with 413 `PortalSTS0003`. Refusals send `Cache-Control: no-cache,
+control character, which is refused with `PortalSTS0018`. A body over 64 KiB is refused with 413 `PortalSTS0003`.
+Refusals send `Cache-Control: no-cache,
 no-store, must-revalidate`, and `Timestamp` is written as `11/27/2026 5:59:29 AM` (UTC). `GET /_services/auth/token`
 answers 404 without a body, and `/_services/auth/authorize` is the site's 404 page. Anonymous, a POST is redirected to
 sign-in. An `X-Requested-With: XMLHttpRequest` call gets 200 without a body and `X-Responded-JSON:
 {"status":401,"headers":{"location":"…"}}` with `/` written as `\/`.
+
+Implicit grant errors use the active website language from the `ContextLanguageCode` cookie. When that cookie is
+absent, the endpoint uses the site default. In paired captures on an English and German site, the cookie took
+precedence over the contact's preference, the page's language and `Accept-Language`. Mirage reproduces the five
+captured German validation messages and the German UTC timestamp format (`11.12.2026 10:05:24`). Uncaptured
+messages use the English text. The demo translates its user-facing guidance separately through the page language.
 
 Without a configured key, each Mirage runtime signs with its own generated key pair. On the platform, an uploaded custom
 certificate signs when `CustomCertificates/ImplicitGrantflow` names its thumbprint. To get stable tokens locally, list

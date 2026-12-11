@@ -123,7 +123,10 @@ while a push validates: a changed tree fails the run.
   bundle pinned by the workflow's `codeql-action`, downloaded once (digest-verified) into the main checkout's
   `.paqvilo/tools/`. It needs the GitHub CLI signed in. Results are matched by fingerprint against alerts dismissed on
   `main` and open PRs; any other result fails, as `Security gate` would. Runs are kept under
-  `.paqvilo/ci/codeql-runs/<run>/`. It runs alone before the other steps because it uses every CPU.
+  `.paqvilo/ci/codeql-runs/<run>/`. It runs alone before the other steps. For a machine with enough available RAM,
+  set `PAQ_CODEQL_THREADS` and `PAQ_CODEQL_RAM_MIB` to tune the local scan. Threads default to `0` for all available
+  cores. A negative value leaves that many cores unused. RAM defaults to the CodeQL CLI's automatic limit.
+  The run report records both values. These settings preserve the language and query suites.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
   the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the

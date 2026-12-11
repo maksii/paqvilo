@@ -3,17 +3,25 @@ import { ConfigurationError, configuration, portalOrigin } from './config.mjs';
 import { DependencyError, dataversePermissions, portalVerifier, readText } from './services.mjs';
 
 const ACTION = 'open-guide';
-const GUIDE = {
-  title: 'Secure access guide',
-  text: 'Your contact is active and has permission to open this guide.',
+const ACTION_BUDGET_MS = 14_000;
+const GUIDES = {
+  'en-US': {
+    title: 'Secure access guide',
+    text: 'Your contact is active and has permission to open this guide.',
+  },
+  'de-DE': {
+    title: 'Leitfaden für den sicheren Zugriff',
+    text: 'Ihr Kontakt ist aktiv und darf diesen Leitfaden öffnen.',
+  },
 };
 
-async function requestNonce(request) {
+async function actionRequest(request) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return null;
   try {
     const body = JSON.parse(await readText(request.body, 4096));
     if (body?.action === ACTION && typeof body.nonce === 'string' && /^[\w-]{20}$/.test(body.nonce)) {
-      return body.nonce;
+      const locale = typeof body.locale === 'string' && Object.hasOwn(GUIDES, body.locale) ? body.locale : 'en-US';
+      return { nonce: body.nonce, locale };
     }
   } catch {
     // An unreadable or oversized request is invalid.
@@ -24,10 +32,15 @@ async function requestNonce(request) {
 export function createContactAction(env = process.env, fetcher = fetch) {
   let services;
   return async (request, context) => {
+    const startedAt = performance.now();
     const correlationId = randomUUID();
     const headers = { 'Cache-Control': 'no-store', Vary: 'Origin' };
     const reply = (status, code, body = { code }, detail = {}) => {
-      context.log(JSON.stringify({ event: 'contact_action', status, code, correlationId, ...detail }));
+      headers['X-Correlation-Id'] = correlationId;
+      if (headers['Access-Control-Allow-Origin'])
+        headers['Access-Control-Expose-Headers'] = 'X-Correlation-Id, Retry-After';
+      const durationMs = Math.round(performance.now() - startedAt);
+      context.log(JSON.stringify({ event: 'contact_action', status, code, correlationId, durationMs, ...detail }));
       return { status, headers, jsonBody: { ...body, correlationId } };
     };
     const origin = request.headers.get('origin');
@@ -47,33 +60,39 @@ export function createContactAction(env = process.env, fetcher = fetch) {
         headers.Allow = 'POST, OPTIONS';
         return reply(405, 'method_not_allowed');
       }
-      if (!services) {
-        const config = configuration(env, portal);
-        services = { verify: portalVerifier(config, fetcher), canOpen: dataversePermissions(config, fetcher) };
-      }
       const authorization = request.headers.get('authorization');
       const bearer = authorization?.length < 16 * 1024 && /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/i.exec(authorization);
       if (!bearer) {
         headers['WWW-Authenticate'] = 'Bearer';
         return reply(401, 'invalid_token');
       }
-      const nonce = await requestNonce(request);
-      if (!nonce) return reply(400, 'invalid_request');
-      const contact = await services.verify(bearer[1], nonce);
+      const action = await actionRequest(request);
+      if (!action) return reply(400, 'invalid_request');
+      if (!services) {
+        const config = configuration(env, portal);
+        services = { verify: portalVerifier(config, fetcher), canOpen: dataversePermissions(config, fetcher) };
+      }
+      const contact = await services.verify(bearer[1], action.nonce);
       if (!contact) {
         headers['WWW-Authenticate'] = 'Bearer error="invalid_token"';
         return reply(401, 'invalid_token');
       }
-      if (!(await services.canOpen(contact))) return reply(403, 'denied', { action: ACTION, decision: 'denied' });
-      return reply(200, 'allowed', { action: ACTION, decision: 'allowed', guide: GUIDE });
+      if (!(await services.canOpen(contact, startedAt + ACTION_BUDGET_MS))) {
+        return reply(403, 'denied', { action: ACTION, decision: 'denied' });
+      }
+      headers['Content-Language'] = action.locale;
+      return reply(200, 'allowed', { action: ACTION, decision: 'allowed', guide: GUIDES[action.locale] });
     } catch (error) {
       if (error instanceof ConfigurationError) {
         return reply(503, 'configuration_error', undefined, { setting: error.setting });
       }
       if (error instanceof DependencyError) {
+        if (error.details.retryAfter) headers['Retry-After'] = error.details.retryAfter;
         return reply(502, 'dependency_unavailable', undefined, {
           service: error.service,
           upstreamStatus: error.status,
+          failure: error.failure,
+          ...error.details,
         });
       }
       return reply(500, 'internal_error');

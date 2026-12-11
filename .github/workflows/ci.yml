@@ -168,6 +168,7 @@ jobs:
         run: |-
           npm audit signatures
           npm audit signatures --prefix mirage
+          npm audit signatures --prefix examples/implicit-grant/functions
   test:
     needs: changes
     if: needs.changes.outputs.runtime == 'true'

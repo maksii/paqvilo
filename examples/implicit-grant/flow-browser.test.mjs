@@ -1,6 +1,8 @@
 // @test-kind contract+security: a browser uses the real Azure Functions host and Mirage's Dataverse listener to authorize a synthetic portal contact.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,27 +13,123 @@ import { sampleRoot, startLocal } from './run-local.mjs';
 
 const TOKEN_PATH = '/_services/auth/token';
 const CONTACT = '/api/data/v9.2/contacts(';
+const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const REFERENCE = '00000000-0000-4000-8000-000000000001';
 const outcomes = [
   { persona: 'allowed', status: 200, decision: 'allowed' },
   { persona: 'denied', status: 403, decision: 'denied' },
+  { persona: 'allowed', status: 200, decision: 'allowed', path: '/de-DE/' },
 ];
 
 async function requestGuide(page, demo, expected) {
   const response = page.waitForResponse((res) => res.request().method() === 'POST' && res.url() === demo.endpoint, {
     timeout: 30_000,
   });
-  await page.getByTestId('contact-action').click();
+  await page.getByTestId('contact-action').press('Enter');
   const invocation = await response;
+  const headers = await invocation.request().allHeaders();
+  assert.ok(headers.authorization?.startsWith('Bearer '), 'only the Authorization header carries the token');
+  assert.ok(!headers.cookie && !new URL(invocation.url()).search, 'the Function gets neither cookies nor query values');
   assert.equal(invocation.status(), expected.status);
   const result = await invocation.json();
   assert.equal(result.decision, expected.decision);
+  const correlationId =
+    typeof result.correlationId === 'string' && UUID.test(result.correlationId) ? result.correlationId : null;
+  assert.ok(correlationId, 'the Function returns an opaque request UUID');
   await page
     .getByTestId('action-status')
     .and(page.locator(`[data-state=${expected.decision}]`))
     .waitFor();
   assert.equal(await page.getByTestId('contact-guide').isVisible(), expected.status === 200);
-  assert.match(await page.getByTestId('action-reference').innerText(), new RegExp(result.correlationId));
-  return { status: invocation.status(), correlationId: result.correlationId };
+  assert.equal(await page.getByTestId('action-reference').locator('code').innerText(), correlationId);
+  assert.ok(
+    await page.evaluate(() =>
+      [document.body.textContent, JSON.stringify(localStorage), JSON.stringify(sessionStorage)].every(
+        (value) => !/[\w-]{20,}\.[\w-]{20,}\.[\w-]{20,}/.test(value),
+      ),
+    ),
+    'the page and browser storage contain no JWT',
+  );
+  return { status: expected.status, correlationId };
+}
+
+async function proveCsp(page, owner) {
+  let arrived = false;
+  const outside = createServer((_request, response) => {
+    arrived = true;
+    response.end();
+  });
+  outside.listen(0, '127.0.0.1');
+  owner.add(() => new Promise((resolve, reject) => outside.close((error) => (error ? reject(error) : resolve()))));
+  await once(outside, 'listening');
+  const origin = `http://127.0.0.1:${outside.address().port}`;
+  const blocked = await page.evaluate(
+    (origin) =>
+      new Promise((resolve) => {
+        const result = (event) => {
+          if (event.effectiveDirective !== 'connect-src' || !event.blockedURI.startsWith(origin)) return;
+          clearTimeout(timeout);
+          document.removeEventListener('securitypolicyviolation', result);
+          resolve(true);
+        };
+        const timeout = setTimeout(() => {
+          document.removeEventListener('securitypolicyviolation', result);
+          resolve(false);
+        }, 2000);
+        document.addEventListener('securitypolicyviolation', result);
+        fetch(origin + '/probe', { method: 'POST', mode: 'no-cors' }).catch(() => {});
+      }),
+    origin,
+  );
+  assert.equal(blocked, true, 'the browser reports connect-src blocking an undeclared loopback origin');
+  assert.equal(arrived, false, 'the blocked request never reached the undeclared service');
+}
+
+async function previewFailure(page, demo) {
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const interrupt = async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    started.resolve();
+    await gate.promise;
+    return route.fulfill({
+      status: 502,
+      headers: {
+        'Access-Control-Allow-Origin': demo.simulator.url,
+        'Access-Control-Expose-Headers': 'Retry-After, X-Correlation-Id',
+        'Retry-After': '30',
+        'X-Correlation-Id': REFERENCE,
+      },
+      json: { code: 'dependency_unavailable' },
+    });
+  };
+  await page.route(demo.endpoint, interrupt);
+  const button = page.getByTestId('contact-action');
+  let functionRequests = 0;
+  const observe = (request) => {
+    if (request.url() === demo.endpoint && request.method() === 'POST') functionRequests++;
+  };
+  page.on('request', observe);
+  try {
+    await button.press('Enter');
+    await started.promise;
+    assert.equal(await button.getAttribute('aria-disabled'), 'true');
+    assert.ok(await button.evaluate((element) => element === document.activeElement));
+    await page.keyboard.press('Enter');
+  } finally {
+    gate.resolve();
+  }
+  const status = page.getByTestId('action-status');
+  await status.and(page.locator('[data-state="service-unavailable"]')).waitFor();
+  await page.unroute(demo.endpoint, interrupt);
+  page.off('request', observe);
+  assert.equal(functionRequests, 1);
+  assert.equal(await button.getAttribute('aria-disabled'), null);
+  assert.ok(await button.evaluate((element) => element === document.activeElement));
+  assert.match(await status.ariaSnapshot(), /status:.*30 seconds/);
+  assert.equal(await page.getByTestId('contact-guide').isVisible(), false);
+  assert.equal((await page.getByTestId('contact-guide').textContent()).trim(), '');
+  assert.match(await page.getByTestId('action-reference').innerText(), new RegExp(REFERENCE));
 }
 
 test('a Power Pages browser session reaches Azure Functions and enforces live Mirage Dataverse permissions', async (t) => {
@@ -52,13 +150,20 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
   await anonymous.goto(demo.simulator.url);
   assert.equal(await anonymous.getByTestId('contact-action').isVisible(), false);
   assert.equal(await anonymous.locator('[data-contact-sign-in]').isVisible(), true);
+  await proveCsp(anonymous, owner);
   await anonymous.close();
 
   const report = [];
   for (const viewer of outcomes) {
-    const page = await browser.newPage({ viewport: { width: 1260, height: 850 } });
+    const context = await browser.newContext({
+      viewport: { width: 1260, height: 850 },
+      permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    const page = await context.newPage();
     try {
-      await page.goto(demo.simulator.url);
+      await page.goto(demo.simulator.url + (viewer.path ?? '/'));
+      const language = viewer.path ? 'de-DE' : 'en-US';
+      assert.equal(await page.locator('[data-contact-demo]').getAttribute('lang'), language);
       await page.locator('[data-contact-sign-in]').click();
       await page.locator(`button[name=personaKey][value=${viewer.persona}]`).click();
       const status = page.getByTestId('action-status');
@@ -70,16 +175,34 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
       const [token, invocation] = await Promise.all([tokenResponse, requestGuide(page, demo, viewer)]);
       assert.equal(token.status(), 200);
       assert.equal(token.headers().state, new URL(token.url()).searchParams.get('state'));
-      await page.screenshot({ path: path.join(output, `${viewer.decision}.png`) });
+      assert.equal(token.headers().expires_in, '120');
+      await page.screenshot({ path: path.join(output, `${viewer.decision}-${language}.png`) });
       report.push({
         scenario: viewer.decision,
-        portal: { status: token.status(), stateMatched: true, expiresIn: token.headers().expires_in },
+        language,
+        portal: { status: 200, stateMatched: true, expiresIn: 120 },
         function: invocation,
       });
-      if (viewer.status === 200) {
-        await page.setViewportSize({ width: 390, height: 850 });
+      if (viewer.path) {
+        assert.match(await status.ariaSnapshot(), /status: Zugriff gewährt/);
+        assert.equal(
+          await page.getByTestId('contact-guide').getByRole('heading').innerText(),
+          'Leitfaden für den sicheren Zugriff',
+        );
+      }
+      if (viewer.status === 200 && !viewer.path) {
+        await page.setViewportSize({ width: 320, height: 850 });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        const copy = page.getByRole('button', { name: 'Copy reference' });
+        assert.ok((await copy.boundingBox())?.height >= 44);
+        await copy.press('Enter');
+        await page.getByRole('status').filter({ hasText: 'Request reference copied.' }).waitFor();
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), invocation.correlationId);
         await page.screenshot({ path: path.join(output, 'allowed-mobile.png'), fullPage: true });
+        await previewFailure(page, demo);
+        await page.screenshot({ path: path.join(output, 'retry-mobile.png'), fullPage: true });
+        const recovered = await requestGuide(page, demo, viewer);
+        report.push({ scenario: 'recovered', function: recovered });
         await demo.simulator.store.update(
           'contact',
           'c1410000-0000-4000-8000-000000000001',
@@ -88,9 +211,31 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
         );
         const revoked = await requestGuide(page, demo, { status: 403, decision: 'denied' });
         report.push({ scenario: 'permission_revoked', function: revoked });
+        await demo.simulator.store.update(
+          'contact',
+          'c1410000-0000-4000-8000-000000000001',
+          { pqdemo_allowaction: true },
+          { admin: true },
+        );
+        await page.getByRole('link', { name: 'Sign out' }).click();
+        await page.goto(demo.simulator.url);
+        assert.equal(await page.getByTestId('contact-action').isVisible(), false);
+        const requiresLogin = await page.evaluate(async (tokenPath) => {
+          const response = await fetch(tokenPath, {
+            method: 'POST',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            redirect: 'manual',
+          });
+          return (
+            response.type === 'opaqueredirect' ||
+            response.status === 401 ||
+            JSON.parse(response.headers.get('X-Responded-JSON'))?.status === 401
+          );
+        }, TOKEN_PATH);
+        assert.equal(requiresLogin, true);
       }
     } finally {
-      await page.close();
+      await context.close();
     }
   }
 
@@ -112,10 +257,12 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
     'Dataverse issued a client_credentials access token',
   );
   const contacts = requests.filter((row) => row.method === 'GET' && row.path.startsWith(CONTACT));
-  assert.equal(contacts.length, 3);
+  assert.equal(contacts.length, 5);
   assert.ok(contacts.every((row) => row.status === 200 && row.appId === appId));
   assert.equal(contacts[0].path, contacts[1].path);
-  assert.notEqual(contacts[0].path, contacts[2].path);
+  assert.equal(contacts[0].path, contacts[2].path);
+  assert.notEqual(contacts[0].path, contacts[3].path);
+  assert.equal(contacts[0].path, contacts[4].path);
 
   // Persist the decisions and individual request joins, never the token, nonce, session or application secret.
   const events = chunks
@@ -125,17 +272,26 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
       const match = line.match(/\{"event":"contact_action".*\}/);
       return match ? [JSON.parse(match[0])] : [];
     });
-  for (const item of report) {
-    const event = events.find((row) => row.correlationId === item.function.correlationId);
-    assert.equal(event?.status, item.function.status);
-    assert.equal(event?.code, item.function.status === 200 ? 'allowed' : 'denied');
-  }
+  const functionEvents = report.map(({ function: { status, correlationId } }) => {
+    const event = events.find((row) => row.correlationId === correlationId);
+    const code = status === 200 ? 'allowed' : 'denied';
+    assert.equal(event?.status, status);
+    assert.equal(event?.code, code);
+    return { event: 'contact_action', correlationId, status, code };
+  });
   const evidence = {
     runtime: 'Azure Functions Core Tools + Mirage',
     results: report,
-    security: { anonymousSignInRequired: true, foreignPreflight: foreign.status, missingBearer: missing.status },
-    dataverse: { applicationToken: true, contactReads: contacts.map(({ status, method }) => ({ status, method })) },
-    functionEvents: events,
+    ux: { locales: ['en-US', 'de-DE'], keyboard: true, retryRecovery: true, copyReference: true, viewport: 320 },
+    security: {
+      anonymousSignInRequired: true,
+      foreignPreflight: 403,
+      missingBearer: 401,
+      cspBlockedUndeclaredService: true,
+      noJwtInPageOrStorage: true,
+    },
+    dataverse: { applicationToken: true, contactReads: contacts.map(() => ({ status: 200, method: 'GET' })) },
+    functionEvents,
   };
   await writeFile(path.join(output, 'result.json'), JSON.stringify(evidence, null, 2) + '\n');
   t.diagnostic(`Evidence: ${output}`);

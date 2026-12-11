@@ -4,7 +4,7 @@ This demo signs a visitor into Power Pages, requests a portal ID token, and call
 
 ## Run on localhost
 
-Use the Node version in the toolkit checkout's `.node-version` for Mirage, and install [Azure Functions Core Tools v4](https://learn.microsoft.com/en-us/azure/azure-functions/functions-run-local). The Function uses the [Azure Functions Node.js v4 programming model](https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-node). On Windows, point `IMPLICIT_GRANT_FUNCTIONS_NODE` to a supported Node 22 or 24 executable if Mirage's Node version is first on PATH. If `func` is unavailable to child processes, set `IMPLICIT_GRANT_FUNC` to the Core Tools executable (`func.exe` on Windows).
+Use the Node version in the toolkit checkout's `.node-version` for Mirage. Install Azure Functions Core Tools v4 and make Node.js 22 or 24 available for the Function worker. When your shell's `node` runs Mirage's newer version, set `IMPLICIT_GRANT_FUNCTIONS_NODE` to the Function's Node executable. The launcher finds MSI and npm installations on the Windows PATH. Use `IMPLICIT_GRANT_FUNC` to select a particular Core Tools executable. [Azure Functions Core Tools](https://learn.microsoft.com/en-us/azure/azure-functions/functions-run-local) · [Supported Node.js versions](https://learn.microsoft.com/en-us/azure/azure-functions/functions-versions)
 
 From a prepared Paqvilo checkout, run:
 
@@ -13,9 +13,11 @@ npm --prefix examples/implicit-grant/functions ci
 node examples/implicit-grant/run-local.mjs
 ```
 
+To check the installed tools and all three ports without starting the demo, run `node examples/implicit-grant/run-local.mjs --check`. Startup performs the same checks and waits for the Function to accept the portal's origin and reject an anonymous invocation before displaying the URLs.
+
 Open [the demo portal](http://127.0.0.1:8788). Choose **Sign in**, pick **Avery Grant** and select **Open guide**. Sign out and repeat with **Morgan Vale** to see the denial. Both decisions show a request reference. Search for that reference in the Core Tools terminal logs. The terminal also prints the local Function and Dataverse URLs.
 
-The launcher starts its own Core Tools host on port 7071 and Mirage with its native Dataverse service on ports 8788 and 8789. It generates a local application secret in memory, passes it to both sides, and stops its processes on Ctrl+C. Set a stable `IMPLICIT_GRANT_DATAVERSE_SECRET` before launching if you want changes to persist across runs under the example's ignored `.paqvilo/local` directory. To change outcomes, open the simulator's data editor, set the contact's **Can open the secure guide** field, then request the guide again. A fresh permission lookup runs on each action.
+The launcher starts Core Tools on port 7071, Mirage on port 8788, and Mirage's native Dataverse service on port 8789. It passes an in-memory local application secret to both sides and stops the owned processes on Ctrl+C. Set a stable `IMPLICIT_GRANT_DATAVERSE_SECRET` before launching if you want changes to persist under the example's ignored `.paqvilo/local` directory. To change outcomes, open the simulator's data editor, set the contact's **Can open the secure guide** field, then request the guide again. The Function checks the current permission on each request.
 
 ### Configure your portal and Function
 
@@ -54,6 +56,31 @@ Verify the application user's effective Contact **Read** depth after assigning t
 also required user-level **Read** on System Job (`prvReadAsyncOperation`) for the Contact retrieval pipeline. Add that
 privilege if Dataverse reports it missing for your application user.
 
+### Find hosted request references in Azure
+
+Connect the Function app to workspace-based Application Insights with `APPLICATIONINSIGHTS_CONNECTION_STRING`.
+For the system-assigned identity, grant **Monitoring Metrics Publisher** on that Application Insights resource and
+set `APPLICATIONINSIGHTS_AUTHENTICATION_STRING=Authorization=AAD`. Disable local authentication on Application Insights.
+Use a dedicated workspace and set its retention and daily ingestion cap to fit your demo. The sample disables automated
+dependency collection because Dataverse record URLs can identify contacts. [Configure Azure Functions monitoring](https://learn.microsoft.com/en-us/azure/azure-functions/configure-monitoring)
+
+Copy the request reference from the demo. In the linked Log Analytics workspace, open **Logs** and run this query
+with that reference to find the Function decision and elapsed time. For a dependency failure, read the service,
+upstream status and upstream request ID alongside the reference.
+
+```kusto
+let requestReference = "<request reference>";
+AppTraces
+| where TimeGenerated > ago(1h)
+| where Message contains '"contact_action"'
+| extend Event = parse_json(Message)
+| where tostring(Event.correlationId) == requestReference
+| project TimeGenerated, Status = toint(Event.status), Code = tostring(Event.code),
+          DurationMs = todouble(Event.durationMs), Service = tostring(Event.service),
+          UpstreamStatus = toint(Event.upstreamStatus), UpstreamRequestId = tostring(Event.upstreamRequestId)
+| order by TimeGenerated desc
+```
+
 ### Authorization and diagnostics
 
 The browser generates independent state and nonce values per request. It compares the returned state and sends the token and nonce to the configured Function without cookies. The Function verifies the RS256 signature, expected issuer, audience, application ID, validity period, signed nonce and contact subject before looking up permissions. The token authorizes only the call to this consumer. Dataverse receives a separate application access token. The demo action has no side effects. For writes, use an idempotency key to prevent duplicate submissions and a server-issued, single-use challenge bound to the action to prevent replay. The browser nonce is a request binding and can be repeated with the same bearer while it is valid.
@@ -68,15 +95,21 @@ The browser generates independent state and nonce values per request. It compare
 | 403 access denied                  | Check the contact is active and the guide access field is true.                                                              |
 | Function dependency error          | Look up the request reference in the Function logs, then check the key endpoint, application user and Dataverse permissions. |
 
-The Function logs the decision, status and request reference. Dependency failures also identify the failed service and upstream status when available. The log excludes the bearer, application secret, nonce and contact identity.
+The Function returns the same request reference in its JSON response and `X-Correlation-Id` header. Its structured log
+records the decision, status, reference and duration. Dependency failures identify the failed service and include
+validated upstream error codes and request identifiers when available. The log excludes the bearer, application secret,
+nonce and contact identity. When Dataverse rejects a cached application grant, the Function refreshes it once and
+retries the read within the same request budget.
 
 ### Verify
 
 ```sh
-npm --prefix examples/implicit-grant/functions test
+npm run test:implicit-grant
 node --test --import ./test/browser-bootstrap.mjs --test-timeout=120000 examples/implicit-grant/flow-browser.test.mjs
 ```
 
-The browser test starts Core Tools and Mirage, signs in as both demo contacts, verifies the portal and Function responses, and checks which application identity read Dataverse. It writes screenshots and a sanitized result under the example's ignored `.paqvilo/evidence` directory. The Function tests cover rejection and dependency failures independently of the interactive demo.
+The examples CI lane runs the launcher and Function tests. The browser test starts Core Tools and Mirage, signs in as
+both demo contacts, verifies the portal and Function responses, and checks which application identity read Dataverse.
+It writes screenshots and a sanitized result under the example's ignored `.paqvilo/evidence` directory.
 
 The portal endpoint follows the [Microsoft Token Endpoint sample](https://github.com/microsoft/PowerApps-Samples/blob/master/portals/TokenEndpoint.js). The Function follows the issuer, audience and public-key verification contract from the [Microsoft external Web API sample](https://github.com/microsoft/PowerApps-Samples/tree/master/portals/ExternalWebApiConsumingPortalOAuthTokenSample), and uses the Dataverse contact ID as the permission lookup key.

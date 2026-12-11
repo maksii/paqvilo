@@ -331,6 +331,7 @@ export async function prepareLane(
     'mirage/test-sdk/dynamics-web-api',
     'mirage/test-sdk/cert-auth',
     'examples/company-operations',
+    'examples/implicit-grant/functions',
   ])
     resetLinkedDependencyDirectory(path.join(root, project));
   npm(['ci', '--ignore-scripts', '--no-audit', '--no-fund']);
@@ -369,6 +370,7 @@ export async function prepareLane(
       '--no-fund',
       '--install-links=false',
     ]);
+    npm(['ci', '--prefix', 'examples/implicit-grant/functions', '--ignore-scripts', '--no-audit', '--no-fund']);
     if (process.platform === 'win32' && ['examples', 'all'].includes(suite)) {
       execute('dotnet', [
         'restore',
@@ -452,8 +454,8 @@ export function prepareHostedApt({
   run('/usr/bin/apt-config', ['dump', 'Acquire::Retries', 'Acquire::http::Timeout', 'Acquire::https::Timeout']);
 }
 
-function requireSdkClients() {
-  for (const project of ['mirage/test-sdk/tds', 'mirage/test-sdk/dynamics-web-api', 'mirage/test-sdk/cert-auth']) {
+function requireLockedClients(projects, preparation) {
+  for (const project of projects) {
     const directory = path.join(root, project);
     const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
     const lock = JSON.parse(fs.readFileSync(path.join(directory, 'package-lock.json'), 'utf8'));
@@ -463,13 +465,21 @@ function requireSdkClients() {
         !fs.existsSync(installed) ||
         JSON.parse(fs.readFileSync(installed, 'utf8')).version !== lock.packages?.['node_modules/' + name]?.version
       )
-        throw new Error('Incomplete quality validation: install the locked SDK clients with ci:prepare --quality.');
+        throw new Error(`Incomplete CI validation: install locked dependencies for ${project} with ${preparation}.`);
     }
   }
 }
 
+function requireSdkClients() {
+  requireLockedClients(
+    ['mirage/test-sdk/tds', 'mirage/test-sdk/dynamics-web-api', 'mirage/test-sdk/cert-auth'],
+    'ci:prepare --quality',
+  );
+}
+
 function requireQualityDependencies() {
   requireSdkClients();
+  requireLockedClients(['examples/implicit-grant/functions'], 'ci:prepare --quality');
   for (const project of ['examples/project', 'examples/company-operations']) {
     const dependency = path.join(root, project, 'node_modules/paqvilo');
     if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
@@ -511,6 +521,7 @@ function requireClrFixtureFile({ required = true } = {}) {
 }
 
 function requireExampleFixtures() {
+  requireLockedClients(['examples/implicit-grant/functions'], 'ci:prepare --suite examples');
   for (const project of ['examples/project', 'examples/company-operations']) {
     const dependency = path.join(root, project, 'node_modules/paqvilo');
     if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
@@ -657,6 +668,7 @@ function verifyUnitLane(suite, shard) {
   if (suite === 'examples') {
     npmScript('test:example');
     npmScript('test:company');
+    npmScript('test:implicit-grant');
     if (process.platform === 'win32') verifyExampleDotnetProjects();
   }
 }

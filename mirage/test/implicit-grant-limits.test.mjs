@@ -62,6 +62,26 @@ test('nonce is accepted at 20 characters and refused at 21', async () => {
   });
 });
 
+// @test-kind compatibility: Microsoft Learn specifies the implicit-grant default lifetime and clamps configured seconds to 60–3600.
+test('token lifetime defaults for absent or malformed values and clamps numeric settings', async () => {
+  for (const [setting, expected] of [
+    [undefined, 900],
+    ['abc30', 900],
+    ['0', 60],
+    ['59', 60],
+    ['60', 60],
+    ['1799', 1799],
+    ['3600', 3600],
+    ['3601', 3600],
+  ]) {
+    const reply = await call({}, { 'ImplicitGrantFlow/TokenExpirationTime': setting });
+    assert.equal(reply.status, 200, String(setting));
+    assert.equal(reply.headers.expires_in, String(expected));
+    const { exp, nbf } = jwtPart(reply, 1);
+    assert.equal(exp - nbf, expected);
+  }
+});
+
 test('client_id is accepted at 36 letters, digits and hyphens and refused beyond or with other characters', async () => {
   const id36 = 'a1b2c3d4-0000-4000-8000-00000000abcd';
   const id37 = `${id36}e`;

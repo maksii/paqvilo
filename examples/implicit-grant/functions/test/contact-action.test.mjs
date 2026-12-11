@@ -62,7 +62,7 @@ function fixture({ pemType = 'spki', env = {}, publicKey, grant, contact } = {})
       if (url.href.startsWith(`${DATAVERSE_ORIGIN}/api/data/v9.2/contacts(`)) endpoint = 'contact';
       if (!endpoint) assert.fail(`Unexpected URL ${url}`);
       calls.push({ endpoint, url, options });
-      return responses[endpoint]();
+      return responses[endpoint](options);
     },
   );
   const request = (
@@ -99,6 +99,9 @@ test('a signed contact gets the guide and the native API receives only an applic
   assert.equal(response.status, 200);
   assert.equal(response.headers['Cache-Control'], 'no-store');
   assert.equal(response.headers['Access-Control-Allow-Origin'], PORTAL_ORIGIN);
+  assert.equal(response.headers['Content-Language'], 'en-US');
+  assert.equal(response.headers['X-Correlation-Id'], correlationId);
+  assert.match(response.headers['Access-Control-Expose-Headers'], /\bX-Correlation-Id\b/i);
   assert.equal(response.jsonBody.guide.title, 'Secure access guide');
   assert.equal(response.jsonBody.decision, 'allowed');
   assert.deepEqual(
@@ -116,7 +119,10 @@ test('a signed contact gets the guide and the native API receives only an applic
   assert.equal(contact.url.pathname, `/api/data/v9.2/contacts(${CONTACT})`);
   assert.equal(contact.url.searchParams.get('$select'), 'contactid,statecode,pqdemo_allowaction');
   assert.equal(contact.options.headers.Authorization, `Bearer ${ACCESS_TOKEN}`);
-  assert.deepEqual(logs.map(JSON.parse), [{ event: 'contact_action', status: 200, code: 'allowed', correlationId }]);
+  assert.equal(contact.options.headers['If-None-Match'], 'null');
+  const [{ durationMs, ...event }] = logs.map(JSON.parse);
+  assert.ok(Number.isInteger(durationMs) && durationMs >= 0);
+  assert.deepEqual(event, { event: 'contact_action', status: 200, code: 'allowed', correlationId });
   await request(jwt);
   assert.deepEqual(
     calls.slice(3).map(({ endpoint }) => endpoint),
@@ -172,6 +178,17 @@ test('a pinned public key works without discovery and never falls back to the li
     assert.ok(!logs[0].includes('PRIVATE KEY'));
     assert.deepEqual(calls, []);
   }
+});
+
+test('discovers a rotated signing key and stops accepting tokens from the retired key', async () => {
+  let pem = keys.publicKey.export({ type: 'spki', format: 'pem' });
+  const { request } = fixture({ publicKey: () => new Response(pem) });
+  const retired = await token();
+  const rotated = await token({}, attacker.privateKey);
+  assert.equal((await request(retired)).status, 200);
+  pem = attacker.publicKey.export({ type: 'spki', format: 'pem' });
+  assert.equal((await request(rotated)).status, 200);
+  assert.equal((await request(retired)).status, 401);
 });
 
 test('gets app-only Dataverse tokens using the Azure Functions managed identity endpoint without a client secret', async () => {
@@ -243,6 +260,14 @@ test('rejects tokens outside the issuer, audience, app ID, nonce, validity, or s
   assert.deepEqual(new Set(calls.map(({ endpoint }) => endpoint)), new Set(['publicKey']));
 });
 
+test('malformed JWT and unsupported algorithms do not fetch the portal public key', async () => {
+  const { calls, request } = fixture({ publicKey: () => assert.fail('key endpoint must not be used') });
+  for (const candidate of ['aaa.bbb.ccc', await token({}, keys.privateKey, 'RS384')]) {
+    assert.equal((await request(candidate)).status, 401);
+  }
+  assert.deepEqual(calls, []);
+});
+
 test('only an exact origin can use CORS, and malformed action requests never reach an upstream service', async () => {
   const { calls, request, preflight } = fixture();
   const allowed = await preflight(PORTAL_ORIGIN, 'POST');
@@ -300,12 +325,32 @@ test('reads the current entitlement for every action and denies inactive, missin
   assert.equal(calls.filter(({ endpoint }) => endpoint === 'grant').length, 1);
 });
 
+test('localizes the authorized guide without changing the authorization decision', async () => {
+  const jwt = await token();
+  const { request } = fixture();
+  const payload = { action: 'open-guide', nonce: NONCE, locale: 'de-DE' };
+  const german = await request(jwt, { payload });
+  assert.equal(german.status, 200);
+  assert.equal(german.headers['Content-Language'], 'de-DE');
+  assert.equal(german.jsonBody.guide.title, 'Leitfaden für den sicheren Zugriff');
+  for (const locale of ['en-US', 'unsupported', '__proto__', { key: 'de-DE' }]) {
+    const fallback = await request(jwt, { payload: { ...payload, locale } });
+    assert.equal(fallback.headers['Content-Language'], 'en-US');
+    assert.equal(fallback.jsonBody.guide.title, 'Secure access guide');
+  }
+  const denied = fixture({ contact: () => new Response(null, { status: 404 }) });
+  const result = await denied.request(jwt, { payload });
+  assert.equal(result.status, 403);
+  assert.equal(result.jsonBody.guide, undefined);
+});
+
 test('fails closed on invalid configuration and dependency errors without logging credentials or data', async () => {
   const jwt = await token();
   const badAuthority = fixture({ env: { DATAVERSE_AUTHORITY_ORIGIN: 'http://127.0.0.1:8080' } });
+  assert.equal((await badAuthority.request()).status, 401);
   const configurationError = await badAuthority.request(jwt);
   assert.equal(configurationError.status, 503);
-  assert.equal(JSON.parse(badAuthority.logs[0]).setting, 'DATAVERSE_AUTHORITY_ORIGIN');
+  assert.equal(JSON.parse(badAuthority.logs[1]).setting, 'DATAVERSE_AUTHORITY_ORIGIN');
   assert.deepEqual(badAuthority.calls, []);
 
   const invalidKey = fixture({ publicKey: () => new Response('Unexpected public key') });
@@ -328,5 +373,159 @@ test('fails closed on invalid configuration and dependency errors without loggin
       assert.ok(!sample.logs[0].includes(secret));
       assert.ok(!JSON.stringify(response).includes(secret));
     }
+  }
+});
+
+test('refreshes a rejected cached Dataverse grant once and keeps a new grant failure visible', async () => {
+  const jwt = await token();
+  const replacement = 'new-dataverse-grant';
+  const previous = () => Response.json({ access_token: ACCESS_TOKEN, token_type: 'Bearer', expires_in: 3600 });
+  const refreshed = () => Response.json({ access_token: replacement, token_type: 'Bearer', expires_in: 3600 });
+  const allowed = () => Response.json({ contactid: CONTACT, statecode: 0, pqdemo_allowaction: true });
+  const unauthorized = () => new Response(null, { status: 401 });
+  const grants = [previous, refreshed];
+  const reads = [allowed, unauthorized, allowed, unauthorized, unauthorized];
+  const { calls, request } = fixture({
+    grant: () => (grants.shift() ?? refreshed)(),
+    contact: () => reads.shift()(),
+  });
+  assert.equal((await request(jwt)).status, 200);
+  assert.equal((await request(jwt)).status, 200);
+  assert.deepEqual(
+    calls.filter(({ endpoint }) => endpoint === 'contact').map(({ options }) => options.headers.Authorization),
+    [`Bearer ${ACCESS_TOKEN}`, `Bearer ${ACCESS_TOKEN}`, `Bearer ${replacement}`],
+  );
+  assert.equal((await request(jwt)).status, 502);
+  assert.equal(calls.filter(({ endpoint }) => endpoint === 'grant').length, 3);
+  assert.equal(calls.filter(({ endpoint }) => endpoint === 'contact').length, 5);
+
+  const unavailable = fixture({ contact: unauthorized });
+  assert.equal((await unavailable.request(jwt)).status, 502);
+  assert.equal(unavailable.calls.filter(({ endpoint }) => endpoint === 'grant').length, 1);
+  assert.equal(unavailable.calls.filter(({ endpoint }) => endpoint === 'contact').length, 1);
+});
+
+test('concurrent refusals of the same cached grant share the refreshed grant', { timeout: 5_000 }, async () => {
+  const jwt = await token();
+  const replacement = 'renewed-dataverse-grant';
+  const grantResponse = (access_token) => Response.json({ access_token, token_type: 'Bearer', expires_in: 3600 });
+  const bothStaleReadsReceived = Promise.withResolvers();
+  const releaseRefresh = Promise.withResolvers();
+  const newGrantRequested = Promise.withResolvers();
+  let issued = 0;
+  let staleReads = 0;
+  let revoked = false;
+  const { calls, request } = fixture({
+    grant: async () => {
+      if (++issued === 1) return grantResponse(ACCESS_TOKEN);
+      newGrantRequested.resolve();
+      await releaseRefresh.promise;
+      return grantResponse(replacement);
+    },
+    contact: async ({ headers }) => {
+      if (revoked && headers.Authorization === `Bearer ${ACCESS_TOKEN}`) {
+        if (++staleReads === 2) bothStaleReadsReceived.resolve();
+        await bothStaleReadsReceived.promise;
+        return new Response(null, { status: 401 });
+      }
+      return Response.json({ contactid: CONTACT, statecode: 0, pqdemo_allowaction: true });
+    },
+  });
+  assert.equal((await request(jwt)).status, 200);
+  revoked = true;
+  const concurrentActions = Promise.all([request(jwt), request(jwt)]);
+  await newGrantRequested.promise;
+  releaseRefresh.resolve();
+  assert.deepEqual(
+    (await concurrentActions).map(({ status }) => status),
+    [200, 200],
+  );
+  assert.equal(staleReads, 2);
+  assert.equal(calls.filter(({ endpoint }) => endpoint === 'grant').length, 2);
+});
+
+test('logs only allowlisted Dataverse diagnostics and forwards the retry time for throttled requests', async () => {
+  const upstreamRequestId = 'c4040000-0000-4000-8000-000000000001';
+  const { calls, request, logs } = fixture({
+    contact: () =>
+      Response.json(
+        { error: { code: '0x80040299', message: SECRET, innererror: { message: CONTACT } } },
+        { status: 429, headers: { 'x-ms-service-request-id': upstreamRequestId, 'Retry-After': '17' } },
+      ),
+  });
+  const response = await request(await token());
+  assert.equal(response.status, 502);
+  assert.equal(response.headers['Retry-After'], '17');
+  assert.match(response.headers['Access-Control-Expose-Headers'], /\bRetry-After\b/i);
+  assert.deepEqual(Object.keys(response.jsonBody).sort(), ['code', 'correlationId']);
+  const { durationMs, ...event } = JSON.parse(logs[0]);
+  assert.deepEqual(event, {
+    event: 'contact_action',
+    status: 502,
+    code: 'dependency_unavailable',
+    correlationId: response.jsonBody.correlationId,
+    service: 'dataverse_contact',
+    upstreamStatus: 429,
+    failure: 'http',
+    upstreamCode: '0x80040299',
+    upstreamRequestId,
+    retryAfter: '17',
+  });
+  assert.ok(durationMs >= 0);
+  assert.ok([CONTACT, SECRET].every((value) => !logs[0].includes(value)));
+  assert.equal(calls.filter(({ endpoint }) => endpoint === 'contact').length, 1);
+});
+
+test('bounded error handling drops arbitrary metadata and classifies malformed and interrupted responses', async (t) => {
+  const jwt = await token();
+  const cases = [
+    {
+      response: () =>
+        Response.json(
+          { error: { code: SECRET } },
+          { status: 429, headers: { 'x-ms-service-request-id': SECRET, 'Retry-After': '0.5' } },
+        ),
+      failure: 'http',
+    },
+    { response: () => new Response('x'.repeat(128 * 1024 + 1)), failure: 'invalid_response' },
+    {
+      response: () => {
+        throw new Error(SECRET);
+      },
+      failure: 'network',
+    },
+  ];
+  for (const { response, failure } of cases) {
+    const { logs, request } = fixture({ contact: response });
+    const result = await request(jwt);
+    assert.equal(result.status, 502);
+    assert.equal(result.headers['Retry-After'], undefined);
+    const event = JSON.parse(logs[0]);
+    assert.equal(event.failure, failure);
+    for (const key of ['upstreamCode', 'upstreamRequestId', 'retryAfter']) assert.equal(event[key], undefined);
+    assert.ok(!logs[0].includes(SECRET));
+  }
+
+  const timeout = new DOMException('deadline elapsed', 'TimeoutError');
+  t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort(timeout));
+  const timed = fixture({ contact: ({ signal }) => signal.throwIfAborted() });
+  assert.equal((await timed.request(jwt)).status, 502);
+  assert.equal(JSON.parse(timed.logs[0]).failure, 'timeout');
+});
+
+test('Dataverse credentials must be a well-formed HTTP bearer token', async () => {
+  const jwt = await token();
+  for (const body of [
+    { access_token: 'token\nother', token_type: 'Bearer' },
+    { access_token: ACCESS_TOKEN, token_type: ['Bearer'] },
+  ]) {
+    const { calls, logs, request } = fixture({ grant: () => Response.json(body) });
+    assert.equal((await request(jwt)).status, 502);
+    assert.equal(JSON.parse(logs[0]).service, 'dataverse_token');
+    assert.equal(JSON.parse(logs[0]).failure, 'invalid_response');
+    assert.equal(
+      calls.some(({ endpoint }) => endpoint === 'contact'),
+      false,
+    );
   }
 });

@@ -1,6 +1,8 @@
 import { createPrivateKey, createPublicKey, createSign, generateKeyPairSync, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { parseCookies } from './auth-session.mjs';
 import { normalizeThumbprint } from './implicit-grant-settings.mjs';
+import { CONTEXT_LANGUAGE_COOKIE } from './portal-languages.mjs';
 
 /*
  * OAuth 2.0 implicit grant endpoints of the portal:
@@ -122,21 +124,48 @@ const NO_CACHE = Object.freeze({
   expires: '-1',
 });
 
-// .NET's DateTime.ToString() in en-US for a UTC time: 11/27/2026 5:59:29 AM.
-function dotNetTimestamp(milliseconds) {
+// .NET's general date/time formats for a UTC instant: 11/27/2026 5:59:29 AM and 27.11.2026 05:59:29.
+function dotNetTimestamp(milliseconds, locale) {
   const time = new Date(milliseconds);
   const hours = time.getUTCHours();
   const pad = (value) => String(value).padStart(2, '0');
-  return `${time.getUTCMonth() + 1}/${time.getUTCDate()}/${time.getUTCFullYear()} ${hours % 12 || 12}:${pad(time.getUTCMinutes())}:${pad(time.getUTCSeconds())} ${hours < 12 ? 'AM' : 'PM'}`;
+  const month = time.getUTCMonth() + 1;
+  const day = time.getUTCDate();
+  const year = time.getUTCFullYear();
+  const minutesSeconds = `${pad(time.getUTCMinutes())}:${pad(time.getUTCSeconds())}`;
+  if (locale === 'de-DE') return `${pad(day)}.${pad(month)}.${year} ${pad(hours)}:${minutesSeconds}`;
+  return `${month}/${day}/${year} ${hours % 12 || 12}:${minutesSeconds} ${hours < 12 ? 'AM' : 'PM'}`;
 }
 
-function tokenError(res, status, errorId, message, clock = () => Date.now()) {
+// Captured on the native signed-in endpoint twice with the demo's German website language enabled.
+const GERMAN_ERROR_MESSAGES = Object.freeze({
+  PortalSTS0001:
+    'Die in der Anforderung genannte Client-ID ist keine in diesem Portal registrierte gültige Client-ID. Überprüfen Sie den Parameter, und versuchen Sie es erneut.',
+  PortalSTS0005: 'Die Länge des Statusparameters überschreitet die zulässige Höchstlänge von 20\u00a0Zeichen.',
+  PortalSTS0006: 'Die Länge des Nonce-Parameters überschreitet die zulässige Höchstlänge von 20\u00a0Zeichen.',
+  PortalSTS0007:
+    'Der für den Parameter des Antworttyps angegebene Wert wird nicht unterstützt. Überprüfen Sie den Wert, und versuchen Sie es erneut.',
+  PortalSTS0010:
+    'Die in der Anforderung angegebene Client-ID überschreitet die für Client-IDs zulässige Höchstlänge. Verwenden Sie eine Client-ID mit weniger als 36\u00a0Zeichen.',
+});
+
+function tokenErrorLocale(req, portal) {
+  const requested = parseCookies(req.headers.cookie)[CONTEXT_LANGUAGE_COOKIE]?.toLowerCase();
+  const languages = (portal?.websiteLanguages ?? []).filter(
+    (language) => language.code && language.published !== false,
+  );
+  const selected = languages.find((language) => language.code.toLowerCase() === requested);
+  const code = selected?.code ?? languages.find((language) => language.isDefault)?.code ?? portal?.language?.code;
+  return code?.toLowerCase() === 'de-de' ? 'de-DE' : 'en-US';
+}
+
+function tokenError(res, status, errorId, message, clock, locale) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...NO_CACHE });
   res.end(
     JSON.stringify({
       ErrorId: errorId,
-      ErrorMessage: message,
-      Timestamp: dotNetTimestamp(clock()),
+      ErrorMessage: locale === 'de-DE' ? (GERMAN_ERROR_MESSAGES[errorId] ?? message) : message,
+      Timestamp: dotNetTimestamp(clock(), locale),
       CorrelationId: randomUUID(),
     }),
   );
@@ -190,15 +219,16 @@ function clientRefusal(portal, clientId) {
   if (clientId.length > 36) return ERRORS.clientLength;
   const registered = String(setting(portal, 'ImplicitGrantFlow/RegisteredClientId') ?? '')
     .split(';')
-    .map((value) => value.trim())
+    .map((value) => value.trim().toLowerCase())
     .filter(Boolean);
-  return /^[A-Za-z0-9-]{1,36}$/.test(clientId) && registered.includes(clientId) ? null : ERRORS.client;
+  return /^[A-Za-z0-9-]{1,36}$/.test(clientId) && registered.includes(clientId.toLowerCase()) ? null : ERRORS.client;
 }
 
 // A form body larger than this is refused with 413; the rest of it is read and discarded, never buffered.
 const MAX_FORM_BYTES = 64 * 1024;
-// The state is echoed as a response header, so only tab and printable ASCII can pass.
-const STATE_CHARACTERS = /^[\t\x20-\x7e]*$/;
+// Preserve Unicode state as UTF-8 bytes in the header, as Power Pages does. Keep control characters
+// other than horizontal tab out of the header.
+const STATE_CONTROL = /\p{Cc}/u;
 // Documented maximum lengths of state and nonce, in characters (UTF-16 code units, as .NET counts string length).
 const MAX_STATE_LENGTH = 20;
 const MAX_NONCE_LENGTH = 20;
@@ -213,13 +243,22 @@ async function readForm(req) {
   return size <= MAX_FORM_BYTES ? Buffer.concat(chunks).toString('utf8') : null;
 }
 
-// Returns the query and form values, or null when the form body is over the limit.
+function firstParameters(params) {
+  const values = Object.create(null);
+  for (const [name, value] of params) {
+    const key = name.toLowerCase();
+    if (!Object.hasOwn(values, key)) values[key] = value;
+  }
+  return values;
+}
+
+// Name matching ignores case. Power Pages takes the first occurrence within each source and prefers form to query.
 async function parameters(req, url) {
-  const values = Object.fromEntries(url.searchParams);
+  const values = firstParameters(url.searchParams);
   if (req.method === 'POST' && /application\/x-www-form-urlencoded/i.test(req.headers['content-type'] ?? '')) {
     const body = await readForm(req);
     if (body === null) return null;
-    Object.assign(values, Object.fromEntries(new URLSearchParams(body)));
+    Object.assign(values, firstParameters(new URLSearchParams(body)));
   }
   return values;
 }
@@ -227,36 +266,36 @@ async function parameters(req, url) {
 // Answers a request that cannot be served as given and returns true, or returns false, in the hosted order: state,
 // nonce, client_id, response_type (hosted session F4: a state and a nonce both too long answer the state's error). The
 // body limit is Mirage's own (413 PortalSTS0003).
-function refuseInput(res, portal, params, clock) {
-  if (!params) return tokenError(res, 413, 'PortalSTS0003', 'The request body is too large.', clock);
+function refuseInput(res, portal, params, clock, locale) {
+  if (!params) return tokenError(res, 413, 'PortalSTS0003', 'The request body is too large.', clock, locale);
   const refusal =
     (params.state && params.state.length > MAX_STATE_LENGTH && ERRORS.state) ||
     (params.nonce && params.nonce.length > MAX_NONCE_LENGTH && ERRORS.nonce) ||
     clientRefusal(portal, params.client_id) ||
-    (params.response_type !== undefined && params.response_type !== 'token' && ERRORS.responseType) ||
+    (params.response_type !== undefined && params.response_type.toLowerCase() !== 'token' && ERRORS.responseType) ||
     // The state is echoed as a response header, so a control character cannot be issued: hosted session F4 answered
     // such a state, which passed every check, with the certificate error, and so does Mirage.
-    (params.state && !STATE_CHARACTERS.test(params.state) && ERRORS.certificate);
-  return refusal ? tokenError(res, 400, ...refusal, clock) : false;
+    (params.state && STATE_CONTROL.test(params.state.replaceAll('\t', '')) && ERRORS.certificate);
+  return refusal ? tokenError(res, 400, ...refusal, clock, locale) : false;
 }
 
 // The key that signs, or null after answering the certificate error (PortalSTS0018). A configured key file that cannot
 // be used goes to onKeyError with its path and reason; the response names neither.
-function requestSigningKey(res, context, clock) {
+function requestSigningKey(res, context, clock, locale) {
   try {
     return signingKeyOf(context);
   } catch (error) {
     if (error.code !== 'IMPLICIT_GRANT_SIGNING_KEY_INVALID') throw error;
     context.onKeyError?.({ code: error.code, file: error.file, message: error.message });
-    tokenError(res, 400, ...ERRORS.certificate, clock);
+    tokenError(res, 400, ...ERRORS.certificate, clock, locale);
     return null;
   }
 }
 
 // The public key of the signing key for GET or HEAD /_services/auth/publickey; another method is not handled.
-function handlePublicKey(req, res, context, clock) {
+function handlePublicKey(req, res, context, clock, locale) {
   if (!['GET', 'HEAD'].includes(req.method)) return false;
-  const key = requestSigningKey(res, context, clock);
+  const key = requestSigningKey(res, context, clock, locale);
   if (!key) return true;
   res.writeHead(200, {
     'content-type': 'text/plain; charset=utf-8',
@@ -345,7 +384,8 @@ export async function handleImplicitGrant(req, res, url, context) {
     return true;
   }
   if (!enabled(portal)) return false;
-  if (route === 'publickey') return handlePublicKey(req, res, context, clock);
+  const locale = tokenErrorLocale(req, portal);
+  if (route === 'publickey') return handlePublicKey(req, res, context, clock, locale);
   if (req.method !== 'POST') {
     // Hosted session F4 (paqvilo-developer hosted-f4 implicit runs a and b): GET answers 404 without a body.
     res.writeHead(404, { ...NO_CACHE, 'content-length': '0' });
@@ -360,9 +400,9 @@ export async function handleImplicitGrant(req, res, url, context) {
     return true;
   }
   const params = await parameters(req, url);
-  if (refuseInput(res, portal, params, clock)) return true;
+  if (refuseInput(res, portal, params, clock, locale)) return true;
   const clientId = params.client_id;
-  const key = requestSigningKey(res, context, clock);
+  const key = requestSigningKey(res, context, clock, locale);
   if (!key) return true;
   const now = Math.floor(clock() / 1000);
   const lifetime = tokenLifetime(portal);
@@ -374,7 +414,10 @@ export async function handleImplicitGrant(req, res, url, context) {
     pragma: 'no-cache',
     expires_in: String(lifetime),
   };
-  if (params.state) headers.state = params.state;
+  if (params.state) {
+    const state = params.state.replace(/^[ \t]+|[ \t]+$/g, '');
+    headers.state = Buffer.from(state, 'utf8').toString('latin1');
+  }
   res.writeHead(200, headers);
   res.end(signIdToken(claims, key.privateKey, params.nonce ?? ''));
   return true;

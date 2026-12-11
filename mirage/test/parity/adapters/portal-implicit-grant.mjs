@@ -10,8 +10,9 @@ import { signInHeaders } from '../../../testing/session.mjs';
 
 const CONTACT = '79a6ac74-9805-411d-9188-d7ac72ac3301';
 const SITE = '79a6ac74-9805-411d-9188-d7ac72ac3302';
+const GERMAN_CONTACT = '79a6ac74-9805-411d-9188-d7ac72ac3305';
 
-async function site(directory, settings, activeCertificate, observed) {
+async function site(directory, settings, activeCertificate, observed, localization) {
   const sourceDir = path.join(directory, 'site');
   await fs.mkdir(sourceDir);
   // JSON is valid YAML. The recorded settings are projected without their Dataverse record IDs.
@@ -20,31 +21,53 @@ async function site(directory, settings, activeCertificate, observed) {
     adx_name: name,
     adx_value: value,
   }));
+  const website = `adx_websiteid: ${SITE}\nadx_name: Invented token site\n`;
   await Promise.all([
-    fs.writeFile(path.join(sourceDir, 'website.yml'), `adx_websiteid: ${SITE}\nadx_name: Invented token site\n`),
+    fs.writeFile(
+      path.join(sourceDir, 'website.yml'),
+      website + (localization ? 'adx_defaultlanguage: en\nadx_website_language: 1033\n' : ''),
+    ),
     fs.writeFile(path.join(sourceDir, 'sitesetting.yml'), JSON.stringify(siteSettings)),
+    ...(localization
+      ? [
+          fs.writeFile(
+            path.join(sourceDir, 'websitelanguage.yml'),
+            '- adx_websitelanguageid: en\n  adx_languagecode: en-US\n  adx_lcid: 1033\n' +
+              '- adx_websitelanguageid: de\n  adx_languagecode: de-DE\n  adx_lcid: 1031\n',
+          ),
+        ]
+      : []),
   ]);
   const signingKeys = await fixtureKey(directory, settings, activeCertificate);
+  const contact = {
+    contactid: CONTACT,
+    fullname: 'Invented contact',
+    adx_identity_username: '79a6ac74-9805-411d-9188-d7ac72ac3303',
+    statecode: 0,
+  };
   const app = await createSimulator({
     sourceDir,
     watch: false,
     port: 0,
     observed,
+    ...(localization && { dataModel: 'enhanced' }),
     ...(signingKeys.entries.length && { implicitGrant: { signingKeys: signingKeys.entries } }),
     initial: {
       mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' } },
       tables: {
-        contact: [
-          {
-            contactid: CONTACT,
-            fullname: 'Invented contact',
-            adx_identity_username: '79a6ac74-9805-411d-9188-d7ac72ac3303',
-            statecode: 0,
-          },
-        ],
+        contact: localization
+          ? [
+              { ...contact, mspp_userpreferredlcid: 1033 },
+              { ...contact, contactid: GERMAN_CONTACT, mspp_userpreferredlcid: 1031 },
+            ]
+          : [contact],
       },
     },
   });
+  if (localization) {
+    assert.equal(app.portal.format, 'enhanced');
+    assert.deepEqual(app.portal.websiteLanguages.map((entry) => entry.code).sort(), ['de-DE', 'en-US']);
+  }
   return { app, pinnedPublicKey: signingKeys.publicKey };
 }
 
@@ -102,6 +125,25 @@ function signedResponseShape(response) {
   };
 }
 
+function localizedErrorShape(response, body) {
+  const result = JSON.parse(body);
+  const timestamp = result.Timestamp;
+  let timestampShape = 'other';
+  if (/^\d{1,2}\/\d{1,2}\/\d{4} \d{1,2}:\d{2}:\d{2} (?:AM|PM)$/.test(timestamp)) timestampShape = 'en-US';
+  if (/^\d{1,2}\.\d{1,2}\.\d{4} \d{1,2}:\d{2}:\d{2}$/.test(timestamp)) timestampShape = 'de-DE';
+  return {
+    status: response.status,
+    errorId: result.ErrorId,
+    message: result.ErrorMessage,
+    timestampShape,
+    correlationIdIsUuid: isGuid(result.CorrelationId),
+    contentType: response.headers.get('content-type'),
+    cacheControl: response.headers.get('cache-control'),
+    pragma: response.headers.get('pragma'),
+    expires: response.headers.get('expires'),
+  };
+}
+
 function keyShape(response, body, pinnedPublicKey) {
   const key = createPublicKey(body);
   return {
@@ -114,6 +156,20 @@ function keyShape(response, body, pinnedPublicKey) {
 }
 
 const jwtPart = (segment) => JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+
+function parameterShape(response, body) {
+  const output = {
+    status: response.status,
+    contentType: response.headers.get('content-type'),
+    cacheControl: response.headers.get('cache-control'),
+    state: response.headers.get('state'),
+  };
+  if (!response.ok)
+    return { ...output, errorId: JSON.parse(body).ErrorId, nonce: null, audience: null, applicationId: null };
+  const [header, payload] = body.split('.');
+  const { aud, appid } = jwtPart(payload);
+  return { ...output, errorId: null, nonce: jwtPart(header).nonce, audience: aud, applicationId: appid };
+}
 const isGuid = (value) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
 
 function customerDataShape(payload) {
@@ -200,30 +256,54 @@ export async function open() {
   let fixture;
   let configuration;
   return {
-    async run({ settings, activeCertificate, signedIn, ajax, method, form, view, observed, path: route }) {
+    async run({
+      settings,
+      activeCertificate,
+      signedIn,
+      ajax,
+      method,
+      form,
+      view,
+      observed,
+      path: route,
+      contactLcid,
+      acceptLanguage,
+      languageCookie,
+      pagePath,
+    }) {
+      const localization = view === 'localizedError';
       if (!fixture) {
-        configuration = { settings, activeCertificate, observed };
-        fixture = await site(directory, settings, activeCertificate, observed);
+        configuration = { settings, activeCertificate, observed, localization };
+        fixture = await site(directory, settings, activeCertificate, observed, localization);
       }
       assert.deepEqual(
-        { settings, activeCertificate, observed },
+        { settings, activeCertificate, observed, localization },
         configuration,
         'Each suite replays one recorded site configuration',
       );
       const { app, pinnedPublicKey } = fixture;
       const requestUrl = new URL(route, app.url);
+      const auth = signedIn
+        ? signInHeaders(app, contactLcid === 1031 ? GERMAN_CONTACT : CONTACT, { roles: ['Authenticated Users'] })
+        : {};
+      if (languageCookie)
+        auth.cookie = [auth.cookie, 'ContextLanguageCode=' + languageCookie].filter(Boolean).join('; ');
       const response = await fetch(requestUrl, {
         method,
         redirect: 'manual',
         headers: {
-          ...(signedIn && signInHeaders(app, CONTACT, { roles: ['Authenticated Users'] })),
+          ...auth,
           ...(ajax && { 'x-requested-with': 'XMLHttpRequest' }),
+          ...(acceptLanguage && { 'accept-language': acceptLanguage }),
+          ...(pagePath && { referer: new URL(pagePath, app.url).href }),
         },
         ...(form && { body: new URLSearchParams(form) }),
       });
       const body = await response.text();
       if (view === 'key') return keyShape(response, body, pinnedPublicKey);
       if (view === 'token') return signedTokenShape(response, body, requestUrl, form, observed);
+      if (view === 'parameters') return parameterShape(response, body);
+      if (localization) return localizedErrorShape(response, body);
       return responseShape(response, body, app.url);
     },
     async close() {

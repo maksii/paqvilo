@@ -1,2 +1,3 @@
 flow-browser.test.mjs
+run-local.test.mjs
 functions/local.settings.json

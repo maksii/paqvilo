@@ -47,10 +47,26 @@
   font-size: 0.875em;
 }
 
+.contact-demo__languages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 0.875em;
+}
+
+.contact-demo__languages a,
 .contact-demo__identity a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
   color: var(--contact-accent);
   text-decoration: underline;
   text-underline-offset: 0.16em;
+}
+
+.contact-demo__languages [aria-current='page'] {
+  font-weight: 750;
+  text-decoration-thickness: 2px;
 }
 
 .contact-demo__intro {
@@ -135,7 +151,7 @@
   cursor: pointer;
 }
 
-.contact-demo__button:hover:not(:disabled) {
+.contact-demo__button:hover:not([aria-disabled='true']) {
   border-color: #10356f;
   background: #10356f;
   color: #fff;
@@ -147,8 +163,7 @@
   outline-offset: 3px;
 }
 
-.contact-demo__button:disabled {
-  opacity: 0.72;
+.contact-demo__button[aria-disabled='true'] {
   cursor: wait;
 }
 
@@ -173,14 +188,43 @@
 }
 
 .contact-demo__reference {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 4px 16px;
   margin: 18px 0 0;
   color: var(--contact-muted);
   font-size: 0.8125em;
 }
 
-.contact-demo__reference span,
+.contact-demo__reference p {
+  min-width: 0;
+  margin: 0;
+}
+
+.contact-demo__reference p span,
 .contact-demo__reference code {
   display: block;
+}
+
+.contact-demo__reference button {
+  min-height: 44px;
+  padding: 7px 11px;
+  border: 1px solid var(--contact-accent);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--contact-accent);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.contact-demo__reference button:hover {
+  background: var(--contact-surface);
+}
+
+.contact-demo__copy-status {
+  flex-basis: 100%;
 }
 
 .contact-demo__reference code {
