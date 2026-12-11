@@ -363,7 +363,8 @@ export function withNpmInstallLock(directory, install) {
   let created;
   try {
     fs.writeFileSync(descriptor, contents);
-    created = fs.fstatSync(descriptor);
+    // Windows file IDs can exceed the precision of a JavaScript number.
+    created = fs.fstatSync(descriptor, { bigint: true });
   } finally {
     fs.closeSync(descriptor);
   }
@@ -397,7 +398,7 @@ function removeInstallLock(directory, lock, created, contents) {
   const descriptor = fs.openSync(moved, 'r');
   let owned;
   try {
-    const current = fs.fstatSync(descriptor);
+    const current = fs.fstatSync(descriptor, { bigint: true });
     owned =
       current.isFile() &&
       current.dev === created.dev &&
