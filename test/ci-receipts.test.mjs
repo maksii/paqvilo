@@ -60,7 +60,17 @@ function ciFixture(t) {
 
 function commitReceiptFixture({ directory, env }, message) {
   const git = (...args) => {
-    const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.hooksPath=.no-hooks', ...args], {
+    const gitConfig = [
+      '-c',
+      'core.hooksPath=.no-hooks',
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      '-c',
+      'commit.gpgsign=false',
+    ];
+    const result = spawnSync('git', ['--no-optional-locks', ...gitConfig, ...args], {
       cwd: directory,
       env,
       encoding: 'utf8',
@@ -72,7 +82,7 @@ function commitReceiptFixture({ directory, env }, message) {
   };
   git('init', '-q');
   git('add', '.');
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', message);
+  git('commit', '-qm', message);
   return git;
 }
 

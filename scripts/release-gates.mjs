@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { isEntryPoint } from '../lense/entry-point.mjs';
+import { answerHelp } from './script-help.mjs';
 
 const workflows = [
   ['ci.yml', 'CI gate'],
@@ -79,6 +80,12 @@ export function qualifyMainRelease(readApi, { repository, repositoryId, sha }) {
 }
 
 if (isEntryPoint(import.meta.url)) {
+  answerHelp(process.argv.slice(2), {
+    name: 'release-gates',
+    usage: `Usage: node scripts/release-gates.mjs
+Verifies the tagged commit's main-branch CI, Security and Sonar runs and writes the tested package artifact IDs to
+GITHUB_OUTPUT. Takes no options.`,
+  });
   try {
     const { GITHUB_OUTPUT, GITHUB_REPOSITORY, GITHUB_REPOSITORY_ID, SOURCE_SHA } = process.env;
     const readApi = (endpoint) =>

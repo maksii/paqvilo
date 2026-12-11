@@ -32,7 +32,9 @@ export const validationPolicyTests = [
   'test/init-release.test.mjs',
   'test/local-validation-parity.test.mjs',
   'test/preview-release.test.mjs',
+  'test/public-api.test.mjs',
   'test/release.test.mjs',
+  'test/script-help.test.mjs',
   'test/verify-sonar-branch.test.mjs',
   'test/verify-sonar-sharding.test.mjs',
   'test/workflow-npm-bootstrap.test.mjs',
@@ -48,6 +50,7 @@ const validationPolicyFiles = new Set([
   'scripts/release-check.mjs',
   'scripts/release-gates.mjs',
   'scripts/release-version.mjs',
+  'test/fixtures/public-api.json',
   ...validationPolicyTests,
 ]);
 const sourceRoots = [
