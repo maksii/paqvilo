@@ -578,7 +578,7 @@ the two emulators as providers: [Azurite storage](storage-providers.md#azurite) 
 
 ```yaml
 localServices:
-  functions: { kind: http, baseUrl: 'http://localhost:7071', probe: '/admin/host/status', required: false }
+  functions: { kind: http, baseUrl: 'http://localhost:7071', probe: '/admin/host/status', browserAccess: true }
   azurite:
     { kind: azure-storage, blob: 'http://127.0.0.1:10000/devstoreaccount1', probe: '/devstoreaccount1?comp=list' }
   servicebus: { kind: service-bus, connectionStringVariable: FX_SB_EMULATOR }
@@ -595,5 +595,10 @@ localServices:
   endpoint; an unset variable is reported by name.
 - The capability registry lists each service as a `contract` capability `local-service:<id>` with
   `requires: ['external-process:<id>']` and lifecycle `external-process`.
+- For a portal page that calls an HTTP service from the browser, set `browserAccess: true` on that service or select
+  **Allow portal pages to call this web service** in Setup under **Outside services**. With portal confinement
+  enabled, Mirage adds the configured origin to `connect-src`. Use `localhost` for an IPv6 service because browsers do
+  not accept a literal IPv6 address in this directive. The HTTP service must allow the portal origin in its CORS policy.
+  Any CSP configured in the portal's site settings also applies.
 - Route a cloud URL to a local service with a connection's `settings.rewrites`
   ([connections and connectors](#connections-and-connectors)).

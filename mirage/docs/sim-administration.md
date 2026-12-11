@@ -313,8 +313,18 @@ Neither appears for an anonymous browser or a contact without the permission.
 
 ### Implicit grant tokens
 
-`POST /_services/auth/token` and `GET /_services/auth/publickey` follow the
-[implicit grant flow](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow). A refusal is 400
+The [Azure Functions contact access demo](../../examples/implicit-grant/README.md) exercises this flow locally in a
+browser with Azure Functions Core Tools and Mirage's Dataverse API. It also documents publishing the consumer to Azure.
+
+`POST /_services/auth/token` and `GET /_services/auth/publickey` implement the Power Pages
+[implicit grant flow](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow). A successful POST
+returns the RS256 token as `application/jwt`, with `expires_in` and the supplied `state` in response headers. The
+protected JWT header carries `nonce`, including an empty string when omitted. The payload carries the contact subject
+and profile, `aud` and `appid` (both empty without a client ID), and the observed Power Pages `scp` and
+`lp_sdes` claims. `scp` uses `observed.portalId` when known and the exported website ID for a
+local-only site. The public key endpoint returns the PEM-encoded RSA public key.
+
+A refusal is 400
 with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts, checked in this order:
 
 | Check                                                               | `ErrorId`       |
@@ -326,17 +336,17 @@ with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts,
 | `response_type` other than `token`                                  | `PortalSTS0007` |
 | `state` with a control character                                    | `PortalSTS0018` |
 
-A missing `client_id` or `response_type` passes. The hosted site, which had no implicit grant certificate, answered
+A missing `client_id` or `response_type` passes. The hosted site used for the refusal observations answered
 every request that passed these checks with `PortalSTS0018` ("The Implicit Grant certificate was not found. …"). That
 includes a `state` with control characters or spaces. Mirage signs with its key instead, except for a `state` with a
 control character, which cannot be returned as the `state` header and is refused with `PortalSTS0018`. A `state` with
-spaces is returned. A body over 64 KiB is refused with 413 `PortalSTS0003`. Every answer is `Cache-Control: no-cache,
+spaces is returned. A body over 64 KiB is refused with 413 `PortalSTS0003`. Refusals send `Cache-Control: no-cache,
 no-store, must-revalidate`, and `Timestamp` is written as `11/27/2026 5:59:29 AM` (UTC). `GET /_services/auth/token`
 answers 404 without a body, and `/_services/auth/authorize` is the site's 404 page. Anonymous, a POST is redirected to
 sign-in. An `X-Requested-With: XMLHttpRequest` call gets 200 without a body and `X-Responded-JSON:
 {"status":401,"headers":{"location":"…"}}` with `/` written as `\/`.
 
-Without a configured key, each runtime process signs with a key pair it generates. On the platform, an uploaded custom
+Without a configured key, each Mirage runtime signs with its own generated key pair. On the platform, an uploaded custom
 certificate signs when `CustomCertificates/ImplicitGrantflow` names its thumbprint. To get stable tokens locally, list
 PEM RSA private key files (unencrypted, at least 2048 bits) in the project file:
 
@@ -349,11 +359,11 @@ implicitGrant:
 ```
 
 Paths resolve against the project file's folder. An entry with a thumbprint signs when the site setting names that
-thumbprint; otherwise the entry without a thumbprint signs, and otherwise the per-process key. The public key endpoint
+thumbprint; otherwise the entry without a thumbprint signs, and otherwise the runtime's generated key. The public key endpoint
 serves the public key of the signing key. Project load refuses a key file that is missing, unreadable, encrypted, not
 RSA, shorter than 2048 bits or inside a portal export or Solution folder, with `IMPLICIT_GRANT_SIGNING_KEY_INVALID`
 naming the file and the reason. A key file that becomes unusable while the runtime runs answers 400 `PortalSTS0018` and is
-reported in `/_sim/api/diagnostics`. The key content never appears in settings, state, responses or logs. A replaced
+reported in `/_sim/api/diagnostics`. The private key content never appears in settings, state, responses or logs. A replaced
 file is read again on the next request.
 
 ### Verification witness

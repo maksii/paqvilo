@@ -476,7 +476,11 @@ import {
 } from './lib/portal-data-summary.mjs';
 import { keepIdleConnections } from './lib/idle-connections.mjs';
 import { invokePackMutation } from './lib/pack-endpoint-writes.mjs';
-import { externalFrameOrigins, portalContentSecurityPolicy } from './lib/content-policy.mjs';
+import {
+  externalFrameOrigins,
+  localServiceConnectOrigins,
+  portalContentSecurityPolicy,
+} from './lib/content-policy.mjs';
 import {
   buildPermissionModel,
   resolvePortalIdentity,
@@ -1806,10 +1810,11 @@ export async function createSimulator(options) {
           dataPacks: [],
         };
   // Loopback confinement of portal pages: an explicit opt-in (config.confinePortalPages)
-  // that adds the loopback policy (externalAssets and externalFrameOrigins are its
-  // exceptions) as a separate Content-Security-Policy header; off, portal pages carry
+  // that adds the loopback policy as a separate Content-Security-Policy header; off, portal pages carry
   // only the headers derived from HTTP/* site settings, as the platform sends them.
-  const confinementPolicy = () => (config().confinePortalPages === true ? portalContentSecurityPolicy(config()) : null);
+  const serviceConnectOrigins = localServiceConnectOrigins(settingOptionsRest.localServices);
+  const confinementPolicy = () =>
+    config().confinePortalPages === true ? portalContentSecurityPolicy(config(), serviceConnectOrigins) : null;
   const confinementStatus = () => ({
     portalPages: config().confinePortalPages === true,
     policy: confinementPolicy(),

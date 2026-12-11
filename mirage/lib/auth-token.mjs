@@ -7,7 +7,7 @@ import { normalizeThumbprint } from './implicit-grant-settings.mjs';
  * POST /_services/auth/token issues an ID token (RS256 JWT) for the signed-in contact and
  * GET /_services/auth/publickey returns the key that validates it. Contract: optional client_id
  * (registered in ImplicitGrantFlow/RegisteredClientId, added as aud and appid), state
- * (returned as a response header), nonce (claim) and response_type=token; expires_in
+ * (returned as a response header), nonce (signed JWT header) and response_type=token; expires_in
  * header; validity ImplicitGrantFlow/TokenExpirationTime seconds (default 900, 60..3600);
  * Connector/ImplicitGrantFlowEnabled=False turns the flow off; errors are JSON documents
  * with ErrorId, ErrorMessage, Timestamp and CorrelationId. client_id is at most 36 letters,
@@ -15,16 +15,17 @@ import { normalizeThumbprint } from './implicit-grant-settings.mjs';
  * (https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#token-endpoint-details).
  * The platform signs with its site certificate, or with the uploaded custom certificate that
  * CustomCertificates/ImplicitGrantflow names by thumbprint. Locally, the implicitGrant.signingKeys setting
- * (implicit-grant-settings.mjs) supplies stable private key files; without one, the key pair is generated per process.
+ * (implicit-grant-settings.mjs) supplies stable private key files; without one, the key pair is generated per runtime.
  */
-// Generated on first use: a 2048-bit key pair blocks the event loop, and most processes never sign.
-let siteKey;
-const siteKeys = () => {
-  if (!siteKey) {
+// Generate on first use and keep it for the life of the portal runtime, across source reloads.
+const localSigningKeys = new WeakMap();
+const unscoped = {};
+const siteKeys = (scope) => {
+  if (!localSigningKeys.has(scope)) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    siteKey = { privateKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+    localSigningKeys.set(scope, { privateKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) });
   }
-  return siteKey;
+  return localSigningKeys.get(scope);
 };
 
 const base64Url = (value) => Buffer.from(value).toString('base64url');
@@ -96,24 +97,24 @@ function configuredKey(file) {
 
 /**
  * The key that signs this site's tokens: the configured key whose thumbprint CustomCertificates/ImplicitGrantflow
- * names, else the configured key without a thumbprint, else the per-process key.
+ * names, else the configured key without a thumbprint, else the runtime's generated key.
  */
-function signingKeyOf(portal, signingKeys) {
+function signingKeyOf({ portal, signingKeys, keyScope = unscoped }) {
   const keys = Array.isArray(signingKeys) ? signingKeys : [];
   const named = normalizeThumbprint(setting(portal, 'CustomCertificates/ImplicitGrantflow'));
   const entry = (named && keys.find((key) => key.thumbprint === named)) ?? keys.find((key) => !key.thumbprint);
-  return entry ? configuredKey(entry.privateKeyFile) : siteKeys();
+  return entry ? configuredKey(entry.privateKeyFile) : siteKeys(keyScope);
 }
 
 /** Sign a compact RS256 JWT with the given private key. */
-function signIdToken(claims, privateKey) {
-  const header = base64Url(JSON.stringify({ typ: 'JWT', alg: 'RS256' }));
+function signIdToken(claims, privateKey, nonce) {
+  const header = base64Url(JSON.stringify({ typ: 'JWT', alg: 'RS256', ...(nonce !== undefined ? { nonce } : {}) }));
   const payload = base64Url(JSON.stringify(claims));
   const signature = createSign('RSA-SHA256').update(`${header}.${payload}`).sign(privateKey, 'base64url');
   return `${header}.${payload}.${signature}`;
 }
 
-// The cache headers of every answer of the token service (hosted session F4, paqvilo-developer hosted-f4 implicit runs a
+// The cache headers of refusals (hosted session F4, paqvilo-developer hosted-f4 implicit runs a
 // and b).
 const NO_CACHE = Object.freeze({
   'cache-control': 'no-cache, no-store, must-revalidate',
@@ -241,39 +242,64 @@ function refuseInput(res, portal, params, clock) {
 
 // The key that signs, or null after answering the certificate error (PortalSTS0018). A configured key file that cannot
 // be used goes to onKeyError with its path and reason; the response names neither.
-function requestSigningKey(res, portal, signingKeys, onKeyError, clock) {
+function requestSigningKey(res, context, clock) {
   try {
-    return signingKeyOf(portal, signingKeys);
+    return signingKeyOf(context);
   } catch (error) {
     if (error.code !== 'IMPLICIT_GRANT_SIGNING_KEY_INVALID') throw error;
-    onKeyError?.({ code: error.code, file: error.file, message: error.message });
+    context.onKeyError?.({ code: error.code, file: error.file, message: error.message });
     tokenError(res, 400, ...ERRORS.certificate, clock);
     return null;
   }
 }
 
 // The public key of the signing key for GET or HEAD /_services/auth/publickey; another method is not handled.
-function handlePublicKey(req, res, portal, signingKeys, onKeyError, clock) {
+function handlePublicKey(req, res, context, clock) {
   if (!['GET', 'HEAD'].includes(req.method)) return false;
-  const key = requestSigningKey(res, portal, signingKeys, onKeyError, clock);
+  const key = requestSigningKey(res, context, clock);
   if (!key) return true;
-  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(200, {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'private',
+    vary: 'Accept-Encoding',
+  });
   res.end(req.method === 'HEAD' ? undefined : key.publicKeyPem);
   return true;
 }
 
 // The ID token claims of the signed-in contact, read from the contact row, else the session identity.
-function idTokenClaims({ contactId, contact, identity, params, clientId, now, lifetime, origin }) {
+function idTokenClaims({ contactId, contact, identity, clientId, now, lifetime, origin, scope }) {
   const field = (name) => contact?.[name] ?? identity?.[name] ?? '';
+  const username = String(field('adx_identity_username') || field('emailaddress1') || field('fullname') || contactId);
   return {
     sub: contactId,
-    preferred_username: field('adx_identity_username') || field('emailaddress1') || field('fullname') || contactId,
-    phone_number: field('mobilephone') || field('telephone1') || '',
-    given_name: field('firstname'),
-    family_name: field('lastname'),
-    email: field('emailaddress1'),
-    ...(params.nonce ? { nonce: params.nonce } : {}),
-    ...(clientId ? { aud: clientId, appid: clientId } : {}),
+    preferred_username: username,
+    phone_number: String(field('mobilephone') || field('telephone1')),
+    given_name: String(field('firstname')),
+    family_name: String(field('lastname')),
+    email: String(field('emailaddress1')),
+    aud: clientId ?? '',
+    appid: clientId ?? '',
+    scp: scope,
+    lp_sdes: [
+      {
+        type: 'ctmrinfo',
+        info: {
+          cstatus: null,
+          ctype: 'contact',
+          customerId: contactId,
+          balance: null,
+          socialId: null,
+          imei: '',
+          userName: username,
+          companySize: null,
+          accountName: null,
+          role: null,
+          lastPaymentDate: { day: 0, month: 0, year: 0 },
+          registrationDate: { day: 0, month: 0, year: 0 },
+        },
+      },
+    ],
     iat: now,
     nbf: now,
     exp: now + lifetime,
@@ -287,8 +313,9 @@ function idTokenClaims({ contactId, contact, identity, params, clientId, now, li
  * signs it with the implicit grant key; its claims (issuer, times and the signed-in contact as sub) are Mirage's own.
  * It always answers: the token, or the signing key error that requestSigningKey wrote.
  */
-function portalUserToken(res, { portal, identity, origin, signingKeys, onKeyError, clock }) {
-  const key = requestSigningKey(res, portal, signingKeys, onKeyError);
+function portalUserToken(res, context, clock) {
+  const { portal, identity, origin } = context;
+  const key = requestSigningKey(res, context, clock);
   if (!key) return;
   const now = Math.floor(clock() / 1000);
   const contactId = identity?.contactId ?? identity?.id ?? null;
@@ -306,23 +333,19 @@ function portalUserToken(res, { portal, identity, origin, signingKeys, onKeyErro
 /**
  * Handle /_services/auth/token, /_services/auth/publickey and /_services/auth/portalusertoken. `contact` is the
  * signed-in contact row (or null), `origin` the site origin used as the issuer, `signingKeys` the
- * resolved implicitGrant.signingKeys (paths only) and `onKeyError` a diagnostic sink.
+ * resolved implicitGrant.signingKeys (paths only). `keyScope` owns the generated key and `onKeyError` is a diagnostic sink.
  */
-export async function handleImplicitGrant(
-  req,
-  res,
-  url,
-  { portal, identity, contact, origin, signingKeys, onKeyError, clock = () => Date.now() },
-) {
+export async function handleImplicitGrant(req, res, url, context) {
+  const { portal, identity, contact, origin, portalId, clock = () => Date.now() } = context;
   const route = /^\/_services\/auth\/(token|publickey|portalusertoken)\/?$/i.exec(url.pathname)?.[1]?.toLowerCase();
   if (!route) return false;
   if (route === 'portalusertoken') {
     if (req.method !== 'POST') return false;
-    portalUserToken(res, { portal, identity, origin, signingKeys, onKeyError, clock });
+    portalUserToken(res, context, clock);
     return true;
   }
   if (!enabled(portal)) return false;
-  if (route === 'publickey') return handlePublicKey(req, res, portal, signingKeys, onKeyError, clock);
+  if (route === 'publickey') return handlePublicKey(req, res, context, clock);
   if (req.method !== 'POST') {
     // Hosted session F4 (paqvilo-developer hosted-f4 implicit runs a and b): GET answers 404 without a body.
     res.writeHead(404, { ...NO_CACHE, 'content-length': '0' });
@@ -339,18 +362,20 @@ export async function handleImplicitGrant(
   const params = await parameters(req, url);
   if (refuseInput(res, portal, params, clock)) return true;
   const clientId = params.client_id;
-  const key = requestSigningKey(res, portal, signingKeys, onKeyError, clock);
+  const key = requestSigningKey(res, context, clock);
   if (!key) return true;
   const now = Math.floor(clock() / 1000);
   const lifetime = tokenLifetime(portal);
-  const claims = idTokenClaims({ contactId, contact, identity, params, clientId, now, lifetime, origin });
+  const scope = String(portalId ?? portal?.website?.id ?? '').toLowerCase();
+  const claims = idTokenClaims({ contactId, contact, identity, clientId, now, lifetime, origin, scope });
   const headers = {
-    'content-type': 'text/plain; charset=utf-8',
-    'cache-control': 'no-store',
+    'content-type': 'application/jwt; charset=utf-8',
+    'cache-control': 'private, no-cache, no-store, must-revalidate',
+    pragma: 'no-cache',
     expires_in: String(lifetime),
   };
   if (params.state) headers.state = params.state;
   res.writeHead(200, headers);
-  res.end(signIdToken(claims, key.privateKey));
+  res.end(signIdToken(claims, key.privateKey, params.nonce ?? ''));
   return true;
 }

@@ -1,0 +1,570 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-implicit-grant",
+  "suite": "managed-certificate-issuance",
+  "oracle": {
+    "kind": "native",
+    "name": "Microsoft Power Pages",
+    "version": "site package 9.8.9.29",
+    "scope": "Hosted Power Pages signed-in contact on 2026-12-11 with a trusted custom certificate in the MANAGED inventory and one registered client. Two runs verify the downloaded SPKI against the certificate pin, replay query and form requests, optional client/nonce, bearer signature, response headers, issuer scope and nested contact claims. Site and contact identities are projected to comparisons with the known site and contact."
+  },
+  "captures": [
+    {
+      "id": "managed-signing-1-1796981795754",
+      "sha256": "daa2beed4f21ba0e6e2ebdfac0f163118224e75464d6e496693076ed99702cb5",
+      "capturedAt": "2026-12-11"
+    },
+    {
+      "id": "managed-signing-2-1796981835423",
+      "sha256": "4406765935400304d76daaed0b0c9b16ca74d319106ee44e2079bed19a71b346",
+      "capturedAt": "2026-12-11"
+    }
+  ],
+  "cases": [
+    {
+      "id": "explicitForm",
+      "input": {
+        "method": "POST",
+        "form": {
+          "client_id": "paqvilo-guide",
+          "state": "oauth-reference-2026",
+          "nonce": "oauth-reference-2026",
+          "response_type": "token"
+        },
+        "path": "/_services/auth/token",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "observed": {
+          "portalId": "79a6ac74-9805-411d-9188-d7ac72ac3304",
+          "evidence": "Paired hosted issuer capture linked the signed scp to the runtime site ID, represented here by a synthetic ID."
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "view": "token"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": null,
+        "contentDisposition": null,
+        "expiresIn": 900,
+        "hasReferrerPolicy": false,
+        "hasVary": false,
+        "vary": null,
+        "hasState": true,
+        "stateMatches": true,
+        "alg": "RS256",
+        "typ": "JWT",
+        "headerFields": ["alg", "nonce", "typ"],
+        "claimTypes": {
+          "appid": "string",
+          "aud": "string",
+          "email": "string",
+          "exp": "number",
+          "family_name": "string",
+          "given_name": "string",
+          "iat": "number",
+          "iss": "string",
+          "lp_sdes": "object",
+          "nbf": "number",
+          "phone_number": "string",
+          "preferred_username": "string",
+          "scp": "string",
+          "sub": "string"
+        },
+        "issuerMatchesHost": true,
+        "issuerMatchesOrigin": false,
+        "subIsGuid": true,
+        "subMatchesExpected": true,
+        "signedHeaderNonceMatches": true,
+        "headerNonceType": "string",
+        "headerNonceEmpty": false,
+        "headerNonceIsGuid": false,
+        "payloadNoncePresent": false,
+        "audMatches": true,
+        "appIdMatches": true,
+        "audEqualsAppId": true,
+        "audEqualsHost": false,
+        "audEqualsOrigin": false,
+        "audIsGuid": false,
+        "audEmpty": false,
+        "appIdEmpty": false,
+        "scpEmpty": false,
+        "scpLength": 36,
+        "lpSdesIsArray": true,
+        "lpSdesLength": 1,
+        "lpSdesItemTypes": ["object"],
+        "subMatchesDataverseContact": true,
+        "subMatchesBrowserContact": true,
+        "verifies": true,
+        "scpMatchesSiteId": true,
+        "lpSdesShape": [
+          {
+            "type": "ctmrinfo",
+            "infoTypes": {
+              "cstatus": "null",
+              "ctype": "string",
+              "customerId": "string",
+              "balance": "null",
+              "socialId": "null",
+              "imei": "string",
+              "userName": "string",
+              "companySize": "null",
+              "accountName": "null",
+              "role": "null",
+              "lastPaymentDate": "object",
+              "registrationDate": "object"
+            },
+            "contactType": "contact",
+            "customerMatchesSub": true,
+            "usernameMatchesPreferred": true,
+            "imeiEmpty": true,
+            "lastPaymentDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            },
+            "registrationDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            }
+          }
+        ],
+        "lifetimeFromNbf": 900,
+        "issuedWithinValiditySecond": true
+      },
+      "volatile": []
+    },
+    {
+      "id": "explicitQuery",
+      "input": {
+        "method": "POST",
+        "form": {},
+        "path": "/_services/auth/token?client_id=paqvilo-guide&state=browser+payload&nonce=query-nonce&response_type=token",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "observed": {
+          "portalId": "79a6ac74-9805-411d-9188-d7ac72ac3304",
+          "evidence": "Paired hosted issuer capture linked the signed scp to the runtime site ID, represented here by a synthetic ID."
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "view": "token"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": null,
+        "contentDisposition": null,
+        "expiresIn": 900,
+        "hasReferrerPolicy": false,
+        "hasVary": false,
+        "vary": null,
+        "hasState": true,
+        "stateMatches": true,
+        "alg": "RS256",
+        "typ": "JWT",
+        "headerFields": ["alg", "nonce", "typ"],
+        "claimTypes": {
+          "appid": "string",
+          "aud": "string",
+          "email": "string",
+          "exp": "number",
+          "family_name": "string",
+          "given_name": "string",
+          "iat": "number",
+          "iss": "string",
+          "lp_sdes": "object",
+          "nbf": "number",
+          "phone_number": "string",
+          "preferred_username": "string",
+          "scp": "string",
+          "sub": "string"
+        },
+        "issuerMatchesHost": true,
+        "issuerMatchesOrigin": false,
+        "subIsGuid": true,
+        "subMatchesExpected": true,
+        "signedHeaderNonceMatches": true,
+        "headerNonceType": "string",
+        "headerNonceEmpty": false,
+        "headerNonceIsGuid": false,
+        "payloadNoncePresent": false,
+        "audMatches": true,
+        "appIdMatches": true,
+        "audEqualsAppId": true,
+        "audEqualsHost": false,
+        "audEqualsOrigin": false,
+        "audIsGuid": false,
+        "audEmpty": false,
+        "appIdEmpty": false,
+        "scpEmpty": false,
+        "scpLength": 36,
+        "lpSdesIsArray": true,
+        "lpSdesLength": 1,
+        "lpSdesItemTypes": ["object"],
+        "subMatchesDataverseContact": true,
+        "subMatchesBrowserContact": true,
+        "verifies": true,
+        "scpMatchesSiteId": true,
+        "lpSdesShape": [
+          {
+            "type": "ctmrinfo",
+            "infoTypes": {
+              "cstatus": "null",
+              "ctype": "string",
+              "customerId": "string",
+              "balance": "null",
+              "socialId": "null",
+              "imei": "string",
+              "userName": "string",
+              "companySize": "null",
+              "accountName": "null",
+              "role": "null",
+              "lastPaymentDate": "object",
+              "registrationDate": "object"
+            },
+            "contactType": "contact",
+            "customerMatchesSub": true,
+            "usernameMatchesPreferred": true,
+            "imeiEmpty": true,
+            "lastPaymentDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            },
+            "registrationDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            }
+          }
+        ],
+        "lifetimeFromNbf": 900,
+        "issuedWithinValiditySecond": true
+      },
+      "volatile": []
+    },
+    {
+      "id": "explicitNoNonce",
+      "input": {
+        "method": "POST",
+        "form": {
+          "client_id": "paqvilo-guide",
+          "response_type": "token"
+        },
+        "path": "/_services/auth/token",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "observed": {
+          "portalId": "79a6ac74-9805-411d-9188-d7ac72ac3304",
+          "evidence": "Paired hosted issuer capture linked the signed scp to the runtime site ID, represented here by a synthetic ID."
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "view": "token"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": null,
+        "contentDisposition": null,
+        "expiresIn": 900,
+        "hasReferrerPolicy": false,
+        "hasVary": false,
+        "vary": null,
+        "hasState": false,
+        "stateMatches": true,
+        "alg": "RS256",
+        "typ": "JWT",
+        "headerFields": ["alg", "nonce", "typ"],
+        "claimTypes": {
+          "appid": "string",
+          "aud": "string",
+          "email": "string",
+          "exp": "number",
+          "family_name": "string",
+          "given_name": "string",
+          "iat": "number",
+          "iss": "string",
+          "lp_sdes": "object",
+          "nbf": "number",
+          "phone_number": "string",
+          "preferred_username": "string",
+          "scp": "string",
+          "sub": "string"
+        },
+        "issuerMatchesHost": true,
+        "issuerMatchesOrigin": false,
+        "subIsGuid": true,
+        "subMatchesExpected": true,
+        "signedHeaderNonceMatches": null,
+        "headerNonceType": "string",
+        "headerNonceEmpty": true,
+        "headerNonceIsGuid": false,
+        "payloadNoncePresent": false,
+        "audMatches": true,
+        "appIdMatches": true,
+        "audEqualsAppId": true,
+        "audEqualsHost": false,
+        "audEqualsOrigin": false,
+        "audIsGuid": false,
+        "audEmpty": false,
+        "appIdEmpty": false,
+        "scpEmpty": false,
+        "scpLength": 36,
+        "lpSdesIsArray": true,
+        "lpSdesLength": 1,
+        "lpSdesItemTypes": ["object"],
+        "subMatchesDataverseContact": true,
+        "subMatchesBrowserContact": true,
+        "verifies": true,
+        "scpMatchesSiteId": true,
+        "lpSdesShape": [
+          {
+            "type": "ctmrinfo",
+            "infoTypes": {
+              "cstatus": "null",
+              "ctype": "string",
+              "customerId": "string",
+              "balance": "null",
+              "socialId": "null",
+              "imei": "string",
+              "userName": "string",
+              "companySize": "null",
+              "accountName": "null",
+              "role": "null",
+              "lastPaymentDate": "object",
+              "registrationDate": "object"
+            },
+            "contactType": "contact",
+            "customerMatchesSub": true,
+            "usernameMatchesPreferred": true,
+            "imeiEmpty": true,
+            "lastPaymentDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            },
+            "registrationDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            }
+          }
+        ],
+        "lifetimeFromNbf": 900,
+        "issuedWithinValiditySecond": true
+      },
+      "volatile": []
+    },
+    {
+      "id": "minimal",
+      "input": {
+        "method": "POST",
+        "form": {},
+        "path": "/_services/auth/token",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "observed": {
+          "portalId": "79a6ac74-9805-411d-9188-d7ac72ac3304",
+          "evidence": "Paired hosted issuer capture linked the signed scp to the runtime site ID, represented here by a synthetic ID."
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "view": "token"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": null,
+        "contentDisposition": null,
+        "expiresIn": 900,
+        "hasReferrerPolicy": false,
+        "hasVary": false,
+        "vary": null,
+        "hasState": false,
+        "stateMatches": true,
+        "alg": "RS256",
+        "typ": "JWT",
+        "headerFields": ["alg", "nonce", "typ"],
+        "claimTypes": {
+          "appid": "string",
+          "aud": "string",
+          "email": "string",
+          "exp": "number",
+          "family_name": "string",
+          "given_name": "string",
+          "iat": "number",
+          "iss": "string",
+          "lp_sdes": "object",
+          "nbf": "number",
+          "phone_number": "string",
+          "preferred_username": "string",
+          "scp": "string",
+          "sub": "string"
+        },
+        "issuerMatchesHost": true,
+        "issuerMatchesOrigin": false,
+        "subIsGuid": true,
+        "subMatchesExpected": true,
+        "signedHeaderNonceMatches": null,
+        "headerNonceType": "string",
+        "headerNonceEmpty": true,
+        "headerNonceIsGuid": false,
+        "payloadNoncePresent": false,
+        "audMatches": false,
+        "appIdMatches": false,
+        "audEqualsAppId": true,
+        "audEqualsHost": false,
+        "audEqualsOrigin": false,
+        "audIsGuid": false,
+        "audEmpty": true,
+        "appIdEmpty": true,
+        "scpEmpty": false,
+        "scpLength": 36,
+        "lpSdesIsArray": true,
+        "lpSdesLength": 1,
+        "lpSdesItemTypes": ["object"],
+        "subMatchesDataverseContact": true,
+        "subMatchesBrowserContact": true,
+        "verifies": true,
+        "scpMatchesSiteId": true,
+        "lpSdesShape": [
+          {
+            "type": "ctmrinfo",
+            "infoTypes": {
+              "cstatus": "null",
+              "ctype": "string",
+              "customerId": "string",
+              "balance": "null",
+              "socialId": "null",
+              "imei": "string",
+              "userName": "string",
+              "companySize": "null",
+              "accountName": "null",
+              "role": "null",
+              "lastPaymentDate": "object",
+              "registrationDate": "object"
+            },
+            "contactType": "contact",
+            "customerMatchesSub": true,
+            "usernameMatchesPreferred": true,
+            "imeiEmpty": true,
+            "lastPaymentDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            },
+            "registrationDate": {
+              "day": 0,
+              "month": 0,
+              "year": 0
+            }
+          }
+        ],
+        "lifetimeFromNbf": 900,
+        "issuedWithinValiditySecond": true
+      },
+      "volatile": []
+    },
+    {
+      "id": "unregistered",
+      "input": {
+        "method": "POST",
+        "form": {
+          "client_id": "paqvilo-unregistered"
+        },
+        "path": "/_services/auth/token",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "observed": {
+          "portalId": "79a6ac74-9805-411d-9188-d7ac72ac3304",
+          "evidence": "Paired hosted issuer capture linked the signed scp to the runtime site ID, represented here by a synthetic ID."
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "view": "token"
+      },
+      "output": {
+        "status": 400,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentDisposition": null,
+        "expiresIn": null,
+        "hasReferrerPolicy": false,
+        "hasVary": false,
+        "vary": null,
+        "hasState": false,
+        "stateMatches": true,
+        "errorId": "PortalSTS0001",
+        "jsonFields": ["CorrelationId", "ErrorId", "ErrorMessage", "Timestamp"]
+      },
+      "volatile": []
+    },
+    {
+      "id": "publicKey",
+      "input": {
+        "method": "GET",
+        "form": null,
+        "path": "/_services/auth/publickey",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "observed": {
+          "portalId": "79a6ac74-9805-411d-9188-d7ac72ac3304",
+          "evidence": "Paired hosted issuer capture linked the signed scp to the runtime site ID, represented here by a synthetic ID."
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "view": "key"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "text/plain; charset=utf-8",
+        "cacheControl": "private",
+        "pragma": null,
+        "expires": null,
+        "contentDisposition": null,
+        "expiresIn": null,
+        "hasReferrerPolicy": false,
+        "hasVary": true,
+        "vary": "Accept-Encoding",
+        "keyEnvelope": "PUBLIC KEY",
+        "errorId": null,
+        "modulusLength": 2048,
+        "matchesTrustedPin": true
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

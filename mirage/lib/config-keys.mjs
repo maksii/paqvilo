@@ -510,7 +510,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'localServices',
     identity: true,
     pending: 'local-services.mjs',
-    doc: 'Declared local services that are probed, never started.',
+    doc: 'Declared local services to probe. Set browserAccess on an HTTP service to allow portal connections to its loopback origin under confinement.',
     parse: lazy('localServices', 'local-services.mjs'),
   },
   providers: {

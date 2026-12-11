@@ -12,7 +12,7 @@ export function normalizeThumbprint(value) {
 
 /**
  * mirage `implicitGrant`: { signingKeys: [{ privateKeyFile, thumbprint? }] }. Local signing keys for the portal's
- * implicit grant ID tokens, in place of the key Mirage generates per process. An entry with a thumbprint applies when
+ * implicit grant ID tokens, in place of the key Mirage generates per runtime. An entry with a thumbprint applies when
  * the site setting CustomCertificates/ImplicitGrantflow names that thumbprint; the one entry without a thumbprint
  * applies otherwise. privateKeyFile resolves against `base` (the project file's folder); the key file is read at
  * project load and when a token is signed, never copied into settings, state or responses.

@@ -1,0 +1,77 @@
+<div
+  class="contact-demo"
+  data-contact-demo
+  data-client-id="{{ settings['Demo/ImplicitGrant/ClientId'] | escape }}"
+  data-function-url="{{ settings['Demo/ImplicitGrant/FunctionUrl'] | escape }}"
+  data-signed-in="{% if user %}true{% else %}false{% endif %}"
+>
+  <header class="contact-demo__bar">
+    <span class="contact-demo__brand">Contact access demo</span>
+    {% if user %}
+    <div class="contact-demo__identity">
+      <strong>{{ user.fullname | escape }}</strong>
+      <a href="/Account/Login/LogOff">Sign out</a>
+    </div>
+    {% endif %}
+  </header>
+  <div class="contact-demo__intro">
+    <h1>Open the secure guide</h1>
+    <p>Use your Power Pages sign-in to request a guide. An Azure Function checks your contact’s access in Dataverse.</p>
+  </div>
+  <div class="contact-demo__grid">
+    <section class="contact-demo__panel" aria-labelledby="guide-action-heading">
+      <h2 id="guide-action-heading">Request access</h2>
+      <p data-testid="action-status" data-state="{% if user %}ready{% else %}sign-in{% endif %}" role="status">
+        {% if user %}Ready to check your contact’s permission.{% else %}Sign in to request access.{% endif %}
+      </p>
+      <div class="contact-demo__actions">
+        {% if user %}
+        <button type="button" class="contact-demo__button" data-testid="contact-action">Open guide</button>
+        <a
+          class="contact-demo__button"
+          href="/SignIn?returnUrl={{ page.url | default: '/' | url_encode }}"
+          data-contact-sign-in
+          hidden
+          >Sign in</a
+        >
+        {% else %}
+        <a
+          class="contact-demo__button"
+          href="/SignIn?returnUrl={{ page.url | default: '/' | url_encode }}"
+          data-contact-sign-in
+          >Sign in</a
+        >
+        {% endif %}
+      </div>
+      <noscript><p>Enable JavaScript to request the guide.</p></noscript>
+      <section class="contact-demo__guide" data-testid="contact-guide" aria-labelledby="contact-guide-title" hidden>
+        <h3 id="contact-guide-title"></h3>
+        <p></p>
+      </section>
+      <p class="contact-demo__reference" data-testid="action-reference" hidden>
+        <span>Request reference</span>
+        <code></code>
+      </p>
+    </section>
+    <section class="contact-demo__panel contact-demo__panel--stages" aria-labelledby="request-stages-heading">
+      <h2 id="request-stages-heading">Request stages</h2>
+      <ol class="contact-demo__stages">
+        <li data-contact-stage="token">
+          <strong>Power Pages</strong>
+          <span>Issue an identity token for the signed-in contact</span>
+          <small data-stage-status>Waiting</small>
+        </li>
+        <li data-contact-stage="function">
+          <strong>Azure Functions</strong>
+          <span>Validate the token and its claims</span>
+          <small data-stage-status>Waiting</small>
+        </li>
+        <li data-contact-stage="dataverse">
+          <strong>Dataverse</strong>
+          <span>Read the contact’s current guide permission</span>
+          <small data-stage-status>Waiting</small>
+        </li>
+      </ol>
+    </section>
+  </div>
+</div>

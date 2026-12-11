@@ -448,6 +448,16 @@ export const REQUIRED_RELEASE_FILES = [
   'examples/project/pack/fixtures.json',
   'examples/project/solution/Entities/Account/Entity.xml',
   'examples/project/metadata/Other/Relationships.xml',
+  'examples/implicit-grant/README.md',
+  'examples/implicit-grant/run-local.mjs',
+  'examples/implicit-grant/pack.mjs',
+  'examples/implicit-grant/paqvilo.config.yml',
+  'examples/implicit-grant/functions/host.json',
+  'examples/implicit-grant/functions/package-lock.json',
+  'examples/implicit-grant/functions/local.settings.example.json',
+  'examples/implicit-grant/functions/src/index.mjs',
+  'examples/implicit-grant/portal/web-pages/home/content-pages/Home.en-US.webpage.copy.html',
+  'examples/implicit-grant/solution/Entities/Contact/Entity.xml',
 ];
 export function validateReleaseFiles(files) {
   const templates = new Set(PROJECT_TEMPLATE_FILES);
@@ -511,6 +521,10 @@ export function validateReleaseFiles(files) {
     /^examples\/project\/baseline\/data\/catalogue\.json$/,
     /^examples\/project\/baseline\/site\/[a-zA-Z0-9./_ ,-]+\.(?:yml|html|css|js|png)$/,
     /^examples\/project\/baseline\/solution\/[a-zA-Z0-9/_.{}, +()*-]+\.(?:xml|json|yaml|xaml|dll|snk|js|css|html|resx)$/,
+    /^examples\/implicit-grant\/(?:README\.md|(?:pack|run-local)\.mjs|paqvilo\.config\.yml)$/,
+    /^examples\/implicit-grant\/functions\/(?:\.(?:funcignore|gitignore|npmignore)|host\.json|local\.settings\.example\.json|package(?:-lock)?\.json|src\/(?:config|contact-action|index|services)\.mjs|test\/contact-action\.test\.mjs)$/,
+    /^examples\/implicit-grant\/portal\/[A-Za-z0-9_./-]+\.(?:yml|html|css|js)$/,
+    /^examples\/implicit-grant\/solution\/[A-Za-z0-9_./ -]+\.xml$/,
     /^mirage\/(?:[a-z0-9-]+\.mjs|package(?:-lock)?\.json|README\.md)$/,
     /^mirage\/lib\/[a-z0-9-]+\.(?:mjs|js|css|json)$/,
     /^mirage\/lib\/bootstrap-fonts\/glyphicons-halflings-regular\.(?:eot|svg|ttf|woff2?)$/,
