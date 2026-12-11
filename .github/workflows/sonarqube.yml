@@ -45,7 +45,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -55,7 +55,7 @@ jobs:
           npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
           test "$(npm --version)" = "12.2.2"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: |
@@ -129,7 +129,7 @@ jobs:
             examples-unit examples-browser; do
             test -s "coverage/sonar-coverage-$report/lcov.info"
           done
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -139,7 +139,7 @@ jobs:
           npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
           test "$(npm --version)" = "12.2.2"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: paqvilo-lock.json
