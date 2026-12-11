@@ -3,7 +3,7 @@ import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { chromium } from 'playwright-core';
+import { launchRenderingBrowser } from './helpers/lense-rendering-browser.mjs';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { validateModelDrivenAction } from '../lense/model-driven-actions.mjs';
 import { runModelDrivenAction } from '../lense/model-driven-action-runner.mjs';
@@ -46,7 +46,7 @@ host.__paqModelActions={token:'invented-session',results:[],receive(requestId,re
 
 let browser;
 before(async () => {
-  browser = await chromium.launch(browserLaunchOptions());
+  browser = await launchRenderingBrowser(browserLaunchOptions({ headless: true }));
 });
 after(() => browser?.close());
 
@@ -153,6 +153,36 @@ test('Logical names badges take the place of the label text, never cover the con
   );
   assert.equal(badges[0].title, 'Name · click to copy x_name', 'the required marker is not part of the display name');
   assert.deepEqual(await layout(), before, 'no label, control or cell moved or resized');
+
+  // An unrelated validation message moves all the fields without resizing any observed caption or its parent.
+  const reflow = await page.evaluate(async () => {
+    const settle = async () => {
+      for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+    };
+    const positions = () =>
+      [...document.querySelectorAll('[data-paq-model-logical-name]')].map((badge) => {
+        const caption = badge.nextElementSibling;
+        return [badge.getBoundingClientRect().top, caption.getBoundingClientRect().top];
+      });
+    await settle();
+    const initial = positions();
+    const message = document.createElement('div');
+    message.textContent = 'Check the required fields.';
+    message.style.height = '40px';
+    document.body.prepend(message);
+    await settle();
+    const shifted = positions();
+    message.remove();
+    await settle();
+    return { initial, shifted, restored: positions() };
+  });
+  for (const [index, [badgeTop, captionTop]] of reflow.shifted.entries()) {
+    const [initialBadge, initialCaption] = reflow.initial[index];
+    assert.ok(captionTop - initialCaption >= 40);
+    assert.equal(badgeTop - initialBadge, captionTop - initialCaption, badges[index].name);
+  }
+  assert.deepEqual(reflow.restored, reflow.initial);
+
   // A narrow caption must contain even a long logical name and copy denial. Neither belongs to the input's name.
   const badge = page.getByRole('button', { name: 'Copy x_portalcontactid' });
   const field = page.locator('[data-id=x_portalcontactid]');

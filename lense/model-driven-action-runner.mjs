@@ -283,7 +283,8 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
   };
   // A sibling button keeps its logical name and copy feedback out of the field's accessible name.
   // Size it to the caption's content box even when the column resizes or the name needs truncation.
-  const measureBadge = ({ badge, caption }) => {
+  const measureBadge = (placement) => {
+    const { badge, caption } = placement;
     const box = caption.getBoundingClientRect(),
       style = getComputedStyle(caption),
       visibility = style.visibility,
@@ -305,8 +306,9 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
     }
     return () => {
       const set = (key, pixels) => badge.style.setProperty(key, pixels + 'px', 'important');
-      set('left', Number.parseFloat(badge.style.left) + left - own.left);
-      set('top', Number.parseFloat(badge.style.top) + top - own.top);
+      placement.x += left - own.left;
+      placement.y += top - own.top;
+      badge.style.setProperty('transform', `translate(${placement.x}px,${placement.y}px)`, 'important');
       set('width', Math.max(0, width));
       set('height', Math.max(0, height));
       badge.style.setProperty('visibility', width < 10 || height < 10 ? 'hidden' : visibility, 'important');
@@ -359,10 +361,12 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
       let shown = caption.textContent.trim();
       while (shown.endsWith('*')) shown = shown.slice(0, -1).trimEnd();
       badge.title = `${shown} · click to copy ${name}`;
-      badge.style.setProperty('left', '0', 'important');
-      badge.style.setProperty('top', '0', 'important');
+      // Keep the static anchor next to the caption. Moving a whole row (e.g. a validation message above it)
+      // does not resize it, so let layout carry both siblings together and translate only by the local offset.
+      badge.style.setProperty('inset', 'auto', 'important');
+      badge.style.setProperty('transform', 'none', 'important');
       caption.before(badge);
-      placements.push({ badge, caption });
+      placements.push({ badge, caption, x: 0, y: 0 });
     } else {
       badge.title = `Click to copy ${name}`;
       badge.style.setProperty('margin-top', '-17px', 'important');

@@ -12,11 +12,61 @@ import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { panelUi } from '../lense/panel-ui.mjs';
 import { panelSession } from './helpers/panel-session.mjs';
 
-test('a partial subgroup shortcut filters to that subgroup, excluding siblings and direct members', async (t) => {
+async function openCatalogue(t, tweaks) {
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   const origin = 'http://127.0.0.1:11114';
   const { state, page } = await panelSession(t, browser, origin);
   ownedFixture(t).add(() => browser.close());
+  await page.route('**/*', (route) =>
+    route.request().resourceType() === 'document'
+      ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><main>Invented page</main>' })
+      : route.fulfill({ json: tweaks }),
+  );
+  await page.goto(origin);
+  state.ui = { open: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  return page.locator('#paqvilo-panel');
+}
+
+test('co-occurring web roles beyond the first 24 can be selected by keyboard and stay visible when folded', async (t) => {
+  const roles = Array.from({ length: 26 }, (_, i) => 'Role' + (i + 1));
+  const panel = await openCatalogue(t, {
+    ok: true,
+    personas: [{ name: 'Reviewer', contactId: contactId(1), roles }],
+    session: { supported: true },
+  });
+  await panel.locator('[data-act="persona-filters"]').click();
+  const search = panel.locator('[data-panel-persona-query]');
+  await search.fill('Role25');
+  assert.equal(await panel.locator('[data-panel-persona-row]').count(), 1);
+  const group = panel.getByRole('group', { name: 'Web role', exact: true });
+  const more = group.locator('button[aria-expanded]');
+  assert.equal(await more.count(), 1, 'co-occurring roles cannot be narrowed by persona search alone');
+  assert.equal(await more.getAttribute('aria-label'), 'Show 2 more (Web role)');
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
+  assert.equal(await group.getByText('Role25', { exact: true }).count(), 0);
+  await more.press('Enter');
+  assert.equal(await more.getAttribute('aria-expanded'), 'true');
+  await panel.page().keyboard.press('Tab');
+  const role = group.getByRole('button', { name: 'Role25', exact: true });
+  assert.equal(await role.evaluate((button) => button.matches(':focus')), true);
+  await role.press('Space');
+  await more.press('Space');
+  assert.equal(await more.innerText(), 'Show 1 more');
+  assert.equal(await role.getAttribute('aria-pressed'), 'true');
+  assert.equal(await group.getByText('Role26', { exact: true }).count(), 0);
+  await group.getByRole('button', { name: 'Role2', exact: true }).press('Enter');
+  assert.deepEqual(await group.locator('[aria-pressed="true"]').allInnerTexts(), ['Role2', 'Role25']);
+  await more.press('Enter');
+  await panel.locator('[data-act="persona-clear"]').click();
+  await panel.locator('[data-act="persona-filters"]').click();
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
+  assert.equal(await role.count(), 0);
+});
+
+test('a partial subgroup shortcut filters to that subgroup, excluding siblings and direct members', async (t) => {
   const teams = [...Array(3).fill(undefined), ...Array(45).fill('red'), ...Array(15).fill('blue')];
   const personas = teams.map((subgroup, i) => ({
     key: 'member-' + i,
@@ -36,17 +86,7 @@ test('a partial subgroup shortcut filters to that subgroup, excluding siblings a
     personaCatalog: { groups: [{ id: 'team', label: 'Team', subgroups }] },
     session: { supported: true },
   };
-  await page.route('**/*', (route) =>
-    route.request().resourceType() === 'document'
-      ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><main>Invented page</main>' })
-      : route.fulfill({ json: tweaks }),
-  );
-  await page.goto(origin);
-  state.ui = { open: true, tab: 'tweaks' };
-  state.mirageMode = true;
-  state.mirage = { active: true, version: 1 };
-  await page.evaluate(panelUi, state);
-  const panel = page.locator('#paqvilo-panel');
+  const panel = await openCatalogue(t, tweaks);
   const shortcut = panel.locator('[data-group="persona:team:blue"] [data-act="persona-group"]');
   assert.equal(await shortcut.innerText(), 'Filter by Team / Blue');
   await shortcut.click();

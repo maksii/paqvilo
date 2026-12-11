@@ -185,9 +185,10 @@ for (const modelDriven of [false, true]) {
     assert.equal(await online.getAttribute('aria-pressed'), 'false');
     const [localTitle, onlineTitle] = [await local.getAttribute('title'), await online.getAttribute('title')];
     assert.notEqual(localTitle, onlineTitle);
-    // Each says what it shows; only Online adds which tabs switch. The environment's name (here a sentence-breaking
+    // Each says what it shows and which tabs switch. The environment's name (here a sentence-breaking
     // "Invented env", in practice often "local") is left to the header.
     assert.match(localTitle, /local files applied|local Solution files/);
+    assert.match(localTitle, /all tabs of this (?:site|app)/);
     assert.match(onlineTitle, /without your local files\. All tabs of this (?:site|app) switch/);
     for (const title of [localTitle, onlineTitle]) {
       assert.match(title, /\(Alt\+Shift\+O\)$/);
@@ -599,6 +600,14 @@ test('the header X-ray button is pressed while X-ray runs; Clear is off for an e
   assert.equal(await scope.locator('[data-act=clear]').isDisabled(), true, 'nothing to clear');
   await page.evaluate(panelUi, { ...state, activity: [{ type: 'switch', text: 'Invented', at: 1 }] });
   assert.equal(await scope.locator('[data-act=clear]').isDisabled(), false);
+  await scope.locator('[data-act=clear]').focus();
+  await page.evaluate(panelUi, state);
+  assert.equal(await scope.locator('[data-act=clear]').isDisabled(), true);
+  assert.equal(
+    await scope.locator('[role=tab][aria-selected=true]:focus').count(),
+    1,
+    'focus stays in the panel when the list empties',
+  );
   await page.evaluate(() =>
     document.dispatchEvent(new CustomEvent('paqvilo-xray', { detail: { action: 'toggled', enabled: true } })),
   );
@@ -758,7 +767,13 @@ test('comparison exposes local line actions to the keyboard and returns to its o
             [' ', 3, 9, 'end'],
           ],
         };
-      if (name === 'open') window.openedLine = body.line;
+      if (name === 'open') {
+        window.openedLine = body.line;
+        window.openCount = (window.openCount ?? 0) + 1;
+        await new Promise((resolve) => {
+          window.finishOpen = resolve;
+        });
+      }
       return { ok: true };
     };
   });
@@ -778,9 +793,30 @@ test('comparison exposes local line actions to the keyboard and returns to its o
   await activeLine.press('Home');
   assert.equal(await activeLine.getAttribute('data-line'), '7');
   assert.equal(await panel.locator('button.dl[tabindex="0"]').count(), 1);
-  await line.press('Enter');
+  const waitForOpen = async () => {
+    await panel.locator('.working').waitFor();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const finishOpen = async () => {
+    await page.evaluate(() => window.finishOpen());
+    await panel.locator('.working').waitFor({ state: 'hidden' });
+  };
+  await page.keyboard.press('Enter');
+  await waitForOpen();
   assert.equal(await page.evaluate(() => window.openedLine), 7);
-  await panel.locator('[data-act=closediff]').press('Escape');
+  assert.equal(await line.isDisabled(), true);
+  await page.keyboard.press('Enter');
+  await finishOpen();
+  assert.equal(await page.evaluate(() => window.openCount), 1);
+  assert.equal(await activeLine.count(), 1, 'the pending editor action must not blur the active line');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await waitForOpen();
+  assert.equal(await page.evaluate(() => window.openedLine), 8);
+  await page.keyboard.press('ArrowUp');
+  await finishOpen();
+  assert.equal(await activeLine.getAttribute('data-line'), '7', 'completion must respect a subsequent focus move');
+  await page.keyboard.press('Escape');
   assert.equal(await compare.evaluate((node) => node.matches(':focus')), true);
 });
 

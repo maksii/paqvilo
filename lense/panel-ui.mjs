@@ -588,18 +588,13 @@ function panelBrowserImpl(data) {
       const mutating = jobs.some((job) => mutationActions.has(job.name));
       for (const button of el.panel.querySelectorAll('[data-act]')) {
         const busy = S.pendingActions.has(button.dataset.act) || (mutating && mutationActions.has(button.dataset.act));
-        if (busy) {
-          if (
-            !(/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-paqvilo-busy'))
-          )
-            button.dataset.paqviloBusy = String(button.disabled);
-          button.disabled = true;
+        // act() blocks concurrent dispatch. Native disabling would drop focus and
+        // leave keyboard users on the host page while waiting for the response.
+        if (busy && !button.disabled) {
+          button.setAttribute('aria-disabled', 'true');
           button.setAttribute('aria-busy', 'true');
-        } else if (
-          /* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-paqvilo-busy')
-        ) {
-          button.disabled = button.dataset.paqviloBusy === 'true';
-          delete button.dataset.paqviloBusy;
+        } else if (actionLabels[button.dataset.act] && button.getAttribute('aria-disabled') === 'true') {
+          button.removeAttribute('aria-disabled');
           button.removeAttribute('aria-busy');
         }
       }
@@ -2669,6 +2664,7 @@ function panelBrowserImpl(data) {
     };
     const filteringPersonas = () => Boolean(S.personaFilters?.q) || personaFilterCount() > 0;
     const filteredPersonaFolds = new Set();
+    const expandedPersonaFacets = new Set();
     // The persona list: pinned, recent and default personas first (each listed once), then the catalogue groups as the
     // panel's group headers, 50 rows a page. A row signs this browser in (or sets the runtime persona) in one click.
     const personaRowsHtml = () => {
@@ -2822,15 +2818,22 @@ function panelBrowserImpl(data) {
         const on = Boolean(query[name]?.includes(item.id));
         return `<button class="f${on ? ' on' : ''}" data-act="persona-facet" data-facet="${name}" data-v="${esc(item.id)}" aria-pressed="${on}">${esc(item.label)}</button>`;
       };
+      const chips = (name, items) => items.map((item) => chip(name, item)).join('');
       // Filters are the panel's toggle chips; a long facet shows its first values and the selected ones.
       const facetHtml = ([name, label, options]) => {
-        const shown = options.filter((item, index) => index < 24 || query[name]?.includes(item.id));
+        const first = options.slice(0, 24);
+        const extra = options.slice(first.length);
+        const selected = extra.filter((item) => query[name]?.includes(item.id));
         // Every facet starts with the same "any" chip: personas that have any value of it.
         const anyOn = Boolean(query.any?.includes(name));
         const any = `<button class="f${anyOn ? ' on' : ''}" data-act="persona-any" data-facet="${name}" aria-pressed="${anyOn}" aria-label="Any ${label.toLowerCase()}" title="Only personas with any ${label.toLowerCase()}">any</button>`;
-        const hidden = options.length - shown.length;
-        const more = hidden ? '<span class="lbl2">+' + hidden + ': search finds them</span>' : '';
-        return `<div class="pp-facet" role="group" aria-label="${label}"><span class="lbl2">${label}</span><div class="pp-chips">${any}${shown.map((item) => chip(name, item)).join('')}${more}</div></div>`;
+        const hidden = extra.length - selected.length;
+        const expanded = expandedPersonaFacets.has(name);
+        const action = expanded ? 'Show fewer' : 'Show ' + hidden + ' more';
+        const more = hidden
+          ? `<button class="pp-skip" data-act="persona-expand" data-facet="${name}" aria-expanded="${expanded}" aria-label="${action} (${label})">${action}</button>`
+          : '';
+        return `<div class="pp-facet" role="group" aria-label="${label}"><span class="lbl2">${label}</span><div class="pp-chips">${any}${chips(name, first)}${more}${chips(name, expanded ? extra : selected)}</div></div>`;
       };
       return `<div class="pp-facets" data-panel-persona-facets>${facets
         .filter(([name, , options]) => options.length || query.any?.includes(name))
@@ -3408,6 +3411,7 @@ function panelBrowserImpl(data) {
       parsed.innerHTML = html;
       morph(node, parsed.content);
       const same = (item) =>
+        !item.disabled &&
         item.tagName === focused.tag &&
         item.id === focused.id &&
         identity(item) === focused.row &&
@@ -3599,11 +3603,11 @@ function panelBrowserImpl(data) {
       const key = esc(d.keys.mode);
       const [localTip, onlineTip] = d.modelDriven
         ? [
-            `Load local Solution web resources in all tabs of this app (${key})`,
+            `Load web resources from your local Solution files in all tabs of this app (${key})`,
             `Load the deployed web resources, without your local files. All tabs of this app switch (${key})`,
           ]
         : [
-            `Apply local files to all tabs of this site (${key})`,
+            `Show all tabs of this site with your local files applied (${key})`,
             `Show the site as deployed, without your local files. All tabs of this site switch (${key})`,
           ];
       // Against a local Mirage (portal or model-driven local simulation) Online would show the same local sources.
@@ -4033,6 +4037,12 @@ function panelBrowserImpl(data) {
           (firstSetting?.querySelector('[aria-pressed="true"]') ?? firstSetting?.querySelector('button'))?.focus();
           break;
         }
+        case 'persona-expand': {
+          const facet = t.dataset.facet;
+          if (!expandedPersonaFacets.delete(facet)) expandedPersonaFacets.add(facet);
+          refreshPersonaRows();
+          break;
+        }
         case 'persona-filters':
           S.personaFilterDisclosureOpen = !(S.personaFilterDisclosureOpen ?? personaFilterCount() > 0);
           refreshPersonaRows();
@@ -4083,6 +4093,7 @@ function panelBrowserImpl(data) {
           refreshPersonaRows();
           break;
         case 'persona-clear':
+          expandedPersonaFacets.clear();
           S.personaFilters = { q: '', roles: [], tags: [], groups: [], subgroups: [] };
           S.personaFilterDisclosureOpen = false;
           S.personaPage = 0;

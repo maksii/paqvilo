@@ -48,7 +48,7 @@ The four numbers in each cell show the starting point, initial fixes, retest and
 | First fixes          | 4       | 147            | 44           | 6            |
 | Retest               | 9       | 0              | 0            | 18           |
 | Extended review      | 9       | 0              | 0            | 140          |
-| Individual functions | 9       | 0              | 0            | 620          |
+| Individual functions | 9       | 0              | 0            | 626          |
 
 The first retest cleared the original scenarios. Challenging those results uncovered additional defects. Examples include an unreachable catalogue tail, clipped skipped-file lists, a second directory picker that ignored filtering, incorrect lookup labels, incomplete sample counts and a hidden X-ray title after rotation. The extended grades include the fixes. The evidence below records the relevant conditions and tests from test-browser and test.
 
@@ -279,6 +279,18 @@ announcements in the DOM. Screen reader speech, physical touch and live tenant d
 - X10. In a 300-call, 1,000-rule fixture, eight calls on a single page repeated each of eight permission rows eight times. One list per table now shows eight permission rows instead of 64. Each pager identifies its own collection. A user can advance permissions to rows 9 through 16 and keep that position while moving to the next API page.
 
 Further shortcuts would compete with page and browser commands. Additional caching across source revisions would require evidence that it preserves attribution during DOM replacement. The demonstrated gains above retain fresh geometry, existing inspection limits and origin checks. Further scoring depends on observed usage with assistive technology, a broader set of devices and authorized host environments.
+
+## Independent recheck
+
+Additional cases challenged five individual grades after the extended pass. Each cell shows the newly observed score followed by its retest. The current inventory includes the corrected results. The keyboard checks hold the editor response open and send real key events so a locator cannot refocus a lost control.
+
+| Case                                    | Find | Steps | Clarity | Keys | Feedback | Read | Reflow | Controls | Recovery | Consistency | Speed | Isolation | Regression and correction                                                                                                                                                                           |
+| --------------------------------------- | ---- | ----- | ------- | ---- | -------- | ---- | ------ | -------- | -------- | ----------- | ----- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read logical names on form captions     | 9/9  | 9/9   | 9/9     | 9/9  | 9/9      | 9/9  | 6/10   | 6/9      | 9/9      | 9/9         | 9/9   | 6/10      | A new validation message moved six captions by 48 px while the badges stayed put. Sibling anchors now follow insertion and removal in Chromium, WebKit and Firefox without polling.                 |
+| Open local line in editor               | 9/9  | 8/9   | 9/9     | 5/10 | 8/9      | 9/9  | 9/9    | 9/9      | 6/10     | 9/9         | 9/9   | 7/10      | A held editor request lost focus. Real keyboard events now open the local line once, move during the wait and return with Escape. Completion respects the new selection in three engines.           |
+| Clear session activity                  | 9/9  | 8/9   | 9/9     | 5/10 | 8/9      | 9/9  | 9/9    | 9/9      | 7/9      | 9/9         | 9/9   | 8/9       | Emptying a list disabled its focused Clear button. Focus now returns to the active tab in three engines. The control names the whole list, including filtered entries.                              |
+| Expand and combine long persona filters | 5/9  | 5/9   | 5/9     | 4/10 | 6/9      | 9/9  | 9/9    | 7/9      | 5/10     | 9/9         | 9/9   | 9/9       | With 26 roles together, search alone left Role25 unreachable. The disclosure accepts Enter, Tab and Space. Role25 combines with Role2, stays selectable on collapse and resets on Clear.            |
+| Handle an unverified source revision    | 6/9  | 7/9   | 6/9     | 5/9  | 6/9      | 9/9  | 9/9    | 9/9      | 6/10     | 8/10        | 9/9   | 9/9       | A compact X-ray owner lacked a visible refresh instruction. With an incomplete exact reference injected into a 320 px card, Copy now describes recovery and Open stays disabled until verification. |
 
 ## Additional findings from the inventory
 

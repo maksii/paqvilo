@@ -237,6 +237,7 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       : '';
   const panel = options.context === 'panel';
   const action = panel ? 'data-act' : 'data-action';
+  const ownerRecoveryId = 'ie-owner-recovery';
   // One open/copy pair for a file; the same controls on component, enclosing and source rows. The accessible
   // names carry the row, so a screen reader tells the buttons of different rows apart.
   /* NOSONAR: markup template composed inline, kept as authored */ const sourceActions = (
@@ -244,6 +245,7 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     certainty,
     focusKey,
     name,
+    compactOwner = false,
   ) => {
     const key = ref.sourceKey ?? ref.key;
     const blocked = openBlocker(ref, certainty);
@@ -256,8 +258,10 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     const open = `<button class="ib" ${action}="open" ${panel ? 'data-rel' : 'data-ref'}="${escape(ref.ref)}" ${attributes} data-focus-key="${focusKey}-open" aria-label="${escape(openName)}" title="${escape(title)}"${enabled ? '' : ' disabled'}>${icon('code')}</button>`;
     const copyName = escape('Copy the ' + copyWhat + ' of ' + name);
     const copyKind = ref.path ? 'path' : 'reference';
+    // Tab skips disabled Open. Read the compact owner's recovery line with the adjacent Copy button.
+    const description = compactOwner && blocked ? ` aria-describedby="${ownerRecoveryId}"` : '';
     const copy = ref.ref
-      ? `<button class="ib" ${action}="copy" data-copy="${escape(ref.path ?? ref.ref)}" data-copy-kind="${copyKind}" data-focus-key="${focusKey}-copy" aria-label="${copyName}" title="${copyName}">${icon('copy')}</button>`
+      ? `<button class="ib" ${action}="copy" data-copy="${escape(ref.path ?? ref.ref)}" data-copy-kind="${copyKind}" data-focus-key="${focusKey}-copy" aria-label="${copyName}" title="${copyName}"${description}>${icon('copy')}</button>`
       : '';
     return open + copy;
   };
@@ -325,12 +329,14 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       item.id ? `ID: ${item.id}` : '',
     ].filter(Boolean);
     const ref = row.ref;
+    const certainty = status(ref?.status ?? row.status);
     const actions = ref
       ? sourceActions(
           ref,
-          status(ref.status ?? row.status),
+          certainty,
           'evidence-component-' + encodeURIComponent((item.key ?? name) + '\0' + (ref.sourceKey ?? ref.key ?? ref.ref)),
           `${String(kind ?? '').toLowerCase()} ${name}`.trim(),
+          row.compact,
         )
       : '';
     const facts = [...short, fieldOf(ref) ? `Field: ${fieldOf(ref)}` : ''].filter(Boolean);
@@ -339,7 +345,10 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       return facts.length || ref
         ? rowHtml({
             attrs: row.attrs,
-            subs: [subLine(facts.join(' · '), full.join(' · '))],
+            subs: [
+              subLine(facts.join(' · '), full.join(' · ')),
+              subLine(ref && openBlocker(ref, certainty), '', ` id="${ownerRecoveryId}"`),
+            ],
             path: ref?.ref,
             actions,
           })

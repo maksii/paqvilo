@@ -8,6 +8,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { xrayUi } from '../lense/xray-ui.mjs';
+import { renderInspectionEvidence } from '../lense/inspection-evidence-ui.mjs';
 import { panelUi } from '../lense/panel-ui.mjs';
 import { createFixture, SITE } from '../test/fixture.mjs';
 import { fakeBrowser } from '../test/fake-browser.mjs';
@@ -396,6 +397,57 @@ test('recreated UI epochs admit the new selection and reject older or mismatched
     current,
   );
   assert.equal(await summary.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('the compact X-ray owner explains a missing revision when Tab skips disabled Open', async (t) => {
+  const { page, errors, opened } = await fixture(t);
+  await page.setViewportSize({ width: 320, height: 570 });
+  await select(page);
+  const xray = page.locator('#paqvilo-xray');
+  // Exercise the renderer contract directly. The current resolver would downgrade an incomplete file to a candidate.
+  const ref = { componentKey: 'k', ref: 'page.yml', key: 'k', sourceRevision: 's' };
+  const evidence = {
+    version: 1,
+    owner: { status: 'exact', component: { key: 'k', kind: 'form', name: 'Native form' } },
+    source: { status: 'exact', refs: [ref] },
+  };
+  const render = () =>
+    xray.locator('[data-inspection-evidence]').evaluate(
+      (node, html) => {
+        node.outerHTML = html;
+      },
+      renderInspectionEvidence(evidence, { context: 'xray' }),
+    );
+  await render();
+  const owner = xray.locator('[data-evidence-role=owner]');
+  const open = owner.getByRole('button', { name: 'Open form Native form in the editor' });
+  const copy = owner.getByRole('button', { name: 'Copy the source reference of form Native form' });
+  assert.equal(await open.isDisabled(), true);
+  await xray.locator('[data-action=clear]').focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await copy.evaluate((node) => node.matches(':focus-visible')));
+  const guidance = 'Refresh inspection, then select the element again to open this file.';
+  assert.ok((await owner.innerText()).includes(guidance));
+  assert.ok(
+    await copy.evaluate((node, message) => {
+      const line = node.getRootNode().getElementById(node.getAttribute('aria-describedby'));
+      const area = node.closest('.content').getBoundingClientRect();
+      return (
+        line?.innerText === message &&
+        line.scrollWidth <= line.clientWidth &&
+        line.getBoundingClientRect().bottom <= area.bottom &&
+        line.getBoundingClientRect().top >= area.top
+      );
+    }, guidance),
+  );
+  assert.equal(await xray.locator('[data-evidence-role=source]').count(), 0);
+  ref.contentRevision = 'c';
+  await render();
+  assert.equal(await open.isEnabled(), true);
+  assert.equal(await copy.getAttribute('aria-describedby'), null);
+  assert.ok(!(await owner.innerText()).includes(guidance));
+  assert.deepEqual(opened, []);
   assert.deepEqual(errors, []);
 });
 
