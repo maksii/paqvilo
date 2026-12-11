@@ -27,7 +27,12 @@ const STATE = {
   status: { sourceFingerprint: 'book-fixture', implementationFingerprint: 'book-fixture' },
 };
 
-async function simulatorBook(t, directory, gates, { pressFields = [{ name: 'name' }], press = {} } = {}) {
+async function simulatorBook(
+  t,
+  directory,
+  gates,
+  { pressFields = [{ name: 'name' }], press = {}, bootstrap5 = true } = {},
+) {
   const sourceDir = path.join(directory, 'portal');
   const siteId = QUICK.split('/').at(-1);
   const bookid = 'a3507571-94ee-44f7-bfbd-40a0ca384c67';
@@ -41,7 +46,7 @@ async function simulatorBook(t, directory, gates, { pressFields = [{ name: 'name
     'Main.webtemplate.source.html': '<main>{% entityform name: "Book editor" %}</main>',
     'Details.basicform.yml':
       'adx_entityformid: details\nadx_name: Book editor\nadx_entityname: book\nadx_mode: 100000001',
-    'sitesetting.yml': '- adx_sitesettingid: bs5\n  adx_name: Site/BootstrapV5Enabled\n  adx_value: "true"',
+    'sitesetting.yml': `- adx_sitesettingid: bs5\n  adx_name: Site/BootstrapV5Enabled\n  adx_value: "${bootstrap5}"`,
   };
   await fs.mkdir(sourceDir);
   for (const [name, body] of Object.entries(files)) await fs.writeFile(path.join(sourceDir, name), body);
@@ -111,6 +116,50 @@ async function simulatorBook(t, directory, gates, { pressFields = [{ name: 'name
   });
   return { app, bookid, pressid };
 }
+
+// @test-kind compatibility: read-only quick views show the composed address with its editor parts hidden in both shells.
+test('quick-view address parts stay hidden with Bootstrap 3 and Bootstrap 5', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-quick-view-address-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  for (const bootstrap5 of [false, true]) {
+    const fixture = path.join(directory, bootstrap5 ? 'bs5' : 'bs3');
+    await fs.mkdir(fixture);
+    const address = '12 Sample Street, Leeds';
+    const { app, bookid } = await simulatorBook(t, fixture, new Map(), {
+      bootstrap5,
+      pressFields: [
+        {
+          name: 'address1_composite',
+          label: 'Address',
+          type: 'textarea',
+          composite: 'address',
+          dataverseType: 'virtual',
+          validForCreate: false,
+          validForUpdate: false,
+        },
+      ],
+      press: { address1_composite: address, address1_line1: '12 Sample Street', address1_city: 'Leeds' },
+    });
+    const frame = '#publisher-view';
+    const result = await runAcceptance({
+      localUrl: app.url,
+      outputDir: path.join(fixture, 'evidence'),
+      flows: [
+        {
+          name: 'Read the publisher address',
+          steps: [
+            { action: 'navigate', path: `/?id=${bookid}` },
+            { action: 'value', frame, selector: '#address1_composite', value: address },
+            { action: 'visible', frame, selector: '#address1_composite', visible: true },
+            { action: 'visible', frame, selector: '#address1_composite_line1', visible: false },
+            { action: 'visible', frame, selector: 'input[aria-label="Done"]', visible: false },
+          ],
+        },
+      ],
+    });
+    assert.equal(result.passed, true, JSON.stringify(result));
+  }
+});
 
 test('the exported basic form keeps passing after the actual simulator quick view and shell token reissue', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-portal-quick-view-'));

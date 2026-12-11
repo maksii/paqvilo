@@ -15,7 +15,6 @@
     return;
   }
   const states = new WeakMap();
-  let overlayStyle;
   let sequence = 0;
   const defaults = {
     autoOpen: true,
@@ -32,7 +31,8 @@
   const fire = (state, name, event) => {
     const callback = state.options[name];
     // A DOM event reaches both jQuery handlers and addEventListener listeners.
-    const action = new CustomEvent(`dialog${name.toLowerCase()}`, { bubbles: true, cancelable: true });
+    const DialogEvent = state.element.ownerDocument.defaultView?.CustomEvent ?? CustomEvent;
+    const action = new DialogEvent(`dialog${name.toLowerCase()}`, { bubbles: true, cancelable: true });
     state.element.dispatchEvent(action);
     if (typeof callback !== 'function') return !action.defaultPrevented;
     const callbackEvent = state.jquery.Event(action);
@@ -68,6 +68,8 @@
     state.buttonpane.hidden = !buttons.length;
   }
   function create(element, options, jquery) {
+    // A jQuery copy in the parent window can initialize a dialog on a same-origin frame's element.
+    const document = element.ownerDocument;
     const id = element.id || `ui-id-${++sequence}`;
     const wrapper = document.createElement('div');
     wrapper.setAttribute('role', 'dialog');
@@ -143,21 +145,24 @@
   }
   function show(state) {
     if (state.open) return;
+    const document = state.wrapper.ownerDocument;
     state.opener = document.activeElement;
     const zIndex = moveToTop(state.wrapper, state.options.modal ? 2 : 1);
+    const origin = document.defaultView?.origin;
+    if (origin && origin !== 'null' && !document.head.querySelector('link[data-paqvilo-dialog-style]')) {
+      // The fallback layer precedes page layers and loads under a same-origin style policy.
+      const style = document.createElement('link');
+      style.rel = 'stylesheet';
+      style.href = `${origin}/__sim-static/jqueryui-dialog-compat.css`;
+      style.setAttribute('data-paqvilo-dialog-style', '');
+      style.setAttribute('blocking', 'render');
+      document.head.prepend(style);
+    }
     if (state.options.modal) {
-      if (!overlayStyle && globalThis.location.origin !== 'null') {
-        // The fallback layer precedes page layers and loads under a same-origin style policy.
-        overlayStyle = document.createElement('link');
-        overlayStyle.rel = 'stylesheet';
-        overlayStyle.href = `${globalThis.location.origin}/__sim-static/jqueryui-dialog-compat.css`;
-        overlayStyle.setAttribute('blocking', 'render');
-        document.head.prepend(overlayStyle);
-      }
       state.overlay ??= Object.assign(document.createElement('div'), { className: 'ui-widget-overlay ui-front' });
       state.overlay.dataset.paqviloDialogOverlay = '';
       state.overlay.style.cssText = `position:fixed;inset:0;z-index:${zIndex - 1}`;
-      state.wrapper.before(state.overlay);
+      state.wrapper.after(state.overlay);
     }
     state.element.hidden = false;
     state.wrapper.style.display = '';

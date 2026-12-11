@@ -481,5 +481,22 @@ test('a grid confirmation dialog is exposed to assistive technology while shown,
   await tab.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await tab.waitForFunction(() => document.querySelector('.modal-delete').getAttribute('aria-hidden') === 'true');
   assert.equal(await tab.getByRole('dialog').count(), 0);
+
+  // An authored inline action forwards its click to the native menu link without opening the menu.
+  const synthetic = await tab.evaluate(() => {
+    const $ = window.jQuery;
+    const link = $('tr[data-id] a.delete-link');
+    const modal = $('.modal-delete');
+    const cancelled = $.Event('click');
+    cancelled.preventDefault();
+    link.trigger(cancelled);
+    let shown = 0;
+    const initiallyHidden = modal.attr('aria-hidden');
+    modal.on('shown.bs.modal', () => shown++);
+    link.trigger('click');
+    return { initiallyHidden, shown, ariaHidden: modal.attr('aria-hidden') };
+  });
+  assert.deepEqual(synthetic, { initiallyHidden: 'true', shown: 1, ariaHidden: 'false' });
+  await tab.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   assert.deepEqual(errors, []);
 });

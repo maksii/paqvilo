@@ -434,6 +434,144 @@ test('FetchXML linked sorting bounds simple paging without limiting cookie conti
   assert.equal(continued.more_records, false);
 });
 
+test('a distinct paging cookie uses the selected primary key to resume inside equal names', () => {
+  const fixture = store({ accounts: 4, contactsPerAccount: 0 });
+  const [first, second, third] = fixture.tableRows('account');
+  for (const row of [first, second, third]) row.name = 'Same name';
+  const fetchPage = ({ count, page = 1, cookie, selectKey = true }) =>
+    fixture.fetchXml(
+      `<fetch distinct="true" count="${count}" page="${page}"${cookie ? ` paging-cookie="${xmlEscapeAttribute(cookie)}"` : ''}>` +
+        '<entity name="account"><attribute name="name"/>' +
+        (selectKey ? '<attribute name="accountid"/>' : '') +
+        '<order attribute="name" descending="true"/></entity></fetch>',
+      { admin: true },
+    );
+  const start = fetchPage({ count: 2 });
+  assert.deepEqual(
+    start.entities.map((row) => row.accountid),
+    [G(1), G(2)],
+  );
+  assert.ok(start.paging_cookie);
+  const resumed = fetchPage({ count: 1, page: 2, cookie: start.paging_cookie });
+  assert.deepEqual(
+    resumed.entities.map((row) => row.accountid),
+    [G(3)],
+  );
+  assert.equal(resumed.more_records, true);
+
+  // The key stays usable if the last record of the preceding page disappears.
+  fixture.state.tables.account.splice(1, 1);
+  const afterRemoval = fetchPage({ count: 1, page: 2, cookie: start.paging_cookie });
+  assert.deepEqual(
+    afterRemoval.entities.map((row) => row.accountid),
+    [G(3)],
+  );
+
+  const withoutKey = fetchPage({ count: 1, selectKey: false });
+  assert.equal(withoutKey.paging_cookie, null);
+  assert.equal(withoutKey.more_records, true);
+  const offset = fetchPage({ count: 1, page: 2, cookie: start.paging_cookie, selectKey: false });
+  assert.deepEqual(offset.entities, [{ name: 'Account 0003' }]);
+  assert.equal(offset.more_records, false);
+});
+
+test('a distinct paging cookie resumes from a record sorted by choice label', () => {
+  const fixture = store({ accounts: 4, contactsPerAccount: 0 });
+  fixture.state.mappings.account.fieldMetadata.statecode.options = [
+    { value: 0, label: 'Second' },
+    { value: 1, label: 'First' },
+  ];
+  for (const [index, row] of fixture.tableRows('account').entries()) row.statecode = index % 2;
+  const fetchPage = (count, cookie) =>
+    fixture.fetchXml(
+      `<fetch distinct="true" count="${count}"${cookie ? ` page="2" paging-cookie="${xmlEscapeAttribute(cookie)}"` : ''}>` +
+        '<entity name="account"><attribute name="accountid"/><order attribute="statecode"/></entity></fetch>',
+      { admin: true },
+    );
+  const first = fetchPage(2);
+  assert.deepEqual(
+    first.entities.map((row) => row.accountid),
+    [G(2), G(4)],
+  );
+  assert.ok(first.paging_cookie);
+  assert.deepEqual(
+    fetchPage(1, first.paging_cookie).entities.map((row) => row.accountid),
+    [G(1)],
+  );
+});
+
+test('distinct joined rows sharing the last primary key use simple paging', () => {
+  const fixture = store({ accounts: 2, contactsPerAccount: 2 });
+  const fetchPage = (page) =>
+    fixture.fetchXml(
+      `<fetch distinct="true" count="1" page="${page}"><entity name="account"><attribute name="accountid"/>` +
+        '<link-entity name="contact" from="parentcustomerid" to="accountid" alias="c"><attribute name="contactid"/>' +
+        '</link-entity></entity></fetch>',
+      { admin: true },
+    );
+  const first = fetchPage(1);
+  const second = fetchPage(2);
+  assert.deepEqual(first.entities, [{ accountid: G(1), 'c.contactid': G(100000) }]);
+  assert.deepEqual(second.entities, [{ accountid: G(1), 'c.contactid': G(100001) }]);
+  assert.equal(first.paging_cookie, null);
+  assert.equal(second.paging_cookie, null);
+  assert.equal(second.more_records, true);
+});
+
+test('distinct elastic rows sharing a primary id across nonadjacent partitions use simple paging', () => {
+  const [first, middle, last] = [
+    { eventid: G(1), name: 'Alpha', partitionid: 'first' },
+    { eventid: G(2), name: 'Beta', partitionid: 'first' },
+    { eventid: G(1), name: 'Gamma', partitionid: 'second' },
+  ];
+  const fixture = new DataStore({
+    state: {
+      mappings: { event: { idColumn: 'eventid', nameColumn: 'name', tableType: 'Elastic' } },
+      tables: { event: [first, middle, last] },
+      settings: { permissionMode: 'permissive' },
+    },
+  });
+  const fetchPage = (page) =>
+    fixture.fetchXml(
+      `<fetch distinct="true" count="1" page="${page}"><entity name="event"><attribute name="eventid"/>` +
+        '<attribute name="name"/><attribute name="partitionid"/><order attribute="name"/></entity></fetch>',
+      { admin: true },
+    );
+  const pages = [fetchPage(1), fetchPage(2), fetchPage(3)];
+  assert.deepEqual(
+    pages.map((result) => result.entities),
+    [[first], [middle], [last]],
+  );
+  assert.deepEqual(
+    pages.map((result) => result.more_records),
+    [true, true, false],
+  );
+  assert.deepEqual(
+    pages.map((result) => result.paging_cookie),
+    [null, null, null],
+  );
+});
+
+test('distinct paging with legacy or missing primary ids only issues a cookie for unique usable ids', () => {
+  const fixture = store({ accounts: 4, contactsPerAccount: 0 });
+  const rows = fixture.tableRows('account');
+  for (const [index, row] of rows.entries()) row.accountid = ['first', 'second', 'outer', 'FOURTH'][index];
+  const fetchPage = (page, cookie) =>
+    fixture.fetchXml(
+      `<fetch distinct="true" count="1" page="${page}"${cookie ? ` paging-cookie="${xmlEscapeAttribute(cookie)}"` : ''}>` +
+        '<entity name="account"><attribute name="accountid"/><order attribute="name"/></entity></fetch>',
+      { admin: true },
+    );
+  const first = fetchPage(1);
+  assert.ok(first.paging_cookie);
+  assert.deepEqual(fetchPage(2, first.paging_cookie).entities, [{ accountid: 'second' }]);
+
+  rows[2].accountid = 'FIRST';
+  assert.equal(fetchPage(1).paging_cookie, null);
+  delete rows[2].accountid;
+  assert.equal(fetchPage(1).paging_cookie, null);
+});
+
 test('FetchXML count and page must be positive integers: 0, negative, fractional and non-numeric values are a 400', () => {
   for (const attribute of ['count="0"', 'count="-1"', 'count="1.5"', 'count="abc"', 'count=""', 'page="0"']) {
     assert.throws(

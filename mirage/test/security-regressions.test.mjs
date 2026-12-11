@@ -235,15 +235,15 @@ test('source-corpus reveals live text only at token boundaries, never inside an 
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.writeFile(
     path.join(root, 'handler.js'),
-    'function bookmarkHandler(){ return "Owned products"; } var mortgageRate = 1;',
+    'function bookmarkHandler(){ return "Browse items"; } var mortgageRate = 1;',
   );
   const corpus = await loadSourceCorpus(root);
   assert.equal(corpus.has('mark'), false);
   assert.equal(corpus.has('Mark'), false);
   assert.equal(corpus.has('Mortgage'), false);
-  assert.equal(corpus.has('Owned products'), true);
+  assert.equal(corpus.has('Browse items'), true);
   const redactor = createRedactor({ corpus });
-  assert.equal(redactor.reveal('Owned products'), 'Owned products');
+  assert.equal(redactor.reveal('Browse items'), 'Browse items');
   assert.equal(typeof redactor.reveal('Mark'), 'object', 'a substring of an identifier is redacted');
   const exact = path.join(root, 'exact');
   await fs.mkdir(exact);

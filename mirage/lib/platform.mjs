@@ -1110,7 +1110,11 @@ function buildNativeLookupLayouts(field, lookupBase, context) {
     formLanguage,
     bs,
     disableSorting,
+    createForm,
   } = context;
+  const createSchema = createForm && (schemas[createForm.id] ?? schemas[createForm.name]);
+  const createEntity = canonicalId(createSchema?.entity ?? createForm?.entityName);
+  const isInsert = createForm && Number(createSchema?.mode ?? createForm.mode ?? FORM_MODE.insert) === FORM_MODE.insert;
   let layouts = [];
   try {
     const model = nativeLookupModel({
@@ -1124,17 +1128,21 @@ function buildNativeLookupLayouts(field, lookupBase, context) {
       field: field.name,
     });
     layouts = model.views.map((view) => {
-      const targetMapping = store.resolveMapping(view.entity);
+      const entity = canonicalId(view.entity);
+      const targetMapping = store.resolveMapping(entity);
+      const canCreate =
+        isInsert && (!createEntity || entity === createEntity) && formCreateAllowed(store, entity, identity ?? {});
       const viewModel = {
         ...lookupBase,
-        entity: canonicalId(view.entity),
+        entity,
         idColumn: targetMapping.idColumn,
         primaryName: targetMapping.nameColumn ?? null,
         views: [view],
+        insertActionLink: canCreate ? { Enabled: true, Type: 3 } : undefined,
       };
       return buildLayout({
         view,
-        entity: canonicalId(view.entity),
+        entity,
         idColumn: targetMapping.idColumn,
         primaryName: targetMapping.nameColumn ?? null,
         metadata,
@@ -3889,6 +3897,9 @@ function prepopulateValue(row, identity, now) {
           const readonlyClass = readOnly || field.ownerLocked || displayOnly ? '' : ' readonly';
           return `<div><input name="${nameAttr(field, '_name')}" type="text"${valueAttr(name)} id="${attr(field.id)}_name"${field.tooltip ? ' title="' + attr(field.tooltip) + '"' : ''} class="text form-control lookup form-control${css}${readonlyClass}" readonly="${readOnly ? 'readonly' : ''}" aria-readonly="true" aria-labelledby="${locked ? '' : attr(field.id) + '_label'}" aria-label="${attr(locked ? field.requiredMessage || field.label + ' is a required field.' : field.label)}" tabindex="0"><input name="${nameAttr(field)}" type="hidden" id="${attr(field.id)}"${locked ? ' aria-required="true" aria-invalid="true"' : ''}${valueAttr(idValue)}><input name="${nameAttr(field, '_entityname')}" type="hidden" id="${attr(field.id)}_entityname"${valueAttr(logical)}></div>`;
         }
+        const createForm = field.createFormId
+          ? portal.forms?.find((form) => canonicalId(form.id) === field.createFormId)
+          : undefined;
         const lookupBase = {
           kind: 'lookup',
           views: [],
@@ -3913,11 +3924,10 @@ function prepopulateValue(row, identity, now) {
           formLanguage,
           bs,
           disableSorting: observedSite?.gridDisableSorting,
+          createForm,
         });
-        const createForm =
-          field.createFormId && portal.forms?.some((form) => canonicalId(form.id) === field.createFormId)
-            ? field.createFormId
-            : '';
+        const insertEnabled = (layout) => layout?.Configuration?.InsertActionLink?.Enabled === true;
+        const showCreate = layouts.some(insertEnabled);
         // Bootstrap 5 drops the input-group-btn wrapper, the search-count announcer and the
         // hidden message styles, and nests the grid's error dialog; Bootstrap 3 keeps its markup.
         const buttons = `<button type="button" class="btn btn-default clearlookupfield" title="${attr(field.label)} Clear lookup field" aria-label="${attr(field.label)} Clear lookup field"><span class="${bs.srOnly}">Clear lookup field</span><span class="fa fa-times" aria-hidden="true"></span></button><button type="button" class="btn btn-default launchentitylookup" ${bs.toggle}="tooltip" title="${attr(field.label)} Launch lookup modal" aria-label="${attr(field.label)} Launch lookup modal"><span class="${bs.srOnly}">Launch lookup modal</span><span class="fa fa-search" aria-hidden="true"></span></button>`;
@@ -3933,7 +3943,7 @@ function prepopulateValue(row, identity, now) {
         const referenced = Boolean(field.required);
         // A referenced lookup posts no entity name.
         if (entityReference?.field === field.name) logical = '';
-        return `<div class="input-group"${bs.v5 ? '' : ' role="none"'}><input name="${nameAttr(field, '_name')}" type="text"${valueAttr(name)} id="${attr(field.id)}_name"${field.tooltip ? ' title="' + attr(field.tooltip) + '"' : ''} class="text form-control lookup form-control${css}" readonly="" aria-readonly="true" aria-labelledby="${referenced ? '' : attr(field.id) + '_label'}" aria-label="${attr(referenced ? field.requiredMessage || field.label + ' is a required field.' : field.label)}"><input name="${nameAttr(field)}" type="hidden" id="${attr(field.id)}"${valueAttr(idValue)}${required}${referenced ? ' aria-invalid="true"' : ''}><input name="${nameAttr(field, '_entityname')}" type="hidden" id="${attr(field.id)}_entityname"${valueAttr(logical)}>${bs.v5 ? buttons : '<div class="input-group-btn">' + buttons + '</div>'}</div><div id="${attr(field.id)}_lookupmodal" class="lookup-modal"><div class="entity-lookup" data-languagecode="1033" data-lookup-datafieldname="${attr(field.id)}" data-lookup-reference_entityformid="${attr(createForm)}" data-url="/_services/entity-lookup-grid-data.json/${websiteId}">${nativeModal(
+        return `<div class="input-group"${bs.v5 ? '' : ' role="none"'}><input name="${nameAttr(field, '_name')}" type="text"${valueAttr(name)} id="${attr(field.id)}_name"${field.tooltip ? ' title="' + attr(field.tooltip) + '"' : ''} class="text form-control lookup form-control${css}" readonly="" aria-readonly="true" aria-labelledby="${referenced ? '' : attr(field.id) + '_label'}" aria-label="${attr(referenced ? field.requiredMessage || field.label + ' is a required field.' : field.label)}"><input name="${nameAttr(field)}" type="hidden" id="${attr(field.id)}"${valueAttr(idValue)}${required}${referenced ? ' aria-invalid="true"' : ''}><input name="${nameAttr(field, '_entityname')}" type="hidden" id="${attr(field.id)}_entityname"${valueAttr(logical)}>${bs.v5 ? buttons : '<div class="input-group-btn">' + buttons + '</div>'}</div><div id="${attr(field.id)}_lookupmodal" class="lookup-modal"><div class="entity-lookup" data-languagecode="1033" data-lookup-datafieldname="${attr(field.id)}" data-lookup-reference_entityformid="${attr(createForm ? field.createFormId : '')}" data-url="/_services/entity-lookup-grid-data.json/${websiteId}">${nativeModal(
           {
             bs,
             headingLabel: bs.v5,
@@ -3942,9 +3952,9 @@ function prepopulateValue(row, identity, now) {
             label: 'Lookup records Dialog',
             size: 'modal-lg',
             body: lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren, field.lookupRelatedFilter),
-            footer: lookupModalFooter(createForm, bs),
+            footer: lookupModalFooter(showCreate, insertEnabled(layouts[0]), bs),
           },
-        )}${createForm ? nativeModal({ bs, className: 'modal-form modal-form-insert modal-lookup-create-form', title: "<span class='fa fa-pencil-square-o' aria-hidden='true'></span> Create", body: formModalBody('/_portal/modal-form-template-path/' + websiteId), size: 'modal-lg', label: 'Create' }) : ''}</div></div>`;
+        )}${showCreate ? nativeModal({ bs, className: 'modal-form modal-form-insert modal-lookup-create-form', title: "<span class='fa fa-pencil-square-o' aria-hidden='true'></span> Create", body: formModalBody('/_portal/modal-form-template-path/' + websiteId), size: 'modal-lg', label: 'Create' }) : ''}</div></div>`;
       }
       case 'boolean': {
         // A posted-back check box carries the browser's "on" (the postback values overlay the record).
@@ -4107,7 +4117,8 @@ function prepopulateValue(row, identity, now) {
                 `<input name="${nameAttr(field, '_' + part)}" type="text" id="${attr(field.id)}_${part}" class=" content  text form-control"${valueAttr(scalarValue(record?.[prefix + '_' + part]))} aria-label="${label}" onchange="setIsDirty(this.id);"${readonlyAttr}>`,
             )
             .join('');
-          return `<textarea name="${nameAttr(field)}" rows="4" cols="20" id="${attr(field.id)}" class="trigger text form-control${css} addressCompositeControl${disabled ? ' readonly ' : ' '}" data-composite-control="" data-content-id="${contentId}" data-editable="${disabled ? 'False' : 'True'}" data-content-template="{${prefix}_composite_line1} {${prefix}_composite_line2} {${prefix}_composite_line3}{BREAK}{${prefix}_composite_city} {${prefix}_composite_stateorprovince} {${prefix}_composite_postalcode}{BREAK}{${prefix}_composite_country}" readonly="readonly">${valueHtml}</textarea><div id="${contentId}" class="content d-none addressCompositeControlContainer">${boxes}<input id="popoverUpdateButton_${randomUUID()}" class="btn btn-primary w-100" role="button" aria-label="Done" readonly="true" value="Done"></div>`;
+          const hidden = bs.v5 ? 'd-none' : 'hidden';
+          return `<textarea name="${nameAttr(field)}" rows="4" cols="20" id="${attr(field.id)}" class="trigger text form-control${css} addressCompositeControl${disabled ? ' readonly ' : ' '}" data-composite-control="" data-content-id="${contentId}" data-editable="${disabled ? 'False' : 'True'}" data-content-template="{${prefix}_composite_line1} {${prefix}_composite_line2} {${prefix}_composite_line3}{BREAK}{${prefix}_composite_city} {${prefix}_composite_stateorprovince} {${prefix}_composite_postalcode}{BREAK}{${prefix}_composite_country}" readonly="readonly">${valueHtml}</textarea><div id="${contentId}"${disabled ? ' hidden' : ''} class="content ${hidden} addressCompositeControlContainer">${boxes}<input id="popoverUpdateButton_${randomUUID()}" class="btn btn-primary w-100" role="button" aria-label="Done" readonly="true" value="Done"></div>`;
         }
         // MemoControlTemplate: rows = rowspan * 3 - 2; a maximum length adds the platform's
         // LimitInput/LimitPaste handlers (crmentityformview.js).
@@ -4965,6 +4976,9 @@ function prepopulateValue(row, identity, now) {
           const sectionRow = sectionMetadata(section.name);
           const sectionLabel = formLabel(fieldOf(sectionRow, 'label'), section.label ?? '');
           const widths = section.columnWidths ?? [100];
+          const autoLayout = section.rows.some(
+            (row) => row.reduce((columns, cell) => columns + (Number(cell.colspan) || 1), 0) > widths.length,
+          );
           renderedLayout.sections.push({
             name: section.name ?? null,
             label: sectionLabel,
@@ -4977,7 +4991,7 @@ function prepopulateValue(row, identity, now) {
             geolocationRendered = true;
             return true;
           };
-          tabHtml += `<fieldset aria-label="${attr(plainText(sectionLabel))}">${sectionLegend(section.showLabel, sectionLabel)}${geolocationSection(section) ? geolocationFields(componentMetadata, ids, portal.settings) : ''}<table role="presentation"${sectionNameAttribute(section.name)} class="section${fieldOf(sectionRow, 'cssclass') ? ' ' + attr(fieldOf(sectionRow, 'cssclass')) : ''}"><colgroup>${sectionColumnWidths(widths)}<col></colgroup><tbody>`;
+          tabHtml += `<fieldset aria-label="${attr(plainText(sectionLabel))}">${sectionLegend(section.showLabel, sectionLabel)}${geolocationSection(section) ? geolocationFields(componentMetadata, ids, portal.settings) : ''}<table role="presentation"${sectionNameAttribute(section.name)} class="section${autoLayout ? ' section-auto-layout' : ''}${fieldOf(sectionRow, 'cssclass') ? ' ' + attr(fieldOf(sectionRow, 'cssclass')) : ''}"><colgroup>${sectionColumnWidths(widths)}<col></colgroup><tbody>`;
           for (const row of section.rows) {
             tabHtml += '<tr>';
             for (const cell of row) {
@@ -6346,9 +6360,10 @@ function lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren, r
   return `<div aria-hidden="true" class="modal-error message"${bs.v5 ? '' : ' style="display:none"'}><div class="alert alert-block alert-danger"><p>We're sorry, an error has occurred.</p></div></div><div class="entity-grid" data-allow-filter-off="${related?.allowFilterOff ? 'true' : 'false'}" data-apply-related-record-filter="${related ? 'true' : 'false'}" data-column-width-style="Percent" data-defer-loading="true" data-enable-actions="false" data-filter-attribute-name="${attr(related?.attribute ?? '')}" data-filter-entity-name="${attr(related?.entity ?? '')}" data-filter-relationship-name="${attr(related?.relationship ?? '')}" data-get-url="/_services/entity-lookup-grid-data.json/${websiteId}" data-grid-class="" ${gridAttributes} data-view-layouts="${base64Json(layouts)}">${gridChildren}</div>`;
 }
 
-function lookupModalFooter(createForm, bs) {
-  const create = createForm
-    ? '<button type="button" class="btn btn-default ' + bs.left + ' new-value" title="New">New</button>'
+function lookupModalFooter(hasInsertView, activeInsertView, bs) {
+  const visibility = activeInsertView ? '' : ' hidden';
+  const create = hasInsertView
+    ? `<button type="button" class="btn btn-default ${bs.left} new-value" title="New"${visibility}>New</button>`
     : '';
   return `${create}<button aria-label="Select" class="primary btn btn-primary" tabindex="0" title="Select" type="button">Select</button><button aria-label="Cancel" class="cancel btn btn-default" ${bs.dismiss}="modal" tabindex="0" title="Cancel" type="button">Cancel</button><button class="btn btn-default ${bs.right} remove-value" title="Remove value" type="button">Remove value</button>`;
 }
@@ -6890,7 +6905,9 @@ function normalizedFormField(bound, context) {
     prepopulateType: row ? Number(fieldOf(row, 'prepopulatetype')) : null,
     prepopulate: formFieldPrepopulate(row, identity, now),
     description,
-    createFormId: canonicalId(fieldOf(row, 'entityformforcreate')),
+    createFormId: canonicalId(
+      fieldOf(row, 'entityformforcreate') ?? fieldOf(row, 'entityformforcreateinwebformmetadata'),
+    ),
     minimum: field.minimum ?? field.minValue,
     maximum: field.maximum ?? field.maxValue,
     // The Dataverse composite full name (the computed fullname column, valid for neither create

@@ -123,7 +123,7 @@ const RENDERED = [
   { name: 'note', label: 'Note', dataverseType: 'nvarchar' },
   { name: 'mail', label: 'Mail', dataverseType: 'nvarchar' },
   { name: 'place', label: 'Place', dataverseType: 'nvarchar' },
-  { name: 'ownerref', label: 'Owner', dataverseType: 'lookup', lookupTargets: ['owner'] },
+  { name: 'ownerref', label: 'Owner', type: 'lookup', dataverseType: 'lookup', lookupTargets: ['owner'] },
 ];
 const attribute = (name, extra) => ({
   kind: 'basicformmetadata',
@@ -133,13 +133,15 @@ const attribute = (name, extra) => ({
   ...extra,
 });
 
-async function render(records, { random } = {}) {
+async function render(records, { random, rules, createMode } = {}) {
   const diagnostics = [];
   const store = {
+    rules,
     resolveMapping: (entity) =>
       entity === 'owner'
-        ? { entitySet: 'owners', idColumn: 'ownerid', nameColumn: 'name' }
+        ? { logicalName: 'owner', entitySet: 'owners', idColumn: 'ownerid', nameColumn: 'name' }
         : {
+            logicalName: 'sample',
             entitySet: 'samples',
             idColumn: 'sampleid',
             relationships: { sample_owner: { from: 'ownerref', entity: 'owner', many: false } },
@@ -151,7 +153,7 @@ async function render(records, { random } = {}) {
   const portal = {
     forms: [
       { id: 'form', name: 'Sample', mode: 100000000 },
-      { id: 'ownercreate', name: 'Owner create', mode: 100000000 },
+      { id: 'ownercreate', name: 'Owner create', entityName: 'owner', mode: 100000000 },
     ],
     records,
     website: { id: 'site' },
@@ -197,7 +199,10 @@ async function render(records, { random } = {}) {
       {
         portal,
         store,
-        schemas: { form: { entity: 'sample', title: 'Sample', fields: RENDERED, layout } },
+        schemas: {
+          form: { entity: 'sample', title: 'Sample', fields: RENDERED, layout },
+          ownercreate: { entity: 'owner', mode: createMode },
+        },
         metadata: { views },
         diagnostic: (entry) => diagnostics.push(entry),
       },
@@ -268,6 +273,28 @@ test('attribute, section and tab metadata change the rendered form', async () =>
   assert.match(html, /<h3>Custom section<\/h3>/);
   assert.match(html, /<h2 class="tab-title">Custom tab<\/h2>/);
   assert.deepEqual(diagnostics, []);
+});
+
+test('the lookup footer follows the effective insert link and keeps the configured form reference', async () => {
+  const layouts = (html) => JSON.parse(Buffer.from(html.match(/data-view-layouts="([^"]+)"/)[1], 'base64').toString());
+  const metadata = [attribute('ownerref', { adx_entityformforcreate: 'ownercreate' })];
+
+  const denied = await render(metadata, { rules: (entity) => (entity === 'sample' ? [{}] : []) });
+  assert.match(denied.html, /data-lookup-reference_entityformid="ownercreate"/);
+  assert.equal(layouts(denied.html)[0].Configuration.InsertActionLink.Enabled, false);
+  assert.doesNotMatch(denied.html, /class="[^"]*\bnew-value\b/);
+
+  const allowed = await render(metadata, { rules: () => [{}] });
+  assert.equal(layouts(allowed.html)[0].Configuration.InsertActionLink.Enabled, true);
+  assert.match(allowed.html, /class="[^"]*\bnew-value\b/);
+
+  const overridden = await render(metadata, { rules: () => [{}], createMode: 100000001 });
+  assert.equal(layouts(overridden.html)[0].Configuration.InsertActionLink.Enabled, false);
+  assert.doesNotMatch(overridden.html, /class="[^"]*\bnew-value\b/);
+
+  const unconfigured = await render([], { rules: () => [{}] });
+  assert.equal(layouts(unconfigured.html)[0].Configuration.InsertActionLink.Enabled, false);
+  assert.doesNotMatch(unconfigured.html, /class="[^"]*\bnew-value\b/);
 });
 
 test('Randomize Option Set Values shuffles the rendered options', async () => {

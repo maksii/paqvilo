@@ -1253,7 +1253,7 @@ export function projectJson(
       .sort(/* NOSONAR: preserve default entry sorting */)
       .map(([key, types]) => [key, [...types].sort(/* NOSONAR: preserve default string coercion */)]),
   );
-  // Liquid JSON endpoints return objects with row arrays (for example changeRequests); record lengths only.
+  // Liquid JSON endpoints return objects with row arrays (for example catalogueItems); record lengths only.
   if (!rows) {
     const arrays = Object.fromEntries(
       Object.entries(top)

@@ -4667,35 +4667,56 @@ export class DataStore {
     const relationships = Object.values(mapping.relationships ?? {});
     if (name === mapping.nameColumn || name === mapping.idColumn || relationships.some((rel) => rel?.from === name))
       return null;
-    const column = name.slice(0, -4);
     const display = this.fieldDefinition(mapping.logicalName, name, metadata);
     const attributeOf =
       display?.attributeOf ?? display?.columnMetadata?.attributeOf ?? display?.dataverseMetadata?.AttributeOf;
-    if (display) {
-      const linked =
-        attributeOf != null
-          ? String(attributeOf).toLowerCase() === column
-          : display.validForCreate === false &&
-            display.validForUpdate === false &&
-            standardFields(mapping.logicalName)[name]?.validForUpdate === false;
-      if (!linked || fieldKind(display) !== 'string') return null;
-    }
-    const definition = this.fieldDefinition(mapping.logicalName, column, metadata);
-    const related = relationships.filter((rel) => rel?.many === false && rel.from === column && !rel.intersect);
-    // Without a definition or a relationship, a typed stored value identifies the lookup, as in webapi-format.mjs.
-    const storedLookup = () =>
-      !definition && this.tableRows(mapping.logicalName).some((row) => columnValue(row, column)?.logical_name);
-    if (column === mapping.idColumn || (fieldKind(definition) !== 'lookup' && !related.length && !storedLookup()))
+    if (
+      display &&
+      (fieldKind(display) !== 'string' ||
+        (attributeOf == null &&
+          (display.validForCreate !== false ||
+            display.validForUpdate !== false ||
+            standardFields(mapping.logicalName)[name]?.validForUpdate !== false)))
+    )
       return null;
-    const targets = [].concat(
-      definition?.targets ?? [],
-      definition?.target ?? [],
-      related.map((rel) => rel.entity),
-    );
-    return { column, targets: [...new Set(targets)] };
+    const lookup = (column) => {
+      if (
+        !column ||
+        column === mapping.idColumn ||
+        (attributeOf != null && String(attributeOf).toLowerCase() !== column)
+      )
+        return null;
+      const definition = this.fieldDefinition(mapping.logicalName, column, metadata);
+      const related = relationships.filter((rel) => rel?.many === false && rel.from === column && !rel.intersect);
+      // Without a definition or a relationship, a typed stored value identifies the lookup, as in webapi-format.mjs.
+      const storedLookup = () =>
+        !definition && this.tableRows(mapping.logicalName).some((row) => columnValue(row, column)?.logical_name);
+      if (fieldKind(definition) !== 'lookup' && !related.length && !storedLookup()) return null;
+      const targets = [].concat(
+        definition?.targets ?? definition?.lookupTargets ?? [],
+        definition?.target ?? [],
+        related.map((rel) => rel.entity),
+      );
+      return { column, targets: [...new Set(targets)] };
+    };
+    // A real lookup ending in "yomi" can itself own an ordinary name companion.
+    const regular = lookup(name.slice(0, -4));
+    if (regular || !name.endsWith('yominame')) return regular;
+    const phonetic = lookup(name.slice(0, -8));
+    if (!phonetic) return null;
+    const phoneticColumns = new Map();
+    for (const target of phonetic.targets) {
+      const column = ['yomifullname', 'yominame'].find(
+        (candidate) =>
+          fieldKind(this.fieldDefinition(target, candidate, metadata) ?? standardFields(target)[candidate]) ===
+          'string',
+      );
+      if (column) phoneticColumns.set(target, column);
+    }
+    return phoneticColumns.size ? { ...phonetic, phoneticColumns } : null;
   }
   /** `visible(logical, row)`: the row as the reader of the query receives it (portal-authorization.mjs rowReader). */
-  currentLookupDisplay(row, logical, { column, targets }, visible) {
+  currentLookupDisplay(row, logical, { column, targets, phoneticColumns }, visible) {
     const source = visible(logical, row);
     const reference = columnValue(source, column);
     const id = scalar(reference);
@@ -4716,8 +4737,10 @@ export class DataStore {
       if (index >= 0) {
         const [target] = this.withComputed(mapping.logicalName, [rows[index]]);
         const defaultName = standardTableDef(mapping.logicalName)?.primaryNameAttribute;
-        const name = primaryNameColumn(mapping, mapping.logicalName, defaultName);
-        return visible(mapping.logicalName, target)[name] ?? undefined;
+        const name = phoneticColumns
+          ? phoneticColumns.get(entity)
+          : primaryNameColumn(mapping, mapping.logicalName, defaultName);
+        return name ? (visible(mapping.logicalName, target)[name] ?? undefined) : undefined;
       }
     }
     return undefined;
@@ -8438,7 +8461,7 @@ export class DataStore {
       (options.liquidTag === true || options.authoredPortalFetchXml === true) &&
       !plan.dataverseIdentity;
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
-    // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current primary name, in
+    // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current name, in
     // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
     // table reference): in authored portal FetchXML, through the visitor's column security, and in every query that is not a
     // portal request (SDK, plug-in and store queries). Portal scalar OData translated to FetchXML keeps stored values.
@@ -8455,12 +8478,14 @@ export class DataStore {
     return executeFetch(plan, {
       mapping: (name) => this.resolveMapping(name),
       relationships: ctx.relationships,
+      nativeGridIntersection: options.nativeGridIntersection,
       readableRows: options.noBackendAdmission ? () => [] : ctx.readRows,
       noBackendAdmission: options.noBackendAdmission === true,
       nativeLiquidStructuralEndpoints:
         portalAuthoredFetch && nativeBackend && options.liquidTag === true && profile === 'portal',
       omitLookupDisplayProjection:
         portalAuthoredFetch && this.observed?.portalFetchLookupDisplayProjection === 'omit-scalars',
+      typedNullInequality: portalAuthoredFetch || options.portalRequest !== true,
       // A null that a computed column or Dataverse field security produced is not a stored null (fetchxml-engine.mjs ne).
       canMatchStoredNull: (mapping, row, attribute) =>
         !this.computedColumns(mapping.logicalName)?.has(attribute) &&

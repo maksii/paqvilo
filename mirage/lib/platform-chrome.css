@@ -44,24 +44,50 @@
   max-width: 100%;
   overflow-x: auto;
 }
-.crmEntityFormView .tab,
+.crmEntityFormView .tab {
+  display: flow-root;
+  width: 100%;
+  margin-bottom: 20px;
+}
 .crmEntityFormView table.section {
   width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
 }
-.crmEntityFormView table.section > tbody > tr > td.cell {
+/* An incomplete colgroup can collapse later cells under fixed layout. */
+.crmEntityFormView table.section.section-auto-layout {
+  table-layout: auto;
+}
+/* Keep fallback spacing and field presentation below later authored form styles in the cascade. */
+.crmEntityFormView :where(table.section > tbody > tr > td.cell) {
   vertical-align: top;
-  padding: 8px 12px;
+  padding: 0 28px 20px;
   box-sizing: border-box;
 }
-.crmEntityFormView .cell .info,
-.crmEntityFormView .cell .control {
+:where(.crmEntityFormView .cell) :is(.info, .control) {
   display: block;
   width: 100%;
   box-sizing: border-box;
 }
-.crmEntityFormView .cell .info {
-  padding-bottom: 4px;
+:where(.crmEntityFormView .cell) .info {
+  padding-bottom: 12px;
+}
+:where(.crmEntityFormView .cell) :is(.control, .description.above) {
+  clear: both;
+}
+:where(.crmEntityFormView .tab) .tab-column {
+  box-sizing: border-box;
+}
+:where(html[dir] .crmEntityFormView .tab) .tab-column:not(:first-child) {
+  padding-inline-start: 20px;
+}
+:where(html[dir='ltr'] .crmEntityFormView)
+  :is(.tab-column, .cell :where(.field-label, .info .validators, input[type='text'], select, textarea)) {
+  float: left;
+}
+:where(html[dir='rtl'] .crmEntityFormView)
+  :is(.tab-column, .cell :where(.field-label, .info .validators, input[type='text'], select, textarea)) {
+  float: right;
 }
 /* preform bundle: the empty width-less cell and a required cell's validator box are not laid out. */
 .crmEntityFormView .cell.zero-cell {
@@ -78,18 +104,20 @@
   clear: both;
   visibility: hidden;
 }
-.crmEntityFormView .cell div.table-info.required div.validators {
+.crmEntityFormView .cell :is(.info, .table-info).required .validators {
   display: none;
 }
-.crmEntityFormView .cell.checkbox-cell div.table-info div.validators {
+.crmEntityFormView .cell.checkbox-cell :is(.info, .table-info) .validators {
   display: none;
   clear: none;
 }
-.crmEntityFormView .cell label {
-  display: inline-block;
-  margin-bottom: 4px;
+:where(.crmEntityFormView .cell) .field-label {
+  display: inline;
 }
-.crmEntityFormView .form-control {
+:where(.crmEntityFormView .cell.checkbox-cell) .field-label {
+  float: none;
+}
+:where(.crmEntityFormView) .form-control {
   display: block;
   width: 100%;
   min-height: 34px;
@@ -115,7 +143,7 @@
   border: 0;
   height: 0;
 }
-.crmEntityFormView .form-control[readonly] {
+:where(.crmEntityFormView) .form-control[readonly] {
   background: #eee;
 }
 .crmEntityFormView .input-group,
@@ -125,9 +153,8 @@
   align-items: stretch;
 }
 .crmEntityFormView .input-group .form-control {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
-  width: 1%;
 }
 .crmEntityFormView .input-group-btn,
 .crmEntityFormView .input-group-addon {
@@ -157,6 +184,20 @@
   .crmEntityFormView table.section > tbody > tr > td.cell:not(.zero-cell) {
     display: block;
     width: 100%;
+  }
+  :where(.crmEntityFormView .tab) .tab-column {
+    float: none;
+    display: block;
+    /* The form writes the exported desktop width inline. */
+    width: 100% !important;
+    margin-bottom: 15px;
+  }
+  :where(html[dir] .crmEntityFormView .tab) .tab-column:not(:first-child) {
+    padding-inline-start: 0;
+  }
+  .crmEntityFormView :where(table.section > tbody > tr > td.cell) {
+    margin-bottom: 15px;
+    padding: 0;
   }
 }
 /* The lookup dialog's error block stays hidden until the grid reports an error. */

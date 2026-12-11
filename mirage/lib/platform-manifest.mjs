@@ -83,8 +83,8 @@ export const PLATFORM_RESOURCES = Object.freeze([
     phase: 'after-header',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/client-telemetry{,-wrapper}.bundle-<hash>.js',
-    local: 'the same paths, empty placeholders (telemetry is not simulated)',
-    provides: ['ClientLogWrapper'],
+    local: 'the same paths, preserving the client global used by authored inline handlers',
+    provides: ['window.e'],
   },
   {
     id: 'preform',
@@ -648,11 +648,9 @@ export function siteMapPathMarkup(ancestors, title, variant) {
 // Locally each bundle is linked at the same path on the local origin. The asset cache serves
 // captured bytes; otherwise lib/native-services.mjs serves the local equivalent named by
 // `local`. An empty `local` means the bundle has no local equivalent: an empty file is
-// served and a diagnostic is recorded. Bundles marked `capture: false` always use the local
-// equivalent, even when the cache holds captured bytes (the shell capture's policy). Telemetry,
-// the component framework and the controls host would reach hosted services that the local
-// runtime does not simulate. The app bundle's local equivalent carries the grid runtime that
-// lib/native-services.mjs is tested against.
+// served and a diagnostic is recorded. Bundles marked `capture: false` use the local
+// equivalent. A qualified managed editor loads its exact cached PCF framework in sequence
+// outside the platform shell. The app bundle's local equivalent carries the tested grid runtime.
 
 /** The Bootstrap build of the platform bundles: Site/BootstrapV5Enabled = true selects BootstrapV5. */
 export function bootstrapVariant(settings = {}) {
@@ -744,8 +742,7 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'body-start',
       names: both('dist/client-telemetry.bundle-d490766e4f.js'),
       family: /^dist\/client-telemetry\.bundle-[0-9a-f]+\.js$/i,
-      local: [],
-      reason: TELEMETRY_REASON,
+      local: ['client-telemetry-compat.js'],
     },
     {
       id: 'client-telemetry-wrapper',
@@ -889,6 +886,9 @@ export function platformBundleFor(pathname) {
   return PLATFORM_BUNDLES.find((bundle) => bundle.family.test(rest)) ?? null;
 }
 
+const managedFrameworkIds = new Set(['pcf-dependency', 'pcf', 'pcf-extended']);
+export const isManagedFrameworkBundle = (bundle) => managedFrameworkIds.has(bundle?.id);
+
 const entryPath = (entry) => (typeof entry === 'string' ? entry : (entry?.src ?? entry?.href ?? ''));
 const RESOURCE_MANAGER_PATH = /^\/_portal\/[^/]+\/Resources\/ResourceManager(?:[/?#]|$)/i;
 
@@ -932,10 +932,24 @@ function platformBundleTag(bundle, path) {
     : `<script${fallback(path, 'script')} src="${escapeAttribute(path)}" type="text/javascript"></script>`;
 }
 
-function platformSlotMarkup(name, pathOf) {
-  return PLATFORM_BUNDLES.filter((bundle) => bundle.slot === name)
+function platformSlotMarkup(name, pathOf, bundleList) {
+  return bundleList
+    .filter((bundle) => bundle.slot === name)
     .map((bundle) => platformBundleTag(bundle, pathOf(bundle)))
     .join('');
+}
+
+function managedFrameworkSlots(profile, captured) {
+  if (profile?.richTextReadiness?.nativeReady !== true || !profile.richTextReadiness.origin) return new Set();
+  const omit = new Set();
+  for (const control of Object.values(profile.managedControls ?? {})) {
+    for (const path of Array.isArray(control?.scripts) ? control.scripts : []) {
+      const bundle = platformBundleFor(path);
+      if (isManagedFrameworkBundle(bundle) && (!captured.has(bundle.id) || captured.get(bundle.id) === path))
+        omit.add(bundle.id);
+    }
+  }
+  return omit;
 }
 
 /**
@@ -963,7 +977,9 @@ export function platformShell({
   const bootstrapMarkup = capturedBootstrapMarkup(profile, remaining, bootstrap, renderStyles);
   const pathOf = (bundle) =>
     captured.get(bundle.id) ?? `${PLATFORM_BUNDLE_ROOT}${bundle.names[variant] ?? bundle.names.BootstrapV3}`;
-  const slot = (name) => platformSlotMarkup(name, pathOf);
+  const managed = managedFrameworkSlots(profile, captured);
+  const bundles = PLATFORM_BUNDLES.filter((bundle) => !managed.has(bundle.id));
+  const slot = (name) => platformSlotMarkup(name, pathOf, bundles);
   const site = String(websiteId ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
@@ -972,7 +988,7 @@ export function platformShell({
     : '';
   return {
     variant,
-    bundles: PLATFORM_BUNDLES.map((bundle) => ({
+    bundles: bundles.map((bundle) => ({
       id: bundle.id,
       kind: bundle.kind,
       slot: bundle.slot,

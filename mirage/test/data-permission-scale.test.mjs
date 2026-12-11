@@ -1,8 +1,8 @@
+// @test-kind contract: scoped relationship reads maintain bounded work with increasing table size.
 // Performance regression: parent-scope table permissions through a
 // many-to-many (intersect) relationship must evaluate by key lookups, not by
-// scanning parents x intersect rows for every child. Shapes follow ExampleApp's
-// exported change-request grant (change request -> sample_changerequest_product
-// -> product -> customer account -> parent account -> application user role).
+// scanning parents x intersect rows for every child. The fixture uses an
+// invented relationship chain through a product, account hierarchy and role.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';

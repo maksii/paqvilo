@@ -199,15 +199,21 @@ test('create related record opens the target form dialog; the record state hides
 const LOOKUP_LAYOUT = {
   Id: 'view-1',
   ViewName: 'First',
-  Configuration: { ViewDisplayName: 'First' },
+  Configuration: { ViewDisplayName: 'First', InsertActionLink: { Enabled: true } },
   Columns: [{ LogicalName: 'name', Name: 'Name', Width: 100, WidthAsPercent: 100 }],
   Base64SecureConfiguration: 'secure-1',
   SortExpression: 'name ASC',
 };
+const READ_ONLY_LOOKUP_LAYOUT = {
+  ...LOOKUP_LAYOUT,
+  Id: 'view-2',
+  ViewName: 'Second',
+  Configuration: { ViewDisplayName: 'Second', InsertActionLink: { Enabled: false } },
+};
 const LOOKUP_PAGE = `<!doctype html><html lang="en"><head><title>Lookup</title></head><body>
 <div id="antiforgerytoken"><input type="hidden" name="__RequestVerificationToken" value="token"></div>
 <div class="entity-lookup" data-lookup-datafieldname="owner">
-  <section class="modal-lookup"><div class="entity-grid" data-get-url="/grid-data" data-defer-loading="true" data-select-mode="Single" data-view-layouts='${JSON.stringify([LOOKUP_LAYOUT])}'><div class="view-grid"></div><div class="view-pagination"></div></div><div class="modal-footer"><button class="new-value">Create owner</button></div></section>
+  <section class="modal-lookup"><div class="entity-grid" data-get-url="/grid-data" data-defer-loading="true" data-select-mode="Single" data-view-layouts='${JSON.stringify([LOOKUP_LAYOUT, READ_ONLY_LOOKUP_LAYOUT])}'><div class="view-grid"></div><div class="view-pagination"></div></div><div class="modal-footer"><button class="new-value">Create owner</button></div></section>
   <section class="modal modal-lookup-create-form" aria-hidden="true" style="display:none"><div class="form-loading">Loading form</div><iframe data-page="/form"></iframe><button data-dismiss="modal">Cancel</button></section>
 </div>
 <script src="/jquery.js"></script><script src="/grid.js"></script></body></html>`;
@@ -268,6 +274,22 @@ test('a cancelled lookup create dialog leaves no success listener behind, so one
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/grid-data') refreshes.push(request.url());
   });
   await openPortalPage(page, `http://127.0.0.1:${server.address().port}/`);
+  const selectLookupView = async (label) => {
+    const response = page.waitForResponse((response) => new URL(response.url()).pathname === '/grid-data');
+    await page.locator(`.view-select [aria-label="${label}"]`).evaluate((link) => link.click());
+    await response;
+  };
+  await selectLookupView('Second');
+  assert.equal(await page.locator('.new-value').isVisible(), false);
+  await page.locator('.new-value').evaluate((button) => button.click());
+  assert.equal(await page.locator('.modal-lookup-create-form').isVisible(), false);
+  await selectLookupView('First');
+  assert.equal(await page.locator('.new-value').isVisible(), true);
+  await page.evaluate(() => {
+    window.__gridPosts = 0;
+  });
+  refreshes.length = 0;
+
   await openAndCancelCreate(page);
   await openAndCancelCreate(page);
   // The create form reports success to the page; the listener of the open dialog runs once.

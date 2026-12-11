@@ -2862,7 +2862,7 @@ function snippetCompositionControls() {
     'snippet-compositions',
     `Observed snippet compositions (${rows.length})`,
     () =>
-      `<section>${panelHelp('mappings.snippet-compositions', 'observed snippet compositions')}<form id="snippet-composition-form" class="form-grid"><div><label for="composition-page">Observed page path</label><input id="composition-page" placeholder="/owned-products/" required></div><div><label for="composition-parent">Parent snippet name</label><input id="composition-parent" required></div><div><label for="composition-child">Existing action snippet name</label><input id="composition-child" required></div><div><button class="button" type="submit">Observe static composition</button></div></form>${lazyJson('Inspect source-bound compositions', rows)}</section>`,
+      `<section>${panelHelp('mappings.snippet-compositions', 'observed snippet compositions')}<form id="snippet-composition-form" class="form-grid"><div><label for="composition-page">Observed page path</label><input id="composition-page" placeholder="/catalogue/" required></div><div><label for="composition-parent">Parent snippet name</label><input id="composition-parent" required></div><div><label for="composition-child">Existing action snippet name</label><input id="composition-child" required></div><div><button class="button" type="submit">Observe static composition</button></div></form>${lazyJson('Inspect source-bound compositions', rows)}</section>`,
   );
 }
 
