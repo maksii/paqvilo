@@ -43,11 +43,19 @@ async function requestGuide(page, demo, expected) {
   assert.equal(await page.getByTestId('contact-guide').isVisible(), expected.status === 200);
   assert.equal(await page.getByTestId('action-reference').locator('code').innerText(), correlationId);
   assert.ok(
-    await page.evaluate(() =>
-      [document.body.textContent, JSON.stringify(localStorage), JSON.stringify(sessionStorage)].every(
-        (value) => !/[\w-]{20,}\.[\w-]{20,}\.[\w-]{20,}/.test(value),
-      ),
-    ),
+    await page.evaluate(() => {
+      const containsJwt = (value) =>
+        value.split(/[^\w.-]+/).some((candidate) => {
+          const parts = candidate.split('.');
+          return parts.some(
+            (part, index) =>
+              part.length >= 20 && (parts[index + 1]?.length ?? 0) >= 20 && (parts[index + 2]?.length ?? 0) >= 20,
+          );
+        });
+      return [document.body.textContent, JSON.stringify(localStorage), JSON.stringify(sessionStorage)].every(
+        (value) => !containsJwt(value),
+      );
+    }),
     'the page and browser storage contain no JWT',
   );
   return { status: expected.status, correlationId };
@@ -285,7 +293,7 @@ test('a Power Pages browser session reaches Azure Functions and enforces live Mi
     .join('')
     .split('\n')
     .flatMap((line) => {
-      const match = line.match(/\{"event":"contact_action".*\}/);
+      const match = /\{"event":"contact_action".*\}/.exec(line);
       return match ? [JSON.parse(match[0])] : [];
     });
   const functionEvents = report.map(({ function: { status, correlationId } }) => {

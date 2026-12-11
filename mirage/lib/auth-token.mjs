@@ -232,6 +232,7 @@ const STATE_CONTROL = /\p{Cc}/u;
 // Documented maximum lengths of state and nonce, in characters (UTF-16 code units, as .NET counts string length).
 const MAX_STATE_LENGTH = 20;
 const MAX_NONCE_LENGTH = 20;
+const TOKEN_PARAMETER_NAMES = new Set(['client_id', 'state', 'nonce', 'response_type']);
 
 async function readForm(req) {
   const chunks = [];
@@ -243,24 +244,37 @@ async function readForm(req) {
   return size <= MAX_FORM_BYTES ? Buffer.concat(chunks).toString('utf8') : null;
 }
 
-function firstParameters(params) {
-  const values = Object.create(null);
-  for (const [name, value] of params) {
-    const key = name.toLowerCase();
-    if (!Object.hasOwn(values, key)) values[key] = value;
-  }
-  return values;
+function firstParameters(...sources) {
+  const values = new Map();
+  for (const source of sources)
+    for (const [name, value] of source) {
+      const key = name.toLowerCase();
+      if (TOKEN_PARAMETER_NAMES.has(key) && !values.has(key)) values.set(key, value);
+    }
+  return {
+    client_id: values.get('client_id'),
+    state: values.get('state'),
+    nonce: values.get('nonce'),
+    response_type: values.get('response_type'),
+  };
 }
 
 // Name matching ignores case. Power Pages takes the first occurrence within each source and prefers form to query.
 async function parameters(req, url) {
-  const values = firstParameters(url.searchParams);
   if (req.method === 'POST' && /application\/x-www-form-urlencoded/i.test(req.headers['content-type'] ?? '')) {
     const body = await readForm(req);
-    if (body === null) return null;
-    Object.assign(values, firstParameters(new URLSearchParams(body)));
+    return body === null ? null : firstParameters(new URLSearchParams(body), url.searchParams);
   }
-  return values;
+  return firstParameters(url.searchParams);
+}
+
+function trimStateHeader(value) {
+  const isWhitespace = (char) => char === ' ' || char === '\t';
+  let start = 0;
+  let end = value.length;
+  while (isWhitespace(value[start])) start += 1;
+  while (end > start && isWhitespace(value[end - 1])) end -= 1;
+  return value.slice(start, end);
 }
 
 // Answers a request that cannot be served as given and returns true, or returns false, in the hosted order: state,
@@ -415,7 +429,7 @@ export async function handleImplicitGrant(req, res, url, context) {
     expires_in: String(lifetime),
   };
   if (params.state) {
-    const state = params.state.replace(/^[ \t]+|[ \t]+$/g, '');
+    const state = trimStateHeader(params.state);
     headers.state = Buffer.from(state, 'utf8').toString('latin1');
   }
   res.writeHead(200, headers);

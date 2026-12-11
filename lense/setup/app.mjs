@@ -3480,6 +3480,10 @@ function updateDeploymentProfiles(form, prefix, before, edits) {
     before.deploymentProfiles,
   );
 }
+function serviceAddress(kind, address, probe) {
+  if (kind === 'service-bus') return { connectionStringVariable: address };
+  return { [kind === 'http' ? 'baseUrl' : 'blob']: address, ...(probe ? { probe } : {}) };
+}
 function readServices(form, before) {
   const services = {};
   for (const row of form.querySelectorAll('[data-service]')) {
@@ -3497,9 +3501,7 @@ function readServices(form, before) {
     const browserAccess = row.querySelector('[name=svc-browser]').checked;
     services[name] = {
       kind,
-      ...(kind === 'service-bus'
-        ? { connectionStringVariable: address }
-        : { [kind === 'http' ? 'baseUrl' : 'blob']: address, ...(probe ? { probe } : {}) }),
+      ...serviceAddress(kind, address, probe),
       ...kept,
       ...(kind === 'http' && (browserAccess || before[name]?.browserAccess === false) ? { browserAccess } : {}),
     };

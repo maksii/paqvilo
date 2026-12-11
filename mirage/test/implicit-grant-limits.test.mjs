@@ -62,6 +62,23 @@ test('nonce is accepted at 20 characters and refused at 21', async () => {
   });
 });
 
+// @test-kind security: unknown parameter names cannot alter the issued JWT claims or response headers.
+test('implicit grant ignores names outside the token parameter allowlist', async () => {
+  const reply = await call([
+    ['__proto__', 'unexpected'],
+    ['constructor', 'unexpected'],
+    ['sub', 'unexpected'],
+    ['expires_in', 'unexpected'],
+    ['StAtE', 'first'],
+    ['STATE', 'second'],
+  ]);
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.state, 'first');
+  assert.equal(reply.headers.expires_in, '900');
+  assert.equal(jwtPart(reply, 1).sub, CONTACT);
+  assert.equal(jwtPart(reply, 1).constructor, Object);
+});
+
 // @test-kind compatibility: Microsoft Learn specifies the implicit-grant default lifetime and clamps configured seconds to 60–3600.
 test('token lifetime defaults for absent or malformed values and clamps numeric settings', async () => {
   for (const [setting, expected] of [

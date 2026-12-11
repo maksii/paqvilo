@@ -337,8 +337,10 @@ async function main() {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  main().catch((error) => {
+  try {
+    await main();
+  } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
-  });
+  }
 }
