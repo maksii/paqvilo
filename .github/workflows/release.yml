@@ -34,7 +34,7 @@ jobs:
           ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -44,7 +44,7 @@ jobs:
           npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
           test "$(npm --version)" = "12.2.2"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: package-lock.json
@@ -89,7 +89,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -100,7 +100,7 @@ jobs:
           npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
           test "$(npm --version)" = "12.2.2"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: package-lock.json
