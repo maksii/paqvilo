@@ -2081,16 +2081,18 @@ function panelBrowserImpl(data) {
         ),
       );
       const nativeKind = (item) => (['subgrid', 'quickform', 'lookup'].includes(item.kind) ? item.kind : 'notes');
+      const lookupView = (item) => {
+        if (item.viewSource === 'table-default') {
+          const defaults = (item.defaultViews ?? []).map((view) => view.entity + ' · ' + view.name);
+          return defaults.length ? 'default lookup view: ' + defaults.join(', ') : 'default lookup view';
+        }
+        const selected = item.viewId && nameOf(item.viewId);
+        return selected ? 'configured view: ' + selected : 'configured view';
+      };
       const nativeSub = (item) => {
         if (item.kind === 'lookup') {
           const targets = item.targets?.length ? 'targets ' + item.targets.join(', ') : '';
-          const defaults = (item.defaultViews ?? []).map((view) => view.entity + ' · ' + view.name);
-          const selected = item.viewId && nameOf(item.viewId);
-          const view =
-            item.viewSource === 'table-default'
-              ? 'default lookup view' + (defaults.length ? ': ' + defaults.join(', ') : '')
-              : 'configured view' + (selected ? ': ' + selected : '');
-          return [item.owner, targets, view].filter(Boolean).join(' · ');
+          return [item.owner, targets, lookupView(item)].filter(Boolean).join(' · ');
         }
         const relationship = item.relationship ? ` · relationship ${item.relationship}` : '';
         const lookup = item.lookup ? ` · lookup ${item.lookup}` : '';
@@ -2640,6 +2642,7 @@ function panelBrowserImpl(data) {
       };
       return personaOrderCache.ordered;
     };
+    const matchesFacet = (entry, name, keys) => personaFacetValues(entry, name).some((key) => keys.has(key));
     const personaMatches = (query = S.personaFilters ?? {}) => {
       const terms = personaFold(query.q).trim().split(/\s+/).filter(Boolean);
       const selected = PERSONA_FACETS.filter((name) => query[name]?.length).map((name) => [
@@ -2651,7 +2654,7 @@ function panelBrowserImpl(data) {
           entry.persona &&
           entry.persona.active !== false &&
           terms.every((term) => entry.text.includes(term)) &&
-          selected.every(([name, keys]) => personaFacetValues(entry, name).some((key) => keys.has(key))) &&
+          selected.every(([name, keys]) => matchesFacet(entry, name, keys)) &&
           (query.any ?? []).every((facet) => personaFacetValues(entry, facet, true).length > 0),
       );
     };

@@ -39,7 +39,8 @@ export async function choose(title, items, current, option) {
 
 function environmentHint(environment) {
   const url = URL.parse(environment.url);
-  const location = url ? `${url.origin}${url.pathname}${url.search ? '?[redacted]' : ''}` : '[redacted URL]';
+  const query = url?.search ? '?[redacted]' : '';
+  const location = url ? `${url.origin}${url.pathname}${query}` : '[redacted URL]';
   return location + (environment.caution ? '   CAUTION: real data' : '');
 }
 
