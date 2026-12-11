@@ -10,6 +10,8 @@ import YAML from 'yaml';
 import { parse } from 'espree';
 import { parseSolutionXml, descendants } from '../mirage/lib/solution-xml.mjs';
 import { validateCommitMessage } from '../scripts/conventional-commit.mjs';
+import { checkAbsoluteHooks, releasePrBase, runStagedQuality, runStagedScript } from '../scripts/git-hooks.mjs';
+import { selectVerificationScope } from '../scripts/ci.mjs';
 import {
   classifyChanges as completeScope,
   preCommitScripts,
@@ -507,6 +509,48 @@ test('hook fixture copies the transitive local module closure without installing
   assert.equal(result.stdout.trim(), 'transitive closure');
 });
 
+test('hook installation recognizes equivalent absolute toolkit hooks without rewriting shared or custom settings', (t) => {
+  const { root, git, env, write } = hookFixture(t);
+  for (const name of ['pre-commit', 'commit-msg', 'pre-push']) {
+    write(`.githooks/${name}`, '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(path.join(root, '.githooks', name), 0o755);
+    git('add', '--chmod=+x', `.githooks/${name}`);
+  }
+  git('commit', '-qm', 'test: add hook wrappers');
+  const linked = path.join(root, 'linked');
+  git('worktree', 'add', '--quiet', '--detach', linked);
+  const install = (cwd) =>
+    spawnSync(process.execPath, ['scripts/git-hooks.mjs', 'install'], {
+      cwd,
+      env,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  const hooks = path.join(root, '.githooks');
+  assert.equal(checkAbsoluteHooks(hooks, linked, root), true);
+  assert.equal(checkAbsoluteHooks(path.join(linked, '.githooks'), linked, root), true);
+  assert.equal(checkAbsoluteHooks(path.join(root, 'custom'), linked, root), false);
+  git('config', '--local', 'core.hooksPath', hooks);
+  const own = install(root);
+  assert.equal(own.status, 0, own.stderr);
+  const shared = install(linked);
+  assert.equal(shared.status, 0, shared.stderr);
+  assert.match(shared.stdout, /shared|absolute/i);
+  assert.equal(git('config', '--get', 'core.hooksPath'), hooks);
+  write('.githooks/pre-push', '#!/bin/sh\nexit 7\n');
+  assert.throws(() => checkAbsoluteHooks(hooks, linked, root), /pre-push/);
+  const different = install(linked);
+  assert.notEqual(different.status, 0);
+  assert.match(different.stderr, /pre-push/);
+  assert.equal(git('config', '--get', 'core.hooksPath'), hooks);
+  const custom = path.join(root, 'custom');
+  git('config', '--local', 'core.hooksPath', custom);
+  const refused = install(linked);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /core.hooksPath/);
+  assert.equal(git('config', '--get', 'core.hooksPath'), custom);
+});
+
 test('README-only hook isolates staged sources and gate selection from unstaged edits', (t) => {
   const { root, git, write, run, assertCleaned } = hookFixture(t, { readyDependencies: true });
   write('README.md', 'staged');
@@ -533,6 +577,38 @@ test('README-only hook isolates staged sources and gate selection from unstaged 
   assert.equal(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), 'unstaged');
   assert.equal(git('show', ':README.md'), 'staged');
   assertCleaned();
+});
+
+test('a staged command failure drains its peer and starts no further quality commands', async (t) => {
+  const { root, write, env } = fixture(t);
+  write('probe.mjs', 'process.exitCode = process.argv[3] === "lint" ? 17 : 0;');
+  const cli = path.join(root, 'probe.mjs');
+  const toolkit = fileURLToPath(new URL('..', import.meta.url));
+  const peer = Promise.withResolvers();
+  const started = [];
+  let drained = false;
+  const run = async (name) => {
+    started.push(name);
+    if (name === 'format:check') {
+      await peer.promise;
+      await runStagedScript(root, cli, name, env);
+      drained = true;
+    } else {
+      try {
+        await runStagedScript(root, cli, name, env);
+      } finally {
+        peer.resolve();
+      }
+    }
+  };
+  await assert.rejects(runStagedQuality(toolkit, { PAQ_CI_JOBS: '2' }, run), /lint/);
+  assert.deepEqual(started, ['format:check', 'lint']);
+  assert.equal(drained, true);
+  const serial = [];
+  await runStagedQuality(toolkit, { PAQ_CI_JOBS: '1' }, (name) => serial.push(name));
+  write('package.json', '{"scripts":{"quality":"node custom.mjs"}}');
+  await runStagedQuality(root, { PAQ_CI_JOBS: '2' }, (name) => serial.push(name));
+  assert.deepEqual(serial, ['quality', 'quality']);
 });
 
 test('staged quality overlaps independent checks, waits for both workers and preserves custom npm chains', (t) => {
@@ -939,6 +1015,79 @@ test('the pre-push hook refuses a different pushed commit and allows branch dele
   const current = run(`refs/heads/topic ${git('rev-parse', 'HEAD')} refs/heads/topic ${'b'.repeat(40)}\n`);
   assert.equal(current.status, 0, current.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(resultFile, 'utf8')), ['run', 'ci:verify', '--', '--pre-push']);
+});
+
+test('release targeting rejects detached HEAD, renamed refs, self-comparisons and multiple merge bases', () => {
+  const topic = 'refs/heads/topic';
+  const select = ({
+    local = 'HEAD',
+    remote = topic,
+    branch = topic,
+    version = '1.0.0',
+    target = '1.0.0',
+    base = 'parent',
+  } = {}) => {
+    const readGit = ([command]) => ({ 'symbolic-ref': branch, config: target, 'merge-base': base })[command];
+    return releasePrBase([`${local} head ${remote} old`], 'head', version, readGit);
+  };
+  assert.equal(select(), 'parent');
+  assert.equal(select({ local: topic }), 'parent');
+  for (const options of [
+    { branch: null },
+    { branch: 'refs/heads/other' },
+    { local: 'refs/heads/other' },
+    { remote: 'refs/tags/v1.0.0' },
+    { remote: 'refs/heads/1.0.0' },
+    { version: 'preview' },
+    { target: 'main' },
+    { base: 'head' },
+    { base: 'a\nb' },
+    { base: null },
+  ])
+    assert.equal(select(options), undefined, JSON.stringify(options));
+  assert.equal(releasePrBase([], 'head', '1.0.0'), undefined);
+});
+
+test('the scoped planner pins the whole topic range independently of the unpushed repeat set', (t) => {
+  const { root, git, write } = fixture(t);
+  write('README.md', 'initial');
+  git('add', '.');
+  git('commit', '-qm', 'docs: base');
+  const base = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', base);
+  write('scripts/ci.mjs', 'export const fixture = 1;');
+  git('add', '.');
+  git('commit', '-qm', 'test: edit tooling');
+  // Use a disposable history while the planner reads the real toolkit package scripts.
+  const original = process.env.PAQ_CI_REPEAT;
+  process.env.PAQ_CI_REPEAT = '2';
+  try {
+    const plan = (values, full = false) => selectVerificationScope(undefined, full, values, root).scope;
+    const push = { 'pre-push': true };
+    assert.throws(() => plan({ base: 'nonexistent' }), /Cannot compare/);
+    assert.equal(plan(push).policyTests, true);
+    assert.equal(plan({}).localCodeql, true);
+    assert.equal(plan({}, true).comparisonBase, base);
+    write('test/day-session.test.mjs', 'export const fixture = 1;');
+    git('add', '.');
+    assert.throws(() => plan(push), /clean checkout/);
+    assert.equal(plan({}, true).comparisonBase, undefined);
+    git('commit', '-qm', 'test: add non-policy change');
+    const scope = plan(push);
+    assert.equal(scope.comparisonBase, base);
+    assert.equal(scope.policyOnly, false);
+    assert.equal(scope.localCodeql, false);
+    assert.equal(scope.lense, true);
+    assert.match(scope.changedDigest, /^[a-f0-9]{64}$/);
+    git('update-ref', 'refs/remotes/origin/topic', 'HEAD');
+    const pushed = plan(push);
+    assert.equal(pushed.changedDigest, null);
+    assert.equal(pushed.comparisonBase, base);
+    assert.equal(pushed.lense, true);
+  } finally {
+    if (original === undefined) delete process.env.PAQ_CI_REPEAT;
+    else process.env.PAQ_CI_REPEAT = original;
+  }
 });
 
 test('a feature push uses only its explicit release PR target and keeps ambiguous pushes conservative', (t) => {

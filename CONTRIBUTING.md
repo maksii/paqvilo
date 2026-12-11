@@ -22,7 +22,7 @@ npm run setup:repo
 
 `setup:repo` installs the locked dependencies of the root, Mirage, the SDK clients and the example projects
 (`npm run ci:prepare -- --quality`), primes the offline package-smoke cache (`npm run cache:package`) and sets
-`core.hooksPath` to the tracked `.githooks/` in this checkout only (`npm run hooks:install`). `npm run setup` runs only
+`core.hooksPath` to the tracked `.githooks/` in the repository configuration (`npm run hooks:install`). `npm run setup` runs only
 the dependency bootstrap that the published package also uses. In PowerShell, call `npm.cmd` when passing script
 arguments after `--`.
 
@@ -78,6 +78,13 @@ verifies them. When `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent to `api.gith
 
 ## Git hooks
 
+**Linked worktrees.** Git normally shares repository configuration across worktrees. The relative path `.githooks`
+uses each checkout's wrappers. If setup finds an absolute path to this or the primary checkout's `.githooks`, it
+verifies that the three wrappers are executable and identical to this checkout's copies and leaves the setting alone.
+For a mismatch, run `git config --show-origin --get-all core.hooksPath` and compare the wrappers. If you manage the
+shared setting and want per-checkout wrappers, coordinate with other worktrees before running
+`git config --local core.hooksPath .githooks`. Keep any custom hooks and integrate the tracked checks with them.
+
 | Hook         | Runs                                                                                                                                                                               |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pre-commit` | In a snapshot of the index: `check-test-tags --staged`, then `quality`, `release:check` and `site:build` as the staged paths require. Unstaged edits cannot make staged code pass. |
@@ -100,6 +107,10 @@ the selected commit. The target must match the package version and have a unique
 Otherwise the usual `origin/main` comparison applies. Pushing the release line itself still checks it against main.
 For explicit local verification use `npm run ci:verify -- --base origin/1.0.0`. A push already runs its own scoped
 checks, so a separate verification command is optional for tooling changes.
+
+On a fork, the hook compares against local `origin` tracking refs. Confirm that they represent the target before
+configuring a release base. If the target is on a separate `upstream` remote, fetch that branch and use
+`npm run ci:verify -- --base upstream/1.0.0` for the explicit comparison. The hook does not fetch or update your fork.
 
 `ci:verify` selects suites with the same classifier as GitHub (`.github/scripts/change-scope.mjs`). Shared configuration,
 runtime dependencies, build and unknown paths select every suite. Isolated Lense overlay changes select Lense and
@@ -126,7 +137,9 @@ least four CPUs and 8 GiB of free memory per lane they can run two fixture proce
 the same clean tree can reuse it. A scoped receipt also matches the comparison commit, suites, repeat count and
 tests selected for repeats. An explicit scoped run with local CodeQL covers the equivalent push. A push alone
 cannot qualify an explicit CodeQL run. Reusing a full pass for a different range reruns test kinds and applicable
-Sonar rules. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
+Sonar rules. A scoped run after a full pass also runs outstanding changed-test repeats. A Lense unit pass can cover
+the policy tests when the unit command includes every policy file. Single lanes and hosted runs never write local
+receipts. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
 starting any validation revokes the previous receipt, so a failed rerun never leaves a qualifying pass. A `--full` run
 can qualify a fully staged tree before you split it into commits: worktree files must match the index and no non-ignored
 file may be untracked; the final clean `HEAD` tree must then match the receipt. A local pass qualifies that tree on that
@@ -138,6 +151,12 @@ over once neither its owner nor any of its worker processes runs; while a worker
 processes before deleting the lock by hand. A new run also ends lane process trees that an earlier run of the checkout
 left running and names each one. CI state must be physical directories inside the checkout. Do not edit tracked files
 while a push validates: a changed tree fails the run.
+
+When a checkout is busy, use `git worktree list` to locate it and check the reported PID. Wait for the owner and
+workers to exit, then retry. A separate linked checkout with its own dependencies can validate independently.
+If the record is incomplete, inspect the processes first and retain the lock until you can rule out live workers.
+For missing local CodeQL tools, verify `gh auth status` and access to the repository's code-scanning alerts.
+The normal scoped push uses hosted Security and does not need a local CodeQL installation.
 
 **What local validation adds to the hosted lanes:**
 

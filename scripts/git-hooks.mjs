@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { isEntryPoint } from '../lense/entry-point.mjs';
 import { forwardTerminationSignals } from '../lense/signal-forwarding.mjs';
 import { dependencyReadiness } from './ensure-dependencies.mjs';
 import { answerHelp } from './script-help.mjs';
@@ -22,19 +23,41 @@ function git(args, { raw = false, allowFailure = false } = {}) {
   return raw ? result.stdout : result.stdout.trim();
 }
 
+const hookNames = ['pre-commit', 'pre-push', 'commit-msg'];
+
+export function checkAbsoluteHooks(directory, checkout, primary) {
+  if (![checkout, primary].some((location) => path.relative(path.join(location, '.githooks'), directory) === ''))
+    return false;
+  for (const name of hookNames) {
+    const configured = path.join(directory, name);
+    fs.accessSync(configured, fs.constants.X_OK);
+    if (!fs.readFileSync(configured).equals(fs.readFileSync(path.join(checkout, '.githooks', name))))
+      throw new Error(
+        `The shared ${name} hook differs from this checkout. Review git config --show-origin --get core.hooksPath and the linked worktree guidance in CONTRIBUTING.md.`,
+      );
+  }
+  console.log('Verified existing absolute toolkit hooks. Shared Git configuration left unchanged.');
+  return true;
+}
+
 function install() {
   if (path.resolve(git(['rev-parse', '--show-toplevel'])) !== root)
     throw new Error('Install hooks from the toolkit checkout.');
-  /* NOSONAR */ const current = spawnSync('git', ['--no-optional-locks', 'config', '--get', 'core.hooksPath'], {
+  /* NOSONAR */ const current = spawnSync('git', ['--no-optional-locks', 'config', '-z', '--get', 'core.hooksPath'], {
     cwd: root,
     encoding: 'utf8',
     windowsHide: true,
   });
-  if (current.stdout.trim() && current.stdout.trim() !== '.githooks')
+  if (current.status !== 0 && current.status !== 1) throw new Error('Cannot read the existing core.hooksPath.');
+  const configured = current.stdout.replace(/\0$/, '');
+  if (current.status === 0 && configured !== '.githooks') {
+    const first = git(['worktree', 'list', '--porcelain', '-z'], { raw: true }).split('\0')[0];
+    if (path.isAbsolute(configured) && checkAbsoluteHooks(configured, root, first.slice('worktree '.length))) return;
     throw new Error(
-      `Existing core.hooksPath is ${current.stdout.trim()}; reconcile it with .githooks before installing.`,
+      'Existing custom core.hooksPath preserved. Review git config --show-origin --get core.hooksPath before installing.',
     );
-  for (const name of ['pre-commit', 'pre-push', 'commit-msg']) fs.chmodSync(path.join(root, '.githooks', name), 0o755); // NOSONAR: executable hook files need the exec bit
+  }
+  for (const name of hookNames) fs.chmodSync(path.join(root, '.githooks', name), 0o755); // NOSONAR: executable hook files need the exec bit
   git(['config', '--local', 'core.hooksPath', '.githooks']);
   console.log('Installed local hooks: staged quality checks, scoped pre-push validation and Conventional Commits.');
 }
@@ -120,7 +143,7 @@ function clearGitEnvironment(env) {
   for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name];
 }
 
-async function runStagedScript(snapshot, npmCli, script, env) {
+export async function runStagedScript(snapshot, npmCli, script, env) {
   const child = spawn(process.execPath, [npmCli, 'run', script], {
     cwd: snapshot,
     env,
@@ -144,7 +167,7 @@ const qualityChecks = {
   'review:code': 'node scripts/generate-compat-watchers.mjs --check && node scripts/code-review.mjs --check',
 };
 
-async function runStagedQuality(snapshot, env, run) {
+export async function runStagedQuality(snapshot, env, run) {
   const { scripts } = JSON.parse(fs.readFileSync(path.join(snapshot, 'package.json'), 'utf8'));
   const checks = Object.keys(qualityChecks);
   if (
@@ -231,15 +254,16 @@ function assertPushedCommitsMatchHead(updates, head) {
 
 // GitHub CLI's explicit PR base survives push -u, unlike the upstream. Never infer a target from
 // ancestry alone. Pin the comparison so a concurrent fetch cannot move it between checks.
-function releasePrBase(updates, head, version) {
+export function releasePrBase(updates, head, version, readGit = git) {
   if (updates.length !== 1 || !/^\d+\.\d+\.\d+$/.test(version)) return;
   const [local, , remote] = updates[0].split(' ');
   if (!remote.startsWith('refs/heads/') || (local !== remote && local !== 'HEAD')) return;
   const branch = remote.slice('refs/heads/'.length);
-  if (/^\d+\.\d+\.\d+$/.test(branch) || git(['symbolic-ref', '-q', 'HEAD'], { allowFailure: true }) !== remote) return;
-  const target = git(['config', '--get', `branch.${branch}.gh-merge-base`], { allowFailure: true });
+  if (/^\d+\.\d+\.\d+$/.test(branch) || readGit(['symbolic-ref', '-q', 'HEAD'], { allowFailure: true }) !== remote)
+    return;
+  const target = readGit(['config', '--get', `branch.${branch}.gh-merge-base`], { allowFailure: true });
   if (target !== version) return;
-  const base = git(['merge-base', '--all', `refs/remotes/origin/${target}`, head], { allowFailure: true });
+  const base = readGit(['merge-base', '--all', `refs/remotes/origin/${target}`, head], { allowFailure: true });
   if (!base || base.includes('\n') || base === head) return;
   console.log(`Pre-push PR base: origin/${target} (merge base ${base}).`);
   return base;
@@ -293,20 +317,22 @@ function prePush() {
   if (result.status !== 0) throw new Error(result.error?.message ?? 'Pre-push validation failed. Push stopped.');
 }
 
-answerHelp(process.argv.slice(2), {
-  name: 'git-hooks',
-  usage: `Usage: node scripts/git-hooks.mjs install|pre-commit|pre-push
+if (isEntryPoint(import.meta.url)) {
+  answerHelp(process.argv.slice(2), {
+    name: 'git-hooks',
+    usage: `Usage: node scripts/git-hooks.mjs install|pre-commit|pre-push
   install      sets core.hooksPath to .githooks in this checkout (writes the Git configuration)
   pre-commit   checks the staged snapshot: test kinds and the quality scripts its change scope selects
   pre-push     runs scoped validation, or release:check for a matching release tag, on a clean worktree
 Offline. Takes no options; --help prints this help. See CONTRIBUTING.md.`,
-});
-try {
-  if (process.argv[2] === 'install') install();
-  else if (process.argv[2] === 'pre-commit') await preCommit();
-  else if (process.argv[2] === 'pre-push') prePush();
-  else throw new Error('Use install, pre-commit or pre-push.');
-} catch (error) {
-  console.error(`Git hook: ${error.message}`);
-  process.exitCode = 1;
+  });
+  try {
+    if (process.argv[2] === 'install') install();
+    else if (process.argv[2] === 'pre-commit') await preCommit();
+    else if (process.argv[2] === 'pre-push') prePush();
+    else throw new Error('Use install, pre-commit or pre-push.');
+  } catch (error) {
+    console.error(`Git hook: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

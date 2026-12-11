@@ -130,6 +130,134 @@ test('a scoped CodeQL pass covers the same push, never the reverse or another ra
   assert.equal(matchingVerification(receipt, { tree: 'other' }, push), false);
 });
 
+test('a scoped Lense pass covers the policy push only when its unit glob includes every policy test', async () => {
+  const { matchingVerification } = await import('../scripts/ci.mjs');
+  const { classifyChanges, validationPolicyTests } = await import('../.github/scripts/change-scope.mjs');
+  const identity = { tree: 'policy' };
+  const scope = { ...classifyChanges(['scripts/ci.mjs']), comparisonBase: 'base', changedDigest: 'test' };
+  const push = {
+    ...scope,
+    policyTests: true,
+    localCodeql: false,
+    lense: false,
+    mirage: false,
+    examples: false,
+    sdk: false,
+    smoke: false,
+    changedDigest: null,
+  };
+  const receipt = { identity, scope };
+  assert.equal(matchingVerification(receipt, identity, push), true);
+  assert.equal(matchingVerification(receipt, identity, { ...push, comparisonBase: 'other' }), false);
+  assert.equal(matchingVerification({ identity, scope: { ...scope, lense: false } }, identity, push), false);
+  assert.equal(matchingVerification({ identity, scope: push }, identity, scope), false);
+  assert.ok(validationPolicyTests.length > 0);
+  assert.equal(matchingVerification(receipt, identity, push, ['test/ci-receipts.test.mjs']), false);
+  const full = { identity, full: true, scope: classifyChanges([], { full: true }) };
+  assert.equal(matchingVerification(full, identity, push), true);
+  assert.equal(matchingVerification(full, identity, push, []), false);
+});
+
+function localReceiptFixture(t) {
+  const fixture = ciFixture(t);
+  const { directory, write, env } = fixture;
+  write('.gitignore', '.paqvilo/\nnode_modules/\n');
+  write(
+    'package.json',
+    JSON.stringify({
+      scripts: { test: 'node --test test/*.test.mjs', 'test:browser': 'node --test test-browser/*.test.mjs' },
+    }),
+  );
+  write('node_modules/playwright-core/package.json', '{"name":"playwright-core","version":"1.0.0"}');
+  write('node_modules/playwright-core/index.js', 'exports.chromium = { executablePath: () => "missing-browser" };');
+  write('scripts/check-test-tags.mjs', 'console.log("checked test kinds");');
+  write('scripts/sonar-rules.mjs', 'console.log("checked sonar");');
+  write(
+    '.github/scripts/change-scope.mjs',
+    `
+    export const classifyChanges = () => ({ lense: true, localCodeql: true, sonar: true });
+    export const suitesForScope = () => ['lense'];
+    export const classificationBase = (_root, base) => base;
+    export const validationPolicyTests = [];`,
+  );
+  env.npm_execpath = write(
+    'fake-npm.mjs',
+    `import fs from 'node:fs';
+    if (process.argv[2] === '--version') {
+      fs.appendFileSync('.paqvilo/probes', 'v');
+      console.log('1.0.0');
+    } else console.log('ran suite');`,
+  );
+  env.PAQ_CI_BROWSER = 'chromium';
+  env.PAQ_CI_JOBS = '1';
+  env.PAQ_CI_REPEAT = '2';
+  env.TEMP = env.TMP = path.join(directory, '.paqvilo', 'temporary');
+  fs.mkdirSync(env.TEMP, { recursive: true });
+  const git = commitReceiptFixture(fixture, 'test: receipt base');
+  write(
+    'test/probe.test.mjs',
+    `
+    import fs from 'node:fs';
+    if (!process.env.NODE_V8_COVERAGE) throw new Error('missing coverage');
+    fs.appendFileSync('.paqvilo/repeats', 'unit\\n');
+    if (process.env.FAIL_REPEAT) throw new Error('invented repeat failure');`,
+  );
+  write(
+    'test-browser/probe.test.mjs',
+    `
+    import fs from 'node:fs';
+    if (process.env.PAQVILO_BROWSER !== 'chromium') throw new Error('wrong browser');
+    fs.appendFileSync('.paqvilo/repeats', 'browser\\n');`,
+  );
+  git('add', '.');
+  git('commit', '-qm', 'test: change two tests');
+  const verify = (extra) =>
+    boundedCommand(t, process.execPath, ['scripts/ci.mjs', 'verify', '--base', 'HEAD~1', '--prepared'], {
+      cwd: directory,
+      env: { ...env, ...extra },
+    });
+  const receipt = path.join(directory, '.paqvilo/ci/runs/verification.json');
+  return { ...fixture, git, verify, receipt };
+}
+
+test('hosted-mode verification cannot supply a receipt to a later local run', async (t) => {
+  const { verify, receipt, directory } = localReceiptFixture(t);
+  const result = await verify({ GITHUB_ACTIONS: 'true', PAQ_CI_REPEAT: '0' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /ran suite/);
+  assert.doesNotMatch(result.stdout, /checked test kinds|checked sonar/);
+  assert.equal(
+    fs.readFileSync(path.join(directory, '.paqvilo/probes'), 'utf8'),
+    'vv',
+    'only the parent checks for toolchain drift',
+  );
+  assert.equal(fs.existsSync(receipt), false);
+});
+
+test('full receipt reuse executes only missing repeats and revokes a pass on repeat failure', async (t) => {
+  const fixture = localReceiptFixture(t);
+  const { verify, receipt, git, directory } = fixture;
+  const seed = () =>
+    fs.writeFileSync(receipt, JSON.stringify({ full: true, identity: receiptFixtureIdentity(fixture, git) }));
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  seed();
+  const result = await verify({});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /reused full/);
+  assert.match(result.stdout, /checked sonar/);
+  assert.doesNotMatch(result.stdout, /ran suite/);
+  const repeats = path.join(directory, '.paqvilo/repeats');
+  assert.deepEqual(fs.readFileSync(repeats, 'utf8').trim().split('\n'), ['unit', 'unit', 'browser', 'browser']);
+  const again = await verify({});
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.equal(fs.readFileSync(repeats, 'utf8').trim().split('\n').length, 4);
+  seed();
+  const failed = await verify({ FAIL_REPEAT: '1' });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout + failed.stderr, /invented repeat failure/);
+  assert.equal(fs.existsSync(receipt), false);
+});
+
 test('a redirected receipt directory is rejected before even invalid verification can delete its receipt', async (t) => {
   const { directory, env } = ciFixture(t),
     outside = tempDirSync('paq-external-receipt-');
