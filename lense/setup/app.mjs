@@ -2224,6 +2224,8 @@ function serviceRow(id = '', entry = {}) {
   return (
     `<div class="environment-editor" data-service><div class="inline-fields">${field('Name', 'svc-id', id, 'A short name, for example functions or blob-storage: letters, numbers and hyphens.')}${choice('What it is', 'svc-kind', SERVICE_KINDS, entry.kind ?? 'http')}</div>` +
     `<div class="inline-fields">${field('Address', 'svc-address', address, SERVICE_ADDRESS_HELP)}${field('Path to check (optional)', 'svc-probe', entry.probe ?? '', 'A page of the service that answers when it is up, for example /admin/host/status for Azure Functions. Empty checks the address itself.')}</div>` +
+    `<div data-service-browser${entry.kind && entry.kind !== 'http' ? ' hidden' : ''}><label class="checkbox-line"><input type="checkbox" name="svc-browser"${entry.browserAccess === true ? ' checked' : ''}>Allow portal pages to call this web service</label>` +
+    '<p class="muted small">Allows connections to this address origin when portal confinement is enabled. Configure CORS on the service for the local portal origin.</p></div>' +
     '<div class="row"><button class="button" type="button" data-remove-service>Remove</button></div></div>'
   );
 }
@@ -2830,6 +2832,9 @@ function handleRuntimePartChange(target) {
 }
 function handleContentChange(event) {
   const target = event.target;
+  if (target.matches('[name=svc-kind]')) {
+    target.closest('[data-service]').querySelector('[data-service-browser]').hidden = target.value !== 'http';
+  }
   if (target.matches('[data-table-size]')) {
     const key = target.dataset.tableSize;
     pagers[key] = { ...pagers[key], size: Number(target.value), page: 1 };
@@ -3475,6 +3480,10 @@ function updateDeploymentProfiles(form, prefix, before, edits) {
     before.deploymentProfiles,
   );
 }
+function serviceAddress(kind, address, probe) {
+  if (kind === 'service-bus') return { connectionStringVariable: address };
+  return { [kind === 'http' ? 'baseUrl' : 'blob']: address, ...(probe ? { probe } : {}) };
+}
 function readServices(form, before) {
   const services = {};
   for (const row of form.querySelectorAll('[data-service]')) {
@@ -3487,13 +3496,14 @@ function readServices(form, before) {
       throw new Error('Give each service its own name: a letter first, then letters, numbers and hyphens.');
     if (!address) throw new Error(`Enter the address of ${name}.`);
     const kept = { ...before[name] };
-    for (const key of ['kind', 'baseUrl', 'blob', 'connectionStringVariable', 'probe']) delete kept[key];
+    for (const key of ['kind', 'baseUrl', 'blob', 'connectionStringVariable', 'probe', 'browserAccess'])
+      delete kept[key];
+    const browserAccess = row.querySelector('[name=svc-browser]').checked;
     services[name] = {
       kind,
-      ...(kind === 'service-bus'
-        ? { connectionStringVariable: address }
-        : { [kind === 'http' ? 'baseUrl' : 'blob']: address, ...(probe ? { probe } : {}) }),
+      ...serviceAddress(kind, address, probe),
       ...kept,
+      ...(kind === 'http' && (browserAccess || before[name]?.browserAccess === false) ? { browserAccess } : {}),
     };
   }
   return services;

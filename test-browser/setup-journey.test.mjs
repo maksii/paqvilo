@@ -319,6 +319,27 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
   assert.deepEqual((await read()).sites['invented-portal'].mirage.localServices, {
     'invented-api': { kind: 'http', baseUrl: 'http://127.0.0.1:7071', probe: '/health' },
   });
+  const browserAccess = services.getByRole('checkbox', { name: 'Allow portal pages to call this web service' });
+  assert.equal(await browserAccess.isChecked(), false);
+  await browserAccess.check();
+  await saved(page, () => services.getByRole('button', { name: 'Save', exact: true }).click());
+  assert.deepEqual((await read()).sites['invented-portal'].mirage.localServices['invented-api'], {
+    kind: 'http',
+    baseUrl: 'http://127.0.0.1:7071',
+    probe: '/health',
+    browserAccess: true,
+  });
+  assert.equal(await browserAccess.isChecked(), true, 'the saved browser access setting survives the form refresh');
+  await browserAccess.uncheck();
+  await saved(page, () => services.getByRole('button', { name: 'Save', exact: true }).click());
+  assert.deepEqual((await read()).sites['invented-portal'].mirage.localServices['invented-api'], {
+    kind: 'http',
+    baseUrl: 'http://127.0.0.1:7071',
+    probe: '/health',
+  });
+  await services.locator('[name=svc-kind]').selectOption('azure-storage');
+  assert.equal(await browserAccess.isVisible(), false, 'storage services do not offer portal browser access');
+  await services.locator('[name=svc-kind]').selectOption('http');
   assert.equal(
     await page.locator('#providers').evaluate((node) => node.open),
     true,

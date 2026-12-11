@@ -95,6 +95,21 @@ test('baseUrl and blob reject credentials, query strings and fragments', () => {
   );
 });
 
+// @test-kind security: browser access is explicit and only applies to validated loopback HTTP services.
+test('only loopback HTTP services accept a boolean browserAccess', () => {
+  const http = { kind: 'http', baseUrl: 'http://localhost:7071' };
+  assert.equal(localServiceSettings({ fn: { ...http, browserAccess: true } }).fn.browserAccess, true);
+  assert.equal(localServiceSettings({ fn: http }).fn.browserAccess, undefined);
+  assert.equal(localServiceSettings({ fn: { ...http, baseUrl: 'http://[::1]:7071' } }).fn.browserAccess, undefined);
+  for (const fn of [
+    { ...http, browserAccess: 'true' },
+    { ...http, baseUrl: 'https://outside.example.test', browserAccess: true },
+    { ...http, baseUrl: 'http://[::1]:7071', browserAccess: true },
+    { kind: 'azure-storage', blob: 'http://localhost:10000', browserAccess: true },
+  ])
+    assert.throws(() => localServiceSettings({ fn }), /browserAccess|localhost/);
+});
+
 test('preflight reports a loopback stub, a refusing port and a refused redirect without throwing', async (t) => {
   const origin = await stub(t, (req, res) => {
     if (req.url === '/moved') {

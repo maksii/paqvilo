@@ -81,6 +81,7 @@ function linkFixtureDependencies(snapshot) {
   for (const project of [
     'examples/project',
     'examples/company-operations',
+    'examples/implicit-grant/functions',
     'mirage/test-sdk/tds',
     'mirage/test-sdk/dynamics-web-api',
     'mirage/test-sdk/cert-auth',

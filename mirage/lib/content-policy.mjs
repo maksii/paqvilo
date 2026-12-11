@@ -1,3 +1,5 @@
+import { localServiceSettings } from './local-service-settings.mjs';
+
 /** Explicit online frame providers do not broaden local scripts, API calls or forms. */
 export function externalFrameOrigins(value = []) {
   const invalid = () =>
@@ -32,11 +34,23 @@ export function externalFrameOrigins(value = []) {
   return origins;
 }
 
-export function portalContentSecurityPolicy(config = {}) {
+/** Exact HTTP service origins explicitly allowed through the portal's loopback confinement. */
+export function localServiceConnectOrigins(services) {
+  return [
+    ...new Set(
+      Object.values(localServiceSettings(services))
+        .filter(({ browserAccess }) => browserAccess === true)
+        .map(({ baseUrl }) => new URL(baseUrl).origin),
+    ),
+  ];
+}
+
+export function portalContentSecurityPolicy(config = {}, serviceOrigins = []) {
   const frames = externalFrameOrigins(config.externalFrameOrigins);
   if (config.externalAssets === true) return null;
+  const connect = ["'self'", ...serviceOrigins].join(' ');
   return (
-    "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'self'; frame-src 'self'" +
+    `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ${connect}; form-action 'self'; frame-ancestors 'self'; frame-src 'self'` +
     (frames.length ? ' ' + frames.join(' ') : '')
   );
 }

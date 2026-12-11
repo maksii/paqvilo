@@ -853,11 +853,12 @@ test('every PR retains all main CodeQL configurations regardless of changed lang
   assert.equal(analysis.with.category, '/language:${{ matrix.language }}');
 });
 
-test('CI and security run required gates for baseline PRs targeting 0.9.9', () => {
-  for (const file of ['ci', 'security']) {
+test('CI, Security, Sonar, and Docker cover main and both release lines', () => {
+  for (const file of ['ci', 'security', 'sonarqube', 'docker']) {
     const workflow = YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${file}.yml`, import.meta.url), 'utf8'));
-    assert.ok(workflow.on.pull_request.branches.includes('0.9.9'), file);
-    assert.ok(workflow.on.pull_request.branches.includes('main'), file);
+    for (const branch of ['main', '0.9.9', '1.0.0'])
+      assert.ok(workflow.on.pull_request.branches.includes(branch), `${file}: ${branch}`);
+    if (file === 'sonarqube') assert.ok(workflow.on.push.branches.includes('1.0.0'));
   }
 });
 
@@ -1053,30 +1054,32 @@ test('staged fixture imports use staged toolkit sources and locked registry depe
     fs.mkdirSync(modules, { recursive: true });
     fs.symlinkSync(root, path.join(modules, 'paqvilo'), process.platform === 'win32' ? 'junction' : 'dir');
   }
-  const sdk = 'mirage/test-sdk/dynamics-web-api';
-  write(
-    sdk + '/package.json',
-    JSON.stringify({ name: 'invented-sdk', type: 'module', dependencies: { 'invented-registry': '1.0.0' } }),
-  );
-  write(
-    sdk + '/package-lock.json',
-    JSON.stringify({
-      lockfileVersion: 3,
-      packages: {
-        '': {},
-        'node_modules/invented-registry': {
-          version: '1.0.0',
-          resolved: 'https://registry.npmjs.org/invented-registry/-/invented-registry-1.0.0.tgz',
+  const registryProjects = ['mirage/test-sdk/dynamics-web-api', 'examples/implicit-grant/functions'];
+  for (const sdk of registryProjects) {
+    write(
+      sdk + '/package.json',
+      JSON.stringify({ name: 'invented-sdk', type: 'module', dependencies: { 'invented-registry': '1.0.0' } }),
+    );
+    write(
+      sdk + '/package-lock.json',
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': {},
+          'node_modules/invented-registry': {
+            version: '1.0.0',
+            resolved: 'https://registry.npmjs.org/invented-registry/-/invented-registry-1.0.0.tgz',
+          },
         },
-      },
-    }),
-  );
-  write(
-    sdk + '/node_modules/invented-registry/package.json',
-    JSON.stringify({ name: 'invented-registry', version: '1.0.0', type: 'module', exports: './index.mjs' }),
-  );
-  write(sdk + '/node_modules/invented-registry/index.mjs', "export const vendor = 'invented registry dependency';");
-  write(sdk + '/check.mjs', "export { vendor } from 'invented-registry';");
+      }),
+    );
+    write(
+      sdk + '/node_modules/invented-registry/package.json',
+      JSON.stringify({ name: 'invented-registry', version: '1.0.0', type: 'module', exports: './index.mjs' }),
+    );
+    write(sdk + '/node_modules/invented-registry/index.mjs', "export const vendor = 'invented registry dependency';");
+    write(sdk + '/check.mjs', "export { vendor } from 'invented-registry';");
+  }
   git('add', '.');
   write('contract.mjs', "export const value = 'UNSTAGED';");
   const cli = path.join(root, 'fake-npm.mjs');
@@ -1088,16 +1091,18 @@ test('staged fixture imports use staged toolkit sources and locked registry depe
       assert.equal(fs.realpathSync(path.join(project,'node_modules/paqvilo')), snapshot);
       assert.equal((await import(pathToFileURL(path.resolve(project,'check.mjs')).href)).value, 'staged');
     }
-    assert.equal((await import(pathToFileURL(path.resolve('${sdk}/check.mjs')).href)).vendor, 'invented registry dependency');
+    for (const project of ${JSON.stringify(registryProjects)})
+      assert.equal((await import(pathToFileURL(path.resolve(project, 'check.mjs')).href)).vendor, 'invented registry dependency');
   `,
   );
   const result = run({ npm_execpath: cli });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.readFileSync(path.join(root, 'contract.mjs'), 'utf8'), "export const value = 'UNSTAGED';");
-  assert.equal(
-    fs.readFileSync(path.join(root, sdk, 'node_modules/invented-registry/index.mjs'), 'utf8'),
-    "export const vendor = 'invented registry dependency';",
-  );
+  for (const project of registryProjects)
+    assert.equal(
+      fs.readFileSync(path.join(root, project, 'node_modules/invented-registry/index.mjs'), 'utf8'),
+      "export const vendor = 'invented registry dependency';",
+    );
   assertCleaned();
 });
 

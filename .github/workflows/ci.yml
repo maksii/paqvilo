@@ -7,6 +7,7 @@ on:
     branches:
       - main
       - 0.9.9
+      - 1.0.0
     types:
       - opened
       - synchronize
@@ -168,6 +169,7 @@ jobs:
         run: |-
           npm audit signatures
           npm audit signatures --prefix mirage
+          npm audit signatures --prefix examples/implicit-grant/functions
   test:
     needs: changes
     if: needs.changes.outputs.runtime == 'true'

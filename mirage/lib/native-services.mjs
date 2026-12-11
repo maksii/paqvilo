@@ -3909,7 +3909,9 @@ export function antiForgeryCookie(csrf) {
       // Every request passes here; only the token routes read the contact, which copies the contact table.
       contact: /^\/_services\/auth\//i.test(url.pathname) ? contactRow(context) : null,
       origin: context.origin,
+      portalId: (context.config?.observed ?? context.portal?.observed)?.portalId,
       signingKeys: context.implicitGrant?.signingKeys,
+      keyScope: context.store,
       onKeyError: context.recordDiagnostic,
       ...(context.store?.clock ? { clock: () => context.store.clock.now() } : {}),
     })

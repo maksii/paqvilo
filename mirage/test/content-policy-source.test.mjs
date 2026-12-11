@@ -126,6 +126,32 @@ test('project confinement seeds new states and a saved runtime setting wins on r
   assert.equal(other.state().config.confinePortalPages, false);
 });
 
+// @test-kind security: the project may allow an exact loopback service origin for connect-src only.
+test('browserAccess adds only selected HTTP origins to the portal confinement policy', async (t) => {
+  const root = await portal(t);
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      sourceDir: root,
+      stateFile: path.join(root, 'services-state.json'),
+      watch: false,
+      contentPolicyDefaults: { confinePortalPages: true },
+      localServices: {
+        function: { kind: 'http', baseUrl: 'http://127.0.0.1:7071/api', browserAccess: true },
+        same: { kind: 'http', baseUrl: 'http://127.0.0.1:7071/health', browserAccess: true },
+        private: { kind: 'http', baseUrl: 'http://127.0.0.1:7072', browserAccess: false },
+        storage: { kind: 'azure-storage', blob: 'http://127.0.0.1:10000/devstoreaccount1' },
+      },
+    }),
+  );
+  const policy = (await fetch(app.url)).headers.get('content-security-policy');
+  assert.ok(policy);
+  assert.deepEqual(policy.match(/[^;]*7071[^;]*/g), [" connect-src 'self' http://127.0.0.1:7071"]);
+  assert.doesNotMatch(policy, /7072|10000/);
+  const adminPolicy = (await fetch(app.adminUrl)).headers.get('content-security-policy');
+  assert.doesNotMatch(adminPolicy, /7071/);
+});
+
 test('project confinement does not mutate shared initial state or leak defaults between runtimes', async (t) => {
   const root = await portal(t);
   const initial = { settings: { permissionMode: 'permissive' }, simulator: { identity: { roles: [] } } },
