@@ -72,4 +72,58 @@ test('a newer Mirage version refreshes Tweaks without removing an open confirmat
   await panel('[data-act="permissions"][data-v="permissive"].on').waitFor();
   assert.equal(await panel('[role="alertdialog"]').count(), 1);
   assert.equal(await cancelFocused(), true, 'the refreshed render keeps focus on the same action');
+  await cancel.press('Escape');
+  assert.equal(await panel('[role="alertdialog"]').count(), 0, 'Escape dismisses only the confirmation');
+  const ask = panel('[data-act="ask"][data-kind="scenario"]');
+  assert.equal(await ask.evaluate((node) => node.matches(':focus')), true);
+  await ask.press('Enter');
+  await cancel.click();
+  assert.equal(await ask.evaluate((node) => node.matches(':focus')), true, 'Cancel returns to the initiating action');
+});
+
+test('narrow Tweaks wraps catalogue labels and confirms the visible choice after a preset refresh', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  const label = 'Invented'.repeat(15);
+  const runtime = {
+    ...tweaks('enforce'),
+    session: { supported: true, signedIn: true, name: label, roles: [label] },
+    personas: [{ contactId: 'a', label: 'Member', name: label, roles: [label] }],
+    presets: [
+      { id: 'one', name: label },
+      { id: 'old', name: 'Old preset' },
+    ],
+  };
+  await page.route('**/*', (route) =>
+    route.request().resourceType() === 'document'
+      ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><main>Invented page</main>' })
+      : route.fulfill({ json: route.request().url().endsWith('/tweaks') ? runtime : { ok: true } }),
+  );
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(origin);
+  state.ui = { open: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  const panel = page.locator('#paqvilo-panel');
+  const fits = () => panel.locator('.body').evaluate((body) => body.scrollWidth <= body.clientWidth);
+  await panel.locator('[data-act="persona-filters"]').click();
+  assert.equal(await fits(), true, 'session name, contact and filter can wrap');
+  const preset = panel.getByRole('combobox', { name: 'Preset' });
+  await preset.selectOption('old');
+  runtime.presets.pop();
+  state.mirage.version++;
+  await page.evaluate(panelUi, state);
+  await preset.locator('option[value="old"]').waitFor({ state: 'detached' });
+  assert.equal(await preset.inputValue(), 'one');
+  await panel.locator('[data-act="ask"][data-kind="preset"]').click();
+  const dialog = panel.getByRole('alertdialog');
+  assert.equal(await dialog.count(), 1);
+  assert.ok((await dialog.innerText()).includes(label));
+  assert.equal(await fits(), true, 'the full replacement warning fits');
+  runtime.presets[0].name = 'Different preset';
+  state.mirage.version++;
+  await page.evaluate(panelUi, state);
+  await preset.locator('option').filter({ hasText: 'Different preset' }).waitFor({ state: 'attached' });
+  await dialog.locator('[data-act="confirm-yes"]').click();
+  await panel.locator('.toast.bad').filter({ hasText: 'This choice changed' }).waitFor();
 });

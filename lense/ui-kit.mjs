@@ -50,16 +50,16 @@ export function lenseUiKit() {
   // Declarations for the host's root element. Every colour has a light and a dark value; the operating system's
   // colour scheme picks one (color-scheme: light dark), so the panel, X-ray and the model-driven panel follow it.
   const tokens = `color-scheme: light dark;
-    --bg: light-dark(#fff, #1f2125); --fg: light-dark(#212529, #e3e5e8); --muted: light-dark(#6c757d, #a2a9b1);
-    --primary: light-dark(#0d6efd, #6ea8fe); --on-primary: light-dark(#fff, #0b1d36); --link: light-dark(#0d6efd, #8bb9fe);
+    --bg: light-dark(#fff, #1f2125); --fg: light-dark(#212529, #e3e5e8); --muted: light-dark(#515e6c, #b1bac6);
+    --primary: light-dark(#0959c4, #82b5ff); --on-primary: light-dark(#fff, #0b1d36); --link: light-dark(#0959c4, #8bb9fe);
     --radius: 4px; --font: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
-    --warn-bg: light-dark(#fff3cd, #3b3220); --warn: light-dark(#d39e00, #e0b43a);
+    --warn-bg: light-dark(#fff3cd, #3b3220); --warn: light-dark(#d39e00, #e0b43a); --warn-text: light-dark(#785600, #e0b43a);
     --danger: light-dark(#b02a37, #f08a93); --on-danger: light-dark(#fff, #1e1e1e); --success: light-dark(#146c43, #79c29a);
     --danger-bg: color-mix(in srgb, var(--danger) 10%, var(--bg)); --success-bg: color-mix(in srgb, var(--success) 10%, var(--bg));
     --tint: color-mix(in srgb, var(--primary) 6%, var(--bg)); --head-bg: color-mix(in srgb, var(--primary) 10%, var(--bg));
-    --line: color-mix(in srgb, var(--primary) 20%, var(--bg)); --input-line: var(--line);
+    --line: color-mix(in srgb, var(--primary) 20%, var(--bg)); --input-line: light-dark(#778599, #8492a4);
     --panel-line: light-dark(rgba(0,0,0,.15), rgba(255,255,255,.2)); --shadow: 0 6px 12px light-dark(rgba(0,0,0,.18), rgba(0,0,0,.55));
-    --badge-bg: light-dark(#777, #5c636a); --badge-fg: #fff;`;
+    --badge-bg: light-dark(#5c6775, #5c636a); --badge-fg: #fff;`;
   // What a row is, in words: [short label for the .ico column, full name for its tooltip]. One meaning, one label, in
   // the words X-ray uses for the same kind (Web template, Content snippet, Multistep form, Stylesheet, ...).
   const KINDS = {
@@ -165,7 +165,12 @@ export function lenseUiKit() {
     /* Text boxes too; :where keeps them below any host rule, such as the search box's own input. */
     select, :where(input:not([type=checkbox]):not([type=radio]):not([type=search]), textarea) { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--input-line); border-radius: var(--radius); padding: 4px; min-width: 0; max-width: 100%; box-sizing: border-box; }
     button:focus-visible, summary:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible,
-    a:focus-visible, [tabindex]:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 50%, transparent); outline-offset: 1px; }
+    a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+    .seg button:focus-visible, .tab:focus-visible, .f:focus-visible, .dl:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+    @media (forced-colors: active) {
+      [aria-pressed=true], [aria-selected=true] { text-decoration: underline; }
+      :focus-visible { outline-color: Highlight !important; }
+    }
     svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
     .ib { text-decoration: none; width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius); color: var(--muted); }
     .ib:hover { background: var(--tint); color: var(--primary); }
@@ -183,13 +188,13 @@ export function lenseUiKit() {
     .btn.sec:hover { background: var(--tint); filter: none; }
     .btn:disabled { filter: none; }
     .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--primary); border-radius: var(--radius); overflow: hidden; }
-    .seg button { padding: 2px 10px; color: var(--primary); font-size: 12.5px; background: var(--bg); }
+    .seg button { padding: 2px 10px; min-height: 24px; color: var(--primary); font-size: 12.5px; background: var(--bg); }
     .seg button + button { border-left: 1px solid var(--primary); }
     .seg button:hover { background: var(--tint); }
     .seg button.on, .seg button[aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
     .seg button:disabled { background: var(--bg); color: var(--primary); }
-    .search { flex: 1; display: flex; align-items: center; gap: 6px; background: var(--bg); border: 1px solid var(--input-line); border-radius: var(--radius); padding: 0 8px; height: 30px; color: var(--muted); }
-    .search:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 20%, transparent); }
+    .search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; background: var(--bg); border: 1px solid var(--input-line); border-radius: var(--radius); padding: 0 8px; height: 30px; color: var(--muted); }
+    .search:focus-within { border-color: var(--primary); outline: 2px solid var(--primary); outline-offset: 1px; }
     .search input { all: unset; flex: 1; min-width: 0; color: var(--fg); font: inherit; }
     .search input::placeholder { color: var(--muted); }
     kbd { font: 11px Consolas, "Cascadia Mono", monospace; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 3px; padding: 0 4px; }

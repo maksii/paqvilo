@@ -626,3 +626,174 @@ test('Overrides puts its filters and scope directly under the search box', async
   );
   assert.ok(tools < filters && filters < firstGroup);
 });
+
+for (const [name, model, local] of [
+  ['Power Pages online', false, false],
+  ['Power Pages Mirage', false, true],
+  ['model-driven online', true, false],
+  ['model-driven Mirage', true, true],
+]) {
+  test(`${name} keeps dense rows and controls reachable in narrow and short windows`, async (t) => {
+    const state = panelState(model, {
+      mirageMode: local && !model,
+      localSimulation: local && model,
+      caution: !local,
+      capabilities: { actions: model, targets: true },
+      targets: [
+        { siteName: 'Invented', envName: 'Local', origin },
+        { siteName: 'Other', envName: 'Review', origin: 'http://127.0.0.1:9', caution: true },
+      ],
+      problems: [{ type: 'http', status: 404, text: 'File unavailable', at: 1, count: 5, rel: 'missing.css' }],
+    });
+    Object.assign(state.items[0], {
+      title: 'Invented stylesheet',
+      edited: true,
+      differs: true,
+      count: 2,
+      note: 'served from your file',
+    });
+    const page = await open(t, '/hostile', state, { width: 320, height: 568 });
+    const panel = page.locator('#paqvilo-panel .panel');
+    const checkRows = async () => {
+      const overflow = await panel.evaluate((node) =>
+        [...node.querySelectorAll('.head, .tools, .tabs, .body, .row, .name, .name > span:first-child')]
+          .filter((part) => part.scrollWidth > part.clientWidth + 1 || part.clientWidth < 1)
+          .map((part) => part.outerHTML.slice(0, 80)),
+      );
+      assert.deepEqual(overflow, []);
+    };
+    await checkRows();
+    await panel.locator('[data-v=issues]').click();
+    await checkRows();
+    await panel.locator('[data-v=overrides]').click();
+    await page.setViewportSize({ width: 667, height: 320 });
+    const first = panel.locator('.row').first();
+    await first.scrollIntoViewIfNeeded();
+    assert.equal(
+      await first.evaluate((row) => {
+        const rect = row.getBoundingClientRect();
+        const panelRect = row.closest('.panel').getBoundingClientRect();
+        return rect.top >= panelRect.top && rect.bottom <= panelRect.bottom;
+      }),
+      true,
+    );
+  });
+}
+
+test('search, saved preferences and keyboard controls follow the active panel and tab', async (t) => {
+  const state = panelState(false, {
+    ui: { open: true, tab: 'tweaks', filter: 'edited' },
+    git: { baseline: { available: false } },
+    activity: [{ text: 'Reloaded source', at: 1 }],
+  });
+  const page = await open(t, '/plain', state);
+  const panel = page.locator('#paqvilo-panel');
+  const tab = panel.locator('[role=tab][aria-selected=true]');
+  assert.equal(await tab.getAttribute('data-v'), 'overrides');
+  assert.equal(await panel.locator('[data-act=filter][aria-pressed=true]').getAttribute('data-v'), 'all');
+  await tab.press('Shift+ArrowRight');
+  assert.ok((await panel.locator('.panel').boundingBox()).x > 600);
+  const input = panel.locator('.tools input');
+  await input.fill('first');
+  const fold = panel.locator('[data-id=css]');
+  await fold.click();
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  await panel.locator('[data-v=activity]').click();
+  assert.equal(await input.inputValue(), '');
+  assert.match(await panel.locator('.body').innerText(), /Reloaded source/);
+  await input.fill('other');
+  assert.match(await panel.locator('.body').innerText(), /Nothing matches/);
+  await input.press('Escape');
+  assert.equal(await input.inputValue(), '');
+  await panel.locator('[data-v=overrides]').click();
+  assert.equal(await input.inputValue(), 'first');
+  await panel.getByRole('button', { name: 'Clear filter', exact: true }).click();
+  assert.equal(await input.evaluate((node) => node.matches(':focus')), true);
+  assert.equal(await panel.locator('.row').count(), 2);
+  await panel.locator('[data-act=hide]').click();
+  assert.equal(
+    await page
+      .locator('body > button')
+      .evaluate((button) =>
+        button.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })),
+      ),
+    true,
+    'a hidden panel leaves slash to the page',
+  );
+});
+
+test('a large override list filters all sources before limiting rendered rows', async (t) => {
+  const items = Array.from({ length: 1000 }, (_, index) => ({
+    kind: 'web-file',
+    group: 'css',
+    rel: `styles/file-${index}.css`,
+  }));
+  const page = await open(t, '/plain', panelState(false, { items }));
+  const panel = page.locator('#paqvilo-panel');
+  const rows = panel.locator('.row');
+  assert.equal(await rows.count(), 80);
+  const input = panel.locator('.tools input');
+  await input.fill('file-999');
+  assert.equal(await rows.count(), 1);
+  assert.equal(await rows.getAttribute('data-rel'), 'styles/file-999.css');
+  await input.fill('');
+  await panel.getByRole('button', { name: 'Show all 1000' }).click();
+  assert.equal(await rows.count(), 1000);
+});
+
+test('comparison exposes local line actions to the keyboard and returns to its original row', async (t) => {
+  const page = await open(t, '/plain', panelState(true), undefined, () => {
+    window.__paqviloModelPanelApi = async ({ name, body }) => {
+      if (name === 'diff')
+        return {
+          ok: true,
+          against: 'served',
+          added: 1,
+          removed: 1,
+          lines: [
+            ['-', 1, null, 'before'],
+            ['+', null, 7, 'after'],
+          ],
+        };
+      if (name === 'open') window.openedLine = body.line;
+      return { ok: true };
+    };
+  });
+  const panel = page.locator('#paqvilo-panel');
+  const compare = panel.locator('[data-act=diff]').last();
+  await compare.press('Enter');
+  const line = panel.getByRole('button', { name: /Open local line 7/ });
+  await line.waitFor();
+  assert.equal(await panel.locator('.tools input').isVisible(), false);
+  assert.equal(await panel.locator('[data-act=closediff]').evaluate((node) => node.matches(':focus')), true);
+  assert.equal(await panel.locator('.dl.r[data-act]').count(), 0);
+  await line.press('Enter');
+  assert.equal(await page.evaluate(() => window.openedLine), 7);
+  await panel.locator('[data-act=closediff]').press('Escape');
+  assert.equal(await compare.evaluate((node) => node.matches(':focus')), true);
+});
+
+test('Explore offers one navigation action per page and keeps opening files separate', async (t) => {
+  const page = await open(t, '/plain', panelState(false));
+  await page.route('**/__paqvilo/api/catalog', (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        entries: [
+          { t: 'page', title: 'Invented portal', url: '/invented/' },
+          { t: 'file', title: 'Invented CSS', rel: 'styles/invented.css', url: '/invented.css' },
+        ],
+      },
+    }),
+  );
+  const panel = page.locator('#paqvilo-panel');
+  await panel.locator('[data-v=explore]').click();
+  const rows = panel.locator('.content .row');
+  await rows.first().waitFor();
+  assert.equal(await rows.first().locator('[data-act=go]').count(), 1);
+  assert.equal(await rows.last().locator('[data-act=open]').count(), 1);
+  assert.equal(await rows.last().locator('[data-act=go]').count(), 1);
+  await panel.locator('.tools input').fill('CSS');
+  assert.equal(await panel.locator('.search-status').textContent(), '1 row shown');
+  assert.equal(await rows.getAttribute('data-rel'), 'styles/invented.css');
+});

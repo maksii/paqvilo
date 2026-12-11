@@ -6,6 +6,16 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
   if (options.part === 'styles')
     return `${css}
     .inspection-evidence{font:inherit;color:var(--fg);min-width:0}.inspection-evidence>*+*{margin-top:8px}.inspection-evidence .gh{margin:0}.ie-rel{font-size:11px;padding:0 6px;border-radius:3px;white-space:nowrap;flex:none;line-height:17px;border:1px solid var(--line);color:var(--muted)}.inspection-evidence .row .main>.sub+.sub{margin-top:1px}.ie-row .name{flex-wrap:wrap;row-gap:2px}.ie-row .sub:not(.path){white-space:normal;overflow-wrap:anywhere}[data-evidence-source-context]{display:block}details[open]>summary [data-evidence-headline]{display:none}
+    .inspection-evidence { overflow-wrap: anywhere; }
+    summary.gh > .inspection-evidence[data-evidence-headline] { min-width: 42%; }
+    @media (max-width: 480px) {
+      summary.gh:has(> [data-evidence-headline]) { flex-wrap: wrap; row-gap: 2px; }
+      summary.gh:has(> [data-evidence-headline]) > .sel-head { flex: 1; }
+      summary.gh > .inspection-evidence[data-evidence-headline] { flex-basis: 100%; padding-left: 18px; }
+    }
+    .ie-row .name > span:first-child, .ie-row .name .what, .ie-row .ie-rel { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+    .ie-row .ie-state:focus-visible { max-width: 100%; margin-block: 3px; padding-block: 2px; }
+    .ie-row .ie-state:focus-visible::after { content: attr(title); display: block; white-space: pre-line; overflow-wrap: anywhere; font-size: 12px; }
   `;
   const escape = (value) =>
     String(value ?? '').replace(
@@ -112,6 +122,11 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       .map(labelOf)
       .filter((item) => typeof item === 'string' && item)
       .join('\n');
+  const valid = evidence?.version === 1;
+  const owner = valid ? (evidence.owner ?? {}) : {};
+  const ownerStatus = status(owner.status);
+  // X-ray also requests just the header chip. Leave source sorting and row rendering to its details request.
+  if (options.part === 'badge') return owner.component ? badge(ownerStatus, 'component', labels(owner.evidence)) : '';
   const kindLabel = {
     column: 'Column',
     field: 'Column',
@@ -319,11 +334,8 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
       actions,
     });
   };
-  const valid = evidence?.version === 1;
-  const owner = valid ? (evidence.owner ?? {}) : {};
   const source = valid ? (evidence.source ?? {}) : {};
-  const ownerStatus = status(owner.status),
-    sourceStatus = status(source.status);
+  const sourceStatus = status(source.status);
   const sourceRows = Array.isArray(source.refs)
     ? [...source.refs].sort(
         (a, b) => sourceOrder[status(a?.status ?? sourceStatus)] - sourceOrder[status(b?.status ?? sourceStatus)],
@@ -338,6 +350,8 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     // No style attribute: a page whose CSP has no 'unsafe-inline' style source reports one as an error.
     return `<span class="inspection-evidence" data-evidence-headline><span class="sub path" data-evidence-source-context title="${escape(reference ? text.replace(shownPath(reference), () => reference) : text)}"><bdi>${escape(text)}</bdi></span></span>`;
   }
+  const sourceName = (ref) => ref?.name ?? ref?.label ?? ref?.kind ?? 'Source file';
+  const sourceCounts = new Map();
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const sourceRow = (item, index) => {
     const ref = typeof item === 'string' ? { ref: item } : (item ?? {});
     const certainty = ['stale', 'conflicting', 'unavailable'].includes(sourceStatus)
@@ -373,7 +387,12 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     }
     if (lineText) identityDetails.unshift(lineText);
     const shownIdentity = identityDetails.filter((item) => /^(?:Field|LCID|Line)\b/.test(item));
-    const name = ref.name ?? ref.label ?? ref.kind ?? 'Source file';
+    const name = sourceName(ref);
+    // Two Solution paths can look identical after replacing their GUIDs.
+    const actionName =
+      sourceCounts.get(name) > 1
+        ? [name, `file ${index + 1}`, shownPath(ref.ref), ...shownIdentity].filter(Boolean).join(' · ')
+        : name;
     return rowHtml({
       attrs: ` data-evidence-source data-rel="${escape(ref.ref)}" data-path="${escape(ref.path)}"`,
       name,
@@ -383,7 +402,7 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
         subLine(shownIdentity.join(' · '), identityDetails.join(' · '), ' data-source-identity'),
         subLine(why.join(' · '), '', ' data-source-delivery'),
       ],
-      actions: sourceActions(ref, certainty, focusKey, name),
+      actions: sourceActions(ref, certainty, focusKey, actionName),
     });
   };
   // A disclosure with nothing in it is not rendered. Its header is the panel's group header.
@@ -473,6 +492,10 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
         )
       : undefined;
   const shownSources = sourceRows.filter((ref) => ref !== ownerRef);
+  for (const ref of shownSources) {
+    const name = sourceName(ref);
+    sourceCounts.set(name, (sourceCounts.get(name) ?? 0) + 1);
+  }
   const rows = (items, render) =>
     Array.isArray(items)
       ? items
@@ -481,16 +504,19 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
           .join('')
       : '';
   const sourceHeading = shownSources.length > 1 ? 'Source files' : 'Source file';
+  // Disabled controls cannot receive keyboard focus. Keep recovery in the file group, before a long list of matches.
+  const guidance =
+    shownSources.length && closedReason[sourceStatus] && !notices.length
+      ? `<div class="banner">${escape(closedReason[sourceStatus])}</div>`
+      : '';
   const sourceBody = shownSources.length
-    ? shownSources.map((item, index) => sourceRow(item, index)).join('')
+    ? guidance + shownSources.map((item, index) => sourceRow(item, index)).join('')
     : '<div class="empty">No source file found</div>';
   const sourceSection =
     shownSources.length || !ownerRef
       ? `<div data-evidence-role="source"><h4 class="gh">${sourceHeading}</h4>${sourceBody}</div>`
       : '';
   const notShown = omittedCount ? ' <span class="n dimn" title="Not shown">' + omittedCount + '</span>' : '';
-  // The X-ray card shows the component's certainty next to its name in the card header.
-  if (options.part === 'badge') return owner.component ? badge(ownerStatus, 'component', labels(owner.evidence)) : '';
   // A file row a host lists itself (X-ray's markup matches and page files), in the same layout and with the same
   // icon buttons. Each action: { act, icon, title, label (accessible name, default title), data: { name: value } }.
   if (options.part === 'row') {

@@ -48,13 +48,18 @@ function panelBrowserImpl(data) {
       .wrap.hidden .pill, .wrap.hidden .panel { display: none !important; }
       mark { background: var(--warn-bg); color: inherit; padding: 0; }
 
-      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .sr, .selection-summary[open] .sel-name.repeated { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
       .pp-persona-picker { margin-top: 8px; min-width: 0; }
       .pp-find { display: flex; align-items: center; gap: 2px; }
       .pp-find .search { margin-right: 4px; }
       .pp-facets { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding: 6px 8px; background: var(--tint); border-radius: var(--radius); }
       .pp-facet { display: grid; grid-template-columns: 64px 1fr; align-items: baseline; gap: 4px; }
       .pp-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+      .pp-chips .f { max-width: 100%; white-space: normal; }
+      .pp-persona-picker, .tw.who { overflow-wrap: anywhere; }
+      .pp-persona-picker [data-panel-persona-count].dim { margin: 0; }
+      .pp-skip { color: var(--link); padding: 4px 0; text-decoration: underline; }
+      .acts span.ib[data-act] { cursor: pointer; }
       .pp-persona-picker .group { margin: 8px 0 0; }
       .pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--radius);
         max-width: calc(100vw - 16px);
@@ -65,7 +70,7 @@ function panelBrowserImpl(data) {
       .pill b { font-weight: 700; color: var(--link); }
       .pill .lbl { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
       .branch { color: var(--muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .branch.moved { color: var(--warn); font-weight: 600; }
+      .branch.moved { color: var(--warn-text); font-weight: 600; }
       .branch { display: inline-flex; align-items: center; gap: 4px; }
       .branch > span { overflow: hidden; text-overflow: ellipsis; }
       .group-note { padding: 6px 8px; white-space: normal; }
@@ -80,7 +85,13 @@ function panelBrowserImpl(data) {
 
       .panel { display: none; flex-direction: column; width: min(500px, calc(100vw - 16px)); height: min(620px, calc(100vh - 16px)); border-radius: var(--radius); overflow: hidden;
         background: var(--bg); border: 1px solid var(--panel-line); box-shadow: var(--shadow); }
-      .wrap.open .panel { display: flex; }
+      .wrap.open .panel { display: flex; overflow: auto; overscroll-behavior: contain; }
+      .panel > :not(.body) { flex-shrink: 0; }
+      .panel .body { min-height: 150px; }
+      /* In landscape and at high zoom the controls alone can fill the window. Scroll the entire panel. */
+      @media (max-height: 520px) {
+        .panel .body { flex: 1 0 auto; overflow: visible; }
+      }
       .wrap.large .panel { width: min(860px, calc(100vw - 16px)); height: min(900px, calc(100vh - 16px)); }
       .wrap.dragging .panel { opacity: .9; }
 
@@ -91,6 +102,8 @@ function panelBrowserImpl(data) {
       .ident .where { padding-left: 14px; font-size: 12px; }
       .ctl { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
       .ctl .seg { margin-right: 4px; }
+      .head .ctl { max-width: 100%; flex-wrap: wrap; }
+      .head .ctl .seg button { padding-inline: 7px; }
       .brand { color: var(--link); font-size: 14px; white-space: nowrap; }
       /* the site name gives way first: the environment says what the page is running against */
       .tag { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1000 auto; }
@@ -98,12 +111,20 @@ function panelBrowserImpl(data) {
       @media (max-width: 520px) { .foot .stats { display: none; } .pill .branch { max-width: 70px; } }
       .grow { flex: 1; min-width: 4px; }
 
-      .tabs { display: flex; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
+      .tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--line); }
       .targets { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
       .target-confirm { flex-basis:100%; padding:8px; border:1px solid var(--danger); border-radius:var(--radius); }
       .target-confirm p { margin:0 0 8px; }
       .targets label { flex: none; font-size: 12px; color: var(--muted); }
-      .targets select { flex: 1; }
+      .targets select { flex: 1 1 100px; }
+      @media (max-width: 380px) {
+        .targets label { flex-basis: 100%; }
+        .targets { gap: 4px; padding-block: 4px; }
+      }
+      .target-confirm, .panel .banner { overflow-wrap: anywhere; }
+      .panel .banner { flex-wrap: wrap; }
+      .panel .banner .grow { flex: 1 1 140px; }
+      .panel .banner .btn { max-width: 100%; white-space: normal; }
       .tw select { flex: 1 1 260px; }
       .gitline { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
       .gitline:empty { display: none; }
@@ -114,6 +135,9 @@ function panelBrowserImpl(data) {
       .tab.on { color: var(--fg); border-bottom-color: var(--primary); font-weight: 600; }
 
       .tools { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+      .tools:has(.search[hidden]) { display: none; }
+      .tools .search:has(input:not(:placeholder-shown)) kbd { display: none; }
+      .tools .search:has(input:placeholder-shown) + [data-act=clear-search] { display: none; }
       .toolbtns { display: flex; align-items: center; gap: 2px; }
       .toolbtns:empty { display: none; }
       .subtools { padding: 0 10px 6px; }
@@ -126,6 +150,7 @@ function panelBrowserImpl(data) {
       button[aria-busy=true]{cursor:wait;} .working{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--tint);font-size:12px;color:var(--fg)}.spinner{display:inline-block;width:14px;height:14px;flex:none;border:2px solid var(--line);border-top-color:var(--primary);border-radius:50%;animation:panel-spin .9s linear infinite}.loading-state{display:flex;gap:10px;align-items:flex-start;padding:24px 10px;color:var(--muted)}.loading-state strong{display:block;color:var(--fg);margin-bottom:4px}.loading-state .spinner{margin-top:3px}@keyframes panel-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.spinner{animation:none}}
       .foot { display: flex; gap: 10px; align-items: center; padding: 5px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; background: var(--tint); white-space: nowrap; overflow: hidden; }
       .foot .stats { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .foot > span:first-child { white-space: normal; }
 
       .card { padding: 2px 2px 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
       .card .path { font-size: 15px; overflow-wrap: anywhere; }
@@ -134,7 +159,7 @@ function panelBrowserImpl(data) {
       .card > .sub { white-space: normal; overflow-wrap: anywhere; margin-top: 4px; }
       .banner .grow { flex: 1; }
       .selection-summary { position: relative; margin: 8px 0; border: 1px solid var(--line); border-radius: var(--radius); }
-      .selection-summary > summary { width: auto; margin-right: 34px; }
+      .selection-summary[open] > summary { width: auto; margin-right: 34px; }
       .sel-head { display: flex; flex-direction: column; min-width: 0; }
       .sel-head .eyebrow { font-size: 11px; font-weight: 400; color: var(--muted); }
       .sel-name { overflow-wrap: anywhere; }
@@ -155,15 +180,31 @@ function panelBrowserImpl(data) {
       @keyframes fresh { 0% { background: var(--head-bg); } 100% { background: transparent; } }
       .row.off .name > span:first-child { color: var(--muted); font-weight: 400; }
       .wrapt .sub, .wrapt .name > span:first-child { white-space: normal; overflow-wrap: anywhere; }
+      .panel .row .name { flex-wrap: wrap; row-gap: 3px; }
+      .panel .row .name > span:first-child, .panel .name .what, .panel .name .c {
+        max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+      .panel .row .acts { flex-wrap: wrap; max-width: 42%; }
+      @media (max-width: 480px) {
+        .panel .tab { padding: 6px; }
+        .panel .row { flex-wrap: wrap; gap: 4px 8px; align-items: flex-start; }
+        .panel .row .main { flex: 1 1 65%; }
+        .panel .row .acts { max-width: 100%; margin-left: auto; }
+        .panel .row .time { align-self: center; }
+        .panel .row:is(.d2,.d3,.d4,.d5,.d6) { padding-left: 24px; }
+        .panel .tools { flex-wrap: wrap; }
+        .panel .tools .search { flex-basis: 126px; }
+        .panel .toolbtns { margin-left: auto; }
+      }
       /* Row actions are always shown, the same on every tab, so a row never moves or rewraps its text on hover. */
       .time { color: var(--muted); font-size: 11.5px; flex: none; font-variant-numeric: tabular-nums; }
 
-      .dhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+      .dhead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
       .dhead .t { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .plus { color: var(--success); } .minus { color: var(--danger); }
       .difft { font: 12px/1.5 Consolas, "Cascadia Mono", monospace; border: 1px solid var(--line); border-radius: var(--radius); overflow: auto; background: var(--bg); }
       .dl { display: flex; white-space: pre; min-width: max-content; }
-      .dl[data-act] { cursor: pointer; }
+      .dl[data-act] { width: 100%; min-height: 24px; align-items: center; }
+      .dl[data-act]:hover span { text-decoration: underline; }
       .dl i { font-style: normal; width: 42px; text-align: right; padding-right: 8px; color: var(--muted); background: var(--tint); flex: none; user-select: none; }
       .dl span { padding: 0 8px; flex: 1; }
       .dl.a, .dl.a i { background: var(--success-bg); }
@@ -184,7 +225,10 @@ function panelBrowserImpl(data) {
       .who { margin: 4px 0 2px; }
       .srcs .dim { overflow-wrap: anywhere; }
       .cov { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 200px; }
-      @media (prefers-reduced-motion: reduce) { .row.fresh { animation: none; } }
+      @media (prefers-reduced-motion: reduce) {
+        .row.fresh { animation: none; }
+        .toast, .float { transition: none; }
+      }
     `;
     const { ICON, icon, kindLabel, displayPath } = kit;
     const GROUPS = [
@@ -207,6 +251,11 @@ function panelBrowserImpl(data) {
       ['actions', 'Actions'],
     ];
     const MIRAGE_TABS = new Set(['tweaks', 'mirage']);
+    const availableTab = (id, d) => {
+      if (id === 'actions') return d.capabilities?.actions === true;
+      if (MIRAGE_TABS.has(id)) return d.mirageMode && (d.mirage?.active !== false || Boolean(d.mirage.error));
+      return TABS.some(([tab]) => tab === id);
+    };
     const MODEL_DRIVEN_PLACEHOLDER = {
       runtime: 'Filter tables, forms, views, columns ...',
       explore: 'Find a table, form, view, web resource ...',
@@ -232,7 +281,10 @@ function panelBrowserImpl(data) {
         localOnly: false,
       },
       first: true,
+      queries: new Map(),
+      searchCollapsed: {},
       q: '',
+      terms: [],
       catalog: null,
       catalogLoading: null,
       catalogError: null,
@@ -279,17 +331,23 @@ function panelBrowserImpl(data) {
       );
     /** A local runtime that serves the local sources itself: there is no other version to switch to. */
     const sourcesOnly = (d) => Boolean(d.mirageMode || d.localSimulation);
-    const terms = () => S.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const updateQuery = (value) => {
+      S.q = value.trim();
+      S.terms = S.q.toLowerCase().split(/\s+/).filter(Boolean);
+      S.searchCollapsed = {};
+    };
     const matches = (...texts) => {
+      if (!S.q) return true;
       const hay = texts.join('\n').toLowerCase();
-      return terms().every((t) => hay.includes(t));
+      return S.terms.every((t) => hay.includes(t));
     };
     /** escaped text with the search terms marked */
     const hl = (text) => {
       const s = String(text ?? '');
+      if (!S.q) return esc(s);
       const low = s.toLowerCase();
       const spans = [];
-      for (const t of terms())
+      for (const t of S.terms)
         for (let at = low.indexOf(t); at >= 0; at = low.indexOf(t, at + t.length)) spans.push([at, at + t.length]);
       if (!spans.length) return esc(s);
       spans.sort((a, b) => a[0] - b[0]);
@@ -439,22 +497,24 @@ function panelBrowserImpl(data) {
       root.addEventListener(type, (event) => event.stopPropagation(), { signal: lifetime.signal });
     root.innerHTML = `
       <div class="wrap">
-        <div class="pill" role="button" tabindex="0" title="paqvilo: click to open, drag to move"></div>
+        <div class="pill" role="button" tabindex="0" aria-haspopup="dialog" title="Open paqvilo. Drag or use Shift and an arrow key to move."></div>
         <div class="panelwrap">
           <div class="panel" role="dialog" aria-label="paqvilo dev panel">
             <div class="head"></div>
             <div class="targets"></div>
             <div class="gitline"></div>
-            <div class="tabs" role="tablist" aria-label="Dev panel tabs"></div>
+            <div class="tabs" role="tablist" aria-label="Dev panel tabs" aria-description="Shift and an arrow key move the panel to that edge." title="Move panel with Shift and an arrow key"></div>
             <div class="tools">
               <label class="search">${icon('search')}<input type="text" spellcheck="false" autocomplete="off"><kbd>/</kbd></label>
+              <button class="ib" data-act="clear-search" aria-label="Clear filter" title="Clear filter (Esc)">${icon('close')}</button>
               <span class="toolbtns"></span>
             </div>
             <div class="subtools"></div>
-            <div class="body" role="tabpanel" id="paqvilo-tab-content"><div class="selection-host"></div><div class="content"></div></div>
+            <div class="body" role="tabpanel" tabindex="0" id="paqvilo-tab-content"><div class="selection-host"></div><div class="content"></div></div>
             <div class="foot"></div>
           </div>
           <div class="toast" role="status" aria-live="polite"></div>
+          <div class="sr search-status" role="status"></div>
         </div>
         <div class="float" role="status" aria-live="polite"></div>
       </div>`;
@@ -474,6 +534,7 @@ function panelBrowserImpl(data) {
       content: $('.body > .content'),
       foot: $('.foot'),
       input: $('.search input'),
+      searchStatus: $('.search-status'),
       toolbtns: $('.toolbtns'),
       subtools: $('.subtools'),
       toast: $('.toast'),
@@ -514,6 +575,7 @@ function panelBrowserImpl(data) {
       'baseline',
     ]);
     const pendingFeedback = () => {
+      if (!S.pendingActions.size && working.hidden) return;
       const jobs = [...S.pendingActions.values()];
       working.hidden = !jobs.length;
       const message = jobs[0]?.label ?? '',
@@ -661,6 +723,7 @@ function panelBrowserImpl(data) {
         });
         // Where the pill is now (the default corner, or where it was dragged) stays unless a place covers less.
         const current = { pos, score: { ...score(rect.left, rect.top), offset: -1 } };
+        if (!current.score.count) return;
         let best = current;
         const STEP = 24;
         for (const h of ['left', 'right'])
@@ -685,6 +748,19 @@ function panelBrowserImpl(data) {
       }
     };
     let stopDrag = null;
+    const moveToEdge = (event) => {
+      if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+      const edge = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' }[event.key];
+      if (!edge) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      const pos = S.ui.open ? S.ui.pos : S.pillPos;
+      if (edge === 'left' || edge === 'right') Object.assign(pos, { h: edge, dx: 12 });
+      else Object.assign(pos, { v: edge, dy: 12 });
+      place();
+      if (S.ui.open) saveUi();
+      return true;
+    };
     const startDrag = (e) => {
       if (e.button !== 0 || e.target.closest('a, button, input, .seg')) return;
       stopDrag?.();
@@ -838,11 +914,6 @@ function panelBrowserImpl(data) {
         <div class="acts">${diffButton}${toggleButton()}${fileActs()}</div>
       </div>`;
     };
-    const group = (id, title, rows, count) => {
-      if (!rows.length) return '';
-      const closed = Boolean(S.ui.collapsed[id]) && !S.q;
-      return `<div class="group"><button class="gh${closed ? '' : ' openg'}" data-act="fold" data-id="${id}" aria-expanded="${!closed}">${icon('right')}<span>${esc(title)}</span><span class="n dimn">${count ?? rows.length}</span><span class="line"></span></button>${closed ? '' : rows.join('')}</div>`;
-    };
     const emptyState = (title, text) => `<div class="empty"><b>${esc(title)}</b>${text}</div>`;
     // ---- the portal serves another version than the baseline (the checkout is ahead of it, or behind it)
     const servedDiffering = (d) => (d.served?.files ?? []).filter((file) => file.state === 'differs');
@@ -950,7 +1021,7 @@ function panelBrowserImpl(data) {
       // The files of this page first, the ones the portal serves differently before the ones already deployed.
       const order = (file) => (file.onPage ? 0 : 2) + (file.state === 'differs' ? 0 : 1);
       files.sort((a, b) => order(a) - order(b));
-      return group('served-version', 'Served in another version than the baseline', files.map(servedRow));
+      return rgroup('served-version', 'Served in another version than the baseline', files, servedRow);
     };
     const loadingState = (title, text) =>
       `<div class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span><div><strong>${esc(title)}</strong>${esc(text)}</div></div>`;
@@ -1190,7 +1261,7 @@ function panelBrowserImpl(data) {
         out += d.modelDriven
           ? `<div class="card"><div class="path">${esc(d.page.title ?? d.page.name ?? '')}</div></div>`
           : `<div class="card"><div class="path">${esc(d.page.path)} <span class="dim">&nbsp;${esc(d.page.name ?? '')}${pageDir}</span></div></div>`;
-        out += group('page-files', 'Page files', files);
+        out += rgroup('page-files', 'Page files', files);
       } else {
         out += `<div class="card"><div class="path">${esc(location.pathname)} <span class="dim">&nbsp;no web page with this address in the local sources</span></div></div>`;
       }
@@ -1228,7 +1299,8 @@ function panelBrowserImpl(data) {
       };
       // Without a Git baseline nothing is Edited and "changed vs Git" would override nothing: neither is offered.
       const noBaseline = d.git?.baseline?.available === false;
-      const filter = counts[S.ui.filter] == null || !counts.all ? 'all' : S.ui.filter;
+      const unavailableFilter = d.capabilities?.comparison === false || (noBaseline && S.ui.filter === 'edited');
+      const filter = unavailableFilter || counts[S.ui.filter] == null || !counts.all ? 'all' : S.ui.filter;
       const scopeButton = ([s, label, title]) => {
         const unavailable = s === 'changed' && noBaseline && d.scope !== 'changed';
         return `<button class="${d.scope === s ? 'on' : ''}" data-act="scope" data-v="${s}" aria-pressed="${d.scope === s}" title="${unavailable ? 'Needs a Git baseline: Issues says why there is none' : title}"${unavailable ? ' disabled' : ''}>${label}</button>`;
@@ -1275,24 +1347,23 @@ function panelBrowserImpl(data) {
         if (filter === 'differs') return i.differs === true || i.isNew;
         return true;
       };
-      const shown = all.filter((i) => inFilter(i) && matches(i.rel, i.url ?? '', i.title ?? ''));
+      const include = (item) => inFilter(item) && matches(item.rel, item.url ?? '', item.title ?? '');
+      const shown = all.filter(include);
       let lists = '';
-      for (const [id, title] of GROUPS) lists += group(id, title, shown.filter((i) => i.group === id).map(itemRow));
-      // The active filter applies to every group, so the lists show what the filter counts.
-      const paused = (d.paused ?? []).filter((i) => inFilter(i) && matches(i.rel, i.url ?? ''));
-      lists += group('paused', 'Paused overrides', paused.map(itemRow));
-      if (d.modelDriven)
-        lists += group(
-          'unobserved',
-          'Not loaded by this page',
-          (d.unobserved ?? []).filter((i) => inFilter(i) && matches(i.rel, i.url ?? '', i.title ?? '')).map(itemRow),
+      for (const [id, title] of GROUPS)
+        lists += rgroup(
+          id,
+          title,
+          shown.filter((item) => item.group === id),
+          itemRow,
         );
+      lists += rgroup('paused', 'Paused overrides', (d.paused ?? []).filter(include), itemRow);
+      if (d.modelDriven)
+        lists += rgroup('unobserved', 'Not loaded by this page', (d.unobserved ?? []).filter(include), itemRow);
       lists += servedGroup(d);
       // Blocks of the page that differ from your local file but are not laid over: why is on each row.
-      const notApplied = (d.notApplied ?? []).filter((i) => inFilter(i) && matches(i.rel, i.url ?? ''));
-      lists += group('not-applied', servedWords().notApplied, notApplied.map(itemRow));
-      const insync = (d.insync ?? []).filter((i) => inFilter(i) && matches(i.rel));
-      lists += group('insync', servedWords().group, insync.map(itemRow));
+      lists += rgroup('not-applied', servedWords().notApplied, (d.notApplied ?? []).filter(include), itemRow);
+      lists += rgroup('insync', servedWords().group, (d.insync ?? []).filter(include), itemRow);
       // Paused overrides of other pages are not this page's rows: they are only counted.
       const pausedWords = d.pausedElsewhere === 1 ? '1 more override is' : d.pausedElsewhere + ' more overrides are';
       const elsewhere =
@@ -1301,9 +1372,7 @@ function panelBrowserImpl(data) {
       if (!lists) {
         if (S.q || filter !== 'all')
           out += emptyState('Nothing matches', 'Clear the filter to see every override of this page.');
-        else if (d.online)
-          out += emptyState('Online mode', 'Switch back to <b>Local</b> to lay your sources over the site.');
-        else {
+        else if (!d.online) {
           let hint = 'No web file, script, template or snippet of the local sources was found in this page.';
           if (d.scope === 'changed')
             hint =
@@ -1360,11 +1429,11 @@ function panelBrowserImpl(data) {
       access.diagnostics?.find((item) => item?.code === access.code)?.message ??
       (access.allowed === false ? 'Denied by the local access rules' : '');
     const RUNTIME_LIMIT = 80;
-    /** A Mirage group: collapsible (with a default), filtered, and capped until "Show all". */
-    const rgroup = (id, title, items, toRow, { count, collapsed = false, note = '' } = {}) => {
+    /** A panel group: collapsible (with a default), filtered, and capped until "Show all". */
+    const rgroup = (id, title, items, toRow = (row) => row, { count, collapsed = false, note = '' } = {}) => {
       if (!items.length && !note) return '';
       S.defaults[id] = collapsed;
-      const closed = (S.ui.collapsed[id] ?? collapsed) && !S.q;
+      const closed = S.q ? S.searchCollapsed[id] : (S.ui.collapsed[id] ?? collapsed);
       const capped = !closed && items.length > RUNTIME_LIMIT && !S.more[id];
       // Rows are built only for open groups, and only up to the cap.
       let shown = [];
@@ -2459,9 +2528,7 @@ function panelBrowserImpl(data) {
         preferences = personaPreferences(),
         session = S.tweaks?.session?.supported ? S.tweaks.session : null,
         filtering = Boolean(S.personaFilters?.q) || personaFilterCount() > 0,
-        offset = Math.max(0, Math.min(S.personaPage ?? 0, Math.max(0, matching.length - 1))),
-        paged = matching.length > 50,
-        pageRows = new Set(matching.slice(offset, offset + 50));
+        paged = matching.length > 50;
       const row = (entry) => {
         const p = entry.persona,
           name = p.label ?? p.name ?? p.contactId,
@@ -2500,25 +2567,29 @@ function panelBrowserImpl(data) {
         const closed = S.ui.collapsed[id] ?? S.defaults[id];
         return `<div class="group" data-group="${esc(id)}"><button class="gh${closed ? '' : ' openg'}" data-act="fold" data-id="${esc(id)}" aria-expanded="${!closed}">${icon('right')}<span>${esc(title)}</span><span class="n dimn">${count}</span><span class="line"></span></button>${closed ? '' : entries.map(row).join('') + more}</div>`;
       };
-      const listed = new Set();
+      // Shortcuts are extra rows on the first page only. Exclude them from every catalogue slice.
+      const listed = new Set(),
+        byKey = new Map(matching.map((entry) => [entry.key, entry]));
       const shortcut = (id, title, keys) => {
-        const byKey = new Map(matching.map((entry) => [entry.key, entry]));
-        const entries = keys
+        const entries = [...new Set(keys)]
           .map((key) => byKey.get(key))
           .filter((entry) => entry && !listed.has(entry))
           .slice(0, 10);
         for (const entry of entries) listed.add(entry);
         return section(id, title, entries);
       };
-      const shortcuts = offset
-        ? ''
-        : shortcut('persona:pinned', 'Favorites', preferences.pinned) +
-          shortcut('persona:recent', 'Recent', preferences.recent) +
-          shortcut(
-            'persona:default',
-            'Default',
-            matching.filter((entry) => entry.persona.default).map((entry) => entry.key),
-          );
+      const shortcuts =
+        shortcut('persona:pinned', 'Favorites', preferences.pinned) +
+        shortcut('persona:recent', 'Recent', preferences.recent) +
+        shortcut(
+          'persona:default',
+          'Default',
+          matching.filter((entry) => entry.persona.default).map((entry) => entry.key),
+        );
+      const remaining = matching.filter((entry) => !listed.has(entry)),
+        offset = Math.max(0, Math.min(S.personaPage ?? 0, Math.floor((remaining.length - 1) / 50) * 50)),
+        pageRows = new Set(remaining.slice(offset, offset + 50));
+      S.personaPage = offset;
       const groups = [
         ...(S.tweaks?.personaCatalog?.groups ?? []).filter((group) =>
           matching.some((entry) => entry.persona.group === group.id),
@@ -2542,34 +2613,33 @@ function panelBrowserImpl(data) {
         [{ id: '', label: '' }, ...(group.subgroups ?? [])]
           .map((sub) => {
             const { all, shown } = sectionEntries(group.id, sub.id);
+            const label = sub.id ? `${group.label} / ${sub.label}` : group.label;
+            // The group filter includes subgroups and promoted shortcuts, unlike the section's row count.
             const more =
               paged && shown.length < all.length
-                ? `<button class="morebtn" data-act="persona-group" data-group="${esc(group.id)}">Show only the ${all.length} ${esc(group.label)}</button>`
+                ? `<button class="morebtn" data-act="persona-group" data-group="${esc(group.id)}" data-subgroup="${esc(sub.id)}">Filter by ${esc(label)}</button>`
                 : '';
-            return section(
-              `persona:${group.id}:${sub.id}`,
-              sub.id ? `${group.label} / ${sub.label}` : group.label,
-              shown,
-              all.length,
-              more,
-            );
+            return section(`persona:${group.id}:${sub.id}`, label, shown, all.length, more);
           })
           .join('');
-      const range = `${matching.length ? offset + 1 : 0}–${Math.min(offset + 50, matching.length)} of ${matching.length} personas`;
+      const first = offset ? listed.size + offset + 1 : Number(matching.length > 0);
+      const range = `${first}–${listed.size + offset + pageRows.size} of ${matching.length} personas`;
       const previous = offset
         ? '<button class="btn sec" data-act="persona-page" data-direction="-1">Previous</button>'
         : '';
       const following =
-        offset + 50 < matching.length
-          ? '<button class="btn sec" data-act="persona-page" data-direction="1">Show more</button>'
+        offset + 50 < remaining.length
+          ? '<button class="btn sec" data-act="persona-page" data-direction="1">Next</button>'
           : '';
-      const paging = paged ? `<div class="tw">${previous}${following}</div>` : '';
+      const skip =
+        matching.length > 6 ? '<button class="pp-skip" data-act="persona-skip">Skip to local settings</button>' : '';
       // The count is announced always and shown only when the list is paged.
-      return `<p class="${paged ? 'dim' : 'sr'}" role="status" data-panel-persona-count>${range}</p>${shortcuts}${groups.map(groupHtml).join('')}${matching.length ? '' : '<p class="dim">No personas match. Clear a filter or use fewer terms.</p>'}${paging}`;
+      const count = `<p class="${paged ? 'dim' : 'sr'}" role="status" data-panel-persona-count>${range}</p>`;
+      const paging = skip ? `<div class="tw">${count}${previous}${following}${skip}</div>` : count;
+      return `${paging}${offset ? '' : shortcuts}${groups.map(groupHtml).join('')}${matching.length ? '' : '<p class="dim">No personas match. Clear a filter or use fewer terms.</p>'}`;
     };
-    const personaPickerHtml = () => {
-      const query = S.personaFilters ?? { q: '', roles: [], tags: [], groups: [], subgroups: [] },
-        people = S.tweaks?.personas ?? [],
+    const personaFacetsHtml = (query) => {
+      const people = S.tweaks?.personas ?? [],
         groups = [
           ...(S.tweaks?.personaCatalog?.groups ?? []).filter((group) =>
             people.some((person) => person.active !== false && person.group === group.id),
@@ -2613,8 +2683,6 @@ function panelBrowserImpl(data) {
         }
         facet[2] = facet[2].filter((item) => available.has(personaFold(item.id)) || query[name]?.includes(item.id));
       }
-      const active = personaFilterCount(query),
-        open = S.personaFilterDisclosureOpen ?? active > 0;
       const chip = (name, item) => {
         const on = Boolean(query[name]?.includes(item.id));
         return `<button class="f${on ? ' on' : ''}" data-act="persona-facet" data-facet="${name}" data-v="${esc(item.id)}" aria-pressed="${on}">${esc(item.label)}</button>`;
@@ -2624,17 +2692,21 @@ function panelBrowserImpl(data) {
         const shown = options.filter((item, index) => index < 24 || query[name]?.includes(item.id));
         // Every facet starts with the same "any" chip: personas that have any value of it.
         const anyOn = Boolean(query.any?.includes(name));
-        const any = `<button class="f${anyOn ? ' on' : ''}" data-act="persona-any" data-facet="${name}" aria-pressed="${anyOn}" title="Only personas with any ${label.toLowerCase()}">any</button>`;
+        const any = `<button class="f${anyOn ? ' on' : ''}" data-act="persona-any" data-facet="${name}" aria-pressed="${anyOn}" aria-label="Any ${label.toLowerCase()}" title="Only personas with any ${label.toLowerCase()}">any</button>`;
         const hidden = options.length - shown.length;
         const more = hidden ? '<span class="lbl2">+' + hidden + ': search finds them</span>' : '';
         return `<div class="pp-facet" role="group" aria-label="${label}"><span class="lbl2">${label}</span><div class="pp-chips">${any}${shown.map((item) => chip(name, item)).join('')}${more}</div></div>`;
       };
-      const facetArea = open
-        ? `<div class="pp-facets" data-panel-persona-facets>${facets
-            .filter(([, , options]) => options.length)
-            .map(facetHtml)
-            .join('')}</div>`
-        : '';
+      return `<div class="pp-facets" data-panel-persona-facets>${facets
+        .filter(([, , options]) => options.length)
+        .map(facetHtml)
+        .join('')}</div>`;
+    };
+    const personaPickerHtml = () => {
+      const query = S.personaFilters ?? { q: '', roles: [], tags: [], groups: [], subgroups: [] },
+        active = personaFilterCount(query),
+        open = S.personaFilterDisclosureOpen ?? active > 0,
+        facetArea = open ? personaFacetsHtml(query) : '';
       const activeNote = active ? ` · ${active} active` : '';
       const clear =
         active || query.q
@@ -2647,11 +2719,15 @@ function panelBrowserImpl(data) {
       const picker = el.panel.querySelector('.pp-persona-picker');
       if (!picker) return;
       const active = root.activeElement,
-        search = active?.hasAttribute('data-panel-persona-query'),
-        selection = search ? [active.selectionStart, active.selectionEnd] : null;
+        search = active?.hasAttribute('data-panel-persona-query');
       const identity = active && picker.contains(active) ? { tag: active.tagName, data: { ...active.dataset } } : null;
-      picker.outerHTML = personaPickerHtml();
+      const next = document.createElement('template');
+      next.innerHTML = personaPickerHtml();
+      // Keep the native editor, including composition and selection, even if a host added attributes.
+      if (search) morphAttributes(active, next.content.querySelector('[data-panel-persona-query]'));
+      morph(picker, next.content.firstElementChild);
       delete S.html.body;
+      if (search) return;
       const replacement = identity
         ? [...el.panel.querySelectorAll('.pp-persona-picker button,.pp-persona-picker input')].find(
             (node) =>
@@ -2659,18 +2735,11 @@ function panelBrowserImpl(data) {
               Object.entries(identity.data).every(([key, value]) => node.dataset[key] === value),
           )
         : null;
-      // A control that is gone hands focus to its sibling (the other paging button), else to the persona search.
+      // A paging button that is gone hands focus to its sibling. Other missing controls return to the search.
       const fallback = () =>
-        (identity.data.act &&
-          el.panel.querySelector(`.pp-persona-picker [data-act="${globalThis.CSS.escape(identity.data.act)}"]`)) ||
+        (identity.data.act === 'persona-page' && picker.querySelector('[data-act="persona-page"]')) ||
         el.panel.querySelector('.pp-persona-picker [data-panel-persona-query]');
-      if (identity) (replacement ?? fallback())?.focus({ preventScroll: true });
-      if (search && selection)
-        try {
-          replacement?.setSelectionRange(...selection);
-        } catch {
-          /* Optional inspection or cleanup failure must not interrupt the owning operation. */
-        }
+      if (identity) (replacement ?? fallback())?.focus();
     };
 
     /** How the portal signs in through an identity provider: its name, type, callback and local port. */
@@ -2684,6 +2753,12 @@ function panelBrowserImpl(data) {
       if (!reason) return 'Signs in on the local sign-in page.';
       const sentence = reason.charAt(0).toLowerCase() + withoutFullStop(reason.slice(1)) + '.';
       return `Signs in on the local sign-in page; ${sentence}`;
+    };
+    // A refresh may retire the user's choice. The description and Apply must follow the visible option.
+    const selectedTweak = (kind) => {
+      const list = (kind === 'preset' ? S.tweaks?.presets : S.tweaks?.scenarios) ?? [];
+      const id = S.pick[kind] ?? (kind === 'scenario' ? S.tweaks?.activeScenario?.id : null);
+      return list.find((item) => item.id === id) ?? list[0];
     };
     /* NOSONAR: single-pass routine, splitting it would change shared state */ const tweaksHtml = () => {
       const runtime = S.d.mirage;
@@ -2706,7 +2781,7 @@ function panelBrowserImpl(data) {
         );
       let out = '';
       if (S.confirm)
-        out += `<div class="banner" role="alertdialog" aria-label="Confirm local setup"><span class="grow">${esc(S.confirm.text)}</span><button class="btn" data-act="confirm-yes">${esc(S.confirm.label)}</button><button class="btn sec" data-act="confirm-no">Cancel</button></div>`;
+        out += `<div class="banner" role="alertdialog" aria-label="Confirm local setup" aria-describedby="pp-confirm-text"><span class="grow" id="pp-confirm-text">${esc(S.confirm.text)}</span><button class="btn" data-act="confirm-yes">${esc(S.confirm.label)}</button><button class="btn sec" data-act="confirm-no">Cancel</button></div>`;
       const option = (value, label, selected) =>
         `<option value="${esc(value)}"${selected ? ' selected' : ''}>${esc(label)}</option>`;
       const scenarioLabel = (item) => {
@@ -2749,7 +2824,9 @@ function panelBrowserImpl(data) {
             ['off', 'Off', 'This browser sees published content only; the page reloads'],
           ]
             .map(previewButton)
-            .join('')}</span></div></div>`;
+            .join(
+              '',
+            )}</span><span class="dim">Show unpublished content in this browser. Changing this reloads the page.</span></div></div>`;
         }
       } else {
         // No sign-in sessions: the runtime persona serves every request without one.
@@ -2781,9 +2858,11 @@ function panelBrowserImpl(data) {
         ['permissive', 'Permissive'],
       ]
         .map(permissionButton)
-        .join('')}</span>${permissionSource}</div></div>`;
+        .join(
+          '',
+        )}</span>${permissionSource}</div><div class="dim">Permissive lets every visitor read and write all local tables. Changing modes reloads the page.</div></div>`;
       if (t.scenarios.length) {
-        const pick = S.pick.scenario ?? t.activeScenario?.id ?? t.scenarios[0].id;
+        const pick = selectedTweak('scenario').id;
         const activeNote = t.activeScenario ? `active: ${esc(t.activeScenario.name ?? t.activeScenario.id)}` : '';
         const scenarioOptions = t.scenarios
           .map((item) => option(item.id, scenarioLabel(item), pick === item.id))
@@ -2791,8 +2870,8 @@ function panelBrowserImpl(data) {
         out += `<div class="card"><div class="path">Scenario <span class="dim">${activeNote}</span></div><div class="tw"><select data-pick="scenario" aria-label="Scenario">${scenarioOptions}</select><button class="btn" data-act="ask" data-kind="scenario" title="Apply its preset, persona and permission mode in one step; pages reload">Apply scenario</button></div></div>`;
       }
       if (t.presets.length) {
-        const pick = S.pick.preset ?? t.presets[0].id;
-        const chosen = t.presets.find((item) => item.id === pick);
+        const chosen = selectedTweak('preset');
+        const pick = chosen.id;
         const presetNote = chosen?.description ? `<div class="dim">${esc(chosen.description)}</div>` : '';
         out += `<div class="card"><div class="path">Preset</div><div class="tw"><select data-pick="preset" aria-label="Preset">${t.presets.map((item) => option(item.id, item.name ?? item.id, pick === item.id)).join('')}</select><button class="btn" data-act="ask" data-kind="preset" title="Replace the local data with this preset; pages reload">Apply preset</button></div>${presetNote}</div>`;
       }
@@ -2820,11 +2899,13 @@ function panelBrowserImpl(data) {
       const target = hash === undefined ? `data-act="${act}"` : `data-act="sim" data-hash="${esc(hash)}"`;
       const main =
         act || hash !== undefined
-          ? `<button class="main" ${target} title="${esc(title)}">${body}</button>`
+          ? `<button class="main" ${target} title="${esc(title)}" aria-description="Opens Mirage admin in a new tab">${body}</button>`
           : `<div class="main">${body}</div>`;
-      // Every row here opens a Mirage admin page: the Mirage icon, as in the header and on Tweaks.
+      // Both targets open the same page. Give the whole destination a single keyboard stop.
       const open =
-        act || hash !== undefined ? `<button class="ib" ${target} title="${esc(title)}">${icon('sim')}</button>` : '';
+        act || hash !== undefined
+          ? `<span class="ib" ${target} aria-hidden="true" title="${esc(title)}">${icon('sim')}</span>`
+          : '';
       return `<div class="row wrapt">${icoIcon(...(MIRAGE_ICON[kind] ?? ['sim', 'Mirage']))}${main}<div class="acts">${acts}${open}</div></div>`;
     };
     // Loopback confinement of local pages (an opt-in Content-Security-Policy) and its exceptions; null when unknown.
@@ -2904,7 +2985,11 @@ function panelBrowserImpl(data) {
           acts: `<button class="ib" data-act="copypage" title="Copy the local address of this page">${icon('copy')}</button>`,
         }),
       ];
-      const records = (t?.tables ?? []).map((table) =>
+      const unavailable =
+        S.tweaks && !t
+          ? '<div class="banner" role="status"><span class="grow">Some runtime details could not be loaded.</span><button class="btn sec" data-act="tweaks-retry">Retry</button></div>'
+          : '';
+      const records = rgroup('mirage-records', 'Records', t?.tables ?? [], (table) =>
         mirageRow(table, {
           kind: 'table',
           sub: id ? 'at this page’s record' : '',
@@ -2912,7 +2997,7 @@ function panelBrowserImpl(data) {
           title: `Open the ${table} records${id ? ' at this page’s id' : ''} in Mirage admin`,
         }),
       );
-      return rows.filter(Boolean).join('') + group('mirage-records', 'Records', records);
+      return rows.filter(Boolean).join('') + unavailable + records;
     };
 
     const issueKind = (p) => {
@@ -2960,12 +3045,12 @@ function panelBrowserImpl(data) {
       const net = d.problems.filter((p) => p.type === 'http' || p.type === 'failed').filter(keep);
       const warnings = d.problems.filter((p) => p.type === 'warning').filter(keep);
       const lists =
-        group('deploy', 'Needs deployment or a source fix', deploy.map(issueRow)) +
-        group('baseline', 'Comparison unavailable', baseline.map(issueRow)) +
-        group('notes', 'Changes not applied on this page', notes.map(issueRow)) +
-        group('errors', 'JavaScript errors', errors.map(issueRow)) +
-        group('warnings', 'Console warnings', warnings.map(issueRow)) +
-        group('net', 'Failed requests', net.map(issueRow));
+        rgroup('deploy', 'Needs deployment or a source fix', deploy, issueRow) +
+        rgroup('baseline', 'Comparison unavailable', baseline, issueRow) +
+        rgroup('notes', 'Changes not applied on this page', notes, issueRow) +
+        rgroup('errors', 'JavaScript errors', errors, issueRow) +
+        rgroup('warnings', 'Console warnings', warnings, issueRow) +
+        rgroup('net', 'Failed requests', net, issueRow);
       return (
         lists ||
         emptyState(
@@ -2994,13 +3079,20 @@ function panelBrowserImpl(data) {
         });
       return (
         rows.join('') ||
-        emptyState('Nothing happened yet', 'Saves, reloads and switches of this session are listed here.')
+        (S.q
+          ? emptyState('Nothing matches', 'Clear the filter to see all activity.')
+          : emptyState('Nothing happened yet', 'Saves, reloads and switches of this session are listed here.'))
       );
     };
 
     const exploreHtml = () => {
       if (S.catalogLoading !== null)
-        return loadingState('Reading the source catalogue…', 'Finding pages, files, templates and snippets.');
+        return loadingState(
+          'Reading the source catalogue…',
+          S.d.modelDriven
+            ? 'Finding tables, forms, views and web resources.'
+            : 'Finding pages, files, templates and snippets.',
+        );
       if (S.catalogError)
         return (
           emptyState('Source catalogue unavailable', esc(S.catalogError)) +
@@ -3020,15 +3112,16 @@ function panelBrowserImpl(data) {
         const kind = c.t === 'page' ? 'page' : fileKind(c);
         const sub = [c.url, c.rel].filter(Boolean).join(' · ');
         const isPage = c.t === 'page';
-        const goButton = c.url
-          ? `<button class="ib" data-act="go" title="Go to ${esc(c.url)}">${icon('go')}</button>`
-          : '';
+        const goButton =
+          c.url && c.rel && !isPage
+            ? `<button class="ib" data-act="go" title="Go to ${esc(c.url)}">${icon('go')}</button>`
+            : '';
         const label = c.title || shortName(c.rel);
         const openTitle = `Open ${esc(label)} in the editor`;
         return `<div class="row" data-rel="${esc(c.rel ?? '')}" data-path="${esc(c.path ?? '')}" data-url="${esc(c.url ?? '')}" data-label="${esc(label)}">
           ${ico(kind, '', label)}
           <button class="main" data-act="${isPage || !c.rel ? 'go' : 'open'}" title="${isPage || !c.rel ? `Go to ${esc(c.url)}` : openTitle}">
-            <div class="name"><span>${hl(label)}</span></div>${pathLine(sub, hl(displayPath(sub)))}
+            <div class="name"><span>${hl(label)}</span>${isPage || !c.rel ? icon('go') : ''}</div>${pathLine(sub, hl(displayPath(sub)))}
           </button>
           <div class="acts">
             ${goButton}
@@ -3044,7 +3137,13 @@ function panelBrowserImpl(data) {
           : '';
       return (
         head +
-        (rows.join('') || emptyState('Nothing found', 'Try part of a page address, a file name or a template name.'))
+        (rows.join('') ||
+          emptyState(
+            'Nothing found',
+            S.d.modelDriven
+              ? 'Try a table, form, view or web resource name.'
+              : 'Try part of a page address, a file name or a template name.',
+          ))
       );
     };
 
@@ -3076,7 +3175,10 @@ function panelBrowserImpl(data) {
         if (t === '+') tone = 'a';
         else if (t === '-') tone = 'r';
         const target = t !== '-' && b ? ` data-act="open" data-rel="${esc(f.rel)}" data-line="${b}"` : '';
-        return `<div class="dl ${tone}"${target}><i>${a ?? ''}</i><i>${b ?? ''}</i><span>${t}${esc(s)}</span></div>`;
+        const line = `<i>${a ?? ''}</i><i>${b ?? ''}</i><span>${t}${esc(s)}</span>`;
+        return target
+          ? `<button class="dl ${tone}"${target} title="Open line ${b} in the editor"><span class="sr">Open local line ${b} in the editor</span>${line}</button>`
+          : `<div class="dl ${tone}">${line}</div>`;
       };
       const lines = f.lines.map(diffLine).join('');
       return (
@@ -3161,6 +3263,12 @@ function panelBrowserImpl(data) {
       // The elements that load files are looked up again for each draw: the page may have changed them.
       loaders = null;
       const ui = S.ui;
+      if (S.searchTab !== ui.tab) {
+        if (S.searchTab) S.queries.set(S.searchTab, el.input.value);
+        S.searchTab = ui.tab;
+        el.input.value = S.queries.get(ui.tab) ?? '';
+        updateQuery(el.input.value);
+      }
       const localOnly = sourcesOnly(d);
       const errs = d.problems.filter((p) => p.type === 'error' || p.type === 'console').length;
       const warns = d.needsDeploy.length + d.notes.length + d.problems.filter((p) => p.type === 'warning').length;
@@ -3178,7 +3286,7 @@ function panelBrowserImpl(data) {
       else if (d.mirage?.error) runtimeState = 'failed';
       else if (d.mirage) runtimeState = 'inactive';
       host.dataset.runtime = runtimeState;
-      place();
+      if (ui.open) place();
       let dotState = ' paused';
       if (d.online) dotState = ' off';
       else if (d.mirageMode || d.live) dotState = '';
@@ -3289,6 +3397,9 @@ function panelBrowserImpl(data) {
       const selectionTabChanged = S.selectionTab !== ui.tab;
       S.selectionTab = ui.tab;
       if (set('selection', selectionHost, selectionMarkup)) {
+        const title = selectionHost.querySelector('.sel-name');
+        const owner = selectionHost.querySelector('[data-evidence-role=owner] .name > span:first-child');
+        if (title && owner) title.classList.toggle('repeated', owner.textContent === title.textContent);
         for (const [key, open] of disclosures) {
           if (selectionTabChanged && key === 'selected-summary') continue;
           const item = [...selectionHost.querySelectorAll('[data-disclosure]')].find(
@@ -3323,7 +3434,7 @@ function panelBrowserImpl(data) {
       // Mirage reloads portal pages itself; a model-driven local simulation still reloads through Lense.
       const liveButton = d.mirageMode
         ? ''
-        : `<button class="ib ${liveClass}" data-act="live" title="Live reload is ${liveState}">${liveIcon}</button>`;
+        : `<button class="ib ${liveClass}" data-act="live" aria-label="Live reload" aria-pressed="${Boolean(d.live)}" title="Live reload is ${liveState}">${liveIcon}</button>`;
       const setupLink = d.setupUrl
         ? `<a class="ib" href="${esc(d.setupUrl)}" target="_blank" rel="noopener noreferrer" title="Project setup: sources, sites and browser (opens in a new tab)" aria-label="Project setup">${icon('setup')}</a>`
         : '';
@@ -3379,7 +3490,7 @@ function panelBrowserImpl(data) {
       set(
         'targets',
         el.targets,
-        `<label for="paqvilo-target">Portal / environment</label><select id="paqvilo-target">${targetGroups}</select><button data-target-go class="btn" aria-busy="${Boolean(S.targetSwitching)}" title="Open the chosen portal or environment in this tab" ${S.targetSwitching || currentTarget() >= 0 ? 'disabled' : ''}>${S.targetSwitching ? 'Opening…' : 'Go'}</button>${confirmBox}`,
+        `<label for="paqvilo-target">${d.modelDriven ? 'App' : 'Portal'} / environment</label><select id="paqvilo-target">${targetGroups}</select><button data-target-go class="btn" aria-busy="${Boolean(S.targetSwitching)}" title="Open the selected environment in this tab" ${S.targetSwitching || currentTarget() >= 0 ? 'disabled' : ''}>${S.targetSwitching ? 'Opening…' : 'Go'}</button>${confirmBox}`,
       );
       const gitMoved = git.headMoved && git.baseline?.pinned ? ' moved' : '';
       const gitHead = gitLabel
@@ -3403,9 +3514,7 @@ function panelBrowserImpl(data) {
       set(
         'tabs',
         el.tabs,
-        TABS.filter(
-          ([id]) => (id !== 'actions' || d.capabilities?.actions === true) && (!MIRAGE_TABS.has(id) || d.mirageMode),
-        )
+        TABS.filter(([id]) => availableTab(id, d))
           .map(
             ([id, label]) =>
               `<button class="tab${ui.tab === id ? ' on' : ''}" data-act="tab" data-v="${id}" id="paqvilo-tab-${id}" role="tab" aria-selected="${ui.tab === id}" aria-controls="paqvilo-tab-content" tabindex="${ui.tab === id ? 0 : -1}">${label}${tabCount[id] ?? ''}</button>`,
@@ -3415,7 +3524,7 @@ function panelBrowserImpl(data) {
       el.body.setAttribute('aria-labelledby', 'paqvilo-tab-' + ui.tab);
       el.input.placeholder = (d.modelDriven ? MODEL_DRIVEN_PLACEHOLDER[ui.tab] : null) ?? PLACEHOLDER[ui.tab] ?? '';
       el.input.setAttribute('aria-label', el.input.placeholder || 'Search');
-      el.input.closest('.search').hidden = ['tweaks', 'mirage', 'actions'].includes(ui.tab);
+      el.input.closest('.search').hidden = Boolean(S.diff) || MIRAGE_TABS.has(ui.tab) || ui.tab === 'actions';
       if (ui.tab === 'runtime') ensureInspect();
       if (MIRAGE_TABS.has(ui.tab)) ensureTweaks();
       let body;
@@ -3440,7 +3549,12 @@ function panelBrowserImpl(data) {
       set('toolbtns', el.toolbtns, toolButtons);
       set('subtools', el.subtools, S.diff ? '' : S.subtools);
       const top = el.body.scrollTop;
-      if (set('body', el.content, body)) el.body.scrollTop = S.keepScroll === false ? 0 : top;
+      if (set('body', el.content, body)) {
+        el.body.scrollTop = S.keepScroll === false ? 0 : top;
+        const shown = S.q && !S.diff ? el.content.querySelectorAll('.row').length : 0;
+        const result = shown ? `${count(shown, 'row')} shown` : el.content.querySelector('.empty b')?.textContent;
+        el.searchStatus.textContent = S.q && !S.diff ? (result ?? '') : '';
+      }
       host.dispatchEvent(new CustomEvent('paqvilo-panel-render', { detail: { token: d.token, tab: ui.tab } }));
       el.body.setAttribute(
         'aria-busy',
@@ -3461,7 +3575,6 @@ function panelBrowserImpl(data) {
         'What the local sources hold: web files, custom scripts and styles, changed templates and snippets';
       if (d.mirageMode) statsTitle = 'Mirage renders your local sources and reloads the page when they change';
       else if (d.modelDriven) statsTitle = 'The web resources of your Solution sources that Lense can serve';
-      const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
       let statsText = 'Mirage runtime';
       if (d.modelDriven) statsText = count(d.stats.webFiles, 'web resource', 'web resources');
       else if (!d.mirageMode)
@@ -3714,6 +3827,9 @@ function panelBrowserImpl(data) {
           S.ui.open = false;
           render();
           break;
+        case 'persona-skip':
+          el.body.querySelector('[data-act="preview"], [data-act="permissions"]')?.focus();
+          break;
         case 'persona-filters':
           S.personaFilterDisclosureOpen = !(S.personaFilterDisclosureOpen ?? personaFilterCount() > 0);
           refreshPersonaRows();
@@ -3747,12 +3863,18 @@ function panelBrowserImpl(data) {
           refreshPersonaRows();
           break;
         }
-        case 'persona-group':
-          S.personaFilters = { ...S.personaFilters, groups: [t.dataset.group], subgroups: [] };
+        case 'persona-group': {
+          const { group, subgroup } = t.dataset;
+          S.personaFilters = {
+            ...S.personaFilters,
+            groups: [group],
+            subgroups: subgroup ? [`${group}:${subgroup}`] : [],
+          };
           S.personaFilterDisclosureOpen = true;
           S.personaPage = 0;
           refreshPersonaRows();
           break;
+        }
         case 'persona-page':
           S.personaPage = Math.max(0, (S.personaPage ?? 0) + Number(t.dataset.direction) * 50);
           refreshPersonaRows();
@@ -3766,14 +3888,16 @@ function panelBrowserImpl(data) {
 
         case 'inspect-section':
           S.inspectSection = t.dataset.v;
+          fresh();
+          break;
+        case 'inspect-fold': {
+          const folds = S.q ? S.searchCollapsed : S.ui.collapsed;
+          for (const group of el.content.querySelectorAll('[data-group^="runtime-"]'))
+            folds[group.dataset.group] = t.dataset.v === 'closed';
+          if (!S.q) saveUi();
           render();
           break;
-        case 'inspect-fold':
-          for (const key of Object.keys(S.defaults).filter((key) => key.startsWith('runtime-')))
-            S.ui.collapsed[key] = t.dataset.v === 'closed';
-          saveUi();
-          render();
-          break;
+        }
         case 'inspect-refresh': {
           if (S.inspectLoading !== null) break;
           const version = (S.d?.inspection ?? S.d?.mirage)?.version ?? 0,
@@ -3880,8 +4004,11 @@ function panelBrowserImpl(data) {
           break;
         case 'fold': {
           const id = t.dataset.id;
-          S.ui.collapsed[id] = !(S.ui.collapsed[id] ?? S.defaults[id] ?? false);
-          saveUi();
+          if (S.q) S.searchCollapsed[id] = !S.searchCollapsed[id];
+          else {
+            S.ui.collapsed[id] = !(S.ui.collapsed[id] ?? S.defaults[id] ?? false);
+            saveUi();
+          }
           render();
           break;
         }
@@ -3947,10 +4074,9 @@ function panelBrowserImpl(data) {
         }
         case 'ask': {
           const kind = t.dataset.kind;
-          const list = (kind === 'preset' ? S.tweaks?.presets : S.tweaks?.scenarios) ?? [];
-          const id = S.pick[kind] ?? (kind === 'scenario' ? S.tweaks?.activeScenario?.id : null) ?? list[0]?.id;
-          const item = list.find((entry) => entry.id === id);
+          const item = selectedTweak(kind);
           if (!item) break;
+          const id = item.id;
           let text = `Apply scenario "${item.name ?? id}"? Its preset, persona and permission mode change in one step; pages reload.`;
           if (kind === 'preset')
             text = `Apply preset "${item.name ?? id}"? It replaces the local records, roles and settings it defines; pages reload.`;
@@ -3961,17 +4087,7 @@ function panelBrowserImpl(data) {
                 : 'This browser signs in through the portal.';
             text = `Open "${item.name}" as ${item.persona} at ${item.startPath ?? '/'}? ${setup}`;
           }
-          S.confirm =
-            kind === 'preset'
-              ? { kind, id, label: 'Apply preset', text }
-              : {
-                  kind,
-                  id,
-                  catalogue: item.catalogue === true,
-                  ...(item.catalogueId ? { id: item.catalogueId } : {}),
-                  label: 'Apply scenario',
-                  text,
-                };
+          S.confirm = { kind, item, label: kind === 'preset' ? 'Apply preset' : 'Apply scenario', text };
           render();
           // The action can be below the fold. Reveal its confirmation and put keyboard focus
           // on the safe action, without applying anything until the user confirms.
@@ -3980,16 +4096,27 @@ function panelBrowserImpl(data) {
           cancel?.focus({ preventScroll: true });
           break;
         }
-        case 'confirm-no':
+        case 'confirm-no': {
+          const kind = S.confirm?.kind;
           S.confirm = null;
           render();
+          el.body.querySelector(`[data-act="ask"][data-kind="${kind}"]`)?.focus();
           break;
+        }
         case 'confirm-yes': {
           const pending = S.confirm;
           S.confirm = null;
           render();
           if (!pending) break;
-          const r = await api(pending.kind, { id: pending.id, ...(pending.catalogue ? { catalogue: true } : {}) });
+          const chosen = selectedTweak(pending.kind);
+          if (!chosen || JSON.stringify(chosen) !== JSON.stringify(pending.item)) {
+            toast('This choice changed. Review the current options and try again.', true);
+            break;
+          }
+          const r = await api(pending.kind, {
+            id: pending.kind === 'scenario' && chosen.catalogueId ? chosen.catalogueId : chosen.id,
+            ...(pending.kind === 'scenario' && chosen.catalogue === true ? { catalogue: true } : {}),
+          });
           // A scenario persona signs this browser in (or out) through the portal after the reload.
           if (r.ok && r.navigating)
             toast(
@@ -3999,15 +4126,21 @@ function panelBrowserImpl(data) {
           else toast(r.error ?? `Could not apply the ${pending.kind}`, true);
           break;
         }
+        case 'clear-search':
+          el.input.value = '';
+          updateQuery('');
+          el.input.focus();
+          fresh();
+          break;
         case 'filter':
           S.ui.filter = t.dataset.v;
           saveUi();
-          render();
+          fresh();
           break;
         case 'localonly':
           S.ui.localOnly = !S.ui.localOnly;
           saveUi();
-          render();
+          fresh();
           break;
         case 'size':
           S.ui.large = !S.ui.large;
@@ -4117,18 +4250,27 @@ function panelBrowserImpl(data) {
           break;
         }
         case 'diff': {
-          const pending = { loading: true, rel };
+          const pending = { loading: true, rel, url };
           S.diff = pending;
           fresh();
+          el.content.querySelector('[data-act=closediff]')?.focus();
           const r = await api('diff', { rel, url });
-          if (S.diff === pending) S.diff = { ...r, rel };
+          if (S.diff !== pending) break;
+          S.diff = { ...r, rel, url };
           fresh();
           break;
         }
-        case 'closediff':
+        case 'closediff': {
+          const previous = S.diff;
           S.diff = null;
           fresh();
+          const button = [...el.content.querySelectorAll('[data-act=diff]')].find((item) => {
+            const data = item.closest('[data-rel]').dataset;
+            return data.rel === previous.rel && data.url === previous.url;
+          });
+          (button ?? el.input).focus();
           break;
+        }
       }
     };
     const act = async (name, target) => {
@@ -4167,6 +4309,7 @@ function panelBrowserImpl(data) {
     el.panel.addEventListener('change', (e) => {
       const pick = e.target.closest?.('[data-pick]');
       if (!pick) return;
+      S.confirm = null;
       S.pick[pick.dataset.pick] = pick.value;
       render();
     });
@@ -4246,17 +4389,19 @@ function panelBrowserImpl(data) {
       }
     });
     el.pill.addEventListener('keydown', (e) => {
+      if (moveToEdge(e)) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         setOpen(true);
       }
     });
     el.input.addEventListener('input', () => {
-      S.q = el.input.value;
+      updateQuery(el.input.value);
       fresh();
     });
     // The search "/" goes to: the tab's filter box, the persona search on Tweaks, none on Mirage and Actions.
     const searchBox = () => {
+      if (S.diff) return null;
       if (S.ui.tab === 'tweaks') return el.panel.querySelector('[data-panel-persona-query]');
       return MIRAGE_TABS.has(S.ui.tab) || S.ui.tab === 'actions' ? null : el.input;
     };
@@ -4265,6 +4410,7 @@ function panelBrowserImpl(data) {
       /* NOSONAR */ el.panel.addEventListener(type, (e) => {
         e.stopPropagation();
         if (type !== 'keydown') return;
+        if (e.target.matches('[role=tab]') && moveToEdge(e)) return;
         if (e.target.matches('[role=tab]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
           const tabs = [...el.tabs.querySelectorAll('[role=tab]')],
             at = tabs.indexOf(e.target);
@@ -4274,6 +4420,11 @@ function panelBrowserImpl(data) {
           e.preventDefault();
           void act('tab', tabs[next]);
           el.tabs.querySelector('[aria-selected=true]')?.focus();
+          return;
+        }
+        if (e.key === 'Escape' && S.confirm && S.ui.tab === 'tweaks') {
+          e.preventDefault();
+          void act('confirm-no', e.target);
           return;
         }
         // Esc in a filled persona search clears it first, as in the main search; the panel stays open.
@@ -4290,10 +4441,9 @@ function panelBrowserImpl(data) {
             cancelTarget();
             return;
           }
-          if (S.diff) S.diff = null;
-          else if (S.q) S.q = el.input.value = '';
-          else return setOpen(false);
-          fresh();
+          if (S.diff) void act('closediff', e.target);
+          else if (el.input.value) void act('clear-search', el.input);
+          else setOpen(false);
         } else if (
           e.key === '/' &&
           searchBox() &&
@@ -4387,6 +4537,7 @@ function panelBrowserImpl(data) {
       if (!host.isConnected) return globalThis.removeEventListener('keydown', onKey, true);
       if (
         S.ui.open &&
+        !S.ui.hidden &&
         searchBox() &&
         e.key === '/' &&
         !e.altKey &&
@@ -4417,7 +4568,7 @@ function panelBrowserImpl(data) {
         return S.d?.token;
       },
       openTab(tab) {
-        if (TABS.some(([id]) => id === tab) && (tab !== 'actions' || S.d?.capabilities?.actions)) {
+        if (availableTab(tab, S.d)) {
           S.ui.tab = tab;
           setOpen(true);
           render();
@@ -4460,10 +4611,6 @@ function panelBrowserImpl(data) {
           S.inspectLoading = null;
         }
         S.d = d;
-        // A failed runtime read is drawn on the Tweaks tab with its Read again control; a redraw, including the
-        // one Read again itself schedules while it is still reading, must not move the user off that tab.
-        if (MIRAGE_TABS.has(S.ui.tab) && (!d.mirageMode || (d.mirage?.active === false && !d.mirage.error)))
-          S.ui.tab = 'overrides';
         S.targets = (Array.isArray(d.targets) ? d.targets : []).flatMap((target) => {
           try {
             // eslint-disable-next-line no-control-regex -- Control-character matching is deliberate validation or redaction at this boundary.
@@ -4513,7 +4660,8 @@ function panelBrowserImpl(data) {
           };
           if (S.ui.open && S.ui.tab === 'explore') void loadCatalog();
         }
-        if (S.ui.tab === 'actions' && !d.capabilities?.actions) S.ui.tab = 'overrides';
+        // Validate after restoring preferences. A saved tab may belong to another runtime.
+        if (!availableTab(S.ui.tab, d)) S.ui.tab = 'overrides';
         render();
         S.first = false;
       },

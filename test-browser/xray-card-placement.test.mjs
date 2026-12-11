@@ -25,13 +25,18 @@ const PAGE =
   '<div id="low" style="left:10px;right:10px;top:720px;height:40px">Full-width field near the bottom</div>' +
   '<div id="x_title" data-id="x_title" style="left:300px;top:520px;width:300px;height:40px;display:flex"><button data-paq-model-logical-name>x_title</button><span>Title</span></div>';
 
-async function fixture(t, viewport) {
+async function fixture(t, viewport, scenario = {}) {
   const context = await browser.newContext({ viewport });
   ownedFixture(t).add(() => context.close());
   await context.route('http://127.0.0.1:11951/**', (route) => route.fulfill({ contentType: 'text/html', body: PAGE }));
   const page = await context.newPage();
   await page.goto('http://127.0.0.1:11951/');
-  const data = { origin: 'http://127.0.0.1:11951', token: 'invented-placement', sourceRevision: 'placement-1' };
+  const data = {
+    origin: 'http://127.0.0.1:11951',
+    token: 'invented-placement',
+    sourceRevision: 'placement-1',
+    ...scenario,
+  };
   await page.evaluate(xrayUi, data);
   await page.evaluate((data) => {
     const api = document.getElementById('paqvilo-xray').__px;
@@ -60,7 +65,7 @@ async function fixture(t, viewport) {
       return { x: r.x, y: r.y, right: r.right, bottom: r.bottom };
     });
   };
-  return { page, pick, boxes };
+  return { page, pick, boxes, data };
 }
 
 const apart = (card, element) =>
@@ -282,6 +287,99 @@ test('the X-ray toolbar fits a narrow window in both modes', async (t) => {
   }
   await toolbar.locator('[data-action=exit]').click();
   assert.equal(await toolbar.isVisible(), false);
+});
+
+for (const [width, modelDriven, local] of [
+  [320, false, false],
+  [360, true, true],
+  [620, false, true],
+  [1080, true, false],
+]) {
+  test(`X-ray at ${width}px keeps selection, toolbar, retry and docked controls usable`, async (t) => {
+    const viewport = { width, height: 520 };
+    const { page, pick, boxes, data } = await fixture(t, viewport, {
+      modelDriven,
+      mirageMode: local && !modelDriven,
+      localSimulation: local && modelDriven,
+    });
+    const xray = page.locator('#paqvilo-xray');
+    const details = xray.locator('[data-action=details]');
+    await details.click();
+    assert.equal(await details.getAttribute('aria-pressed'), 'false');
+    await pick('#wide');
+    assert.equal(await details.getAttribute('aria-pressed'), 'true', 'a new selection reopens Details');
+    const toolbar = xray.locator('.bar');
+    const selector = toolbar.locator('select');
+    await selector.selectOption('data');
+    const fits = await selector.evaluate((node) => {
+      const canvas = document.createElement('canvas').getContext('2d');
+      canvas.font = getComputedStyle(node).font;
+      return node.offsetWidth >= canvas.measureText(node.selectedOptions[0].textContent).width + 24;
+    });
+    assert.ok(fits, 'the layer name and arrow fit');
+    await xray.locator('[data-action=dock]').click();
+    await painted(page);
+    const { card } = await boxes();
+    assert.ok(inside(card, viewport), JSON.stringify(card));
+    assert.ok(apart(card, await rectOf(toolbar)), 'the toolbar stays clear');
+    const legend = xray.locator('.legend');
+    assert.ok((await legend.isHidden()) || apart(card, await rectOf(legend)), 'the legend leaves the card clear');
+    await xray.evaluate(
+      (host, data) => host.__px.update({ ...data, inspectionError: 'Read failed ' + 'x'.repeat(200) }),
+      data,
+    );
+    const retry = xray.getByRole('button', { name: 'Retry' });
+    assert.ok(inside(await rectOf(retry), viewport), 'Retry fits');
+    assert.ok(apart(await rectOf(xray.locator('.scan-state')), await rectOf(toolbar)), 'error leaves toolbar clear');
+    assert.ok(
+      apart(await rectOf(xray.locator('.scan-state')), await rectOf(xray.locator('.foot'))),
+      'error leaves footer clear',
+    );
+  });
+}
+
+test('X-ray follows visible outlines by keyboard and keeps card focus across navigation and redraws', async (t) => {
+  const { page, data } = await fixture(t, { width: 1000, height: 800 });
+  const xray = page.locator('#paqvilo-xray');
+  await page.evaluate(() => {
+    for (const id of ['left', 'right']) {
+      const input = document.createElement('input');
+      input.id = id + '-field';
+      document.getElementById(id).append(input);
+    }
+  });
+  await page.waitForFunction(
+    () => document.getElementById('paqvilo-xray').shadowRoot.querySelectorAll('.marks .mark').length >= 2,
+  );
+  const current = () => xray.evaluate((host) => host.__px.selectedNode()?.id);
+  const focused = (selector) => xray.evaluate((host, css) => host.shadowRoot.activeElement?.matches(css), selector);
+  await xray.locator('[data-action=mode]').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await current(), 'left-field');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await current(), 'right-field');
+  assert.match(await xray.locator('.selection-status').textContent(), /right-field/);
+  assert.equal(await xray.locator('.crumb').first().textContent(), 'div#right', 'only ancestors are selectable');
+  const parent = '[data-action=parent]';
+  await xray.locator(parent).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await current(), 'right');
+  assert.equal(await focused(parent), true);
+  const summary = '.ancestry summary';
+  await xray.locator(summary).focus();
+  await xray.evaluate((host, data) => host.__px.update(data, { columns: [], sourceRefs: [] }), data);
+  assert.equal(await focused(summary), true);
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await current(), 'left-field');
+  await page.keyboard.press('Enter');
+  assert.equal(await xray.locator('[data-action=mode]').getAttribute('aria-pressed'), 'true');
+  await xray.locator(summary).focus();
+  await page.keyboard.press('Escape');
+  assert.equal(await focused('[data-action=mode]'), true);
+  await page.keyboard.press('Control');
+  await page.locator('#left-field').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await current(), undefined, 'using the page never cycles outlines');
 });
 
 test('content that grows after placement (an opened disclosure) scrolls inside the card, never past the window', async (t) => {

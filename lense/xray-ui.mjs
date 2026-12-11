@@ -56,18 +56,22 @@ function xrayBrowserImpl(data) {
     sheet = new CSSStyleSheet();
   sheet.replaceSync(`
     :host{color-scheme:normal}*{box-sizing:border-box}.ui{${kit.tokens}--tone-source:#29805b;--tone-generated:#8a5cb8;--tone-component:#3975ad;--tone-portal:#7a7f87;--tone-runtime:#a87a22;--tone-none:#c4473a;--tone-field:#29805b;--tone-content:#947330;font:13px/1.45 var(--font);color:var(--fg);text-align:left;letter-spacing:0}
-    .ui:focus{outline:none}.shield{position:fixed;inset:0;pointer-events:auto;cursor:crosshair}.ui.interact .shield{display:none}.ui.interact .marks{opacity:.35}.ui.passthrough .shield{pointer-events:none}.bar,.card,.tip,.legend{background:var(--bg);border:1px solid var(--panel-line);border-radius:var(--radius);box-shadow:var(--shadow)}.bar,.card{pointer-events:auto}.bar{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 8px;max-width:calc(100vw - 16px);white-space:nowrap}.brand{display:flex;align-items:center;gap:8px;padding-right:7px}.brand strong{color:var(--link);font-size:14px}.brand span{color:var(--muted)}.hint,.muted{color:var(--muted)}.hint{font-size:11px}.bar select{max-width:142px}
+    .ui:focus{outline:none}.shield{position:fixed;inset:0;pointer-events:auto;cursor:crosshair}.ui.interact .shield{display:none}.ui.interact .marks{opacity:.35}.ui.passthrough .shield{pointer-events:none}.bar,.card,.tip,.legend{background:var(--bg);border:1px solid var(--panel-line);border-radius:var(--radius);box-shadow:var(--shadow)}.bar,.card{pointer-events:auto}.bar{position:fixed;width:max-content;top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 8px;max-width:calc(100vw - 16px);white-space:nowrap}.brand{display:flex;align-items:center;gap:8px;padding-right:7px}.brand strong{color:var(--link);font-size:14px}.brand span{color:var(--muted)}.hint,.muted{color:var(--muted)}.hint{font-size:11px}.bar select{flex:none;max-width:100%}.selection-status{position:absolute;overflow:hidden;clip-path:inset(50%);height:1px;width:1px}
     .card{position:fixed;right:12px;top:64px;width:410px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 80px);display:flex;flex-direction:column;overflow:hidden}.card[hidden],.tip[hidden]{display:none}.cardhead{display:flex;gap:6px;align-items:center;padding:9px 10px 9px 12px;border-bottom:1px solid var(--line);background:var(--head-bg);cursor:move;touch-action:none}.grow{flex:1;min-width:0}.eyebrow{font-size:11px;color:var(--muted)}.title{font-size:14px;font-weight:600;overflow-wrap:anywhere}.content{overflow:auto;overscroll-behavior:contain;min-height:0;padding:0 12px 12px;scrollbar-width:thin}.section{margin-top:12px}.section h3{font-size:12px;font-weight:600;margin:0 0 6px}.section h3 small{font-size:11px;font-weight:400;color:var(--muted)}.binding{padding:7px 9px;background:color-mix(in srgb,var(--primary) 6%,var(--bg));border-left:3px solid var(--primary)}.binding strong{font-weight:600;display:block;overflow-wrap:anywhere}.binding .muted{font-size:11.5px;margin-top:3px}.details{display:grid;grid-template-columns:66px 1fr;gap:4px 8px;margin:7px 0;font-size:12px}.details dt{color:var(--muted)}.details dd{margin:0;overflow-wrap:anywhere}.mono{font:11.5px/1.5 Consolas,monospace;overflow-wrap:anywhere;color:var(--muted)}.titlerow{display:flex;align-items:center;gap:6px;min-width:0}.note{font-size:11.5px;color:var(--muted);margin:4px 0 0;line-height:1.5}.foot{display:flex;align-items:center;gap:4px;padding:5px 8px;border-top:1px solid var(--line);background:var(--head-bg)}.foot .hint{margin-left:auto}.status{padding:0 12px 7px;font-size:11.5px;color:var(--muted)}.status:empty{display:none}.actions{display:flex;align-items:center;gap:6px;margin-top:6px}
-    details{margin-top:8px}summary{cursor:pointer}.crumb[data-depth='1']{padding-left:15px}.crumb[data-depth='2']{padding-left:23px}.crumb[data-depth='3']{padding-left:31px}.crumb[data-depth='4']{padding-left:39px}.crumb[data-depth='5']{padding-left:47px}.crumb[data-depth='6']{padding-left:55px}.crumb{display:block;width:100%;font:11px Consolas,monospace;margin-top:3px;padding:2px 4px;border-radius:var(--radius);overflow-wrap:anywhere}.crumb:hover{background:var(--tint);color:var(--link)}.welcome{padding:12px}.welcome .hero{font-size:14px;font-weight:600;margin:0 0 6px}.welcome p{margin:5px 0}.welcome .counts{padding-top:8px;border-top:1px solid var(--line);margin-top:10px}.marks{position:fixed;inset:0;pointer-events:none}.mark{position:fixed;border:1px solid var(--tone,var(--primary));background:transparent;pointer-events:none}.selected{border:2px solid var(--primary);background:color-mix(in srgb,var(--primary) 6%,transparent)}.hover{border:2px dashed var(--primary);background:color-mix(in srgb,var(--primary) 3%,transparent)}.tip{position:fixed;pointer-events:none;max-width:370px;padding:5px 8px;font-size:12px;overflow-wrap:anywhere}.tip b{display:block;font-weight:600}.tip .mono{font-size:11px}.legend.covered{visibility:hidden}.legend{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);pointer-events:none;font-size:11px;color:var(--muted);padding:5px 9px;max-width:calc(100vw - 16px)}.legend i{display:inline-block;width:7px;height:7px;margin:0 4px 0 10px}.legend i:first-child{margin-left:0}.legend .tone-source{background:var(--tone-source)}.legend .tone-generated{background:var(--tone-generated)}.legend .tone-component{background:var(--tone-component)}.legend .tone-portal{background:var(--tone-portal)}.legend .tone-runtime{background:var(--tone-runtime)}.legend .tone-none{background:var(--tone-none)}.mark.unidentified{border-style:dashed}
-    .scan-wash{position:fixed;inset:0;pointer-events:none;background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--primary) 7%,transparent),transparent);height:45vh;bottom:auto;animation:xray-scan 2.8s ease-in-out infinite}.scan-state{position:fixed;left:50%;bottom:55px;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);padding:14px 18px;display:flex;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);pointer-events:auto}.scan-state strong{display:block;font-weight:600}.scan-state p{margin:2px 0 0;color:var(--muted);font-size:12px}.scan-state .btn{margin-left:8px}.scan-orbit{display:inline-block;width:24px;height:24px;flex:none;border:2px solid var(--line);border-top-color:var(--primary);border-radius:50%;animation:xray-orbit .9s linear infinite}.scan-state.error .scan-orbit{animation:none;border-color:var(--muted);border-radius:4px}.scan-state[hidden],.scan-wash[hidden]{display:none}.ui.loading .tip{display:none}.ui.loading .legend{opacity:.7}@keyframes xray-scan{from{transform:translateY(-100%)}to{transform:translateY(100vh)}}@keyframes xray-orbit{to{transform:rotate(360deg)}}
-    @media(max-width:850px){.bar{top:8px;gap:3px;padding:5px}.bar .hint:not([data-using=true]),.brand span{display:none}.brand{padding-right:3px}.bar select{max-width:118px}.card{top:auto;bottom:44px;max-height:46dvh;width:380px;right:8px}.scan-state{bottom:55px}.ui:has(.card:not([hidden])) .scan-state{bottom:auto;top:55px}.legend{bottom:8px;font-size:10px}.legend .hint{display:none}}
+    details{margin-top:8px}summary{cursor:pointer}.crumb[data-depth='1']{padding-left:15px}.crumb[data-depth='2']{padding-left:23px}.crumb[data-depth='3']{padding-left:31px}.crumb[data-depth='4']{padding-left:39px}.crumb[data-depth='5']{padding-left:47px}.crumb[data-depth='6']{padding-left:55px}.crumb{display:block;width:100%;min-height:24px;font:12px Consolas,monospace;margin-top:3px;padding:2px 4px;border-radius:var(--radius);overflow-wrap:anywhere}.crumb:hover{background:var(--tint);color:var(--link)}.welcome{padding:12px}.welcome .hero{font-size:14px;font-weight:600;margin:0 0 6px}.welcome p{margin:5px 0}.welcome .counts{padding-top:8px;border-top:1px solid var(--line);margin-top:10px}.marks{position:fixed;inset:0;pointer-events:none}.mark{position:fixed;border:1px solid var(--tone,var(--primary));background:transparent;pointer-events:none}.selected{border:2px solid var(--primary);background:color-mix(in srgb,var(--primary) 6%,transparent)}.hover{border:2px dashed var(--primary);background:color-mix(in srgb,var(--primary) 3%,transparent)}.tip{position:fixed;pointer-events:none;max-width:min(370px,calc(100vw - 16px));padding:5px 8px;font-size:12px;overflow-wrap:anywhere}.tip b{display:block;font-weight:600}.tip .mono{font-size:11px}.legend.covered{visibility:hidden}.legend{position:fixed;width:max-content;bottom:12px;left:50%;transform:translateX(-50%);pointer-events:none;font-size:11px;color:var(--muted);padding:5px 9px;max-width:min(960px,calc(100vw - 16px))}.legend .key{display:inline-block;margin-right:6px}.legend i{display:inline-block;width:7px;height:7px;margin-right:4px}.legend .tone-source{background:var(--tone-source)}.legend .tone-generated{background:var(--tone-generated)}.legend .tone-component{background:var(--tone-component)}.legend .tone-portal{background:var(--tone-portal)}.legend .tone-runtime{background:var(--tone-runtime)}.legend .tone-none{background:var(--tone-none)}.mark.unidentified{border-style:dashed}
+    .scan-wash{position:fixed;inset:0;pointer-events:none;background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--primary) 7%,transparent),transparent);height:45vh;bottom:auto;animation:xray-scan 2.8s ease-in-out infinite}.scan-state{position:fixed;left:50%;bottom:55px;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);padding:14px 18px;display:flex;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);pointer-events:auto}.scan-state{overflow-wrap:anywhere;max-height:45dvh;overflow:auto;overscroll-behavior:contain}.scan-state p{max-height:22dvh;overflow:auto}.content:has(>.scan-state:not([hidden])){container-type:size;flex:auto;height:320px}.card .scan-state{position:static;transform:none;box-shadow:none;margin-top:6px;max-width:100%;max-height:min(100px,calc(100cqh - 6px));gap:8px;padding:6px}.card .scan-state>div{max-height:min(86px,calc(100cqh - 20px));overflow:auto}.card .scan-state p{max-height:none}.card .scan-state.error .scan-orbit{display:none}.scan-state strong{display:block;font-weight:600}.scan-state p{margin:2px 0 0;color:var(--muted);font-size:12px}.scan-state .btn{margin-left:8px}.scan-orbit{display:inline-block;width:24px;height:24px;flex:none;border:2px solid var(--line);border-top-color:var(--primary);border-radius:50%;animation:xray-orbit .9s linear infinite}.scan-state.error .scan-orbit{animation:none;border-color:var(--muted);border-radius:4px}.scan-state[hidden],.scan-wash[hidden]{display:none}.ui.loading .tip{display:none}.ui.loading .legend{opacity:.7}@keyframes xray-scan{from{transform:translateY(-100%)}to{transform:translateY(100vh)}}@keyframes xray-orbit{to{transform:rotate(360deg)}}
+    @media(max-width:850px){.bar{top:8px;gap:3px;padding:5px}.bar .hint:not([data-using=true]),.brand span{display:none}.brand{padding-right:3px}.card{top:auto;bottom:44px;max-height:46dvh;width:380px;right:8px}.scan-state{bottom:55px}.legend{bottom:8px;font-size:10px}.legend .hint{display:none}}
     @media(max-width:600px){
-      .bar{flex-wrap:wrap}
-      .bar select{flex:none;max-width:100%}
+      .bar{flex-wrap:wrap;justify-content:center}
       .ui.interact .bar{width:380px}
       .bar .mode-state[data-using=true]{order:1;flex-basis:100%;text-align:center;white-space:normal}
     }
-    @media(max-width:360px){.bar .brand{display:none}}
+    @media(max-width:440px){
+      .bar .brand{display:none}
+      .bar,.ui.interact .bar{width:340px}
+      .bar select{width:calc(100% - 84px)}
+      .bar [data-action=mode],.bar [data-action=details]{flex:auto;justify-content:center}
+    }
     @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important}.scan-wash{transform:translateY(25vh)}}
   `);
   const evidenceSheet = new CSSStyleSheet();
@@ -88,14 +92,17 @@ function xrayBrowserImpl(data) {
     ['runtime', 'Created at runtime'],
     ['none', 'Not identified'],
   ]
-    .map(([tone, text]) => '<i class="tone-' + tone + '"></i>' + text)
+    .map(([tone, text]) => '<span class="key"><i class="tone-' + tone + '"></i>' + text + '</span>')
     .join(' ');
   // What the page does now, in the toolbar: inspecting, or used normally until Ctrl is tapped again.
   const modeText = (using) =>
     using ? 'Using the page · tap <kbd>Ctrl</kbd> to inspect' : 'Tap <kbd>Ctrl</kbd> to use the page';
-  root.innerHTML = `<div class="ui" hidden><div class="shield"></div><div class="marks"></div><div class="bar" role="toolbar" aria-label="Lense X-ray"><div class="brand"><strong>paqvilo</strong><span>X-ray</span></div><button class="f on" data-action="mode" aria-pressed="true">Inspect</button><select aria-label="Highlight layer" title="Which matched elements get an outline"><option value="all">All sources</option><option value="data">${dataLayer}</option><option value="content">${contentLayer}</option><option value="none">Selection only</option></select><button class="f on" data-action="details" aria-pressed="true" title="Show the details card of the selected element. Off: hover summaries only.">Details</button><button class="ib" data-action="refresh" aria-label="Refresh source inspection" title="Re-read your local sources and match this page again">${kit.icon('reload')}</button><span class="hint mode-state" role="status">${modeText(false)}</span><button class="ib" data-action="exit" aria-label="Turn off X-ray" title="Turn off X-ray">${kit.icon('close')}</button></div><aside class="card" aria-label="Lense source details"></aside><div class="tip" hidden></div><div class="legend">${legendKeys} <span class="hint"></span><span class="limit-note" role="status"></span></div></div>`;
+  root.innerHTML = `<div class="ui" hidden><div class="shield"></div><div class="marks"></div><div class="bar" role="toolbar" aria-label="Lense X-ray"><div class="brand"><strong>paqvilo</strong><span>X-ray</span></div><button class="f on" data-action="mode" aria-pressed="true" aria-keyshortcuts="ArrowLeft ArrowRight">Inspect</button><select aria-label="Highlight layer" title="Which matched elements get an outline"><option value="all">All sources</option><option value="data">${dataLayer}</option><option value="content">${contentLayer}</option><option value="none">Selection only</option></select><button class="f on" data-action="details" aria-pressed="true" title="Show the details card of the selected element. Off: hover summaries only.">Details</button><button class="ib" data-action="refresh" aria-label="Refresh source inspection" title="Re-read your local sources and match this page again">${kit.icon('reload')}</button><span class="hint mode-state" role="status">${modeText(false)}</span><button class="ib" data-action="exit" aria-label="Turn off X-ray" title="Turn off X-ray">${kit.icon('close')}</button></div><span class="selection-status" role="status"></span><aside class="card" aria-label="Lense source details"></aside><div class="tip" hidden></div><div class="legend">${legendKeys} <span class="hint"></span><span class="limit-note" role="status"></span></div></div>`;
 
   const ui = call(root, 'querySelector', '.ui'),
+    bar = call(root, 'querySelector', '.bar'),
+    legend = call(root, 'querySelector', '.legend'),
+    selectionStatus = call(root, 'querySelector', '.selection-status'),
     marks = call(root, 'querySelector', '.marks'),
     card = call(root, 'querySelector', '.card'),
     tip = call(root, 'querySelector', '.tip');
@@ -318,6 +325,7 @@ function xrayBrowserImpl(data) {
     details = true,
     frame = 0,
     candidates = [],
+    outlined = [],
     needsScan = true,
     detailsDirty = false,
     pointer = { x: 0, y: 0 },
@@ -381,7 +389,7 @@ function xrayBrowserImpl(data) {
     const progressPhase = () =>
       (d.inspection ?? d.mirage)?.phase ?? (report ? '' : 'Matching page elements to your source files.');
     const html = error
-      ? `<span class="scan-orbit" aria-hidden="true"></span><div><strong>Source inspection unavailable</strong><p>Details: ${esc(error)}</p></div><button class="btn sec" data-action="refresh">Retry</button>`
+      ? `<span class="scan-orbit" aria-hidden="true"></span><div tabindex="0"><strong>Source inspection unavailable</strong><p>Details: ${esc(error)}</p></div><button class="btn sec" data-action="refresh">Retry</button>`
       : `<span class="scan-orbit" aria-hidden="true"></span><div><strong>${progressTitle()}</strong><p>${esc(progressPhase())}</p></div>`;
     if (scanState.innerHTML !== html) scanState.innerHTML = html;
     scanState.classList.toggle('error', Boolean(error));
@@ -2791,6 +2799,35 @@ function xrayBrowserImpl(data) {
       declaredContextHtml(node, found.b, found.evidence)
     );
   };
+  // A redraw replaces the controls. Keep the same disclosure, certainty badge or command,
+  // including when moving up or down the DOM or reaching the last page of a result set.
+  const restoreCardFocus = (focused, preserve) => {
+    const { action, context } = focused.dataset;
+    if (!preserve && action !== 'parent' && action !== 'child') {
+      // Start a new pick at the top. Enter must not activate a command for a different selection.
+      ui.focus({ preventScroll: true });
+      return;
+    }
+    const entries = Object.entries(focused.dataset).filter(([key]) => key !== 'page');
+    const disclosure = focused.closest('details')?.dataset.disclosure;
+    const controls = [...card.querySelectorAll('button:enabled,summary,[tabindex="0"]')];
+    const same = controls.find((item) => {
+      if (item.localName !== focused.localName || item.closest('details')?.dataset.disclosure !== disclosure)
+        return false;
+      if (action === 'context-page')
+        return item.dataset.context === context && item.textContent === focused.textContent;
+      if (item.localName === 'summary') return item.textContent === focused.textContent;
+      if (focused.matches('.ie-state'))
+        return (
+          item.matches('.ie-state') && item.closest('.ie-row')?.textContent === focused.closest('.ie-row')?.textContent
+        );
+      return entries.every(([key, value]) => item.dataset[key] === value);
+    });
+    const fallback = context
+      ? controls.find((item) => item.dataset.context === context)
+      : card.querySelector('.foot button:enabled');
+    (same ?? fallback)?.focus({ preventScroll: true });
+  };
   /* NOSONAR */ const renderCard = (preserve = false, measuredRect) => {
     if (!enabled) return;
     if (!statusCurrent(statusSelection)) {
@@ -2807,10 +2844,7 @@ function xrayBrowserImpl(data) {
       ? (measuredRect ?? visibleRect(selected) ?? call(selected, 'getBoundingClientRect'))
       : null;
     renderProgress();
-    const focused =
-      preserve && root.activeElement && call(card, 'contains', root.activeElement)
-        ? { ...root.activeElement.dataset }
-        : null;
+    const focused = call(card, 'contains', root.activeElement) ? root.activeElement : null;
     const feedback = preserve ? (call(card, 'querySelector', '.status')?.textContent ?? '') : '';
     const scroll = preserve ? (call(card, 'querySelector', '.content')?.scrollTop ?? 0) : 0,
       open = preserve
@@ -2819,7 +2853,10 @@ function xrayBrowserImpl(data) {
           )
         : [];
     card.hidden = !details || !selected;
+    if (card.hidden && scanState.parentNode !== ui) ui.append(scanState);
     if (!selected) {
+      if (focused) bar.querySelector('[data-action=mode]').focus({ preventScroll: true });
+      selectionStatus.textContent = '';
       // A model-driven app has forms, views and columns; a portal also has templates.
       const app = Boolean(d.modelDriven || report?.modelDriven);
       const welcomeCounts = () => {
@@ -2846,6 +2883,8 @@ function xrayBrowserImpl(data) {
     if (!preserve) cardMoved = false;
     // The header names the component once (display name and logical name) with its certainty badge.
     const heading = identity.title;
+    const description = identity.kind + ', ' + (identity.matched ? heading : label(selected));
+    if (selectionStatus.textContent !== description) selectionStatus.textContent = description;
     // A frame the browser keeps closed to this page (cross-origin, sandboxed) cannot be entered by a click.
     let frameNote = '';
     const below = pierced?.generation === selectionGeneration ? pierced : null;
@@ -2863,9 +2902,10 @@ function xrayBrowserImpl(data) {
     card.innerHTML = `<div class="cardhead"><div class="grow"><div class="eyebrow">${esc(identity.kind)}</div><div class="titlerow"><div class="title">${esc(heading)}</div>${renderInspectionEvidence(identity.evidence, { part: 'badge' })}</div></div><button class="ib" data-action="dock" title="Move details to the other side" aria-label="Move details">${kit.icon('swap')}</button><button class="ib" data-action="clear" aria-label="Clear selection" title="Clear selection">${kit.icon('close')}</button></div><div class="content">${frameNote}${piercedHtml(below)}${sourcesHtml(selected)}<details class="ancestry"${identity.matched ? '' : ' open'}><summary>Parent elements</summary><div class="mono element-label">${esc(label(selected))}</div><p class="note">Select an enclosing element to inspect its source. [ and ] cycle overlapping elements.</p>${lineage(
       selected,
     )
+      .slice(1)
       .map(
         (node, index) =>
-          `<button class="crumb" data-action="ancestor" data-index="${index}" data-depth="${Math.min(index, 6)}">${esc(label(node))}</button>`,
+          `<button class="crumb" data-action="ancestor" data-index="${index + 1}" data-depth="${Math.min(index, 6)}">${esc(label(node))}</button>`,
       )
       .join(
         '',
@@ -2883,13 +2923,13 @@ function xrayBrowserImpl(data) {
       else if (open.includes(item.dataset.disclosure ?? call(item, 'querySelector', 'summary')?.textContent))
         item.open = true;
     const body = call(card, 'querySelector', '.content');
+    if (!card.hidden) body.prepend(scanState);
     if (body && scroll) body.scrollTop = scroll;
-    if (focused)
-      [...card.querySelectorAll('button,summary,select,input,a[href]')]
-        .find((item) => Object.entries(focused).every(([key, value]) => item.dataset[key] === value))
-        ?.focus({ preventScroll: true });
+    if (focused && !card.hidden) restoreCardFocus(focused, preserve);
     placeCard(selectedRect, !preserve);
   };
+  // Zoom, narrow windows and translated system fonts can make the toolbar or legend wrap.
+  const cardBounds = () => ({ top: bar.offsetTop + bar.offsetHeight + 8, bottom: legend.offsetTop - 8 });
   // The details card opens beside the selected element: right of it, else left, else below, else above, inside the
   // viewport and under the toolbar, so it never covers the element when any side has room. It follows the element on
   // scroll and resize; an element larger than every free side gets the card on the side with the most room.
@@ -2902,15 +2942,13 @@ function xrayBrowserImpl(data) {
     if (!force && key === cardPlacement) return;
     cardPlacement = key;
     const gap = 8,
-      top = Math.min(64, Math.max(gap, innerHeight / 4)),
-      // The legend sits along the bottom edge; the card stays above it.
-      bottom = innerHeight - 44,
       // Under half of a narrow window, so the page stays readable beside it.
       width = Math.min(410, Math.max(340, innerWidth * 0.45), innerWidth - 2 * gap);
     card.style.width = width + 'px';
     card.style.right = 'auto';
     card.style.bottom = 'auto';
     card.style.maxHeight = '';
+    const { top, bottom } = cardBounds();
     const height = Math.min(card.scrollHeight || card.offsetHeight, bottom - top);
     const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
     const sides = [
@@ -3341,6 +3379,7 @@ function xrayBrowserImpl(data) {
     let count = 0,
       computed = 0,
       waiting = false;
+    outlined = [];
     outlineLimits.drawn = false;
     if (layer !== 'none')
       for (const node of candidates) {
@@ -3362,17 +3401,21 @@ function xrayBrowserImpl(data) {
           outlineLimits.drawn = true;
           break;
         }
+        outlined.push(node);
         background.append(rectNode(r, markColor(type), type));
         count++;
       }
     backgroundMarks.replaceChildren(background);
     // The keys and hints may wrap away on a narrow window; what the outlines leave out stays in view.
-    const hint = ' · click to select · ' + escText,
+    const hint = ' · click to select · Left and Right arrows cycle outlines · ' + escText,
       note = legendHint();
     const hintNode = call(root, 'querySelector', '.legend .hint'),
       noteNode = call(root, 'querySelector', '.legend .limit-note');
     if (hintNode.textContent !== hint) hintNode.textContent = hint;
-    if (noteNode.textContent !== note) noteNode.textContent = note;
+    if (noteNode.textContent !== note) {
+      noteNode.textContent = note;
+      cardPlacement = '';
+    }
     if (waiting) schedule();
     // X-ray paints in the top layer, above the Lense pill and panel: outlines leave their boxes free.
     const lenseBoxes = [
@@ -3429,7 +3472,7 @@ function xrayBrowserImpl(data) {
       // the next cell or value starts right after it. Below or above only when neither side has room.
       const tr = call(tip, 'getBoundingClientRect'),
         gap = 8,
-        top = 58,
+        top = bar.offsetTop + bar.offsetHeight + gap,
         right = r.left + r.width,
         bottom = r.top + r.height;
       const clampY = (y) => Math.max(top, Math.min(innerHeight - tr.height - gap, y));
@@ -3453,8 +3496,7 @@ function xrayBrowserImpl(data) {
       }
     }
     // The legend steps aside for the Lense pill or panel under it (a narrow window puts both at the bottom).
-    const legend = call(root, 'querySelector', '.legend'),
-      lr = call(legend, 'getBoundingClientRect'),
+    const lr = call(legend, 'getBoundingClientRect'),
       ly = lr.top + lr.height / 2;
     legend.classList.toggle(
       'covered',
@@ -3544,13 +3586,14 @@ function xrayBrowserImpl(data) {
     button.classList.toggle('on', !interacting);
     const state = call(root, 'querySelector', '.mode-state');
     if (state.dataset.using !== String(interacting)) {
+      cardPlacement = '';
       state.dataset.using = String(interacting);
       state.innerHTML = modeText(interacting);
     }
     // One label: pressed is inspecting, released is using the page. A label that flips as well would contradict it.
     button.title = interacting
       ? 'Interact mode: the page works normally. Click or tap Ctrl to inspect again.'
-      : 'Inspect mode: hover for a summary, click to select. Click or tap Ctrl to use the page normally.';
+      : 'Inspect mode: hover for a summary, click to select. Left and Right arrows cycle outlines. Click or tap Ctrl to use the page normally.';
   };
   let identifierReport,
     knownIdentifiers = new Set(),
@@ -3657,6 +3700,13 @@ function xrayBrowserImpl(data) {
   // A logical-name label that Lense added to a model-driven field stands for that field: picking or hovering it
   // inspects the field it was added to, not the label itself.
   const annotated = (node) => get(call(node, 'closest', '[data-paq-model-logical-name]'), 'parentElement') ?? node;
+  const setDetails = (show) => {
+    if (details === show) return;
+    details = show;
+    const button = bar.querySelector('[data-action=details]');
+    button.setAttribute('aria-pressed', String(details));
+    button.classList.toggle('on', details);
+  };
   const select = (picked, point = null) => {
     const node = annotated(picked);
     if (!node || own(node)) return;
@@ -3670,7 +3720,7 @@ function xrayBrowserImpl(data) {
     pierced = point ? { generation: selectionGeneration, reading: true, result: null } : null;
     retainedOneShot = oneShot;
     watchSelection();
-    details = true;
+    setDetails(true);
     hover = node;
     renderCard(false, cardRect);
     if (enabled) {
@@ -3729,6 +3779,7 @@ function xrayBrowserImpl(data) {
       ctrlTap = false;
       interacting = false;
       backgroundMarks.replaceChildren();
+      outlined = [];
       selectedMark.remove();
       selectedFormMark.remove();
       hoverMark.remove();
@@ -3842,7 +3893,8 @@ function xrayBrowserImpl(data) {
       pointer = { x: event.clientX, y: event.clientY };
       if (drag) {
         card.style.left = Math.max(8, Math.min(innerWidth - card.offsetWidth - 8, event.clientX - drag.x)) + 'px';
-        card.style.top = Math.max(74, Math.min(innerHeight - card.offsetHeight - 8, event.clientY - drag.y)) + 'px';
+        const { top, bottom } = cardBounds();
+        card.style.top = Math.max(top, Math.min(bottom - card.offsetHeight, event.clientY - drag.y)) + 'px';
         card.style.right = 'auto';
         card.style.bottom = 'auto';
         cardMoved = true;
@@ -3999,6 +4051,24 @@ function xrayBrowserImpl(data) {
         return;
       }
       if (interacting) return;
+      // Reuse the painted layer. Never activate the underlying control or scan the host page on a keypress.
+      if (
+        outlined.length &&
+        ['ArrowLeft', 'ArrowRight'].includes(event.key) &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const step = event.key === 'ArrowRight' ? 1 : -1;
+        const index = outlined.indexOf(selected);
+        const start = index < 0 && step < 0 ? 0 : index;
+        const next = outlined[(start + step + outlined.length) % outlined.length];
+        if (liveNode(next)) select(next);
+        return;
+      }
       // Do not let keyboard activation submit a focused portal form while inspecting.
       if (
         ['ArrowUp', 'ArrowDown', '[', ']'].includes(event.key) ||
@@ -4172,9 +4242,7 @@ function xrayBrowserImpl(data) {
       schedule();
     }
     if (action === 'details') {
-      details = !details;
-      button.setAttribute('aria-pressed', String(details));
-      button.classList.toggle('on', details);
+      setDetails(!details);
       renderCard();
     }
     if (action === 'source-region') {
@@ -4215,8 +4283,18 @@ function xrayBrowserImpl(data) {
     }
     if (action === 'dock') {
       const r = call(card, 'getBoundingClientRect');
-      card.style.left = r.left > innerWidth / 2 ? '20px' : innerWidth - 20 - r.width + 'px';
+      const { top, bottom } = cardBounds();
+      if (innerWidth - r.width < 80) {
+        // There is no useful space beside a full-width card. Dock it above or below instead.
+        const moveUp = r.top + r.height / 2 > (top + bottom) / 2;
+        card.style.top = moveUp ? top + 'px' : 'auto';
+        card.style.bottom = moveUp ? 'auto' : innerHeight - bottom + 'px';
+        card.style.maxHeight = Math.min(bottom - top, Math.max(220, (bottom - top) / 2)) + 'px';
+      } else {
+        card.style.left = r.left + r.width / 2 > innerWidth / 2 ? '20px' : innerWidth - 20 - r.width + 'px';
+      }
       cardMoved = true;
+      schedule();
     }
     if (action === 'copy') {
       // The message belongs to the selection the button was pressed for: another element can be picked while the

@@ -224,10 +224,13 @@ test('summary roles persist across tabs, preserve focus and forward only guarded
   // Component, source file, context and search limits; empty sections are not rendered.
   assert.equal(await summary.locator('[data-evidence-role]').count(), 4);
   assert.equal(await summary.locator('[data-owner-status="exact"][data-source-status="candidate"]').count(), 1);
+  const titleWidth = () => summary.locator('.sel-name').evaluate((node) => node.getBoundingClientRect().width);
+  assert.ok((await titleWidth()) <= 1, 'the expanded owner already shows this name');
   await panel.getByRole('tab', { name: /Issues/ }).click();
   assert.equal(await summary.count(), 1);
   // Outside Inspect the selection is one collapsed line; opened, it has the same rows and guarded actions.
   assert.equal(await summary.evaluate((node) => node.open), false);
+  assert.ok((await titleWidth()) > 1, 'the collapsed selection keeps the name');
   await summary.locator(':scope > summary').click();
   await summary.getByRole('button', { name: 'Open script in the editor', exact: true }).click();
   await page.waitForFunction(() =>
@@ -250,6 +253,7 @@ test('summary roles persist across tabs, preserve focus and forward only guarded
     true,
   );
   assert.equal(await summary.locator('[data-owner-status="exact"][data-source-status="stale"]').count(), 1);
+  assert.match(await summary.innerText(), /Select the element again to open this file\./);
   const sourceContext = summary.locator('summary [data-evidence-source-context]');
   assert.equal(await sourceContext.textContent(), 'synthetic/form.xml');
   // One scroll area: the evidence scrolls with the tab content, nothing inside the panel body scrolls on its own.
@@ -274,6 +278,18 @@ test('summary roles persist across tabs, preserve focus and forward only guarded
       path: path.join(process.env.PAQVILO_EVIDENCE_DIR, 'selected-independent-facets-narrow.png'),
     });
   }
+  await page.setViewportSize({ width: 320, height: 740 });
+  await inject('stale', 'Invented_form_with_an_unbroken_component_name_longer_than_the_selection');
+  const name = summary.locator('[data-evidence-role=owner] .name > span:first-child');
+  assert.ok(await name.evaluate((node) => node.scrollWidth <= node.clientWidth), 'the full component name fits');
+  await summary.locator(':scope > summary').click();
+  assert.ok(
+    await sourceContext.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    'the file still fits in the summary',
+  );
+  if (process.env.PAQVILO_EVIDENCE_DIR)
+    await page.screenshot({ path: path.join(process.env.PAQVILO_EVIDENCE_DIR, 'selected-long-name.png') });
+  await summary.locator(':scope > summary').click();
   await summary.getByRole('button', { name: 'Clear selection' }).click();
   assert.equal(await summary.count(), 0);
   assert.equal(await page.evaluate(() => window.activations), 0);
@@ -404,6 +420,20 @@ test('Tab brings overflowing source controls into view without scrolling or acti
   await select(page);
   const xray = page.locator('#paqvilo-xray');
   await xray.locator('[data-evidence-source] [data-action=copy]').first().focus();
+  await page.keyboard.press('Shift+Tab');
+  const chip = xray.locator('[data-evidence-source] .ie-state').first();
+  assert.ok(
+    await chip.evaluate(
+      (node) => node.matches(':focus-visible') && getComputedStyle(node, '::after').content.includes(node.title),
+    ),
+    'the focused chip explains the match without requiring a mouse or screen reader',
+  );
+  assert.ok(await chip.evaluate((node) => node.scrollWidth <= node.clientWidth), 'the explanation fits the row');
+  if (process.env.PAQVILO_EVIDENCE_DIR) {
+    await fs.mkdir(process.env.PAQVILO_EVIDENCE_DIR, { recursive: true });
+    await page.screenshot({ path: path.join(process.env.PAQVILO_EVIDENCE_DIR, 'xray-match-explanation.png') });
+  }
+  await page.keyboard.press('Tab');
   const portalScroll = await page.evaluate(() => window.scrollY);
   // Tab to the copy button of the last of the 30 source rows, well below the card's visible area: each row is its
   // certainty badge (reachable by keyboard for its meaning) and its copy button.

@@ -374,6 +374,37 @@ test('each open and copy button names its own row for screen readers', () => {
   );
 });
 
+test('same-named files have distinct accessible actions and share one visible recovery instruction', () => {
+  const input = evidence('stale');
+  input.source.refs.push({ ...input.source.refs[0], key: 'other-key', ref: 'other/invented.js' });
+  for (const context of ['panel', 'xray']) {
+    const html = renderInspectionEvidence(input, { context });
+    for (const name of ['Open', 'Copy']) {
+      const buttons = [...html.matchAll(new RegExp('aria-label="(' + name + ' [^"]+)"', 'g'))];
+      assert.equal(new Set(buttons.map((match) => match[1])).size, 2);
+      assert.match(buttons[1][1], /other\/invented\.js/);
+    }
+    assert.equal(visible(html).split('Select the element again to open this file.').length, 2);
+  }
+});
+
+test('same-named Solution files remain distinguishable after both identifiers are abbreviated', () => {
+  const input = evidence('stale');
+  input.source.refs = [1, 2].map((id) => ({
+    ...input.source.refs[0],
+    key: String(id),
+    ref: `forms/{00000000-0000-4000-8000-00000000000${id}}.xml`,
+  }));
+  const html = renderInspectionEvidence(input, { context: 'panel' });
+  for (const id of [1, 2]) assert.ok(html.includes(`file ${id} · forms/{…}.xml`));
+});
+
+test('a header certainty chip does not read or prepare source rows', () => {
+  const input = evidence();
+  Object.defineProperty(input, 'source', { get: () => assert.fail('the badge only needs the owner') });
+  assert.match(renderInspectionEvidence(input, { part: 'badge' }), /data-status="exact"/);
+});
+
 // Under a page CSP without 'unsafe-inline' styles, a style attribute in Lense markup is reported as a page error.
 test('no part of the shared markup carries a style attribute, so a strict style-src CSP reports nothing', () => {
   const input = evidence();

@@ -348,8 +348,15 @@ keeps the **Local**/**Online** switch: Lense lays your sources over what that Mi
 identity and scenarios; **Mirage** (under `mirage dev`) shows the runtime, its diagnostics and content policy, and opens
 the Mirage admin pages for the current page. Targets stay isolated by origin, environment and source selection.
 
-The panel, X-ray and the model-driven panel follow the operating system's light or dark colour scheme, whatever the
-page's own theme.
+The panel, X-ray and the model-driven panel follow the operating system's light or dark colour scheme. Drag the
+panel header or the collapsed pill to reposition it. With focus on the pill or a tab, press **Shift** and an arrow
+key to move it to that edge. On a tab, use **Left** and **Right** to switch tabs or **Home** and **End** to jump
+to the first and last tabs. Short windows let you scroll the controls and results together.
+
+Press **/** to focus the current tab's search box. Each tab keeps its own search during this page visit. Use
+**Clear filter** or **Esc** to remove the text. Searches look through the full list, including collapsed groups.
+Large groups initially show up to 80 matches. Choose **Show all** to reveal the rest. Folding a group during a
+search leaves its original setting intact when you clear the filter.
 
 In **Tweaks**, the first line says who this browser is; its tooltip says how the portal signs in. A signed-in contact
 whose web role has the **Preview Unpublished Entities** website access permission also gets a **Publishing preview**
@@ -371,7 +378,8 @@ row and in the comparison (**local vs deployed**, or **local vs served**). The f
 the search box. While the page uses no local file they are hidden, unless **changed vs Git** is on; a filter with
 nothing to show is hidden, and without a Git baseline **Edited** and **changed vs Git** are not offered. The footer
 counts what is laid over the site, so a paused override leaves it. Every file row, on every tab, opens its file with a
-click on the row and copies its path with the copy button; a page or address row navigates with the arrow button.
+click on the row and copies its path with the copy button. In Explore, select a page or address row to navigate.
+In a comparison, select a local line to open it in the editor. **Esc** returns focus to the comparison button.
 The first column names a row's kind in words (Template, Snippet, Script, Style, Table, ...), with the full name in the
 tooltip, unless the row's own name already says it. A Solution file named by an ID shows `{…}` in its place
 (`FormXml/main/{…}.xml`); the full path is its tooltip and what Copy copies.
@@ -397,7 +405,7 @@ button on a row selects the element that loads the file. **Differs from deployed
 differ from your file and are not laid over, with the reason on each row.
 
 In **Inspect**, the icon buttons beside the filter refresh the inspection, select an element and expand or collapse
-every group; the section chips sit on one line under the filter. **Page & templates** covers page copy, scripts,
+the groups in the current section. The section chips sit on one line under the filter. **Page & templates** covers page copy, scripts,
 styles and template dependencies; **Forms & controls** joins exported forms, lists, views and fields to rendered
 controls. Selecting an element picks a node without activating it; its details open under the section chips, headed
 by its kind and name as in X-ray, and scroll with the tab; on the other tabs they stay folded under that header. The
@@ -564,19 +572,21 @@ same-origin frames and open shadow roots. **Tap Ctrl** (alone) or click **Inspec
 holding Ctrl no longer interacts. When focus moves into a cross-origin or sandboxed frame, X-ray reclaims it one task
 later, so one keystroke can reach that frame.
 
-A hover summary appears beside the element, left of it when there is room, else right, below or above; it hides over
-the selected element while its card is open, and wherever it would cover the card. An element with no matching
-component says so; picking it opens **Parent elements**. In a narrow window the card is 45% of the window wide, but at
-least 340 pixels, and as tall as the room beside the element allows; it scrolls inside when a section grows. Outlines
-leave the Lense pill and panel uncovered, and the legend hides while either is under it. **Details** shows the card; off
-leaves hover summaries only.
+Hover to see a summary, then click to select. To start from the keyboard, press **Right arrow** in Inspect mode.
+**Left arrow** and **Right arrow** cycle through the visible outlines in the current highlight layer. **Selection only**
+hides those outlines. In the layer selector, the arrow keys change the layer.
 
-The details card opens beside the picked element (right of it, else left, below or above), inside the window and
-above the legend, and follows it on scroll and resize; it covers the element only when no side has room. The **Move
-details to the other side** button or dragging its header keeps it where you put it until the next pick. Card controls:
-**Parent** and **Child** (also the Up and Down arrow keys), **[ / ]** to cycle overlapping elements, **Reveal**,
-**Details**, **Tab / Shift+Tab**; **Esc** clears the selection, then turns off X-ray. Context and
-permission lists page eight entries at a time. X-ray is removed when the session detaches.
+The details card follows the selection on scroll and resize. If there is room, it stays beside the element, between
+the toolbar and legend. Hover summaries stay clear of the card. The legend hides when the Lense pill or panel is under
+it. Drag the header or use **Move details** to dock the card on the other side until the next pick. In a narrow window
+the button moves the card between the top and bottom. Turn **Details** off to see hover summaries alone. Picking
+another element turns **Details** back on.
+
+- **Parent** and **Child** (Up and Down arrows) move through the element hierarchy. Picking an element without a
+  matching component opens **Parent elements**. **[ / ]** cycle through elements under the pointer.
+- **Reveal** scrolls the page to the selected element. **Tab** and **Shift+Tab** move between X-ray controls.
+  Long lists of context and permission entries show eight at a time. **Retry** repeats a failed source inspection.
+- **Esc** clears the selection, then turns off X-ray. X-ray is removed when the session detaches.
 
 Limits: a markup source above 1,048,576 UTF-16 code units is skipped and reported; outlines are searched among the 800
 elements in view and 250 are drawn per view (scroll or zoom in for the rest; the legend says when a view is cut);

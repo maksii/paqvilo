@@ -69,12 +69,13 @@ const anonymous = {
 test('Inspect starts with the inspection, and the Mirage tab holds the runtime and its _sim pages as rows', async (t) => {
   const { state, page } = await panelSession(t, browser, origin);
   const calls = [];
+  let details = tweaks(anonymous);
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.startsWith('/__paqvilo/api/')) {
       const action = url.pathname.split('/').at(-1);
       calls.push(action);
-      return route.fulfill({ json: action === 'tweaks' ? tweaks(anonymous) : { ok: true } });
+      return route.fulfill({ json: action === 'tweaks' ? details : { ok: true } });
     }
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><main>Invented page</main>' });
   });
@@ -112,12 +113,25 @@ test('Inspect starts with the inspection, and the Mirage tab holds the runtime a
   // Every _sim page is one row: its name opens it, and so does its icon button.
   const requests = panel('.row').filter({ hasText: 'Requests for this page' });
   assert.equal(await requests.locator('[data-act="sim"]').count(), 2);
+  assert.equal(await requests.getByRole('button').count(), 1, 'one keyboard stop per destination');
   assert.equal(
     await requests.locator('[data-act="sim"]').first().getAttribute('data-hash'),
     'audit?path=%2Fentries%2F',
   );
   assert.equal(await panel('.row').filter({ hasText: 'Local URL' }).locator('.ib[data-act="copypage"]').count(), 1);
   assert.equal(await panel('.body .src, .body .srcs').count(), 0, 'no text-link rows');
+
+  details = { ok: false, error: 'Invented offline runtime' };
+  state.mirage.version++;
+  await page.evaluate(panelUi, state);
+  // Wait for the runtime's automatic reads to finish before exercising the explicit retry.
+  const retry = panel('.body[aria-busy="false"] [data-act="tweaks-retry"]');
+  await retry.waitFor();
+  assert.equal(await requests.isVisible(), true, 'admin destinations survive a failed details read');
+  details = tweaks(anonymous);
+  await retry.click();
+  await panel('.row').filter({ hasText: 'sample_entry' }).waitFor();
+  assert.equal(await panel('[data-act="tweaks-retry"]').count(), 0);
 
   state.ui = { open: true, tab: 'runtime' };
   await page.evaluate(panelUi, state);
@@ -219,7 +233,10 @@ test('Tweaks says who this browser is on one line, and each persona row signs in
   assert.equal(await search.evaluate((node) => node.matches(':focus')), true);
 
   // Esc in a filled persona search clears it, and the list with it; the panel stays open.
+  const beforeTyping = await search.elementHandle();
+  await beforeTyping.evaluate((input) => input.setAttribute('style', ''));
   await search.fill('ann');
+  assert.ok(await beforeTyping.evaluate((input) => input.isConnected), 'typing keeps the native search control');
   assert.equal(await card.locator('[data-panel-persona-row]').count(), 1);
   await search.press('Escape');
   assert.equal(await search.inputValue(), '');
