@@ -18,6 +18,7 @@ import { createTraceRoutes } from '../lib/sim-trace-routes.mjs';
 import { measureView } from './readability.mjs';
 import { createSimulator } from '../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage.mjs';
 
 const docs = docsLinks('0.9.4', 'https://git.example.test/invented/paqvilo');
 // The host shape of `status.routes`: mounted /_sim/api route prefixes (organization-host.mjs simApiRoutes).
@@ -187,10 +188,23 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function open(t, origin, hash) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  ownedFixture(t).add(() => context.close());
+async function adminPage(t, origin, viewport) {
+  const context = await browser.newContext({ viewport });
+  let finishCoverage;
+  ownedFixture(t).add(async () => {
+    try {
+      await finishCoverage?.();
+    } finally {
+      await context.close();
+    }
+  });
   const page = await context.newPage();
+  finishCoverage = await captureBrowserUiCoverage(page, origin);
+  return page;
+}
+
+async function open(t, origin, hash) {
+  const page = await adminPage(t, origin, { width: 1280, height: 900 });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${origin}/__sim/${hash}`);
@@ -880,9 +894,7 @@ test('at phone width the navigation collapses behind Menu and every view starts 
     state: structuredClone(MONITOR_STATE),
     status: { docs, routes: POWER_PAGES_ROUTES },
   });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  ownedFixture(t).add(() => context.close());
-  const page = await context.newPage();
+  const page = await adminPage(t, origin, { width: 390, height: 844 });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${origin}/__sim/#home`);
@@ -917,9 +929,7 @@ test('the top bar keeps the page title whole and its buttons inside the window b
     traces,
   });
   const topBar = async (width) => {
-    const context = await browser.newContext({ viewport: { width, height: 800 } });
-    ownedFixture(t).add(() => context.close());
-    const page = await context.newPage();
+    const page = await adminPage(t, origin, { width, height: 800 });
     await page.goto(`${origin}/__sim/#activity`);
     await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor();
     await page.locator('.breadcrumb strong', { hasText: /^Activity$/ }).waitFor();
@@ -1712,8 +1722,14 @@ test('the console answers a Custom approval as one assignee with a chosen option
   // Closers run in registration order: the browser closes before the simulator, and the directory is removed last.
   const owner = ownedFixture(t);
   owner.remove(() => fs.rm(root, { recursive: true, force: true }));
-  let browser;
-  owner.add(() => browser?.close());
+  let browser, finishCoverage;
+  owner.add(async () => {
+    try {
+      await finishCoverage?.();
+    } finally {
+      await browser?.close();
+    }
+  });
   const { sim, wait } = await approvalRuntime(t, root);
   browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   const context = await browser.newContext({ serviceWorkers: 'block' }),
@@ -1721,6 +1737,7 @@ test('the console answers a Custom approval as one assignee with a chosen option
     errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const adminUrl = sim.adminUrl ?? new URL('/_sim/', sim.url).href;
+  finishCoverage = await captureBrowserUiCoverage(page, adminUrl);
   await page.goto(adminUrl + '#flows');
   await page.locator('[data-ui-section="flows:waits"] > summary').click();
   await page.getByRole('button', { name: 'Answer wait ' + wait.id }).click();
@@ -1867,5 +1884,159 @@ test('preflight locks competing requests, explains scope and keeps the last resu
   assert.equal(await page.getByLabel('Strict').isChecked(), false);
   await page.getByText('table:selected', { exact: true }).waitFor();
   assert.equal(checks, 2);
+  assert.deepEqual(errors, []);
+});
+
+test('queue peek recovers in place and outbox details handle retention without downloading every body', async (t) => {
+  const deadQueue = 'fx/orders/$deadletterqueue';
+  const { origin, calls } = await host(t, {
+    state: { csrf: 'fixture-csrf', capabilities: { powerPages: true } },
+    status: { routes: POWER_PAGES_ROUTES, docs },
+    answers: {
+      '/messages': {
+        configured: true,
+        entities: [{ entity: 'fx/orders', stats: { active: 0, locked: 0, scheduled: 0, deadLettered: 1 } }],
+        endpoints: {},
+      },
+      '/outbox': {
+        configured: true,
+        entries: [
+          { id: 'expired', subject: 'Expiring notice', channel: 'email', state: 'queued' },
+          { id: 'retained', subject: 'Retained notice', channel: 'email', state: 'queued' },
+        ],
+      },
+    },
+  });
+  const { page, errors } = await open(t, origin, '#services?panel=messaging');
+  await page.setViewportSize({ width: 390, height: 844 });
+  let peeks = 0;
+  await page.route('**/__sim/api/messages?entity=*', async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    assert.deepEqual(
+      [...query],
+      [
+        ['entity', deadQueue],
+        ['max', '12'],
+      ],
+    );
+    peeks++;
+    if (peeks === 1) {
+      await route.fulfill({ status: 503, json: { error: { message: 'The queue is temporarily unavailable.' } } });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        entity: deadQueue,
+        messages: [
+          {
+            sequenceNumber: 42,
+            messageId: 'failed-order',
+            state: 'deadLettered',
+            deliveryCount: 3,
+            deadLetterReason: 'Invalid input',
+            body: { payload: '<strong>Invented order</strong>' },
+          },
+        ],
+      },
+    });
+  });
+  const limit = page.getByLabel('Messages to peek', { exact: true });
+  const peek = page.getByRole('button', { name: 'Peek dead letters in fx/orders' });
+  await limit.fill('1001');
+  await peek.click();
+  assert.equal(await limit.evaluate((input) => input.validity.rangeOverflow), true);
+  await limit.fill('12');
+  await peek.click();
+  await page.getByText(/The queue is temporarily unavailable.*503/).waitFor();
+  assert.equal(await limit.inputValue(), '12');
+  await peek.click();
+  await page.getByRole('heading', { name: 'Dead letters in fx/orders' }).waitFor();
+  const message = page.getByRole('button', { name: 'Details of message failed-order' });
+  await message.click();
+  const content = page.getByLabel('Message content');
+  assert.match(await content.textContent(), /Invalid input/);
+  assert.match(await content.textContent(), /<strong>Invented order<\/strong>/);
+  assert.equal(await content.locator('strong').count(), 0);
+  await page.getByRole('button', { name: 'Close message details' }).click();
+  assert.equal(await message.evaluate((button) => button === document.activeElement), true);
+  await page.getByRole('button', { name: 'Close messages' }).click();
+  assert.equal(await peek.evaluate((button) => button === document.activeElement), true);
+  assert.equal(peeks, 2, 'invalid input never calls the queue');
+
+  const opened = [];
+  await page.route('**/__sim/api/outbox/*', async (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-1);
+    opened.push(id);
+    if (id === 'expired') {
+      await route.fulfill({ status: 404, json: { error: { message: 'This outbox message is no longer retained.' } } });
+      return;
+    }
+    await route.fulfill({ json: { id, subject: 'Retained notice', body: 'Complete captured content' } });
+  });
+  await page.locator('[data-ui-section="services:outbox"] > summary').click();
+  const expired = page.getByRole('button', { name: 'Details of outbox entry Expiring notice' });
+  const retained = page.getByRole('button', { name: 'Details of outbox entry Retained notice' });
+  await expired.waitFor();
+  assert.deepEqual(opened, [], 'opening the list fetches summaries only');
+  await expired.click();
+  await page.getByText('This outbox message is no longer retained. (HTTP 404)').waitFor();
+  await page.getByRole('button', { name: 'Close message details' }).click();
+  assert.equal(await expired.evaluate((button) => button === document.activeElement), true);
+  await retained.click();
+  assert.match(await page.getByLabel('Message content').textContent(), /Complete captured content/);
+  assert.deepEqual(opened, ['expired', 'retained']);
+  assert.ok(calls.some((call) => call === 'GET /__sim/api/outbox?summary=1'));
+  assert.deepEqual(errors, []);
+});
+
+test('a flow delay gives field-level JSON errors and keeps the output draft after a failed write', async (t) => {
+  const waitPath = '/flow-waits/fx-delay';
+  let waits = [{ id: 'fx-delay', kind: 'delay', runId: 'run-2', until: '2026-10-22T11:00:00Z' }];
+  const { origin } = await host(t, {
+    state: { csrf: 'fixture-csrf', capabilities: { powerPages: true } },
+    status: { routes: POWER_PAGES_ROUTES, docs },
+    answers: { '/flow-waits': () => waits },
+  });
+  const { page, errors } = await open(t, origin, '#flows?panel=waits');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const writes = [];
+  await page.route(`**/__sim/api${waitPath}`, async (route) => {
+    const request = route.request();
+    assert.equal(request.method(), 'POST');
+    assert.equal(request.headers()['x-sim-csrf'], 'fixture-csrf');
+    writes.push(request.postDataJSON());
+    if (writes.length === 1) {
+      await route.fulfill({
+        status: 503,
+        json: { error: { message: 'Could not save the flow response. Try again.' } },
+      });
+      return;
+    }
+    waits = [];
+    await route.fulfill({ status: 202, json: { runId: 'run-2', waitId: 'fx-delay', kind: 'delay', scheduled: true } });
+  });
+  await page.getByRole('button', { name: 'Answer wait fx-delay' }).click();
+  const outputs = page.getByLabel('Outputs (JSON)', { exact: true });
+  const resume = page.getByRole('button', { name: 'Resume run' });
+  await outputs.fill('{');
+  await resume.click();
+  assert.match(await outputs.evaluate((field) => field.validationMessage), /Enter valid JSON/);
+  await outputs.fill('[]');
+  await resume.click();
+  assert.match(await outputs.evaluate((field) => field.validationMessage), /Enter a JSON object/);
+  assert.deepEqual(writes, [], 'malformed JSON and array output never reach the host');
+  const draft = '{ "duration": 12, "elapsed": true }';
+  await outputs.fill(draft);
+  await resume.click();
+  await page.locator('#notification').getByText('Could not save the flow response. Try again.').waitFor();
+  assert.equal(await outputs.inputValue(), draft);
+  assert.equal(await resume.isEnabled(), true);
+  await resume.click();
+  await page.getByText('No run is waiting.').waitFor();
+  assert.deepEqual(writes, [
+    { outputs: { duration: 12, elapsed: true } },
+    { outputs: { duration: 12, elapsed: true } },
+  ]);
+  assert.equal(await outputs.count(), 0);
   assert.deepEqual(errors, []);
 });

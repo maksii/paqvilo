@@ -18,6 +18,7 @@ import { startOnFreePort } from './helpers/debug-port.mjs';
 import { setupNotice } from './helpers/setup-notice.mjs';
 import { browserClosed, stopOwnedChild } from './helpers/workspace-task.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../test/helpers/bounded-command.mjs';
+import { captureBrowserUiCoverage } from '../test/helpers/browser-ui-coverage.mjs';
 
 // These cases exercise the All settings view of /_setup/ (Quick setup is the default for a new browser).
 const allSettings = (page) =>
@@ -40,7 +41,7 @@ before(async () => {
 after(() => browser?.close());
 // Call after temporary(t): the context closes with the test's other resources, once the page's route handlers have
 // ended. A handler that a background poll started would otherwise read its response after the context disposed it.
-async function newPage(t, options) {
+async function newPage(t, setupUrl, options) {
   const context = await browser.newContext(options),
     page = await context.newPage();
   t.resources.push(async () => {
@@ -50,6 +51,7 @@ async function newPage(t, options) {
       await context.close();
     }
   });
+  if (setupUrl) t.resources.push(await captureBrowserUiCoverage(page, setupUrl));
   return page;
 }
 async function temporary(t) {
@@ -167,7 +169,7 @@ test('background preview polling preserves an unsaved settings draft', async (t)
   await prepareProject(work, { name: 'draft-poll', noPack: true });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   await allSettings(page);
   await page.goto(server.url + '#settings');
   await page.waitForFunction(() => document.querySelector('#content')?.getAttribute('aria-busy') === null);
@@ -297,7 +299,7 @@ async function advancedPage(t, sites) {
   await prepareProject(work, { name: 'press-poll', noPack: true, ...(sites ? { sites } : {}) });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   await allSettings(page);
   return { page, server };
 }
@@ -443,7 +445,7 @@ test('a preview start answer arriving during a press leaves the pressed control 
   });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   let arrived, release;
   const started = new Promise((resolve) => {
       arrived = resolve;
@@ -563,7 +565,7 @@ test('the Quick setup map opened or closed in the task of a repaint keeps that s
   await prepareProject(work, { name: 'quick-map', sites: ['example'], noPack: true });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   // The found preview answers its live map read with an empty map; other relay reads are refused.
   const polls = await holdPreviewPolls(t, page, {
     relay: (route) =>
@@ -636,12 +638,12 @@ test('setup UI configures a demo and opens its Mirage setup flow', async (t) => 
   );
   await fs.mkdir(path.join(demo, 'node_modules'));
   await fs.symlink(root, path.join(demo, 'node_modules/paqvilo'), process.platform === 'win32' ? 'junction' : 'dir');
-  const page = await newPage(t, { viewport: { width: 1440, height: 1050 } });
+  const demoServer = await startSetupServer({ directory: demo, processEnv: {} });
+  t.resources.push(() => demoServer.close());
+  const page = await newPage(t, demoServer.url, { viewport: { width: 1440, height: 1050 } });
   await allSettings(page);
   const failures = [];
   page.on('pageerror', (error) => failures.push(error.message));
-  const demoServer = await startSetupServer({ directory: demo, processEnv: {} });
-  t.resources.push(() => demoServer.close());
   // Journey sections are collapsed except the next stage; a hash opens its section.
   await page.goto(demoServer.url + '#portals');
   await page.getByRole('heading', { name: 'Exported files', exact: true }).waitFor();
@@ -695,12 +697,12 @@ test('setup UI configures an independent scaffold with two local Git exports and
   await prepareProject(consumer, { name: 'onboarding', sites: ['alpha', 'beta'], noPack: true });
   await localGit(path.join(sources, 'classic'), path.join(root, 'examples/project/portal'));
   await localGit(path.join(sources, 'code'), path.join(root, 'test-browser/fixtures/code-site'));
-  const page = await newPage(t, { viewport: { width: 1440, height: 1050 } });
+  const server = await startSetupServer({ directory: consumer, processEnv: {} });
+  t.resources.push(() => server.close());
+  const page = await newPage(t, server.url, { viewport: { width: 1440, height: 1050 } });
   await allSettings(page);
   const failures = [];
   page.on('pageerror', (error) => failures.push(error.message));
-  const server = await startSetupServer({ directory: consumer, processEnv: {} });
-  t.resources.push(() => server.close());
   await page.goto(server.url + '#settings');
   await page.getByRole('heading', { name: 'Project settings', exact: true }).waitFor();
   // Missing exports make Sources the next stage, so its section opens without a hash.
@@ -838,7 +840,7 @@ test('missing and invalid setup documents recover through the browser without to
   const directory = await temporary(t),
     server = await startSetupServer({ directory, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   await page.goto(server.url + '#advanced');
   const create = page.locator('form[data-form=create]');
   await create.waitFor();
@@ -970,7 +972,7 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
   await prepareProject(demo, { name: 'feedback', sites: ['example'], noPack: true });
   const server = await startSetupServer({ directory: demo, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t, { viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  const page = await newPage(t, server.url, { viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   await allSettings(page);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));

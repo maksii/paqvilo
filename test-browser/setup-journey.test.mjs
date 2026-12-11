@@ -13,6 +13,7 @@ import YAML from 'yaml';
 import { createSetupHandler, startSetupServer } from '../lense/setup/server.mjs';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { setupNotice } from './helpers/setup-notice.mjs';
+import { captureBrowserUiCoverage } from '../test/helpers/browser-ui-coverage.mjs';
 
 // These cases exercise the All settings view of /_setup/ (Quick setup is the default for a new browser).
 const allSettings = (page) =>
@@ -30,6 +31,21 @@ before(async () => {
   browser = await chromium.launch(browserLaunchOptions({ headless: true }));
 });
 after(() => browser?.close());
+
+async function ownedSetupPage(owner, setupUrl) {
+  const context = await browser.newContext();
+  let stopCoverage;
+  owner.add(async () => {
+    try {
+      await stopCoverage?.();
+    } finally {
+      await context.close();
+    }
+  });
+  const page = await context.newPage();
+  stopCoverage = await captureBrowserUiCoverage(page, setupUrl);
+  return page;
+}
 
 test('All settings saves Mirage sourceMaps at site and project scope independently of Lense source maps', async (t) => {
   for (const kind of ['catalogue', 'project'])
@@ -60,9 +76,7 @@ test('All settings saves Mirage sourceMaps at site and project scope independent
         processEnv: {},
       });
       owner.add(() => server.close());
-      const context = await browser.newContext();
-      owner.add(() => context.close());
-      const page = await context.newPage();
+      const page = await ownedSetupPage(owner, server.url);
       await allSettings(page);
       await page.goto(server.url + '#settings');
       const form = page.locator('form[data-form=setting][data-key=sourceMaps]');
@@ -221,17 +235,12 @@ async function saved(page, click) {
 }
 // One owned context and page on the setup server, with every setting shown and page errors collected.
 async function openSetup(t, directory, server, viewport) {
-  const context = await browser.newContext();
-  ownedFixture(t).add(async () => {
-    await context.close();
-  });
-  ownedFixture(t).add(async () => {
-    await server.close();
-  });
-  ownedFixture(t).remove(async () => {
+  const owner = ownedFixture(t);
+  owner.add(() => server.close());
+  owner.remove(async () => {
     await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  const page = await context.newPage();
+  const page = await ownedSetupPage(owner, server.url);
   if (viewport) await page.setViewportSize(viewport);
   await allSettings(page);
   const errors = [];
@@ -388,7 +397,18 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
   );
   await verify.getByLabel('Requirement IDs or patterns').fill('table:x_item, connector:*');
   await verify.getByRole('checkbox', { name: 'Strict mode', exact: true }).check();
-  await verify.getByRole('button', { name: 'Check requirements', exact: true }).click();
+  const check = verify.getByRole('button', { name: 'Check requirements', exact: true });
+  await page.route(
+    '**/_sim/api/preflight?*',
+    (route) => route.fulfill({ status: 503, json: { error: { message: 'Preview is restarting.' } } }),
+    { times: 1 },
+  );
+  await check.click();
+  await verify.getByRole('alert').filter({ hasText: 'Could not check requirements. Preview is restarting.' }).waitFor();
+  assert.equal(await verify.getByLabel('Requirement IDs or patterns').inputValue(), 'table:x_item, connector:*');
+  assert.equal(await verify.getByRole('checkbox', { name: 'Strict mode', exact: true }).isChecked(), true);
+  assert.equal(await check.isEnabled(), true, 'a failed check can be retried');
+  await check.click();
   await verify.getByRole('row').filter({ hasText: 'Invented requirement is not satisfied.' }).waitFor();
   const sent = new URLSearchParams(server.fake.preflight.at(-1));
   assert.deepEqual(sent.getAll('requires'), ['table:x_item', 'connector:*']);
@@ -443,6 +463,90 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
     true,
     overflow.join(', '),
   );
+  assert.deepEqual(errors, []);
+});
+
+test('Setup recovers after status and export discovery fail without mistaking a scan error for an empty folder', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-retry-'));
+  await fs.cp(path.join(root, 'examples/project/portal'), path.join(directory, 'portal-export'), { recursive: true });
+  const server = await startSetupServer({ directory, processEnv: {} });
+  const { page, errors } = await openSetup(t, directory, server);
+  await page.route(
+    '**/_setup/api/status',
+    (route) =>
+      route.fulfill({ status: 503, json: { error: { message: 'Project status is temporarily unavailable.' } } }),
+    { times: 1 },
+  );
+  const failDiscovery = (route) =>
+    route.fulfill({ status: 503, json: { error: { message: 'Export discovery is temporarily unavailable.' } } });
+  await page.route('**/_setup/api/quick', failDiscovery);
+
+  await page.goto(server.url);
+  await page.getByRole('heading', { name: 'Could not load project setup' }).waitFor();
+  await page.getByRole('alert').filter({ hasText: 'Project status is temporarily unavailable.' }).waitFor();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  const create = page.locator('form[data-form=create]');
+  await create.getByRole('button', { name: 'Create settings file', exact: true }).waitFor();
+  const warning = page.getByText('Setup could not scan the project folder.', { exact: false });
+  await warning.waitFor();
+  const found = create.getByRole('checkbox', { name: 'Use the exports found in this folder: 1 website export' });
+  assert.equal(await found.count(), 0);
+
+  await page.unroute('**/_setup/api/quick', failDiscovery);
+  await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
+  await found.waitFor();
+  assert.equal(await found.isChecked(), true);
+  assert.equal(await warning.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('service setup switches between address and variable guidance and persists added and removed services', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-services-'));
+  const file = path.join(directory, 'mirage.project.yml');
+  await fs.writeFile(file, 'version: 2\nruntime:\n  kind: dataverse-api\n');
+  const server = await startSetupServer({ directory, project: file, processEnv: {} });
+  const { page, errors } = await openSetup(t, directory, server);
+  await page.goto(server.url + '#providers');
+  const form = page.locator('form[data-form=services]');
+  const add = form.getByRole('button', { name: 'Add a service', exact: true });
+  const submit = form.getByRole('button', { name: 'Save', exact: true });
+  const services = form.locator('[data-service]');
+  const readServices = async () => YAML.parse(await fs.readFile(file, 'utf8')).localServices;
+
+  await add.click();
+  const web = services.first();
+  await web.getByLabel('Service name', { exact: true }).fill('web');
+  await web.getByLabel('Service address', { exact: true }).fill('http://127.0.0.1:7071');
+  await web.getByLabel('Health check path (optional)', { exact: true }).fill('/health');
+  await web.getByRole('checkbox', { name: 'Allow portal pages to call this web service' }).check();
+  await add.click();
+  const queue = services.nth(1);
+  await queue.getByLabel('Service name', { exact: true }).fill('local-bus');
+  await queue.getByRole('combobox', { name: 'Service type', exact: true }).selectOption('service-bus');
+  const variable = queue.getByLabel('Connection string variable', { exact: true });
+  await variable.waitFor();
+  assert.equal(await queue.getByLabel('Health check path (optional)', { exact: true }).isHidden(), true);
+  assert.equal(
+    await queue.getByRole('checkbox', { name: 'Allow portal pages to call this web service' }).isHidden(),
+    true,
+  );
+  await submit.click();
+  await setupNotice(page, /Enter the connection string variable for local-bus/);
+  assert.equal(await readServices(), undefined);
+
+  await variable.fill('INVENTED_SERVICE_BUS_CONNECTION');
+  await saved(page, () => submit.click());
+  assert.deepEqual(await readServices(), {
+    web: { kind: 'http', baseUrl: 'http://127.0.0.1:7071', probe: '/health', browserAccess: true },
+    'local-bus': { kind: 'service-bus', connectionStringVariable: 'INVENTED_SERVICE_BUS_CONNECTION' },
+  });
+  await page.reload();
+  await variable.waitFor();
+  assert.equal(await variable.inputValue(), 'INVENTED_SERVICE_BUS_CONNECTION');
+  await queue.getByRole('button', { name: 'Remove', exact: true }).click();
+  await saved(page, () => submit.click());
+  assert.deepEqual(Object.keys(await readServices()), ['web']);
+  assert.equal(await services.count(), 1);
   assert.deepEqual(errors, []);
 });
 

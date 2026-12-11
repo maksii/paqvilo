@@ -9,8 +9,10 @@
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage.mjs';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { measureView } from './readability.mjs';
 import { endedTree, REJECTED, runTraceScenario, STRANGER } from '../test/support/trace-scenario.mjs';
@@ -46,8 +48,16 @@ after(async () => {
 /** A new page at `viewport` in `colorScheme`; page errors are collected. */
 async function pageOf(t, { width = 1440, height = 1000, colorScheme = 'light' } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme });
-  ownedFixture(t).add(() => context.close());
+  let stopCoverage;
+  ownedFixture(t).add(async () => {
+    try {
+      await stopCoverage?.();
+    } finally {
+      await context.close();
+    }
+  });
   const page = await context.newPage();
+  stopCoverage = await captureBrowserUiCoverage(page, new URL(run.sim.adminUrl).origin);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   return { page, errors };
@@ -918,4 +928,70 @@ test('switching tabs abandons an unanswered log read and does not hold up Activi
   } finally {
     release();
   }
+});
+
+test('tracing settings switch Activities to the request audit and export its time and outcome filters', async (t) => {
+  const { sim, member, stranger, orderId } = run;
+  const { page, errors } = await pageOf(t);
+  const settingsUrl = `${sim.url}/_sim/api/trace/settings`;
+  const settings = async () => {
+    const response = await fetch(settingsUrl);
+    assert.equal(response.status, 200);
+    return (await response.json()).settings;
+  };
+  const saved = await settings();
+  t.after(async () => {
+    const response = await fetch(settingsUrl, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': sim.csrf },
+      body: JSON.stringify(saved),
+    });
+    assert.equal(response.status, 200, await response.text());
+  });
+
+  await page.goto(`${sim.url}/_sim/#activity`);
+  const tools = page.locator('#activity-tools-trigger');
+  await tools.click();
+  await page.getByRole('button', { name: 'Tracing settings', exact: true }).click();
+  await page.getByRole('radio', { name: 'Off', exact: true }).check();
+  await page.getByRole('button', { name: 'Save tracing settings' }).click();
+  await page.getByText('Tracing is off. To see steps, turn it on in Tools › Tracing settings.').waitFor();
+  assert.equal((await settings()).level, 'off');
+
+  const denied = await fetch(`${sim.url}/_api/x_orders(${orderId})`, { headers: { cookie: stranger } });
+  const failed = await fetch(`${sim.url}/_api/x_orders`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: member, __requestverificationtoken: sim.csrf },
+    body: JSON.stringify({ x_name: `Order ${REJECTED}` }),
+  });
+  await Promise.all([denied.text(), failed.text()]);
+  assert.deepEqual([denied.status, failed.status], [403, 400]);
+
+  await page.getByRole('button', { name: 'Errors and denied only' }).click();
+  const filters = page.locator('[data-filter-toggle="activity-filter-drawer"]');
+  await filters.click();
+  const auditList = page.locator('[data-table="activity-list"]');
+  const range = page.getByLabel('Time', { exact: true });
+  await range.selectOption('1h');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => location.hash.includes('range=1h'));
+  await auditList.getByText('HTTP 403', { exact: true }).first().waitFor();
+  await auditList.getByText('HTTP 400', { exact: true }).first().waitFor();
+
+  await tools.click();
+  const link = page.getByRole('link', { name: 'Download request audit (JSON)' });
+  const url = new URL(await link.getAttribute('href'), sim.url);
+  assert.equal(url.searchParams.get('outcome'), 'error,denied');
+  const from = Date.parse(url.searchParams.get('from'));
+  assert.ok(Number.isFinite(from), 'the time window is included in the export');
+  const exported = page.waitForEvent('download');
+  await link.click();
+  const download = await exported;
+  assert.equal(download.suggestedFilename(), 'simulator-audit.json');
+  const { items } = JSON.parse(await readFile(await download.path(), 'utf8'));
+  const exportedIds = new Set(items.map((entry) => entry.id));
+  assert.ok(exportedIds.has(denied.headers.get('x-sim-trace-id')));
+  assert.ok(exportedIds.has(failed.headers.get('x-sim-trace-id')));
+  assert.ok(items.every((entry) => Date.parse(entry.startedAt) >= from && ['error', 'denied'].includes(entry.outcome)));
+  assert.deepEqual(errors, []);
 });
