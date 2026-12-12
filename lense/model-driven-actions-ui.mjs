@@ -237,7 +237,20 @@ export function modelDrivenActionsUi(data) {
       results.append(heading);
     }
     if (titled && value.message) results.append(make('p', String(value.message)));
-    const directory = table && directoryRows(value);
+    // Only bind a choice to its displayed row when both the name and the directory ID agree.
+    const { users, rows } = value;
+    const directory =
+      table &&
+      Array.isArray(users) &&
+      users.length === rows.length &&
+      users.every(
+        (user, index) =>
+          typeof user?.label === 'string' &&
+          typeof user.objectId === 'string' &&
+          Array.isArray(rows[index]) &&
+          rows[index][0] === user.label &&
+          rows[index][3] === user.objectId,
+      );
     if (table) appendResultTable(value, heading.isConnected ? null : close, directory);
     if (value.text != null) results.append(make('pre', String(value.text)));
     appendResultCopy(value);
@@ -262,21 +275,6 @@ export function modelDrivenActionsUi(data) {
     });
     return node;
   };
-  // Put the selector in its own result row only when the displayed directory ID matches that choice.
-  function directoryRows({ users, rows }) {
-    return (
-      Array.isArray(users) &&
-      users.length === rows.length &&
-      users.every(
-        (user, index) =>
-          typeof user?.label === 'string' &&
-          typeof user.objectId === 'string' &&
-          Array.isArray(rows[index]) &&
-          rows[index][0] === user.label &&
-          rows[index][3] === user.objectId,
-      )
-    );
-  }
   function appendResultTable(value, close, directory) {
     const wrap = make('div', null, 'actions-table-wrap'),
       table = make('table'),

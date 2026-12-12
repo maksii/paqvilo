@@ -846,6 +846,30 @@ test('Keyboard navigation skips folded and unavailable actions and never runs a 
   assert.deepEqual(errors, []);
 });
 
+test('a matching display name cannot attach a user choice to a different directory ID', async (t) => {
+  const { page, errors } = await fixture(t, true);
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async ({ requestId }) => {
+      document.getElementById('paqvilo-panel').__paqModelActions.receive(requestId, {
+        status: 'ok',
+        users: [{ label: 'Example user', objectId: 'first' }],
+        columns: ['Name', 'Domain', 'User ID', 'Directory object ID'],
+        rows: [['Example user', 'example', 'row-id', 'second']],
+      });
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  const row = page.locator('.actions-result tbody tr');
+  assert.match(await row.innerText(), /second/);
+  assert.equal(await row.getByRole('button').count(), 0);
+  assert.equal(await page.locator('.actions-users').getByRole('button', { name: 'Example user' }).count(), 1);
+  assert.equal(await page.getByRole('button', { name: 'Start acting as selected user' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('Local filtering of 100 returned users requires no new requests or implicit identity change', async (t) => {
   const { page, errors } = await fixture(t, true);
   await page.setViewportSize({ width: 320, height: 568 });
