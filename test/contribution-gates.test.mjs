@@ -20,6 +20,7 @@ import {
 import { selectVerificationScope } from '../scripts/ci.mjs';
 import {
   classifyChanges as completeScope,
+  createChangeClassifier,
   preCommitScripts,
   githubScope,
   suitesForScope,
@@ -30,8 +31,10 @@ import { tempDirSync } from './fixture.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
+const classifyCheckout = createChangeClassifier();
+
 const classifyChanges = (files) => {
-  const { runtime, package: packaged, dependencies } = completeScope(files);
+  const { runtime, package: packaged, dependencies } = classifyCheckout(files);
   return { runtime, package: packaged, dependencies };
 };
 
@@ -90,7 +93,7 @@ test('secondary edits skip runtime jobs but packaged documentation retains relea
     ['docs/lense.md', ['lense']],
   ]) {
     assert.equal(classifyChanges([file]).runtime, true, file);
-    assert.deepEqual(suitesForScope(completeScope([file])), suites, file);
+    assert.deepEqual(suitesForScope(classifyCheckout([file])), suites, file);
   }
   // A document that tests read selects their suite, and it stays packaged documentation.
   const operations = classifyChanges(['mirage/docs/operations.md']);
@@ -282,6 +285,43 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
   assert.equal(run({ ...required, LENSE_REQUIRED: 'false', RENDERING: 'skipped' }), 0);
 });
 
+test('pre-commit selection uses staged paths without traversing the source dependency graph', (t) => {
+  const { root, write } = fixture(t);
+  write('mirage/test/guide.test.mjs', "new URL('../../docs/guide.md', import.meta.url);");
+  const reads = t.mock.method(fs, 'readdirSync');
+  assert.deepEqual(preCommitScripts(['docs/guide.md'], { root }), ['quality', 'release:check']);
+  assert.deepEqual(preCommitScripts([], { root, full: true }), ['quality', 'release:check', 'site:build']);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(completeScope(['docs/guide.md'], { root }).mirage, true);
+  assert.ok(reads.mock.callCount() > 0);
+});
+
+test('only a fixed checkout shares dependency reads, and each scope starts with fresh flags', (t) => {
+  const { root, write } = fixture(t);
+  const consumer = 'mirage/test/guide.test.mjs';
+  const guide = ['docs/guide.md'];
+  write(consumer, "new URL('../../docs/guide.md', import.meta.url);");
+  const reads = t.mock.method(fs, 'readdirSync');
+  const options = { root };
+  const classify = createChangeClassifier(options);
+  assert.equal(classify(['package.json']).dependencies, true);
+  assert.equal(reads.mock.callCount(), 0, 'the graph is lazy');
+  const scope = classify(guide);
+  assert.equal(scope.mirage, true);
+  assert.equal(scope.dependencies, false);
+  const visits = reads.mock.callCount();
+  assert.ok(visits > 0);
+  options.full = true;
+  assert.equal(classify(['docs/unread.md']).runtime, false);
+  assert.deepEqual(classify(guide), scope);
+  assert.equal(reads.mock.callCount(), visits);
+  assert.deepEqual(completeScope(guide, { root }), scope);
+  write(consumer, '');
+  assert.equal(completeScope(guide, { root }).runtime, false);
+  write('test/guide.test.mjs', "new URL('../docs/guide.md', import.meta.url);");
+  assert.deepEqual(suitesForScope(completeScope(guide, { root })), ['lense']);
+});
+
 test('commits use fast quality checks before scoped pre-push validation', () => {
   assert.deepEqual(preCommitScripts(['README.md']), ['quality', 'release:check']);
   assert.deepEqual(preCommitScripts(['mirage/docs/operations.md', 'docs/faq.md']), ['quality', 'release:check']);
@@ -320,7 +360,7 @@ test('documentation CI retains required CodeQL configurations without scheduling
     "needs.changes.outputs.quality == 'true' || needs.changes.outputs.dependencies == 'true'",
   );
   assert.equal(security.jobs.codeql.if, "needs.changes.outputs.codeql == 'true'");
-  const documentation = completeScope(['docs/faq.md']);
+  const documentation = classifyCheckout(['docs/faq.md']);
   assert.equal(documentation.runtime, false);
   assert.equal(documentation.quality, true);
   assert.equal(documentation.codeql, true);
@@ -927,9 +967,9 @@ test('workflow matrices use selected suites on the pinned runtime and shared loc
   }
   const siteBuild = ci.jobs.checks.steps.find((step) => step.run === 'npm run site:build');
   assert.equal(siteBuild?.if, "needs.changes.outputs.site == 'true'");
-  assert.equal(completeScope(['site/style.css']).site, true);
+  assert.equal(classifyCheckout(['site/style.css']).site, true);
   assert.equal(completeScope([], { full: true }).site, true);
-  assert.equal(completeScope(['lense/panel-ui.mjs']).site, false);
+  assert.equal(classifyCheckout(['lense/panel-ui.mjs']).site, false);
   assert.equal(ci.on.workflow_call.inputs.full.default, true);
   assert.equal(ci.on.workflow_dispatch?.inputs?.full, undefined);
   assert.equal(githubScope({ inputs: { full: 'false' } }, 'workflow_dispatch', { GITHUB_SHA: 'abc' }).full, true);
@@ -1021,13 +1061,13 @@ test('every PR retains all main CodeQL configurations regardless of changed lang
     ['docs/faq.md', 'README.md'],
     [],
   ]) {
-    const scope = completeScope(files);
+    const scope = classifyCheckout(files);
     assert.equal(scope.codeql, true, JSON.stringify(files));
     assert.equal(scope.languages, main.languages, JSON.stringify(files));
   }
-  assert.deepEqual(suitesForScope(completeScope(['lense/panel-ui.mjs'])), ['lense']);
-  assert.deepEqual(suitesForScope(completeScope(['docs/faq.md'])), []);
-  assert.deepEqual(suitesForScope(completeScope([])), []);
+  assert.deepEqual(suitesForScope(classifyCheckout(['lense/panel-ui.mjs'])), ['lense']);
+  assert.deepEqual(suitesForScope(classifyCheckout(['docs/faq.md'])), []);
+  assert.deepEqual(suitesForScope(classifyCheckout([])), []);
   const security = YAML.parse(fs.readFileSync(new URL('../.github/workflows/security.yml', import.meta.url), 'utf8'));
   assert.equal(security.jobs.codeql.strategy.matrix.language, '${{ fromJSON(needs.changes.outputs.languages) }}');
   const analysis = security.jobs.codeql.steps.find((step) => step.uses?.startsWith('github/codeql-action/analyze@'));
@@ -1290,8 +1330,8 @@ test('public entrypoints and project scaffolding retain installed-package smoke 
     'mirage/cli.mjs',
     'bin/paqvilo.mjs',
   ])
-    assert.equal(completeScope([file]).smoke, true, file);
-  assert.equal(completeScope(['lense/panel-ui.mjs']).smoke, false);
+    assert.equal(classifyCheckout([file]).smoke, true, file);
+  assert.equal(classifyCheckout(['lense/panel-ui.mjs']).smoke, false);
 });
 
 test('fully staged validation uses the exact index tree and fails closed on worktree or untracked changes', async (t) => {
@@ -1459,8 +1499,8 @@ test('full and applicable scoped PR runs require locked SDK clients on Windows a
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'win32'), true);
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'linux'), true);
   assert.equal(fullSdkGate(completeScope([], { full: true }), 'darwin'), true);
-  assert.equal(fullSdkGate(completeScope(['lense/panel-ui.mjs']), 'win32'), false);
-  assert.equal(fullSdkGate(completeScope(['package.json']), 'win32'), true);
+  assert.equal(fullSdkGate(classifyCheckout(['lense/panel-ui.mjs']), 'win32'), false);
+  assert.equal(fullSdkGate(classifyCheckout(['package.json']), 'win32'), true);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   // Exactly one Mirage leg (the first shard, or the whole suite) prepares and runs the SDK clients.
   const once = "matrix.suite == 'mirage' && (!matrix.shard || startsWith(matrix.shard, '1/'))";
@@ -1482,7 +1522,7 @@ test('full and applicable scoped PR runs require locked SDK clients on Windows a
     validationSteps(scope, [], {}, platform).filter((step) => step.label === 'sdk gates');
   assert.deepEqual(sdkSteps(completeScope([], { full: true }), 'win32')[0]?.commands, [['scripts/ci.mjs', 'sdk']]);
   assert.deepEqual(sdkSteps(completeScope([], { full: true }), 'linux')[0]?.commands, [['scripts/ci.mjs', 'sdk']]);
-  assert.deepEqual(sdkSteps(completeScope(['lense/panel-ui.mjs']), 'win32'), []);
+  assert.deepEqual(sdkSteps(classifyCheckout(['lense/panel-ui.mjs']), 'win32'), []);
   const source = fs.readFileSync(new URL('../scripts/ci.mjs', import.meta.url), 'utf8');
   assert.match(source, /cert-auth\/Gate\/Gate\.csproj', '--locked-mode'/);
 });

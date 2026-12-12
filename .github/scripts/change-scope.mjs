@@ -277,7 +277,8 @@ function changedReleaseMetadataOnly(files, { root, base, head }) {
   }
 }
 
-export function classifyChanges(files, { root = toolkitRoot, revisionRoot = root, full = false, base, head } = {}) {
+// The commit hook only needs path flags and version evidence. Suite consumers cannot change its script list.
+function changeInputs(files, { root = toolkitRoot, revisionRoot = root, full = false, base, head } = {}) {
   const scope = initialScope();
   setInitialChangeFlags(files, scope);
   if (!full && changedReleaseMetadataOnly(files, { root: revisionRoot, base, head })) {
@@ -287,14 +288,6 @@ export function classifyChanges(files, { root = toolkitRoot, revisionRoot = root
     scope.package = true;
   }
   scope.quality = files.length > 0;
-  let reverse;
-  const getReverse = () => {
-    reverse ??= dependencyConsumers(root);
-    return reverse;
-  };
-  for (const file of files) classifyOneChange(file, scope, getReverse);
-  if (files.some((file) => dependencyFile.test(file) && !sdkFixture.test(file)))
-    scope.lense = scope.mirage = scope.examples = scope.smoke = scope.runtime = true;
   if (full) {
     for (const name of [
       'runtime',
@@ -310,11 +303,29 @@ export function classifyChanges(files, { root = toolkitRoot, revisionRoot = root
     ])
       scope[name] = true;
   }
+  return { files, scope };
+}
+
+// Reuse the index only for a batch of questions about one fixed checkout. Each classification gets fresh flags.
+export function createChangeClassifier({ ...options } = {}) {
+  let reverse;
+  const getReverse = () => (reverse ??= dependencyConsumers(options.root));
+  return (files) => classifyInputs(changeInputs(files, options), getReverse);
+}
+
+export function classifyChanges(files, options) {
+  return createChangeClassifier(options)(files);
+}
+
+function classifyInputs({ files, scope }, getReverse) {
+  for (const file of files) classifyOneChange(file, scope, getReverse);
+  if (files.some((file) => dependencyFile.test(file) && !sdkFixture.test(file)))
+    scope.lense = scope.mirage = scope.examples = scope.smoke = scope.runtime = true;
   scope.sdk = scope.full || scope.mirage;
   scope.localCodeql = scope.runtime;
   scope.sonar = scope.runtime || files.some(affectsSonar);
   scope.policyOnly =
-    !full &&
+    !scope.full &&
     files.some((file) => validationPolicyFiles.has(file)) &&
     files.every(
       (file) => validationPolicyFiles.has(file) || file === 'CONTRIBUTING.md' || file === 'docs/repository-admin.md',
@@ -347,7 +358,7 @@ export function browserLanes(suites) {
 }
 
 export function preCommitScripts(files, options) {
-  const scope = classifyChanges(files, options);
+  const { scope } = changeInputs(files, options);
   return [
     ...(scope.quality ? ['quality'] : []),
     ...(scope.package ? ['release:check'] : []),

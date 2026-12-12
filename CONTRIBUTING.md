@@ -145,10 +145,15 @@ By default one step runs per four CPUs and per 4 GiB of memory. Set `git config 
 `PAQ_CI_JOBS=<n>`; `1` streams serial output. Parallel steps log to `.paqvilo/ci/runs/<run>/logs/<step>.log`, and a
 failed step's log tail is printed. Hosted CI runs one step at a time.
 
-The commit hook runs up to two independent quality checks together. One job, custom quality commands or additional
-npm lifecycle hooks keep the serial chain. Local Lense and Mirage browser lanes run two test files at once. With at
-least four CPUs and 8 GiB of free memory per lane they can run two fixture processes per file. An inherited
-`PAQ_TEST_PROCESS_SLOTS` limit still caps them.
+The commit hook selects scripts from staged paths and release metadata. Each push checks suite dependencies
+against the current checkout. Only tests comparing several changes against a fixed checkout share a dependency
+index. The commit hook runs up to two independent quality checks together. One job, custom quality commands or
+additional npm lifecycle hooks keep the serial chain.
+
+Local Lense and Mirage browser lanes run two test files at once. With at least four CPUs and 8 GiB of free
+memory per lane they can run two fixture processes per file. An inherited `PAQ_TEST_PROCESS_SLOTS` limit still
+caps them. Hosted Mirage browser shards use the same calculation for their two concurrent files, including the
+Sonar coverage jobs. An explicit fixture budget takes precedence in a standalone shard.
 
 **Receipts.** A successful run writes a receipt for the source tree, toolchain and platform. A later scoped pre-push of
 the same clean tree can reuse it. A scoped receipt also matches the comparison commit, suites, repeat count and
@@ -192,6 +197,10 @@ The normal scoped push uses hosted Security and does not need a local CodeQL ins
   machine with three scans, six threads each leave two CPUs for other work. `PAQ_CI_JOBS` controls the other
   validation steps and does not limit CodeQL. `PAQ_CODEQL_RAM_MIB` applies to analysis, not database creation
   or the entire process tree. If scans compete for memory, stagger them before adding another scan.
+  For a single scan on a 20-CPU workstation with ample free memory, try `PAQ_CODEQL_THREADS=12` and
+  `PAQ_CODEQL_RAM_MIB=32768` in that shell. Compare the per-language times in `report.json` and the eviction
+  rounds at the end of `db-javascript-typescript/log/execute-queries-*.log` on similar changes. Leave room for
+  the OS and other checkouts. A larger analysis budget can slow a machine under memory pressure.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
   the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the
