@@ -351,6 +351,12 @@ This dropped keyboard recovery to 5. Setup now focuses the opener before showing
 restoration returns there. The original Escape check and a second activation with focus on Refresh status
 in `test-browser/setup-quick.test.mjs` bring that score back to 9.
 
+In WebKit, both hosts could show Clear filter alongside the shortcut hint on an empty search. This lowered
+control placement and input to 7. The panel now uses the restored input value for both controls and hides
+the toolbar during comparisons and on tabs with their own controls. The recheck scored 9. It covers an
+empty field, whitespace, typed and restored filters, keyboard clearing, Escape and returning from a comparison
+in `test-browser/panel-chrome.test.mjs`. The full comparison against hostile page styles remains in place.
+
 ## Why some grades remain at 9
 
 Beyond the measured improvements, additional caches could show stale sources and more single-key commands could collide with the host. Virtualizing already paged results would increase keyboard and scrolling complexity. Improving confidence in the remaining 9s now depends mainly on observing real workflows with assistive technology, other devices and authorized tenant configurations. These grades only describe the reviewed fixtures.

@@ -136,9 +136,6 @@ function panelBrowserImpl(data) {
       .tab.on { color: var(--fg); border-bottom-color: var(--primary); font-weight: 600; }
 
       .tools { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
-      .tools:has(.search[hidden]) { display: none; }
-      .tools .search:has(input:not(:placeholder-shown)) kbd { display: none; }
-      .tools .search:has(input:placeholder-shown) + [data-act=clear-search] { display: none; }
       .toolbtns { display: flex; align-items: center; gap: 2px; }
       .toolbtns:empty { display: none; }
       .subtools { padding: 0 10px 6px; }
@@ -510,7 +507,7 @@ function panelBrowserImpl(data) {
             <div class="tabs" role="tablist" aria-label="Dev panel tabs" aria-description="Shift and an arrow key move the panel to that edge." title="Move panel with Shift and an arrow key"></div>
             <div class="tools">
               <label class="search">${icon('search')}<input type="text" spellcheck="false" autocomplete="off"><kbd>/</kbd></label>
-              <button class="ib" data-act="clear-search" aria-label="Clear filter" title="Clear filter (Esc)">${icon('close')}</button>
+              <button class="ib" data-act="clear-search" aria-label="Clear filter" title="Clear filter (Esc)" hidden>${icon('close')}</button>
               <span class="toolbtns"></span>
             </div>
             <div class="subtools"></div>
@@ -538,6 +535,9 @@ function panelBrowserImpl(data) {
       content: $('.body > .content'),
       foot: $('.foot'),
       input: $('.search input'),
+      tools: $('.tools'),
+      searchHint: $('.search kbd'),
+      clearSearch: $('[data-act=clear-search]'),
       searchStatus: $('.search-status'),
       toolbtns: $('.toolbtns'),
       subtools: $('.subtools'),
@@ -3707,7 +3707,10 @@ function panelBrowserImpl(data) {
       el.body.setAttribute('aria-labelledby', 'paqvilo-tab-' + ui.tab);
       el.input.placeholder = (d.modelDriven ? MODEL_DRIVEN_PLACEHOLDER[ui.tab] : null) ?? PLACEHOLDER[ui.tab] ?? '';
       el.input.setAttribute('aria-label', el.input.placeholder || 'Search');
-      el.input.closest('.search').hidden = Boolean(S.diff) || MIRAGE_TABS.has(ui.tab) || ui.tab === 'actions';
+      el.tools.hidden = Boolean(S.diff) || MIRAGE_TABS.has(ui.tab) || ui.tab === 'actions';
+      // WebKit can leave a sibling styled for the previous :placeholder-shown state.
+      el.searchHint.hidden = el.input.value !== '';
+      el.clearSearch.hidden = el.input.value === '';
       if (ui.tab === 'runtime') ensureInspect();
       if (MIRAGE_TABS.has(ui.tab)) ensureTweaks();
       let body;

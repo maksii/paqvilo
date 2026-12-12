@@ -131,6 +131,38 @@ for (const modelDriven of [false, true]) {
     assert.deepEqual(hostile, plain);
   });
 
+  test(`${kind} shows the search shortcut or Clear filter according to the restored input`, async (t) => {
+    const state = panelState(modelDriven, modelDriven ? { capabilities: { actions: true } } : { mirageMode: true });
+    const page = await open(t, '/hostile', state);
+    const panel = page.locator('#paqvilo-panel');
+    const input = panel.locator('.tools input');
+    const visibility = () =>
+      panel
+        .locator('.tools')
+        .evaluate((bar) =>
+          ['input', 'kbd', '[data-act=clear-search]'].map(
+            (selector) => bar.querySelector(selector).getClientRects().length > 0,
+          ),
+        );
+    assert.deepEqual(await visibility(), [true, true, false]);
+    await input.fill('first');
+    assert.deepEqual(await visibility(), [true, false, true]);
+    await panel.locator('[role=tab][data-v=activity]').click();
+    assert.deepEqual(await visibility(), [true, true, false]);
+    await panel.locator(modelDriven ? '[role=tab][data-v=actions]' : '[role=tab][data-v=mirage]').click();
+    assert.deepEqual(await visibility(), [false, false, false]);
+    await panel.locator('[role=tab][data-v=overrides]').click();
+    assert.equal(await input.inputValue(), 'first');
+    assert.deepEqual(await visibility(), [true, false, true]);
+    await panel.getByRole('button', { name: 'Clear filter', exact: true }).press('Enter');
+    assert.equal(await input.inputValue(), '');
+    assert.deepEqual(await visibility(), [true, true, false]);
+    await input.fill(' ');
+    assert.deepEqual(await visibility(), [true, false, true]);
+    await input.press('Escape');
+    assert.deepEqual(await visibility(), [true, true, false]);
+  });
+
   test(`${kind} panel keeps the hovered element across a redraw that changes another row`, async (t) => {
     const state = panelState(modelDriven);
     const page = await open(t, '/plain', state);
@@ -782,6 +814,7 @@ test('comparison exposes local line actions to the keyboard and returns to its o
   const line = panel.getByRole('button', { name: /Open local line 7/ });
   await line.waitFor();
   assert.equal(await panel.locator('.tools input').isVisible(), false);
+  assert.equal(await panel.locator('.tools').isVisible(), false);
   assert.equal(await panel.locator('[data-act=closediff]').evaluate((node) => node.matches(':focus')), true);
   assert.equal(await panel.locator('.dl.r[data-act]').count(), 0);
   const activeLine = panel.locator('button.dl:focus');
@@ -817,6 +850,8 @@ test('comparison exposes local line actions to the keyboard and returns to its o
   assert.equal(await activeLine.getAttribute('data-line'), '7', 'completion must respect a subsequent focus move');
   await page.keyboard.press('Escape');
   assert.equal(await compare.evaluate((node) => node.matches(':focus')), true);
+  assert.equal(await panel.locator('.tools kbd').isVisible(), true);
+  assert.equal(await panel.locator('[data-act=clear-search]').isVisible(), false);
 });
 
 test('Explore offers one navigation action per page and keeps opening files separate', async (t) => {
