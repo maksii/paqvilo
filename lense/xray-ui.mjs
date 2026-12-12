@@ -3998,6 +3998,15 @@ function xrayBrowserImpl(data) {
     },
     { capture: true },
   );
+  // Opening the panel synchronously focuses its details. Consume those focus events with the one-shot gesture.
+  const finishPick = (picked, point) => {
+    pickGesture = oneShot;
+    try {
+      select(picked, point);
+    } finally {
+      pickGesture = false;
+    }
+  };
   // Keep the shield in place until release. A swipe scrolls the original target, even when the finger crosses
   // the edge of a nested scroller. A second finger, cancellation or removal of that target abandons the pick.
   const moveTouch = (point, released = false) => {
@@ -4011,7 +4020,7 @@ function xrayBrowserImpl(data) {
     const moved = swiping || Math.hypot(dx, dy) >= 8;
     if (released) {
       touchPick = null;
-      if (!moved) select(picked, { x, y });
+      if (!moved) finishPick(picked, { x, y });
     } else if (moved) {
       touchPick.x = point.clientX;
       touchPick.y = point.clientY;
@@ -4073,9 +4082,8 @@ function xrayBrowserImpl(data) {
           } else select(picked, at);
         }
         if (['click', 'auxclick', 'contextmenu'].includes(type) && pickGesture) {
-          const picked = pendingPick;
-          if (oneShot) select(picked, pendingPoint);
-          pickGesture = false;
+          if (oneShot) finishPick(pendingPick, pendingPoint);
+          else pickGesture = false;
           pendingPick = null;
           pendingPoint = null;
         }

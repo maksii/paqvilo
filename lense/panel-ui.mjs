@@ -215,8 +215,8 @@ function panelBrowserImpl(data) {
       .wrap.hidden .feedback { display: none; }
       .toast { width: auto; padding: 5px 12px; }
       .toast.show, .float.show { opacity: 1; }
-      .toast.bad { background: var(--danger); color: var(--on-danger); pointer-events: auto; text-align: left; padding: 8px 42px 8px 12px; max-height: min(220px, 40vh); overflow: auto; overscroll-behavior: contain; }
-      .feedback .ib { display: none; position: absolute; top: 4px; right: 14px; background: var(--bg); pointer-events: auto; }
+      .toast.bad { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger); pointer-events: auto; text-align: left; padding: 8px 48px 8px 12px; min-height: 36px; max-height: min(220px, 40vh); overflow: auto; overscroll-behavior: contain; }
+      .feedback .ib { display: none; position: absolute; top: 4px; right: 14px; pointer-events: auto; }
       .toast.bad + .ib { display: inline-flex; }
       .float { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 7px 14px; max-width: calc(100vw - 32px); box-sizing: border-box; font: 13px var(--font); box-shadow: 0 2px 8px rgba(0,0,0,.2); }
       .panelwrap { position: relative; }
@@ -4607,8 +4607,9 @@ function panelBrowserImpl(data) {
         select.value = String(choice.index);
       if (S.targetSwitching) return;
       const target = selectedTarget();
+      // A stale option can still be submitted. Go rejects it and restores the current choice.
       el.targets.querySelector('[data-target-go]').disabled = Boolean(
-        S.pendingTarget || !target || target.origin === location.origin,
+        S.pendingTarget || !select.value || target?.origin === location.origin,
       );
     };
     const resetTarget = () => {
@@ -4654,6 +4655,7 @@ function panelBrowserImpl(data) {
       const target = selectedTarget();
       if (!target || target.origin === location.origin) {
         cancelTarget();
+        if (!target) toast('The selected target is no longer available', true);
         return;
       }
       if (

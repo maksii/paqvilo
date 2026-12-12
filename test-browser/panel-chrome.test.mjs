@@ -399,6 +399,28 @@ const targetState = (modelDriven) =>
     ],
   });
 
+// @test-kind contract+security: an unlisted selector entry can be rejected without navigating.
+test('Go rejects an unlisted option and restores the current target', async (t) => {
+  const page = await open(t, '/plain', targetState(true));
+  const row = page.locator('#paqvilo-panel .targets');
+  const select = row.locator('select');
+  const go = row.locator('[data-target-go]');
+  await select.evaluate((node) => {
+    node.add(new Option('Removed target', 'http://127.0.0.1:7/'));
+    node.selectedIndex = node.options.length - 1;
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  assert.equal(await go.isEnabled(), true);
+  const before = page.url();
+  await go.click();
+  assert.equal(page.url(), before);
+  assert.equal(await select.inputValue(), '0');
+  assert.ok(await select.evaluate((node) => node.matches(':focus')));
+  assert.equal(await go.isDisabled(), true);
+  assert.equal(await row.getByRole('alertdialog').count(), 0);
+  assert.match(await page.locator('#paqvilo-panel .toast').textContent(), /no longer available/);
+});
+
 for (const modelDriven of [false, true]) {
   test(`${modelDriven ? 'App' : 'Portal'} target confirmation follows a changed selection and cancels on collapse`, async (t) => {
     const state = targetState(modelDriven);
@@ -429,7 +451,7 @@ for (const modelDriven of [false, true]) {
     assert.equal(await prompt.count(), 0, 'reopening does not leave a stale confirmation');
     assert.equal(await selector.inputValue(), '0');
     assert.equal(await go.isDisabled(), true);
-    assert.equal(page.url(), origin + '/plain');
+    assert.equal(page.url(), state.targets[0].origin + '/plain');
   });
 }
 
