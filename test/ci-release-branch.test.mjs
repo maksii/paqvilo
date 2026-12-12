@@ -8,12 +8,15 @@ import YAML from 'yaml';
 import { spawnSync } from 'node:child_process';
 import {
   classifyChanges,
+  createChangeClassifier,
   ciLanes,
   browserLanes,
   githubScope,
   preCommitScripts,
 } from '../.github/scripts/change-scope.mjs';
 import { fullSdkGate, validationSteps, ciBrowser } from '../scripts/ci.mjs';
+
+const classifyCheckout = createChangeClassifier();
 
 test('maintenance PRs retain CI and every main CodeQL configuration', () => {
   for (const name of ['ci', 'security']) {
@@ -22,7 +25,7 @@ test('maintenance PRs retain CI and every main CodeQL configuration', () => {
       assert.ok(workflow.on.pull_request.branches.includes(branch), `${name}: ${branch}`);
     assert.equal(workflow.jobs.gate.name, name === 'ci' ? 'CI gate' : 'Security gate');
   }
-  const scope = classifyChanges(['docs/cli.md']);
+  const scope = classifyCheckout(['docs/cli.md']);
   assert.equal(scope.codeql, true);
   assert.deepEqual(JSON.parse(scope.languages), ['actions', 'csharp', 'javascript-typescript']);
 });
@@ -33,7 +36,7 @@ test('standalone SDK fixture updates retain their audits and Mirage gate without
     'mirage/test-sdk/serviceclient/Gate/packages.lock.json',
     'mirage/test-sdk/python-dataverse/requirements.lock.txt',
   ]) {
-    const scope = classifyChanges([file]);
+    const scope = classifyCheckout([file]);
     assert.equal(scope.dependencies, true, file);
     assert.equal(scope.mirage, true, file);
     assert.equal(scope.sdk, true, file);
@@ -42,9 +45,9 @@ test('standalone SDK fixture updates retain their audits and Mirage gate without
 });
 
 test('only irrelevant secondary paths skip Sonar analysis', () => {
-  assert.equal(classifyChanges(['docs/faq.md', 'site/media/screenshot.webp']).sonar, false);
-  assert.equal(classifyChanges(['site/main.js']).sonar, true);
-  assert.equal(classifyChanges(['sonar-project.properties']).sonar, true);
+  assert.equal(classifyCheckout(['docs/faq.md', 'site/media/screenshot.webp']).sonar, false);
+  assert.equal(classifyCheckout(['site/main.js']).sonar, true);
+  assert.equal(classifyCheckout(['sonar-project.properties']).sonar, true);
 });
 
 test('only synchronized Git version changes narrow the release and PR validation lanes', (t) => {
@@ -204,14 +207,14 @@ test('every browser partition retains Linux Chromium and adds Windows Chromium a
 
 test('applicable Mirage and shared PRs select the full SDK assertions locally and on both hosted platforms', () => {
   for (const file of ['mirage/lib/dataverse-soap.mjs', 'mirage/test/data.test.mjs', 'scripts/ci.mjs', 'package.json']) {
-    const scope = classifyChanges([file]);
+    const scope = classifyCheckout([file]);
     assert.equal(scope.sdk, true, file);
     for (const platform of ['win32', 'linux', 'darwin']) {
       assert.equal(fullSdkGate(scope, platform), true, `${file}: ${platform}`);
       assert.ok(validationSteps(scope, ['mirage'], {}, platform).some((step) => step.label === 'sdk gates'));
     }
   }
-  assert.equal(classifyChanges(['docs/faq.md']).sdk, false);
+  assert.equal(classifyCheckout(['docs/faq.md']).sdk, false);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   assert.equal(ci.jobs['sdk-linux'].if, "needs.changes.outputs.sdk == 'true'");
   const sdk = ci.jobs.windows.steps.find(

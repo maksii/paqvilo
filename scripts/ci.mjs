@@ -237,6 +237,30 @@ export function shardFiles(files, shard) {
   return files.filter((_, position) => position % total === index - 1);
 }
 
+// Hosted shards run directly, outside runSteps. Only the two-file Mirage browser script uses
+// the extra fixture slot. Leave an explicit budget (including its validation) to process-slots.mjs.
+export function shardEnvironment(
+  directory,
+  script,
+  flags,
+  env = process.env,
+  cpus = availableParallelism(),
+  freeBytes = freemem(),
+) {
+  const concurrency = flags.filter((flag) => flag.startsWith('--test-concurrency='));
+  if (
+    env.GITHUB_ACTIONS !== 'true' ||
+    env.PAQ_TEST_PROCESS_SLOTS !== undefined ||
+    directory !== 'mirage' ||
+    script !== 'test:browser' ||
+    concurrency.length !== 1 ||
+    concurrency[0] !== '--test-concurrency=2'
+  )
+    return env;
+  const slots = fixtureSlots({ fileConcurrency: 2 }, 1, cpus, freeBytes);
+  return { ...env, PAQ_TEST_PROCESS_SLOTS: String(slots) };
+}
+
 function runPackageTests(directory, script, shard) {
   if (!shard) return npm([...(directory ? ['--prefix', directory] : []), 'run', script]);
   const { flags, files } = packageTests(directory, script);
@@ -247,7 +271,12 @@ function runPackageTests(directory, script, shard) {
     throw new Error(
       `Cannot shard the ${directory || 'root'} ${script} script: ${total} shards exceed the ${files.length} matched test files.`,
     );
-  execute(process.execPath, ['--test', ...flags, ...shardFiles(files, shard)], { cwd: path.join(root, directory) });
+  const env = shardEnvironment(directory, script, flags);
+  if (env !== process.env) console.log(`[ci] Mirage browser fixture slots per file: ${env.PAQ_TEST_PROCESS_SLOTS}`);
+  execute(process.execPath, ['--test', ...flags, ...shardFiles(files, shard)], {
+    cwd: path.join(root, directory),
+    env,
+  });
 }
 
 export const needsEcosystem = (suite, unit, shard) =>
