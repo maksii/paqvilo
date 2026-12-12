@@ -22,7 +22,7 @@ npm run setup:repo
 
 `setup:repo` installs the locked dependencies of the root, Mirage, the SDK clients and the example projects
 (`npm run ci:prepare -- --quality`), primes the offline package-smoke cache (`npm run cache:package`) and sets
-`core.hooksPath` to the tracked `.githooks/` in this checkout only (`npm run hooks:install`). `npm run setup` runs only
+`core.hooksPath` to the tracked `.githooks/` in the repository configuration (`npm run hooks:install`). `npm run setup` runs only
 the dependency bootstrap that the published package also uses. In PowerShell, call `npm.cmd` when passing script
 arguments after `--`.
 
@@ -78,6 +78,14 @@ verifies them. When `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent to `api.gith
 
 ## Git hooks
 
+**Linked worktrees.** Git normally shares repository configuration across worktrees. The relative path `.githooks`
+uses each checkout's wrappers. If setup finds an absolute path to this or the primary checkout's `.githooks`, it
+compares the three wrappers with this checkout's copies and checks the applicable POSIX execute bits where available.
+It leaves the setting alone. Filesystem ACLs and mount restrictions can still prevent Git from executing the hooks.
+For a mismatch, run `git config --show-origin --get-all core.hooksPath` and compare the wrappers. If you manage the
+shared setting and want per-checkout wrappers, coordinate with other worktrees before running
+`git config --local core.hooksPath .githooks`. Keep any custom hooks and integrate the tracked checks with them.
+
 | Hook         | Runs                                                                                                                                                                               |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pre-commit` | In a snapshot of the index: `check-test-tags --staged`, then `quality`, `release:check` and `site:build` as the staged paths require. Unstaged edits cannot make staged code pass. |
@@ -85,6 +93,25 @@ verifies them. When `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent to `api.gith
 | `pre-push`   | Scoped `ci:verify` for branch pushes and `release:check` for a matching release tag. Requires a clean index and worktree at the pushed commit.                                     |
 
 ## Local validation
+
+**Feature PRs into a release branch.** Set GitHub CLI's PR base once per topic branch. For example, on a branch
+created from `1.0.0`, run these commands before the first push. Replace `my-topic` with your current branch name.
+
+```sh
+git fetch origin 1.0.0
+git config --local branch.my-topic.gh-merge-base 1.0.0
+```
+
+This also sets the default base for `gh pr create`. Update the setting if you retarget the PR. A single push of the
+current topic to the same branch name compares the entire PR with the merge base of `origin/1.0.0`. The hook prints
+the selected commit. The target must match the package version and have a unique merge base different from HEAD.
+Otherwise the usual `origin/main` comparison applies. Pushing the release line itself still checks it against main.
+For explicit local verification use `npm run ci:verify -- --base origin/1.0.0`. A push already runs its own scoped
+checks, so a separate verification command is optional for tooling changes.
+
+On a fork, the hook compares against local `origin` tracking refs. Confirm that they represent the target before
+configuring a release base. If the target is on a separate `upstream` remote, fetch that branch and use
+`npm run ci:verify -- --base upstream/1.0.0` for the explicit comparison. The hook does not fetch or update your fork.
 
 `ci:verify` selects suites with the same classifier as GitHub (`.github/scripts/change-scope.mjs`). Shared configuration,
 runtime dependencies, build and unknown paths select every suite. Isolated Lense overlay changes select Lense and
@@ -102,8 +129,18 @@ By default one step runs per four CPUs and per 4 GiB of memory. Set `git config 
 `PAQ_CI_JOBS=<n>`; `1` gives serial streamed output. Each step logs to `.paqvilo/ci/runs/<run>/logs/<step>.log`, and a
 failed step's log tail is printed. Hosted CI runs one step at a time.
 
+The commit hook runs up to two independent quality checks together. One job, custom quality commands or additional
+npm lifecycle hooks keep the serial chain. Local Lense and Mirage browser lanes run two test files at once. With at
+least four CPUs and 8 GiB of free memory per lane they can run two fixture processes per file. An inherited
+`PAQ_TEST_PROCESS_SLOTS` limit still caps them.
+
 **Receipts.** A successful run writes a receipt for the source tree, toolchain and platform. A later scoped pre-push of
-the same clean tree can reuse it. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
+the same clean tree can reuse it. A scoped receipt also matches the comparison commit, suites, repeat count and
+tests selected for repeats. An explicit scoped run with local CodeQL covers the equivalent push. A push alone
+cannot qualify an explicit CodeQL run. Reusing a full pass for a different range reruns test kinds and applicable
+Sonar rules. A scoped run after a full pass also runs outstanding changed-test repeats. A Lense unit pass can cover
+the policy tests when the unit command includes every policy file. Single lanes and hosted runs never write local
+receipts. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
 starting any validation revokes the previous receipt, so a failed rerun never leaves a qualifying pass. A `--full` run
 can qualify a fully staged tree before you split it into commits: worktree files must match the index and no non-ignored
 file may be untracked; the final clean `HEAD` tree must then match the receipt. A local pass qualifies that tree on that
@@ -116,6 +153,12 @@ processes before deleting the lock by hand. A new run also ends lane process tre
 left running and names each one. CI state must be physical directories inside the checkout. Do not edit tracked files
 while a push validates: a changed tree fails the run.
 
+When a checkout is busy, use `git worktree list` to locate it and check the reported PID. Wait for the owner and
+workers to exit, then retry. A separate linked checkout with its own dependencies can validate independently.
+If the record is incomplete, inspect the processes first and retain the lock until you can rule out live workers.
+For missing local CodeQL tools, verify `gh auth status` and access to the repository's code-scanning alerts.
+The normal scoped push uses hosted Security and does not need a local CodeQL installation.
+
 **What local validation adds to the hosted lanes:**
 
 - **CodeQL.** Scoped pre-push runs leave the scan to the hosted Security workflow. Explicit local source validation
@@ -127,6 +170,12 @@ while a push validates: a changed tree fails the run.
   set `PAQ_CODEQL_THREADS` and `PAQ_CODEQL_RAM_MIB` to tune the local scan. Threads default to `0` for all available
   cores. A negative value leaves that many cores unused. RAM defaults to the CodeQL CLI's automatic limit.
   The run report records both values. These settings preserve the language and query suites.
+  Concurrent worktrees share the machine. The exclusive CodeQL step only pauses lanes in its own checkout.
+  Before starting another full run, check the active runs' `report.json` files and available memory. Divide
+  available CPUs across simultaneous scans with `PAQ_CODEQL_THREADS` in each shell. For example, on a 20-CPU
+  machine with three scans, six threads each leave two CPUs for other work. `PAQ_CI_JOBS` controls the other
+  validation steps and does not limit CodeQL. `PAQ_CODEQL_RAM_MIB` applies to analysis, not database creation
+  or the entire process tree. If scans compete for memory, stagger them before adding another scan.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
   the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the

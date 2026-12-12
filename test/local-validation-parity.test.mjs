@@ -32,6 +32,27 @@ const steps = (scope, suites, options = {}, platform = 'win32') =>
   validationSteps(scope, suites, { env: local, ...options }, platform);
 const labels = (list) => list.map((step) => step.label);
 
+test('local fixture budgets account for the actual file concurrency without multiplying the CPU pool', async () => {
+  const { fixtureSlots } = await import('../scripts/ci.mjs');
+  const plan = steps(classifyChanges([], { full: true }), ['mirage', 'lense']);
+  const GiB = 2 ** 30;
+  for (const suite of ['mirage', 'lense']) {
+    const manifest = new URL(suite === 'mirage' ? '../mirage/package.json' : '../package.json', import.meta.url);
+    const { scripts } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    assert.match(scripts.test, / --test-concurrency=4 /);
+    assert.match(scripts['test:browser'], / --test-concurrency=2 /);
+    const unit = plan.find((step) => step.label === `${suite} unit`);
+    assert.equal(fixtureSlots(unit, 5, 20, 96 * GiB), 1);
+    for (const lane of plan.filter((step) => step.label.startsWith(`${suite} browser`))) {
+      assert.equal(fixtureSlots(lane, 5, 20, 96 * GiB), 2);
+      assert.equal(fixtureSlots(lane, 5, 20, 16 * GiB), 1, 'memory constrained');
+      assert.equal(fixtureSlots(lane, 5, 12, 96 * GiB), 1, 'CPU constrained');
+      assert.equal(fixtureSlots(lane, 5, 20, 96 * GiB, '1'), 1, 'inherited cap');
+      assert.equal(fixtureSlots(lane, 1, 16, 96 * GiB), 4, 'preserve existing serial budget');
+    }
+  }
+});
+
 test('local Windows validation runs every hosted browser channel of each lane, Linux only Chromium', () => {
   assert.deepEqual(localBrowserChannels('win32'), ['chromium', 'msedge']);
   assert.deepEqual(localBrowserChannels('linux'), ['chromium']);
