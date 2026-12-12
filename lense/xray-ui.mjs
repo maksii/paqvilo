@@ -4276,28 +4276,29 @@ function xrayBrowserImpl(data) {
     { passive: false },
   );
   // The horizontal range in RTL runs from a negative offset to zero. Allow one pixel at the far edge for rounding.
-  const canScrollBy = (amount, offset, extent, rtl) => {
+  const scrollMetrics = (element, vertical, amount) => {
+    const css = getComputedStyle(element);
+    const extent = vertical
+      ? get(element, 'scrollHeight') - get(element, 'clientHeight')
+      : get(element, 'scrollWidth') - get(element, 'clientWidth');
+    const offset = get(element, vertical ? 'scrollTop' : 'scrollLeft');
+    const rtl = !vertical && css.direction === 'rtl';
     const minimum = rtl ? 1 - extent : 0;
     const maximum = rtl ? 0 : extent - 1;
-    return amount < 0 ? offset > minimum : offset < maximum;
-  };
-  const scrollMetrics = (element, vertical) => {
-    const css = getComputedStyle(element);
     return {
       overflow: vertical ? css.overflowY : css.overflowX,
-      extent: vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth,
-      offset: vertical ? element.scrollTop : element.scrollLeft,
-      rtl: !vertical && css.direction === 'rtl',
+      extent,
+      canScroll: amount < 0 ? offset > minimum : offset < maximum,
       overscroll: vertical ? css.overscrollBehaviorY : css.overscrollBehaviorX,
     };
   };
   const scrollAxis = (ancestors, amount, vertical) => {
     for (const current of ancestors) {
-      const { overflow, extent, offset, rtl, overscroll } = scrollMetrics(current, vertical);
+      const { overflow, extent, canScroll, overscroll } = scrollMetrics(current, vertical, amount);
       const rootScroller = current === get(get(current, 'ownerDocument'), 'scrollingElement');
       if ((!/auto|scroll/.test(overflow) && !rootScroller) || extent <= 0) continue;
-      if (canScrollBy(amount, offset, extent, rtl)) {
-        current.scrollBy({ left: vertical ? 0 : amount, top: vertical ? amount : 0, behavior: 'instant' });
+      if (canScroll) {
+        call(current, 'scrollBy', { left: vertical ? 0 : amount, top: vertical ? amount : 0, behavior: 'instant' });
         break;
       }
       if (/contain|none/.test(overscroll)) break;

@@ -188,7 +188,7 @@ export function modelDrivenActionsUi(data) {
     actingBar.replaceChildren();
     actingBar.hidden = !identity.active;
     if (identity.active) {
-      const label = make('span', `Acting as ${identity.label || 'selected user'}`);
+      const label = make('span', `Acting as ${accountLabel() || 'selected user'}`);
       label.title = `${label.textContent} for this tab’s Dataverse requests.`;
       actingBar.append(
         label,
@@ -387,11 +387,13 @@ export function modelDrivenActionsUi(data) {
       /* Untrusted result links remain inert. */
     }
   }
-  const accountLabel = (name, account) => (account && account !== name ? `${name} (${account})` : name);
+  function accountLabel({ label, account } = identity) {
+    return account && account !== label ? `${label} (${account})` : label;
+  }
   function userButton(user, inTable = false) {
     const name = user.label || user.domain || user.objectId;
     const account = user.domain && user.domain !== '[NULL]' ? user.domain : user.objectId;
-    const label = inTable ? accountLabel(name, account) : name;
+    const label = inTable ? accountLabel({ label: name, account }) : name;
     const pick = button(name, () => {
       selectedUser = { objectId: user.objectId, label, account: inTable ? account : undefined };
       view = 'Identity';
@@ -409,7 +411,7 @@ export function modelDrivenActionsUi(data) {
     results.append(list);
   }
   const OUTCOMES = { ok: '', cancelled: 'Cancelled.', unsupported: 'Not available here.' };
-  function requestResult(request, value) {
+  function showRequestResult(request, value) {
     const shown = { ...(value ?? { message: 'The action completed without a result.' }) };
     if (request.actionId === 'identity:users' && shown.status === 'ok' && shown.users?.length === 0)
       shown.message = 'No enabled users matched. Try a different name or domain.';
@@ -417,7 +419,7 @@ export function modelDrivenActionsUi(data) {
     if (request.kind === 'command')
       shown.title = shown.title && shown.title !== request.label ? `${shown.title} · ${request.label}` : request.label;
     else if (shown.title === request.label) delete shown.title;
-    return shown;
+    renderResult(shown);
   }
   function receive(id, value) {
     const request = requests.get(id);
@@ -429,7 +431,8 @@ export function modelDrivenActionsUi(data) {
       // even if a page change already cleared the directory picker.
       identity = {
         active: Boolean(value.identity.active),
-        label: value.identity.label ? accountLabel(value.identity.label, request.account) : request.label,
+        label: value.identity.label || request.label,
+        account: value.identity.label ? request.account : undefined,
       };
       renderIdentity();
     }
@@ -439,7 +442,7 @@ export function modelDrivenActionsUi(data) {
     }
     if (value?.status === 'ok' && !request.undo && current.actions?.find((item) => item.id === request.actionId)?.undo)
       applied.add(request.actionId);
-    renderResult(requestResult(request, value));
+    showRequestResult(request, value);
     lastResultRequest = id;
     // A completed run shows only its result; a status line names the other outcomes.
     status.textContent = Object.hasOwn(OUTCOMES, value?.status ?? '') ? OUTCOMES[value.status] : 'Failed.';
@@ -969,7 +972,7 @@ export function modelDrivenActionsUi(data) {
       make(
         'p',
         identity.active
-          ? `Acting as ${identity.label} for this tab’s Dataverse Web API requests. Select Stop before starting another identity.`
+          ? `Acting as ${accountLabel()} for this tab’s Dataverse Web API requests. Select Stop before starting another identity.`
           : 'Pick a user, then Start to send this tab’s Dataverse Web API requests as that user. Server permissions still apply; you stay signed in as yourself.',
         'actions-muted',
       ),

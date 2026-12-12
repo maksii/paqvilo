@@ -3185,6 +3185,8 @@ test('a live comparison refreshes on trace end and catches up on reconnect', asy
   }
 });
 
+const comparisonTable = (html) => html.split('data-table="activity-compare">')[1].split('</table>')[0];
+
 test('comparison pages through completed matches by magnitude and counts running matches separately', async () => {
   const a = chainTree(26);
   const b = structuredClone(a);
@@ -3198,19 +3200,18 @@ test('comparison pages through completed matches by magnitude and counts running
   ctx.pager('activity-compare').size = 20;
   activity.route(ctx, new URLSearchParams({ compare: 'fx-a,fx-b' }));
   await activity.load(ctx);
-  const table = (html) => html.split('data-table="activity-compare">')[1].split('</table>')[0];
   const first = activity.render(ctx);
   assert.match(first, /<dt>Root duration<\/dt><dd>26\.0 ms → running<\/dd>/);
   assert.match(first, /26 total · 25 completed · 1 running/);
   assert.match(first, /25 results · Page 1 of 2/);
-  assert.equal(count(table(first), /<tr><td>/g), 20);
-  assert.match(table(first), /level-24\//);
+  assert.equal(count(comparisonTable(first), /<tr><td>/g), 20);
+  assert.match(comparisonTable(first), /level-24\//);
   ctx.requested.length = 0;
   activity.handle(ctx, click('[data-table-page]', { tablePage: 'activity-compare', delta: '1' }));
   const second = activity.render(ctx);
   assert.match(second, /25 results · Page 2 of 2/);
-  assert.match(table(second), /level-0\//);
-  assert.doesNotMatch(table(second), /level-25\//);
+  assert.match(comparisonTable(second), /level-0\//);
+  assert.doesNotMatch(comparisonTable(second), /level-25\//);
   assert.deepEqual(ctx.requested, []);
   activity.route(ctx, new URLSearchParams({ compare: 'fx-b,fx-a' }));
   assert.equal(ctx.pager('activity-compare').page, 1);

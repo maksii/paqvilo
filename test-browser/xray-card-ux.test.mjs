@@ -74,6 +74,20 @@ test('X-ray taps pick once and swipes scroll the target without picking or activ
   await painted(page);
   assert.deepEqual(await picks(), [], 'a swipe leaves the one-shot picker armed');
   assert.ok(await page.evaluate(() => document.querySelector('main').scrollTop > 0 && scrollY === 0));
+  // Portal forms can have controls named after the scrolling methods or dimensions.
+  await page.evaluate(() => {
+    const main = document.querySelector('main');
+    const form = document.createElement('form');
+    form.style.cssText = main.style.cssText;
+    form.innerHTML = '<input type="hidden" name="scrollBy"><input type="hidden" name="scrollHeight">';
+    form.append(document.getElementById('save'));
+    main.replaceWith(form);
+  });
+  await touch('touchStart', 340);
+  await touch('touchMove', 230);
+  await touch('touchEnd');
+  await painted(page);
+  assert.ok(await page.evaluate(() => document.querySelector('form').scrollTop > 0 && scrollY === 0));
   await touch('touchStart', 340);
   await touch('touchCancel');
   await touch('touchStart', 340);

@@ -3106,6 +3106,8 @@ function viewPortalValues(row, opener) {
   dialog.showModal();
 }
 
+const portalOrigin = (row) => (row.overridden ? 'Local override' : 'Exported source');
+
 function portalValuePanels(overridesOnly) {
   return [
     ['portal-settings', 'Site settings', 'portalSettings'],
@@ -3130,7 +3132,6 @@ function portalValuePanels(overridesOnly) {
       if (title === 'Site settings') addNoun = 'setting';
       else if (title === 'Web roles') addNoun = 'role';
       const panelKey = `${overridesOnly ? 'overrides' : 'portal'}.${kind.slice(7)}`;
-      const origin = (row) => (row.overridden ? 'Local override' : 'Exported source');
       return `<section class="panel section-gap" data-panel="${kind.slice(7)}"><div class="panel-heading"><h2>${title}</h2><button class="button" data-add="${kind}">Add ${addNoun}</button></div>${panelHelp(panelKey, title.toLowerCase())}${pagedTable(
         kind,
         rows,
@@ -3140,9 +3141,12 @@ function portalValuePanels(overridesOnly) {
           text: (row) => {
             const value = displayValue(row);
             const source = portalSourceValue(row);
-            return [JSON.stringify(row), origin(row), portalBlank(value) || value, portalBlank(source) || source].join(
-              ' ',
-            );
+            return [
+              JSON.stringify(row),
+              portalOrigin(row),
+              portalBlank(value) || value,
+              portalBlank(source) || source,
+            ].join(' ');
           },
           rowAttrs: (row) => ({ id: `portal-value-${kind}-${row.id}`, 'data-operation-scope': true }),
           columns: [
@@ -3173,8 +3177,8 @@ function portalValuePanels(overridesOnly) {
               className: 'portal-origin',
               info: 'Exported source: the value comes from your files. Local override: changed here; Reset restores the exported value.',
               sortKey: 'overridden',
-              sortValue: origin,
-              render: (row) => badge(origin(row)),
+              sortValue: portalOrigin,
+              render: (row) => badge(portalOrigin(row)),
             },
             {
               label: 'Actions',

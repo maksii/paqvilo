@@ -1017,12 +1017,12 @@ function close(name) {
 function liveSummary(ctx, d) {
   return { activities: ['list'], stats: ['stats', 'previous'], pages: ['pages'] }[tabOf(ctx, d)] ?? [];
 }
+const traceRunning = (trace) => trace?.status === 'running' || trace?.ended === false;
 // Trace streams send future events only. New work may have started and finished while disconnected.
 function catchUp(ctx, d) {
-  const running = (trace) => trace?.status === 'running' || trace?.ended === false;
   const parts = liveSummary(ctx, d);
-  if (d.compare?.some((id) => running(d.compared?.[id]?.trace))) parts.push('compare');
-  if (d.traceId && running(d.tree?.trace)) parts.push('tree', 'detailLog', 'request');
+  if (d.compare?.some((id) => traceRunning(d.compared?.[id]?.trace))) parts.push('compare');
+  if (d.traceId && traceRunning(d.tree?.trace)) parts.push('tree', 'detailLog', 'request');
   schedule(ctx, d, parts);
 }
 
