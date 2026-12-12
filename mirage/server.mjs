@@ -2094,6 +2094,8 @@ export async function createSimulator(options) {
             failures.push(cause);
           }
         };
+      // A held flow response is itself an active request. Leave committed work and durable runs to the normal drain.
+      await attempt(() => organization?.api?.flowRuns?.closeResponses());
       await attempt(() => personaRuntimes.close());
       await attempt(() => watcher?.close());
       await reloadPromise?.catch(() => {});
@@ -2989,6 +2991,11 @@ export async function createSimulator(options) {
       });
       return powerPagesFlowAnswer({ answer, runId, responds });
     } catch (cause) {
+      if (closing && cause?.code === 'FlowResponseHostClosed')
+        return {
+          status: 503,
+          error: { ErrorCode: 'SIMULATOR_CLOSING', Message: 'The local runtime is shutting down.' },
+        };
       return powerPagesFlowAnswer({ error: cause, runId, responds });
     }
   };
