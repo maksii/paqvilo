@@ -1104,6 +1104,43 @@ test('release targeting rejects detached HEAD, renamed refs, self-comparisons an
   assert.equal(releasePrBase([], 'head', '1.0.0'), undefined);
 });
 
+test('single-branch clones need a comparison even for full local validation', (t) => {
+  const { root, git, write } = fixture(t);
+  write('README.md', 'base');
+  git('add', '.');
+  git('commit', '-qm', 'docs: base');
+  const base = git('rev-parse', 'HEAD');
+  git('branch', '-M', 'main');
+  git('checkout', '-qb', 'topic');
+  write('README.md', 'topic');
+  git('commit', '-qam', 'docs: topic');
+  git('clone', '--quiet', '--single-branch', '--branch', 'topic', '.', 'clone');
+  const plan = (values, full = false) =>
+    selectVerificationScope(undefined, full, values, path.join(root, 'clone')).scope;
+  const local = process.env.GITHUB_ACTIONS;
+  try {
+    process.env.GITHUB_ACTIONS = 'true';
+    assert.equal(plan({}, true).full, true);
+    delete process.env.GITHUB_ACTIONS;
+    const fetch = ['fetch', 'origin', 'refs/heads/main:refs/remotes/origin/main'];
+    git('-C', 'clone', 'fetch', 'origin', 'main');
+    for (const run of [() => plan({ 'pre-push': true }), () => plan({}, true)]) {
+      assert.throws(run, (error) => {
+        assert.ok(error.message.includes(`git ${fetch.join(' ')}`), error.message);
+        assert.doesNotMatch(error.message, /use --full/);
+        return true;
+      });
+    }
+    assert.equal(plan({ base: 'FETCH_HEAD' }, true).comparisonBase, base);
+    git('-C', 'clone', ...fetch);
+    assert.equal(plan({ 'pre-push': true }).comparisonBase, base);
+    assert.equal(plan({}, true).comparisonBase, base);
+  } finally {
+    if (local === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = local;
+  }
+});
+
 test('the scoped planner pins the whole topic range independently of the unpushed repeat set', (t) => {
   const { root, git, write } = fixture(t);
   write('README.md', 'initial');
