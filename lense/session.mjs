@@ -536,6 +536,13 @@ export class OverlaySession extends EventEmitter {
     return { relevant, ignored, structural };
   }
 
+  #prepareRefresh(files) {
+    // Even files the browser ignores (such as Solution XML) can affect source inspection.
+    // The panel refreshes its shared inspector separately.
+    this.ownInspector?.invalidate();
+    return files.length ? this.classifyChanges(files) : { relevant: [], structural: true };
+  }
+
   #applyRefresh(files, { structural, inlineChanged, baselineChanged }) {
     if (structural) {
       this.fileBodies.clear();
@@ -587,16 +594,12 @@ export class OverlaySession extends EventEmitter {
   }
 
   refresh(files = [], { deferChangeTracking = false } = {}) {
-    // The export changed: the session's own view of it is read again (the panel refreshes the inspector it shares).
-    this.ownInspector?.invalidate();
-    const full = !files.length;
-    const { relevant, structural: rebuild } = full ? { relevant: [], structural: true } : this.classifyChanges(files);
-    if (!full && !relevant.length)
+    const { relevant, structural } = this.#prepareRefresh(files);
+    if (files.length && !relevant.length)
       return { ignored: true, files: [], changeTrackingDeferred: false, baselineChanged: false };
     files = relevant;
     // A saved img or html resource of a code component is reported at once: the live page never loads it.
     if (this.solutionResources.noteUnservedSaves(files).length) this.#syncPcfRows();
-    const structural = full || rebuild;
     const inlineChanged = files.some((file) => inlineKindOf(file));
     const changeTrackingDeferred =
       deferChangeTracking && !structural && !inlineChanged && this.cfg.site.scope !== 'changed';
@@ -615,11 +618,9 @@ export class OverlaySession extends EventEmitter {
   }
 
   async #refreshAsync(files, options) {
-    const full = !files.length;
-    const { relevant, structural: rebuild } = full ? { relevant: [], structural: true } : this.classifyChanges(files);
-    if (!full && !relevant.length)
+    const { relevant, structural } = this.#prepareRefresh(files);
+    if (files.length && !relevant.length)
       return { ignored: true, files: [], changeTrackingDeferred: false, baselineChanged: false };
-    const structural = full || rebuild;
     const inlineChanged = relevant.some((file) => inlineKindOf(file));
     // Web-only saves keep their fast path: fresh bytes first, badge tracking afterwards.
     if (!structural && !inlineChanged && options.deferChangeTracking && this.cfg.site.scope !== 'changed')

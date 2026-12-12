@@ -3160,15 +3160,19 @@ function markRenderedSteps(report, portal, rendered) {
 
 export function createSourceInspector(cfg) {
   let loading = null;
+  let queued = null;
   // Exported tables admitted from rendered declared grids, by language. A source reload (an edit, or a stamp too
   // recent to prove the sources unchanged) re-admits them, so an Open source check after it still finds them.
   const admittedTables = new Map();
-  const fileCache = new SolutionFileCache();
-  // Retain only current exported source indexes, one per currently configured
-  // language. Their already-indexed hints survive global LRU eviction and refresh.
-  const sourceIndexStore = new Map();
-  let reports = new Map(),
-    reportBytes = 0;
+  const sourceFileStats = { hits: 0, misses: 0 };
+  // Each import owns its reports. Reuse indexed language hints without letting
+  // an older request still selecting a language publish into the new export.
+  const reportCache = (previous) => ({
+    reports: new Map(),
+    reportBytes: 0,
+    sourceIndexStore: new Map(previous?.sourceIndexStore),
+  });
+  let active = reportCache();
   const counters = { reportHits: 0, enrichments: 0, reloads: 0, unchangedRefreshes: 0 };
   const fingerprint = async (sources) =>
     JSON.stringify([
@@ -3183,10 +3187,10 @@ export function createSourceInspector(cfg) {
         sources.deploymentProfileFile ? fileStamp(sources.deploymentProfileFile) : null,
       ])),
     ]);
-  const remember = async (key, compute) => {
+  const remember = async (cache, key, compute) => {
     key = createHash('sha256').update(key).digest('hex');
-    const generation = reports,
-      cached = reports.get(key);
+    const { reports } = cache;
+    const cached = reports.get(key);
     if (cached) {
       counters.reportHits++;
       reports.delete(key);
@@ -3197,25 +3201,42 @@ export function createSourceInspector(cfg) {
     reports.set(key, entry);
     try {
       const result = await entry.result;
-      if (generation === reports && reports.get(key) === entry) {
+      if (reports.get(key) === entry) {
         entry.bytes = JSON.stringify(result).length * 2;
-        reportBytes += entry.bytes;
-        while (reports.size > 16 || reportBytes > 32 * 1024 * 1024) {
+        cache.reportBytes += entry.bytes;
+        while (reports.size > 16 || cache.reportBytes > 32 * 1024 * 1024) {
           const oldest = reports.keys().next().value;
-          reportBytes -= reports.get(oldest).bytes;
+          cache.reportBytes -= reports.get(oldest).bytes;
           reports.delete(oldest);
         }
       }
       return structuredClone(result);
     } catch (error) {
-      if (generation === reports && reports.get(key) === entry) reports.delete(key);
+      if (reports.get(key) === entry) reports.delete(key);
       throw error;
     }
   };
-  const load = () =>
-    (loading ??= (async () => {
+  const refresh = () => {
+    // A queued refresh can still read a repaired export after the previous scan failed.
+    const ready = loading?.catch(() => {}) ?? Promise.resolve();
+    const pending = ready.then(async (current) => {
+      if (queued === pending) queued = null;
       const sources = await inspectionSources(cfg);
+      // Capture before importing: an edit during import must force the next refresh,
+      // never label an older parsed body with the newer file's stamp.
+      const signature = await fingerprint(sources);
+      if (signature === current?.signature) {
+        counters.unchangedRefreshes++;
+        return current;
+      }
+      const cache = reportCache(active);
+      active = cache;
       counters.reloads++;
+      // Older requests can still admit tables. Give each import its own usage set
+      // and retain only parses used by the new export, sharing unchanged results.
+      const fileCache = new SolutionFileCache();
+      fileCache.entries = new Map(current?.fileCache.entries);
+      fileCache.stats = sourceFileStats;
       const variants = new Map();
       const variant = async (language = null) => {
         const key = language?.id ?? '';
@@ -3251,10 +3272,8 @@ export function createSourceInspector(cfg) {
           );
         return variants.get(key);
       };
-      // Capture before importing: an edit during import must force the next refresh,
-      // never label an older parsed body with the newer file's stamp.
-      const signature = await fingerprint(sources);
       const initial = await variant();
+      for (const file of fileCache.entries.keys()) if (!fileCache.used.has(file)) fileCache.entries.delete(file);
       const select = async (route, rendered = {}, requestLanguageId = null) => {
         const pathname = String(route ?? '/').split(/[?#]/)[0];
         const prefix = pathname.split('/')[1];
@@ -3320,8 +3339,8 @@ export function createSourceInspector(cfg) {
             for (const name of missing) if (metadata.entities?.[name] && admitted.size < 300) admitted.add(name);
             admittedTables.set(language?.id ?? '', admitted);
             selected.metadata = metadata;
-            reports = new Map();
-            reportBytes = 0;
+            cache.reports.clear();
+            cache.reportBytes = 0;
           });
         selected.admission = admission;
         try {
@@ -3331,45 +3350,32 @@ export function createSourceInspector(cfg) {
         }
         return selected.metadata;
       };
-      return { sources, select, signature };
-    })().catch((error) => {
+      return { sources, select, signature, fileCache, cache };
+    });
+    loading = pending;
+    // Watch events can invalidate without a reader. Handle that rejection while
+    // keeping the original promise for readers and any newer refresh in place.
+    void pending.catch(() => {
+      if (loading !== pending) return;
       loading = null;
-      throw error;
-    }));
+      active = reportCache();
+    });
+    return pending;
+  };
+  const load = () => loading ?? refresh();
   return {
     invalidate() {
-      const previous = loading;
-      if (!previous) return;
-      loading = previous
-        .then(async (current) => {
-          const sources = await inspectionSources(cfg);
-          if ((await fingerprint(sources)) === current.signature) {
-            counters.unchangedRefreshes++;
-            return current;
-          }
-          reports = new Map();
-          reportBytes = 0;
-          loading = null;
-          return load();
-        })
-        .catch((error) => {
-          loading = null;
-          reports = new Map();
-          reportBytes = 0;
-          throw error;
-        });
-      // Source-watch events can invalidate while no inspector is awaiting a report.
-      // Keep the rejection available to an awaiting reader without an unhandled promise.
-      void loading.catch(() => {});
+      // Coalesce only until scanning starts. A save during the scan needs a fresh pass.
+      if (loading && !queued) queued = refresh();
     },
     stats() {
       return {
         ...counters,
-        sourceFiles: { ...fileCache.stats },
-        reports: reports.size,
-        reportBytes,
-        indexedLanguages: sourceIndexStore.size,
-        indexedSources: [...sourceIndexStore.values()].reduce((sum, index) => sum + index.hintsBySource.size, 0),
+        sourceFiles: { ...sourceFileStats },
+        reports: active.reports.size,
+        reportBytes: active.reportBytes,
+        indexedLanguages: active.sourceIndexStore.size,
+        indexedSources: [...active.sourceIndexStore.values()].reduce((sum, index) => sum + index.hintsBySource.size, 0),
       };
     },
     async pluginSourceRoots(route) {
@@ -3388,7 +3394,7 @@ export function createSourceInspector(cfg) {
       return { catalogue: selected.codeCatalogue, roots, sourceDir: sources.sourceDir };
     },
     async sourceIndexFor(route = '/', selection = null, languageId = null) {
-      const { select, sources } = await load();
+      const { select, sources, fileCache } = await load();
       const selected = await select(route, {}, languageId);
       let { portal, metadata } = selected;
       const { language } = selected;
@@ -3500,21 +3506,21 @@ export function createSourceInspector(cfg) {
     async enrich(report, rendered = {}) {
       if (!report || typeof report !== 'object' || Array.isArray(report))
         throw new TypeError('Source inspection requires a page report object.');
-      const { sources, select } = await load();
+      const { sources, select, cache } = await load();
       const route = report.requestPath ?? report.path;
       const languageId = report.language?.id ?? null;
       const selected = await select(route, rendered, languageId);
       const { codeCatalogue } = selected;
       const index = await this.sourceIndexFor(route, report.portalProfile, languageId);
       const { portal, metadata } = index;
-      const enriched = await remember('enrich:' + JSON.stringify([report, rendered]), async () => {
+      const enriched = await remember(cache, 'enrich:' + JSON.stringify([report, rendered]), async () => {
         counters.enrichments++;
         const result = await enrichInspection(structuredClone(report), portal, {
           metadata,
           rendered,
           observed: sources.observed,
           codeCatalogue,
-          sourceIndexStore,
+          sourceIndexStore: cache.sourceIndexStore,
           // A deployment-profile import has its own metadata; on-demand tables load only into the selected catalogue.
           loadTables: metadata === selected.metadata ? selected.loadTables : null,
         });
@@ -3531,9 +3537,9 @@ export function createSourceInspector(cfg) {
       return Object.assign(report, enriched);
     },
     async inspect(route, rendered = {}) {
-      const { sources, select } = await load();
+      const { sources, select, cache } = await load();
       const selected = await select(route, rendered);
-      return remember('inspect:' + JSON.stringify([route, rendered]), async () => {
+      return remember(cache, 'inspect:' + JSON.stringify([route, rendered]), async () => {
         const { portal, metadata, codeCatalogue, language, route: sourceRoute, requestPath } = selected;
         const report = inspectPage(portal, sourceRoute, { solutionMetadata: metadata });
         report.requestPath = requestPath;
@@ -3545,7 +3551,7 @@ export function createSourceInspector(cfg) {
           live: true,
           observed: sources.observed,
           codeCatalogue,
-          sourceIndexStore,
+          sourceIndexStore: cache.sourceIndexStore,
           loadTables: selected.loadTables,
         });
         const index = provenanceIndex(portal, metadata, codeCatalogue);
