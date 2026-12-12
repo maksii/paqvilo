@@ -1,3 +1,4 @@
+// @test-kind contract: Mirage's data operations, iteration limits, branch diagnostics and pack handlers on invented flows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executeFlowDefinition, inspectFlowDefinition } from '../lib/flow-runtime.mjs';
@@ -120,7 +121,7 @@ test('Until stops on the expression, on limit.count and on the timeout (TimedOut
     ['TimedOut', '1'],
   );
   assert.match(inspectFlowDefinition(flow(until('@true', { count: 0 }), 'Count')).errors.join(' '), /Until limit/);
-  // A count above the local iteration limit is refused instead of stopping early as Succeeded (native maximum 5000).
+  // A count above the local iteration limit is refused instead of stopping early as Succeeded.
   await assert.rejects(async () => run(flow(until("@equals(variables('n'), -1)", { count: 200 }), 'Count')), {
     status: 501,
     code: 'LocalFlowUnsupported',
@@ -193,7 +194,7 @@ test('independent branches run in definition order and the run status follows ev
   // Branches start together (synchronous ones in definition order).
   assert.equal(notes.filter((n) => n.code === 'FLOW_PARALLEL_SEQUENTIAL').length, 0);
   const order = notes.filter((n) => n.code === 'FLOW_ACTION').map((n) => n.action);
-  assert.ok(order.indexOf('Left') < order.indexOf('Right'));
+  assert.deepEqual(order, ['Init', 'Left', 'Right', 'Reply']);
   // A failed branch fails the run even when the other branch succeeds.
   definition.actions.Right = {
     type: 'Terminate',

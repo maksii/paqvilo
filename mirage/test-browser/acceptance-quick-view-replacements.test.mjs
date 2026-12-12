@@ -144,6 +144,7 @@ test('quick-view address parts stay hidden with Bootstrap 3 and Bootstrap 5', as
     const result = await runAcceptance({
       localUrl: app.url,
       outputDir: path.join(fixture, 'evidence'),
+      timeout: ACCEPTANCE_HANG_GUARD_MS,
       flows: [
         {
           name: 'Read the publisher address',
