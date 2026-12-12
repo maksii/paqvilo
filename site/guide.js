@@ -62,7 +62,7 @@ if ('IntersectionObserver' in globalThis) {
 }
 
 // Panel tour. Without this every view is shown in full, one under the other, and a number links to its explanation.
-for (const tour of document.querySelectorAll('.tour')) {
+function enhanceTour(tour) {
   const views = [...tour.querySelectorAll('.tour-view')];
   const tabs = Object.assign(document.createElement('div'), { className: 'tour-tabs' });
   tabs.setAttribute('role', 'tablist');
@@ -157,3 +157,5 @@ for (const tour of document.querySelectorAll('.tour')) {
   followFragment();
   globalThis.addEventListener('hashchange', followFragment);
 }
+
+for (const tour of document.querySelectorAll('.tour')) enhanceTour(tour);

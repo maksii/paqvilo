@@ -144,11 +144,28 @@ test('Pages identifies the release consistently in visible text, search metadata
   }
 });
 
-test('the guide keeps scrollable code and numbered tour explanations accessible without its script', () => {
+test('code and tables reflow without extra keyboard stops, even without JavaScript', () => {
   const guide = fs.readFileSync(path.join(root, 'site', 'guide.html'), 'utf8');
   const blocks = [...guide.matchAll(/<pre\b[^>]*>/g)];
   assert.ok(blocks.length > 0);
-  for (const [tag] of blocks) assert.match(tag, /tabindex="0"/);
+  for (const [tag] of blocks) {
+    assert.doesNotMatch(tag, /\btabindex=/);
+    assert.match(tag, /role="group"/);
+    assert.match(tag, /aria-label="[^"]+"/);
+  }
+  const coverage = fs.readFileSync(path.join(root, 'site', 'coverage.html'), 'utf8');
+  const tables = [...coverage.matchAll(/<div class="table-wrap"[^>]*>/g)];
+  assert.equal(tables.length, 2);
+  for (const [tag] of tables) assert.doesNotMatch(tag, /\btabindex=/);
+  const css = fs.readFileSync(path.join(root, 'site', 'style.css'), 'utf8');
+  assert.match(css, /\.cmd pre\s*\{[^}]*white-space:\s*pre-wrap/);
+  assert.match(css, /\.doc \.cmd code\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.matrix tr\s*\{[^}]*display:\s*block/);
+  assert.doesNotMatch(css, /\.(?:cmd pre|table-wrap)\s*\{[^}]*overflow(?:-x)?:\s*(?:auto|scroll)/);
+});
+
+test('the guide keeps numbered tour explanations accessible without its script', () => {
+  const guide = fs.readFileSync(path.join(root, 'site', 'guide.html'), 'utf8');
   const spots = [...guide.matchAll(/<a\s+class="spot[^"]*"[^>]*>/g)];
   assert.ok(spots.length > 0);
   for (const [spot] of spots) {

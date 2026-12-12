@@ -80,7 +80,7 @@
 
       <section class="block" aria-labelledby="glance-title">
         <h2 id="glance-title">Supported scenarios at a glance</h2>
-        <div class="table-wrap" tabindex="0">
+        <div class="table-wrap">
           <table class="matrix" aria-labelledby="glance-title">
             <thead>
               <tr>
@@ -835,7 +835,7 @@
           Paqvilo adds a local loop around the official tools. You still export, build and deploy with the Power
           Platform CLI.
         </p>
-        <div class="table-wrap" tabindex="0">
+        <div class="table-wrap">
           <table class="matrix" aria-labelledby="fit-title">
             <thead>
               <tr>
@@ -848,38 +848,63 @@
             <tbody>
               <tr>
                 <th scope="row">See a Power Pages change</th>
-                <td><code>pac pages upload</code>, then wait for the cache and refresh.</td>
-                <td>Save the file: the local site reloads, or the live page shows your local file.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">Usual route</span><code>pac pages upload</code>, then
+                  wait for the cache and refresh.
+                </td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>Save the file: the local site reloads,
+                  or the live page shows your local file.
+                </td>
                 <td><a href="guide.html#power-pages-local">Develop locally →</a></td>
               </tr>
               <tr>
                 <th scope="row">Debug a plug-in</th>
-                <td>Profile the step in an environment, then replay it in the Plug-in Registration Tool.</td>
-                <td>Attach VS Code to the original assembly while the local pipeline runs it.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">Usual route</span>Profile the step in an environment,
+                  then replay it in the Plug-in Registration Tool.
+                </td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>Attach VS Code to the original
+                  assembly while the local pipeline runs it.
+                </td>
                 <td><a href="guide.html#plugin-debug">Debug C# →</a></td>
               </tr>
               <tr>
                 <th scope="row">Try a PCF control with data</th>
                 <td>
-                  The test harness (<code>npm start watch</code>) with mock or CSV inputs, or a deployed control
-                  redirected to your local bundle.
+                  <span class="route-label" aria-hidden="true">Usual route</span> The test harness (<code
+                    >npm start watch</code
+                  >) with mock or CSV inputs, or a deployed control redirected to your local bundle.
                 </td>
-                <td>The built control on a local form, with records and a working Web API.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>The built control on a local form,
+                  with records and a working Web API.
+                </td>
                 <td><a href="guide.html#pcf">Host a control →</a></td>
               </tr>
               <tr>
                 <th scope="row">Run a code app</th>
                 <td>
-                  <code>npm run dev</code> with the Power Apps CLI (formerly <code>pac code run</code>), using the
-                  connections of your environment.
+                  <span class="route-label" aria-hidden="true">Usual route</span> <code>npm run dev</code> with the
+                  Power Apps CLI (formerly <code>pac code run</code>), using the connections of your environment.
                 </td>
-                <td>The same dev server against local Dataverse data.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>The same dev server against local
+                  Dataverse data.
+                </td>
                 <td><a href="guide.html#code-apps">Develop a code app →</a></td>
               </tr>
               <tr>
                 <th scope="row">Test integration code</th>
-                <td>A shared development environment and an app registration.</td>
-                <td>A local endpoint that <code>ServiceClient</code> and MSAL can sign in to.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">Usual route</span>A shared development environment and an
+                  app registration.
+                </td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>A local endpoint that
+                  <code>ServiceClient</code> and MSAL can sign in to.
+                </td>
                 <td><a href="guide.html#dataverse-api">Start the API →</a></td>
               </tr>
             </tbody>

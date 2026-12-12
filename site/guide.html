@@ -156,7 +156,7 @@
                 <li>
                   In a project folder (skip <code>npm init</code> when it already has a <code>package.json</code>):
                   <div class="cmd">
-                    <pre tabindex="0" role="group" aria-label="Install Paqvilo and check dependencies"><code>npm init -y
+                    <pre role="group" aria-label="Install Paqvilo and check dependencies"><code>npm init -y
 npm install --save-dev paqvilo@^1.0.0
 npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   </div>
@@ -181,7 +181,6 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Run the sample portal"
                 ><code>npx --no-install paqvilo mirage demo</code></pre>
@@ -227,7 +226,6 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Docker command for Bash"
                 ><code>docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
@@ -259,7 +257,6 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   VS Code tasks and starter tests, <a href="#scaffold">generate a project</a> instead.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Open local setup"
                     ><code>npx --no-install paqvilo setup --open</code></pre>
@@ -334,7 +331,7 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   Here the website and one Solution are in sibling repositories. Omit <code>solutionRoots</code>
                   if you have no unpacked Solution.
                   <div class="cmd file">
-                    <pre tabindex="0" role="group" aria-label="Catalogue for a local portal"><code>sites:
+                    <pre role="group" aria-label="Catalogue for a local portal"><code>sites:
   portal:
     source: ../portal-repository/site        # the folder with website.yml
     environments:
@@ -348,7 +345,6 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   Check what Paqvilo reads from them:
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Inspect the export and check requirements"
                     ><code>npx --no-install paqvilo mirage inspect --config ./paqvilo.config.yml --site portal
@@ -377,7 +373,6 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Generate the project and open setup"
                 ><code>npx paqvilo@^1.0.0 init ./paqvilo-project
@@ -398,11 +393,7 @@ npm run configure</code></pre>
                 <li>
                   List what is still unfinished:
                   <div class="cmd">
-                    <pre
-                      tabindex="0"
-                      role="group"
-                      aria-label="Refresh editor files and check readiness"
-                    ><code>npm run editor:refresh
+                    <pre role="group" aria-label="Refresh editor files and check readiness"><code>npm run editor:refresh
 npm run check:scaffold
 npm run check:project</code></pre>
                   </div>
@@ -483,7 +474,6 @@ npm run check:project</code></pre>
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Launch the local portal"
                 ><code>npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal</code></pre>
@@ -670,7 +660,6 @@ npm run check:project</code></pre>
                   separate file and start Mirage with that same file.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Generate and use local sample rows"
                     ><code>npx --no-install paqvilo mirage data scaffold --config ./paqvilo.config.yml --site portal --profile smoke --state .paqvilo/smoke-state.json
@@ -724,7 +713,6 @@ npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal 
                   From the checkout root, install the Function dependencies and check the tools and ports.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Run the Azure Functions example"
                     ><code>npm --prefix examples/implicit-grant/functions ci
@@ -762,7 +750,7 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                   <code>source</code> and the other site settings. Mark environments that contain real data with
                   <code>caution: true</code>.
                   <div class="cmd file">
-                    <pre tabindex="0" role="group" aria-label="Live environment mapping"><code>sites:
+                    <pre role="group" aria-label="Live environment mapping"><code>sites:
   portal:
     environments:
       dev: https://your-portal.example.test
@@ -780,7 +768,6 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                   Start Lense and sign in on the portal's own sign-in page:
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Preview a development portal with Lense"
                     ><code>npx --no-install paqvilo lense dev --config ./paqvilo.config.yml --site portal --env dev</code></pre>
@@ -1454,7 +1441,6 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                   script that check, use the session path and page ID from the <a href="#agents">agent commands</a>.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Check source identification"
                     ><code>npx --no-install paqvilo lense agent coverage --session "&lt;discovery file&gt;" --page-id "&lt;id&gt;" --json</code></pre>
@@ -1510,7 +1496,6 @@ node examples/implicit-grant/run-local.mjs</code></pre>
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Offline Lense checks"
                 ><code>npx --no-install paqvilo lense doctor --config ./paqvilo.config.yml --all
@@ -1523,7 +1508,6 @@ npx --no-install paqvilo lense resources --config ./paqvilo.config.yml --site po
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Live verification in a browser"
                 ><code>npx --no-install paqvilo lense verify --config ./paqvilo.config.yml --site portal --env dev --strict</code></pre>
@@ -1560,7 +1544,7 @@ npx --no-install paqvilo lense resources --config ./paqvilo.config.yml --site po
                   Create <code>mirage.project.yml</code> beside a folder named <code>solution</code> that holds your
                   unpacked Solution. The administrator role in this example is for local tests only.
                   <div class="cmd file">
-                    <pre tabindex="0" role="group" aria-label="Dataverse project settings"><code>version: 2
+                    <pre role="group" aria-label="Dataverse project settings"><code>version: 2
 runtime: { kind: dataverse-api }
 simulation: { level: dry-run }
 solutions:
@@ -1580,7 +1564,6 @@ dataverse:
                   the organization and check its addresses.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Start and inspect the local organization"
                     ><code>npx --no-install paqvilo mirage start --project ./mirage.project.yml
@@ -1592,7 +1575,6 @@ npx --no-install paqvilo mirage status --project ./mirage.project.yml --json</co
                   <code>mirage start</code>. Request a token and call the API in the same shell.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Request a token and call WhoAmI in Bash"
                     ><code>ACCESS_TOKEN=$(curl -fsS "$ORIGIN/11111111-1111-1111-1111-111111111111/oauth2/v2.0/token" \
@@ -1648,11 +1630,7 @@ curl -fsS "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN
                   To try a project handler, add <code>pluginSteps</code> to your <a href="#data">data pack</a>. Keep the
                   existing fields in its default export and replace the step ID below.
                   <div class="cmd file">
-                    <pre
-                      tabindex="0"
-                      role="group"
-                      aria-label="Account name validation handler"
-                    ><code>const pluginSteps = {
+                    <pre role="group" aria-label="Account name validation handler"><code>const pluginSteps = {
   '&lt;step id&gt;': ({ target, reject }) => {
     if (Object.hasOwn(target, 'name') &amp;&amp; String(target.name ?? '').trim().length &lt; 3)
       reject('Account name must contain at least 3 characters.');
@@ -1701,7 +1679,7 @@ export default {
                 <li>
                   In your data pack's <code>pluginRuntimes</code> descriptor for the step, point at the Debug build.
                   <div class="cmd file">
-                    <pre tabindex="0" role="group" aria-label="CLR debugging settings"><code>{
+                    <pre role="group" aria-label="CLR debugging settings"><code>{
   // trust, root, typeName, SDK, context and serviceProfile fields stay as they are
   defaultMode: 'clr',
   assembly: 'bin/Debug/net462/Example.Plugins.dll',
@@ -1756,7 +1734,7 @@ export default {
                   <code>solution</code> folder. Enable <code>trustedExtensions</code> only for sources you trust. In a
                   catalogue, the corresponding setting is under <code>mirage.modelDriven</code>.
                   <div class="cmd file">
-                    <pre tabindex="0" role="group" aria-label="Model-driven project settings"><code>version: 2
+                    <pre role="group" aria-label="Model-driven project settings"><code>version: 2
 runtime: { kind: model-driven }
 modelDriven: { trustedExtensions: true }
 solutions:
@@ -1767,7 +1745,6 @@ solutions:
                   Start Mirage and open the app picker.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Run the model-driven app"
                     ><code>npx --no-install paqvilo mirage dev --project ./mirage.project.yml</code></pre>
@@ -1789,7 +1766,6 @@ solutions:
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Attach Lense to a local model-driven app"
                 ><code>npx --no-install paqvilo mirage start --project ./mirage.project.yml --port 8787
@@ -1830,7 +1806,7 @@ npx --no-install paqvilo lense model-driven dev --project ./mirage.project.yml -
                   List the app sources in the project file (an <code>.msapp</code> file or a folder with extracted
                   <code>Src/*.pa.yaml</code>). Canvas apps inside a Solution root are found automatically.
                   <div class="cmd file">
-                    <pre tabindex="0" role="group" aria-label="Canvas app source folder"><code>canvas:
+                    <pre role="group" aria-label="Canvas app source folder"><code>canvas:
   sources: [apps/my-canvas-app]</code></pre>
                   </div>
                 </li>
@@ -1874,11 +1850,7 @@ npx --no-install paqvilo lense model-driven dev --project ./mirage.project.yml -
                 <li>
                   Install <code>paqvilo</code> in the app project and select its Vite plug-in for local serving only:
                   <div class="cmd file">
-                    <pre
-                      tabindex="0"
-                      role="group"
-                      aria-label="Vite configuration"
-                    ><code>import { defineConfig } from 'vite';
+                    <pre role="group" aria-label="Vite configuration"><code>import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react'; // keep your framework plug-in
 import { powerApps } from '@microsoft/power-apps-vite/plugin';
 import { codeApps } from 'paqvilo/mirage/code-apps/vite';
@@ -1892,7 +1864,7 @@ export default defineConfig(({ command, mode }) => {
                 <li>
                   Register the app and its dev server in a project file:
                   <div class="cmd file">
-                    <pre tabindex="0" role="group" aria-label="Code app project settings"><code>version: 2
+                    <pre role="group" aria-label="Code app project settings"><code>version: 2
 runtime: { kind: dataverse-api }
 simulation: { level: dry-run }
 dataverse: { enabled: true }
@@ -1910,7 +1882,6 @@ codeApps:
                   Start Mirage and the configured Vite server.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Run the code app workbench"
                     ><code>npx --no-install paqvilo mirage dev --project ./mirage.project.yml</code></pre>
@@ -1962,7 +1933,6 @@ codeApps:
                   the designer:
                   <div class="cmd file">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Liquid component tag"
                     ><code>{% codecomponent name:vendor_Controls.RatingInput maxValue:5 %}</code></pre>
@@ -2043,7 +2013,6 @@ codeApps:
                   To inspect the latest activity from your terminal, run these commands from the project folder.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="Inspect and export traces"
                     ><code>npx --no-install paqvilo mirage trace list
@@ -2087,14 +2056,12 @@ npx --no-install paqvilo mirage trace export --format otlp</code></pre>
               </p>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Analyze a source folder"
                 ><code>npx --no-install paqvilo analyze --source ./sources</code></pre>
               </div>
               <div class="cmd">
                 <pre
-                  tabindex="0"
                   role="group"
                   aria-label="Analyze all sites in a catalogue"
                 ><code>npx --no-install paqvilo analyze --config ./paqvilo.config.yml --all --fail-on warning --json</code></pre>
@@ -2122,11 +2089,7 @@ npx --no-install paqvilo mirage trace export --format otlp</code></pre>
                   Save this as <code>portal.test.mjs</code>. Replace the page path and heading with values from your
                   export. A redirect or sign-in page should fail the test.
                   <div class="cmd file">
-                    <pre
-                      tabindex="0"
-                      role="group"
-                      aria-label="Portal test in Node.js"
-                    ><code>import assert from 'node:assert/strict';
+                    <pre role="group" aria-label="Portal test in Node.js"><code>import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectRuntime } from 'paqvilo/mirage/testing';
 
@@ -2176,7 +2139,6 @@ test('the home page renders for an anonymous visitor', async () => {
                   <code>pages</code>, then use the returned page ID for the snapshot and screenshot.
                   <div class="cmd">
                     <pre
-                      tabindex="0"
                       role="group"
                       aria-label="List sessions and inspect a page"
                     ><code>npx --no-install paqvilo lense agent sessions --json

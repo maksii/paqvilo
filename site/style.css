@@ -694,7 +694,7 @@ summary:focus-visible {
   background: none;
   border-radius: 0;
   padding: 0;
-  overflow-wrap: normal;
+  overflow-wrap: anywhere;
 }
 .version {
   font-size: 13px;
@@ -765,8 +765,10 @@ summary:focus-visible {
 }
 .table-wrap {
   max-width: 100%;
-  overflow-x: auto;
   margin: 22px 0 0;
+}
+.route-label {
+  display: none;
 }
 .matrix {
   border-collapse: collapse;
@@ -1066,16 +1068,12 @@ kbd {
   background: #112321;
   margin: 12px 0;
 }
-.cmd pre:focus-visible {
-  outline: 3px solid var(--green);
-  outline-offset: -4px;
-}
 .cmd pre {
   min-width: 0;
   flex: 1;
   margin: 0;
   padding: 14px 16px;
-  overflow-x: auto;
+  white-space: pre-wrap;
   font-size: 13.5px;
   line-height: 1.7;
   color: var(--green);
@@ -1585,6 +1583,15 @@ kbd {
   .matrix tbody th {
     font-size: 16px;
   }
+  .matrix td:last-child,
+  .matrix .mode {
+    white-space: normal;
+  }
+  .route-label {
+    display: block;
+    margin-top: 6px;
+    font-weight: 700;
+  }
   .cap-body,
   .split,
   .limits ul {
@@ -1623,6 +1630,16 @@ kbd {
   }
   .hero {
     padding-block: 36px 48px;
+  }
+  .cmd {
+    flex-direction: column;
+  }
+  .cmd pre {
+    width: 100%;
+  }
+  .cmd button {
+    margin: 0 12px 12px;
+    align-self: flex-end;
   }
   .tour-tabs button {
     padding: 12px 10px;
