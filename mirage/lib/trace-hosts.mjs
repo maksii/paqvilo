@@ -222,7 +222,7 @@ function bodyValue(body) {
 
 // The first `limit` bytes of the captured body: { body, truncated? }; JSON is parsed, other text is kept as text.
 function capturedBody(chunks, size, limit, type) {
-  const text = Buffer.concat(chunks).subarray(0, limit).toString('utf8');
+  const text = Buffer.concat(chunks, Math.min(size, limit)).toString('utf8');
   if (size > limit) return { body: text, truncated: true };
   if (JSON_TYPE.test(type))
     try {
@@ -255,9 +255,9 @@ const nativeBody = (response) => Reflect.get(Object.getPrototypeOf(response), 'b
 // The caller's body: a stream that pulls one chunk at a time from the response's own body (highWaterMark 0: only when the
 // caller asks), so chunks and backpressure pass unchanged. Its source's cancel is the one place a caller's cancel ends
 // the span: however the cancel is reached (cancel, a reader, a for await break, a pipe, a Node adapter's destroy),
-// onCancel runs first and then the cancel reaches the response's body. The first read locks that body, so text() and
-// clone() work until the caller reads through this stream.
-function callerBody(response, onCancel) {
+// the capture is cancelled first. The first read locks the response's body, so text() and clone() work until the
+// caller reads through this stream.
+function callerBody(response, capture) {
   let upstream = null;
   return new ReadableStream(
     {
@@ -268,7 +268,7 @@ function callerBody(response, onCancel) {
         else controller.enqueue(value);
       },
       async cancel(reason) {
-        onCancel();
+        capture.cancel?.();
         await (upstream ?? nativeBody(response)).cancel(reason);
       },
     },
@@ -287,39 +287,38 @@ function recordBody(traces, span, response, limit) {
   const reader = response.clone().body.getReader();
   const chunks = [];
   let size = 0;
-  let settled = false;
-  let released = Promise.resolve();
-  // The store cancels this capture when it closes; the capture unregisters itself when it ends.
-  const untrack = traces.track(cancelled);
-  // Resolves once the clone has been cancelled: a store's close waits for it.
+  // Detach the callback on finish so a retained Response doesn't retain the reader, span and chunks.
+  const capture = { cancel: cancelled };
+  const untrack = traces.track(() => {
+    cancelled();
+    // A real clone shares its source with the caller. Its cancel promise can wait for the caller indefinitely,
+    // even though the capture's own reader has already closed.
+    return reader.closed;
+  });
   function finish(read, status = null) {
-    if (settled) return released;
-    settled = true;
+    if (!capture.cancel) return;
+    capture.cancel = null;
     untrack();
-    released = reader.cancel().catch(() => {
+    reader.cancel().catch(() => {
       /* a clone that is already closed or errored has nothing to release */
     });
     finishBody(span, response, read, status);
-    return released;
   }
   function cancelled() {
-    return finish(capturedBody(chunks, size, limit, type), 'cancelled');
+    finish(capturedBody(chunks, size, limit, type), 'cancelled');
   }
-  // Both handlers return the clone's release, so it joins the read chain that pump() ends with a catch.
   function onRead({ done, value }) {
-    if (settled) return undefined;
-    if (!done) {
+    if (!capture.cancel) return;
+    if (!done && value.byteLength) {
       chunks.push(value);
       size += value.byteLength;
     }
-    if (done || size > limit) return finish(capturedBody(chunks, size, limit, type));
-    pump();
-    return undefined;
+    if (done || size > limit) finish(capturedBody(chunks, size, limit, type));
+    else pump();
   }
   function onFailure(error) {
-    return error?.name === 'AbortError'
-      ? cancelled()
-      : finish({ body: `[unreadable body: ${auditText(error?.message ?? error, 200)}]` });
+    if (error?.name === 'AbortError') cancelled();
+    else finish({ body: `[unreadable body: ${auditText(error?.message ?? error, 200)}]` });
   }
   // A recording failure never reaches the caller, and never escapes as an unhandled rejection.
   function pump() {
@@ -330,7 +329,7 @@ function recordBody(traces, span, response, limit) {
         /* the span keeps the output recorded before the failure */
       });
   }
-  Object.defineProperty(response, 'body', { value: callerBody(response, cancelled), configurable: true });
+  Object.defineProperty(response, 'body', { value: callerBody(response, capture), configurable: true });
   pump();
 }
 

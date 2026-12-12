@@ -15,6 +15,9 @@ which store indexes keep large writes linear. State file formats and persistence
 - **State restore.** The portal host restores the state file once and checks its identity before adopting it.
 - **Solution reuse.** A site-bound context keeps its Solution scan and schema inputs; a runtime checks file stamps,
   roots, layer order and locale before reusing them, and changed portal content invalidates the portal import.
+- **Render sources.** Startup prepares portal records for the default language and language-independent reads.
+  Rendering locates Solution sources for the components it uses. The first full source listing or page inspection
+  still resolves the complete inventory. Opening a source checks its current contents against the recorded revision.
 - **Source watching.** On Windows, watching uses one recursive OS notification per distinct root, filtered to the
   watched sources and debounced until files settle; each folder above a root is also watched (without subfolders) to
   notice a replaced root. Other platforms use chokidar. The `watcher` timing below names the backend. Keep source roots
@@ -94,7 +97,9 @@ The record store keeps primary-key, alternate-key and per-table revision indexes
 reads, multiple-record creates and upserts, cascades and security reads stay linear in row count; an index that cannot
 prove its answer falls back to a scan. Paging behaviour you can observe:
 
-- **Web API paging.** A page continuing from a cookie this runtime issued resumes after the previous page's last
+- **Web API paging.** For small first pages and keyset continuations over standard tables, Mirage scans the
+  candidates once for sorting. Ordered runs need one page of keys. Unsorted candidates are reduced to the best
+  page whenever the buffer exceeds two pages. A page continuing from a cookie this runtime issued resumes after the previous page's last
   `$orderby` tuple and primary key, so a deleted or filtered-out cursor row skips nothing and an inserted row does not
   repeat; `@odata.nextLink` keeps its shape. Secured columns never travel in the cookie: such pages, orders over
   navigation paths, multi-select choices, untyped columns, polymorphic lookups and lookups whose target is gone resume
@@ -104,6 +109,8 @@ prove its answer falls back to a scan. Paging behaviour you can observe:
   on lookup, choice, state and status columns sort by label, which the cookie does not carry, and a join can return the
   cursor's primary key on several rows: those pages resume at their offset, so a cursor row deleted between pages shifts
   the next page by one.
+- **FetchXML joins.** When root ordering determines the result, a final unfiltered leaf join can stop materializing
+  rows once the page and required counts are covered. The join limit still accounts for the full matching group.
 - **Computed columns** (calculated and formula) evaluate lazily once per row per query.
 
 Known cost: a table is an ordered array, so deleting k rows from a table of n rows moves up to k·n references (one

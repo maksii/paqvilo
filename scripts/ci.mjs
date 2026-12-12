@@ -1,11 +1,12 @@
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { availableParallelism, tmpdir, totalmem } from 'node:os';
+import { availableParallelism, freemem, tmpdir, totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import { parseOptions } from '../lense/cli-options.mjs';
 import {
   classificationBase,
@@ -709,7 +710,11 @@ export function validationSteps(
   { unit = true, browser = true, changed = [], repeat = 0, env = process.env, base = 'origin/main' } = {},
   platform = process.platform,
 ) {
-  const npmRun = (script) => [npmCliPath(), 'run', script];
+  let cli;
+  const npmRun = (script) => {
+    cli ??= npmCliPath();
+    return [cli, 'run', script];
+  };
   const coverage = env.GITHUB_ACTIONS !== 'true';
   const verify = (suite, kind, channel = 'chromium') => ({
     args: ['scripts/ci.mjs', 'verify', '--suite', suite, `--${kind}`, '--prepared'],
@@ -745,15 +750,16 @@ function appendSuiteSteps(steps, suite, { unit, channels, changed, repeat, verif
     steps.push({
       label: `${suite} unit`,
       commands: [
-        verify(suite, 'unit'),
+        ...(verify ? [verify(suite, 'unit')] : []),
         ...changedTests(changed, repeat, suite).map((command) => (coverage ? { ...command, coverage } : command)),
       ],
     });
   for (const channel of channels)
     steps.push({
       label: channel === 'chromium' ? `${suite} browser` : `${suite} browser ${channel}`,
+      fileConcurrency: 2,
       commands: [
-        verify(suite, 'browser', channel),
+        ...(verify ? [verify(suite, 'browser', channel)] : []),
         ...(channel === 'chromium' ? changedTests(changed, repeat, suite, true) : []),
       ],
     });
@@ -859,6 +865,16 @@ export function validationJobs(env = process.env, configured = gitConfig('paqvil
   return Math.max(1, Math.min(Math.floor(cpus / 4), Math.floor(memory / 2 ** 32)));
 }
 
+// Unit lanes run four files at once. Browser lanes run two, so their four-CPU share can serve
+// two isolated flows per file. Only add that second slot with at least 8 GiB free per concurrent lane.
+export function fixtureSlots(step, jobs, cpus, freeBytes, inherited) {
+  const lanes = step.exclusive ? 1 : jobs;
+  const normal = Math.max(1, Math.floor(cpus / lanes / 4));
+  const pair = step.fileConcurrency === 2 && cpus / lanes >= 4 && freeBytes / lanes >= 8 * 2 ** 30;
+  const slots = pair ? Math.max(normal, 2) : normal;
+  return inherited === undefined ? slots : Math.min(slots, Number(inherited));
+}
+
 /**
  * Runs every step, at most `jobs` at a time, so one pass reports every failure. With one job the output streams as
  * before; otherwise each step writes its own log, and a failed step's log tail is printed when it ends.
@@ -901,11 +917,7 @@ export async function runSteps(
     const start = performance.now();
     const log = path.join(logs, step.label.replace(/[^\w.-]+/g, '-') + '.log');
     const { output, logError } = openStepLog(parallel, log);
-    // A suite already runs four test files concurrently. Divide the process pool
-    // by outer lanes too, rather than letting every file claim the whole machine.
-    const slots = Math.max(1, Math.floor(cpus / (step.exclusive ? 1 : jobs) / 4));
-    const inherited = process.env.PAQ_TEST_PROCESS_SLOTS;
-    const budget = inherited === undefined ? slots : Math.min(slots, Number(inherited));
+    const budget = fixtureSlots(step, jobs, cpus, freemem(), process.env.PAQ_TEST_PROCESS_SLOTS);
     const boundedStep = {
       ...step,
       env: { PAQ_TEST_PROCESS_SLOTS: String(budget), ...step.env },
@@ -1398,13 +1410,33 @@ async function verificationIdentity(allowStaged = false) {
   };
 }
 
-export function matchingVerification(receipt, identity, scope) {
+function policyUnitFiles() {
+  const { files, flags } = packageTests('', 'test');
+  if (!flags.every((flag) => /^--test-(?:concurrency|timeout)=\d+$/.test(flag))) return [];
+  return files.map((file) => file.replaceAll('\\', '/'));
+}
+
+function coversPolicyTests(pass, files = policyUnitFiles()) {
+  return pass.lense && validationPolicyTests.length > 0 && validationPolicyTests.every((file) => files.includes(file));
+}
+
+export function matchingVerification(receipt, identity, scope, unitFiles) {
+  // An explicit scoped pass also ran local CodeQL. Only the push may accept that extra work.
+  const pass = { ...receipt?.scope };
+  if (scope.localCodeql === false && pass.localCodeql === true) {
+    pass.localCodeql = false;
+    if (scope.policyTests && pass.policyOnly && coversPolicyTests(pass, unitFiles)) selectPolicyTests(pass);
+  }
+  // Once pushed, the same tree may have no remaining tests to repeat.
+  if (scope.changedDigest === null && pass.changedDigest) pass.changedDigest = null;
   return Boolean(
     !scope.full &&
     identity &&
     receipt?.identity &&
     Object.entries(identity).every(([name, value]) => receipt.identity[name] === value) &&
-    (receipt.full || JSON.stringify(receipt.scope) === JSON.stringify(scope)),
+    (receipt.full
+      ? !scope.policyTests || coversPolicyTests(pass, unitFiles)
+      : receipt.scope && isDeepStrictEqual(pass, scope)),
   );
 }
 
@@ -1521,43 +1553,67 @@ function parseRunArgs(args) {
   }).values;
 }
 
-function selectVerificationScope(suite, full, values) {
-  let scope;
-  let changed = [];
+function selectPolicyTests(scope) {
+  scope.lense = scope.mirage = scope.examples = scope.smoke = scope.sdk = false;
+  scope.policyTests = true;
+}
+
+export function selectVerificationScope(suite, full, values, revisionRoot = root) {
   if (suite) {
     if (!['lense', 'mirage', 'examples'].includes(suite)) throw new Error(`Unknown CI suite: ${suite}`);
-    scope = { [suite]: true };
-  } else if (full) scope = classifyChanges([], { full: true });
-  else {
-    const base = values.base ?? 'origin/main';
-    const diff = spawnSync(
-      'git', // NOSONAR: fixed tool name resolved through PATH by developer tooling
-      ['--no-optional-locks', 'diff', '--name-only', '--no-renames', '-z', `${base}...HEAD`, '--'],
-      {
-        cwd: root,
-        encoding: 'utf8',
-        windowsHide: true,
-      },
-    );
-    if (diff.status !== 0) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
-    if (checkedGitStatus(root))
-      throw new Error('Scoped pre-push validation requires a clean checkout; commit changes or use --full.');
-    scope = classifyChanges(diff.stdout.split('\0').filter(Boolean), {
-      base: classificationBase(root, base, 'HEAD'),
-      head: 'HEAD',
-    });
-    changed = unpushedFiles();
+    return { scope: { [suite]: true }, changed: [] };
   }
+  const base = values.base ?? 'origin/main';
+  const comparisonBase = classificationBase(revisionRoot, base, 'HEAD');
+  if (full) {
+    const scope = classifyChanges([], { full: true });
+    // Test kinds compare committed HEAD. A fully staged pass must recheck the range after commit.
+    if (!checkedGitStatus(revisionRoot)) scope.comparisonBase = comparisonBase;
+    return { scope, changed: [] };
+  }
+  if (!comparisonBase) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
+  const diff = spawnSync(
+    'git', // NOSONAR: fixed tool name resolved through PATH by developer tooling
+    ['--no-optional-locks', 'diff', '--name-only', '--no-renames', '-z', comparisonBase, 'HEAD', '--'],
+    {
+      cwd: revisionRoot,
+      encoding: 'utf8',
+      windowsHide: true,
+    },
+  );
+  if (diff.status !== 0) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
+  if (checkedGitStatus(revisionRoot))
+    throw new Error('Scoped pre-push validation requires a clean checkout; commit changes or use --full.');
+  const scope = classifyChanges(diff.stdout.split('\0').filter(Boolean), {
+    revisionRoot,
+    base: comparisonBase,
+    head: 'HEAD',
+  });
   // Hosted Security owns the three-language scan on every PR. Keep the explicit local equivalent.
-  if (values['pre-push'] && !full) {
+  if (values['pre-push']) {
     scope.localCodeql = false;
-    if (scope.policyOnly) {
-      // Local contract tests cover policy changes; hosted CI still exercises each applicable lane.
-      scope.lense = scope.mirage = scope.examples = scope.smoke = scope.sdk = false;
-      scope.policyTests = true;
-    }
+    // Local contract tests cover policy changes; hosted CI still exercises each applicable lane.
+    if (scope.policyOnly) selectPolicyTests(scope);
   }
+  const changed = scope.lense || scope.mirage ? unpushedFiles(revisionRoot) : [];
+  scope.comparisonBase = comparisonBase;
+  scope.repeat = validationRepeat();
+  scope.changedDigest = repeatDigest(scope, changed);
   return { scope, changed };
+}
+
+// A full receipt covers the suite commands. Rebuild just the changed-test commands with the same flags and coverage.
+function repeatSteps(suites, changed, repeat) {
+  const steps = [];
+  for (const suite of ['mirage', 'lense'].filter((name) => suites.includes(name)))
+    appendSuiteSteps(steps, suite, { unit: true, channels: ['chromium'], changed, repeat, coverage: true });
+  return steps.filter((step) => step.commands.length);
+}
+
+function repeatDigest(scope, changed) {
+  if (!scope.repeat || !changed.length) return null;
+  const steps = repeatSteps(suitesForScope(scope), changed, 1);
+  return steps.length ? createHash('sha256').update(JSON.stringify(steps)).digest('hex') : null;
 }
 
 function runOnlineChecks() {
@@ -1567,9 +1623,8 @@ function runOnlineChecks() {
   npm(['audit', 'signatures', '--prefix', 'examples/implicit-grant/functions']);
 }
 
-function canReuseVerification({ suite, full, unit, browser, ready, fixturesReady, receipt, identity, scope }) {
+function canReuseVerification({ full, unit, browser, ready, fixturesReady, receipt, identity, scope }) {
   return (
-    !suite &&
     !full &&
     process.env.GITHUB_ACTIONS !== 'true' &&
     unit &&
@@ -1580,10 +1635,33 @@ function canReuseVerification({ suite, full, unit, browser, ready, fixturesReady
   );
 }
 
+async function recheckReceipt(receipt, scope, suites, changed) {
+  if (!matchingVerification(receipt, await verificationIdentity(), scope))
+    throw new Error('Source, toolchain or fixtures changed during dependency audits; rerun validation.');
+  if (!receipt.full) return;
+  const needsRange = receipt.scope?.comparisonBase !== scope.comparisonBase;
+  const needsRepeats =
+    scope.changedDigest && (receipt.repeated !== scope.changedDigest || receipt.repeat !== scope.repeat);
+  if (!needsRange && !needsRepeats) return;
+  // A full run covers every suite, but these checks depend on the PR range.
+  if (needsRange) {
+    execute(process.execPath, ['scripts/check-test-tags.mjs', '--base', scope.comparisonBase]);
+    if (scope.sonar) execute(process.execPath, ['scripts/sonar-rules.mjs', '--base', scope.comparisonBase]);
+  }
+  if (needsRepeats) {
+    prepareLocalEnvironment(suites, { unit: true, browser: true });
+    await runSteps(repeatSteps(suites, changed, scope.repeat), validationJobs());
+    receipt.repeated = scope.changedDigest;
+    receipt.repeat = scope.repeat;
+  }
+  if (!matchingVerification(receipt, await verificationIdentity(), scope))
+    throw new Error('Source, toolchain or fixtures changed during range checks; rerun validation.');
+}
+
 async function verificationPreflight({
   scope,
   suites,
-  suite,
+  changed,
   full,
   unit,
   browser,
@@ -1598,15 +1676,13 @@ async function verificationPreflight({
     unit,
     browser,
     shard,
-    quality: !suite,
   });
-  if (!suite && scope.dependencies && ready && fixturesReady) {
+  if (scope.dependencies && ready && fixturesReady) {
     runOnlineChecks();
     securityChecked = true;
   }
-  if (canReuseVerification({ suite, full, unit, browser, ready, fixturesReady, receipt, identity, scope })) {
-    if (!matchingVerification(receipt, await verificationIdentity(Boolean(full)), scope))
-      throw new Error('Source, toolchain or fixtures changed during dependency audits; rerun validation.');
+  if (canReuseVerification({ full, unit, browser, ready, fixturesReady, receipt, identity, scope })) {
+    await recheckReceipt(receipt, scope, suites, changed);
     saveVerificationReceipt(receiptFile, receipt);
     const kind = receipt.full ? 'full' : 'scoped';
     const audits = securityChecked ? ' after refreshing dependency audits/signatures' : '';
@@ -1618,7 +1694,7 @@ async function verificationPreflight({
   return { reused: false, securityChecked };
 }
 
-function prepareVerification({ values, suites, scope, suite, browser, unit, shard }) {
+function prepareVerification({ values, suites, scope, browser, unit, shard }) {
   if (values.prepared || !(suites.length || scope.quality)) return { shouldPrepare: false };
   let lane;
   if (suites.length === 0) lane = 'quality';
@@ -1629,19 +1705,14 @@ function prepareVerification({ values, suites, scope, suite, browser, unit, shar
     result: prepareLane(lane, {
       browser: Boolean((suites.length && browser) || scope.smoke),
       unit,
-      quality: !suite && Boolean(scope.quality),
+      quality: Boolean(scope.quality),
       shard,
-      sdk: !suite && fullSdkGate(scope),
+      sdk: fullSdkGate(scope),
     }),
   };
 }
 
-function runVerificationLanes({ suite, suites, scope, changed, unit, browser, shard, securityChecked, base }) {
-  if (suite) {
-    verifyLane(suite, { unit, browser, shard });
-    return null;
-  }
-  if (scope.dependencies && !securityChecked) runOnlineChecks();
+function prepareLocalEnvironment(suites, { unit, browser, shard }) {
   // Repeated changed tests run outside their lane process, so this process carries the lane fixture settings.
   for (const selected of suites) requireFixtures(selected, { unit, browser, shard });
   const temporary = runnerTemporaryDirectory();
@@ -1649,18 +1720,29 @@ function runVerificationLanes({ suite, suites, scope, changed, unit, browser, sh
     process.env.TEMP = process.env.TMP = temporary; // NOSONAR: process temp directory override for tooling
     console.log(`[ci] Temporary files use ${temporary}, as hosted Windows runners use an 8.3 TEMP alias.`);
   }
+}
+
+function runVerificationLanes({ suites, scope, changed, unit, browser, shard, securityChecked, base }) {
+  if (scope.dependencies && !securityChecked) runOnlineChecks();
+  prepareLocalEnvironment(suites, { unit, browser, shard });
   if (scope.smoke) assertOwnedCiState(root, 'npm-cache-smoke');
   return runSteps(
-    validationSteps(scope, suites, { unit, browser, changed, repeat: validationRepeat(), base }),
+    validationSteps(scope, suites, {
+      unit,
+      browser,
+      changed,
+      repeat: scope.repeat ?? validationRepeat(),
+      base: scope.comparisonBase ?? base,
+    }),
     validationJobs(),
   );
 }
 
-async function completeVerification({ suite, unit, browser, full, scope, baselineIdentity, receiptFile }) {
+async function completeVerification({ unit, browser, full, scope, baselineIdentity, receiptFile }) {
   const completedIdentity = await verificationIdentity(Boolean(full));
-  if (!suite && JSON.stringify(baselineIdentity) !== JSON.stringify(completedIdentity))
+  if (JSON.stringify(baselineIdentity) !== JSON.stringify(completedIdentity))
     throw new Error('Source, toolchain or fixtures changed during validation; review the tree and rerun.');
-  if (!suite && unit && browser && baselineIdentity && completedIdentity) {
+  if (unit && browser && baselineIdentity && completedIdentity && process.env.GITHUB_ACTIONS !== 'true') {
     saveVerificationReceipt(receiptFile, {
       identity: completedIdentity,
       scope,
@@ -1675,16 +1757,25 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
   console.log(
     `CI selection: ${JSON.stringify({ ...scope, suites, node: process.version, platform: process.platform, availableParallelism: availableParallelism(), totalMemoryMiB: Math.floor(totalmem() / 1024 / 1024) })}`,
   );
+  // A single lane can neither reuse nor issue a receipt. It still acquires the lease, revokes
+  // previous evidence, prepares unless requested otherwise and checks its fixtures in verifyLane.
+  if (suite) {
+    ciBrowser();
+    if (!values.prepared) await prepareLane(suite, { browser, unit, shard: values.shard });
+    verifyLane(suite, { unit, browser, shard: values.shard });
+    console.log('Selected CI validation completed without errors.');
+    return;
+  }
   const startingTree = validationTree({ allowStaged: Boolean(full) });
-  if (!suite && !startingTree)
+  if (!startingTree)
     throw new Error(
       'Validation requires worktree files to match the index and no untracked files; stage the full tree for --full, or commit before scoped validation.',
     );
-  const identity = await verificationIdentity(Boolean(full));
+  const identity = receipt && !full && process.env.GITHUB_ACTIONS !== 'true' ? await verificationIdentity() : null;
   const preflight = await verificationPreflight({
     scope,
     suites,
-    suite,
+    changed,
     full,
     unit,
     browser,
@@ -1694,13 +1785,12 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
     receiptFile,
   });
   if (preflight.reused) return;
-  const preparation = prepareVerification({ values, suites, scope, suite, browser, unit, shard: values.shard });
+  const preparation = prepareVerification({ values, suites, scope, browser, unit, shard: values.shard });
   if (preparation.shouldPrepare) await preparation.result;
   const baselineIdentity = await verificationIdentity(Boolean(full));
-  if (!suite && baselineIdentity?.tree !== startingTree)
+  if (baselineIdentity?.tree !== startingTree)
     throw new Error('Source or toolchain changed during preparation; review the staged tree and rerun validation.');
-  const laneRun = runVerificationLanes({
-    suite,
+  await runVerificationLanes({
     suites,
     scope,
     changed,
@@ -1710,8 +1800,7 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
     securityChecked: preflight.securityChecked,
     base: values.base,
   });
-  if (laneRun) await laneRun; // NOSONAR: optional pending promise, awaited only when set
-  await completeVerification({ suite, unit, browser, full, scope, baselineIdentity, receiptFile });
+  await completeVerification({ unit, browser, full, scope, baselineIdentity, receiptFile });
 }
 
 async function runMain() {

@@ -943,7 +943,7 @@ function renderedSources(spans, index, fallback) {
     components = [];
   for (const span of spans) {
     const refId = span.attributes?.sourceRefId;
-    const source = refId ? (index.sources.get(refId) ?? fallback.sources.get(refId)) : null;
+    const source = refId ? (index.renderSources.get(refId) ?? fallback.renderSources.get(refId)) : null;
     if (source) sources.push(source);
     else if (span.kind === 'render-template')
       slots.push({ name: span.name, origin: span.attributes?.sourceOrigin ?? 'built-in' });
@@ -2094,6 +2094,8 @@ export async function createSimulator(options) {
             failures.push(cause);
           }
         };
+      // A held flow response is itself an active request. Leave committed work and durable runs to the normal drain.
+      await attempt(() => organization?.api?.flowRuns?.closeResponses());
       await attempt(() => personaRuntimes.close());
       await attempt(() => watcher?.close());
       await reloadPromise?.catch(() => {});
@@ -2989,6 +2991,11 @@ export async function createSimulator(options) {
       });
       return powerPagesFlowAnswer({ answer, runId, responds });
     } catch (cause) {
+      if (closing && cause?.code === 'FlowResponseHostClosed')
+        return {
+          status: 503,
+          error: { ErrorCode: 'SIMULATOR_CLOSING', Message: 'The local runtime is shutting down.' },
+        };
       return powerPagesFlowAnswer({ error: cause, runId, responds });
     }
   };
@@ -6749,7 +6756,7 @@ export async function createSimulator(options) {
       contentPlatform: signInPartTags({ portal, index, providers: externalSignIn?.signInProviders() ?? [] }),
       resourcePlatform: shellTags(portal, index, null),
       copySourceRefId,
-      copySource: copySourceRefId ? (index.sources.get(copySourceRefId) ?? null) : null,
+      copySource: copySourceRefId ? (index.renderSources.get(copySourceRefId) ?? null) : null,
     });
     return { html: applyMarkupEdits(html, edits), edits };
   };
@@ -9341,9 +9348,8 @@ export async function createSimulator(options) {
       const responseHeaders = scriptDebugging ? { vary: 'Accept-Encoding, Service-Worker' } : {};
       if (req.method === 'GET' && kind === 'script' && !jsonPayload) {
         const index = renderer.sourceIndex();
-        const source = [...index.sources.values()].find(
-          (source) => source.rawBytes && source.recordId === String(asset.id).replace(/[{}]/g, '').toLowerCase(),
-        );
+        const recordId = String(asset.id).replace(/[{}]/g, '').toLowerCase();
+        const source = index.renderSources.values().find((item) => item.rawBytes && item.recordId === recordId);
         if (source && source.contentRevision === createHash('sha256').update(originalBody).digest('hex')) {
           const proofId = randomUUID();
           const { text: _text, file: _file, sourceDir: _root, ...sourceRef } = source; // NOSONAR: binding is excluded from the rest object or is a placeholder

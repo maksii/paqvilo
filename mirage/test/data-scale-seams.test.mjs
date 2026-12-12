@@ -338,6 +338,80 @@ test('key-set paging resumes after the named row and does not repeat a row inser
   );
 });
 
+test('paged reads resolve each order path once per page and match full ordering across ties', () => {
+  const s = store(
+    Array.from({ length: 257 }, (_, i) => ({
+      x_itemid: gid(256 - i),
+      x_name: i % 5 === 0 ? null : 'n' + (i % 3),
+      x_rank: i % 7,
+    })),
+  );
+  const query = { $orderby: 'x_rank desc,x_name', $top: 21 };
+  const sorted = s.query('x_item', query, ADMIN, { offset: 0, pageSize: 257 }).value;
+  const resolve = s.pathDefinition.bind(s);
+  let resolutions = 0;
+  s.pathDefinition = (...args) => {
+    resolutions++;
+    return resolve(...args);
+  };
+  const first = s.query('x_item', query, ADMIN, { offset: 0, pageSize: 13 });
+  const next = s.query('x_item', query, ADMIN, {
+    offset: 13,
+    pageSize: 13,
+    after: first.value.at(-1).x_itemid,
+  });
+  assert.deepEqual([...first.value, ...next.value], sorted);
+  assert.equal(next.paging.moreRecords, false);
+  assert.equal(next.paging.totalCount, 257);
+  assert.ok(resolutions > 0 && resolutions <= 4, `two columns over two requests took ${resolutions} resolutions`);
+});
+
+test('ordered pages in either direction need only a linear pass, even when a page covers nearly half the table', (t) => {
+  const rows = Array.from({ length: 1001 }, (_, i) => ({
+    x_itemid: gid(i),
+    x_name: 'Account ' + String(i).padStart(6, '0'),
+  }));
+  const data = store(rows);
+  const original = Object.getOwnPropertyDescriptor(Intl.Collator.prototype, 'compare').get;
+  let comparisons = 0;
+  t.mock.getter(Intl.Collator.prototype, 'compare', function () {
+    const compare = original.call(this);
+    return (a, b) => {
+      comparisons++;
+      return compare(a, b);
+    };
+  });
+  for (const direction of ['desc', 'asc']) {
+    const ordered = direction === 'asc' ? rows : rows.toReversed();
+    for (const pageSize of [50, 500]) {
+      comparisons = 0;
+      const page = data.query('x_item', { $orderby: 'x_name ' + direction }, ADMIN, { offset: 0, pageSize });
+      assert.deepEqual(
+        page.value.map((row) => row.x_itemid),
+        ordered.slice(0, pageSize).map((row) => row.x_itemid),
+      );
+      assert.ok(comparisons > 0 && comparisons <= rows.length, direction + ' incurred ' + comparisons + ' comparisons');
+    }
+  }
+});
+
+test('a page stays in full sort order after a long reversed run, ties, and several batches of unsorted input', () => {
+  const data = store(
+    Array.from({ length: 307 }, (_, i) => ({
+      x_itemid: gid(i),
+      x_name: String(i < 162 ? i : (i * 137) % 47).padStart(3, '0'),
+    })),
+  );
+  for (const direction of ['desc', 'asc']) {
+    const query = { $orderby: 'x_name ' + direction };
+    const all = data.query('x_item', query, ADMIN, { offset: 0, pageSize: 307 }).value;
+    const page = data.query('x_item', query, ADMIN, { offset: 0, pageSize: 13 });
+    assert.deepEqual(page.value, all.slice(0, 13));
+    const next = data.query('x_item', query, ADMIN, { offset: 13, after: page.value.at(-1).x_itemid, pageSize: 13 });
+    assert.deepEqual(next.value, all.slice(13, 26));
+  }
+});
+
 test('keysetPage selects the smallest rows after the cursor in sortRows order', () => {
   const rows = [5, 3, 9, 1, 7, 3].map((rank, i) => ({ id: gid(i), rank }));
   const options = {
@@ -354,7 +428,9 @@ test('keysetPage selects the smallest rows after the cursor in sortRows order', 
     page.rows.map((row) => row.id),
     [gid(5), gid(0)],
   );
-  assert.equal(keysetPage(rows, specs, options, gid(77), 2), null);
+  const work = { rowsVisited: 0 };
+  assert.equal(keysetPage(rows, specs, { ...options, work }, gid(77), 2), null);
+  assert.equal(work.rowsVisited, rows.length, 'a missing cursor still scans the row IDs');
 });
 
 test('a failed SDK call inside a pipeline undoes its rows through a savepoint and keeps held references', async () => {

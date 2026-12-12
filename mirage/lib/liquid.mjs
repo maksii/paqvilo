@@ -2096,7 +2096,7 @@ export function createPortalRenderer(
       span.sourceSpan?.start !== 0
     )
       return null;
-    const ref = sourceIndex(context.environments[0]?.get('__language')?.id).sources.get(span.sourceRefId);
+    const ref = sourceIndex(context.environments[0]?.get('__language')?.id).renderSources.get(span.sourceRefId);
     return ref && !ref.ambiguous && !ref.offsetMap && ref.text === source ? ref : null;
   }
   const filterHost = {
