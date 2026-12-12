@@ -1558,20 +1558,34 @@ function selectPolicyTests(scope) {
   scope.policyTests = true;
 }
 
+function verificationBase(revisionRoot, base, full) {
+  const comparisonBase = classificationBase(revisionRoot, base, 'HEAD');
+  // Full local runs still need a range for test kinds and Sonar. Check before preparation and CodeQL.
+  if (!comparisonBase && (!full || process.env.GITHUB_ACTIONS !== 'true')) {
+    const hint =
+      base === 'origin/main'
+        ? ' If origin has main, run git fetch origin refs/heads/main:refs/remotes/origin/main.'
+        : '';
+    throw new Error(
+      `Cannot compare ${base} with HEAD.${hint} Ensure shared history or supply an existing --base for manual validation.`,
+    );
+  }
+  return comparisonBase;
+}
+
 export function selectVerificationScope(suite, full, values, revisionRoot = root) {
   if (suite) {
     if (!['lense', 'mirage', 'examples'].includes(suite)) throw new Error(`Unknown CI suite: ${suite}`);
     return { scope: { [suite]: true }, changed: [] };
   }
   const base = values.base ?? 'origin/main';
-  const comparisonBase = classificationBase(revisionRoot, base, 'HEAD');
+  const comparisonBase = verificationBase(revisionRoot, base, full);
   if (full) {
     const scope = classifyChanges([], { full: true });
     // Test kinds compare committed HEAD. A fully staged pass must recheck the range after commit.
     if (!checkedGitStatus(revisionRoot)) scope.comparisonBase = comparisonBase;
     return { scope, changed: [] };
   }
-  if (!comparisonBase) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
   const diff = spawnSync(
     'git', // NOSONAR: fixed tool name resolved through PATH by developer tooling
     ['--no-optional-locks', 'diff', '--name-only', '--no-renames', '-z', comparisonBase, 'HEAD', '--'],
@@ -1581,7 +1595,7 @@ export function selectVerificationScope(suite, full, values, revisionRoot = root
       windowsHide: true,
     },
   );
-  if (diff.status !== 0) throw new Error(`Cannot compare ${base}; use --full or supply an existing --base.`);
+  if (diff.status !== 0) throw new Error(`Cannot compare ${base} with HEAD. Check git diff ${comparisonBase} HEAD.`);
   if (checkedGitStatus(revisionRoot))
     throw new Error('Scoped pre-push validation requires a clean checkout; commit changes or use --full.');
   const scope = classifyChanges(diff.stdout.split('\0').filter(Boolean), {
