@@ -277,6 +277,11 @@ function fitInfoPopover(info) {
   if (pop.classList.contains('is-scrollable')) pop.tabIndex = 0;
   else pop.removeAttribute('tabindex');
 }
+// Browsers can leave a partly visible sort or help button clipped at the edge of a scrolling table.
+document.addEventListener('focusin', (event) => {
+  if (event.target.matches('table[data-table^="portal-"] th button:focus-visible'))
+    event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+});
 for (const type of ['mouseover', 'focusin'])
   document.addEventListener(type, (event) => {
     const info = event.target.closest?.('.ui-info');
@@ -704,7 +709,8 @@ function sliceRows(key, items, options) {
   const settings = browserFor(key),
     result = kit.pageItems(items, settings, options);
   settings.page = result.page;
-  return { ...result, settings };
+  // Keep spaces between words when the search input is redrawn after each key.
+  return { ...result, search: settings.search ?? result.search, settings };
 }
 /** The search box above a hand-built table: shown once the table has more than one page or a search. */
 function tableBar(key, total, pages, { search = true } = {}) {
@@ -3030,6 +3036,76 @@ function portal(overridesOnly = false) {
     accessRulesPanel()
   );
 }
+function portalValueText(value) {
+  return typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
+}
+
+function portalSourceValue(row) {
+  if (row.sourceValue == null) return 'Not in source';
+  return portalValueText(row.sourceValue);
+}
+
+function portalBlank(text) {
+  if (text.trim()) return '';
+  return text ? 'Whitespace only' : 'Empty string';
+}
+
+function portalValueNote(text, absent) {
+  const status = absent || portalBlank(text);
+  return status ? '<span class="ui-sr-only">Value status </span>' + badge(status) : '';
+}
+
+// Limit only the list preview. Cutting escaped markup can split an entity, and UTF-16 can split an emoji.
+function portalPreview(text, limit, absent) {
+  const note = portalValueNote(text, absent);
+  if (note) return note;
+  if (text.length <= limit) return escape(text);
+  const end = /[\uD800-\uDBFF]/.test(text[limit - 1]) ? limit - 1 : limit;
+  return escape(text.slice(0, end)) + '…';
+}
+
+function portalActionSelector(button) {
+  if (!button?.closest('.portal-actions')) return null;
+  return ['[data-portal-read]', '[data-edit]', '[data-portal-toggle]', '[data-delete]'].find((selector) =>
+    button.matches(selector),
+  );
+}
+
+function showPortalValue(element, value, absent) {
+  const text = absent ? '' : portalValueText(value);
+  const note = portalValueNote(text, absent);
+  if (note) element.insertAdjacentHTML('beforebegin', note);
+  if (text) element.textContent = text;
+  else element.remove();
+}
+
+function viewPortalValues(row, opener) {
+  const revision = routeRevision;
+  const rowId = opener.closest('tr').id;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'portal-values';
+  dialog.setAttribute('aria-labelledby', 'portal-value-title');
+  dialog.innerHTML = `<form method="dialog" class="dialog-heading"><h2 id="portal-value-title"></h2><button class="button">Close</button></form>
+    <h3 id="effective-value">Effective value</h3><pre class="json-view" tabindex="0" role="region" aria-labelledby="effective-value"></pre>
+    <h3 id="source-value">Source value</h3><pre class="json-view" tabindex="0" role="region" aria-labelledby="source-value"></pre>`;
+  dialog.querySelector('h2').textContent = row.name;
+  const [effective, source] = dialog.querySelectorAll('pre');
+  showPortalValue(effective, row.value, row.deleted && 'Removed locally');
+  showPortalValue(source, row.sourceValue, row.sourceValue == null && 'Not in source');
+  // Loading access rules redraws #content. Keep the dialog and restore focus to the new copy of its opener.
+  dialog.addEventListener(
+    'close',
+    () => {
+      dialog.remove();
+      if (!opener.isConnected && routeRevision === revision)
+        document.getElementById(rowId)?.querySelector('[data-portal-read]')?.focus();
+    },
+    { once: true },
+  );
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function portalValuePanels(overridesOnly) {
   return [
     ['portal-settings', 'Site settings', 'portalSettings'],
@@ -3040,7 +3116,7 @@ function portalValuePanels(overridesOnly) {
       const rows = config()[key] ?? [];
       const displayValue = (row) => {
         if (row.deleted) return 'Removed locally';
-        if (kind !== 'portal-roles') return String(row.value ?? '').slice(0, 160);
+        if (kind !== 'portal-roles') return String(row.value ?? '');
         return (
           [
             row.value?.authenticatedUsersRole && 'Signed-in contacts',
@@ -3054,15 +3130,26 @@ function portalValuePanels(overridesOnly) {
       if (title === 'Site settings') addNoun = 'setting';
       else if (title === 'Web roles') addNoun = 'role';
       const panelKey = `${overridesOnly ? 'overrides' : 'portal'}.${kind.slice(7)}`;
+      const origin = (row) => (row.overridden ? 'Local override' : 'Exported source');
       return `<section class="panel section-gap" data-panel="${kind.slice(7)}"><div class="panel-heading"><h2>${title}</h2><button class="button" data-add="${kind}">Add ${addNoun}</button></div>${panelHelp(panelKey, title.toLowerCase())}${pagedTable(
         kind,
         rows,
         {
           caption: title,
+          searchLabel: title.toLowerCase(),
+          text: (row) => {
+            const value = displayValue(row);
+            const source = portalSourceValue(row);
+            return [JSON.stringify(row), origin(row), portalBlank(value) || value, portalBlank(source) || source].join(
+              ' ',
+            );
+          },
           rowAttrs: (row) => ({ id: `portal-value-${kind}-${row.id}`, 'data-operation-scope': true }),
           columns: [
-            { label: 'Name', sortKey: 'name', render: (row) => escape(row.name) },
+            { label: 'Name', sortKey: 'name', className: 'portal-name', render: (row) => escape(row.name) },
             {
+              className: 'portal-preview',
+              compactLabel: true,
               label: kind === 'portal-roles' ? 'Membership' : 'Effective value',
               info:
                 kind === 'portal-roles'
@@ -3070,31 +3157,28 @@ function portalValuePanels(overridesOnly) {
                   : 'The value portal pages and Liquid read now: your local override when there is one, otherwise the exported value.',
               sortKey: 'value',
               sortValue: displayValue,
-              render: (row) => escape(displayValue(row)),
+              render: (row) => portalPreview(displayValue(row), 160, row.deleted && 'Removed locally'),
             },
             {
               label: 'Source value',
+              compactLabel: true,
+              className: 'portal-preview',
               info: 'The value in your exported portal source files. Local changes never edit these files.',
               sortKey: 'sourceValue',
-              sortValue: (row) =>
-                typeof row.sourceValue === 'object' ? JSON.stringify(row.sourceValue) : row.sourceValue,
-              render: (row) =>
-                escape(
-                  typeof row.sourceValue === 'object'
-                    ? JSON.stringify(row.sourceValue)
-                    : String(row.sourceValue ?? 'Not in source'),
-                ).slice(0, 300),
+              sortValue: portalSourceValue,
+              render: (row) => portalPreview(portalSourceValue(row), 300, row.sourceValue == null && 'Not in source'),
             },
             {
               label: 'Origin',
+              className: 'portal-origin',
               info: 'Exported source: the value comes from your files. Local override: changed here; Reset restores the exported value.',
               sortKey: 'overridden',
-              sortValue: (row) => (row.overridden ? 'Local override' : 'Exported source'),
-              render: (row) => badge(row.overridden ? 'Local override' : 'Exported source'),
+              sortValue: origin,
+              render: (row) => badge(origin(row)),
             },
             {
               label: 'Actions',
-              className: 'actions',
+              className: 'actions portal-controls',
               render: (row) => {
                 let toggleButton = '';
                 if (kind !== 'portal-roles' && !row.deleted && /^(true|false)$/i.test(String(row.value))) {
@@ -3104,7 +3188,8 @@ function portalValuePanels(overridesOnly) {
                 const resetButton = row.overridden
                   ? `<button class="button small" data-delete="${kind}" data-id="${escape(row.id)}">Reset</button>`
                   : '';
-                return `${toggleButton}<button class="button small" data-edit="${kind}" data-id="${escape(row.id)}" data-row-open>Edit</button>${resetButton}`;
+                const view = `<button class="button small" type="button" data-portal-read="${key}" data-id="${escape(row.id)}" aria-haspopup="dialog" aria-label="View values for ${escape(row.name)}">View</button>`;
+                return `<div class="portal-actions">${view}${toggleButton}<button class="button small" data-edit="${kind}" data-id="${escape(row.id)}" data-row-open>Edit</button>${resetButton}</div>`;
               },
             },
           ],
@@ -4610,11 +4695,14 @@ function renderShell() {
   const landedFocused = landed?.view === activeView && Boolean(focused) && landingFocus(landed.find()) === focused;
   const tableFrame = focused?.closest('[data-scroll-table]');
   const tableOffset = tableFrame?.scrollLeft ?? 0;
+  const rowAction = portalActionSelector(focused);
   let focusKey = null;
-  if (focused === tableFrame && tableFrame)
+  if (rowAction) focusKey = `#${CSS.escape(focused.closest('tr').id)} ${rowAction}`;
+  else if (focused === tableFrame && tableFrame)
     focusKey = `[data-scroll-table="${CSS.escape(tableFrame.dataset.scrollTable)}"]`;
   else if (focused?.id && $('#content').contains(focused)) focusKey = `#${CSS.escape(focused.id)}`;
   else if (focused?.dataset?.tableSearch) focusKey = `[data-table-search="${CSS.escape(focused.dataset.tableSearch)}"]`;
+  else if (focused?.dataset?.tableSize) focusKey = `[data-table-size="${CSS.escape(focused.dataset.tableSize)}"]`;
   else if (focused?.dataset?.tablePage && $('#content').contains(focused))
     focusKey = `[data-table-page="${CSS.escape(focused.dataset.tablePage)}"][data-delta="${CSS.escape(focused.dataset.delta ?? '')}"]`;
   else if (focused?.dataset?.tableSort)
@@ -4674,11 +4762,17 @@ function renderShell() {
       target.setAttribute('tabindex', '-1');
     landingFocus(target)?.focus({ preventScroll: true });
   } else if (focusKey) {
-    const replacement = $('#content').querySelector(focusKey);
+    let replacement = $('#content').querySelector(focusKey);
+    // At either boundary the button just used is disabled. Keep focus in this table's pager.
+    const pager = focused.dataset.tablePage;
+    if (pager && replacement?.disabled) {
+      const key = CSS.escape(pager);
+      replacement = $(`[data-table-page="${key}"]:enabled`) ?? $(`[data-table-size="${key}"]`);
+    }
     // Lazy data can arrive between focus and the next keystroke, before an input event saves a
     // draft. Keep editing in the replacement control without moving the operator's viewport.
     if (replacement?.matches('[data-scroll-table]')) replacement.tabIndex = 0;
-    replacement?.focus({ preventScroll: true });
+    replacement?.focus({ preventScroll: !pager && !focused.dataset.tableSize });
     const frame = replacement?.closest('[data-scroll-table]');
     if (frame) frame.scrollLeft = tableOffset;
     if (
@@ -4919,6 +5013,11 @@ async function saveConfig(patch, { form } = {}) {
   }
   const target = event.target.closest('button');
   if (!target) return;
+  if (target.dataset.portalRead) {
+    const row = config()[target.dataset.portalRead]?.find((item) => item.id === target.dataset.id);
+    if (row) viewPortalValues(row, target);
+    return;
+  }
   if (target.dataset.operationReset) {
     if (!setButtonPending(target, true)) return;
     try {
@@ -5175,7 +5274,7 @@ async function saveConfig(patch, { form } = {}) {
         const base = name === 'records' ? `records/${encodeURIComponent(entity)}` : name;
         await request(`/${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
         await refresh();
-        notify('Item deleted.');
+        notify(reset ? 'Local override reset.' : 'Item deleted.');
       },
     );
   }
@@ -5388,11 +5487,13 @@ function handleTableUnfilterClick(event) {
   // A table's filter chip removes its column filter; Clear all removes every one.
   const unfilter = event.target.closest?.('[data-table-unfilter]');
   if (!unfilter) return false;
-  const settings = browserFor(unfilter.dataset.tableUnfilter);
+  const key = unfilter.dataset.tableUnfilter;
+  const settings = browserFor(key);
   if (unfilter.dataset.filterKey) delete settings.filters?.[unfilter.dataset.filterKey];
   else settings.filters = {};
   settings.page = 1;
   render();
+  setDrawer(kit.filtersId(key), false, { focus: true });
   return true;
 }
 
@@ -5432,7 +5533,10 @@ document.addEventListener('keydown', (event) => {
   if (!next) return;
   const controls = (tr) => [...tr.querySelectorAll('a[href], button:not([disabled])')];
   const index = Math.max(0, controls(row).indexOf(event.target));
-  const target = controls(next)[index] ?? controls(next)[0] ?? (next.hasAttribute('tabindex') ? next : null);
+  // Optional toggle and reset actions change the button order. Never move Edit onto a write action.
+  const portalAction = portalActionSelector(event.target);
+  const sameAction = portalAction ? next.querySelector(portalAction + ':enabled') : controls(next)[index];
+  const target = sameAction ?? controls(next)[0] ?? (next.hasAttribute('tabindex') ? next : null);
   if (!target) return;
   event.preventDefault();
   target.focus();
@@ -5450,6 +5554,7 @@ document.addEventListener('submit', (event) => {
   );
   settings.page = 1;
   render();
+  setDrawer(kit.filtersId(form.dataset.tableFilters), false, { focus: true });
 });
 // Applying the filters closes the drawer, after the view handled its form (capture runs first; the close waits).
 document.addEventListener(
@@ -5741,6 +5846,7 @@ function showUnavailableView(view) {
 
 globalThis.addEventListener('hashchange', () => {
   if (location.hash === '#main') return;
+  $('#portal-values')?.close();
   const { view, params, segments } = parseHash();
   if (!state) {
     activeView = view;

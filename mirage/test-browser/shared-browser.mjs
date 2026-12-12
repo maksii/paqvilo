@@ -12,6 +12,7 @@ import { createSimulator } from '../server.mjs';
 import { signInContext } from '../testing/session.mjs';
 import { ownedFixture, drainFixture } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage.mjs';
 
 /**
  * Hang guard only: runAcceptance's `timeout` for a run whose test asserts no deadline. The runner's 15 s default is a
@@ -57,6 +58,18 @@ export function appsOrigin(sim, origin) {
 /** The origins an app's own requests may use: the portal origin, where a navigation starts, and the apps origin. */
 export function appOrigins(sim, origin) {
   return sim.appsUrl ? [origin, new URL(sim.appsUrl).origin] : [origin];
+}
+
+/** A fresh admin page per test. Drain coverage before sharedBrowser closes its context. */
+export function sharedAdminBrowser() {
+  const browser = sharedBrowser({ headless: true });
+  return async (t, origin, options) => {
+    let stop;
+    ownedFixture(t).add(() => stop?.());
+    const page = await browser.page(t, options);
+    stop = await captureBrowserUiCoverage(page, origin);
+    return page;
+  };
 }
 
 const MODULE_BASE = 'http://served.invalid';

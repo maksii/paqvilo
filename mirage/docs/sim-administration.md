@@ -641,6 +641,13 @@ its row and field security. Backend operation rows link to
 `#activity?kind=flow-run&actorKind=flow&actorId=<process id>`, `#activity?kind=server-logic&q=<name>` or
 `#activity?kind=workflow&q=<name>`.
 
+### Compare a local override with the export
+
+In **Portal configuration** or **Settings & snippet overrides**, search by name or by text anywhere in the
+value, including the part beyond the preview. Select **View** to compare the full effective and source values
+without opening an editor. Markup appears as text. Badges distinguish a missing or removed value from an empty
+string or whitespace. **Escape** closes the comparison. **Reset** removes the local override.
+
 ## Monitor
 
 **Health** answers whether the runtime is wired and up, **Activity** what it did. **Home** (`#home`) holds a **First
@@ -706,9 +713,10 @@ by `traceId`.
 
 #### Find the source of a rendered page
 
-On Power Pages, open an activity and select **Rendered** to see its render and template steps. The source lookup
-uses the first 100 distinct source references. For a large trace, check the export before assuming that an
-unresolved reference means the file is missing.
+On Power Pages, open an activity and select **Rendered** to see its render and template steps. Mirage resolves
+sources in batches of up to 100 distinct references. In long lists, search across pages by step name or source path.
+If a batch fails, the resolved paths stay visible. Choose **Tools > Refresh** to retry **Source unavailable** rows.
+**No source file found** means the lookup completed without a matching file.
 
 The **Pages & render** tab looks for a route in the latest 200 render activities. If the route has no match in
 that window, search the retained activities before concluding that the page never rendered.

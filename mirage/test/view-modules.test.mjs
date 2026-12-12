@@ -1942,6 +1942,208 @@ test('every Activity table has its search in its toolbar row with Filters, and t
   });
 });
 
+function manySources() {
+  const spans = Array.from({ length: 101 }, (_, i) => ({
+    ...pageTree.spans[2],
+    spanId: 'template-' + i,
+    name: 'Template ' + i,
+    attributes: { sourceRefId: 'ref-' + i },
+  }));
+  const repeated = { ...spans[0], spanId: 'repeat' };
+  const tree = nested({ ...pageTree, spans: [...spans, repeated] });
+  return activityContext({ responses: activityResponses({ '/trace/id/fx-page': tree }) });
+}
+
+test('Pages searches visible source locations, template kinds and missing file explanations', async () => {
+  const spans = Array.from({ length: 203 }, (_, index) => ({
+    ...pageTree.spans[2],
+    spanId: 's' + index,
+    name: 'Step ' + index,
+    attributes: {},
+  }));
+  spans[199].attributes = { sourceOrigin: 'built-in' };
+  spans[200].attributes = { sourceOrigin: 'missing' };
+  spans[201].attributes = { sourceRefId: 'fx-ref-gone' };
+  spans[202].attributes = { sourceRefId: 'fx-ref-order' };
+  const ctx = activityContext({
+    responses: activityResponses({ '/trace/id/fx-page': nested({ ...pageTree, spans }) }),
+  });
+  activity.route(ctx, new URLSearchParams({ tab: 'pages' }));
+  await activity.load(ctx);
+  activity.handle(ctx, click('[data-activity-sources]', { activitySources: '/order/' }));
+  await ctx.data.activity.reloading;
+  assert.match(activity.render(ctx), /203 results/);
+  for (const [search, index] of [
+    ['Order.webtemplate.source.html:3', 202],
+    ['webtemplate · Order', 202],
+    ['No source file found', 201],
+    ['Not in the export', 200],
+    ['Built-in template', 199],
+  ]) {
+    ctx.pager('activity-rendered-page').search = search;
+    const html = activity.render(ctx);
+    assert.ok(html.includes(`Step ${index}</a>`), search);
+    assert.equal(count(html, /Step \d+<\/a>/g), 1);
+  }
+});
+
+test('a failed source batch keeps resolved paths and distinguishes missing sources from unavailable ones', async () => {
+  const ctx = manySources();
+  const request = ctx.request;
+  const batches = [];
+  ctx.request = async (path) => {
+    if (!path.startsWith('/render-sources?')) {
+      const answer = await request(path);
+      if (path === '/trace/id/fx-page' && batches.length) answer.spans.at(-1).attributes = { sourceRefId: 'new-step' };
+      return answer;
+    }
+    const refs = new URLSearchParams(path.split('?')[1]).get('refs').split(',');
+    batches.push(refs.length);
+    if (batches.length === 2) throw new Error('Source service offline');
+    const items = refs.filter((id) => id !== 'ref-1').map((id) => ({ id, path: id + '.html', line: 7 }));
+    return { items, missing: refs.filter((id) => id === 'ref-1') };
+  };
+  activity.route(ctx, new URLSearchParams({ detail: 'rendered' }), ['fx-page']);
+  await activity.load(ctx);
+  assert.deepEqual(batches, [100, 1]);
+  const partial = activity.render(ctx);
+  assert.equal(count(partial, /class="ui-source"/g), 100);
+  assert.equal(count(partial, /No source file found/g), 1);
+  assert.equal(count(partial, /Source unavailable/g), 1);
+  assert.match(partial, /Source service offline.*Refresh/);
+  activity.handle(ctx, click('[data-activity-action]', { activityAction: 'refresh' }));
+  await ctx.data.activity.reloading;
+  assert.deepEqual(batches, [100, 1, 100, 2]);
+  const complete = activity.render(ctx);
+  assert.match(complete, /ref-100\.html:7/);
+  assert.match(complete, /new-step\.html:7/);
+  assert.doesNotMatch(complete, /Source unavailable|Source service offline/);
+});
+
+test('an overlapping render request waits for the refreshed tree before resolving its sources', async () => {
+  const ctx = activityContext();
+  const route = (spanSearch) =>
+    activity.route(ctx, new URLSearchParams({ detail: 'rendered', spanSearch }), ['fx-page']);
+  route('');
+  await activity.load(ctx);
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = ctx.request;
+  ctx.requested.length = 0;
+  ctx.request = async (path) => {
+    const answer = await request(path);
+    if (path === '/trace/id/fx-page') {
+      arrived.resolve();
+      await release.promise;
+      answer.spans.push({ ...pageTree.spans[2], spanId: 'final', attributes: { sourceRefId: 'fx-ref-third' } });
+    }
+    return answer;
+  };
+  const refresh = activity.load(ctx, ['tree', 'sources']);
+  await arrived.promise;
+  route('updated');
+  const second = activity.load(ctx);
+  release.resolve();
+  await Promise.all([refresh, second]);
+  assert.deepEqual(
+    ctx.requested.filter((path) => path.startsWith('/render-sources')),
+    ['/render-sources?refs=fx-ref-order%2Cfx-ref-gone%2Cfx-ref-third'],
+  );
+});
+
+test('Pages refreshes a completed trace, drops stale sources on error and recovers', async () => {
+  const key = '/trace?kind=render&pageSize=200';
+  const running = structuredClone(pageQuery);
+  Object.assign(running.items[0], { status: 'running', ended: false });
+  const responses = activityResponses({ [key]: running });
+  const ctx = activityContext({ responses });
+  activity.route(ctx, new URLSearchParams({ tab: 'pages' }));
+  await activity.load(ctx);
+  activity.handle(ctx, click('[data-activity-sources]', { activitySources: '/order/' }));
+  await ctx.data.activity.reloading;
+  const finalStep = { ...pageTree.spans[2], name: 'Finishing template', spanId: 'final' };
+  responses[key] = { ...pageQuery, items: [{ ...pageQuery.items[0], spanCount: 6 }] };
+  responses['/trace/id/fx-page'] = nested({ ...pageTree, spans: [...pageTree.spans, finalStep] });
+  await activity.load(ctx, ['pages']);
+  assert.match(activity.render(ctx), /Finishing template/);
+  ctx.requested.length = 0;
+  await activity.load(ctx, ['pages']);
+  assert.deepEqual(ctx.requested, [key], 'An unchanged page needs no more source reads');
+  responses[key] = new Error('Page history offline');
+  await activity.load(ctx, ['pages']);
+  const offline = activity.render(ctx);
+  assert.match(offline, /Page history offline.*Refresh/);
+  assert.doesNotMatch(offline, /Resolving template sources|Finishing template/);
+  responses[key] = pageQuery;
+  activity.handle(ctx, click('[data-activity-action]', { activityAction: 'refresh' }));
+  await ctx.data.activity.reloading;
+  assert.match(activity.render(ctx), /Finishing template/);
+  responses[key] = { ...pageQuery, items: [], pageCount: 2 };
+  await activity.load(ctx, ['pages']);
+  const evicted = activity.render(ctx);
+  assert.match(evicted, /No match in latest 200 render activities/);
+  assert.doesNotMatch(evicted, /Template sources of|This activity rendered no page or template/);
+});
+
+test('Live catches up a completed page on reconnect without rereading unchanged template sources', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await withStreams(async ({ sources }) => {
+      const key = '/trace?kind=render&pageSize=200';
+      const responses = activityResponses();
+      const ctx = activityContext({ responses });
+      activity.route(ctx, new URLSearchParams({ tab: 'pages', live: '1' }));
+      await activity.load(ctx);
+      activity.handle(ctx, click('[data-activity-sources]', { activitySources: '/order/' }));
+      await ctx.data.activity.reloading;
+      const reconnect = async () => {
+        ctx.requested.length = 0;
+        sources[0].emit('error');
+        sources[0].emit('open');
+        sources[0].emit('trace', JSON.stringify({ type: 'connected' }));
+        mock.timers.tick(LIVE_INTERVAL_MS);
+        await ctx.data.activity.reloading;
+      };
+      await reconnect();
+      assert.deepEqual(ctx.requested, [key]);
+      responses[key] = { ...pageQuery, items: [{ ...pageQuery.items[0], traceId: 'fx-new' }] };
+      responses['/trace/id/fx-new'] = { ...pageTree, trace: { ...pageTree.trace, traceId: 'fx-new' } };
+      await reconnect();
+      assert.ok(ctx.requested.includes('/trace/id/fx-new'));
+      assert.equal(ctx.data.activity.pageSourcesAnswer.traceId, 'fx-new');
+      ctx.requested.length = 0;
+      sources[0].emit('reload', '22');
+      activity.handle(ctx, click('[data-activity-action]', { activityAction: 'live' }));
+      mock.timers.tick(LIVE_INTERVAL_MS);
+      await ctx.data.activity.reloading;
+      assert.ok(ctx.requested.some((path) => path.startsWith('/render-sources?')));
+      assert.doesNotMatch(activity.render(ctx), /Resolving template sources/);
+      activity.leave(ctx);
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('leaving Pages & render stops source lookups before the next batch', async () => {
+  const ctx = manySources();
+  const request = ctx.request;
+  const signals = [];
+  ctx.request = async (path, { signal } = {}) => {
+    if (!path.startsWith('/render-sources?')) return request(path);
+    signals.push(signal);
+    activity.route(ctx, new URLSearchParams());
+    return { items: [], missing: [] };
+  };
+  activity.route(ctx, new URLSearchParams({ tab: 'pages' }));
+  await activity.load(ctx);
+  activity.handle(ctx, click('[data-activity-sources]', { activitySources: '/order/' }));
+  await ctx.data.activity.reloading;
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(ctx.data.activity.pageSourcesAnswer, undefined);
+});
+
 test('the Rendered tab and Pages & render resolve template sources to path:line (M2 §7 defect 6)', async () => {
   const ctx = activityContext();
   activity.route(ctx, new URLSearchParams({ detail: 'rendered' }), ['fx-page']);
@@ -1955,7 +2157,7 @@ test('the Rendered tab and Pages & render resolve template sources to path:line 
     html,
     /<code class="ui-source" title="\/fx\/site\/web-templates\/order\/Order\.webtemplate\.source\.html">web-templates\/order\/Order\.webtemplate\.source\.html:3<\/code> <span class="ui-help">webtemplate · Order<\/span>/,
   );
-  assert.match(html, /source not found \(changed since load\)/);
+  assert.match(html, /<span class="ui-help">No source file found<\/span>/);
   assert.match(html, /<code>6-34<\/code>/, 'a Liquid read names its call site');
   assert.doesNotMatch(html, /fx-ref-order</, 'no bare reference id is shown');
   assert.match(
@@ -2924,6 +3126,94 @@ test('chips remove one filter, and the p95 tile compares with the previous equal
     html,
     /Root p95 vs before<\/span><strong class="ui-tile-value">—<\/strong><span class="ui-tile-detail">choose a time range to compare</,
   );
+});
+
+test('leaving a comparison releases both trees and resets paging without resetting preferred sizes', async () => {
+  const ctx = activityContext();
+  const compare = new URLSearchParams({ compare: traceId + ',fx-page' });
+  activity.route(ctx, compare);
+  await activity.load(ctx);
+  const d = ctx.data.activity;
+  assert.ok(d.compared[traceId].spans.length);
+  const pager = ctx.pager('activity-compare-tree-b');
+  Object.assign(pager, { page: 4, size: 20, search: 'old' });
+  activity.route(ctx, new URLSearchParams());
+  assert.equal(d.compared, null);
+  assert.equal(d.keys.compare, undefined);
+  assert.equal(pager.page, 1);
+  assert.equal(pager.search, '');
+  assert.equal(pager.size, 20);
+  activity.route(ctx, compare);
+  await activity.load(ctx);
+  activity.handle(ctx, click('[data-activity-action]', { activityAction: 'close-compare' }));
+  assert.equal(d.compared, null);
+  assert.equal(d.keys.compare, undefined);
+});
+
+test('a live comparison refreshes on trace end and catches up on reconnect', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await withStreams(async ({ sources }) => {
+      const a = chainTree(2);
+      a.trace.ended = false;
+      a.children[0].durationMs = null;
+      const b = chainTree(2);
+      b.trace.status = 'running';
+      b.children[0].children[0].durationMs = null;
+      const responses = activityResponses({ '/trace/id/fx-a': a, '/trace/id/fx-page': b });
+      const ctx = activityContext({ responses });
+      activity.route(ctx, new URLSearchParams({ compare: 'fx-a,fx-page', live: '1' }));
+      await activity.load(ctx);
+      assert.match(activity.render(ctx), /0 completed · 2 running/);
+      ctx.requested.length = 0;
+      responses['/trace/id/fx-a'] = chainTree(2);
+      sources[0].emit('trace', JSON.stringify({ type: 'connected' }));
+      mock.timers.tick(LIVE_INTERVAL_MS);
+      await ctx.data.activity.reloading;
+      assert.match(activity.render(ctx), /1 completed · 1 running/);
+      ctx.requested.length = 0;
+      responses['/trace/id/fx-page'] = chainTree(2);
+      sources[0].emit('trace', JSON.stringify({ type: 'trace-end', trace: { traceId: 'fx-page' } }));
+      mock.timers.tick(LIVE_INTERVAL_MS);
+      await ctx.data.activity.reloading;
+      assert.ok(ctx.requested.includes('/trace/id/fx-page'));
+      assert.match(activity.render(ctx), /2 completed · 0 running/);
+      activity.leave(ctx);
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('comparison pages through completed matches by magnitude and counts running matches separately', async () => {
+  const a = chainTree(26);
+  const b = structuredClone(a);
+  delete b.trace.durationMs;
+  let node = b.children[0];
+  for (let i = 0; i < 26; i++) {
+    node.durationMs = i === 25 ? null : node.durationMs + i;
+    node = node.children[0];
+  }
+  const ctx = activityContext({ responses: activityResponses({ '/trace/id/fx-a': a, '/trace/id/fx-b': b }) });
+  ctx.pager('activity-compare').size = 20;
+  activity.route(ctx, new URLSearchParams({ compare: 'fx-a,fx-b' }));
+  await activity.load(ctx);
+  const table = (html) => html.split('data-table="activity-compare">')[1].split('</table>')[0];
+  const first = activity.render(ctx);
+  assert.match(first, /<dt>Root duration<\/dt><dd>26\.0 ms → running<\/dd>/);
+  assert.match(first, /26 total · 25 completed · 1 running/);
+  assert.match(first, /25 results · Page 1 of 2/);
+  assert.equal(count(table(first), /<tr><td>/g), 20);
+  assert.match(table(first), /level-24\//);
+  ctx.requested.length = 0;
+  activity.handle(ctx, click('[data-table-page]', { tablePage: 'activity-compare', delta: '1' }));
+  const second = activity.render(ctx);
+  assert.match(second, /25 results · Page 2 of 2/);
+  assert.match(table(second), /level-0\//);
+  assert.doesNotMatch(table(second), /level-25\//);
+  assert.deepEqual(ctx.requested, []);
+  activity.route(ctx, new URLSearchParams({ compare: 'fx-b,fx-a' }));
+  assert.equal(ctx.pager('activity-compare').page, 1);
 });
 
 test('two activities compare side by side with per-step duration deltas and added or missing steps', async () => {

@@ -491,3 +491,91 @@ label + .ui-field-info {
 .sim-workspace .ui-info-pop.is-scrollable {
   overflow: auto;
 }
+
+/* Keep each preview under its heading. On phones actions and values have separate rows. */
+td.portal-preview {
+  max-width: clamp(160px, 16vw, 280px);
+}
+td.portal-name {
+  max-width: clamp(112px, 14vw, 220px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1024px) {
+  .ui-table:has(th.portal-controls) {
+    table-layout: fixed;
+    width: 100%;
+  }
+  .ui-table:has(th.portal-controls) :is(thead, tbody) {
+    display: block;
+  }
+  tr:has(th.portal-controls) {
+    display: flex;
+    flex-wrap: wrap;
+    background: var(--ui-c-fafbfe, #fafbfe);
+  }
+  tr:has(th.portal-controls) th {
+    position: static;
+    padding: 6px 8px;
+    border: none;
+  }
+  tr:has(th.portal-controls) th.portal-controls {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  tr:has(td.portal-controls) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+  }
+  tr:has(td.portal-controls) td {
+    padding: 0;
+    max-width: none;
+    border: none;
+    grid-column: 1 / -1;
+  }
+  tr:has(td.portal-controls) td.portal-name {
+    grid-column: 1;
+    grid-row: 1;
+    font-weight: 650;
+  }
+  tr td.portal-controls.actions {
+    position: static;
+    grid-column: 2;
+    grid-row: 1;
+    box-shadow: none;
+    overflow: visible;
+  }
+  td.portal-preview::before {
+    content: attr(data-label);
+    display: block;
+    font-weight: 600;
+    color: var(--ui-muted);
+  }
+  .portal-actions {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: end;
+    gap: 6px;
+  }
+  .actions .portal-actions .button {
+    padding-inline: 6px;
+    margin-left: 0;
+  }
+}
+@media (min-width: 540px) and (max-width: 1024px) {
+  .portal-actions {
+    display: flex;
+  }
+}
+#portal-values .json-view {
+  font-size: 13px;
+  line-height: 1.45;
+  max-height: min(340px, 30vh);
+}
+#portal-values .json-view:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 3px;
+}

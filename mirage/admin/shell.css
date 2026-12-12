@@ -1131,8 +1131,11 @@ button[aria-busy='true'] {
     gap: 8px;
   }
   .sim-workspace .breadcrumb {
-    gap: 6px;
+    /* Let the full trail share each line instead of squeezing the group and page into separate columns. */
+    display: block;
     flex: 1 1 0;
+    min-width: min(100%, 9em);
+    text-wrap: balance;
     line-height: 1.4;
     white-space: normal;
     overflow: visible;
