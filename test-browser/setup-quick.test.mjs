@@ -133,6 +133,8 @@ test('quick setup creates a project from a found export, starts, opens and stops
 // @test-kind contract: the files step saves a website without a Solution, and still asks for one when only apps were chosen
 test('a project with only a website export saves its files; a project with only apps needs a Solution', async (t) => {
   const { config, page, errors } = await setupFixture(t, 'paqvilo-quick-files-');
+  // The first form renders after discovery and the preview read. Reloading earlier cancels that read in WebKit.
+  await page.locator('form[data-form=quick-create]').waitFor();
   // As `paqvilo init` writes it: no modelDriven or canvas setting, and a source that is not there yet.
   const project = (mirage) =>
     YAML.stringify({
@@ -160,11 +162,13 @@ test('a project with only a website export saves its files; a project with only 
 // @test-kind contract: optional Quick setup choices remain reachable, trusted modules require selection, and malformed links recover
 test('Quick setup recovers from a malformed fragment and saves optional data choices explicitly', async (t) => {
   const { directory, config, page, errors } = await setupFixture(t, 'paqvilo-quick-data-', '#%E0%A4%A');
+  const create = page.locator('form[data-form=quick-create]');
+  const pack = create.locator('input[name=pack]');
+  await create.waitFor();
+  assert.equal(await pack.count(), 0, 'the malformed link opens Quick setup before the module is added');
   await fs.mkdir(path.join(directory, 'data'));
   await fs.writeFile(path.join(directory, 'data', 'pack.mjs'), 'export default {};\n');
   await page.reload();
-  const create = page.locator('form[data-form=quick-create]');
-  const pack = create.locator('input[name=pack]');
   await pack.waitFor();
   assert.equal(await pack.isChecked(), false);
   let discoveryReads = 0;
