@@ -547,7 +547,9 @@ Rules that decide attribution:
   intercepted (a portal page nested in it is served with your local changes), and a portal page in it gets the same
   provenance registry as the tab. Only a document of the portal origin runs the registry, and a frame of another origin
   is otherwise neither read nor changed. A frame that reloads or navigates in its target keeps this setup; one that
-  moves to another process is set up again as a new target.
+  moves to another process is set up again as a new target. Each parent routes DevTools messages by child session ID.
+  Detaching a frame releases its pending commands and timers without disturbing sibling frames. A frame that arrives
+  paused during shutdown is resumed without starting new interception.
 - **Code components** link FormXml properties and bound columns to manifests and portal settings, distinguish the
   desktop control from other form factors, and report portal enablement separately. Constructor and mount details appear
   only when observed.

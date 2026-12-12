@@ -3,7 +3,7 @@
 // (GET /_sim/api/activity/export?format=bundle). Refused input is an Error { status: 400, code, parameter } that the host
 // answers as its error envelope.
 import path from 'node:path';
-import { sourceEditorTarget } from './portal-source-index.mjs';
+import { sourceEditorTargets } from './portal-source-index.mjs';
 import { exportedTraceIds, otlpSpan, writeChunk } from './sim-trace-routes.mjs';
 
 const LOG_LIMIT = 500;
@@ -100,17 +100,18 @@ export function resolveRenderSources(index, refs, sourceDir = null) {
       `refs holds an invalid source id (got ${JSON.stringify(bad)}).`,
       'refs',
     );
-  const cache = new Map(),
-    items = [],
+  const sources = ids.map((id) => (index?.sourceById ? index.sourceById(id) : index?.sources?.get(id)));
+  const targets = sourceEditorTargets(sources);
+  const items = [],
     missing = [];
-  for (const id of ids) {
-    const source = index?.sources?.get(id);
+  for (const [i, id] of ids.entries()) {
+    const source = sources[i];
     if (!source?.file) {
       missing.push(id);
       continue;
     }
     const root = source.sourceDir ?? sourceDir;
-    const target = sourceEditorTarget(source, source.region, cache);
+    const target = targets.get(source);
     items.push({
       id,
       path: (root ? path.relative(root, source.file) : path.basename(source.file)).split(path.sep).join('/'),
