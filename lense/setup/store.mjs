@@ -47,6 +47,11 @@ const exists = (file, kind = 'isFile') =>
 const packStatus = (pack) =>
   exists(pack.module).then((found) => ({ id: pack.id, module: pack.module, path: pack.module, exists: found }));
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Only the row names are needed to distinguish a rename from copying values between catalogue layers.
+const rowNames = (mirage) => ({
+  profiles: Object.keys(mirage?.deploymentProfiles?.profiles ?? {}),
+  services: Object.keys(mirage?.localServices ?? {}),
+});
 // Structural keys of a project file (mirage/lib/project-config.mjs PROJECT_ONLY_KEYS) plus every registered setting.
 const PROJECT_KEYS = new Set([
   'version',
@@ -869,6 +874,8 @@ export class SetupStore {
         );
       } else {
         const catalogue = loadCatalogue({ config: this.file }, this.processEnv);
+        const shared = files.personal === null ? catalogue.root : document(files.shared, 'Shared configuration').raw;
+        const personal = files.personal === null ? {} : document(files.personal, 'Personal configuration').raw;
         const { values, origin } = readEnvSettings(this.directory, this.processEnv);
         result.settings = {
           sourceRoot: catalogue.root.sourceRoot ?? '.',
@@ -920,6 +927,10 @@ export class SetupStore {
               markup: own.markup,
               mirage: redactSettings(site.mirage ?? {}),
               authoredMirage: redactSettings(authored),
+              rowNames: {
+                shared: rowNames(shared.sites?.[id]?.mirage),
+                personal: rowNames(personal.sites?.[id]?.mirage),
+              },
               inherited,
               runtime: mirage.runtime ?? runtimeSettings(),
               effectiveMirage: redactSettings(mirage),

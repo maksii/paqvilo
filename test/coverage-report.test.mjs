@@ -6,9 +6,140 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { captureBrowserUiCoverage } from './helpers/browser-ui-coverage.mjs';
+import { captureBrowserUiCoverage, injectedCoverage } from './helpers/browser-ui-coverage.mjs';
+import { modelDrivenActionsUi } from '../lense/model-driven-actions-ui.mjs';
+import { modelDrivenActionAvailability, runModelDrivenAction } from '../lense/model-driven-action-runner.mjs';
 
 const c8 = fileURLToPath(new URL('../node_modules/c8/bin/c8.js', import.meta.url));
+
+test('injected Lense coverage moves only exact function ranges, including nested calls and missed branches', async () => {
+  const file = new URL('../lense/model-driven-actions-ui.mjs', import.meta.url);
+  const text = await fs.readFile(file, 'utf8');
+  const body = modelDrivenActionsUi.toString();
+  const wrapper = '(() => { /* 🔍 */ const run = (';
+  const source = wrapper + body + '); run({}); })()';
+  const inner = 'function renderIdentity()';
+  const nested = body.indexOf(inner);
+  assert.ok(nested > 0);
+  const nestedEnd = body.indexOf('\n  }', nested) + 4;
+  const rangesAt = (offset) => [
+    {
+      functionName: modelDrivenActionsUi.name,
+      ranges: [
+        { startOffset: offset, endOffset: offset + body.length, count: 1 },
+        { startOffset: offset + nested, endOffset: offset + body.length - 1, count: 0 },
+      ],
+    },
+    {
+      functionName: 'renderIdentity',
+      ranges: [{ startOffset: offset + nested, endOffset: offset + nestedEnd, count: 0 }],
+    },
+  ];
+  const entry = {
+    scriptId: '7',
+    url: '',
+    source,
+    functions: [
+      { functionName: '', ranges: [{ startOffset: 0, endOffset: source.length, count: 1 }] },
+      ...rangesAt(wrapper.length),
+    ],
+  };
+  assert.deepEqual(await injectedCoverage(entry), [
+    {
+      url: file.href,
+      scriptId: '7',
+      functions: [
+        { functionName: '', isBlockCoverage: false, ranges: [{ startOffset: 0, endOffset: text.length, count: 0 }] },
+        ...rangesAt(text.indexOf(body)),
+      ],
+    },
+  ]);
+  assert.deepEqual(await injectedCoverage({ ...entry, source: source.replace(inner, inner.toUpperCase()) }), []);
+  assert.deepEqual(await injectedCoverage({ ...entry, url: 'http://127.0.0.1/host.js' }), []);
+  const root = entry.functions[1];
+  const coincident = { functionName: '', ranges: [root.ranges[0]], isBlockCoverage: true };
+  assert.deepEqual(
+    await injectedCoverage({ ...entry, functions: [coincident, ...entry.functions] }),
+    await injectedCoverage(entry),
+  );
+  for (const endOffset of [nestedEnd, body.length + 1]) {
+    const partial = { ...root, ranges: [{ startOffset: 0, endOffset, count: 1 }] };
+    assert.deepEqual(await injectedCoverage({ ...entry, source: body, functions: [partial] }), []);
+  }
+});
+
+test('c8 leaves a missed branch and untouched sibling at zero with browser-only and merged coverage', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-function-coverage-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const raw = path.join(dir, 'raw');
+  await fs.mkdir(raw);
+  const source = await fs.readFile(new URL('../lense/model-driven-action-runner.mjs', import.meta.url), 'utf8');
+  const copy = path.join(dir, 'runner.mjs');
+  await fs.writeFile(copy, source);
+  const body = runModelDrivenAction.toString();
+  const missed = body.indexOf('const logical =');
+  assert.ok(missed > 0);
+  const result = await injectedCoverage({
+    scriptId: '11',
+    url: '',
+    source: '(' + body + ')',
+    functions: [
+      {
+        functionName: runModelDrivenAction.name,
+        isBlockCoverage: true,
+        ranges: [
+          { startOffset: 1, endOffset: 1 + body.length, count: 1 },
+          { startOffset: 1 + missed, endOffset: body.length, count: 0 },
+        ],
+      },
+    ],
+  });
+  result[0].url = pathToFileURL(copy).href;
+  await fs.writeFile(path.join(raw, 'coverage-browser.json'), JSON.stringify({ result }));
+  // Evaluating a function declaration twice without calling it must not count as either call.
+  const unused = modelDrivenActionAvailability.toString();
+  const span = { startOffset: 0, endOffset: unused.length };
+  for (const scriptId of ['12', '13']) {
+    const records = await injectedCoverage({
+      scriptId,
+      url: '',
+      source: unused,
+      functions: [
+        { functionName: '', isBlockCoverage: true, ranges: [{ ...span, count: 1 }] },
+        { functionName: modelDrivenActionAvailability.name, isBlockCoverage: false, ranges: [{ ...span, count: 0 }] },
+      ],
+    });
+    records[0].url = pathToFileURL(copy).href;
+    await fs.writeFile(path.join(raw, 'coverage-' + scriptId + '.json'), JSON.stringify({ result: records }));
+  }
+  const lineOf = (text) => source.slice(0, source.indexOf(text)).split('\n').length;
+  for (const merge of [false, true]) {
+    if (merge) {
+      const child = spawnSync(process.execPath, [copy], {
+        cwd: dir,
+        env: { ...process.env, NODE_V8_COVERAGE: raw },
+        encoding: 'utf8',
+      });
+      assert.equal(child.status, 0, child.stderr);
+    }
+    const report = spawnSync(
+      process.execPath,
+      [c8, 'report', '--temp-directory', raw, '--report-dir', 'coverage', '--reporter', 'lcov'],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    assert.equal(report.status, 0, report.stderr);
+    const lines = (await fs.readFile(path.join(dir, 'coverage', 'lcov.info'), 'utf8')).split(/\r?\n/);
+    assert.ok(lines.includes('DA:' + lineOf('const ack =') + ',1'));
+    assert.ok(lines.includes('FNDA:0,modelDrivenActionAvailability'));
+    assert.ok(lines.includes('DA:' + lineOf('const REQUIREMENT_TEXT =') + ',0'));
+    assert.ok(lines.includes('DA:' + lineOf('const guid =') + ',0'));
+    assert.ok(lines.some((line) => line.startsWith('BRDA:' + lineOf('const logical =') + ',') && line.endsWith(',0')));
+    assert.ok(
+      lines.includes('DA:' + lineOf('delete host.__paqModelActionState;') + ',0'),
+      'never ran disposeModelDrivenActions',
+    );
+  }
+});
 
 test('c8 merges inherited V8 coverage from independent child processes into source-addressed LCOV', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-coverage-'));

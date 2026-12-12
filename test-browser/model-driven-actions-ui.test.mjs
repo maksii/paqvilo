@@ -1,5 +1,6 @@
 // @test-kind contract: the model-driven Actions panel runs on an invented loopback page with stubbed action bindings.
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -11,6 +12,7 @@ import { installModelPanel } from './helpers/model-driven-panel.mjs';
 import { modelDrivenActionsUi } from '../lense/model-driven-actions-ui.mjs';
 import { installModelDrivenCommands } from '../lense/model-driven-commands.mjs';
 import { MODEL_DRIVEN_ACTIONS } from '../lense/model-driven-actions.mjs';
+import { modelDrivenActionAvailability } from '../lense/model-driven-action-runner.mjs';
 
 async function capture(page, name) {
   if (process.env.PAQVILO_ACTIONS_SCREENSHOTS) {
@@ -25,28 +27,26 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function fixture(t) {
+async function fixture(t, localSimulation = false) {
   const server = http.createServer((_request, response) =>
     response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Invented native app</title>'),
   );
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } });
-  ownedFixture(t).add(async () => {
-    await context.close();
-  });
   ownedFixture(t).add(async () => {
     server.closeAllConnections();
   });
   ownedFixture(t).add(async () => {
     await new Promise((resolve) => server.close(resolve));
   });
-  const page = await context.newPage(),
-    errors = [];
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } });
+  const page = await lensePage(t, context);
+  const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(origin);
   const data = {
     origin,
+    localSimulation,
     token: 'invented-token',
     revision: 1,
     resourceCount: 0,
@@ -210,6 +210,7 @@ test('Actions groups, reasons, label-only favorites, inert results, responsive l
   });
   await page.getByRole('button', { name: 'Run Read values', exact: true }).click();
   await page.getByRole('button', { name: 'Stop waiting', exact: true }).click();
+  assert.equal(await active(page), 'Run Read values', 'stopping returns focus to the action for retry');
   await page.evaluate(() =>
     document.getElementById('paqvilo-panel').__paqModelActions.receive(window.stalledRequest.requestId, {
       status: 'ok',
@@ -748,6 +749,288 @@ const active = (page) =>
     return node ? node.getAttribute('aria-label') || node.textContent : null;
   });
 
+for (const localSimulation of [false, true]) {
+  test(`Actions keep ${localSimulation ? 'Mirage' : 'online'} availability reasons readable and searchable at 320px`, async (t) => {
+    const { page, update, errors } = await fixture(t, localSimulation);
+    await page.setViewportSize({ width: 320, height: 568 });
+    const availability = await page.evaluate(modelDrivenActionAvailability, {
+      origin: update.origin,
+      localSimulation,
+      actions: MODEL_DRIVEN_ACTIONS,
+    });
+    await page.evaluate(modelDrivenActionsUi, { ...update, actions: MODEL_DRIVEN_ACTIONS, availability });
+    await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+    await page.locator('.actions-unavailable > summary').click();
+    await capture(page, localSimulation ? 'actions-local-reasons' : 'actions-online-reasons');
+    const clipped = await page
+      .locator('.actions-item .name > span,.actions-item .sub')
+      .evaluateAll((nodes) =>
+        nodes.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent),
+      );
+    assert.deepEqual(clipped, []);
+    const form = page.getByRole('group', { name: 'Actions that require a record form' });
+    assert.equal(await form.getByRole('heading', { name: /Open a record form/ }).count(), 1);
+    assert.equal(await form.getByRole('button', { name: 'Run Logical names' }).isDisabled(), true);
+    assert.equal(await form.getByRole('button', { name: 'Run Changed fields' }).isDisabled(), true);
+    const search = page.getByRole('searchbox', { name: 'Find actions' });
+    await search.fill(localSimulation ? ' local simulation ' : ' environment ID ');
+    const run = page.getByRole('button', { name: 'Run Environment administration', exact: true });
+    assert.equal(await run.isVisible(), true);
+    assert.equal(await run.isDisabled(), true);
+    await search.fill('no matching entry');
+    assert.match(await page.locator('.actions-list [role=status]').textContent(), /clear/i);
+    await search.fill('');
+    await page.locator('.actions-toolbar [data-filter=favorites]').click();
+    assert.match(await page.locator('.actions-list [role=status]').textContent(), /star/i);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('Availability updates preserve the focused control and describe input formats separately from names', async (t) => {
+  const { page, update, errors } = await fixture(t);
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  const run = page.getByRole('button', { name: 'Run Open by ID', exact: true });
+  await run.focus();
+  await page.evaluate(modelDrivenActionsUi, update);
+  assert.equal(await active(page), 'Run Open by ID');
+  await run.press('Enter');
+  const record = page.getByRole('textbox', { name: 'Record ID', exact: true });
+  assert.equal(await record.evaluate((node) => node.ariaDescribedByElements[0].checkVisibility()), true);
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await page.evaluate(modelDrivenActionsUi, update);
+  assert.equal(await active(page), 'Custom');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await capture(page, 'custom-mobile');
+  assert.deepEqual(errors, []);
+});
+
+test('Keyboard navigation skips folded and unavailable actions and never runs a command on focus', async (t) => {
+  const { page, update, errors } = await fixture(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(modelDrivenActionsUi, {
+    ...update,
+    actions: MODEL_DRIVEN_ACTIONS,
+    availability: MODEL_DRIVEN_ACTIONS.map(({ id }) => ({ id, available: id !== 'debugging:clear-flags' })),
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.locator('.actions-group summary').first().click();
+  const search = page.getByRole('searchbox', { name: 'Find actions' });
+  await page.keyboard.press('/');
+  assert.equal(await active(page), 'Find actions');
+  await search.press('ArrowUp');
+  assert.equal(await active(page), 'Run Dark theme');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(page), 'Find actions');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(page), 'Run Form overrides');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await active(page), 'Find actions');
+  await search.fill('record id');
+  assert.match(await page.locator('.actions-panel .sr[role=status]').textContent(), /1 available, 0 unavailable/);
+  await search.press('ArrowDown');
+  assert.equal(await active(page), 'Run Record ID');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 0);
+  await page.keyboard.press('Enter');
+  const filter = page.getByRole('searchbox', { name: 'Filter results' });
+  await filter.fill('PRIVATE');
+  await filter.press('Escape');
+  assert.equal(await active(page), 'Filter results');
+  assert.equal(await filter.inputValue(), '');
+  assert.equal(await page.locator('.actions-table-wrap tbody tr:visible').count(), 2);
+  await search.press('Escape');
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await page.locator('.actions-result').isVisible(), true);
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a matching display name cannot attach a user choice to a different directory ID', async (t) => {
+  const { page, errors } = await fixture(t, true);
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async ({ requestId }) => {
+      document.getElementById('paqvilo-panel').__paqModelActions.receive(requestId, {
+        status: 'ok',
+        users: [{ label: 'Example user', objectId: 'first' }],
+        columns: ['Name', 'Domain', 'User ID', 'Directory object ID'],
+        rows: [['Example user', 'example', 'row-id', 'second']],
+      });
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  const row = page.locator('.actions-result tbody tr');
+  assert.match(await row.innerText(), /second/);
+  assert.equal(await row.getByRole('button').count(), 0);
+  assert.equal(await page.locator('.actions-users').getByRole('button', { name: 'Example user' }).count(), 1);
+  assert.equal(await page.getByRole('button', { name: 'Start acting as selected user' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('Local filtering of 100 returned users requires no new requests or implicit identity change', async (t) => {
+  const { page, errors } = await fixture(t, true);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async (request) => {
+      window.uiRequests.push(request);
+      const users = Array.from({ length: request.params.query ? 0 : 100 }, (_, index) => ({
+        label: 'Invented person',
+        domain: 'example' + (index + 1),
+        id: 'user' + index,
+        objectId: 'object' + index,
+      }));
+      document.getElementById('paqvilo-panel').__paqModelActions.receive(request.requestId, {
+        status: 'ok',
+        users,
+        columns: ['Name', 'Domain', 'User ID', 'Directory object ID'],
+        rows: users.map((user) => [user.label, user.domain, user.id, user.objectId]),
+      });
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  const filter = page.getByRole('searchbox', { name: 'Filter returned users' });
+  assert.equal(await filter.isVisible(), true);
+  assert.equal(await page.locator('.actions-result input[type=search]').count(), 1);
+  await filter.fill('missing');
+  assert.match(await page.locator('.actions-status').textContent(), /0 of 100/);
+  await filter.press('Escape');
+  assert.equal(await page.locator('.actions-result tbody button:visible').count(), 100);
+  await filter.fill(' EXAMPLE100 ');
+  assert.equal(await page.locator('.actions-result tbody button:visible').count(), 1);
+  assert.match(await page.locator('.actions-status').textContent(), /1 of 100/);
+  await filter.press('ArrowDown');
+  assert.equal(await active(page), 'Invented person (example100)');
+  await page.keyboard.press('Enter');
+  assert.equal(await active(page), 'Selected user: Invented person (example100)');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  await page.getByRole('textbox', { name: 'Directory search' }).fill('missing');
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  assert.equal(await page.getByText(/No enabled users matched/).isVisible(), true);
+  assert.equal(await page.getByRole('button', { name: 'Start acting as selected user' }).count(), 0);
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 2);
+  assert.deepEqual(errors, []);
+});
+
+test('Escape while waiting keeps focus on Stop waiting and the eventual result under its action', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async (request) => {
+      window.uiRequests.push(request);
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Read values' }).click();
+  assert.equal(await active(page), 'Stop waiting');
+  await page.keyboard.press('Escape');
+  assert.equal(await active(page), 'Stop waiting');
+  await page.evaluate(() => {
+    document.getElementById('paqvilo-panel').__paqModelActions.receive(window.uiRequests[0].requestId, {
+      status: 'ok',
+      message: 'Finished reading.',
+    });
+  });
+  const card = page.locator('.actions-item:has([data-action=read]) + .actions-inline');
+  assert.equal(await card.getByText('Finished reading.').isVisible(), true);
+  assert.equal(await active(page), 'Action results');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('Filtering a running action keeps Stop waiting reachable and its result on the original row', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async (request) => {
+      window.pendingId = request.requestId;
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Read values', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: 'Find actions' });
+  await search.fill('Open by ID');
+  const stop = page.getByRole('button', { name: 'Stop waiting', exact: true });
+  assert.equal(await stop.isVisible(), true);
+  assert.equal(await page.locator('.actions-select[data-action=open-id]').isDisabled(), true);
+  await page.evaluate(() => {
+    document.getElementById('paqvilo-panel').__paqModelActions.receive(window.pendingId, {
+      status: 'ok',
+      message: 'Read is complete.',
+    });
+  });
+  assert.equal(await stop.isVisible(), false);
+  assert.equal(await page.getByText('Read is complete.').isVisible(), false);
+  assert.equal(await active(page), 'Find actions');
+  await search.fill('');
+  assert.equal(
+    await page
+      .locator('.actions-item:has([data-action=read]) + .actions-inline')
+      .getByText('Read is complete.')
+      .isVisible(),
+    true,
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('Actions keep one reachable identity control and focus the selected user before Start', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.setViewportSize({ width: 320, height: 520 });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  await page.getByRole('button', { name: 'Invented user' }).press('Enter');
+  assert.equal(await active(page), 'Selected user: Invented user');
+  await page.getByRole('button', { name: 'Start acting as selected user' }).click();
+  await page.locator('.actions-bar-identity').waitFor();
+  const stop = page.getByRole('button', { name: /^Stop/ });
+  assert.equal(await stop.count(), 1);
+  await capture(page, 'identity-short');
+  const top = await stop.evaluate((node) => node.getBoundingClientRect().top);
+  assert.ok(top >= 0, `Stop is outside the viewport at ${top}px`);
+  await page.keyboard.press('Alt+Shift+P');
+  assert.equal(await stop.isVisible(), true);
+  await stop.click();
+  await page.locator('.actions-bar-identity').waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+});
+
+test('Custom command storage failures are visible after a built-in result, with drafts and navigation intact', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Read values', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  const label = page.getByLabel('Command label');
+  const save = page.getByRole('button', { name: 'Save command' });
+  const chooser = page.getByLabel('Saved custom commands');
+  await label.fill('Test command');
+  await page.getByLabel('Command JavaScript').fill('return 1');
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error('storage full');
+    };
+  });
+  await save.press('Enter');
+  assert.equal(await page.getByText(/Browser storage is unavailable/).isVisible(), true);
+  assert.equal(await active(page), 'Save command');
+  await chooser.selectOption('');
+  assert.equal(await active(page), 'Saved custom commands');
+  assert.equal(await label.inputValue(), '');
+  await chooser.selectOption({ label: 'Test command' });
+  assert.equal(await label.inputValue(), 'Test command');
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export JSON' }).click();
+  const exported = JSON.parse(await fs.readFile(await (await downloaded).path(), 'utf8'));
+  assert.deepEqual(
+    exported.commands.map(({ label, code }) => [label, code]),
+    [['Test command', 'return 1']],
+  );
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind contract: Paqvilo's own Actions panel design: redraws keep the focus, Close folds the card and Esc still reaches the panel.
 test('opening inputs, starring and closing a result keep the focus in the panel, and Esc still folds the card', async (t) => {
   const { page, errors } = await fixture(t);
@@ -949,8 +1232,15 @@ test('a result starts with its message and close icon, an empty table is only it
   assert.equal(await visibleRows(), 1);
   const show = page.getByRole('button', { name: 'Show empty 1', exact: true });
   assert.equal(await show.getAttribute('aria-pressed'), 'false');
+  const filter = page.getByRole('searchbox', { name: 'Filter results' });
+  await filter.fill('value');
+  assert.equal(await visibleRows(), 0);
+  assert.match(await page.locator('.actions-status').textContent(), /0 result rows/);
   await show.click();
+  assert.match(await page.locator('.actions-status').textContent(), /1 result row shown/);
+  await filter.fill('');
   assert.equal(await visibleRows(), 2);
+  assert.equal(await page.getByRole('region', { name: 'Result table' }).getAttribute('tabindex'), '0');
   assert.equal(await result.locator('tbody tr').first().locator('td').first().locator('wbr').count(), 2);
   assert.equal(
     await result.locator('tbody tr').first().locator('td').first().textContent(),

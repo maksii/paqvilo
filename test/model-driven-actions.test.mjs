@@ -79,6 +79,8 @@ test('action parameters reject arbitrary expressions and inherited shapes while 
 });
 
 test('diagnostic toggles preserve source routes and unrelated duplicate flags, then reset all owned options', () => {
+  const clean = 'https://example.invalid/main.aspx?view=My%20records';
+  assert.equal(modelDrivenDiagnosticUrl(clean, 'debugging:clear-flags'), clean);
   const source =
     'https://example.invalid/main.aspx?appid=invented&etn=x_person&id=record&flags=Keep%3Dtrue&flags=Other%3Dyes#tab';
   let changed = source;

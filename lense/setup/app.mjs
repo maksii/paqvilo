@@ -368,6 +368,7 @@ function renderPreservingContext() {
       const draft = drafts.get(formKey(replacement));
       if (draft) {
         replacement.replaceWith(draft);
+        for (const policy of draft.querySelectorAll('[data-env-policy]')) policy.textContent = customerDataPolicy();
       }
     }
     for (const node of document.querySelectorAll('#content details[data-section-key]'))
@@ -464,10 +465,37 @@ function savedNotice(runtime) {
   if (runtime.restartRequired === false) return 'Saved. The running preview already matches this configuration.';
   return `Saved. The configuration could not be compared with the running preview (${runtime.restartReason}); restart it to be sure: ${runtime.restartCommand}`;
 }
+// The server validates these settings. Its field paths identify the input even in a repeated or collapsed row.
+function rejectedSetting(form, message) {
+  if (form?.dataset.form === 'services') {
+    const service = /\blocalServices\.([\w-]+)\.(\w+)/.exec(message);
+    if (!service) return;
+    const row = [...form.querySelectorAll('[data-service]')].find(
+      (node) => node.querySelector('[name=svc-id]').value.trim() === service[1],
+    );
+    return row?.querySelector(service[2] === 'probe' ? '[name=svc-probe]' : '[name=svc-address]');
+  }
+  if (form?.dataset.form !== 'files') return;
+  const app = /\bcodeApps\[(\d+)\]\.(?:devServer\.)?(\w+)/.exec(message);
+  if (!app) return;
+  const fields = {
+    name: 'name',
+    dir: 'dir',
+    config: 'config',
+    localAppUrl: 'url',
+    command: 'command',
+    env: 'env',
+    cwd: 'cwd',
+    timeoutMs: 'timeout',
+  };
+  if (Object.hasOwn(fields, app[2]))
+    return form.querySelectorAll('[data-code-app]')[Number(app[1])]?.querySelector(`[name=code-${fields[app[2]]}]`);
+}
 /** Saves through the validated configuration API; true when the save succeeded. */
 async function save(payload, form) {
   if (pending) return false;
   const finish = beginOperation('Validating and saving configuration…');
+  let rejected;
   try {
     state = await request('/_setup/api/config', {
       method: 'POST',
@@ -482,10 +510,12 @@ async function save(payload, form) {
     notice(view === 'quick' ? 'Saved.' : savedNotice(state.runtime));
     return true;
   } catch (error) {
+    rejected = rejectedSetting(form, error.message) ?? pendingFocus;
     notice(error.message, true);
     return false;
   } finally {
     finish();
+    if (rejected?.isConnected && document.activeElement === document.body) focusField(rejected);
   }
 }
 // Opening a link inside the page: the target opens, scrolls to the top, briefly lights up and names itself in the breadcrumb,
@@ -577,9 +607,13 @@ const PRESET_HELP =
 const pickButton = (kind, into) =>
   `<button type="button" class="button small" data-pick-folder="${esc(kind)}" data-pick-into="${esc(into)}">${kind === 'solution' ? 'Add a Solution folder…' : 'Choose folder…'}</button>`;
 const LOCAL_URL = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i;
+const customerDataPolicy = () =>
+  state.settings.includeCaution
+    ? 'Project settings include marked environments when targeting all environments.'
+    : 'Commands targeting all environments skip marked environments unless you select one explicitly.';
 function envRow(id = '', settings = {}, siteId = '') {
   const key = `env-${slug(siteId)}-${++newRows}`;
-  return `<div class="environment-editor"><div class="inline-fields">${field('Environment name', 'env-id', id, 'A short name, such as dev or test.', 'text', { id: key + '-name' })}${field('Website address', 'env-url', settings.url ?? '', 'Enter the website origin, such as https://contoso.powerappsportals.com. Omit the path and sign-in details.', 'text', { id: key + '-url' })}</div>${LOCAL_URL.test(settings.url ?? '') ? '<p class="muted small">This address points to a local preview. Lense can show your files there too.</p>' : ''}<div class="row"><label class="checkbox-line"><input name="env-caution" type="checkbox" ${settings.caution ? 'checked' : ''}>Holds real customer data. Paqvilo skips this environment when you target all environments.</label><button class="button" type="button" data-remove-env>Remove</button></div>
+  return `<div class="environment-editor"><div class="inline-fields">${field('Environment name', 'env-id', id, 'A short name, such as dev or test.', 'text', { id: key + '-name' })}${field('Website address', 'env-url', settings.url ?? '', 'Enter the website origin, such as https://contoso.powerappsportals.com. Omit the path and sign-in details.', 'text', { id: key + '-url' })}</div>${LOCAL_URL.test(settings.url ?? '') ? '<p class="muted small">This address points to a local preview. Lense can show your files there too.</p>' : ''}<div class="row"><label class="checkbox-line"><input name="env-caution" type="checkbox" ${settings.caution ? 'checked' : ''}><span>Holds real customer data. <span data-env-policy>${customerDataPolicy()}</span></span></label><button class="button" type="button" data-remove-env>Remove</button></div>
      <details class="disclosure" ${id && siteId ? 'data-section-key="env-' + esc(siteId) + '-' + esc(id) + '"' : ''}><summary>Advanced: compared version, scope and first page</summary><div class="inline-fields">${field('Baseline', 'env-baseline', settings.baseline ?? '', 'Optional Git ref to compare in changed-only mode.', 'text', { id: key + '-baseline' })}${field('Start page', 'env-start', settings.startPath ?? '', 'Optional path of the first page to open, such as /contact.', 'text', { id: key + '-start' })}</div>${choice(
        'Source scope',
        'env-scope',
@@ -628,12 +662,26 @@ const profileValue = (value) => {
   }
   return ['', ''];
 };
+function profileHint(items, used) {
+  const missing = items.filter((item) => !used.has(item.name));
+  if (!missing.length) return '';
+  return `<p class="quick-hint">Found in your website export: ${missing.map((item) => '<code>' + esc(item.file) + '</code>').join(', ')}. <button type="button" class="button small" data-add-found-profiles="${esc(JSON.stringify(missing))}">Add them</button></p>`;
+}
+function refreshProfileHint(form) {
+  const holder = form.querySelector('[data-profile-offer]');
+  if (!holder) return;
+  const used = new Set(
+    [...form.querySelectorAll('[name=profile-id],[name=profile-keep]')].map((input) => input.value.trim()),
+  );
+  holder.innerHTML = profileHint(JSON.parse(holder.dataset.profileOffer), used);
+}
 function profileRow(key, id = '', sources = {}, isDefault = false) {
-  const row = 'profile-' + key + '-' + (slug(id) || 'new-' + ++newRows);
+  const row = 'profile-' + key + '-' + ++newRows;
+  const radio = `<label class="checkbox-line"><input type="radio" name="profile-default" value="${esc(id)}" ${isDefault ? 'checked' : ''} data-profile-default>Use by default</label>`;
   if (Object.values(sources).some(Array.isArray))
-    return `<div class="profile-editor" data-profile-locked="${esc(id)}"><p><strong>${esc(id)}</strong> <span class="muted small">uses a list of files; change it in the Settings file.</span></p><input type="hidden" name="profile-keep" value="${esc(id)}"></div>`;
+    return `<div class="profile-editor" data-profile-locked="${esc(id)}"><p><strong>${esc(id)}</strong> <span class="muted small">uses a list of files; change it in the Settings file.</span></p><input type="hidden" name="profile-keep" value="${esc(id)}">${radio}</div>`;
   return (
-    `<div class="profile-editor"><div class="inline-fields">${field('Profile name', 'profile-id', id, 'A short name, for example dev or test.', 'text', { id: row + '-id' })}<div><label class="checkbox-line"><input type="radio" name="profile-default" value="${esc(id)}" ${isDefault ? 'checked' : ''} data-profile-default>Use by default</label></div><div class="row"><button class="button" type="button" data-remove-profile>Remove</button></div></div>` +
+    `<div class="profile-editor"><div class="inline-fields">${field('Profile name', 'profile-id', id, 'A short name, for example dev or test.', 'text', { id: row + '-id' })}<div>${radio}</div><div class="row"><button class="button" type="button" data-remove-profile>Remove</button></div></div>` +
     `<div class="inline-fields">${PROFILE_SECTIONS.map(([section, label, help]) => {
       const [base, value] = profileValue(sources[section]);
       return `<div class="pick-field">${field(label, 'profile-' + section, value, help + ' Use Choose file…: it writes the path, and the folder the path starts from, for you.', 'text', { id: row + '-' + section })}<input type="hidden" name="profile-${section}-base" value="${esc(base)}"><span class="muted small" data-profile-base>${esc(value ? BASES[base] : '')}</span><button type="button" class="button small" data-pick-file="${section === 'pages' ? 'profile' : 'settings'}" data-pick-into="${row}-${section}">Choose file…</button></div>`;
@@ -652,9 +700,9 @@ function codeAppDevServer(row, previous) {
     cwd = value('code-cwd'),
     timeout = value('code-timeout');
   if (!command && !env && !cwd && !timeout) return undefined;
-  const { parsedCommand, parsedEnv } = parseDevServerJson(command, env);
+  const { parsedCommand, parsedEnv } = parseDevServerJson(row, command, env);
   if (timeout && (!/^\d+$/.test(timeout) || Number(timeout) < 1000 || Number(timeout) > 300000))
-    throw new Error('Dev server timeout must be 1000 to 300000 ms.');
+    invalidField(row.querySelector('[name=code-timeout]'), 'Dev server timeout must be 1000 to 300000 ms.');
   const devServer = { ...previous.devServer, command: parsedCommand };
   if (cwd) devServer.cwd = cwd;
   else delete devServer.cwd;
@@ -664,14 +712,17 @@ function codeAppDevServer(row, previous) {
   else delete devServer.timeoutMs;
   return devServer;
 }
-function parseDevServerJson(command, env) {
-  let parsedCommand, parsedEnv;
+function parseDevServerValue(input, text, label) {
   try {
-    parsedCommand = JSON.parse(command);
-    if (env) parsedEnv = JSON.parse(env);
+    return JSON.parse(text);
   } catch {
-    throw new Error('Dev server command and environment must be valid JSON.');
+    invalidField(input, `Dev server ${label} must be valid JSON.`);
   }
+}
+function parseDevServerJson(row, command, env) {
+  const commandInput = row.querySelector('[name=code-command]'),
+    envInput = row.querySelector('[name=code-env]');
+  const parsedCommand = parseDevServerValue(commandInput, command, 'command');
   if (
     !Array.isArray(parsedCommand) ||
     !parsedCommand.length ||
@@ -679,7 +730,8 @@ function parseDevServerJson(command, env) {
     !parsedCommand[0].trim() ||
     parsedCommand.some((v) => typeof v !== 'string' || v.includes('\0'))
   )
-    throw new Error('Dev server command must be a nonempty JSON array of strings.');
+    invalidField(commandInput, 'Dev server command must be a nonempty JSON array of strings.');
+  const parsedEnv = env ? parseDevServerValue(envInput, env, 'environment') : undefined;
   if (
     env &&
     (!parsedEnv ||
@@ -687,7 +739,7 @@ function parseDevServerJson(command, env) {
       Array.isArray(parsedEnv) ||
       Object.values(parsedEnv).some((v) => typeof v !== 'string'))
   )
-    throw new Error('Dev server environment must be a JSON object of strings.');
+    invalidField(envInput, 'Dev server environment must be a JSON object of strings.');
   return { parsedCommand, parsedEnv };
 }
 function codeAppFromRow(row, originals) {
@@ -709,10 +761,12 @@ function codeAppFromRow(row, originals) {
 function codeAppsOf(form, originals) {
   return [...form.querySelectorAll('[data-code-app]')].map((row) => codeAppFromRow(row, originals));
 }
+// In a standalone project the runtime resolves paths and omits some settings. Edit and diff the authored values.
+const fileSettings = (site) => (state.kind === 'project' ? state.layers.shared.values : site.mirage) ?? {};
 function siteEditor(site) {
   const project = state.kind === 'project',
     key = slug(site.id),
-    mirage = (project ? state.settings : site.mirage) ?? {};
+    mirage = fileSettings(site);
   const found = quick?.candidates ?? { canvas: [], codeApps: [] };
   const portal = !site.runtime?.kind || site.runtime.kind === 'power-pages';
   // Canvas app folders found here and not used yet; one a Solution already packs is offered unticked, with that Solution named.
@@ -725,7 +779,7 @@ function siteEditor(site) {
   const portalFound = (quick?.candidates?.portals ?? []).find(
     (item) => quickUi.normalPath(item.value) === quickUi.normalPath(site.source),
   );
-  const profileOffer = (portalFound?.profiles ?? []).filter((item) => !profiles.some(([id]) => id === item.name));
+  const profileOffer = portalFound?.profiles ?? [];
   const portalField = () => {
     if (!portal) return '';
     let sourceHelp;
@@ -780,7 +834,7 @@ function siteEditor(site) {
     ) +
     `<div class="title-row"><h3>Deployment profiles (optional)</h3>${note('A deployment profile is a set of files that adjust your project for one environment (dev, test…): website record changes, environment variable values and connection references. The preview applies the default profile; choose another in the simulator (Environment).', 'About deployment profiles')}</div>` +
     (profileOffer.length
-      ? `<p class="quick-hint">Found in your website export: ${profileOffer.map((item) => '<code>' + esc(item.file) + '</code>').join(', ')}. <button type="button" class="button small" data-add-found-profiles="${esc(JSON.stringify(profileOffer))}">Add them</button></p>`
+      ? `<div data-profile-offer="${esc(JSON.stringify(profileOffer))}">${profileHint(profileOffer, new Set(profiles.map(([id]) => id)))}</div>`
       : '') +
     `<div data-profiles data-key="${esc(key)}" data-source-dir="${esc(site.sourceStatus?.path ?? '')}">${profiles.map(([id, sources]) => profileRow(key, id, sources, id === current)).join('')}</div>` +
     `<div class="row"><button type="button" class="button" data-add-profile>Add profile</button><label class="checkbox-line"><input type="radio" name="profile-default" value="" ${current ? '' : 'checked'}>No default profile</label></div>` +
@@ -1909,6 +1963,8 @@ function openPicker(kind, trigger) {
   $('#folder-picker-help').textContent = PICK[kind].help;
   $('#folder-picker [data-folder-use]').hidden = Boolean(PICK[kind].files);
   $('#folder-picker-input').value = '';
+  // WebKit can activate a button without focusing it. Let the dialog remember the actual opener.
+  trigger.focus({ preventScroll: true });
   $('#folder-picker').showModal();
   void openFolder('');
 }
@@ -1982,9 +2038,11 @@ $('#folder-picker-input').addEventListener('keydown', (event) => {
     void openFolder(event.target.value.trim());
   }
 });
-$('#folder-picker').addEventListener('close', () => {
+$('#folder-picker').addEventListener('close', (event) => {
+  // Native focus restoration is synchronous, but close is queued. The next action may already own focus or the picker.
+  if (event.currentTarget.open) return;
   picker.read?.abort();
-  picker.trigger?.focus();
+  if (document.activeElement === document.body) picker.trigger?.focus();
   Object.assign(picker, { form: null, into: null, data: null, read: null, trigger: null });
 });
 function showNode(id) {
@@ -2338,7 +2396,7 @@ function serviceRow(id = '', entry = {}) {
   const address = bus ? (entry.connectionStringVariable ?? '') : (entry.baseUrl ?? entry.blob ?? '');
   const key = `service-${++newRows}`;
   return (
-    `<div class="environment-editor" data-service><div class="inline-fields">${field('Service name', 'svc-id', id, 'Start with a letter. Use letters, numbers and hyphens.', 'text', { id: key + '-name' })}${choice('Service type', 'svc-kind', SERVICE_KINDS, entry.kind ?? 'http', key + '-kind')}</div>` +
+    `<div class="environment-editor" data-service data-original-id="${esc(id)}"><div class="inline-fields">${field('Service name', 'svc-id', id, 'Start with a letter. Use letters, numbers and hyphens.', 'text', { id: key + '-name' })}${choice('Service type', 'svc-kind', SERVICE_KINDS, entry.kind ?? 'http', key + '-kind')}</div>` +
     `<div class="inline-fields"><div><label for="${key}-address"><span data-service-address-label>${bus ? 'Connection string variable' : 'Service address'}</span><input name="svc-address" id="${key}-address" value="${esc(address)}" aria-describedby="${key}-address-help" spellcheck="false"></label><small class="field-hint" id="${key}-address-help" data-service-address-help>${esc(bus ? SERVICE_BUS_HELP : SERVICE_ADDRESS_HELP)}</small></div><div data-service-probe${bus ? ' hidden' : ''}>${field('Health check path (optional)', 'svc-probe', entry.probe ?? '', 'For example, /admin/host/status for Azure Functions. Leave blank to check the service address itself.', 'text', { id: key + '-probe' })}</div></div>` +
     `<div data-service-browser${entry.kind && entry.kind !== 'http' ? ' hidden' : ''}><label class="checkbox-line"><input type="checkbox" name="svc-browser"${entry.browserAccess === true ? ' checked' : ''}>Allow portal pages to call this web service</label>` +
     '<p class="muted small">Allows connections to this address origin when portal confinement is enabled. Configure CORS on the service for the local portal origin.</p></div>' +
@@ -2770,6 +2828,38 @@ function renderViewSelection() {
   for (const button of document.querySelectorAll('[data-view]'))
     button.setAttribute('aria-pressed', String(button.dataset.view === view));
 }
+// An inherited row can be overridden here, but renaming it would copy values into the wrong file.
+function protectInheritedName(input, mine, source) {
+  input.readOnly = true;
+  if (!mine) {
+    const row = input.closest('[data-service],.profile-editor');
+    row.querySelector('[data-remove-service],[data-remove-profile]').disabled = true;
+  }
+  document.getElementById(input.id + '-help').textContent = mine
+    ? `This name also appears in ${source}. Rename it in the Settings file editor.`
+    : `This entry comes from ${source}. Rename or remove it there.`;
+}
+function protectFormRows(form, names) {
+  const services = form.dataset.form === 'services';
+  const key = services ? 'services' : 'profiles';
+  const other = layer === 'shared' ? 'personal' : 'shared';
+  const owned = new Set(names[layer][key]);
+  const foreign = new Set(names[other][key]);
+  // Deployment profiles include defaults from both documents. Service rows use the site's own mapping.
+  const defaults = services ? {} : (state.settings.defaults?.mirage?.deploymentProfiles?.profiles ?? {});
+  for (const input of form.querySelectorAll(services ? '[name=svc-id]' : '[name=profile-id]')) {
+    const mine = owned.has(input.value);
+    const theirs = foreign.has(input.value);
+    if (mine && !theirs && !Object.hasOwn(defaults, input.value)) continue;
+    protectInheritedName(input, mine, theirs ? `the ${other} settings file` : 'project defaults');
+  }
+}
+function protectRowNames() {
+  for (const form of document.querySelectorAll('[data-form=files],[data-form=services]')) {
+    const names = state.sites.find((site) => site.id === form.dataset.site)?.rowNames;
+    if (names) protectFormRows(form, names);
+  }
+}
 function renderView(created, personal, opened) {
   rememberUiOpen($('#content'));
   const afterCreate = (body) =>
@@ -2909,6 +2999,7 @@ function renderView(created, personal, opened) {
         body: guidanceBody(),
       }),
     ].join('');
+  protectRowNames();
   applyUiOpen($('#content'));
   afterSystem();
   syncRequirementCheck();
@@ -2960,6 +3051,7 @@ $('#content').addEventListener('input', (event) => {
   if (target.name === 'profile-id') {
     const choiceInput = target.closest('.profile-editor')?.querySelector('[data-profile-default]');
     if (choiceInput) choiceInput.value = target.value.trim();
+    refreshProfileHint(target.form);
   }
   if (!['layer', 'yaml-layer', 'run-site', 'quick-site'].includes(target.id))
     target.closest('form[data-form]')?.classList.add('is-changed');
@@ -3037,11 +3129,19 @@ function handleRuntimePartChange(target) {
   }
   renderPreservingContext();
 }
+// Address and variable are distinct drafts despite sharing the same input on screen.
+const otherServiceAddress = new WeakMap();
 function handleContentChange(event) {
   const target = event.target;
   if (target.matches('[name=svc-kind]')) {
     const row = target.closest('[data-service]');
     const bus = target.value === 'service-bus';
+    if (row.querySelector('[data-service-probe]').hidden !== bus) {
+      const address = row.querySelector('[name=svc-address]'),
+        previous = address.value;
+      address.value = otherServiceAddress.get(address) ?? '';
+      otherServiceAddress.set(address, previous);
+    }
     row.querySelector('[data-service-browser]').hidden = target.value !== 'http';
     row.querySelector('[data-service-probe]').hidden = bus;
     row.querySelector('[data-service-address-label]').textContent = bus
@@ -3086,6 +3186,19 @@ function handleQuickEditClick(target) {
   }
   return false;
 }
+function appendRows(list, html, field) {
+  const index = list.childElementCount;
+  list.insertAdjacentHTML('beforeend', html);
+  list.closest('form').classList.add('is-changed');
+  list.children[index].querySelector(field).focus();
+}
+function removeRow(row, field, add) {
+  const form = row.closest('form');
+  const next = row.nextElementSibling?.querySelector(field) ?? form.querySelector(add);
+  row.remove();
+  form.classList.add('is-changed');
+  next.focus();
+}
 function handlePickAndProfileClick(target) {
   const pick = target.closest('[data-pick-folder]');
   if (pick) {
@@ -3099,41 +3212,37 @@ function handlePickAndProfileClick(target) {
   }
   const codeApps = target.closest('form')?.querySelector('[data-code-apps]');
   if (target.closest('[data-add-code-app]') && codeApps) {
-    codeApps.insertAdjacentHTML('beforeend', codeAppRow());
-    target.closest('form')?.classList.add('is-changed');
+    appendRows(codeApps, codeAppRow(), '[name=code-name]');
     return true;
   }
   if (target.closest('[data-remove-code-app]')) {
-    target.closest('form')?.classList.add('is-changed');
-    target.closest('[data-code-app]').remove();
+    removeRow(target.closest('[data-code-app]'), '[name=code-name]', '[data-add-code-app]');
     return true;
   }
   const profiles = target.closest('form')?.querySelector('[data-profiles]');
   if (target.closest('[data-add-profile]') && profiles) {
-    profiles.insertAdjacentHTML('beforeend', profileRow(profiles.dataset.key));
-    target.closest('form')?.classList.add('is-changed');
+    appendRows(profiles, profileRow(profiles.dataset.key), '[name=profile-id]');
     return true;
   }
   if (target.closest('[data-remove-profile]')) {
-    target.closest('form')?.classList.add('is-changed');
-    target.closest('.profile-editor').remove();
+    const form = target.closest('form');
+    removeRow(target.closest('.profile-editor'), '[name=profile-id], [data-profile-default]', '[data-add-profile]');
+    if (!form.querySelector('[name=profile-default]:checked'))
+      form.querySelector('[name=profile-default]:not([data-profile-default])').checked = true;
+    refreshProfileHint(form);
     return true;
   }
   const foundProfiles = target.closest('[data-add-found-profiles]');
   if (foundProfiles && profiles) {
-    target.closest('form')?.classList.add('is-changed');
-    for (const item of JSON.parse(foundProfiles.dataset.addFoundProfiles))
-      profiles.insertAdjacentHTML(
-        'beforeend',
-        profileRow(profiles.dataset.key, item.name, { pages: { source: item.file } }),
-      );
-    foundProfiles.closest('.quick-hint').remove();
+    const rows = JSON.parse(foundProfiles.dataset.addFoundProfiles)
+      .map((item) => profileRow(profiles.dataset.key, item.name, { pages: { source: item.file } }))
+      .join('');
+    appendRows(profiles, rows, '[name=profile-id]');
+    refreshProfileHint(profiles.closest('form'));
     return true;
   }
   if (target.closest('[data-folder-remove]')) {
-    const form = target.closest('form');
-    target.closest('li').remove();
-    form.classList.add('is-changed');
+    removeRow(target.closest('li'), '[data-folder-remove]', '[data-pick-folder=solution]');
     return true;
   }
   const previewButton = target.closest('[data-preview]');
@@ -3146,20 +3255,16 @@ function handlePickAndProfileClick(target) {
 function handleEnvironmentAndServiceClick(target) {
   if (target.closest('[data-add-env]')) {
     const form = target.closest('form');
-    form.querySelector('[data-environments]').insertAdjacentHTML('beforeend', envRow('', {}, form.dataset.site));
-    form.classList.add('is-changed');
+    appendRows(form.querySelector('[data-environments]'), envRow('', {}, form.dataset.site), '[name=env-id]');
   }
   if (target.closest('[data-remove-env]')) {
-    target.closest('form')?.classList.add('is-changed');
-    target.closest('.environment-editor').remove();
+    removeRow(target.closest('.environment-editor'), '[name=env-id]', '[data-add-env]');
   }
   if (target.closest('[data-add-service]')) {
-    target.closest('form').querySelector('[data-services]').insertAdjacentHTML('beforeend', serviceRow());
-    target.closest('form')?.classList.add('is-changed');
+    appendRows(target.closest('form').querySelector('[data-services]'), serviceRow(), '[name=svc-id]');
   }
   if (target.closest('[data-remove-service]')) {
-    target.closest('form')?.classList.add('is-changed');
-    target.closest('[data-service]').remove();
+    removeRow(target.closest('[data-service]'), '[name=svc-id]', '[data-add-service]');
   }
 }
 function handleTableAndNodeClick(target) {
@@ -3309,6 +3414,10 @@ window.addEventListener('pageshow', (event) => {
 setInterval(pollDashboard, 5000);
 setInterval(() => pollPreview(), 5000);
 // ---- Form submissions: one handler per data-form. A handler saves itself, or returns the edits to save.
+function nothingChanged(form, reason) {
+  form.classList.remove('is-changed');
+  notice(`Nothing to save: ${reason}.`);
+}
 const SUBMIT = {
   async 'quick-create'({ data, value, save }) {
     const name = value('name');
@@ -3425,13 +3534,8 @@ const SUBMIT = {
         (project ? state.layers.shared.values?.localServices : (site.authoredMirage ?? site.mirage)?.localServices) ??
         {},
       services = readServices(form, before);
-    update(
-      edits,
-      path,
-      Object.keys(services).length ? services : undefined,
-      Object.keys(before).length ? before : undefined,
-    );
-    if (!edits.length) return notice('Nothing to save: no service changed.');
+    updateRows(edits, path, services, before);
+    if (!edits.length) return nothingChanged(form, 'no service changed');
     return save({ operations: edits });
   },
   'project-settings'({ value, edits, save }) {
@@ -3567,7 +3671,7 @@ const SUBMIT = {
     const { form, site, edits, save } = context,
       project = state.kind === 'project';
     const prefix = project ? [] : ['sites', site.id, 'mirage'],
-      before = (project ? state.settings : site.mirage) ?? {};
+      before = fileSettings(site);
     updateFileSource(context, project);
     if (project) projectSolutionEdits(context);
     else updateSolutionRoots(context, prefix, before);
@@ -3575,24 +3679,26 @@ const SUBMIT = {
     updateClientSources(context, prefix, before);
     if (project) updateProjectCodeApps(form, edits);
     updateDeploymentProfiles(form, prefix, before, edits);
-    if (!edits.length) return notice('Nothing to save: no folder or file changed.');
+    if (!edits.length) return nothingChanged(form, 'no folder or file changed');
     return save({ operations: edits });
   },
   // Live environments (Lense) of one website.
   environments({ form, id, site, value, edits, set, save }) {
     const prefix = ['sites', id];
     if (value('defaultEnv')) set([...prefix, 'defaultEnv'], value('defaultEnv'));
-    else edits.push({ op: 'delete', path: [...prefix, 'defaultEnv'] });
+    else if (site.defaultEnv) edits.push({ op: 'delete', path: [...prefix, 'defaultEnv'] });
     set([...prefix, 'startPath'], value('startPath') || '/');
     const environments = collectEnvironments(form, site);
-    if (value('defaultEnv') && !environments[value('defaultEnv')])
-      throw new Error('The default live environment must be one of the environments below.');
+    if (value('defaultEnv') && !Object.hasOwn(environments, value('defaultEnv')))
+      invalidField(form.elements.defaultEnv, 'The default live environment must be one of the environments below.');
     writeEnvironments(prefix, environments, edits, set);
     deleteRemovedEnvironments(prefix, environments, site, edits);
     set([...prefix, 'scope'], value('scope'));
     // Route YAML is passed through the document editor's validator via a string operation.
     edits.push({ op: 'set', path: [...prefix, 'routes'], yaml: value('routes') || '[]' });
-    return save({ operations: changedOnly(site, edits) });
+    const operations = changedOnly(site, edits);
+    if (!operations.length) return nothingChanged(form, 'live environments unchanged');
+    return save({ operations });
   },
   // Sample data: modules (a found one ticked in), the starting data and when it loads.
   data({ data, value, site, edits, save }) {
@@ -3624,12 +3730,20 @@ const SUBMIT = {
     return save({ operations: edits });
   },
 };
-function environmentOrigin(url, name) {
+function focusField(input) {
+  for (let node = input.closest('details'); node; node = node.parentElement?.closest('details')) node.open = true;
+  input.focus();
+}
+function invalidField(input, message) {
+  focusField(input);
+  throw new Error(message);
+}
+function environmentOrigin(input, name) {
   let origin;
   try {
-    origin = new URL(url);
+    origin = new URL(input.value.trim());
   } catch {
-    throw new Error(`Enter a valid website address for ${name}.`);
+    invalidField(input, `Enter a valid website address for ${name}.`);
   }
   if (
     !['http:', 'https:'].includes(origin.protocol) ||
@@ -3639,13 +3753,14 @@ function environmentOrigin(url, name) {
     origin.search ||
     origin.hash
   )
-    throw new Error(
-      'Use the start of the website address only (https://…), without sign-in links, paths or query text.',
+    invalidField(
+      input,
+      `For ${name}, use the start of the website address only (https://…), without sign-in links, paths or query text.`,
     );
   return origin;
 }
-function environmentFromRow(row, site, name, url) {
-  const origin = environmentOrigin(url, name),
+function environmentFromRow(row, site, name) {
+  const origin = environmentOrigin(row.querySelector('[name=env-url]'), name),
     optional = (selector) => row.querySelector(selector)?.value.trim() || undefined;
   return {
     ...site.environments[name],
@@ -3659,11 +3774,11 @@ function environmentFromRow(row, site, name, url) {
 function collectEnvironments(form, site) {
   const environments = {};
   for (const row of form.querySelectorAll('.environment-editor')) {
-    const name = row.querySelector('[name=env-id]').value.trim(),
-      url = row.querySelector('[name=env-url]').value.trim();
+    const input = row.querySelector('[name=env-id]'),
+      name = input.value.trim();
     if (!identifier(name) || Object.hasOwn(environments, name))
-      throw new Error('Environment names must be valid and unique.');
-    environments[name] = environmentFromRow(row, site, name, url);
+      invalidField(input, 'Environment names must be valid and unique.');
+    environments[name] = environmentFromRow(row, site, name);
   }
   return environments;
 }
@@ -3720,13 +3835,26 @@ function updateProjectCodeApps(form, edits) {
   const apps = codeAppsOf(form, originals);
   update(edits, ['codeApps'], apps.length ? apps : undefined, originals.length ? originals : undefined);
 }
+// A catalogue can display a mixture of inherited, shared and personal values. Only write changed fields
+// in existing rows so a sibling from a different layer never becomes part of this edit.
+function updateRows(edits, path, rows, before) {
+  for (const name of new Set([...Object.keys(before), ...Object.keys(rows)])) {
+    if (!Object.hasOwn(rows, name)) edits.push({ op: 'delete', path: [...path, name] });
+    else if (!Object.hasOwn(before, name)) edits.push(operation([...path, name], rows[name]));
+    else {
+      const previous = before[name],
+        current = rows[name];
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(current)]))
+        update(edits, [...path, name, key], current[key], previous[key]);
+    }
+  }
+}
 function updateDeploymentProfiles(form, prefix, before, edits) {
-  update(
-    edits,
-    [...prefix, 'deploymentProfiles'],
-    profilesOf(form, before.deploymentProfiles),
-    before.deploymentProfiles,
-  );
+  const path = [...prefix, 'deploymentProfiles'],
+    original = before.deploymentProfiles ?? {};
+  const next = profilesOf(form, original);
+  update(edits, [...path, 'default'], next.default, original.default);
+  updateRows(edits, [...path, 'profiles'], next.profiles, original.profiles ?? {});
 }
 function serviceAddress(kind, address, probe) {
   if (kind === 'service-bus') return { connectionStringVariable: address };
@@ -3741,12 +3869,17 @@ function readServices(form, before) {
       address = read('svc-address'),
       probe = read('svc-probe');
     if (!/^[a-z][a-z0-9-]{0,63}$/i.test(name) || Object.hasOwn(services, name))
-      throw new Error('Give each service its own name: a letter first, then letters, numbers and hyphens.');
+      invalidField(
+        row.querySelector('[name=svc-id]'),
+        'Give each service its own name: a letter first, then letters, numbers and hyphens.',
+      );
     if (!address)
-      throw new Error(
+      invalidField(
+        row.querySelector('[name=svc-address]'),
         kind === 'service-bus' ? `Enter the connection string variable for ${name}.` : `Enter the address of ${name}.`,
       );
-    const kept = { ...before[name] };
+    const original = before[row.dataset.originalId];
+    const kept = { ...original };
     for (const key of ['kind', 'baseUrl', 'blob', 'connectionStringVariable', 'probe', 'browserAccess'])
       delete kept[key];
     const browserAccess = row.querySelector('[name=svc-browser]').checked;
@@ -3754,7 +3887,7 @@ function readServices(form, before) {
       kind,
       ...serviceAddress(kind, address, probe),
       ...kept,
-      ...(kind === 'http' && (browserAccess || before[name]?.browserAccess === false) ? { browserAccess } : {}),
+      ...(kind === 'http' && (browserAccess || original?.browserAccess === false) ? { browserAccess } : {}),
     };
   }
   return services;
@@ -3775,17 +3908,21 @@ function makeSettingEdit(item, target, raw, text) {
 // list of files are kept as they are; other keys (required, enabled) are kept.
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function addProfileRows(form, profiles) {
   for (const row of form.querySelectorAll('[data-profiles] .profile-editor:not([data-profile-locked])')) {
-    const id = row.querySelector('[name=profile-id]').value.trim();
-    if (!id) continue;
+    const input = row.querySelector('[name=profile-id]'),
+      id = input.value.trim();
     if (!identifier(id) || Object.hasOwn(profiles, id))
-      throw new Error('Deployment profile names must be valid and unique.');
+      invalidField(input, 'Deployment profile names must be valid and unique.');
     const sources = {};
     for (const [section] of PROFILE_SECTIONS) {
       const file = row.querySelector(`[name="profile-${section}"]`).value.trim(),
         base = row.querySelector(`[name="profile-${section}-base"]`).value;
       if (file) sources[section] = base ? { [base]: file } : file;
     }
-    if (!Object.keys(sources).length) throw new Error(`Choose at least one file for the deployment profile ${id}.`);
+    if (!Object.keys(sources).length)
+      invalidField(
+        row.querySelector('[name=profile-pages]'),
+        `Choose at least one file for the deployment profile ${id}.`,
+      );
     profiles[id] = sources;
   }
 }
@@ -3794,12 +3931,15 @@ function profilesOf(form, before) {
     kept = new Set([...form.querySelectorAll('[name=profile-keep]')].map((input) => input.value));
   for (const id of kept) profiles[id] = before?.profiles?.[id];
   addProfileRows(form, profiles);
-  if (!Object.keys(profiles).length) return undefined;
-  const chosen = form.querySelector('[name=profile-default]:checked')?.value || null;
+  const chosen = form.querySelector('[name=profile-default]:checked')?.value || undefined;
+  if (!chosen && before?.required?.length)
+    invalidField(
+      form.querySelector('[data-profile-default]') ?? form.querySelector('[data-add-profile]'),
+      'Select a default deployment profile with the required file mappings.',
+    );
   if (chosen && !Object.hasOwn(profiles, chosen))
     throw new Error('The default deployment profile must be one of the profiles above.');
-  const { profiles: _, default: __, ...other } = before ?? {}; // NOSONAR: binding is excluded from the rest object or is a placeholder
-  return { ...other, ...(chosen ? { default: chosen } : {}), profiles };
+  return { default: chosen, profiles };
 }
 // The website of a project file without one, added when What to run ticks the website.
 function projectPortalEdits({ value, set }, kind) {
