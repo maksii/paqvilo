@@ -99,6 +99,8 @@ body[data-setup-view='quick'] #stage-rail {
 }
 .quick-steps {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 0;
   margin: 0;
   padding: 0;

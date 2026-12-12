@@ -40,7 +40,7 @@ Git, source comparisons, available targets, local identities, editor access and 
 
 ## Results
 
-The four numbers in each cell show the starting point, initial fixes, retest and extended review in order. Each round covers 57 workflows and 684 grades. [Individual function grades](lense-ux-inventory.md) add 620 checks with 7440 final grades, including conditional states and each registered action. These are two views of overlapping work. The last row is a separate inventory, so it is excluded from workflow trends.
+The four numbers in each cell show the starting point, initial fixes, retest and extended review in order. Each round covers 57 workflows and 684 grades. [Individual function grades](lense-ux-inventory.md) add 642 checks with 7,704 final grades, including conditional states and each registered action. These are two views of overlapping work. The last row is a separate inventory, so it is excluded from workflow trends.
 
 | Review               | Minimum | Grades below 9 | Rows below 9 | Grades of 10 |
 | -------------------- | ------- | -------------- | ------------ | ------------ |
@@ -48,7 +48,7 @@ The four numbers in each cell show the starting point, initial fixes, retest and
 | First fixes          | 4       | 147            | 44           | 6            |
 | Retest               | 9       | 0              | 0            | 18           |
 | Extended review      | 9       | 0              | 0            | 140          |
-| Individual functions | 9       | 0              | 0            | 626          |
+| Individual functions | 9       | 0              | 0            | 656          |
 
 The first retest cleared the original scenarios. Challenging those results uncovered additional defects. Examples include an unreachable catalogue tail, clipped skipped-file lists, a second directory picker that ignored filtering, incorrect lookup labels, incomplete sample counts and a hidden X-ray title after rotation. The extended grades include the fixes. The evidence below records the relevant conditions and tests from test-browser and test.
 
@@ -306,6 +306,36 @@ Additional cases challenged five individual grades after the extended pass. Each
 | Reset inactive diagnostics    | Recovery   | 6      | 10    | A clean diagnostic state avoids prompting to discard a draft.   |
 
 The terminal review also caught a picker that could default to the wrong environment and logs that included URL parameters. Synthetic tests exercise the selected site default, display redaction and help for the supported options.
+
+## Setup recheck
+
+Setup tests cover the script and canvas folder lists, deployment profiles, services and code apps. Existing relative paths survive saving, shared and private rows retain their ownership, and removing a default is explicit. The regressions use invented projects at 1280 × 900 and 320 × 568. A standalone project with existing paths exposed a loss of information that the original folder test missed. The scores below compare that additional review against the corrected behaviour. The final inventory includes the updated script-folder row and 22 additional tasks. The score order is the same as in the inventory. See test-browser/setup-journey.test.mjs.
+
+| Function                                                      | Before                  | After                     |
+| ------------------------------------------------------------- | ----------------------- | ------------------------- |
+| Add model-driven script folders                               | 9 7 5 9 9 9 9 8 5 5 9 4 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Append standalone canvas app folders                          | 6 7 5 9 9 9 9 7 3 6 9 4 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Keep Solution paths and IDs while editing adjacent sources    | 9 9 9 9 9 9 9 9 9 9 9 9 | 9 9 9 9 9 9 9 9 9 9 9 10  |
+| Edit personal script folders with inherited Solution settings | 9 9 9 9 9 9 9 9 9 9 9 9 | 9 9 9 9 9 9 9 9 9 9 9 10  |
+| List and add standalone deployment profiles                   | 4 6 5 6 5 9 6 6 3 5 9 4 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Preserve a default profile that uses multiple files           | 5 6 5 6 5 9 9 5 3 6 8 5 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Name a new profile and avoid accidental deletion              | 9 7 7 6 5 9 9 7 3 7 9 5 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Add discovered profiles from a website export                 | 9 6 8 5 7 9 7 7 6 7 9 9 | 9 9 9 9 9 9 9 9 9 9 9 9   |
+| Remove a deployment profile and clear its default             | 9 7 6 5 6 9 7 7 6 7 9 9 | 9 9 9 9 9 9 9 9 9 9 9 9   |
+| Add or remove local code apps                                 | 9 6 9 5 7 9 6 6 8 7 9 9 | 9 9 9 10 9 9 9 9 9 9 9 9  |
+| Correct invalid code app dev server settings                  | 8 6 7 5 7 9 6 7 7 7 9 9 | 9 9 9 9 9 9 9 9 10 9 9 9  |
+| Correct a server-rejected code app URL                        | 9 7 8 5 7 9 7 7 7 7 9 9 | 9 9 9 9 9 9 9 9 9 9 9 9   |
+| Add and remove local services                                 | 9 6 9 5 7 9 6 6 8 7 9 9 | 9 9 9 10 9 9 9 9 9 9 9 9  |
+| Switch between an HTTP address and a Service Bus variable     | 9 6 5 7 7 9 9 6 6 6 9 9 | 9 9 9 9 9 9 9 9 10 9 9 9  |
+| Correct service validation failures                           | 9 7 8 5 7 9 7 7 7 7 9 9 | 9 9 9 9 9 9 9 9 10 9 9 9  |
+| Revert file or service edits without a false discard prompt   | 9 6 5 8 6 9 9 8 6 6 8 9 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Rename a discovered profile and use its file picker           | 9 7 7 8 5 9 9 5 5 7 9 4 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Preserve a project's required profile settings                | 8 8 6 7 6 9 9 7 3 7 9 4 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Rename an existing service                                    | 9 8 7 9 7 9 9 9 4 7 9 5 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Edit shared deployment profiles without moving private values | 9 8 6 9 6 9 9 7 4 6 8 3 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Edit shared service settings without moving private values    | 9 8 6 9 6 9 9 7 4 6 8 3 | 9 9 9 9 9 9 9 9 10 9 9 10 |
+| Remove Solution folders in Quick setup                        | 9 7 9 5 7 9 6 6 8 7 9 9 | 9 9 9 9 9 9 10 9 9 9 9 9  |
+| Cancel a folder selection after editing a list                | 9 9 9 9 9 9 9 9 9 9 9 9 | 9 9 9 9 9 9 9 9 9 9 9 9   |
 
 ## Why some grades remain at 9
 
