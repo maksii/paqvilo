@@ -235,6 +235,13 @@ test('the folder picker ignores an older response and cannot use a stale folder 
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await chooser.evaluate((button) => button === document.activeElement), true);
+  // Some browsers leave focus on the previous control when activating a button with a pointer.
+  await page.getByRole('button', { name: 'Refresh status', exact: true }).focus();
+  await chooser.evaluate((button) => button.click());
+  await dialog.getByRole('button', { name: /exports/ }).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await chooser.evaluate((button) => button === document.activeElement), true);
   assert.deepEqual(errors, []);
 });
 

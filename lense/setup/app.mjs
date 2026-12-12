@@ -1963,6 +1963,8 @@ function openPicker(kind, trigger) {
   $('#folder-picker-help').textContent = PICK[kind].help;
   $('#folder-picker [data-folder-use]').hidden = Boolean(PICK[kind].files);
   $('#folder-picker-input').value = '';
+  // WebKit can activate a button without focusing it. Let the dialog remember the actual opener.
+  trigger.focus({ preventScroll: true });
   $('#folder-picker').showModal();
   void openFolder('');
 }

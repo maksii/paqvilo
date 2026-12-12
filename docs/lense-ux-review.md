@@ -346,6 +346,11 @@ the profile and exposes Add profile in the viewport. Reopening the dialog before
 the new folder request intact. The picker row above retains a final keyboard score of 9. Both cases are in
 `test-browser/setup-journey.test.mjs`.
 
+WebKit also left focus on an earlier control after a pointer opened the folder picker and Escape closed it.
+This dropped keyboard recovery to 5. Setup now focuses the opener before showing the dialog, so native focus
+restoration returns there. The original Escape check and a second activation with focus on Refresh status
+in `test-browser/setup-quick.test.mjs` bring that score back to 9.
+
 ## Why some grades remain at 9
 
 Beyond the measured improvements, additional caches could show stale sources and more single-key commands could collide with the host. Virtualizing already paged results would increase keyboard and scrolling complexity. Improving confidence in the remaining 9s now depends mainly on observing real workflows with assistive technology, other devices and authorized tenant configurations. These grades only describe the reviewed fixtures.
