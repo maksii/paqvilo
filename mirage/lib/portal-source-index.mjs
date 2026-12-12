@@ -637,14 +637,14 @@ function textPosition(snapshot, text, offset) {
   const block = Math.floor(offset / POSITION_STRIDE);
   let { line, last } = blocks[block];
   for (let i = block * POSITION_STRIDE; i < offset; i++) {
-    const code = text.charCodeAt(i);
-    if (code === 10 || (code === 13 && text.charCodeAt(i + 1) !== 10)) {
+    const character = text[i];
+    if (character === '\n' || (character === '\r' && text[i + 1] !== '\n')) {
       line++;
       last = i;
     }
   }
   // Between CR and LF, count the CR even though the index records the final LF.
-  if (text.charCodeAt(offset - 1) === 13 && text.charCodeAt(offset) === 10) return { line: line + 1, last: offset - 1 };
+  if (text[offset - 1] === '\r' && text[offset] === '\n') return { line: line + 1, last: offset - 1 };
   return { line, last };
 }
 
