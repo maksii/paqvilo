@@ -571,6 +571,57 @@ test('standalone project source lists and profiles preserve authored relative pa
   assert.deepEqual(errors, []);
 });
 
+test('a delayed picker close leaves focus on Remove and cannot cancel a newly opened picker', async (t) => {
+  const { page, form, errors } = await editFiles(t, apiOnly);
+  const add = form.locator('[data-add-profile]');
+  const choose = form.locator('[data-pick-file=profile]');
+  const remove = form.locator('[data-remove-profile]');
+  await add.press('Enter');
+  await choose.press('Enter');
+  const dialog = page.getByRole('dialog');
+  // The browser queues the close event. Move to the next action in the same turn, before that event fires.
+  await dialog.evaluate(async (picker) => {
+    const closed = new Promise((resolve) => picker.addEventListener('close', resolve, { once: true }));
+    picker.close();
+    document.querySelector('[data-remove-profile]').focus();
+    await closed;
+  });
+  await assertSetupFocus(remove);
+  await page.keyboard.press('Enter');
+  assert.equal(await dialog.count(), 0);
+  await assertSetupFocus(add);
+
+  await add.press('Enter');
+  await choose.press('Enter');
+  const ready = dialog.locator('#folder-picker-list:not([aria-busy])');
+  await ready.waitFor();
+  const release = Promise.withResolvers();
+  await page.route(
+    '**/_setup/api/folders**',
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await dialog.evaluate(async (picker) => {
+      const closed = new Promise((resolve) => picker.addEventListener('close', resolve, { once: true }));
+      picker.close();
+      document.querySelector('[data-pick-file=profile]').click();
+      await closed;
+    });
+    assert.equal(await dialog.locator('#folder-picker-list').getAttribute('aria-busy'), 'true');
+  } finally {
+    release.resolve();
+  }
+  await ready.waitFor();
+  assert.ok(await dialog.locator('#folder-picker-input').inputValue());
+  await page.keyboard.press('Escape');
+  await assertSetupFocus(choose);
+  assert.deepEqual(errors, []);
+});
+
 test('catalogue profiles keep locked defaults, reject accidental deletion and restore discovered suggestions', async (t) => {
   const deploymentProfiles = {
     profiles: {

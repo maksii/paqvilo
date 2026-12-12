@@ -337,6 +337,15 @@ Setup tests cover the script and canvas folder lists, deployment profiles, servi
 | Remove Solution folders in Quick setup                        | 9 7 9 5 7 9 6 6 8 7 9 9 | 9 9 9 9 9 9 10 9 9 9 9 9  |
 | Cancel a folder selection after editing a list                | 9 9 9 9 9 9 9 9 9 9 9 9 | 9 9 9 9 9 9 9 9 9 9 9 9   |
 
+### Hosted keyboard recheck
+
+Linux Chromium exposed another failure in the profile picker. A queued close event could move focus from
+Remove back to Choose file, so pressing Enter reopened the dialog. The keyboard score for that sequence
+fell to 5. A controlled close followed immediately by a focus change now leaves Remove active. Enter removes
+the profile and exposes Add profile in the viewport. Reopening the dialog before the old event arrives keeps
+the new folder request intact. The picker row above retains a final keyboard score of 9. Both cases are in
+`test-browser/setup-journey.test.mjs`.
+
 ## Why some grades remain at 9
 
 Beyond the measured improvements, additional caches could show stale sources and more single-key commands could collide with the host. Virtualizing already paged results would increase keyboard and scrolling complexity. Improving confidence in the remaining 9s now depends mainly on observing real workflows with assistive technology, other devices and authorized tenant configurations. These grades only describe the reviewed fixtures.

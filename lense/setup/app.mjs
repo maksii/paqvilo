@@ -2036,9 +2036,11 @@ $('#folder-picker-input').addEventListener('keydown', (event) => {
     void openFolder(event.target.value.trim());
   }
 });
-$('#folder-picker').addEventListener('close', () => {
+$('#folder-picker').addEventListener('close', (event) => {
+  // Native focus restoration is synchronous, but close is queued. The next action may already own focus or the picker.
+  if (event.currentTarget.open) return;
   picker.read?.abort();
-  picker.trigger?.focus();
+  if (document.activeElement === document.body) picker.trigger?.focus();
   Object.assign(picker, { form: null, into: null, data: null, read: null, trigger: null });
 });
 function showNode(id) {
