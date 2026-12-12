@@ -19,18 +19,17 @@ export const PARTS = Object.freeze({
     text: 'A local Dataverse API at its own address, for scripts, integrations and automated tests.',
   },
 });
+export const DATA_FILE_RULE =
+  'Saving to project files requires a sample data module. Edits to business tables without a declared file are refused.';
 const LEVELS = Object.freeze({
   'dry-run': [
     'Keep changes only while it runs',
     'Records you add or edit reset when the preview restarts. Your project files never change.',
   ],
-  simulation: [
-    'Save changes into the project data files',
-    'Records you add or edit are written to the sample data files of your project.',
-  ],
+  simulation: ['Save records to declared data files', DATA_FILE_RULE],
   deep: [
     'Save data and table changes',
-    'Also writes table and column changes into the declared data files. For advanced use.',
+    'The same file requirements apply. Table and column changes also require a declared schemaPath.',
   ],
 });
 // Findings in plain words and the step that fixes them; other findings link to All settings.
@@ -142,10 +141,15 @@ export function targetOf(state, siteId) {
   };
 }
 
+const targetFindings = (state, target) =>
+  (state.findings ?? []).filter((item) => !item.site || !target || item.site === target.id);
+const unavailable = (node) => node.status === 'missing' || node.status === 'error';
+
 /** Quick steps with their state: done, current (the first open one) or todo. */
-export function quickSteps(state, target, session) {
+export function quickSteps(state, target, session, { dashboard, dashboardError } = {}) {
   const created = state.layers?.shared?.exists === true;
   const running = Boolean(session?.ready) || state.runtime?.product === 'Lense';
+  const healthFailed = session?.ready && (dashboardError || dashboard?.nodes?.some(unavailable));
   const steps = [
     { id: 'kind', title: created ? 'What you want to run' : 'Create your project', done: created && Boolean(target) },
     { id: 'files', title: 'Your exported files', done: created && filesReady(target) },
@@ -160,7 +164,7 @@ export function quickSteps(state, target, session) {
       optional: true,
     },
     { id: 'run', title: 'Run it', done: running },
-    { id: 'check', title: 'Check', done: running && !(state.findings ?? []).length },
+    { id: 'check', title: 'Check', done: running && !healthFailed && !targetFindings(state, target).length },
   ];
   const current = steps.find((step) => !step.done && !step.optional) ?? null;
   return steps.map((step) => {
@@ -183,7 +187,7 @@ const linkOf = (session, key, fallback) => {
 /** The whole Quick setup view. `checking` is true until the first preview status arrived. */
 export function quickView(ctx) {
   const { state, esc, target, session, quick, editing } = ctx;
-  const steps = quickSteps(state, target, session);
+  const steps = quickSteps(state, target, session, ctx);
   const created = state.layers?.shared?.exists === true;
   const sites = state.kind === 'catalogue' ? (state.sites ?? []) : [];
   const siteOptions = sites
@@ -258,6 +262,8 @@ function fileSummary(target, esc) {
 }
 
 function dataSummary(target, presets, esc) {
+  if (!target.packs.length && ['simulation', 'deep'].includes(target.level))
+    return 'Business record edits require a sample data module with declared data files.';
   let data = 'No sample data';
   if (target.packs.length)
     data = target.preset
@@ -467,7 +473,9 @@ export function packFieldset(esc, found) {
 function dataStep({ state, esc, target, quick, presets }) {
   const found = quick?.candidates?.packs ?? [];
   const intro =
-    '<p class="muted small">Your tables start empty unless the project has a sample data module: a file in your project that fills tables with example records.</p>';
+    target.packs.length || found.length
+      ? '<p class="muted small">A sample data module fills your tables with example records when you start the preview.</p>'
+      : '';
   let packs;
   if (target.packs.length) {
     const packItems = target.packs
@@ -481,7 +489,7 @@ function dataStep({ state, esc, target, quick, presets }) {
     packs = packFieldset(esc, found);
   } else {
     packs =
-      '<p class="muted">No sample data module was found. The preview starts with empty tables; you can add records while it runs.</p>';
+      '<p class="muted">No sample data module was found. You can still try edits with “Keep changes only while it runs”.</p>';
   }
   const level = target.level ?? 'local-state';
   const localState =
@@ -644,16 +652,16 @@ function renderRunStep({ state, esc, target, session, operation, restartHint, pr
   if (!session && !filesReady(target))
     return `${failed}${error}<p>Choose the exported files for this project before starting the preview. <a href="#portals" data-quick-all>Review exported files in All settings</a>.</p>`;
   if (!session)
-    return `${failed}${error}<p>Start runs your project on this computer, at an address only you can open. It never changes your live environment.</p><div class="toolbar"><button type="button" class="button primary" data-preview="start">Start preview</button></div>`;
+    return `${failed}${error}<p>The preview uses saved settings and runs on this computer. It never changes your live environment.</p><div class="toolbar"><button type="button" class="button primary" data-preview="start">Start preview</button></div>`;
   return renderStartedPreview({ state, esc, target, session, restartHint, presets, apps, failed, error });
 }
 const kitNotice = (esc, text) => `<p class="quick-error" role="alert">${esc(text)}</p>`;
 
 function previewHealth(nodes, esc, productName) {
-  const by = (status) => nodes.filter((node) => node.status === status);
-  const bad = [...by('missing'), ...by('error')];
+  if (!nodes.length) return '<p>The preview is running but reported no components to check.</p>';
+  const bad = nodes.filter(unavailable);
   const ready = nodes.filter((node) => ['ready', 'listening'].includes(node.status)).length;
-  const stand = by('placeholder').length;
+  const stand = nodes.filter((node) => node.status === 'placeholder').length;
   const standNote = stand
     ? `, ${stand} run as simplified local stand-ins for cloud services (fine for trying things out)`
     : '';
@@ -666,13 +674,13 @@ function previewHealth(nodes, esc, productName) {
     })
     .join('');
   return (
-    `<p>${bad.length ? 'Your preview runs, with things to look at.' : 'Your preview runs and everything it needs answered.'} <span class="muted">${ready} parts ready${standNote}.</span></p>` +
+    `<p>${bad.length ? 'The preview is running with issues to review.' : 'The preview is running.'} <span class="muted">${plural(ready, 'part')} ready${standNote}.</span></p>` +
     (bad.length ? `<ul class="quick-list">${badItems}</ul>` : '')
   );
 }
 
 export function checkStep({ state, esc, target, session, dashboard, dashboardError, productName, mapHtml, mapOpen }) {
-  const matching = (state.findings ?? []).filter((item) => !item.site || !target || item.site === target.id);
+  const matching = targetFindings(state, target);
   const findings = matching.map((item) => {
     const step = PLAIN[item.code];
     const fix = step
@@ -681,11 +689,10 @@ export function checkStep({ state, esc, target, session, dashboard, dashboardErr
     return `<li><span>${esc(item.message)}</span>${fix}</li>`;
   });
   let health;
-  if (session?.ready && dashboard?.nodes) health = previewHealth(dashboard.nodes, esc, productName);
-  else if (session?.ready)
-    health = dashboardError
-      ? '<p class="muted">Setup could not read the preview health. It will try again automatically.</p>'
-      : '<p class="muted">Reading the running preview…</p>';
+  if (session?.ready && dashboardError)
+    health = `<p class="quick-warn">Setup could not read the preview health. It will try again automatically.${mapHtml ? ' The map shows the last reading.' : ''}</p>`;
+  else if (session?.ready && dashboard?.nodes) health = previewHealth(dashboard.nodes, esc, productName);
+  else if (session?.ready) health = '<p class="muted">Reading the running preview…</p>';
   else
     health = `<p class="muted">${matching.some((item) => !['#environments', '#packs'].includes(item.section)) ? 'Review these findings before you start the preview.' : 'Start the preview to check which project features are available.'}</p>`;
   const findingsHtml = findings.length ? `<ul class="quick-list">${findings.join('')}</ul>` : '';
