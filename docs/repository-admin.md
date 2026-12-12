@@ -15,7 +15,7 @@ node scripts/github-admin.mjs
 node scripts/github-admin.mjs --apply
 ```
 
-| Area         | Applied state                                                                                                                                                           |
+| Area         | Declared settings                                                                                                                                                       |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Merging      | Squash only (PR title and body), auto-merge allowed, branches deleted on merge                                                                                          |
 | `main`       | Strict required checks `CI gate` and `Security gate`, enforced for admins; linear history; resolved conversations; stale reviews dismissed; no force pushes or deletion |
@@ -44,13 +44,14 @@ auto-maintenance for the runner account and reinstalls dependencies on every run
 
 ## Security alerts
 
-`Security gate` fails when an applicable job did not succeed (change scope, CodeQL when the change scope requires it,
-and on pull requests that change dependencies the dependency review, which fails on moderate or higher advisories),
-while the analyzed ref has any open CodeQL alert, or when the alert API cannot be read. It uses read-only security
-permissions and never checks out PR sources with that token. A successful scan can still report alerts, so inspect
-findings as well as job conclusions. Every PR must report the same CodeQL configurations as `main` (`actions`, `csharp`,
-`javascript-typescript`); a missing one leaves CodeQL unable to compare the PR with `main` and can block merging even
-when `Security gate` passes.
+Every PR, including a documentation-only change, must report all three CodeQL configurations used by `main`
+(`actions`, `csharp`, `javascript-typescript`). Check each configuration before merging. A missing comparison can
+block the PR even when `Security gate` passes.
+
+The gate requires successful change classification and CodeQL jobs. For PRs that change dependencies it also
+requires dependency review, which fails on moderate or higher advisories. The gate reads the alert API with a
+read-only token, without checking out PR sources. It fails if that read fails or if the analyzed ref has an open
+CodeQL alert. Inspect findings as well as job conclusions.
 
 Triage decisions are recorded in
 [`.github/security/codeql-triage.json`](https://github.com/maksii/paqvilo/blob/main/.github/security/codeql-triage.json)
@@ -98,7 +99,8 @@ Before publishing, inspect CI and security findings, install the packed package 
 
 ## Website
 
-`npm run site:build` builds the static site and checks its local links. The Pages workflow builds pull requests that
-change the site and deploys from `main` through the `github-pages` environment. Check the demo instructions and coverage
-links at desktop and narrow widths when changing the site. Discussion categories and npm access settings are maintained
-in their own UIs.
+`npm run site:build` builds the static site and checks its local links. The Pages workflow also runs the site and
+guide tests before building changes on PRs to `main`. Only a build from `main` deploys through the `github-pages`
+environment. When updating the guide, check the visible release labels, search metadata and example commands
+together. Test keyboard and touch navigation on narrow and desktop layouts, including direct links to panel
+explanations. Discussion categories and npm access settings are maintained in their own UIs.

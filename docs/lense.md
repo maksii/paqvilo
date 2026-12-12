@@ -11,8 +11,7 @@ For model-driven apps, the
 exported JavaScript, PCF bundles and styles to the environment's observed resource paths with the same panel, X-ray,
 reload and agent/debugger workflow; its [Actions tab](model-driven-actions.md) adds native inspection and form tools.
 Installation and a first catalogue are in [getting started](getting-started.md); settings are in
-[configuration](configuration.md). The [interaction review](lense-ux-review.md) includes the grading criteria,
-scenario coverage and per-function evidence.
+[configuration](configuration.md). For a keyboard walkthrough, see the [panel guide](https://paqvilo.dev/guide.html#lense-panel).
 
 ## Your edit-preview loop
 

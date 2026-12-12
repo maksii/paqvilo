@@ -640,7 +640,7 @@ function documentationFiles(root, shipped) {
 // test receipts belong in ignored storage or a private project.
 function evidenceLedgerProblem(name, text) {
   const ledger =
-    /-(?:feedback|receipts?|ledger|qualification)\.md$/.test(name) ||
+    /-(?:feedback|receipts?|ledger|qualification|ux-(?:review|inventory))\.md$/.test(name) ||
     /\b[0-9a-f]{40}\b/.test(text) ||
     /\b(?:results?|verification|measurements?|receipts?|runs?)\b[^\n]{0,40}\bon 20\d\d-\d\d-\d\d\b/i.test(text);
   return ledger ? `Evidence ledger or receipt in documentation: ${name}` : undefined;

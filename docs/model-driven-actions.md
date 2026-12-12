@@ -105,26 +105,21 @@ account (a login page is not application proof).
 
 ## Available actions
 
-The groups list only the actions the current page supports, using the same checks the action itself runs; the rest are
-collected in a collapsed **Not available here** group with the reason for each (for example record actions on a list
-page or on an unsaved form). Search opens that group; favorites and recent names narrow the list. Each row has **Run**,
-a favorite star and a hide button. An action that needs inputs shows them under its row on the first **Run**, and
-**Run** then submits them; the result appears under the row, with a status line only when a run fails, is cancelled or
-is unavailable. While an action's page change is in place (**Logical names**, **Form overrides**, **Autosave guard**,
-**Pin to side pane**), its **Run** reads **Reset**, whose tooltip names what it reverts; Reset puts the page back and
-turns into Run again, and its status says what it undid (for example "Reset: 1 form setting restored to its state
-before the run."). The separate undo actions are not listed, and Reset is not added to Recent. Activity lists each
-started run ("Ran Logical names") and Reset ("Reset Form overrides"). Other results offer
-**Close**, which only hides them and folds the action back to its row. A table result without rows shows only its
-message; **Saved record fields** keeps columns without a saved value behind **Show empty**, and **Environment and
-user** leaves out values the app does not report. Actions that open a page say "Opened in a new tab."; the address is not shown. A
-result stays in the view (Built-in, Identity or Custom) that ran it. **Hide** removes an action from the list,
-remembered in this browser like favorites; **Hidden** (with its count) lists hidden actions to show again, and the list returns to
-**All** when none is hidden. A group header folds its group. Esc folds the open action; with none open, Esc closes the
-panel. **Logical names** shows each field's logical name in place of its label
-text without moving the form or covering the field's value; pointing at a name shows the display name, and clicking it
-copies the name and shows `copied` (or `copy blocked`) for a moment; with X-ray on, picking a name selects the field
-it labels.
+Open **Actions > Built-in** to see what the current page supports. Expand **Not available here** to learn why
+an action is missing. For example, a record action may require a saved form. Search includes unavailable actions.
+Use the star to keep favorites, **Recent** to revisit a run and **Hidden** to restore actions you hid in this browser.
+
+1. Select **Run**. If inputs appear under the row, fill them in and select **Run** again.
+2. Read the result in the view that ran it (Built-in, Identity or Custom). In **Saved record fields**, choose
+   **Show empty** to include fields with no saved value. **Environment and user** lists only values the app reports.
+3. **Close** folds the result. **Reset** reverses changes made by **Logical names**, **Form overrides**,
+   **Autosave guard** or **Pin to side pane**. Its tooltip names the change. **Activity** records runs and resets.
+
+**Stop waiting** stops the panel waiting for a result. The action can still finish in the app. Check its effect
+before you run it again.
+
+**Logical names** replaces field labels with their logical names. Point at a name to see the display name,
+or click to copy it. With X-ray active, picking a name selects the field it labels.
 
 | Group     | Actions                                                                                                                                                                                                                                              |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -141,7 +136,7 @@ cloud endpoints stay unavailable.
 
 ## Form workflows
 
-**Form overrides** snapshots visible, disabled and required states before changing them; Restore reverses this session's
+**Form overrides** snapshots visible, disabled and required states before changing them. **Reset** reverses this session's
 changes. A control the app refuses to change (Mirage does not render header and footer controls) is skipped and named in
 the result by its display name, for example "3 header fields can't be changed here: Status, Budget, Remaining". An action that fails part way reverts the changes it had made. Navigating to another record or form, or
 stopping Lense, removes owned labels and save handlers and restores owned adjustments. Server permissions still apply.
@@ -158,9 +153,9 @@ unavailable (Mirage opens no prefilled form), and **Open by ID** and **New recor
 (Lense adds none): **Discard changes** discards the draft, **Save and continue** saves it first, and closing the prompt
 keeps the draft. The refresh is a native page change, so the panel then reports that previous results were cleared.
 While that prompt is open, form autosave can still save the draft; use **Autosave guard** to block it. Browser
-confirm and before-unload dialogs in the app tab wait for your answer, as in portal `dev`; a headless session dismisses
-them and records an agent `dialog` event. **Autosave guard** blocks save
-mode 70 only; Save and Save & Close stay available.
+confirm and before-unload dialogs in an interactive app tab wait for your answer. In a headless browser launched by
+Lense, a confirmation is dismissed but a before-unload dialog is accepted, so navigation can discard a draft.
+Lense records an agent `dialog` event. **Autosave guard** blocks only save mode 70. Save and Save & Close stay available.
 
 ## Request identity
 
@@ -183,11 +178,16 @@ under the identity names the acting user in `createdby` and the signed-in user i
 
 ## Custom commands
 
-Commands are stored per origin in browser local storage as version 1 documents. Import validates the whole document
-before replacing the list and never runs code. **Run**, **Save**, **Delete**, **Import** and **Export** share one row.
-**New command** in the chooser starts a new one; **Delete command**
-asks once in place (**Confirm delete**) before it removes the command. **Run** passes native `Xrm` and a cooperative `signal`; a command may
-return a value or a Promise, and results stay in the panel.
+Commands are stored in this browser for the current origin. Choose **New command**, enter a label and JavaScript,
+then **Save**. **Run** passes native `Xrm` and a cooperative `signal` to your code. A command can return a value
+or a Promise. The panel shows the result. **Delete** asks you to **Confirm delete** before removing a command.
+
+**Import replaces saved commands and discards drafts.** Save any drafts you want to keep and use **Export**
+before importing. Import validates the entire version 1 JSON document (up to 4 MiB and 50 commands) without
+executing the code.
+
+If browser storage is unavailable, changes stay in the current panel. Use **Export** to keep a copy before
+you reload or leave the page.
 
 Commands are trusted JavaScript in the live app and can write data. The wait limit stops Lense waiting and signals
 abort; it cannot cancel page JavaScript or a request already sent. Reloading the document retires remaining page code,

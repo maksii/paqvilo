@@ -551,6 +551,7 @@ test('standalone project source lists and profiles preserve authored relative pa
     scripts = form.locator('[name=client-sources]');
   assert.equal(await canvas.inputValue(), 'apps/canvas');
   assert.equal(await scripts.inputValue(), 'apps/scripts');
+  assert.match(await form.innerText(), /replace automatic discovery across all Solutions/);
   assert.equal(await form.locator('[name=profile-default][value=dev]').isChecked(), true);
   await canvas.fill('apps/canvas\napps/another');
   await scripts.fill('apps/scripts\napps/more');

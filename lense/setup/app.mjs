@@ -828,7 +828,7 @@ function siteEditor(site) {
       'Model-driven script folders (optional)',
       'client-sources',
       mirage.modelDriven?.clientSources ?? [],
-      'Only when your form scripts are built outside your Solutions (for example a TypeScript build output folder): one folder per line, relative to the settings folder. They replace the Solution copies of the same files.',
+      'Leave blank to find scripts and controls in your Solutions. These folders replace automatic discovery across all Solutions. Include every client source you need, one folder per line, relative to the settings folder.',
       `files-${key}-client`,
       'folder',
     ) +

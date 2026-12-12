@@ -3,18 +3,21 @@
 `/_sim/` is the loopback administration workspace of a running Mirage runtime. It is served on its own port, printed as
 `adminUrl`; `/_sim/` on the portal address redirects there. It manages local tables and records, portal and organization
 identities, roles and permissions, presets and scenarios, settings and snippet overrides, the runtime environment,
-providers, backend operations and what the runtime did. Every change affects only local state and rendering. `/_sim/`
-and [`/_setup/`](../../docs/setup.md) share one shell with an **Areas** switch: `/_sim/` for daily work, `/_setup/` for
-project configuration (applied on restart).
+providers, backend operations and what the runtime did. Use the **Areas** switch to move between `/_sim/` for daily
+work and [`/_setup/`](../../docs/setup.md) for project configuration, which takes effect on restart.
+
+On Power Pages, check **Live connection > Request routing** before testing. The default uses local data and pages.
+Live routing can send requests to a real portal through the connected browser. Capturing a page shell or static
+assets also reads from the portal. Use these features only with authorization for the selected site and identity.
 
 `/_sim` and `/__sim` are the same path family. The page calls `/__sim/api/...`; this guide writes `/_sim/api/...`.
 
 ## Sign-in and sessions
 
-Portal requests start anonymous. Local sign-in selects an active synthetic contact (or an explicit role override) and
-sets a per-runtime `paqvilo-mirage-auth-<port>` cookie. The portal sign-in page, `/_sim/` and Lense **Tweaks** all act
-on the browser's own session: signing one browser in does not sign another in, and the saved simulator identity is not a
-substitute for a request cookie. Sign-out clears only the local session. Persona selection, grouped pickers and isolated
+By default, portal requests start anonymous. Local sign-in selects an active synthetic contact or an explicit role
+override and sets a per-runtime `paqvilo-mirage-auth-<port>` cookie. The portal sign-in page, `/_sim/` and Lense
+**Tweaks** all act on the browser's own session. Signing one browser in leaves other browsers unchanged. Sign-out
+clears only the local session. Persona selection, grouped pickers and isolated
 setups are described in [persona catalogues](persona-catalog.md); `/_sim/#access` selects this browser's persona.
 
 `simulator.identityScope` is `"sessions"` (the default) or `"configured"` (`"all-requests"` is an alias). With
@@ -664,9 +667,9 @@ Providers & services panel.
 
 ### Activity
 
-`#activity` lists every activity (trace) with its request audit entry, log lines and findings. Results, failed
-activities, browser probes and what joins a trace are defined in [request tracing](tracing.md#reading-a-trace). The
-address is the whole view state, so a view is a shareable link:
+`#activity` lists retained activities (traces) with their available request audit entries, log lines and findings.
+[Request tracing](tracing.md#reading-a-trace) explains activity results, failed steps, browser probes and how to
+compare two activities. Copy the address to share the current filters and selected activity.
 
 ```text
 #activity?range=15m&result=error,denied&who=contact:<id>&table=contact&recordId=<id>&host=power-pages&q=<text>&live=1
@@ -687,17 +690,28 @@ address is the whole view state, so a view is a shareable link:
   Log stream (retained server-side, `mirage.logs.retain`), Findings (one row per code), Pages & render (route, render
   time, template files and lines, rendering evidence) and Stats. Each tab is shown only when the host serves its route
   or channel.
-- **Live** follows `/_sim/events?channels=trace&events=trace-end`, or the audit through the `logs` channel when tracing
-  is off. **⚙ Settings** changes the trace level, persistence and retention without a restart and has **Clear
-  activities** (audit, log lines and findings stay). **Export** (current filters, at most 200 activities) downloads the
-  [activity bundle](tracing.md#activity-bundle), optionally with `traces=otlp`, or the activities alone from
-  `/trace/export`.
-- **Tracing off:** the request audit keeps recording and Activities lists it; any audit key (`path`, `provider`,
-  `auditKind`, `httpStatus`) also lists the audit. A standalone host has no request audit, log stream or portal: no Log
-  stream or Pages & render tab, and Export offers activities only.
+- **Live** follows `/_sim/events?channels=trace&events=trace-end`, or the request audit through the `logs` channel
+  on Power Pages when tracing is off.
+- **Tools > Tracing settings** changes the trace level, persistence and retention without a restart. **Clear
+  activities** keeps the audit, log lines and findings.
+- Under **Tools**, choose an **Export format** and select **Download export** to save the
+  [activity bundle](tracing.md#activity-bundle) or the activities alone. A standalone runtime has no request audit,
+  log stream or portal. Its bundle omits audit, log and verification evidence. The **Log stream** and
+  **Pages & render** tabs are unavailable.
+- With tracing off on Power Pages, **Activities** lists the request audit. Filtering by `path`, `provider`,
+  `auditKind` or `httpStatus` also displays the audit. Use **Tools > Download request audit (JSON)** to save it.
 
-The request audit stays its own ledger: it records at level `off`, keeps its sequence windows and backs
-`connectRuntime().audit`; each entry names its activity by `traceId`.
+The request audit keeps its own sequence windows and backs `connectRuntime().audit`. Each entry names its activity
+by `traceId`.
+
+#### Find the source of a rendered page
+
+On Power Pages, open an activity and select **Rendered** to see its render and template steps. The source lookup
+uses the first 100 distinct source references. For a large trace, check the export before assuming that an
+unresolved reference means the file is missing.
+
+The **Pages & render** tab looks for a route in the latest 200 render activities. If the route has no match in
+that window, search the retained activities before concluding that the page never rendered.
 
 ### Old addresses
 

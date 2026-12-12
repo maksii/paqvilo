@@ -7,6 +7,7 @@ installed copy); in a toolkit checkout, as `node bin/paqvilo.mjs …`.
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | Install, try the demo and connect your own export                         | [Getting started](getting-started.md)                                                          |
 | Explore the populated demo and its VS Code workflow                       | [Demo](demo.md)                                                                                |
+| Test a Power Pages token and a contact permission in Azure Functions      | [Contact access example](../examples/implicit-grant/README.md)                                 |
 | Generate an empty consumer project, check readiness, refresh editor files | [Project scaffold](project-scaffold.md)                                                        |
 | Configure a project in the browser (`paqvilo setup`)                      | [Setup workspace](setup.md)                                                                    |
 | Run Mirage and project tests in one Docker container                      | [Docker](docker.md)                                                                            |

@@ -121,6 +121,9 @@ test('release rejects evidence ledgers and test receipts among shipped guides', 
   write('docs/guide.md', '# Guide\n\nA calendar view from 2026-01-01 and a receipt ID returned by the collector.\n');
   assert.doesNotThrow(() => checkDocumentation(root));
   for (const [name, text] of [
+    ['docs/lense-ux-inventory.md', '# Function grades\n'],
+    ['docs/lense-ux-review.md', '# Interaction review\n'],
+    ['docs/mirage-admin-ux-review.md', '# Scores\n'],
     ['docs/consumer-feedback.md', '# Consumer\n'],
     ['mirage/docs/startup-receipt.md', '# Startup\n'],
     [

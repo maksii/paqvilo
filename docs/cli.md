@@ -10,7 +10,8 @@ and `paqvilo dataverse` without a command print help and exit 0. Unknown command
 (`paqvilo mirage liquid-conformance --help`) checks any arguments beside it against the tool's options without running
 it.
 
-In a toolkit checkout, use `node bin/paqvilo.mjs`. Avoid `npm run` when parsing JSON: npm adds a preamble to stdout.
+In a project, use `npx --no-install paqvilo`. In a toolkit checkout, use `node bin/paqvilo.mjs`.
+When parsing JSON, call the CLI directly because `npm run` adds a preamble to stdout.
 
 ## Command groups
 
@@ -53,6 +54,13 @@ In PowerShell, single quotes preserve `$`, `&` and spaces; double an embedded ap
 a POSIX shell, write an embedded apostrophe as `'./O'"'"'Brien'`. Command Prompt uses double quotes and has its own
 expansion rules.
 
+In Git Bash on Windows, set `MSYS_NO_PATHCONV=1` for commands that take a URL path. Otherwise the shell can
+turn a path such as `/` into a Windows filesystem path.
+
+```sh
+MSYS_NO_PATHCONV=1 npx --no-install paqvilo lense resources --site portal --page / --json
+```
+
 - String options accept `--option=value`, which is how to pass a value beginning with `-` (`--search=--help`).
 - `--` ends options: later arguments are positional, never help or JSON flags
   (`paqvilo init --name portal-project -- ./-portal`).
@@ -73,8 +81,8 @@ command-specific. Check `$LASTEXITCODE` (PowerShell) or `$?` (POSIX) immediately
 success.
 
 ```sh
-node bin/paqvilo.mjs lense resources --config './My Portal/paqvilo.config.yml' --limit 100 --offset 0 --json > resources.json 2> resources-errors.log
-node bin/paqvilo.mjs mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
+npx --no-install paqvilo lense resources --config './My Portal/paqvilo.config.yml' --limit 100 --offset 0 --json > resources.json 2> resources-errors.log
+npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
 ```
 
 | Commands                                                                                            | Output and exit status                                                                                                                                                                         |
@@ -84,7 +92,7 @@ node bin/paqvilo.mjs mirage preflight --project './My Portal/mirage.project.yml'
 | `analyze`                                                                                           | Fails at `--fail-on` (default `error`) or on incomplete inspection; text reports head with READY, INCOMPLETE or ERROR. Doctor's default threshold is `none`.                                   |
 | Lense `agent`                                                                                       | Always JSON, including errors; failure 1.                                                                                                                                                      |
 | Lense `use`                                                                                         | Human report; writes the chosen site/environment to the catalogue folder's `.env`; without a catalogue it writes nothing; failure 1.                                                           |
-| Lense `dev`, `model-driven dev`; Mirage `demo`, `dev`                                               | Long-running sessions; see command help for output and browser options.                                                                                                                        |
+| Lense `dev`, `model-driven dev`; Mirage `demo`, `dev`                                               | Interactive sessions. For structured output use `lense agent` with a running session or `mirage start --json` for a local runtime.                                                             |
 | Mirage `init`, `start`, `status`, `stop`                                                            | `--json` supported; failure 1. `start` returns once the runtime is ready and prints its stop command.                                                                                          |
 | Mirage `inspect`                                                                                    | JSON report, with or without `--json`; failure 1.                                                                                                                                              |
 | Mirage `preflight`                                                                                  | `--json` supported; 0 nothing blocking in scope, 1 blocking requirements, 2 invalid invocation or configuration.                                                                               |
@@ -151,7 +159,8 @@ On a Node.js version older than 26.13.1, every command prints the found and the 
 - Ports: `setup` and `mirage demo` pick a free loopback port. Catalogue Mirage lifecycle commands and
   `mirage serve --config --site` use the site's `mirage.port`, else 8787; `--port 0` picks a free port.
   `--startup-timeout` defaults to 120000 ms (1000–600000).
-- `mirage serve` is server-only; `mirage dev` owns a development browser. Direct Mirage source commands select a portal
+- `mirage serve` runs the server alone. `mirage dev` opens a development browser or attaches to one via
+  `--cdp-url`. An attached browser remains yours. Direct Mirage source commands select a portal
   with `--portal` and `--project`; a plain `--source` directory has no portal choice.
 - `data generate` takes `--pack` and `--count`; `data scaffold` does not. `data scaffold` generates rows only for tables
   whose Solution metadata it finds (the rest are listed in `referencedWithoutMetadata`); `--rows 0` creates no ordinary

@@ -6,13 +6,13 @@ agents also follow [AGENTS.md](AGENTS.md).
 
 ## Set up
 
-| Tool          | Version                                                               | Pinned in                                                |
-| ------------- | --------------------------------------------------------------------- | -------------------------------------------------------- |
-| Node.js       | 26.13.1                                                               | `.node-version`, `package.json`                          |
-| npm           | 12.2.2                                                                | `packageManager`                                         |
-| .NET SDK      | 11.0.100, or a later 11.0.1xx patch (`rollForward: latestPatch`)      | `global.json`                                            |
-| Python        | 3.15 (Mirage TLS tests and the Python SDK gate)                       | `mirage/test-sdk/python-dataverse/requirements.lock.txt` |
-| Also required | Git, OpenSSL (Git for Windows' bundled copy is found), Edge or Chrome |                                                          |
+| Tool          | Version                                                          | Pinned in                                                |
+| ------------- | ---------------------------------------------------------------- | -------------------------------------------------------- |
+| Node.js       | 26.13.1                                                          | `.node-version`, `package.json`                          |
+| npm           | 12.2.2                                                           | `packageManager`                                         |
+| .NET SDK      | 11.0.100, or a later 11.0.1xx patch (`rollForward: latestPatch`) | `global.json`                                            |
+| Python        | 3.15 (Mirage TLS tests and the Python SDK gate)                  | `mirage/test-sdk/python-dataverse/requirements.lock.txt` |
+| Also required | Git, OpenSSL (bundled with Git for Windows), Edge on Windows     |                                                          |
 
 ```sh
 git clone https://github.com/maksii/paqvilo.git
@@ -68,10 +68,10 @@ Firefox binary.
 | `npm run check:sonar-rules -- --base <rev>` | Local approximation of the SonarQube rule profile on changed files                                  |
 | `npm run check:test-tags -- <files>`        | Test-kind tags ([test kinds](docs/test-kinds.md))                                                   |
 | `npm run release:check`                     | Lockfile sync, package allowlist, documentation links and editor tasks                              |
-| `npm run audit:dependencies`                | `npm audit` of every lockfile                                                                       |
+| `npm run audit:dependencies`                | `npm audit` for each project in `scripts/audit-dependencies.mjs`                                    |
 | `npm test`, `npm run test:browser`          | Lense unit and browser suites; Mirage has its own under `mirage/`                                   |
 | `npm run ci:verify`                         | Lanes selected from the diff against `origin/main` (`--base <ref>` to change it)                    |
-| `npm run validate`                          | `ci:verify --full`: every lane, fresh                                                               |
+| `npm run validate`                          | `ci:verify --full` runs all local lanes fresh for this platform                                     |
 | `npm run check:pr -- --pr <n>`              | GitHub's effective merge state of a pushed PR                                                       |
 
 `check:workflows` downloads its pinned tools for Windows x64, Linux x64/arm64 and macOS x64/arm64 from the GitHub
@@ -135,14 +135,14 @@ standalone Dataverse SDK fixture changes select Mirage and the SDK gates. When G
 version changed consistently across the manifest and both lockfiles, the package boundary check verifies the result.
 For changes confined to Git hooks, CI or release policy and their contract tests, the push hook runs the policy tests
 and static checks locally. Hosted CI exercises the affected application lanes.
-`--full` prepares every fixture, runs every unit and browser lane, audits all lockfiles and registry signatures,
-smoke-tests the package and builds the site. Hosted CI runs the same `ci.mjs verify --suite <suite> --unit|--browser`
-process per job; `node scripts/ci.mjs --help` lists its commands and options.
+`--full` prepares the fixtures for your platform, runs all local suites, checks dependencies and registry signatures,
+smoke-tests the package and builds the site. Hosted CI runs `ci.mjs verify --suite <suite> --unit|--browser`
+per job. The macOS rendering jobs run separately. See `node scripts/ci.mjs --help` for the local options.
 
 **Parallelism.** Local validation prepares once, then runs its independent steps (each lane, each quality script,
 `check`, `release:check`, package smoke, site build) concurrently, each to its end, so one pass reports every failure.
 By default one step runs per four CPUs and per 4 GiB of memory. Set `git config paqvilo.ci.jobs <n>` or
-`PAQ_CI_JOBS=<n>`; `1` gives serial streamed output. Each step logs to `.paqvilo/ci/runs/<run>/logs/<step>.log`, and a
+`PAQ_CI_JOBS=<n>`; `1` streams serial output. Parallel steps log to `.paqvilo/ci/runs/<run>/logs/<step>.log`, and a
 failed step's log tail is printed. Hosted CI runs one step at a time.
 
 The commit hook runs up to two independent quality checks together. One job, custom quality commands or additional
@@ -198,7 +198,8 @@ The normal scoped push uses hosted Security and does not need a local CodeQL ins
   change adds (a moved line is not new). Data-flow rules stay server-only; the hosted gate is authoritative. The rule
   that requires an assertion in every test follows a helper only when it is a function declaration in the same file.
   Justify a deliberate finding with `// NOSONAR: <reason>` on its line.
-- **Test kinds** against the default branch (`check-test-tags.mjs --base origin/main`).
+- **Test kinds.** `check-test-tags.mjs` compares committed `HEAD` with the selected merge base. By default this is
+  the merge base with `origin/main`. An explicit `--base` or the release PR hook can change the comparison.
 - **Browser channels.** On Windows every browser lane runs in Chromium and Edge, as the hosted Windows matrix does.
 - **Runner environment.** Windows lanes see `TEMP` through an 8.3 short alias, as hosted runners do
   (`C:\Users\RUNNER~1\…`); compare physical paths. The package smoke starts from an empty npm cache, so every offline
@@ -219,8 +220,8 @@ ServiceClient gate needs loopback port 80 free.
 
 ### Dependency audit
 
-`npm run audit:dependencies` runs one fresh `npm audit --json` for each of the ten projects in `auditedProjects`
-(`scripts/audit-dependencies.mjs`), one at a time; before the root audit, the generated `package-lock.json` must equal
+`npm run audit:dependencies` runs one fresh `npm audit --json` per entry in `auditedProjects` in
+`scripts/audit-dependencies.mjs`, one at a time. Before the root audit, `package-lock.json` must equal
 `paqvilo-lock.json` byte for byte. `scripts/audit-process.mjs` supervises the pinned npm over a private IPC channel:
 start-up, each synchronous metadata load, each pending I/O operation, idle gaps and exit are limited to 60 seconds each,
 and each project's audit to `(1 + A + E) × 60` seconds, where `A` is the advisory count and `E` the number of reachable
@@ -228,9 +229,8 @@ installed dependency edges, fixed when the audit starts; npm output cannot exten
 terminated and fails; audits are never retried, served from a cache or fixed automatically.
 
 **Time-limited risk acceptance.** An advisory without an official fix can be accepted for a limited time in
-`scripts/dependency-risk-acceptance.json`. The file holds `{}` when no acceptance is in force, as now, and every finding
-then fails the audit; any other content that is not one complete entry fails the audit too. An entry names the
-advisory, the owner's approval, the expiry, the projects it covers, and pins each covered project's manifest and
+`scripts/dependency-risk-acceptance.json`. With `{}` every finding fails the audit. The only other valid content is
+one complete entry. It names the advisory, the owner's approval, expiry and affected projects. It pins their manifests,
 lockfiles, the affected development dependency graph and the normalized audit report (only the `fixAvailable` package
 name and version are normalized, because npm chooses them nondeterministically). While it applies, each covered project prints `<advisory>: TEMPORARY
 RISK ACCEPTANCE (not fixed)` with the approval date and expiry, and each accepted finding keeps its severity, marked
@@ -256,14 +256,14 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 
 ## Continuous integration
 
-| Workflow                                                                                 | Runs on                                                       | Required gate   |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------- |
-| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`, PRs to `main`, `0.9.9` and `1.0.0`, release | `CI gate`       |
-| [Security](https://github.com/maksii/paqvilo/blob/main/.github/workflows/security.yml)   | Same pushes and PRs; weekly                                   | `Security gate` |
-| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes and eligible PRs to `main`, `0.9.9` and `1.0.0`        | none            |
-| [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes; deploys only from `main`                        | none            |
-| [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch                    | none            |
-| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes in pushes and PRs; release; dispatch            | none            |
+| Workflow                                                                                 | Runs on                                                            | Required gate   |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | --------------- |
+| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`, PRs to `main`, `0.9.9` and `1.0.0`, release      | `CI gate`       |
+| [Security](https://github.com/maksii/paqvilo/blob/main/.github/workflows/security.yml)   | Same pushes and PRs; weekly                                        | `Security gate` |
+| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes and eligible PRs to `main`, `0.9.9` and `1.0.0`             | none            |
+| [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes on pushes and PRs to `main`, manual dispatch          | none            |
+| [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch                         | none            |
+| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes on `main` pushes and eligible PRs, release, dispatch | none            |
 
 - PR runs select Lense, Mirage and example suites from the complete merge-base-to-head diff and literal import consumers.
   Pushes to `main` use the pushed range. Manual runs and preview releases run all suites and package smoke. Stable
@@ -273,9 +273,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   platforms when Mirage or shared code changes, and the package smoke.
   Long suites are split into `--shard <index>/<total>` jobs; the gate requires every shard. Mirage and example lanes
   install the .NET SDK from `global.json`.
-- A documentation-only PR skips the runtime matrices but keeps quality and applicable release checks. Editing a PR's
-  title, base or description reruns CI; the required `CI gate` name never changes and accepts only successes or intended
-  skips. Never use CI skip tokens to bypass required gates.
+- Documentation changes keep quality and applicable release checks. A guide that a test reads can also select its
+  runtime suite. Editing a PR's title, base or description reruns CI. The required `CI gate` name stays the same
+  and accepts only successes or intended skips. Never use CI skip tokens to bypass required gates.
 - Security runs CodeQL (`security-extended`) for `actions`, `csharp` and `javascript-typescript` on every PR, including
   documentation-only ones, and dependency review (moderate or higher fails) when dependencies change.
 - Fork PRs still need `CI gate` and `Security gate`. A maintainer may need to approve the workflow run.
@@ -291,11 +291,12 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 
 ### Docker image
 
-The Docker image workflow builds the `browser`, `slim` and `msedge` variants natively on amd64 and arm64 runners and
-runs `node scripts/docker-smoke.mjs` on each ([Docker](docs/docker.md)); run the same script locally after
-`docker build`. Pull requests and pushes that change the image only build and test. The Release workflow calls it after
-npm publishing: `ghcr.io/maksii/paqvilo` then gets the dist-tag's tags (`0.9.9`, `0.9`, `latest`; `next`; or the
-branch's `preview-…`) with SBOM, provenance and a GitHub attestation, and a dry run builds and tests without pushing.
+The workflow builds `browser` and `slim` on amd64 and arm64, and `msedge` on amd64 only. Each build runs
+`node scripts/docker-smoke.mjs --image <reference> --variant <variant>` ([Docker](docs/docker.md)).
+Pull requests, pushes to `main` and release dry runs build and test the images without publishing them.
+After npm publication, Release publishes `ghcr.io/maksii/paqvilo`
+with an SBOM, provenance and a GitHub attestation. Stable releases get the version, minor line and `latest`
+(for example `1.0.0`, `1.0` and `latest`). Prereleases and previews get the version and their npm dist-tag.
 For an image of any branch, run the workflow on that branch (`gh workflow run docker.yml --ref <branch>`): it pushes
 `branch-<name>` and `sha-<12>` tags. Tags are planned by `scripts/docker-image.mjs`.
 

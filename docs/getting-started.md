@@ -18,7 +18,7 @@ In a new or existing project folder (run `npm init -y` only if there is no `pack
 
 ```sh
 npm init -y
-npm install --save-dev paqvilo
+npm install --save-dev paqvilo@^1.0.0
 npx --no-install paqvilo --help
 npx --no-install paqvilo doctor --setup --browser msedge
 ```
@@ -50,15 +50,15 @@ For your own site, generate an empty project (a new folder with its own `package
 configure it in the browser:
 
 ```sh
-npx paqvilo@^0.9.9 init ./my-portal-project
+npx --no-install paqvilo init ./my-portal-project
 cd my-portal-project
 npm run setup
 npm run configure
-npm run check:project
 ```
 
-`init` writes files only. `setup` installs dependencies and checks tools; `configure` opens the
-[setup workspace](setup.md); `check:project` is the offline readiness gate. The
+`init` writes the project files. Add `--browser chrome` to the `init` command if you use Chrome.
+`npm run setup` installs the dependencies and checks your tools. `npm run configure` opens the
+[setup workspace](setup.md) and keeps the terminal busy until you press **Ctrl+C**. The
 [project scaffold guide](project-scaffold.md) covers every generated script, multi-site projects and adopting an
 existing project.
 
@@ -93,7 +93,8 @@ defaults:
 ```
 
 Replace the URL with your online development environment. `source` and `solutionRoots` resolve from `sourceRoot`, so
-`solutions/Core/` above is `../solutions/Core`. Check that the export is readable:
+`solutions/Core/` above is `../solutions/Core`. Save your changes, stop setup with **Ctrl+C** and check that the
+export is readable.
 
 ```sh
 npx --no-install paqvilo mirage inspect --config ./paqvilo.config.yml --site portal
@@ -101,6 +102,14 @@ npx --no-install paqvilo mirage inspect --config ./paqvilo.config.yml --site por
 
 Its `pages` should list your pages; review any `diagnostics`. Settings and export formats are in
 [configuration](configuration.md).
+
+### Check the generated project
+
+Run `npm run check:scaffold` to locate unfinished choices. The default project also includes markers in
+`pack/pack.mjs` for the pack description and website match, and in `test-browser/smoke.test.mjs` for local
+fixtures and assertions. The generated `docs/acceptance.md` explains how to add a test. You can preview a
+readable export while finishing these tasks. Once you resolve the markers, run `npm run editor:refresh`
+to update generated editor files and `npm run check:project` to check every site's configuration and paths offline.
 
 ## 3. Work locally with Mirage
 
@@ -154,11 +163,11 @@ See [Lense](lense.md).
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `node` or `npm` is not recognized            | Install Node.js, then reopen the terminal and editor.                                                                   |
 | PowerShell blocks `npm.ps1`                  | Use Command Prompt (VS Code terminal dropdown) for the same commands.                                                   |
-| The `paqvilo` command is missing             | Run from the folder containing `package.json`, after `npm install --save-dev paqvilo`.                                  |
+| The `paqvilo` command is missing             | Run from the folder containing `package.json`, after `npm install --save-dev paqvilo@^1.0.0`.                           |
 | A demo folder is rejected                    | Choose a new folder with `--dir ./another-demo`.                                                                        |
 | Edge cannot launch                           | Install Edge, or add `--browser chrome`.                                                                                |
 | Mirage does not start                        | Read the failure's phase, then `.paqvilo/mirage/logs/startup-*.log`; `mirage preflight` names blocking requirements.    |
-| A command fails in a script                  | Rerun with `--json` and read `error.code`; see [CLI exit status](cli.md#output-and-exit-status).                        |
+| A command fails in a script                  | Check the [CLI exit status](cli.md#output-and-exit-status). For commands supporting `--json`, inspect `error.code`.     |
 | Exported pages are missing                   | Point `sourceRoot`/`source` at the folder holding the export and rerun `mirage inspect`.                                |
 | Mirage lists are empty or access is denied   | Add rows, sign the browser in as a local persona and check its table permissions.                                       |
 | A saved change is missing in Lense           | Check applied resources, unmatched patches, `needsDeploy` and failed requests in the panel.                             |

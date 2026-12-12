@@ -42,6 +42,7 @@
         "description": "Open-source command-line toolkit for local development of Microsoft Power Pages, Dataverse and Power Platform customizations: a local simulator (Mirage) and a live-portal preview (Lense).",
         "url": "https://paqvilo.dev/",
         "applicationCategory": "DeveloperApplication",
+        "softwareVersion": "1.0.0",
         "operatingSystem": "Windows, macOS, Linux",
         "softwareRequirements": "Node.js 26.13.1 or later in the 26.x line; Microsoft Edge or Google Chrome",
         "license": "https://www.gnu.org/licenses/agpl-3.0.html",
@@ -53,36 +54,37 @@
     </script>
   </head>
   <body>
-    <a class="skip" href="#main">Skip to content</a>
+    <a class="skip" href="#main" tabindex="0">Skip to content</a>
     <header class="nav wrap">
-      <a class="brand" href="./" aria-label="paqvilo home"><span class="mark">p.</span> paqvilo</a>
+      <a class="brand" href="./"
+        ><span class="mark" aria-hidden="true">p.</span> paqvilo<span class="sr-only"> home</span></a
+      >
       <nav aria-label="Main">
         <a href="guide.html">Guide</a><a href="coverage.html">Capabilities</a
         ><a href="https://github.com/maksii/paqvilo/blob/main/docs/index.md">Docs ↗</a
         ><a href="https://github.com/maksii/paqvilo">GitHub ↗</a>
       </nav>
     </header>
-    <main id="main">
+    <main id="main" tabindex="-1">
       <section class="hero wrap">
         <div>
-          <p class="eyebrow">OPEN SOURCE · LOCAL-FIRST · POWER PLATFORM</p>
+          <p class="eyebrow">PAQVILO 1.0.0 · OPEN SOURCE</p>
           <h1>Power Pages and Dataverse development, <em>on your machine.</em></h1>
           <p class="lead">
-            Paqvilo lets you run your exported Power Pages site locally, together with a Dataverse Web API, plug-ins,
-            cloud flows and model-driven apps, and preview local edits on a live portal without uploading them. Fewer
-            deployments between an idea and a working page.
+            Run an exported Power Pages site against local Dataverse data with Mirage. Use Lense to preview CSS and
+            JavaScript in your browser on a live portal.
           </p>
           <div class="actions">
             <a class="button" href="#start">Run the local demo <span>→</span></a
             ><a class="text-link" href="guide.html">Open the developer guide →</a>
           </div>
           <p class="small">
-            Free and open source (AGPL-3.0-only) · Node.js 26 · Edge or Chrome · Windows, macOS, Linux or Docker · no
-            Power Pages account needed for the demo
+            The demo needs Node.js 26.13.1 or newer in the 26.x line and Edge or Chrome. You can also run it in Docker.
+            No Microsoft account required.
           </p>
         </div>
         <div class="hero-art">
-          <p class="art-label">ONE EXPORT. TWO WAYS TO WORK.</p>
+          <p class="art-label">CHOOSE A WORKFLOW</p>
           <div class="flow-source">
             <p class="flow-kicker">YOUR PROJECT</p>
             <p class="flow-title">Exported sources</p>
@@ -112,18 +114,20 @@
               >
             </a>
           </div>
-          <p class="art-note"><span class="dot"></span> Nothing is uploaded or deployed by either one.</p>
+          <p class="art-note">
+            <span class="dot"></span> Lense keeps source edits in your browser. Form submissions can still change live
+            data.
+          </p>
         </div>
       </section>
 
       <section class="wrap" aria-labelledby="local-title">
         <div class="section-head">
           <p class="eyebrow">WHAT RUNS LOCALLY</p>
-          <h2 id="local-title">Stop deploying to see a change.</h2>
+          <h2 id="local-title">What can you test with an export?</h2>
           <p class="section-lead">
-            Power Platform development usually means edit, upload, wait, clear the cache and refresh, in a shared
-            environment that has to be online and available. Paqvilo reads the sources you already export with the Power
-            Platform CLI and runs a local working model of them, so most of that loop happens on localhost.
+            Start with the site or Solution you exported with the Power Platform CLI. Choose a task below to see which
+            files you need, what runs locally and what to verify in a hosted environment.
           </p>
         </div>
         <ul class="cap-grid">
@@ -189,11 +193,10 @@
             <a href="coverage.html#canvas">Canvas and code apps →</a>
           </li>
           <li>
-            <h3>Tests and AI coding agents</h3>
+            <h3>Automated tests</h3>
             <p>
-              Repeatable Node tests against the local runtime, <code>--json</code> output from the inspection, audit and
-              status commands and a bounded browser API give CI and coding agents a way to check a change without a
-              cloud environment.
+              Run a request as a test persona, assert the response in Node.js and inspect the trace if a permission
+              check fails. Use <code>--json</code> for scripts and CI.
             </p>
             <a href="coverage.html#testing">Testing and automation →</a>
           </li>
@@ -203,10 +206,10 @@
       <section class="workflows wrap" aria-labelledby="workflows-title">
         <div class="section-head">
           <p class="eyebrow">HOW IT WORKS</p>
-          <h2 id="workflows-title">Two tools, one set of exported sources.</h2>
+          <h2 id="workflows-title">Where does your code run?</h2>
           <p class="section-lead">
-            Both read the portal and Solution folders you already keep in Git. Neither downloads, uploads or deploys:
-            that stays with the Power Platform CLI.
+            Use Mirage to test Liquid, data and permissions locally. Choose Lense when you need to see a browser change
+            alongside the portal’s deployed scripts. Export and deploy separately with the Power Platform CLI.
           </p>
         </div>
         <article class="workflow mirage">
@@ -269,16 +272,15 @@
         <div class="wrap demo-grid">
           <div>
             <p class="eyebrow">TRY IT NOW</p>
-            <h2 id="start-title">A working portal from three commands.</h2>
+            <h2 id="start-title">Run the sample portal</h2>
             <p>
-              The demo copies an invented sample portal into your folder and opens it in a development browser: native
-              forms and lists, a Power Pages Web API workspace, PCF field components, plug-in steps and a cloud flow.
-              Edit a portal source and the page follows.
+              Run these commands in an empty folder. The demo copies a sample site and opens it in a browser. Edit a
+              stylesheet, save it and check the change in the open tab.
             </p>
             <div class="terminal">
               <div class="terminal-head"><span></span><span></span><span></span><b>TERMINAL / EMPTY FOLDER</b></div>
               <pre><code>npm init -y
-npm install --save-dev paqvilo
+npm install --save-dev paqvilo@^1.0.0
 npx --no-install paqvilo mirage demo</code></pre>
               <p>
                 Needs Node.js 26.13.1 or later (26.x) and Edge (with Chrome only, add <code>--browser chrome</code>).
@@ -305,18 +307,18 @@ npx --no-install paqvilo mirage demo</code></pre>
 
       <section class="scope wrap" aria-labelledby="scope-title">
         <div class="section-head">
-          <p class="eyebrow">HONEST SCOPE</p>
-          <h2 id="scope-title">A development tool, not a platform replacement.</h2>
+          <p class="eyebrow">BEFORE YOU DEPLOY</p>
+          <h2 id="scope-title">What to check in a hosted environment</h2>
         </div>
         <ul class="scope-list">
           <li>
-            <strong>A simulation, not an emulator.</strong> Mirage models the parts of Power Pages and Dataverse it
-            documents, and tells you when a page uses something it leaves out. Check what matters in a real environment
-            before you release.
+            <strong>Verify the workflows you rely on.</strong> Test sign-in, permissions, integrations and custom
+            controls in a non-production environment. Mirage can report unsupported features, but a passing local test
+            only covers the model you ran.
           </li>
           <li>
-            <strong>No cloud connectors.</strong> Flows, canvas apps and code apps never call a real cloud connector
-            locally. Dataverse actions use local data; for the rest you supply a provider or a mock.
+            <strong>Check your connections.</strong> Local Dataverse actions use simulated records. For other
+            connectors, supply mocks or providers and check which services they contact before running them.
           </li>
           <li>
             <strong>Some features are opt-in.</strong> Beside a portal you switch the Dataverse API endpoint on in
