@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { lensePage } from '../../test/helpers/browser-ui-coverage.mjs';
 import { ownedFixture } from '../../mirage/testing/owned-fixture.mjs';
 import { createFixture, SITE } from '../../test/fixture.mjs';
 import { fakeBrowser } from '../../test/fake-browser.mjs';
@@ -27,13 +28,10 @@ export async function panelSession(t, browser, origin) {
   ownedFixture(t).add(async () => {
     await controller.dispose();
   });
-  ownedFixture(t).add(async () => {
-    await context.close();
-  });
   ownedFixture(t).remove(async () => {
     source.cleanup();
   });
-  return { state, page: await context.newPage() };
+  return { state, page: await lensePage(t, context) };
 }
 
 // A Mirage simulator and its work directory, owned by the test. The closers release the panel and browser

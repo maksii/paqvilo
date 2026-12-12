@@ -1,5 +1,6 @@
 // @test-kind unproven: the checks in this file exercise model driven action runner with local fixtures; no native capture establishes the behaviour they assert.
 import { ownedFixture, drainFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -116,8 +117,7 @@ async function fixture(t) {
     response.writeHead(404).end('{}');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`,
-    context = await browser.newContext();
+  const origin = `http://127.0.0.1:${server.address().port}`;
   ownedFixture(t).add(async () => {
     await drainFixture(
       [...waits.values()].map((wait) => async () => {
@@ -126,15 +126,13 @@ async function fixture(t) {
     );
   });
   ownedFixture(t).add(async () => {
-    await context.close();
-  });
-  ownedFixture(t).add(async () => {
     server.closeAllConnections();
   });
   ownedFixture(t).add(async () => {
     await new Promise((resolve) => server.close(resolve));
   });
-  const page = await context.newPage();
+  const context = await browser.newContext();
+  const page = await lensePage(t, context);
   await page.goto(origin + '/main.aspx?appid=invented-app&pagetype=entityrecord&etn=x_person&id=' + recordId);
   let sequence = 0;
   const run = async (action, params = {}, extra = {}) => {

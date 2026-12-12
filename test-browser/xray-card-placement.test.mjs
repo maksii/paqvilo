@@ -1,5 +1,5 @@
 // @test-kind contract: the X-ray details card opens beside the picked element without covering it; Paqvilo's own designed layout on an invented loopback page.
-import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launchRenderingBrowser } from './helpers/lense-rendering-browser.mjs';
@@ -27,9 +27,8 @@ const PAGE =
 
 async function fixture(t, viewport, scenario = {}) {
   const context = await browser.newContext({ viewport });
-  ownedFixture(t).add(() => context.close());
+  const page = await lensePage(t, context);
   await context.route('http://127.0.0.1:11951/**', (route) => route.fulfill({ contentType: 'text/html', body: PAGE }));
-  const page = await context.newPage();
   await page.goto('http://127.0.0.1:11951/');
   const data = {
     origin: 'http://127.0.0.1:11951',

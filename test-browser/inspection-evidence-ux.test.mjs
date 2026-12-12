@@ -1,5 +1,6 @@
 // @test-kind contract: X-ray and panel selection evidence, focus and lifecycle on an invented routed page
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import { navigateFrame } from './helpers/frame-navigation.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,8 +36,7 @@ const report = {
 };
 async function fixture(t, withPanel = false) {
   const context = await browser.newContext({ viewport: { width: 1420, height: 1050 } });
-  ownedFixture(t).add(() => context.close());
-  const page = await context.newPage();
+  const page = await lensePage(t, context);
   const errors = [],
     opened = [];
   page.on('pageerror', (error) => errors.push(error.message));

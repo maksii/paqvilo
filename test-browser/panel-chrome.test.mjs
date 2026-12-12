@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { launchRenderingBrowser } from './helpers/lense-rendering-browser.mjs';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
-import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import { once } from 'node:events';
 import { panelUi } from '../lense/panel-ui.mjs';
 import { modelDrivenPanelData } from '../lense/model-driven-panel.mjs';
@@ -84,8 +84,7 @@ const panelState = (modelDriven, extra = {}) => {
 
 const open = async (t, path, state, viewport = { width: 1280, height: 960 }, beforePanel = null) => {
   const context = await browser.newContext({ viewport });
-  ownedFixture(t).add(() => context.close());
-  const page = await context.newPage();
+  const page = await lensePage(t, context);
   await page.goto(origin + path);
   await page.evaluate(() => {
     window.__paqviloModelPanelApi = async () => ({ ok: true });

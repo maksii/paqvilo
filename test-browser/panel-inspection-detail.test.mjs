@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import { panelUi } from '../lense/panel-ui.mjs';
 import { modelDrivenPanelData, modelDrivenPanelInspection } from '../lense/model-driven-panel.mjs';
 
@@ -15,8 +16,8 @@ after(() => browser?.close());
 for (const localSimulation of [true, false])
   test(`Inspect distinguishes configured handlers, form candidates and applied resources (local=${localSimulation})`, async (t) => {
     const origin = 'http://127.0.0.1:11119';
-    const page = await browser.newPage({ viewport: { width: 375, height: 700 } });
-    t.after(() => page.close());
+    const context = await browser.newContext({ viewport: { width: 375, height: 700 } });
+    const page = await lensePage(t, context);
     await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<main>Fixture</main>' }));
     await page.goto(origin);
     const state = {

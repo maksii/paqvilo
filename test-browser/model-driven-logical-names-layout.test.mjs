@@ -1,5 +1,6 @@
 // @test-kind contract: Paqvilo's Logical names action adds copyable badges without moving any form element; checked on invented loopback form markup.
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -56,16 +57,13 @@ test('Logical names badges take the place of the label text, never cover the con
     response.writeHead(200, { 'content-type': type, 'content-security-policy': "default-src 'self'" }).end(body);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`,
-    context = await browser.newContext({ viewport: { width: 900, height: 600 } });
-  ownedFixture(t).add(async () => {
-    await context.close();
-  });
   ownedFixture(t).add(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
-  const page = await context.newPage();
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const context = await browser.newContext({ viewport: { width: 900, height: 600 } });
+  const page = await lensePage(t, context);
   await page.goto(origin + '/main.aspx?pagetype=entityrecord&etn=x_item');
   assert.equal(
     await page.evaluate(() => getComputedStyle(document.querySelector('.column label')).paddingTop),

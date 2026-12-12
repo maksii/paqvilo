@@ -1,5 +1,6 @@
 // @test-kind contract: the model-driven Actions panel runs on an invented loopback page with stubbed action bindings.
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -32,18 +33,15 @@ async function fixture(t, localSimulation = false) {
   );
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } });
-  ownedFixture(t).add(async () => {
-    await context.close();
-  });
   ownedFixture(t).add(async () => {
     server.closeAllConnections();
   });
   ownedFixture(t).add(async () => {
     await new Promise((resolve) => server.close(resolve));
   });
-  const page = await context.newPage(),
-    errors = [];
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } });
+  const page = await lensePage(t, context);
+  const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(origin);
   const data = {
