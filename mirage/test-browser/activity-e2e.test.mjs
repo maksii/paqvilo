@@ -15,6 +15,7 @@ import { chromium } from 'playwright-core';
 import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage.mjs';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { measureView } from './readability.mjs';
+import { workspaceSettled } from './shared-browser.mjs';
 import { endedTree, REJECTED, runTraceScenario, STRANGER } from '../test/support/trace-scenario.mjs';
 
 const SHOTS = process.env.PAQVILO_ACTIVITY_SCREENSHOTS;
@@ -441,11 +442,13 @@ test('at phone width nothing scrolls sideways and step names wrap; dark and ligh
   const { page, errors } = await pageOf(t, { width: 390, height: 844 });
   await page.goto(`${sim.url}/_sim/#activity`);
   await page.locator('table[data-table="activity-list"]').waitFor();
+  await workspaceSettled(page);
   assert.equal(await sideways(page), 0);
   await page.locator('table[data-table="activity-list"]').scrollIntoViewIfNeeded();
   await shot(page, 'activity-390-light-list');
   await page.goto(`${sim.url}/_sim/#activity/${reject.traceId}`);
   await page.locator('#activity-why').waitFor();
+  await workspaceSettled(page);
   await page.locator('#activity-why').scrollIntoViewIfNeeded();
   assert.equal(await sideways(page), 0);
   const waterfallNames = page.locator('.ui-waterfall-name');
@@ -456,9 +459,23 @@ test('at phone width nothing scrolls sideways and step names wrap; dark and ligh
   assert.deepEqual(cut, []);
   await shot(page, 'activity-390-light-why');
   // Pages & render: two columns with the actions stacked, inside the frame.
+  // The table is visible while recent activity is still loading. Measure again after its rows are replaced.
+  const reached = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  ownedFixture(t).add(() => release.resolve());
+  await page.route('**/api/trace?kind=render*', async (route) => {
+    reached.resolve();
+    await release.promise;
+    await route.continue();
+  });
   await page.goto(`${sim.url}/_sim/#activity?tab=pages`);
   const pages = page.locator('table[data-table="activity-pages"]');
+  await reached.promise;
   await pages.waitFor();
+  assert.equal(await page.locator('#content').getAttribute('aria-busy'), 'true');
+  assert.equal(await sideways(page), 0);
+  release.resolve();
+  await workspaceSettled(page);
   await pages.scrollIntoViewIfNeeded();
   assert.equal(await sideways(page), 0);
   assert.equal(
