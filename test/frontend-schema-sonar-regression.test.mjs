@@ -123,7 +123,14 @@ test('a closed or superseded panel diff cannot be overwritten by its late respon
       action: 'diff',
       rel: 'original',
       url: '/original',
-      fresh: () => draws++,
+      fresh: ({ focus, keepScroll }) => {
+        if (draws === 0) assert.equal(focus, '[data-act=closediff]');
+        else {
+          assert.equal(focus, undefined, 'a late response must not move focus');
+          assert.equal(keepScroll, true, 'a late response must preserve the current scroll position');
+        }
+        draws++;
+      },
       api: () => pending.promise,
     });
     const finished = run();

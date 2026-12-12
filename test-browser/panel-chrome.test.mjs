@@ -898,3 +898,39 @@ test('keyboard launch and hide restore the host control that opened Lense', asyn
   await tab.press('Alt+Shift+KeyL');
   assert.equal(await host.evaluate((node) => node.matches(':focus')), true);
 });
+
+test('closing a pending comparison preserves the later focus and scroll position on reply', async (t) => {
+  const state = panelState(true);
+  state.items = Array.from({ length: 50 }, (_, i) => ({
+    ...state.items[0],
+    rel: 'styles/theme-' + i + '.css',
+    title: 'Theme ' + i,
+    canDiff: true,
+  }));
+  const page = await open(t, '/plain', state, undefined, () => {
+    window.__paqviloModelPanelApi = async ({ name }) => {
+      if (name !== 'diff') return { ok: true };
+      return new Promise((resolve) => {
+        window.finishDiff = () => resolve({ ok: true, rawEqual: true, lines: [] });
+      });
+    };
+  });
+  const panel = page.locator('#paqvilo-panel');
+  const compare = panel.locator('[data-act=diff]').first();
+  await compare.press('Enter');
+  await panel.locator('[data-act=closediff]').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await compare.evaluate((node) => node.matches(':focus')), true);
+  const later = panel.locator('[data-act=diff]').last();
+  await later.focus();
+  const scroll = () => panel.locator('.body').evaluate((node) => node.scrollTop);
+  const before = await scroll();
+  assert.ok(before > 0);
+  await page.evaluate(async () => {
+    window.finishDiff();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await panel.locator('[data-act=closediff]').count(), 0);
+  assert.equal(await later.evaluate((node) => node.matches(':focus')), true);
+  assert.equal(await scroll(), before);
+});

@@ -3786,9 +3786,10 @@ function panelBrowserImpl(data) {
         toast('The browser did not allow copying', true);
       }
     };
-    const fresh = () => {
-      S.keepScroll = false;
+    const fresh = ({ focus, keepScroll = false } = {}) => {
+      S.keepScroll = keepScroll;
       render();
+      if (focus) el.content.querySelector(focus)?.focus();
     };
     let previousFocus;
     const setOpen = (open) => {
@@ -4129,8 +4130,7 @@ function panelBrowserImpl(data) {
         }
         case 'catalog-page':
           S.catalogOffset = Number(t.dataset.offset);
-          fresh();
-          el.content.querySelector('.row .main')?.focus();
+          fresh({ focus: '.row .main' });
           break;
         case 'catalog-retry':
           void loadCatalog();
@@ -4483,12 +4483,11 @@ function panelBrowserImpl(data) {
         case 'diff': {
           const pending = { loading: true, rel, url };
           S.diff = pending;
-          fresh();
-          el.content.querySelector('[data-act=closediff]')?.focus();
+          fresh({ focus: '[data-act=closediff]' });
           const r = await api('diff', { rel, url });
-          if (S.diff !== pending) break;
-          S.diff = { ...r, rel, url };
-          fresh();
+          if (S.diff === pending) S.diff = { ...r, rel, url };
+          // The user may already have closed this comparison or scrolled a newer one.
+          fresh({ keepScroll: true });
           break;
         }
         case 'closediff': {
