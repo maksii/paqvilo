@@ -82,8 +82,14 @@ const panelState = (modelDriven, extra = {}) => {
   };
 };
 
-const open = async (t, path, state, viewport = { width: 1280, height: 960 }, beforePanel = null) => {
-  const context = await browser.newContext({ viewport });
+const open = async (
+  t,
+  path,
+  state,
+  { hasTouch = false, ...viewport } = { width: 1280, height: 960 },
+  beforePanel = null,
+) => {
+  const context = await browser.newContext({ viewport, hasTouch });
   const page = await lensePage(t, context);
   await page.goto(origin + path);
   await page.evaluate(() => {
@@ -383,6 +389,148 @@ test('the target row appears only with another target, and Go only for a differe
   assert.equal(await go.isDisabled(), true);
 });
 
+const targetState = (modelDriven) =>
+  panelState(modelDriven, {
+    capabilities: { targets: true },
+    targets: [
+      { siteName: 'Current', envName: 'local', origin },
+      { siteName: 'Other', envName: 'live', origin: 'http://127.0.0.1:8', caution: true },
+      { siteName: 'Another', envName: 'test', origin: 'http://127.0.0.1:9', caution: true },
+    ],
+  });
+
+for (const modelDriven of [false, true]) {
+  test(`${modelDriven ? 'App' : 'Portal'} target confirmation follows a changed selection and cancels on collapse`, async (t) => {
+    const state = targetState(modelDriven);
+    const page = await open(t, '/plain', state, { width: 320, height: 480, hasTouch: true });
+    const row = page.locator('#paqvilo-panel .targets');
+    const selector = row.locator('select');
+    const go = row.locator('[data-target-go]');
+    const prompt = row.getByRole('alertdialog');
+    await selector.selectOption('1');
+    await go.tap();
+    assert.match(await prompt.innerText(), /Other @ live.*REAL DATA/);
+    assert.equal(await go.isDisabled(), true);
+    await selector.selectOption('2');
+    assert.equal(await prompt.count(), 0);
+    assert.equal(await selector.inputValue(), '2');
+    assert.equal(await go.isEnabled(), true, 'the replacement choice can be opened');
+    await go.tap();
+    assert.equal(await selector.inputValue(), '2', 'the select agrees with the confirmation');
+    assert.match(await prompt.innerText(), /Another @ test.*REAL DATA/);
+    await page.keyboard.press('Escape');
+    assert.equal(await selector.inputValue(), '0');
+    assert.equal(await selector.evaluate((node) => node.matches(':focus')), true);
+    await selector.selectOption('1');
+    await page.keyboard.press('Enter');
+    assert.equal(await prompt.count(), 1);
+    await page.keyboard.press('Alt+Shift+P');
+    await page.keyboard.press('Alt+Shift+P');
+    assert.equal(await prompt.count(), 0, 'reopening does not leave a stale confirmation');
+    assert.equal(await selector.inputValue(), '0');
+    assert.equal(await go.isDisabled(), true);
+    assert.equal(page.url(), origin + '/plain');
+  });
+}
+
+test('a target refresh keeps only a confirmation for the same choice at the same position', async (t) => {
+  const state = targetState(false);
+  const [current, choice, other] = state.targets;
+  const page = await open(t, '/plain', state);
+  const row = page.locator('#paqvilo-panel .targets');
+  const selector = row.locator('select');
+  const go = row.locator('[data-target-go]');
+  const confirm = row.locator('[data-target-confirm]');
+  let revision = 1;
+  const refresh = (targets, available = true) =>
+    page.evaluate(panelUi, { ...state, revision: ++revision, targets, capabilities: { targets: available } });
+  const choose = async () => {
+    await selector.selectOption('1');
+    await go.click();
+    assert.equal(await confirm.count(), 1);
+  };
+  await choose();
+  await refresh(state.targets);
+  assert.equal(await confirm.count(), 1, 'ordinary updates keep the prompt');
+  assert.equal(await selector.inputValue(), '1');
+  for (const [reason, targets] of [
+    ['reordered', [current, other, choice]],
+    ['removed', [current, other]],
+    ['origin', [current, { ...choice, origin: 'http://127.0.0.1:7' }, other]],
+    ['path', [current, { ...choice, startPath: '/new' }, other]],
+    ['site', [current, { ...choice, siteName: 'Replacement' }, other]],
+    ['environment', [current, { ...choice, envName: 'new' }, other]],
+    ['caution', [current, { ...choice, caution: false }, other]],
+  ]) {
+    await refresh(targets);
+    assert.equal(await confirm.count(), 0, reason);
+    assert.equal(await selector.inputValue(), '0', reason);
+    assert.equal(await go.isDisabled(), true, reason);
+    await refresh(state.targets);
+    await choose();
+  }
+  await refresh([current, choice, { ...other, siteName: 'Updated' }]);
+  assert.equal(await confirm.count(), 1, 'an unrelated label change does not invalidate the choice');
+  assert.equal(await selector.inputValue(), '1');
+  await refresh(state.targets, false);
+  assert.equal(await confirm.count(), 0, 'target switching unavailable');
+  assert.equal(page.url(), origin + '/plain');
+});
+
+test('a changed destination cannot open after an in-flight panel save', async (t) => {
+  const state = targetState(true);
+  const page = await open(t, '/plain', state);
+  await page.evaluate(() => {
+    window.__paqviloModelPanelApi = () =>
+      new Promise((resolve) => {
+        window.finishSave = () => resolve({ ok: true });
+      });
+  });
+  const row = page.locator('#paqvilo-panel .targets');
+  await row.locator('select').selectOption('1');
+  await row.locator('[data-target-go]').click();
+  await row.locator('[data-target-confirm]').click();
+  await row.locator('[aria-busy=true]').waitFor();
+  await page.evaluate(panelUi, { ...state, revision: 2, targets: [state.targets[0], state.targets[2]] });
+  await page.evaluate(() => window.finishSave());
+  await page.waitForFunction(
+    () => !document.getElementById('paqvilo-panel')?.shadowRoot.querySelector('[data-target-go][aria-busy=true]'),
+  );
+  assert.equal(page.url(), origin + '/plain');
+  assert.match(await page.locator('#paqvilo-panel .toast').innerText(), /no longer available/);
+});
+
+test('a delayed target failure leaves focus where the user moved it', async (t) => {
+  const state = targetState(true);
+  const page = await open(t, '/plain', state);
+  await page.evaluate(() => {
+    window.__paqviloModelPanelApi = () =>
+      new Promise((resolve) => {
+        window.rejectSwitch = () => resolve({ ok: false, error: 'Could not save the panel' });
+      });
+  });
+  const panel = page.locator('#paqvilo-panel');
+  const selector = panel.locator('.targets select');
+  await selector.selectOption('1');
+  await panel.locator('[data-target-go]').click();
+  await panel.locator('[data-target-confirm]').click();
+  const opening = panel.locator('[data-target-go][aria-busy=true]');
+  await opening.waitFor();
+  assert.equal(await opening.evaluate((node) => node.matches(':focus')), true);
+  assert.equal(await opening.isDisabled(), true);
+  assert.equal(await selector.isDisabled(), true);
+  assert.equal(await selector.inputValue(), '1');
+  const search = panel.locator('.tools input');
+  await search.focus();
+  await page.evaluate(() => window.rejectSwitch());
+  await panel.getByRole('alert').filter({ hasText: 'Could not save the panel' }).waitFor();
+  await page.keyboard.type('second');
+  assert.equal(await search.inputValue(), 'second');
+  assert.equal(await selector.isEnabled(), true);
+  assert.equal(await selector.inputValue(), '0');
+  assert.equal(page.url(), origin + '/plain');
+});
+
 // The panel's Alt+Shift+O handler starts its mode request synchronously: counting in the page, in the same task as
 // the key event, needs no wait for a request that must not come.
 const modeRequestsOnShortcut = (page) =>
@@ -572,6 +720,46 @@ test('an error toast shows its whole message, wrapped inside the panel', async (
     await page.locator('#paqvilo-panel .float').evaluate((node) => getComputedStyle(node).whiteSpace),
     'normal',
   );
+});
+
+test('long editor errors stay readable and dismissible when the panel is collapsed', async (t) => {
+  const page = await open(t, '/plain', panelState(true), { width: 320, height: 480, hasTouch: true });
+  const panel = page.locator('#paqvilo-panel');
+  const message = 'Could not open ' + 'invented-source-folder/'.repeat(32) + 'first.css. Check the configured editor.';
+  await page.evaluate((error) => {
+    window.__paqviloModelPanelApi = async () => ({ ok: false, error });
+  }, message);
+  const action = panel.locator('.row[data-rel="web-files/first.css"] [data-act=open]').first();
+  await action.tap();
+  const error = panel.locator('.toast.show.bad');
+  await error.waitFor();
+  const assertReadable = async () => {
+    const box = await error.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.width > 200);
+    assert.ok(box.y >= 0 && box.y + box.height <= 480 && box.height <= 240);
+    assert.equal(await error.textContent(), message);
+  };
+  await assertReadable();
+  await page.keyboard.press('Alt+Shift+P');
+  await assertReadable();
+  await panel.locator('.pill').focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await error.evaluate((node) => node.matches(':focus')), true);
+  await page.keyboard.press('End');
+  await page.waitForFunction(() => {
+    const node = document.getElementById('paqvilo-panel').shadowRoot.querySelector('.toast');
+    return node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+  });
+  await page.keyboard.press('Escape');
+  assert.equal(await error.count(), 0);
+  assert.equal(await panel.locator('.pill').evaluate((node) => node.matches(':focus')), true);
+  await page.keyboard.press('Enter');
+  await action.tap();
+  await error.waitFor();
+  assert.equal(await error.evaluate((node) => node.scrollTop), 0);
+  await panel.getByRole('button', { name: 'Dismiss error' }).tap();
+  assert.equal(await error.count(), 0);
+  assert.equal(await panel.locator('.panel').isVisible(), true);
 });
 
 test('a model-driven app without local web resources shows no "No Git baseline" chip', async (t) => {

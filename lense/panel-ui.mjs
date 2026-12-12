@@ -210,9 +210,14 @@ function panelBrowserImpl(data) {
       .dl.g { background: var(--tint); color: var(--muted); justify-content: center; font-family: var(--font); }
 
       .toast, .float { background: var(--fg); color: var(--bg); border-radius: var(--radius); width: max-content; white-space: normal; overflow-wrap: anywhere; text-align: center; pointer-events: none; opacity: 0; transition: opacity .15s; }
-      .toast { position: absolute; left: 50%; bottom: 36px; transform: translateX(-50%); padding: 5px 12px; max-width: 90%; box-sizing: border-box; z-index: 3; }
+      .feedback { position: absolute; left: 50%; bottom: 36px; transform: translateX(-50%); width: max-content; max-width: 90%; z-index: 3; pointer-events: none; }
+      .wrap:not(.open) .feedback { position: fixed; max-width: min(500px, calc(100vw - 32px)); bottom: 56px; }
+      .wrap.hidden .feedback { display: none; }
+      .toast { width: auto; padding: 5px 12px; }
       .toast.show, .float.show { opacity: 1; }
-      .toast.bad { background: var(--danger); color: var(--on-danger); }
+      .toast.bad { background: var(--danger); color: var(--on-danger); pointer-events: auto; text-align: left; padding: 8px 42px 8px 12px; max-height: min(220px, 40vh); overflow: auto; overscroll-behavior: contain; }
+      .feedback .ib { display: none; position: absolute; top: 4px; right: 14px; background: var(--bg); pointer-events: auto; }
+      .toast.bad + .ib { display: inline-flex; }
       .float { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 7px 14px; max-width: calc(100vw - 32px); box-sizing: border-box; font: 13px var(--font); box-shadow: 0 2px 8px rgba(0,0,0,.2); }
       .panelwrap { position: relative; }
       .row.d1 { padding-left: 22px; } .row.d2 { padding-left: 36px; } .row.d3 { padding-left: 50px; }
@@ -514,7 +519,10 @@ function panelBrowserImpl(data) {
             <div class="body" role="tabpanel" tabindex="0" id="paqvilo-tab-content"><div class="selection-host"></div><div class="content"></div></div>
             <div class="foot"></div>
           </div>
-          <div class="toast" role="status" aria-live="polite"></div>
+          <div class="feedback">
+            <div class="toast" role="status" aria-live="polite"></div>
+            <button class="ib" aria-label="Dismiss error" title="Dismiss error">${icon('close')}</button>
+          </div>
           <div class="sr search-status" role="status"></div>
         </div>
         <div class="float" role="status" aria-live="polite"></div>
@@ -601,19 +609,44 @@ function panelBrowserImpl(data) {
     };
 
     // ---- feedback
-    let toastTimer = 0;
+    let toastTimer = 0,
+      beforeFeedback;
+    const feedback = $('.feedback');
+    const dismissToast = () => {
+      clearTimeout(toastTimer);
+      if (feedback.contains(root.activeElement) && beforeFeedback?.isConnected)
+        beforeFeedback.focus({ preventScroll: true });
+      beforeFeedback = null;
+      el.toast.className = 'toast';
+      el.toast.removeAttribute('tabindex');
+    };
+    feedback.addEventListener('focusin', (event) => {
+      if (!feedback.contains(event.relatedTarget)) beforeFeedback = event.relatedTarget;
+    });
+    feedback.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        dismissToast();
+      }
+    });
+    feedback.querySelector('button').addEventListener('click', dismissToast);
     const toast = (text, bad = false) => {
       // An answer that arrives after the panel was removed arms no timer.
       if (lifetime.signal.aborted) return;
+      dismissToast();
       // An error is announced at once (alert); other notes wait for a pause (status). The role is set before the text.
       el.toast.setAttribute('role', bad ? 'alert' : 'status');
       el.toast.setAttribute('aria-live', bad ? 'assertive' : 'polite');
       el.toast.textContent = text;
       el.toast.className = 'toast show' + (bad ? ' bad' : '');
-      clearTimeout(toastTimer);
+      el.toast.scrollTop = 0;
+      if (bad) el.toast.tabIndex = 0;
       // An error stays long enough to read in full: at least five seconds, longer for a long message.
       toastTimer = setTimeout(
-        () => (el.toast.className = 'toast'),
+        () => {
+          if (!feedback.contains(root.activeElement)) dismissToast();
+        },
         bad ? Math.max(5000, String(text).length * 60) : 1800,
       );
     };
@@ -3560,6 +3593,10 @@ function panelBrowserImpl(data) {
         inspected?.report ?? null,
       );
       if (xray?.enabled) ensureInspect();
+      if (S.pendingTarget && (!ui.open || ui.hidden || !targetAvailable(S.pendingTarget))) {
+        S.pendingTarget = null;
+        resetTarget();
+      }
       if (!ui.open) {
         place();
         return;
@@ -3673,8 +3710,9 @@ function panelBrowserImpl(data) {
       set(
         'targets',
         el.targets,
-        `<label for="paqvilo-target">${d.modelDriven ? 'App' : 'Portal'} / environment</label><select id="paqvilo-target">${targetGroups}</select><button data-target-go class="btn" aria-busy="${Boolean(S.targetSwitching)}" title="Open the selected environment in this tab" ${S.targetSwitching || currentTarget() >= 0 ? 'disabled' : ''}>${S.targetSwitching ? 'Opening…' : 'Go'}</button>${confirmBox}`,
+        `<label for="paqvilo-target">${d.modelDriven ? 'App' : 'Portal'} / environment</label><select id="paqvilo-target">${targetGroups}</select><button data-target-go class="btn" aria-busy="${Boolean(S.targetSwitching)}" title="Open the selected environment in this tab" ${S.targetSwitching ? 'aria-disabled="true"' : 'disabled'}>${S.targetSwitching ? 'Opening…' : 'Go'}</button>${confirmBox}`,
       );
+      syncTargetChoice();
       const gitMoved = git.headMoved && git.baseline?.pinned ? ' moved' : '';
       const gitHead = gitLabel
         ? `<span class="branch${gitMoved}" title="${esc(gitTitle)}">${icon('branch')}<span>${esc(gitLabel)} <span class="commit">@ ${esc((git.commit ?? '').slice(0, 7))}</span></span></span>`
@@ -4549,6 +4587,30 @@ function panelBrowserImpl(data) {
     el.pill.addEventListener('click', () => {
       if (Date.now() - S.dragged > 250) setOpen(true);
     });
+    const selectedTarget = () => {
+      const value = el.targets.querySelector('select')?.value;
+      const target = /^\d+$/.test(value) && S.targets[Number(value)];
+      return target ? { ...target, index: Number(value) } : null;
+    };
+    // A status tick rebuilds the target objects. Approval belongs to this exact option and destination.
+    const targetAvailable = (target) =>
+      S.d.capabilities?.targets !== false &&
+      ['origin', 'url', 'siteName', 'envName', 'caution'].every(
+        (key) => S.targets[target.index]?.[key] === target[key],
+      );
+    // Redrawing a confirmation can keep the select (and its current value) while replacing Go.
+    const syncTargetChoice = () => {
+      const select = el.targets.querySelector('select');
+      select.disabled = Boolean(S.targetSwitching);
+      const choice = S.pendingTarget || S.targetSwitching;
+      if (choice && select.value !== String(choice.index) && targetAvailable(choice))
+        select.value = String(choice.index);
+      if (S.targetSwitching) return;
+      const target = selectedTarget();
+      el.targets.querySelector('[data-target-go]').disabled = Boolean(
+        S.pendingTarget || !target || target.origin === location.origin,
+      );
+    };
     const resetTarget = () => {
       const select = el.targets.querySelector('select');
       if (select) select.value = String(S.targets.findIndex((target) => target.origin === location.origin));
@@ -4562,28 +4624,34 @@ function panelBrowserImpl(data) {
     const switchTarget = async (target) => {
       if (S.targetSwitching) return;
       S.pendingTarget = null;
-      resetTarget();
-      S.targetSwitching = true;
+      S.targetSwitching = target;
       render();
+      const opening = el.targets.querySelector('[data-target-go]');
+      opening.focus();
+      const checkDestination = () => {
+        if (!targetAvailable(target)) throw new Error('The selected target is no longer available');
+      };
       try {
-        if (!S.targets.some((item) => item.origin === target.origin && item.url === target.url))
-          throw new Error('The selected target is no longer available');
+        checkDestination();
         const result = await api('ui', S.ui);
+        if (lifetime.signal.aborted) return;
         if (!result.ok) throw new Error(result.error ?? 'The dev loop did not save the current panel');
+        checkDestination();
         location.assign(target.url);
       } catch (error) {
         toast(error.message, true);
       } finally {
-        S.targetSwitching = false;
+        const returnFocus = root.activeElement === opening;
+        S.targetSwitching = null;
         resetTarget();
         render();
-        // Go is disabled again (the selection is back on this target): the choice keeps focus.
-        el.targets.querySelector('select')?.focus();
+        // Go is disabled again. Return to the choice only if the user stayed on Go.
+        if (returnFocus) el.targets.querySelector('select')?.focus();
       }
     };
     const goTarget = async () => {
-      const value = el.targets.querySelector('select')?.value,
-        target = /^\d+$/.test(value) ? S.targets[Number(value)] : null;
+      if (S.targetSwitching) return;
+      const target = selectedTarget();
       if (!target || target.origin === location.origin) {
         cancelTarget();
         return;
@@ -4593,7 +4661,6 @@ function panelBrowserImpl(data) {
         (S.d.mirageMode && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(target.origin))
       ) {
         S.pendingTarget = target;
-        resetTarget();
         render();
         el.targets.querySelector('[data-target-cancel]')?.focus();
         return;
@@ -4605,15 +4672,11 @@ function panelBrowserImpl(data) {
       else if (event.target.closest('[data-target-confirm]') && S.pendingTarget) void switchTarget(S.pendingTarget);
       else if (event.target.closest('[data-target-go]')) void goTarget();
     });
-    // Go opens another target: it is enabled only while the selection names one.
-    const currentTarget = () => S.targets.findIndex((target) => target.origin === location.origin);
     el.targets.addEventListener('change', () => {
-      const go = el.targets.querySelector('[data-target-go]');
-      if (go && !S.targetSwitching) go.disabled = el.targets.querySelector('select')?.value === String(currentTarget());
       if (S.pendingTarget) {
         S.pendingTarget = null;
         render();
-      }
+      } else syncTargetChoice();
     });
     el.targets.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && event.target.matches('select')) {

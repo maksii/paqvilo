@@ -334,6 +334,7 @@ function xrayBrowserImpl(data) {
     detailsDirty = false,
     pointer = { x: 0, y: 0 },
     drag = null,
+    touchPick = null,
     disposed = false;
   // cardMoved: the person dragged or docked the card, so it stays where they put it until the next pick.
   let cardMoved = false,
@@ -3645,6 +3646,7 @@ function xrayBrowserImpl(data) {
     }
   };
   const mode = () => {
+    touchPick = null;
     containFocus();
     ui.classList.toggle('interact', interacting);
     const button = call(root, 'querySelector', '[data-action=mode]');
@@ -3956,10 +3958,17 @@ function xrayBrowserImpl(data) {
     attributes: true,
     attributeFilter: identityAttributes,
   });
+  const inspectionTarget = (node) => node && (!own(node) || get(node, 'classList')?.contains('shield'));
   listenViews(
     'pointermove',
     (event) => {
       if (!enabled) return;
+      const node = event.composedPath().find((item) => item?.nodeType === 1);
+      if (!interacting && event.pointerType === 'touch' && inspectionTarget(node)) {
+        event.stopImmediatePropagation();
+        if (touchPick) moveTouch(event);
+        return;
+      }
       pointer = { x: event.clientX, y: event.clientY };
       if (drag) {
         card.style.left = Math.max(8, Math.min(innerWidth - card.offsetWidth - 8, event.clientX - drag.x)) + 'px';
@@ -3970,7 +3979,6 @@ function xrayBrowserImpl(data) {
         cardMoved = true;
         return;
       }
-      const node = event.composedPath().find((item) => item?.nodeType === 1);
       const lenseUi = get(node, 'classList')?.contains('shield')
         ? lenseUiAt(event.clientX, event.clientY)
         : own(node) && node;
@@ -3990,6 +3998,27 @@ function xrayBrowserImpl(data) {
     },
     { capture: true },
   );
+  // Keep the shield in place until release. A swipe scrolls the original target, even when the finger crosses
+  // the edge of a nested scroller. A second finger, cancellation or removal of that target abandons the pick.
+  const moveTouch = (point, released = false) => {
+    const { picked, x, y, swiping } = touchPick;
+    if (!point || !liveNode(picked)) {
+      touchPick = null;
+      return;
+    }
+    const dx = x - point.clientX,
+      dy = y - point.clientY;
+    const moved = swiping || Math.hypot(dx, dy) >= 8;
+    if (released) {
+      touchPick = null;
+      if (!moved) select(picked, { x, y });
+    } else if (moved) {
+      touchPick.x = point.clientX;
+      touchPick.y = point.clientY;
+      touchPick.swiping = true;
+    }
+    if (moved && (dx || dy)) scrollTarget(picked, dx, dy);
+  };
   for (const type of [
     'pointerdown',
     'pointerup',
@@ -4001,6 +4030,7 @@ function xrayBrowserImpl(data) {
     'contextmenu',
     'auxclick',
     'touchstart',
+    'touchmove',
     'touchend',
     'touchcancel',
     'focus',
@@ -4013,27 +4043,36 @@ function xrayBrowserImpl(data) {
       (event) => /* NOSONAR: single-pass routine, splitting it would change shared state */ {
         if (event.ctrlKey) ctrlTap = false;
         if (!pickGesture && (!enabled || interacting)) return;
+        if (type === 'pointerdown') touchPick = null;
         const node = event.composedPath().find((item) => item?.nodeType === 1);
-        if (!pickGesture && (!node || (own(node) && !get(node, 'classList')?.contains('shield')))) return;
-        event.preventDefault();
+        if (!pickGesture && !inspectionTarget(node)) return;
+        // Canceling touchstart already suppresses native panning. Keep the move listener passive for the page.
+        if (type !== 'touchmove') event.preventDefault();
         event.stopImmediatePropagation();
-        if (type === 'pointerdown' || type === 'touchstart') {
-          const point = event.changedTouches?.[0] ?? event;
+        // Keep guarding the page through touchend when a finger emits both streams. A one-shot pick closes
+        // the shield, so committing on pointerup alone would let the last touch event reach page handlers.
+        if (touchPick && type === 'touchstart') touchPick.waitForTouchEnd = true;
+        if (touchPick && type === 'touchend') moveTouch(event.changedTouches[0], true);
+        if (touchPick && !touchPick.waitForTouchEnd && type === 'pointerup' && event.pointerType === 'touch')
+          moveTouch(event, true);
+        if (type === 'pointerdown') {
           // A press that reached the shield over the dev panel is not a pick of the page under it; the next press
           // reaches the panel.
-          if (!pickGesture && get(node, 'classList')?.contains('shield') && lenseUiAt(point.clientX, point.clientY)) {
+          if (!pickGesture && get(node, 'classList')?.contains('shield') && lenseUiAt(event.clientX, event.clientY)) {
             passThrough(true);
             return;
           }
-          const picked = get(node, 'classList')?.contains('shield') ? underPointer(point.clientX, point.clientY) : node;
-          const at = { x: point.clientX, y: point.clientY };
-          if (oneShot) {
+          const picked = get(node, 'classList')?.contains('shield') ? underPointer(event.clientX, event.clientY) : node;
+          const at = { x: event.clientX, y: event.clientY };
+          if (event.pointerType === 'touch') {
+            if (event.isPrimary && picked) touchPick = { picked, ...at, swiping: false };
+          } else if (oneShot) {
             pickGesture = true;
             pendingPick = picked;
             pendingPoint = at;
           } else select(picked, at);
         }
-        if (['click', 'auxclick', 'contextmenu', 'touchend'].includes(type) && pickGesture) {
+        if (['click', 'auxclick', 'contextmenu'].includes(type) && pickGesture) {
           const picked = pendingPick;
           if (oneShot) select(picked, pendingPoint);
           pickGesture = false;
@@ -4041,11 +4080,12 @@ function xrayBrowserImpl(data) {
           pendingPoint = null;
         }
         if (type === 'pointercancel' || type === 'touchcancel') {
+          touchPick = null;
           pickGesture = false;
           pendingPick = null;
         }
       },
-      { capture: true, passive: false },
+      { capture: true, passive: type === 'touchmove' },
     );
   listenViews(
     'scroll',
@@ -4213,7 +4253,7 @@ function xrayBrowserImpl(data) {
   listen(
     root,
     'wheel',
-    (event) => /* NOSONAR: single-pass routine, splitting it would change shared state */ {
+    (event) => {
       if (event.ctrlKey) ctrlTap = false;
       if (!event.target.classList?.contains('shield') || interacting || event.ctrlKey) return;
       event.preventDefault();
@@ -4231,39 +4271,44 @@ function xrayBrowserImpl(data) {
         dx = dy;
         dy = 0;
       }
-      for (const [axis, amount] of [
-        ['x', dx],
-        ['y', dy],
-      ]) {
-        if (!amount) continue;
-        for (const current of lineage(node)) {
-          const css = getComputedStyle(current),
-            vertical = axis === 'y',
-            overflow = vertical ? css.overflowY : css.overflowX;
-          const extent = vertical
-            ? current.scrollHeight - current.clientHeight
-            : current.scrollWidth - current.clientWidth;
-          const rootScroller = current === get(get(current, 'ownerDocument'), 'scrollingElement');
-          if ((!/auto|scroll/.test(overflow) && !rootScroller) || extent <= 0) continue;
-          const offset = vertical ? current.scrollTop : current.scrollLeft;
-          const rtl = !vertical && css.direction === 'rtl';
-          let canScroll;
-          if (rtl) {
-            if (amount < 0) canScroll = offset > -extent + 1;
-            else canScroll = offset < 0;
-          } else if (amount < 0) canScroll = offset > 0;
-          else canScroll = offset < extent - 1;
-          if (canScroll) {
-            current.scrollBy({ left: vertical ? 0 : amount, top: vertical ? amount : 0, behavior: 'instant' });
-            break;
-          }
-          if (/contain|none/.test(vertical ? css.overscrollBehaviorY : css.overscrollBehaviorX)) break;
-        }
-      }
-      schedule();
+      scrollTarget(node, dx, dy);
     },
     { passive: false },
   );
+  // The horizontal range in RTL runs from a negative offset to zero. Allow one pixel at the far edge for rounding.
+  const canScrollBy = (amount, offset, extent, rtl) => {
+    const minimum = rtl ? 1 - extent : 0;
+    const maximum = rtl ? 0 : extent - 1;
+    return amount < 0 ? offset > minimum : offset < maximum;
+  };
+  const scrollMetrics = (element, vertical) => {
+    const css = getComputedStyle(element);
+    return {
+      overflow: vertical ? css.overflowY : css.overflowX,
+      extent: vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth,
+      offset: vertical ? element.scrollTop : element.scrollLeft,
+      rtl: !vertical && css.direction === 'rtl',
+      overscroll: vertical ? css.overscrollBehaviorY : css.overscrollBehaviorX,
+    };
+  };
+  const scrollAxis = (ancestors, amount, vertical) => {
+    for (const current of ancestors) {
+      const { overflow, extent, offset, rtl, overscroll } = scrollMetrics(current, vertical);
+      const rootScroller = current === get(get(current, 'ownerDocument'), 'scrollingElement');
+      if ((!/auto|scroll/.test(overflow) && !rootScroller) || extent <= 0) continue;
+      if (canScrollBy(amount, offset, extent, rtl)) {
+        current.scrollBy({ left: vertical ? 0 : amount, top: vertical ? amount : 0, behavior: 'instant' });
+        break;
+      }
+      if (/contain|none/.test(overscroll)) break;
+    }
+  };
+  const scrollTarget = (node, dx, dy) => {
+    const ancestors = lineage(node);
+    if (dx) scrollAxis(ancestors, dx, false);
+    if (dy) scrollAxis(ancestors, dy, true);
+    schedule();
+  };
   listenViews('blur', () => {
     ctrlTap = false;
     drag = null;

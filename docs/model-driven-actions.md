@@ -180,7 +180,9 @@ under the identity names the acting user in `createdby` and the signed-in user i
 
 Commands are stored in this browser for the current origin. Choose **New command**, enter a label and JavaScript,
 then **Save**. **Run** passes native `Xrm` and a cooperative `signal` to your code. A command can return a value
-or a Promise. The panel shows the result. **Delete** asks you to **Confirm delete** before removing a command.
+or a Promise. The result keeps the label of the command you ran, even if you switch commands while waiting.
+**Delete** asks you to **Confirm delete**. Press **Escape** to cancel the deletion and keep editing.
+**Export** includes saved commands. Save edits first to include them in the file.
 
 **Import replaces saved commands and discards drafts.** Save any drafts you want to keep and use **Export**
 before importing. Import validates the entire version 1 JSON document (up to 4 MiB and 50 commands) without
