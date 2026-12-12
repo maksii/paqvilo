@@ -312,6 +312,7 @@ const stateOf = (ctx) => {
   d.sort ??= defaultSort();
   d.type ??= '';
   d.picked ??= [];
+  d.compare ??= null;
   d.spanSearch ??= '';
   d.exportFormat ??= 'bundle';
   d.generations ??= {};
@@ -606,6 +607,19 @@ const compareOf = (value) => {
     .filter(Boolean);
   return ids.length === 2 && ids[0] !== ids[1] ? ids : null;
 };
+function selectComparison(ctx, d, pair, refresh = false) {
+  if (!refresh && pair?.join(',') === d.compare?.join(',')) return;
+  // Back and Close release the same reads and trees. Forward must read the current state of both activities.
+  d.pending.get('compare')?.controller.abort();
+  d.pending.delete('compare');
+  d.forced.delete('compare');
+  d.liveParts.delete('compare');
+  delete d.keys.compare;
+  d.compared = null;
+  d.compare = pair;
+  for (const key of ['activity-compare', 'activity-compare-tree-a', 'activity-compare-tree-b'])
+    Object.assign(ctx.pager(key), { page: 1, search: '' });
+}
 /** Filters from an address: current keys first, older keys (`entity`, `search`, `sessionKey`, actor and visitor) after. */
 function filtersOf(params) {
   const filters = Object.fromEntries(FILTERS.map((name) => [name, params.get(name)?.trim() ?? '']));
@@ -685,17 +699,39 @@ function wanted(ctx, d) {
   if (tab === 'pages') parts.set('pages', 'pages');
   addTraceParts(ctx, d, parts);
   if (d.compare) parts.set('compare', d.compare.join(','));
-  if (tab === 'pages' && d.sourcesFor && d.pages?.byRoute)
-    parts.set('pageSources', `${d.sourcesFor}|${d.pages.byRoute[d.sourcesFor]?.traceId ?? ''}`);
+  if (tab === 'pages' && d.sourcesFor && d.pages?.byRoute && !refreshing(d, 'pages')) {
+    const last = d.pages.byRoute[d.sourcesFor];
+    parts.set(
+      'pageSources',
+      JSON.stringify([
+        d.sourcesFor,
+        last?.traceId,
+        last?.latestSequence,
+        last?.spanCount,
+        last?.ended,
+        d.sourceVersion,
+      ]),
+    );
+  }
   return parts;
+}
+// A second render can arrive between starting the parent read and receiving its answer.
+function refreshing(d, part) {
+  return d.forced.has(part) || d.pending.has(part);
 }
 function addTraceParts(ctx, d, parts) {
   if (!d.traceId) return;
   parts.set('tree', d.traceId);
   if (d.detail === 'log') parts.set('detailLog', d.traceId);
   if (d.detail === 'request' && auditServed(ctx)) parts.set('request', d.traceId);
-  if (d.detail === 'rendered' && served(ctx, '/render-sources') && d.tree?.trace?.traceId === d.traceId)
-    parts.set('sources', d.traceId);
+  // Refresh and Live may add spans to the same trace. Resolve the new tree once it arrives.
+  if (
+    d.detail === 'rendered' &&
+    served(ctx, '/render-sources') &&
+    d.tree?.trace?.traceId === d.traceId &&
+    !refreshing(d, 'tree')
+  )
+    parts.set('sources', `${d.generations.tree}|${d.sourceVersion}`);
 }
 async function reload(ctx, parts = []) {
   const d = stateOf(ctx);
@@ -822,15 +858,59 @@ async function fetchPages(ctx, signal) {
   }
   return { byRoute, complete: (answer.pageCount ?? 1) <= 1 };
 }
-/** The render-template steps of a tree with a source reference, and their sources from /render-sources. */
-async function fetchSources(ctx, tree, signal) {
-  const refs = [
-    ...new Set(
-      (tree?.spans ?? []).map((span) => span.attributes?.sourceRefId).filter((ref) => typeof ref === 'string' && ref),
-    ),
-  ].slice(0, 100);
-  if (!refs.length) return { items: [], missing: [] };
-  return get(ctx, `/render-sources?${new URLSearchParams({ refs: refs.join(',') })}`, signal);
+// The view replaces d.keys on leave. Keep at most the two visible trees' references for this visit.
+const sourceLookups = new WeakMap();
+// Steps and other detail tabs need no source read, but switching traces must still end the old lookup.
+function clearTrace(d) {
+  delete sourceLookups.get(d.keys)?.sources;
+  d.tree = null;
+  d.children = null;
+  d.copied = null;
+  d.linked = {};
+  d.detailLog = d.request = d.sources = null;
+}
+function resetSources(d) {
+  sourceLookups.delete(d.keys);
+  d.sourceVersion = (d.sourceVersion ?? 0) + 1;
+}
+function sourceIndex(d, part, tree, refs) {
+  if (!sourceLookups.has(d.keys)) sourceLookups.set(d.keys, {});
+  const lookups = sourceLookups.get(d.keys);
+  const traceId = tree?.trace?.traceId;
+  const previous = lookups[part];
+  const index = traceId && previous?.traceId === traceId ? previous.index : new Map();
+  for (const id of index.keys()) if (!refs.has(id)) index.delete(id);
+  lookups[part] = { traceId, index };
+  return index;
+}
+/** /render-sources accepts at most 100 references. Read one batch at a time so moving away stops the rest. */
+const SOURCE_BATCH_SIZE = 100;
+async function fetchSources(ctx, d, part, tree, signal) {
+  if (signal.aborted) return { items: [], missing: [] };
+  const refs = new Set(
+    (tree?.spans ?? []).map((span) => span.attributes?.sourceRefId).filter((ref) => typeof ref === 'string' && ref),
+  );
+  const index = sourceIndex(d, part, tree, refs);
+  const pending = [...refs].filter((ref) => !index.has(ref));
+  let failure;
+  for (let start = 0; start < pending.length && !signal.aborted; start += SOURCE_BATCH_SIZE) {
+    const query = new URLSearchParams({ refs: pending.slice(start, start + SOURCE_BATCH_SIZE).join(',') });
+    const batch = await get(ctx, `/render-sources?${query}`, signal);
+    if (signal.aborted) break;
+    if (batch.error) {
+      failure = batch;
+      break;
+    }
+    // Record only confirmed answers. Live can interrupt a read between batches and resume with the next tree.
+    for (const item of batch.items ?? []) index.set(item.id, item);
+    for (const id of batch.missing ?? []) index.set(id, null);
+  }
+  return {
+    items: [...index.values()].filter(Boolean),
+    missing: [...refs].filter((ref) => index.get(ref) === null),
+    failure,
+    remaining: refs.size - index.size,
+  };
 }
 const FETCHERS = {
   settings: (ctx, _d, _now, signal) => get(ctx, '/trace/settings', signal),
@@ -863,7 +943,7 @@ const FETCHERS = {
     return { logs, findings };
   },
   request: (ctx, d, _now, signal) => auditEntries(ctx, d.traceId, loadCurrent(ctx, d, 'request'), signal),
-  sources: (ctx, d, _now, signal) => fetchSources(ctx, d.tree, signal),
+  sources: (ctx, d, _now, signal) => fetchSources(ctx, d, 'sources', d.tree, signal),
   compare: async (ctx, d, _now, signal) =>
     Object.fromEntries(
       await Promise.all(
@@ -876,7 +956,12 @@ const FETCHERS = {
     if (!item) return { route, items: [], missing: [] };
     const tree = await get(ctx, `/trace/id/${encodeURIComponent(item.traceId)}`, signal);
     if (tree.error) return { route, ...tree };
-    return { route, traceId: item.traceId, spans: tree.spans, ...(await fetchSources(ctx, tree, signal)) };
+    return {
+      route,
+      traceId: item.traceId,
+      spans: tree.spans,
+      ...(await fetchSources(ctx, d, 'pageSources', tree, signal)),
+    };
   },
 };
 // Where each part's answer is kept in the view state.
@@ -929,6 +1014,18 @@ function close(name) {
   streams[name]?.stream.close();
   delete streams[name];
 }
+function liveSummary(ctx, d) {
+  return { activities: ['list'], stats: ['stats', 'previous'], pages: ['pages'] }[tabOf(ctx, d)] ?? [];
+}
+const traceRunning = (trace) => trace?.status === 'running' || trace?.ended === false;
+// Trace streams send future events only. New work may have started and finished while disconnected.
+function catchUp(ctx, d) {
+  const parts = liveSummary(ctx, d);
+  if (d.compare?.some((id) => traceRunning(d.compared?.[id]?.trace))) parts.push('compare');
+  if (d.traceId && traceRunning(d.tree?.trace)) parts.push('tree', 'detailLog', 'request');
+  schedule(ctx, d, parts);
+}
+
 /** The streams the state needs: Live on, the trace channel served; the log channel on the Log stream tab. */
 function follow(ctx, d) {
   if (!viewActive(ctx) || !d.live || channelServed(ctx, 'trace') === false) {
@@ -936,16 +1033,29 @@ function follow(ctx, d) {
     return;
   }
   const tab = tabOf(ctx, d);
-  open(ctx, d, 'trace', '/__sim/events?channels=trace&events=trace-end', (stream) =>
+  open(ctx, d, 'trace', '/__sim/events?channels=trace&events=trace-end', (stream) => {
+    // The Power Pages host includes the current revision on connect and on source reload.
+    const revision = (event) => {
+      if (streams.trace?.stream !== stream) return;
+      const before = d.sourceRevision;
+      d.sourceRevision = event.data;
+      if (before === event.data || (before === undefined && event.type === 'ready')) return;
+      resetSources(d);
+      // Pausing Live clears the event timer. An already invalidated lookup must still finish.
+      if (d.detail === 'rendered' || d.sourcesFor) void reload(ctx);
+    };
+    stream.addEventListener('ready', revision);
+    stream.addEventListener('reload', revision);
     stream.addEventListener('trace', (event) => {
       const frame = frameOf(event);
+      if (frame?.type === 'connected') return catchUp(ctx, d);
       if (frame?.type !== 'trace-end') return;
-      const parts = { activities: ['list'], stats: ['stats', 'previous'], pages: ['pages'] }[tabOf(ctx, d)] ?? [];
-      if (frame.trace?.traceId && frame.trace.traceId === d.traceId)
-        parts.push('tree', 'detailLog', 'request', 'sources');
+      const parts = liveSummary(ctx, d);
+      if (d.compare?.includes(frame.trace?.traceId)) parts.push('compare');
+      if (frame.trace?.traceId && frame.trace.traceId === d.traceId) parts.push('tree', 'detailLog', 'request');
       schedule(ctx, d, parts);
-    }),
-  );
+    });
+  });
   if (d.traceId && d.tree?.trace?.status === 'running')
     open(
       ctx,
@@ -2119,14 +2229,64 @@ function detailLogPanel(ctx, d, tree) {
   }
   return parts.join('');
 }
-/** Render and template steps with their sources (path:line from /render-sources). */
-function renderedRows(d, spans, sources) {
+/** Search the same path, description or recovery message that the Source column displays. */
+function describeSources(sources) {
   const bySource = new Map((sources?.items ?? []).map((item) => [item.id, item]));
+  const missing = new Set(sources?.missing);
+  return (span) => {
+    const attributes = span.attributes ?? {};
+    const ref = attributes.sourceRefId;
+    if (!ref) {
+      if (attributes.sourceOrigin === 'built-in') return { label: 'Built-in template' };
+      if (attributes.sourceOrigin === 'missing') return { label: 'Not in the export' };
+      return { callSite: attributes.callSite };
+    }
+    const source = bySource.get(ref);
+    if (source)
+      return {
+        file: source.file ?? source.path,
+        location: source.path + (source.line ? ':' + source.line : ''),
+        label: [source.kind, source.name].filter(Boolean).join(' · '),
+      };
+    if (missing.has(ref)) return { label: 'No source file found' };
+    return { label: sources ? 'Source unavailable' : '…' };
+  };
+}
+
+/** Render and template steps with their sources (path:line from /render-sources). */
+function renderedRows(ctx, d, spans, sources, page = false) {
+  const describe = describeSources(sources);
+  const warning = sources?.failure
+    ? kit.notice(
+        `Template sources unavailable (${sources.remaining}): ${failed(sources.failure)}. Open Tools and select Refresh to retry.`,
+        'warn',
+      )
+    : '';
   const rendered = (spans ?? []).filter((span) => ['render', 'render-template', 'read'].includes(span.kind));
-  return kit.table({
-    key: 'activity-rendered',
+  const key = page ? 'activity-rendered-page' : 'activity-rendered';
+  const pager = ctx.pager(key);
+  const trace = page ? sources.traceId : d.traceId;
+  if (pager.trace !== trace) Object.assign(pager, { trace, page: 1, search: '' });
+  // Keep short traces together for browser Find. Page long traces and search the full set of resolved paths.
+  const result =
+    rendered.length > 200
+      ? kit.pageItems(rendered, pager, {
+          text: (span) => {
+            const { location, label, callSite } = describe(span);
+            return [span.kind, span.name, span.status, location, label, callSite, duration(span.durationMs)].join(' ');
+          },
+        })
+      : null;
+  if (result) {
+    pager.page = result.page;
+    // pageItems trims its filter. Preserve the space between words while the user is still typing.
+    result.search = pager.search;
+  }
+  const rows = kit.table({
+    key,
+    searchLabel: 'steps and sources',
     caption: 'Render and template steps with their sources',
-    items: rendered,
+    ...(result ? { result } : { items: rendered }),
     emptyText: 'This activity rendered no page or template.',
     columns: [
       {
@@ -2137,25 +2297,18 @@ function renderedRows(d, spans, sources) {
       {
         label: 'Source',
         render: (span) => {
-          const ref = span.attributes?.sourceRefId;
-          // Without a reference the step says where it came from: a built-in template, or one the export lacks.
-          if (!ref) {
-            const origin = { 'built-in': 'Built-in template', missing: 'Not in the export' }[
-              span.attributes?.sourceOrigin
-            ];
-            if (origin) return `<span class="ui-help">${origin}</span>`;
-            return span.attributes?.callSite ? `<code>${e(span.attributes.callSite)}</code>` : '—';
-          }
-          const source = bySource.get(ref);
-          if (source)
-            return `<code class="ui-source" title="${e(source.file ?? source.path)}">${e(source.path)}${source.line ? ':' + e(source.line) : ''}</code> <span class="ui-help">${e([source.kind, source.name].filter(Boolean).join(' · '))}</span>`;
-          return sources && !sources.error ? '<span class="ui-help">source not found (changed since load)</span>' : '…';
+          const { location, file, label, callSite } = describe(span);
+          if (location)
+            return `<code class="ui-source" title="${e(file)}">${e(location)}</code> <span class="ui-help">${e(label)}</span>`;
+          if (label) return `<span class="ui-help">${e(label)}</span>`;
+          return callSite ? `<code>${e(callSite)}</code>` : '—';
         },
       },
       { label: 'Duration', render: (span) => e(duration(span.durationMs)) },
       { label: 'Result', render: (span) => resultBadge(span.status) },
     ],
   });
+  return warning + rows;
 }
 /** The saved rendering evidence of a route, or ''. */
 function evidenceOf(ctx, route) {
@@ -2175,14 +2328,13 @@ const evidenceBadge = (evidence) =>
       ),
   );
 function renderedPanel(ctx, d, tree) {
-  const sources = d.sources;
+  const sources = currentAnswer(ctx, d, 'sources');
   // The route the page rendered (its render step), else the request path: evidence is saved per rendered route.
   const render = (tree.spans ?? []).find((span) => span.kind === 'render');
   const route = pageRoute(String(render?.name ?? '').replace(/^render /, '')) ?? rootPath(tree.root?.name);
   const evidence = route ? evidenceOf(ctx, route) : null;
   return (
-    (sources?.error ? kit.notice(`Template sources could not be resolved: ${failed(sources)}`, 'warn') : '') +
-    renderedRows(d, tree.spans, sources) +
+    renderedRows(ctx, d, tree.spans, sources) +
     chooseLazy(
       evidence,
       () =>
@@ -2410,27 +2562,33 @@ function detailPanel(ctx, d) {
 }
 
 // ---- Compare two activities
+// Literal separators in labels (especially a trailing "#2") must not become path or repeat delimiters.
+const pathPart = (value) => String(value).replaceAll('%', '%25').replaceAll('/', '%2F').replaceAll('#', '%23');
 /** Span path keys of a tree (kind and name from the root; a `#n` suffix for the n-th repeat): key -> node. */
-function pathKeys(tree) {
+function pathKeys(tree, rows) {
   const keys = new Map();
-  const visit = (nodes, prefix) => {
+  const visit = (nodes, prefix, parent) => {
     const seen = new Map();
     for (const node of sorted(nodes)) {
-      const base = `${prefix}/${node.kind} ${node.name}`;
+      const base = `${prefix}/${pathPart(node.kind)} ${pathPart(node.name)}`;
       const repeat = (seen.get(base) ?? 0) + 1;
       seen.set(base, repeat);
       const key = repeat > 1 ? `${base}#${repeat}` : base;
       keys.set(key, node);
-      visit(node.children, key);
+      // Resolve repeat numbers before filtering or paging. Keep the original parent even across a page break.
+      rows?.push({ key, node, parent });
+      visit(node.children, key, node);
     }
   };
   visit(tree?.children ?? [], '');
   return keys;
 }
+const durationDelta = (before, after) => (Number.isFinite(before) && Number.isFinite(after) ? after - before : null);
 /** Matched step pairs (with the duration delta of B against A) and the steps only one side has. */
 export function compareTrees(a, b) {
-  const left = pathKeys(a),
-    right = pathKeys(b);
+  return comparePaths(pathKeys(a), pathKeys(b));
+}
+function comparePaths(left, right) {
   const matched = [...right]
     .filter(([key]) => left.has(key))
     .map(([key, node]) => {
@@ -2439,10 +2597,7 @@ export function compareTrees(a, b) {
         key,
         a: before,
         b: node,
-        delta:
-          before.durationMs === null || node.durationMs === null || before.durationMs === undefined
-            ? null
-            : node.durationMs - before.durationMs,
+        delta: durationDelta(before.durationMs, node.durationMs),
       };
     });
   return {
@@ -2453,45 +2608,76 @@ export function compareTrees(a, b) {
     missing: [...left].filter(([key]) => !right.has(key)).map(([key, node]) => ({ key, node })),
   };
 }
-function compareNode(node, prefix, other, side, seen) {
-  const base = `${prefix}/${node.kind} ${node.name}`;
-  const repeat = (seen.get(base) ?? 0) + 1;
-  seen.set(base, repeat);
-  const key = repeat > 1 ? `${base}#${repeat}` : base;
-  const match = other.get(key);
+// Live updates replace the tree answers. Unrelated renders reuse their paths and duration ranking.
+const comparisons = new WeakMap();
+function comparisonFor(a, b) {
+  const cached = comparisons.get(a);
+  if (cached?.b === b) return cached;
+  const left = [],
+    right = [];
+  const result = comparePaths(pathKeys(a, left), pathKeys(b, right));
+  const completed = result.matched
+    .flatMap(({ a, b, delta }) => (delta === null ? [] : [{ a, b, delta }]))
+    .sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta));
+  const comparison = { b, result, left, right, completed };
+  comparisons.set(a, comparison);
+  return comparison;
+}
+function deltaTone(delta) {
+  if (delta > 0) return 'warn';
+  return delta < 0 ? 'ok' : 'neutral';
+}
+function comparisonMark(node, match, side) {
+  if (!match) return { text: 'only in ' + side.toUpperCase(), tone: 'info' };
+  if (side === 'a') return null;
+  const delta = durationDelta(match.durationMs, node.durationMs);
+  if (delta === null) return null;
+  return { text: signed(delta), tone: deltaTone(delta) };
+}
+function comparisonText(row, other, side) {
+  if (!row.search) {
+    const { node, key } = row;
+    const mark = comparisonMark(node, other.get(key), side);
+    row.search = [node.kind, node.name, duration(node.durationMs), mark?.text].join(' ');
+  }
+  return row.search;
+}
+function compareNode({ key, node, parent }, other, side, groups) {
+  const mark = comparisonMark(node, other.get(key), side);
   const depth = node.depth ?? 0;
-  let mark;
-  if (!match) mark = kit.badge(side === 'a' ? 'only in A' : 'only in B', 'info');
-  else if (side === 'b' && node.durationMs !== null && match.durationMs !== null)
-    mark = kit.badge(
-      signed(node.durationMs - match.durationMs),
-      chooseLazy(
-        node.durationMs > match.durationMs,
-        () => 'warn',
-        () =>
-          chooseLazy(
-            node.durationMs < match.durationMs,
-            () => 'ok',
-            () => 'neutral',
-          ),
-      ),
-    );
-  else mark = '';
-  const childSeen = new Map();
-  const children = sorted(node.children)
-    .map((child) => compareNode(child, key, other, side, childSeen))
-    .join('');
+  const children = (groups.get(node) ?? []).map((child) => compareNode(child, other, side, groups)).join('');
   const childList = () => {
     if (!children) return '';
     const flatClass = depth >= MAX_INDENT ? ' class="is-flat"' : '';
     return `<ul role="group"${flatClass}>${children}</ul>`;
   };
+  const detached = parent && !groups.has(parent);
+  const context = detached ? `<span class="ui-help">Under ${e(parent.name)} · </span>` : '';
+  const level = detached ? ' ' + kit.badge('d' + depth, 'neutral') : depthBadge(depth);
   return (
-    `<li class="data-line${children ? '' : ' ui-tree-leaf'}"><span class="ui-tree-head">${kit.badge(node.kind, 'neutral')} <span class="ui-tree-name" title="${e(node.name)}">${e(node.name)}</span>${depthBadge(depth)} ` +
-    `<span class="ui-tree-facts">${e(duration(node.durationMs))}${mark ? ' ' + mark : ''}</span></span>` +
+    `<li class="data-line${children ? '' : ' ui-tree-leaf'}"><span class="ui-tree-head">${context}${kit.badge(node.kind, 'neutral')} <span class="ui-tree-label">${e(node.name)}</span>${level} ` +
+    `<span class="ui-tree-facts">${e(duration(node.durationMs))}${mark ? ' ' + kit.badge(mark.text, mark.tone) : ''}</span></span>` +
     childList() +
     '</li>'
   );
+}
+function compareList(ctx, rows, other, side) {
+  const label = 'activity ' + side.toUpperCase();
+  let tools = '';
+  if (rows.length > 50) {
+    const key = 'activity-compare-tree-' + side;
+    const pager = ctx.pager(key);
+    const result = kit.pageItems(rows, pager, { text: (row) => comparisonText(row, other, side) });
+    pager.page = result.page;
+    result.search = pager.search;
+    tools = kit.tableTools(key, result, { searchLabel: 'steps in ' + label });
+    rows = result.items;
+    if (!rows.length) return tools + `<p class="ui-empty" role="status">No steps match “${e(result.search)}”.</p>`;
+  }
+  const visible = new Set(rows.map(({ node }) => node));
+  const groups = Map.groupBy(rows, ({ parent }) => (visible.has(parent) ? parent : null));
+  const items = (groups.get(null) ?? []).map((row) => compareNode(row, other, side, groups)).join('');
+  return `${tools}<ul class="ui-tree" aria-label="Step tree of ${label}">${items}</ul>`;
 }
 function comparePanel(ctx, d) {
   const [idA, idB] = d.compare;
@@ -2517,11 +2703,9 @@ function comparePanel(ctx, d) {
         )
         .join('') + closer
     );
-  const result = compareTrees(a, b);
-  const rootDelta =
-    a.trace?.durationMs === null || b.trace?.durationMs === null || a.trace?.durationMs === undefined
-      ? null
-      : b.trace.durationMs - a.trace.durationMs;
+  const { result, completed, left, right } = comparisonFor(a, b);
+  const running = result.matched.length - completed.length;
+  const rootDelta = durationDelta(a.trace?.durationMs, b.trace?.durationMs);
   const names = (items) => {
     if (!items.length) return '0';
     return `${e(items.length)}: ${items
@@ -2539,56 +2723,35 @@ function comparePanel(ctx, d) {
       `${e(duration(a.trace?.durationMs))} → ${e(duration(b.trace?.durationMs))}${rootDelta === null ? '' : ' (' + e(signed(rootDelta)) + ')'}`,
     ],
     ['Steps', `${e(a.trace?.spanCount ?? a.spans?.length ?? 0)} → ${e(b.trace?.spanCount ?? b.spans?.length ?? 0)}`],
-    ['Matching steps', e(result.matched.length)],
+    ['Matching steps', `${result.matched.length} total · ${completed.length} completed · ${running} running`],
     ['Only in B (added)', names(result.added)],
     ['Only in A (missing from B)', names(result.missing)],
   ]);
   const changes = kit.table({
     key: 'activity-compare',
+    searchLabel: 'matching steps',
     caption: 'Matching steps, largest duration change first',
-    items: result.matched
-      .filter((item) => item.delta !== null)
-      .sort((x, y) => {
-        const yDelta = y.delta,
-          yMagnitude = Math.abs(yDelta === null ? 0 : yDelta),
-          xDelta = x.delta;
-        return yMagnitude - Math.abs(xDelta === null ? 0 : xDelta);
-      })
-      .slice(0, 20),
+    result: kit.pageItems(completed, ctx.pager('activity-compare'), { searchable: false }),
+    searchable: false,
     emptyText: 'No matching step has ended in both activities.',
     columns: [
       { label: 'Step', render: (item) => `${kit.badge(item.b.kind, 'neutral')} ${e(item.b.name)}` },
       { label: 'A', render: (item) => e(duration(item.a.durationMs)) },
       { label: 'B', render: (item) => e(duration(item.b.durationMs)) },
-      {
-        label: 'Change',
-        render: (item) =>
-          kit.badge(
-            signed(item.delta),
-            chooseLazy(
-              item.delta > 0,
-              () => 'warn',
-              () =>
-                chooseLazy(
-                  item.delta < 0,
-                  () => 'ok',
-                  () => 'neutral',
-                ),
-            ),
-          ),
-      },
+      { label: 'Change', render: ({ delta }) => kit.badge(signed(delta), deltaTone(delta)) },
     ],
   });
-  const side = (tree, id, which) => {
-    const seen = new Map();
-    return (
-      `<section aria-labelledby="activity-compare-${which}"><h4 id="activity-compare-${which}">${which.toUpperCase()} · <code>${e(short(id))}</code></h4>` +
-      `<ul class="ui-tree" aria-label="Step tree of activity ${which.toUpperCase()}">${sorted(tree.children)
-        .map((node) => compareNode(node, '', which === 'a' ? result.right : result.left, which, seen))
-        .join('')}</ul></section>`
-    );
-  };
-  return facts + changes + `<div class="ui-compare">${side(a, idA, 'a')}${side(b, idB, 'b')}</div>` + closer;
+  const side = (rows, other, id, which) =>
+    `<section aria-labelledby="activity-compare-${which}"><h4 id="activity-compare-${which}">${which.toUpperCase()} · <code>${e(short(id))}</code></h4>` +
+    compareList(ctx, rows, other, which) +
+    '</section>';
+  return (
+    facts +
+    '<h4>Completed matches by largest duration change</h4>' +
+    changes +
+    `<div class="ui-compare">${side(left, result.right, idA, 'a')}${side(right, result.left, idB, 'b')}</div>` +
+    closer
+  );
 }
 
 // ---- Log stream, Findings, Pages & render, Stats
@@ -2864,21 +3027,22 @@ function pagesPanel(ctx, d) {
     emptyText: pages.length ? 'No page matches the search.' : 'The runtime status lists no page of the portal export.',
     columns,
   });
-  const answer = d.sourcesFor ? d.pageSourcesAnswer : null;
-  const sources = d.sourcesFor
-    ? `<section class="ui-activity-sources" id="activity-page-sources" tabindex="-1" aria-labelledby="activity-page-sources-title"><h3 id="activity-page-sources-title">Template sources of <code>${e(d.sourcesFor)}</code></h3>` +
-      chooseLazy(
-        !answer || answer.route !== d.sourcesFor,
-        () => '<p role="status" class="ui-help">Resolving template sources…</p>',
-        () =>
-          chooseLazy(
-            answer.error,
-            () => kit.notice(`Template sources could not be resolved: ${failed(answer)}`, 'warn'),
-            () => renderedRows(d, answer.spans, answer),
-          ),
-      ) +
-      '</section>'
-    : '';
+  const answer = d.sourcesFor ? currentAnswer(ctx, d, 'pageSources') : null;
+  const sources =
+    d.sourcesFor && byRoute[d.sourcesFor]
+      ? `<section class="ui-activity-sources" id="activity-page-sources" tabindex="-1" aria-labelledby="activity-page-sources-title"><h3 id="activity-page-sources-title">Template sources of <code>${e(d.sourcesFor)}</code></h3>` +
+        chooseLazy(
+          !answer || answer.route !== d.sourcesFor,
+          () => '<p role="status" class="ui-help">Resolving template sources…</p>',
+          () =>
+            chooseLazy(
+              answer.error,
+              () => kit.notice(`Template sources could not be resolved: ${failed(answer)}`, 'warn'),
+              () => renderedRows(ctx, d, answer.spans, answer, true),
+            ),
+        ) +
+        '</section>'
+      : '';
   const urls = Object.entries(evidence.artifactUrls ?? {}).filter(
     ([, url]) => typeof url === 'string' && url.startsWith('/__sim/') && !url.includes('\\'),
   );
@@ -2907,7 +3071,12 @@ function pagesPanel(ctx, d) {
     () => '<p class="ui-help">No rendering evidence is saved: run verify to compare a page with the live site.</p>',
   );
   return (
-    (d.pages?.error ? kit.notice(`Last activities could not be read: ${failed(d.pages)}`, 'warn') : '') +
+    (d.pages?.error
+      ? kit.notice(
+          `Last activities could not be read: ${failed(d.pages)}. Open Tools and select Refresh to retry.`,
+          'warn',
+        )
+      : '') +
     table +
     sources +
     evidenceBlock
@@ -3519,16 +3688,10 @@ export const view = {
     d.stepsAs = params.get('steps') === 'tree' ? 'tree' : 'waterfall';
     d.spanSearch = params.get('spanSearch') ?? '';
     d.errorsOnly = params.get('errorsOnly') === 'true';
-    d.compare = compareOf(params.get('compare'));
+    selectComparison(ctx, d, compareOf(params.get('compare')));
     d.bucketFocus = null;
     if (listKey(ctx, d) !== before.list) ctx.pager('activity-list').page = 1;
-    if (d.traceId !== before.traceId) {
-      d.tree = null;
-      d.children = null;
-      d.copied = null;
-      d.linked = {};
-      d.detailLog = d.request = d.sources = null;
-    }
+    if (d.traceId !== before.traceId) clearTrace(d);
     // The link names a step, an activity or a comparison: that lands in view once it rendered.
     if (d.spanId) ctx.reveal?.('#activity-span-drawer');
     else if (d.traceId) ctx.reveal?.('#activity-detail-title');
@@ -3541,7 +3704,17 @@ export const view = {
   /** Fetches the parts whose key changed, plus the forced ones; an answer is kept only while it still matches. */
   async load(ctx, force = []) {
     const d = stateOf(ctx);
+    const status = ctx.state?.()?.status;
+    // A workspace Refresh replaces status even when the source fingerprint and runtime revision stay the same.
+    const sourceStamp = JSON.stringify([status?.sourceFingerprint, status?.revision]);
+    if (d.sourceStatus !== status || d.sourceStamp !== sourceStamp) {
+      resetSources(d);
+      d.sourceStatus = status;
+      d.sourceStamp = sourceStamp;
+      d.sourceRevision = status?.revision?.toString();
+    }
     for (const part of force ?? []) {
+      if (part === 'sources' || part === 'pageSources') resetSources(d);
       d.pending.get(part)?.controller.abort();
       d.pending.delete(part);
       d.forced.add(part);
@@ -3571,6 +3744,7 @@ export const view = {
     if (keys) globalThis.document?.removeEventListener?.('keydown', keys);
     keys = null;
     if (d) {
+      selectComparison(ctx, d, null);
       cancelObsolete(d, new Map());
       d.queued.clear();
       d.forced.clear();
@@ -3771,6 +3945,7 @@ export const view = {
     const action = target('[data-activity-action]')?.dataset.activityAction;
     if (action === 'refresh') {
       d.lines.clear();
+      resetSources(d);
       void reload(ctx, [...wanted(ctx, d).keys()]);
       return true;
     }
@@ -3850,8 +4025,8 @@ export const view = {
         async () => {
           await ctx.request('/trace/clear', { method: 'POST', body: '{}' });
           d.traceId = d.spanId = null;
-          d.tree = null;
-          d.compare = d.compared = null;
+          clearTrace(d);
+          selectComparison(ctx, d, null);
           d.picked = [];
           ctx.pager('activity-list').page = 1;
           syncHash(d);
@@ -3864,8 +4039,7 @@ export const view = {
     }
     if (action === 'compare') {
       if (d.picked.length !== 2) return true;
-      d.compare = [...d.picked];
-      d.compared = null;
+      selectComparison(ctx, d, [...d.picked], true);
       syncHash(d);
       ctx.reveal?.('[data-ui-section="activity:compare"]');
       void reload(ctx);
@@ -3873,7 +4047,7 @@ export const view = {
       return true;
     }
     if (action === 'close-compare') {
-      d.compare = d.compared = null;
+      selectComparison(ctx, d, null);
       syncHash(d);
       ctx.render?.();
       focus('activity-compare');
@@ -3991,13 +4165,9 @@ export const view = {
       if (open.dataset.activityOpen !== d.traceId) {
         d.traceId = open.dataset.activityOpen;
         d.spanId = null;
-        d.tree = null;
-        d.children = null;
-        d.copied = null;
+        clearTrace(d);
         d.spanSearch = '';
         d.errorsOnly = false;
-        d.linked = {};
-        d.detailLog = d.request = d.sources = null;
       }
       syncHash(d);
       ctx.reveal?.('#activity-detail-title');
@@ -4024,8 +4194,8 @@ function closeSpan(ctx, d) {
 function closeTrace(ctx, d) {
   const id = d.traceId;
   d.traceId = d.spanId = null;
-  d.tree = null;
-  d.copied = null;
+  clearTrace(d);
+  cancelObsolete(d, wanted(ctx, d));
   syncHash(d);
   ctx.render?.();
   focus(`activity-open-${id}`);
@@ -4060,7 +4230,7 @@ function selectTab(ctx, d, key, id, focusId = `${key}-tab-${id}`) {
   d.filters.to = new Date(start + size - 1).toISOString();
   d.range = 'custom';
   d.traceId = d.spanId = null;
-  d.tree = null;
+  clearTrace(d);
   ctx.forgetDraft?.(FILTER_FORM);
   ctx.pager('activity-list').page = 1;
   syncHash(d);

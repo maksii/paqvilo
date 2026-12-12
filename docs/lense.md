@@ -67,7 +67,8 @@ reload alone does not mean an edit was applied.
   message and disposition appear in Activity and agent events. Attached browsers keep control of their dialogs.
 - The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one
   is selected. Target selection in the panel commits only on Go or Enter. Leaving a local runtime for a live target, or
-  opening a `caution` environment, needs an in-panel confirmation; Cancel or a failed switch restores the current
+  opening a `caution` environment, needs an in-panel confirmation. Check the destination before confirming.
+  Choosing another target or collapsing the panel cancels the prompt. Cancel or a failed switch restores the current
   target. UI state is per browser profile (in memory for a CDP attachment without a known profile). Automated headless
   sessions start collapsed.
 
@@ -577,7 +578,8 @@ same-origin frames and open shadow roots. **Tap Ctrl** (alone) or click **Inspec
 holding Ctrl no longer interacts. When focus moves into a cross-origin or sandboxed frame, X-ray reclaims it one task
 later, so one keystroke can reach that frame.
 
-Hover to see a summary, then click to select. To start from the keyboard, press **Right arrow** in Inspect mode.
+Hover to see a summary, then click to select. On a touch screen, tap to select or swipe to scroll. A swipe keeps
+the single-use picker ready for your next tap. To start from the keyboard, press **Right arrow** in Inspect mode.
 **Left arrow** and **Right arrow** cycle through the visible outlines in the current highlight layer. **Selection only**
 hides those outlines. In the layer selector, the arrow keys change the layer.
 

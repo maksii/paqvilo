@@ -188,7 +188,7 @@ export function modelDrivenActionsUi(data) {
     actingBar.replaceChildren();
     actingBar.hidden = !identity.active;
     if (identity.active) {
-      const label = make('span', `Acting as ${identity.label || 'selected user'}`);
+      const label = make('span', `Acting as ${accountLabel() || 'selected user'}`);
       label.title = `${label.textContent} for this tab’s Dataverse requests.`;
       actingBar.append(
         label,
@@ -387,12 +387,15 @@ export function modelDrivenActionsUi(data) {
       /* Untrusted result links remain inert. */
     }
   }
+  function accountLabel({ label, account } = identity) {
+    return account && account !== label ? `${label} (${account})` : label;
+  }
   function userButton(user, inTable = false) {
     const name = user.label || user.domain || user.objectId;
     const account = user.domain && user.domain !== '[NULL]' ? user.domain : user.objectId;
-    const label = inTable && account !== name ? `${name} (${account})` : name;
+    const label = inTable ? accountLabel({ label: name, account }) : name;
     const pick = button(name, () => {
-      selectedUser = { objectId: user.objectId, label };
+      selectedUser = { objectId: user.objectId, label, account: inTable ? account : undefined };
       view = 'Identity';
       renderView();
       content.querySelector('.actions-selected')?.focus();
@@ -408,13 +411,29 @@ export function modelDrivenActionsUi(data) {
     results.append(list);
   }
   const OUTCOMES = { ok: '', cancelled: 'Cancelled.', unsupported: 'Not available here.' };
+  function showRequestResult(request, value) {
+    const shown = { ...(value ?? { message: 'The action completed without a result.' }) };
+    if (request.actionId === 'identity:users' && shown.status === 'ok' && shown.users?.length === 0)
+      shown.message = 'No enabled users matched. Try a different name or domain.';
+    // The editor can show a different command before this one finishes. Keep its original name with its output.
+    if (request.kind === 'command')
+      shown.title = shown.title && shown.title !== request.label ? `${shown.title} · ${request.label}` : request.label;
+    else if (shown.title === request.label) delete shown.title;
+    renderResult(shown);
+  }
   function receive(id, value) {
     const request = requests.get(id);
     if (disposed || !request || location.origin !== current.origin) return;
     requests.delete(id);
     resultView = request.view;
     if (request.kind === 'identity' && identityRequest === id && value?.identity) {
-      identity = { active: Boolean(value.identity.active), label: value.identity.label ?? selectedUser?.label };
+      // The eligibility check returns a display name only. Keep the account from the request that started it,
+      // even if a page change already cleared the directory picker.
+      identity = {
+        active: Boolean(value.identity.active),
+        label: value.identity.label || request.label,
+        account: value.identity.label ? request.account : undefined,
+      };
       renderIdentity();
     }
     if (request.undo && value?.status === 'ok') {
@@ -423,10 +442,7 @@ export function modelDrivenActionsUi(data) {
     }
     if (value?.status === 'ok' && !request.undo && current.actions?.find((item) => item.id === request.actionId)?.undo)
       applied.add(request.actionId);
-    const shown = { ...(value ?? { message: 'The action completed without a result.' }) };
-    if (request.actionId === 'identity:users' && shown.status === 'ok' && shown.users?.length === 0)
-      shown.message = 'No enabled users matched. Try a different name or domain.';
-    renderResult(shown.title === request.label ? { ...shown, title: undefined } : shown);
+    showRequestResult(request, value);
     lastResultRequest = id;
     // A completed run shows only its result; a status line names the other outcomes.
     status.textContent = Object.hasOwn(OUTCOMES, value?.status ?? '') ? OUTCOMES[value.status] : 'Failed.';
@@ -467,14 +483,13 @@ export function modelDrivenActionsUi(data) {
         /* A field type without a text selection keeps only the focus. */
       }
   }
-  // The result scrolls into view in the panel, message included. Its heading takes the focus unless the user is typing
-  // in a field, in the panel or on the page.
+  // A delayed result must not scroll the field being edited out of view, in the panel or on the page.
   function showResult() {
     if (panel.hidden || results.hidden) return;
-    results.scrollIntoView?.({ block: 'nearest' });
     const focused = root.activeElement ?? document.activeElement;
-    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(focused?.tagName) && !focused?.isContentEditable)
-      results.focus({ preventScroll: true });
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(focused?.tagName) || focused?.isContentEditable) return;
+    results.scrollIntoView?.({ block: 'nearest' });
+    results.focus({ preventScroll: true });
   }
   async function dispatch(kind, label, invoke, actionId, extra = {}) {
     const id = requestId();
@@ -537,8 +552,12 @@ export function modelDrivenActionsUi(data) {
   }
   function startIdentity(objectId) {
     const label = objectId ? selectedUser?.label : 'Stop acting as another user';
-    return dispatch('identity', label || 'Act as selected user', (id) =>
-      globalThis.__paqviloModelIdentity?.({ token: current.token, requestId: id, objectId }),
+    return dispatch(
+      'identity',
+      label || 'Act as selected user',
+      (id) => globalThis.__paqviloModelIdentity?.({ token: current.token, requestId: id, objectId }),
+      undefined,
+      { account: objectId ? selectedUser?.account : undefined },
     );
   }
   // inline: the inputs under the action's own row, whose name, description and Run button (submitting this form)
@@ -952,7 +971,9 @@ export function modelDrivenActionsUi(data) {
     content.append(
       make(
         'p',
-        'Pick a user, then Start to send this tab’s Dataverse Web API requests as that user. Server permissions still apply; you stay signed in as yourself.',
+        identity.active
+          ? `Acting as ${accountLabel()} for this tab’s Dataverse Web API requests. Select Stop before starting another identity.`
+          : 'Pick a user, then Start to send this tab’s Dataverse Web API requests as that user. Server permissions still apply; you stay signed in as yourself.',
         'actions-muted',
       ),
     );
@@ -982,10 +1003,10 @@ export function modelDrivenActionsUi(data) {
           ),
         );
     }
-    if (identity.active) content.append(make('p', 'Select Stop before starting another identity.', 'actions-muted'));
   }
   // Command edits can follow a result in another view, whose status stays with that result.
-  const commandStatus = make('div', null, 'actions-command-status');
+  const commandStatus = make('div', null, 'actions-command-status'),
+    savedMessage = 'Command saved in this browser.';
   commandStatus.setAttribute('role', 'status');
   function saveCommands(message) {
     if (writeStore(commandKey, { version: 1, commands }, commandStatus)) commandStatus.textContent = message;
@@ -1034,22 +1055,29 @@ export function modelDrivenActionsUi(data) {
     code.spellcheck = false;
     code.setAttribute('aria-label', 'Command JavaScript');
     code.placeholder = 'JavaScript can use await and Xrm';
-    labelInput.addEventListener(
+    const draftStatus = make('span', null, 'actions-draft-status actions-muted'),
+      // A textarea normalizes imported Windows line endings to LF before the user types.
+      savedCode = (command?.code ?? '').replaceAll(/\r\n?/g, '\n');
+    draftStatus.setAttribute('role', 'status');
+    const updateDraft = () => {
+      draft.label = labelInput.value;
+      draft.code = code.value;
+      code.setCustomValidity(draft.code && !draft.code.trim() ? 'Enter JavaScript to save or run this command.' : '');
+      const dirty = draft.label !== (command?.label ?? '') || draft.code !== savedCode;
+      const message = dirty ? 'Unsaved edits' : '';
+      if (draftStatus.textContent !== message) draftStatus.textContent = message;
+    };
+    updateDraft();
+    form.addEventListener(
       'input',
       () => {
-        draft.label = labelInput.value;
-      },
-      { signal },
-    );
-    code.addEventListener(
-      'input',
-      () => {
-        draft.code = code.value;
+        updateDraft();
+        if (commandStatus.textContent === savedMessage) commandStatus.textContent = '';
       },
       { signal },
     );
     // "New command" in the chooser starts a new command; no second control does the same.
-    toolbar.append(chooser);
+    toolbar.append(chooser, draftStatus);
     // The commands share one row: Run (the view's main button) first, then compact secondary buttons whose
     // accessible names say what they act on.
     const compact = (label, name, title, callback, cls) => {
@@ -1074,7 +1102,7 @@ export function modelDrivenActionsUi(data) {
           };
           const next = command ? commands.map((item) => (item.id === entry.id ? entry : item)) : [...commands, entry];
           commands = validateCommands({ version: 1, commands: next });
-          saveCommands('Command saved in this browser.');
+          saveCommands(savedMessage);
           drafts.delete(draftKey);
           selectedCommand = entry.id;
           renderView();
@@ -1091,6 +1119,7 @@ export function modelDrivenActionsUi(data) {
     const remove = compact('Delete', 'Delete command', 'Delete this command from this browser', () => {
       if (!command) return;
       if (!remove.dataset.armed) {
+        remove.focus({ preventScroll: true });
         remove.dataset.armed = 'true';
         remove.textContent = 'Confirm delete';
         remove.setAttribute('aria-label', 'Confirm delete');
@@ -1107,14 +1136,21 @@ export function modelDrivenActionsUi(data) {
       content.querySelector('select')?.focus();
     });
     remove.disabled = !command;
+    const disarm = () => {
+      if (!remove.dataset.armed) return;
+      delete remove.dataset.armed;
+      remove.textContent = 'Delete';
+      remove.setAttribute('aria-label', 'Delete command');
+      commandStatus.textContent = '';
+    };
+    remove.addEventListener('blur', disarm, { signal });
     remove.addEventListener(
-      'blur',
-      () => {
-        if (!remove.dataset.armed) return;
-        delete remove.dataset.armed;
-        remove.textContent = 'Delete';
-        remove.setAttribute('aria-label', 'Delete command');
-        commandStatus.textContent = '';
+      'keydown',
+      (event) => {
+        if (event.key !== 'Escape' || !remove.dataset.armed) return;
+        event.preventDefault();
+        event.stopPropagation();
+        disarm();
       },
       { signal },
     );
@@ -1190,7 +1226,7 @@ export function modelDrivenActionsUi(data) {
       commandStatus,
       make(
         'p',
-        'Import replaces saved commands and drafts. Export your saved commands first to keep a copy.',
+        'Import replaces all commands and drafts. Save edits first, then export a backup of your saved commands.',
         'actions-muted',
       ),
     );

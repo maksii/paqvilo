@@ -61,8 +61,9 @@ In `/_sim/#activity` a trace is an **activity** and a span a **step**;
   failure: it reads `ok` (`browser probe`), and its root keeps `error` with the 404.
 - **Compare.** In **Activities**, check **Compare** on two rows and choose **Compare selected**. The link
   `#activity?compare=<traceId1>,<traceId2>` opens the pair. Mirage matches steps by kind and name along their
-  parent path, pairing repeated steps in order. For steps with durations in both activities, the table shows up to
-  20 changes from A to B, largest absolute change first. The summary also lists steps found on only one side.
+  parent path, pairing repeated steps in order. Page through the duration changes from A to B, largest absolute
+  change first. A match enters the table once both steps have ended. The summary counts steps found on just one
+  side. In longer trees, search for `only in A` or `only in B` on the corresponding side to find those steps.
 
 A span is dated by the wall clock and timed on a monotonic clock in 0.01 ms steps, so a clock change never gives a
 negative duration. `durationMs` of a trace is the root's; `totalDurationMs` runs from the first span start to the last

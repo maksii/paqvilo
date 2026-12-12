@@ -564,18 +564,27 @@
     padding-top: 4px;
   }
 
-  .ui-table:is([data-table='activity-reads'], [data-table='activity-rendered']) {
+  .ui-table:is([data-table='activity-reads'], [data-table^='activity-rendered']) {
     table-layout: fixed;
     width: 100%;
   }
-  .ui-table:is([data-table='activity-reads'], [data-table='activity-rendered']) :is(th, td) {
+  .ui-table:is([data-table='activity-reads'], [data-table^='activity-rendered'], [data-table='activity-compare'])
+    :is(th, td) {
     padding-inline: 4px;
   }
   .ui-table[data-table='activity-reads'] th:first-child {
     width: 34%;
   }
-  .ui-table[data-table='activity-rendered'] th:nth-child(-n + 2) {
+  .ui-table[data-table^='activity-rendered'] th:nth-child(-n + 2) {
     width: 29%;
+  }
+  .ui-table[data-table='activity-compare'] td:not(:first-child) {
+    overflow-wrap: normal;
+  }
+  .ui-table:is([data-table^='activity-rendered'], [data-table='activity-compare']) .ui-badge {
+    max-width: 100%;
+    padding-inline: 4px;
+    white-space: normal;
   }
   .ui-table[data-table='activity-breakdown'],
   .ui-table[data-table='activity-breakdown'] > :is(thead, tbody) {

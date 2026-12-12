@@ -199,11 +199,10 @@ const note = (text, label = 'More information') => kit.info({ label, text });
 const SIMULATION_LEVELS = {
   'local-state': 'Older behaviour: a separate local state file',
   'dry-run': 'Keep changes only while it runs (dry run)',
-  simulation: 'Save changes into the project data files',
+  simulation: 'Save records to declared data files',
   deep: 'Save data and table changes (advanced)',
 };
-const LEVEL_HELP =
-  'What happens to records you add or change in the preview. Keep only while it runs: they reset when the preview restarts and your files never change. Save into the project data files: they are written to the data files of your sample data module. Data and table changes: also new tables and columns. Applies when the preview restarts.';
+const LEVEL_HELP = `A dry run resets edits on restart. Local state keeps them in a separate file. ${quickUi.DATA_FILE_RULE} Table and column changes in advanced mode also require a declared schemaPath. Restart the preview to apply this setting.`;
 // What a target runs, in words: "Power Pages website, Model-driven apps".
 const partsName = (siteId) => {
   const parts = quickUi.targetOf(state, siteId)?.parts ?? {};
@@ -337,13 +336,52 @@ function ask(question) {
   releaseAll();
   return confirm(question);
 }
-const draftForms = () => [...document.querySelectorAll('#content form.is-changed')];
+const draftForms = (root = $('#content')) => [...root.querySelectorAll('form.is-changed')];
 const hasDraft = () => Boolean($('#content form.is-changed'));
 const formKey = (form) => JSON.stringify([form.dataset.form, form.dataset.site, form.dataset.key, form.dataset.spec]);
 function allowDiscard(question) {
   if (hasDraft() && !ask(question)) return false;
   for (const form of draftForms()) form.classList.remove('is-changed');
   return true;
+}
+const collectDrafts = (root) =>
+  new Map(draftForms(root).map((form) => [formKey(form), { form, list: form.closest('[data-list]')?.dataset.list }]));
+// A filtered or paged-out setting stays in its list so it still participates in discard confirmation.
+// Keep the input itself, including its default value, until the row is shown again.
+function keepFilteredSettings(drafts) {
+  const hidden = new Map();
+  for (const { form, list } of drafts.values()) {
+    if (!list) continue;
+    if (!hidden.has(list)) hidden.set(list, []);
+    hidden.get(list).push(form);
+  }
+  for (const [list, forms] of hidden) {
+    const host = document.querySelector(`[data-list="${CSS.escape(list)}"]`);
+    if (!host) continue;
+    const holder = document.createElement('div');
+    holder.hidden = true;
+    holder.append(...forms);
+    host.append(holder);
+    const labels = forms.map(({ dataset }) => dataset.key + (dataset.site ? ' · ' + dataset.site : ''));
+    const note = document.createElement('p');
+    note.className = 'muted small';
+    note.setAttribute('role', 'status');
+    note.textContent = `Unsaved changes to ${labels.join(', ')}. Change pages or clear the filter to see them.`;
+    host.querySelector('.ui-table-tools')?.after(note);
+  }
+}
+function restoreDrafts(root, drafts) {
+  if (!drafts.size) return;
+  for (const replacement of root.querySelectorAll('form')) {
+    const key = formKey(replacement);
+    const draft = drafts.get(key)?.form;
+    if (draft) {
+      replacement.replaceWith(draft);
+      drafts.delete(key);
+      for (const policy of draft.querySelectorAll('[data-env-policy]')) policy.textContent = customerDataPolicy();
+    }
+  }
+  keepFilteredSettings(drafts);
 }
 function renderPreservingContext() {
   // Sections the user saw keep their open state; sections that appear for the first time take their default.
@@ -352,7 +390,7 @@ function renderPreservingContext() {
     open = new Set(sections.filter((node) => node.open).map((node) => node.dataset.sectionKey));
   const focused = pendingFocus ?? document.activeElement,
     form = focused?.closest('form');
-  const drafts = new Map(draftForms().map((draft) => [formKey(draft), draft]));
+  const drafts = collectDrafts($('#content'));
   const focus = form
     ? {
         key: formKey(form),
@@ -364,13 +402,7 @@ function renderPreservingContext() {
   const previousNext = nextSection;
   keepPlace(() => {
     render();
-    for (const replacement of document.querySelectorAll('#content form')) {
-      const draft = drafts.get(formKey(replacement));
-      if (draft) {
-        replacement.replaceWith(draft);
-        for (const policy of draft.querySelectorAll('[data-env-policy]')) policy.textContent = customerDataPolicy();
-      }
-    }
+    restoreDrafts($('#content'), drafts);
     for (const node of document.querySelectorAll('#content details[data-section-key]'))
       if (seen.has(node.dataset.sectionKey)) node.open = open.has(node.dataset.sectionKey);
     // When a save moves the next step to another stage, that stage opens.
@@ -1067,8 +1099,17 @@ function list(key, items, columns, options = {}) {
       pagers[key] = pager;
     }
     const result = kit.pageItems(items, pager, options.text ? { text: options.text } : undefined);
+    // Matching trims surrounding whitespace. Keep a just-typed space in the field for the next word.
+    result.search = pager.search ?? '';
     pagers[key].page = result.page;
-    return kit.table({ key, columns, result, caption: options.caption, emptyText: options.emptyText });
+    return kit.table({
+      key,
+      columns,
+      result,
+      caption: options.caption,
+      searchLabel: options.caption,
+      emptyText: options.emptyText,
+    });
   };
   lists.set(key, html);
   return `<div class="list" data-list="${esc(key)}">${html()}</div>`;
@@ -1077,10 +1118,19 @@ function rerenderTable(key, search = false) {
   const host = document.querySelector(`[data-list="${CSS.escape(key)}"]`),
     html = lists.get(key);
   if (host && html) {
+    const drafts = collectDrafts(host);
+    const focused = document.activeElement;
     const open = new Set(
       [...host.querySelectorAll('details[data-section-key][open]')].map((node) => node.dataset.sectionKey),
     );
     host.innerHTML = html();
+    restoreDrafts(host, drafts);
+    if (focused?.matches('[data-table-page]')) {
+      const direction = focused.dataset.delta === '1' ? '1' : '-1';
+      const next =
+        host.querySelector(`[data-delta="${direction}"]:enabled`) ?? host.querySelector('[data-table-page]:enabled');
+      next?.focus();
+    } else if (focused?.matches('[data-table-size]')) host.querySelector('[data-table-size]')?.focus();
     for (const node of host.querySelectorAll('details[data-section-key]'))
       node.open = open.has(node.dataset.sectionKey);
   } else if (key === 'dashboard-activity') refreshSystem(true);
@@ -1414,7 +1464,7 @@ function refreshSystem(force = false) {
   const body = $('#system-body');
   // A poll never replaces controls the user is working in; the next poll catches up.
   // ponytail: whole-section re-render per poll; patch node statuses and tiles in place if the map grows past a few hundred nodes.
-  if (view === 'quick') return refreshQuick(force);
+  if (view === 'quick') return refreshQuick(force ? 'status' : 'poll');
   if (!body || (!force && (pressing || body.contains(document.activeElement)))) return;
   const html = systemBody();
   if (!force && html === rendered.get(body)) return;
@@ -1621,29 +1671,44 @@ function quickHtml() {
     mapOpen: quickMapOpen,
   });
 }
-// A poll never replaces a quick form the user is filling in (focused, changed or choosing a folder); the next poll catches up.
-function refreshQuick(force = false) {
+// Stay with the preview action through its busy state and on to retry or open, unless focus moved elsewhere.
+function restorePreviewFocus(host, focused) {
+  if (!focused?.matches('[data-preview], .quick-busy')) return;
+  const next =
+    host.querySelector(`[data-preview="${CSS.escape(focused.dataset.preview ?? '')}"]`) ??
+    host.querySelector('.quick-busy, .quick-opens a, [data-preview]');
+  if (next?.matches('.quick-busy')) next.tabIndex = -1;
+  next?.focus({ preventScroll: true });
+}
+// Preview controls and the map stay live while editing. Only an explicit step or project change can replace a draft.
+function refreshQuick(mode = 'poll') {
   const host = $('#quick');
-  if (
-    view !== 'quick' ||
-    !host ||
-    (!force &&
-      (pressing ||
-        document.activeElement?.closest?.('#quick form') ||
-        host.querySelector('form.is-changed') ||
-        $('#folder-picker').open))
-  )
-    return;
+  if (view !== 'quick' || !host || pending || (mode === 'poll' && pressing)) return;
   // Polls repaint only what changed, so a pointer or tooltip on the page is not disturbed every few seconds.
   const html = quickHtml();
-  if (!force && html === rendered.get(host)) return;
+  const focused = document.activeElement;
+  const keepForm =
+    mode !== 'edit' &&
+    (focused?.closest('#quick form') || host.querySelector('form.is-changed') || $('#folder-picker').open);
+  const renderKey = keepForm ? 'partial:' + html : html;
+  if (mode === 'poll' && renderKey === rendered.get(host)) return;
   keepPlace(() => {
     rememberUiOpen(host);
-    host.innerHTML = html;
-    rendered.set(host, html);
+    if (keepForm) {
+      const next = document.createElement('template');
+      next.innerHTML = html;
+      for (const selector of ['#quick-run', '#quick-check']) {
+        const step = next.content.querySelector(selector);
+        if (step) host.querySelector(selector)?.replaceWith(step);
+      }
+    } else host.innerHTML = html;
+    rendered.set(host, renderKey);
     applyUiOpen(host);
     afterSystem();
   });
+  if (focused?.matches('.quick-map > summary, #quick-site'))
+    $(focused.id ? '#quick-site' : '.quick-map > summary')?.focus({ preventScroll: true });
+  restorePreviewFocus(host, focused);
   syncShell();
 }
 // A setup page opened on its own (no preview serves it) links the sidebar and top bar to a preview it found running.
@@ -1682,16 +1747,21 @@ function chosenParts(data) {
   if (!ticked.size) throw new Error('Choose at least one thing to run.');
   return Object.fromEntries(Object.keys(quickUi.PARTS).map((key) => [key, ticked.has(key)]));
 }
+function finishQuickEdit(step) {
+  quickEditing = null;
+  refreshQuick('edit');
+  if (step && document.activeElement === document.body)
+    document.getElementById(step)?.querySelector('[data-quick-edit], input:not([type=hidden]), select')?.focus();
+}
 async function quickSave(edits, saveForm) {
+  const step = $('#quick form')?.closest('.quick-step')?.id;
   if (!edits.length) {
-    quickEditing = null;
-    refreshQuick(true);
+    finishQuickEdit(step);
     return notice('Nothing changed.');
   }
   if (!(await saveForm({ operations: edits }))) return;
-  quickEditing = null;
   if (quickSession()) restartHint = true;
-  refreshQuick(true);
+  finishQuickEdit(step);
 }
 function previewStep(action) {
   if (action === 'stop' || action === 'restart') return 'stop';
@@ -1722,7 +1792,7 @@ async function previewAction(action) {
       at: new Date().toISOString(),
     },
   };
-  refreshQuick(true);
+  refreshQuick('status');
   refreshRun(true);
   try {
     const data = await request('/_setup/api/preview', {
@@ -1740,7 +1810,7 @@ async function previewAction(action) {
   }
   // The answer can arrive while another control is pressed: that click lands first.
   whenReleased(() => {
-    refreshQuick(true);
+    refreshQuick('status');
     refreshRun(true);
   });
   clearTimeout(previewTimer);
@@ -1782,10 +1852,12 @@ function refreshRun(force = false) {
   const host = $('#guidance-run');
   if (view !== 'all' || !host || (!force && pressing)) return;
   const html = runHtml();
+  const focused = document.activeElement;
   if (html !== rendered.get(host))
     keepPlace(() => {
       host.innerHTML = html;
       rendered.set(host, html);
+      restorePreviewFocus(host, focused);
     });
   syncShell();
   syncRequirementCheck();
@@ -3067,7 +3139,7 @@ function handleQuickSiteChange(target) {
   quickSite = target.value;
   quickEditing = null;
   resetRuntimeReadings();
-  refreshQuick(true);
+  refreshQuick('edit');
   void pollDashboard();
   return true;
 }
@@ -3176,9 +3248,13 @@ function handleQuickEditClick(target) {
   }
   if (quickEdit) {
     if (view !== 'quick' && !setView('quick')) return true;
-    if (quickEdit.dataset.quickEdit && !allowDiscard('Discard unsaved changes and edit a different step?')) return true;
-    quickEditing = quickEdit.dataset.quickEdit || null;
-    refreshQuick(true);
+    if (!quickEdit.dataset.quickEdit) {
+      finishQuickEdit(quickEdit.closest('.quick-step')?.id);
+      return true;
+    }
+    if (!allowDiscard('Discard unsaved changes and edit a different step?')) return true;
+    quickEditing = quickEdit.dataset.quickEdit;
+    refreshQuick('edit');
     const step = quickEditing ? document.getElementById(`quick-${quickEditing}`) : null;
     step?.querySelector('input:not([type=hidden]), select, button')?.focus({ preventScroll: true });
     step?.scrollIntoView({ block: 'nearest' });
@@ -3332,7 +3408,7 @@ $('#content').addEventListener(
   (event) => {
     if (event.target.dataset?.sectionKey === 'quick-map' && event.target.open !== quickMapOpen) {
       quickMapOpen = event.target.open;
-      if (quickMapOpen) refreshQuick(true);
+      if (quickMapOpen) refreshQuick('status');
       return;
     }
     const key = event.target.dataset?.uiSection;
@@ -3487,11 +3563,10 @@ const SUBMIT = {
         true,
       );
     const edit = makeSettingEdit(item, target, raw, text);
-    if (!edit) return notice(`Nothing to save: ${item.key} is unchanged.`);
-    if (edit.op === 'delete' && target.value === undefined)
-      return notice(`Nothing to save: ${item.key} is not set here.`);
+    if (!edit) return nothingChanged(form, `${item.key} is unchanged`);
+    if (edit.op === 'delete' && target.value === undefined) return nothingChanged(form, `${item.key} is not set here`);
     if (edit.value !== undefined && JSON.stringify(edit.value) === JSON.stringify(target.value))
-      return notice(`Nothing to save: ${item.key} is unchanged.`);
+      return nothingChanged(form, `${item.key} is unchanged`);
     return save({ operations: [edit], layer: target.layer });
   },
   personas({ id, site, value, edits, save }) {

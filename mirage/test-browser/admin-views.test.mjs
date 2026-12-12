@@ -919,6 +919,36 @@ test('at phone width the navigation collapses behind Menu and every view starts 
   assert.deepEqual(errors, []);
 });
 
+test('the phone breadcrumb wraps between words and keeps help and app actions in reach', async (t) => {
+  const { origin } = await host(t, {
+    state: structuredClone(MONITOR_STATE),
+    status: { docs, routes: POWER_PAGES_ROUTES },
+  });
+  const page = await adminPage(t, origin, { width: 320, height: 740 });
+  await page.goto(`${origin}/__sim/#portal`);
+  await page.locator('#breadcrumb', { hasText: 'Portal configuration' }).waitFor();
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 740 });
+    const split = await page.locator('#breadcrumb-group, #breadcrumb').evaluateAll((labels) =>
+      labels.flatMap(({ firstChild: text }) =>
+        Array.from(text.data.matchAll(/\S+/g)).flatMap(({ 0: word, index }) => {
+          const range = document.createRange();
+          range.setStart(text, index);
+          range.setEnd(text, index + word.length);
+          return range.getClientRects().length > 1 ? [word] : [];
+        }),
+      ),
+    );
+    assert.deepEqual(split, [], `No broken words at ${width}px`);
+    const buttons = await page.locator('#breadcrumb-help .ui-info-button, #top-more').all();
+    assert.equal(buttons.length, 2);
+    for (const button of buttons) {
+      const box = await button.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= width);
+    }
+  }
+});
+
 // UI-1: between tablet and laptop widths the top bar wraps, so the page title stays whole and every button stays in the window.
 test('the top bar keeps the page title whole and its buttons inside the window between tablet and laptop widths', async (t) => {
   const traces = createTraceStore({ settings: { level: 'summary' } });

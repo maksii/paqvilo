@@ -65,22 +65,29 @@ export function pageItems(items, state = {}, { searchable = true, text = (item) 
   return { items: matches.slice((page - 1) * size, page * size), total: matches.length, pages, page, size, search };
 }
 
-export function tableTools(key, result, { searchable = true, sizes = PAGE_SIZES } = {}) {
+function pageControls(key, result, sizes, label, showPage) {
   const k = e(key),
-    { total = 0, pages = 1, page = 1, size = sizes[0], search = '' } = result ?? {};
+    { total = 0, pages = 1, page = 1, size = sizes[0], note = '' } = result ?? {};
   const options = [...new Set([...sizes, size])]
     .map((value) => `<option value="${e(value)}"${value === size ? ' selected' : ''}>${e(value)}</option>`)
     .join('');
-  const searchBox = searchable
-    ? `<input type="search" data-table-search="${k}" aria-label="Search ${k}" placeholder="Filter ${k}…" value="${e(search)}">`
-    : '';
+  const noun = total === 1 ? 'result' : 'results';
+  const pageHtml = showPage || pages > 1 ? ` · Page ${e(page)} of ${e(pages)}` : '';
   return (
-    `<div class="ui-table-tools">${searchBox}` +
-    `<span class="ui-table-count">${e(total)} results · Page ${e(page)} of ${e(pages)}</span>` +
-    `<label class="ui-table-size">Rows <select data-table-size="${k}" aria-label="Rows per page for ${k}">${options}</select></label>` +
-    `<div class="ui-pager"><button type="button" class="ui-button ui-small" data-table-page="${k}" data-delta="-1"${page <= 1 ? ' disabled' : ''}>Previous</button>` +
-    `<button type="button" class="ui-button ui-small" data-table-page="${k}" data-delta="1"${page >= pages ? ' disabled' : ''}>Next</button></div></div>`
+    `<span class="ui-table-count">${e(total)} ${noun}${showPage ? '' : note}${pageHtml}</span>` +
+    `<label class="ui-table-size">Rows <select data-table-size="${k}" aria-label="Rows per page for ${e(label)}">${options}</select></label>` +
+    `<div class="ui-pager" role="group" aria-label="Pages of ${e(label)}"><button type="button" class="ui-button ui-small" data-table-page="${k}" data-delta="-1"${page <= 1 ? ' disabled' : ''}>Previous</button>` +
+    `<button type="button" class="ui-button ui-small" data-table-page="${k}" data-delta="1"${page >= pages ? ' disabled' : ''}>Next</button></div>`
   );
+}
+
+export function tableTools(key, result, { searchable = true, sizes = PAGE_SIZES, searchLabel = key } = {}) {
+  const k = e(key),
+    search = result?.search ?? '';
+  const searchBox = searchable
+    ? `<input type="search" data-table-search="${k}" aria-label="Search ${e(searchLabel)}" placeholder="Filter ${e(searchLabel)}…" value="${e(search)}">`
+    : '';
+  return `<div class="ui-table-tools">${searchBox}${pageControls(key, result, sizes, searchLabel, true)}</div>`;
 }
 
 // Attribute names a caller may add to rows: plain data-*/aria-*/id/class names, never event handlers.
@@ -101,10 +108,11 @@ export function table({
   caption,
   rowAttrs,
   searchable = true,
+  searchLabel,
   afterRow,
 }) {
   const rows = items ?? result?.items ?? [];
-  const tools = result ? tableTools(key, result, { searchable }) : '';
+  const tools = result ? tableTools(key, result, { searchable, searchLabel }) : '';
   const empty = result ? result.total === 0 : rows.length === 0;
   if (empty) {
     const message = result?.search ? `No results match “${result.search}”.` : emptyText;
@@ -119,7 +127,12 @@ export function table({
   };
   const bodyRow = (item) => {
     const rowAttributes = attributes(rowAttrs?.(item));
-    const cells = columns.map((column) => `<td${cls(column)}>${column.render(item) ?? ''}</td>`).join('');
+    const cells = columns
+      .map((column) => {
+        const label = column.compactLabel ? ` data-label="${e(column.label)}"` : '';
+        return `<td${cls(column)}${label}>${column.render(item) ?? ''}</td>`;
+      })
+      .join('');
     return `<tr${rowAttributes}>${cells}</tr>${afterRow?.(item) ?? ''}`;
   };
   return (
@@ -395,23 +408,9 @@ export function filterDrawer({ id, title = 'Filters', body = '', footer = '' }) 
 
 // ---- dataTable: one table look and behaviour everywhere.
 /** The bottom controls of a table: footer actions, the count, rows per page and Previous/Next. */
-export function tableFoot(key, result, { actions = '', sizes = PAGE_SIZES } = {}) {
-  const k = e(key),
-    { total = 0, pages = 1, page = 1, size = sizes[0], note = '' } = result ?? {};
-  const options = [...new Set([...sizes, size])]
-    .map((value) => `<option value="${e(value)}"${value === size ? ' selected' : ''}>${e(value)}</option>`)
-    .join('');
+export function tableFoot(key, result, { actions = '', sizes = PAGE_SIZES, searchLabel = key } = {}) {
   const actionsHtml = actions ? `<div class="ui-table-foot-actions">${actions}</div>` : '';
-  const noun = total === 1 ? 'result' : 'results';
-  const pageHtml = pages > 1 ? ` · Page ${e(page)} of ${e(pages)}` : '';
-  return (
-    `<div class="ui-table-foot">${actionsHtml}` +
-    `<span class="ui-table-count">${e(total)} ${noun}${note}${pageHtml}</span>` +
-    `<label class="ui-table-size">Rows <select data-table-size="${k}" aria-label="Rows per page for ${k}">${options}</select></label>` +
-    `<div class="ui-pager"><button type="button" class="ui-button ui-small" data-table-page="${k}" data-delta="-1"${page <= 1 ? ' disabled' : ''}>Previous</button>` +
-    `<button type="button" class="ui-button ui-small" data-table-page="${k}" data-delta="1"${page >= pages ? ' disabled' : ''}>Next</button></div>` +
-    '</div>'
-  );
+  return `<div class="ui-table-foot">${actionsHtml}${pageControls(key, result, sizes, searchLabel, false)}</div>`;
 }
 /** A column header that sorts the table (aria-sort follows `sort`). */
 const sortHead = (key, column, sort) => {
@@ -445,6 +444,7 @@ export function dataTable({
   emptyText = 'Nothing to show.',
   emptyHtml = '',
   search = false,
+  searchLabel = id,
   toolbar = '',
   footActions = '',
   sort,
@@ -460,7 +460,7 @@ export function dataTable({
   // filtersToggle); its chips and drawer stay here.
   let bar = filter?.chips ?? '';
   if (inBar && (search || toolbar || filter)) {
-    const searchHtml = search ? tableSearch(id, result?.search) : '';
+    const searchHtml = search ? tableSearch(id, result?.search, searchLabel) : '';
     const actionsHtml = toolbar ? `<span class="ui-table-bar-actions">${toolbar}</span>` : '';
     bar = `<div class="ui-table-bar">${searchHtml}${filter?.toggle ?? ''}${actionsHtml}</div>${filter?.chips ?? ''}`;
   }
@@ -478,14 +478,14 @@ export function dataTable({
         });
   const total = result?.total ?? rows.length;
   // The bottom controls bar is on every table, also with one page or no row.
-  const foot = tableFoot(id, result ?? { total, pages: 1, page: 1 }, { actions: footActions });
+  const foot = tableFoot(id, result ?? { total, pages: 1, page: 1 }, { actions: footActions, searchLabel });
   return `<div class="ui-data-table" data-data-table="${k}">${bar}${body}${foot}${filter?.drawer ?? ''}</div>`;
 }
 /** The drawer id of a table's column filters (a table key may hold spaces). */
 export const filtersId = (id) => `${String(id).replace(/[^a-z0-9_-]+/gi, '-')}-filters`;
 /** A table's search box (in its bar, or in the page toolbar row for the page's main list). */
-export const tableSearch = (id, value = '') =>
-  `<input type="search" data-table-search="${e(id)}" aria-label="Search ${e(id)}" placeholder="Search…" value="${e(value ?? '')}">`;
+export const tableSearch = (id, value = '', label = id) =>
+  `<input type="search" data-table-search="${e(id)}" aria-label="Search ${e(label)}" placeholder="Search…" value="${e(value ?? '')}">`;
 /** The Filters toggle of a table's column filters, with the number in force. */
 export const filtersToggle = (id, count = 0) => {
   const badge = count ? ` · ${count}` : '';
@@ -545,17 +545,14 @@ export function sortItems(items, columns, sort) {
   if (!column) return items;
   const value = column.sortValue ?? ((item) => item?.[column.sortKey]);
   const dir = sort.order === 'desc' ? -1 : 1;
+  const collator = new Intl.Collator(undefined, { numeric: true });
   return [...items].sort((a, b) => {
     const x = value(a),
       y = value(b);
     if (x === y) return 0;
     if (x === null || x === undefined || x === '') return 1;
     if (y === null || y === undefined || y === '') return -1;
-    return (
-      (typeof x === 'number' && typeof y === 'number'
-        ? x - y
-        : String(x).localeCompare(String(y), undefined, { numeric: true })) * dir
-    );
+    return (typeof x === 'number' && typeof y === 'number' ? x - y : collator.compare(String(x), String(y))) * dir;
   });
 }
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };

@@ -35,13 +35,13 @@ The page opens on **Quick setup**, five steps for someone who has an exported si
 configuration format. **All settings** switches to the full [journey](#journey); the choice is remembered in the
 browser.
 
-| Step                 | What it does                                                                                                                                                                                                                                                      |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| What you want to run | Any combination of a Power Pages website, model-driven apps, canvas apps and the Dataverse Web API. The choice sets the runtime kind and the `dataverse.enabled`, `modelDriven.enabled` and `canvas.enabled` switches.                                            |
-| Your exported files  | Choose a website export and Solution folders or browse for them. Quick setup requires a Solution for model-driven or canvas apps running without a website.                                                                                                       |
-| Data (optional)      | Starting data set of a registered data module, and whether record changes last only while the preview runs (dry run) or are saved into project data files ([simulation levels](../mirage/docs/simulation-levels.md)). Data sets are listed once the preview runs. |
-| Run it               | Start, restart and stop the preview; open the website, apps, canvas apps and simulator. A failed start shows its reason and links the startup log.                                                                                                                |
-| Check                | Findings in plain words with the step that fixes them and, while the preview runs, what is ready, what runs as a local stand-in and what is missing.                                                                                                              |
+| Step                 | What it does                                                                                                                                                                                                           |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What you want to run | Any combination of a Power Pages website, model-driven apps, canvas apps and the Dataverse Web API. The choice sets the runtime kind and the `dataverse.enabled`, `modelDriven.enabled` and `canvas.enabled` switches. |
+| Your exported files  | Choose a website export and Solution folders or browse for them. Quick setup requires a Solution for model-driven or canvas apps running without a website.                                                            |
+| Data (optional)      | Choose a starting data set and how to keep changes. Available data sets appear once the preview runs.                                                                                                                  |
+| Run it               | Start, restart and stop the preview; open the website, apps, canvas apps and simulator. A failed start shows its reason and links the startup log.                                                                     |
+| Check                | Findings in plain words with the step that fixes them and, while the preview runs, what is ready, what runs as a local stand-in and what is missing.                                                                   |
 
 With no settings file, the first step is **Create your project**. Setup looks for exports, unpacked Solutions
 and `pack.mjs` modules up to four levels deep, checking at most 4,000 folders. It skips hidden dot folders,
@@ -52,6 +52,10 @@ local port. A standalone project file (`--project`) lists the selected portals t
 as its default. For an app or API without a website, setup creates a single target. Select only data modules
 you trust. Setup registers their paths and the preview can execute them.
 
+To save record changes to project files, check that a data module provides a writable file for each table you
+intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).
+Preview controls use the saved settings. You can check a preview while editing, then save and restart to try the changes.
+
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
 with the command to restart it there. A Lense preview is never started, stopped or contacted from setup.
@@ -60,6 +64,9 @@ with the command to restart it there. A Lense preview is never started, stopped 
 
 **All settings** is one guided page: a status strip, the system map, and nine stages. Each stage is `done`, `next`,
 `blocked` or `optional`, derived from the findings and the configuration.
+
+In settings tables, filtering or paging keeps your unsaved edits. The draft count includes hidden rows.
+Clear the filter or return to the original page to continue editing.
 
 | Stage                 | Required                       | Holds                                                                                                                      |
 | --------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
