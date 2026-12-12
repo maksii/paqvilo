@@ -20,6 +20,9 @@ cd paqvilo
 npm run setup:repo
 ```
 
+On Windows, use a short checkout path such as `D:\src\paqvilo` if Git reports `Filename too long` for the
+example portal. A failed checkout can leave tracked files missing.
+
 `setup:repo` installs the locked dependencies of the root, Mirage, the SDK clients and the example projects
 (`npm run ci:prepare -- --quality`), primes the offline package-smoke cache (`npm run cache:package`) and sets
 `core.hooksPath` to the tracked `.githooks/` in the repository configuration (`npm run hooks:install`). `npm run setup` runs only
@@ -94,11 +97,22 @@ shared setting and want per-checkout wrappers, coordinate with other worktrees b
 
 ## Local validation
 
+**Single-branch clones.** The hook normally compares against `origin/main`. Even full local runs need a common
+ancestor for test kinds and Sonar rules. If the remote has `main`, fetch the tracking ref explicitly. A plain
+`git fetch origin main` may update only `FETCH_HEAD` in these clones.
+
+```sh
+git fetch origin refs/heads/main:refs/remotes/origin/main
+git merge-base origin/main HEAD
+```
+
+If a shallow clone still has no common ancestor, deepen the history of both branches before retrying.
+
 **Feature PRs into a release branch.** Set GitHub CLI's PR base once per topic branch. For example, on a branch
 created from `1.0.0`, run these commands before the first push. Replace `my-topic` with your current branch name.
 
 ```sh
-git fetch origin 1.0.0
+git fetch origin refs/heads/1.0.0:refs/remotes/origin/1.0.0
 git config --local branch.my-topic.gh-merge-base 1.0.0
 ```
 
@@ -112,6 +126,8 @@ checks, so a separate verification command is optional for tooling changes.
 On a fork, the hook compares against local `origin` tracking refs. Confirm that they represent the target before
 configuring a release base. If the target is on a separate `upstream` remote, fetch that branch and use
 `npm run ci:verify -- --base upstream/1.0.0` for the explicit comparison. The hook does not fetch or update your fork.
+If your fork lacks the comparison branches, you can clone the upstream repository as `origin` and push the topic
+to your fork as a separate remote. Manual verification leaves the hook's base selection unchanged.
 
 `ci:verify` selects suites with the same classifier as GitHub (`.github/scripts/change-scope.mjs`). Shared configuration,
 runtime dependencies, build and unknown paths select every suite. Isolated Lense overlay changes select Lense and
@@ -240,14 +256,14 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 
 ## Continuous integration
 
-| Workflow                                                                                 | Runs on                                              | Required gate   |
-| ---------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------- |
-| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`; PRs to `main` and `0.9.9`; release | `CI gate`       |
-| [Security](https://github.com/maksii/paqvilo/blob/main/.github/workflows/security.yml)   | Same pushes and PRs; weekly                          | `Security gate` |
-| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes to `main` and `0.9.9`; PRs to them            | none            |
-| [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes; deploys only from `main`               | none            |
-| [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch           | none            |
-| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes in pushes and PRs; release; dispatch   | none            |
+| Workflow                                                                                 | Runs on                                                       | Required gate   |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------- |
+| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`, PRs to `main`, `0.9.9` and `1.0.0`, release | `CI gate`       |
+| [Security](https://github.com/maksii/paqvilo/blob/main/.github/workflows/security.yml)   | Same pushes and PRs; weekly                                   | `Security gate` |
+| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes and eligible PRs to `main`, `0.9.9` and `1.0.0`        | none            |
+| [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes; deploys only from `main`                        | none            |
+| [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch                    | none            |
+| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes in pushes and PRs; release; dispatch            | none            |
 
 - PR runs select Lense, Mirage and example suites from the complete merge-base-to-head diff and literal import consumers.
   Pushes to `main` use the pushed range. Manual runs and preview releases run all suites and package smoke. Stable
@@ -262,7 +278,10 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   skips. Never use CI skip tokens to bypass required gates.
 - Security runs CodeQL (`security-extended`) for `actions`, `csharp` and `javascript-typescript` on every PR, including
   documentation-only ones, and dependency review (moderate or higher fails) when dependencies change.
-- SonarQube collects every coverage shard for changes that affect analysis. `Sonar gate` also reports success for
+- Fork PRs still need `CI gate` and `Security gate`. A maintainer may need to approve the workflow run.
+  Repository secrets are unavailable to forks, so the SonarQube workflow skips its jobs. To check the upstream PR
+  from a fork, run `npm run check:pr -- --repo maksii/paqvilo --pr <number>` at the pushed commit.
+- On eligible PRs, SonarQube collects every coverage shard for changes that affect analysis. `Sonar gate` also reports success for
   a verified version-only or documentation change with no analysis inputs affected. On analysis failures the last
   step prints the failed conditions, new-code issues and hotspots.
 - Before reporting a PR green, run `npm run check:pr -- --pr <number>` with the GitHub CLI signed in. It requires the PR
