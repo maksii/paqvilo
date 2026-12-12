@@ -36,6 +36,17 @@ observer is not awaited and its errors do not fail startup. `createMirageContext
 happens before any event, so measure a cold `import('paqvilo/mirage')` separately. Startup has no built-in deadline;
 supervise the process when you need one. A listening runtime does not mean the browser has loaded the application.
 
+## Activity and source inspection
+
+A rendered template lookup uses the portal index directly. An unresolved Solution reference can still require the
+full inventory. Within one source lookup or index build, Mirage groups references to the same physical file, checks
+its contents and releases that snapshot before reading the next file. A new request checks the file again. Locations
+at the beginning of a file need no line index. Other offsets use checkpoints 256 UTF-16 code units apart.
+
+Audit and trace text is redacted before truncation. A bounded message or an extracted URL field can share storage
+with a much longer input string. Mirage copies truncated text, extracted entity names and ordinary URL parameter
+values so retained entries can release the discarded input.
+
 ## Model-driven catalogue
 
 The model-driven shell requests `/_apps/api/index` (apps, navigation, table identities), then
