@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
 import {
+  executeFetch,
   FETCH_UNSUPPORTED_ATTRIBUTES,
   parseXmlDocument,
   planFetch,
@@ -204,6 +205,56 @@ test('joins stop early when the order allows it; the work stays bounded (perform
   assert.equal(counted.total_record_count, 5000);
   assert.equal(counted.total_record_count_limit_exceeded, true);
   assert.ok(counted.stats.joinedRows <= 5050, `joined ${counted.stats.joinedRows} rows`);
+});
+
+test('a root-only order reads each key once even when the first matching account fills the page', () => {
+  let reads = 0;
+  const account = [1, 2].map((id) => ({
+    accountid: G(id),
+    get rank() {
+      reads++;
+      return id;
+    },
+  }));
+  const contact = Array.from({ length: 100 }, (_, i) => ({
+    contactid: G(200 - i),
+    parentcustomerid: G(2),
+    fullname: String(200 - i),
+  }));
+  const plan = planFetch(
+    parseXmlDocument(
+      `<fetch top="2"><entity name="account"><attribute name="accountid"/><order attribute="rank" descending="true"/>${JOIN}</entity></fetch>`,
+    ),
+  );
+  const ctx = {
+    mapping: (name) => ({ logicalName: name, idColumn: name + 'id' }),
+    readableRows: (name) => ({ account, contact })[name],
+  };
+  const result = executeFetch(plan, ctx);
+  assert.deepEqual(
+    result.entities,
+    [101, 102].map((id) => ({ accountid: G(2), 'c.fullname': String(id) })),
+  );
+  assert.equal(reads, account.length);
+  assert.equal(result.stats.joinedRows, contact.length);
+  assert.throws(
+    () => executeFetch(plan, { ...ctx, settings: { fetchJoinRowLimit: 99 } }),
+    (error) => error.code === 'UnsupportedQuery' && error.details.joinRows === contact.length,
+  );
+});
+
+test('a page limit never discards candidates that still need to pass a linked filter', () => {
+  const small = store({ complete: false, accounts: 2, contactsPerAccount: 10 });
+  const result = small.fetchXml(
+    `<fetch top="1"><entity name="account"><attribute name="name"/>${JOIN}
+      <filter><condition entityname="c" attribute="fullname" operator="eq" value="Contact 0-9"/></filter>
+    </entity></fetch>`,
+    { admin: true },
+  );
+  assert.deepEqual(
+    result.entities.map((row) => row['c.fullname']),
+    ['Contact 0-9'],
+  );
 });
 
 test('early limits return the same rows as a full join', () => {

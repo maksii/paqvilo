@@ -378,6 +378,37 @@ function componentSourceKeys(metadata, pcf) {
   return componentKeys;
 }
 
+// Rendering only needs the Solution definitions it actually names. Keep the full inventory in export
+// order for inspection, including placements that a render may have loaded first.
+function solutionSources(metadataIndex, keys, sources, portal) {
+  let pending = new Set(keys);
+  const store = (ref) => ({ ...ref, file: ref.ref, sourceDir: portal.sourceDir });
+  return {
+    componentSourceIds(key) {
+      const refs = metadataIndex.sourceRefsFor([key]);
+      if (pending?.has(key)) {
+        for (const ref of refs) if (!sources.has(ref.id)) sources.set(ref.id, store(ref));
+        pending.delete(key);
+      }
+      return refs.map((ref) => ref.id).filter((id) => sources.has(id));
+    },
+    complete() {
+      if (!pending) return sources;
+      const refs = metadataIndex.sourceRefsFor(keys);
+      const loaded = new Map();
+      for (const [id, source] of sources) {
+        if (!id.startsWith('model-source:')) continue;
+        loaded.set(id, source);
+        sources.delete(id);
+      }
+      for (const ref of refs) sources.set(ref.id, loaded.get(ref.id) ?? store(ref));
+      for (const [id, source] of loaded) sources.set(id, source);
+      pending = null;
+      return sources;
+    },
+  };
+}
+
 function collectSnapshotReferences(value, depth, references) {
   if (!value || typeof value !== 'object' || depth > 10) return;
   if (Array.isArray(value)) {
@@ -499,9 +530,7 @@ export function buildPortalSourceIndex({
     { metadata, pcf, assets: codeCatalogue?.assets },
     { sourceRevision: revision },
   );
-  const componentKeys = componentSourceKeys(metadata, pcf);
-  for (const ref of metadataIndex.sourceRefsFor(componentKeys))
-    sources.set(ref.id, { ...ref, file: ref.ref, sourceDir: portal.sourceDir });
+  const definitions = solutionSources(metadataIndex, componentSourceKeys(metadata, pcf), sources, portal);
   const formSourceEntries = new Map();
   // The placements of one form: its refs (added to `sources`), controls and structure, from the metadata index.
   const loadFormSources = (key) => {
@@ -519,7 +548,11 @@ export function buildPortalSourceIndex({
   };
   return {
     sourceRevision: revision,
-    sources,
+    get sources() {
+      return definitions.complete();
+    },
+    renderSources: sources,
+    componentSourceIds: definitions.componentSourceIds,
     records,
     snippets,
     templates,
@@ -549,7 +582,7 @@ export function buildPortalSourceIndex({
       return formSourceEntries.get(key);
     },
     snapshot(report = null) {
-      return portalSourceSnapshot({ report, sources, metadataIndex, portal });
+      return portalSourceSnapshot({ report, sources: definitions.complete(), metadataIndex, portal });
     },
     diagnostics: [...identityDiagnostics, ...resourceDiagnostics],
     portal,

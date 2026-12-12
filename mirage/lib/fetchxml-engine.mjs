@@ -1264,11 +1264,6 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return index.get(key) ?? [];
   };
   const withLink = (row, alias, candidate) => ({ base: row.base, aliases: { ...row.aliases, [alias]: candidate } });
-  const matchesFor = (row, link, parentAlias) => {
-    const { alias, filter } = linkPlan(link);
-    const items = candidatesOf(row, link, parentAlias).map((candidate) => withLink(row, alias, candidate));
-    return filter ? items.filter(filter) : items;
-  };
   const semiJoinTest = (link, ownerAlias) => {
     const type = link.attrs['link-type'] ?? 'inner';
     // Existence needs one candidate that survives the link's predicates and its descendant joins.
@@ -1306,41 +1301,58 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         { joinRows: joinedRows, limit: joinRowLimit },
       );
   }
-  function joinRowsForLink(rows, link, nodeAlias, type) {
-    const alias = plan.aliasOf.get(link);
+  function appendQualifiedRows(next, row, link, type, matches) {
+    if (type === 'matchfirstrowusingcrossapply') {
+      const qualifying = joinTree(matches, link);
+      if (qualifying.length) {
+        countJoined(1);
+        next.push(qualifying[0]);
+      }
+    } else if (matches.length) {
+      countJoined(matches.length);
+      for (const match of matches) next.push(match);
+    } else if (type === 'outer') {
+      countJoined(1);
+      next.push(withLink(row, plan.aliasOf.get(link), null));
+    }
+  }
+  function joinRowsForLink(rows, link, nodeAlias, type, remaining) {
+    const crossApply = type === 'matchfirstrowusingcrossapply';
+    const leaf = !children(link, 'link-entity').length;
     const next = [];
     for (const row of rows) {
-      const matches = matchesFor(row, link, nodeAlias);
-      if (type === 'matchfirstrowusingcrossapply') {
-        const qualifying = joinTree(matches, link);
-        if (qualifying.length) {
-          countJoined(1);
-          next.push(qualifying[0]);
-        }
-      } else if (matches.length) {
-        countJoined(matches.length);
-        for (const match of matches) next.push(match);
-      } else if (type === 'outer') {
-        countJoined(1);
-        next.push({ base: row.base, aliases: { ...row.aliases, [alias]: null } });
+      const { alias, filter } = linkPlan(link);
+      const candidates = candidatesOf(row, link, nodeAlias);
+      if (filter || !candidates.length || (crossApply && !leaf)) {
+        const items = candidates.map((candidate) => withLink(row, alias, candidate));
+        appendQualifiedRows(next, row, link, type, filter ? items.filter(filter) : items);
+        continue;
       }
+      // Local predicates and permissions have already been applied to the index.
+      // Charge the full fanout before allocating wrappers. A leaf CROSS APPLY
+      // takes only its first match. A final leaf can also omit off-page rows.
+      const count = crossApply ? 1 : candidates.length;
+      countJoined(count);
+      const end = leaf ? Math.min(count, remaining - next.length) : count;
+      for (let i = 0; i < end; i++) next.push(withLink(row, alias, candidates[i]));
     }
     // Dataverse emits flat joins: a nested link joins against every row
     // produced so far, so an inner child of an outer link removes rows
     // whose outer parent is null.
-    return type === 'matchfirstrowusingcrossapply' ? next : joinTree(next, link);
+    return crossApply || leaf ? next : joinTree(next, link);
   }
 
-  function joinTree(rows, node) {
+  function joinTree(rows, node, remaining = Infinity) {
     const nodeAlias = node === root ? null : plan.aliasOf.get(node);
-    for (const link of children(node, 'link-entity')) {
+    const links = children(node, 'link-entity');
+    for (const link of links) {
       const type = link.attrs['link-type'] ?? 'inner';
       if (SEMI_JOIN_TYPES.has(type)) {
         const test = semiJoinTest(link, nodeAlias);
         rows = rows.filter(test);
         continue;
       }
-      rows = joinRowsForLink(rows, link, nodeAlias, type);
+      rows = joinRowsForLink(rows, link, nodeAlias, type, link === links.at(-1) ? remaining : Infinity);
     }
     return rows;
   }
@@ -1371,6 +1383,29 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     let limit = plan.top != null ? plan.top : plan.page * plan.pageSize + 1;
     if (plan.returnTotal) limit = Math.max(limit, (plan.totalRecordCountLimit ?? FETCH_LIMITS.totalRecordCount) + 1);
     return limit;
+  }
+
+  function sortedRows(input, specs, includePk) {
+    const keyed = input.map((row, index) => ({
+      row,
+      index,
+      keys: specs.map((spec) => sortKeyOf(readSelectedColumn(row, spec), spec.definition)),
+      pk: includePk
+        ? makeSortKey(row.base[rootMapping.idColumn], { definition: { dataverseType: 'primarykey' } })
+        : null,
+    }));
+    keyed.sort((a, b) => {
+      for (let i = 0; i < specs.length; i++) {
+        const result = compareSortKeys(a.keys[i], b.keys[i], collation);
+        if (result) return specs[i].descending ? -result : result;
+      }
+      if (a.pk || b.pk) {
+        const result = compareSortKeys(a.pk, b.pk, collation);
+        if (result) return result;
+      }
+      return a.index - b.index;
+    });
+    return keyed;
   }
 
   // ---- evaluate
@@ -1442,12 +1477,13 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   const applyJoinedFilters = (joined) =>
     afterJoin.length ? joined.filter((row) => afterJoin.every((predicate) => predicate(row))) : joined;
   const limit = earlyLimit();
+  let rootOrder;
   if (limit == null) {
     rows = applyJoinedFilters(joinTree(rows, root));
   } else {
     // Rows of one root stay together and roots keep the final order, so joining roots
     // in that order and stopping once `limit` rows exist gives the same first rows.
-    const specs = children(root, 'order')
+    rootOrder = children(root, 'order')
       .filter((order) => sortable(root, order.attrs.attribute))
       .map((order) => ({
         attribute: order.attrs.attribute,
@@ -1455,23 +1491,15 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         definition: definition(root, order.attrs.attribute),
         read: readColumn(root, order.attrs.attribute),
       }));
-    const keyed = rows.map((row, index) => ({
-      row,
-      index,
-      keys: specs.map((spec) => sortKeyOf(spec.read(row.base), spec.definition)),
-      pk: makeSortKey(row.base[rootMapping.idColumn], { definition: { dataverseType: 'primarykey' } }),
-    }));
-    keyed.sort((a, b) => {
-      for (let i = 0; i < specs.length; i++) {
-        const result = compareSortKeys(a.keys[i], b.keys[i], collation);
-        if (result) return specs[i].descending ? -result : result;
-      }
-      return compareSortKeys(a.pk, b.pk, collation) || a.index - b.index;
-    });
+    const keyed = sortedRows(rows, rootOrder, true);
     const collected = [];
     for (const { row } of keyed) {
-      const joined = applyJoinedFilters(joinTree([row], root));
-      for (const row of joined) collected.push(row);
+      const remaining = afterJoin.length ? Infinity : limit - collected.length;
+      const joined = applyJoinedFilters(joinTree([row], root, remaining));
+      for (const match of joined) {
+        collected.push(match);
+        if (collected.length >= limit) break;
+      }
       if (collected.length >= limit) break;
     }
     rows = collected;
@@ -1593,6 +1621,13 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   if (plan.aggregate) {
     ({ entities, keys } = aggregateRows());
     cookieSupported = false;
+  } else if (rootOrder) {
+    // earlyLimit rules out a seek cookie, distinct and linked orders. The rows
+    // are already in final order, and only the cookie needs the order metadata.
+    entities = rows;
+    keys = rows.map((row) => ({ row, specs: rootOrder }));
+    cookieSupported = true;
+    deferredProjection = true;
   } else {
     const specs = orderSpecs
       .filter(({ order, alias }) => sortable(aliasNode(alias), order.attrs.attribute))
@@ -1609,23 +1644,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
           read: readColumn(node, order.attrs.attribute),
         };
       });
-    const keyed = rows.map((row, index) => ({
-      row,
-      index,
-      keys: specs.map((spec) => sortKeyOf(readSelectedColumn(row, spec), spec.definition)),
-      pk: hasPagingKey ? makeSortKey(row.base[pk], { definition: { dataverseType: 'primarykey' } }) : null,
-    }));
-    keyed.sort((a, b) => {
-      for (let i = 0; i < specs.length; i++) {
-        const result = compareSortKeys(a.keys[i], b.keys[i], collation);
-        if (result) return specs[i].descending ? -result : result;
-      }
-      if (a.pk || b.pk) {
-        const result = compareSortKeys(a.pk, b.pk, collation);
-        if (result) return result;
-      }
-      return a.index - b.index;
-    });
+    const keyed = sortedRows(rows, specs, hasPagingKey);
     // Distinct needs every projected value to form equality buckets. Ordinary
     // pages need only their returned values; copying every off-page payload
     // made a 50-row grid allocate an entire large table again.
