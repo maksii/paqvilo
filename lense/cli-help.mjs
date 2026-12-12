@@ -1,4 +1,9 @@
-import { DATAVERSE_COMMAND_OPTIONS, LENSE_COMMAND_OPTIONS, MIRAGE_ACTION_OPTIONS } from './cli-options.mjs';
+import {
+  agentActionOptions,
+  DATAVERSE_COMMAND_OPTIONS,
+  LENSE_COMMAND_OPTIONS,
+  MIRAGE_ACTION_OPTIONS,
+} from './cli-options.mjs';
 
 // Help stays independent of command implementations, configuration and runtime modules.
 const commands = {
@@ -14,6 +19,7 @@ const commands = {
   resources: { summary: 'discover editable source files and metadata relationships offline' },
   agent: {
     summary: 'inspect or control an owned local session (always JSON)',
+    defaultAction: 'sessions',
     actions: [
       'sessions',
       'status',
@@ -28,6 +34,20 @@ const commands = {
       'coverage',
       'stop',
     ],
+    actionSummary: {
+      sessions: 'list local sessions and their discovery file paths',
+      status: 'show the session target and source activity',
+      pages: 'list page IDs for this session',
+      events: 'read session events and resume with the nextSequence cursor',
+      state: 'read the selected page state',
+      snapshot: 'inspect elements and optional computed styles',
+      screenshot: 'save a new PNG image of the selected page',
+      navigate: 'open a path on the selected page’s own origin',
+      reload: 'reload the selected page without repeating a form post',
+      viewport: 'resize the selected page viewport',
+      coverage: 'check which page elements have source evidence',
+      stop: 'stop the session and any targets sharing its toolkit-owned browser',
+    },
   },
   'model-driven': {
     summary: 'inspect or overlay exported Solution sources',
@@ -108,7 +128,7 @@ const sharedOptionHelp = {
   all: {
     doctor: "  --all             check every configured site's default environment offline",
     analyze: "  --all             review every catalogue site's declared sources separately",
-    audit: "  --all             inventory every configured site's default environment offline",
+    audit: '  --all             inventory every configured portal environment offline',
   },
   'analysis-limit': {
     doctor:
@@ -142,6 +162,33 @@ const sharedOptionHelp = {
   project: { analyze: "  --project <file>  review a Mirage project's declared sources without a portal" },
 };
 
+const agentOptionHelp = {
+  session: '  --session <file>  required discovery file from agent sessions',
+  'page-id': '  --page-id <id>    required page identifier from agent pages',
+  path: '  --path <urlpath>  required path on the selected origin',
+  output: '  --output <file.png> required new file, existing files are preserved',
+  timeout: '  --timeout <ms>    2000..120000 ms (default 35000)',
+  width: '  --width <n>       320..4096 pixels (default 1440)',
+  height: '  --height <n>      240..4096 pixels (default 900)',
+  json: '  --json            agent output is always JSON',
+};
+const agentActionHelp = {
+  sessions: { timeout: '  --timeout <ms>    probe each session for up to 2000..120000 ms (default 35000)' },
+  events: { limit: '  --limit <n>       1..500 events (default 100)' },
+  snapshot: { limit: '  --limit <n>       1..200 elements (default 100)' },
+  coverage: { limit: '  --limit <n>       1..50000 elements (default 20000)' },
+};
+
+function commandOptions(command, selected) {
+  const options = LENSE_COMMAND_OPTIONS[command];
+  if (selected && command === 'mirage') return MIRAGE_ACTION_OPTIONS[selected];
+  if (selected && command === 'agent') {
+    const allowed = agentActionOptions(selected);
+    return options.filter((name) => allowed.has(name));
+  }
+  return options;
+}
+
 function optionDocumentation(overview) {
   const documentation = new Map();
   let current;
@@ -174,10 +221,12 @@ export function lenseCommandHelp(command, action, overview) {
   const title = actionSummary
     ? `${executable} ${selected} — ${actionSummary}`
     : `${executable} — ${definition.summary}`;
-  const accepted = (actionSummary && MIRAGE_ACTION_OPTIONS[selected]) || LENSE_COMMAND_OPTIONS[command];
+  const accepted = commandOptions(command, selected);
+  const descriptions =
+    selected && command === 'agent' ? { ...agentOptionHelp, ...agentActionHelp[selected] } : definition.optionHelp;
   const documentation = optionDocumentation(overview);
   const options = accepted.map((name) => {
-    if (definition.optionHelp?.[name]) return definition.optionHelp[name];
+    if (descriptions?.[name]) return descriptions[name];
     const shared = sharedOptionHelp[name] ?? {};
     const specific = [`${command} ${selected}`, command, '*'].find((key) => Object.hasOwn(shared, key));
     if (specific && shared[specific] !== null) return shared[specific];

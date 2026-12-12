@@ -31,6 +31,7 @@ async function localPorts(count, taken = []) {
 const BROWSER_FILES = {
   '/_setup/': 'index.html',
   '/_setup/index.html': 'index.html',
+  '/_setup/favicon.svg': 'favicon.svg',
   '/_setup/app.mjs': 'app.mjs',
   '/_setup/quick.mjs': 'quick.mjs',
   '/_setup/style.css': 'style.css',
@@ -42,7 +43,7 @@ const BROWSER_FILES = {
   '/_setup/dashboard-icons.mjs': '../../mirage/admin/dashboard-icons.mjs',
   '/_setup/dashboard.css': '../../mirage/admin/dashboard.css',
 };
-const TYPES = { mjs: 'text/javascript', css: 'text/css', html: 'text/html' };
+const TYPES = { mjs: 'text/javascript', css: 'text/css', html: 'text/html', svg: 'image/svg+xml' };
 const asset = (pathname) => (Object.hasOwn(BROWSER_FILES, pathname) ? BROWSER_FILES[pathname] : null);
 const quote = (value) => (/^[\w./:\\-]+$/.test(value) ? value : `"${String(value).replaceAll('"', '')}"`);
 // Commands that start a preview this page can be mounted in (the restart command repeats the one that ran).

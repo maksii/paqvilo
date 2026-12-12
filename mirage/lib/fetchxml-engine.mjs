@@ -24,6 +24,7 @@ import {
 } from './dataverse-values.mjs';
 import {
   FETCH_OPERATORS,
+  FETCHXML_TYPED_NULL_INEQUALITY_KINDS,
   UNSUPPORTED_FETCH_OPERATORS,
   HIERARCHY_OPERATORS,
   compileColumnComparison,
@@ -745,7 +746,31 @@ const mixesKeyTypes = (keyed, index, key) =>
  * mappingOf maps the root and each link to its table mapping.
  * Returns Map(link -> { relation, columns, selectable }).
  */
-export function structuralIntersects(plan, mappingOf, relationshipsFor = (mapping) => mapping.relationships ?? {}) {
+function nativeGridRelationship(plan, parent, parentMapping, link, evidence) {
+  if (!evidence || parent !== plan.root || parentMapping.logicalName !== evidence.target) return null;
+  const { relationship, parentId } = evidence;
+  const nodes = children(link, 'filter');
+  const conditions = nodes.length === 1 ? nodes[0].children : [];
+  const condition = conditions[0];
+  return link.attrs.intersect === 'true' &&
+    link.attrs.name === relationship.intersect.entity &&
+    link.attrs.from === relationship.intersect.from &&
+    link.attrs.to === relationship.from &&
+    conditions.length === 1 &&
+    condition.name === 'condition' &&
+    condition.attrs.attribute === relationship.intersect.to &&
+    condition.attrs.operator === 'eq' &&
+    condition.attrs.value === parentId
+    ? relationship
+    : null;
+}
+
+export function structuralIntersects(
+  plan,
+  mappingOf,
+  relationshipsFor = (mapping) => mapping.relationships ?? {},
+  nativeGridIntersection,
+) {
   const structural = new Map();
   for (const link of plan.links) {
     const parent = plan.parentOf.get(link);
@@ -760,7 +785,11 @@ export function structuralIntersects(plan, mappingOf, relationshipsFor = (mappin
       if (rel.intersect.to === link.attrs.from && rel.entity === parentMapping?.logicalName) return rel.intersect.from;
       return null;
     };
-    const relation = Object.values(relationshipsFor(parentMapping)).find(
+    const candidates = Object.values(relationshipsFor(parentMapping));
+    // A native form subgrid may supply the inverse of its declared parent navigation for this exact link.
+    const fromGrid = nativeGridRelationship(plan, parent, parentMapping, link, nativeGridIntersection);
+    if (fromGrid) candidates.push(fromGrid);
+    const relation = candidates.find(
       (rel) =>
         rel.intersect?.entity === lm.logicalName &&
         far(rel) != null &&
@@ -843,7 +872,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       .map((entry) => entry.row);
 
   // ctx.relationships (data.mjs) adds the standard navigations for a Dataverse caller only (plan.dataverseIdentity).
-  const structural = structuralIntersects(plan, mappingOf, ctx.relationships);
+  const structural = structuralIntersects(plan, mappingOf, ctx.relationships, ctx.nativeGridIntersection);
 
   // Columns the query names (projection, conditions, orders and join columns) are checked
   // against the local metadata. Complete Solution metadata still can't prove a column is
@@ -1026,6 +1055,11 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return node.children.some((child) => readsOutside(child, inner));
   };
   const referencesOtherAlias = (node, ownerAlias) => readsOutside(node, [ownerAlias]);
+  // Native FetchXML includes stored nulls in literal inequality on these column kinds. OData adapters keep their
+  // previously observed text and lookup comparison behavior.
+  const nullableInequalityKinds = ctx.typedNullInequality
+    ? ['string', 'lookup', ...FETCHXML_TYPED_NULL_INEQUALITY_KINDS]
+    : ['string', 'lookup'];
   const compileCondition = (condition, ownerAlias) => {
     const targetAlias = condition.attrs.entityname != null ? resolveEntityName(condition.attrs.entityname) : ownerAlias;
     const targetNode = aliasNode(targetAlias);
@@ -1068,12 +1102,10 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       now,
       table: mappingOf.get(targetNode).logicalName,
     });
-    // Dataverse answers a literal `ne` on a text column, a lookup or a lookup's name column with the rows whose column
-    // is null as well (measured with FetchXML against its Web API and through the portal Web API).
     if (
       ctx.canMatchStoredNull &&
       ['ne', 'neq'].includes(condition.attrs.operator) &&
-      ['string', 'lookup'].includes(fieldKind(columnDefinition))
+      nullableInequalityKinds.includes(fieldKind(columnDefinition))
     )
       return (item) => {
         const row = targetAlias == null ? item.base : item.aliases[targetAlias];
@@ -1232,11 +1264,6 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return index.get(key) ?? [];
   };
   const withLink = (row, alias, candidate) => ({ base: row.base, aliases: { ...row.aliases, [alias]: candidate } });
-  const matchesFor = (row, link, parentAlias) => {
-    const { alias, filter } = linkPlan(link);
-    const items = candidatesOf(row, link, parentAlias).map((candidate) => withLink(row, alias, candidate));
-    return filter ? items.filter(filter) : items;
-  };
   const semiJoinTest = (link, ownerAlias) => {
     const type = link.attrs['link-type'] ?? 'inner';
     // Existence needs one candidate that survives the link's predicates and its descendant joins.
@@ -1274,41 +1301,58 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         { joinRows: joinedRows, limit: joinRowLimit },
       );
   }
-  function joinRowsForLink(rows, link, nodeAlias, type) {
-    const alias = plan.aliasOf.get(link);
+  function appendQualifiedRows(next, row, link, type, matches) {
+    if (type === 'matchfirstrowusingcrossapply') {
+      const qualifying = joinTree(matches, link);
+      if (qualifying.length) {
+        countJoined(1);
+        next.push(qualifying[0]);
+      }
+    } else if (matches.length) {
+      countJoined(matches.length);
+      for (const match of matches) next.push(match);
+    } else if (type === 'outer') {
+      countJoined(1);
+      next.push(withLink(row, plan.aliasOf.get(link), null));
+    }
+  }
+  function joinRowsForLink(rows, link, nodeAlias, type, remaining) {
+    const crossApply = type === 'matchfirstrowusingcrossapply';
+    const leaf = !children(link, 'link-entity').length;
     const next = [];
     for (const row of rows) {
-      const matches = matchesFor(row, link, nodeAlias);
-      if (type === 'matchfirstrowusingcrossapply') {
-        const qualifying = joinTree(matches, link);
-        if (qualifying.length) {
-          countJoined(1);
-          next.push(qualifying[0]);
-        }
-      } else if (matches.length) {
-        countJoined(matches.length);
-        for (const match of matches) next.push(match);
-      } else if (type === 'outer') {
-        countJoined(1);
-        next.push({ base: row.base, aliases: { ...row.aliases, [alias]: null } });
+      const { alias, filter } = linkPlan(link);
+      const candidates = candidatesOf(row, link, nodeAlias);
+      if (filter || !candidates.length || (crossApply && !leaf)) {
+        const items = candidates.map((candidate) => withLink(row, alias, candidate));
+        appendQualifiedRows(next, row, link, type, filter ? items.filter(filter) : items);
+        continue;
       }
+      // Local predicates and permissions have already been applied to the index.
+      // Charge the full fanout before allocating wrappers. A leaf CROSS APPLY
+      // takes only its first match. A final leaf can also omit off-page rows.
+      const count = crossApply ? 1 : candidates.length;
+      countJoined(count);
+      const end = leaf ? Math.min(count, remaining - next.length) : count;
+      for (let i = 0; i < end; i++) next.push(withLink(row, alias, candidates[i]));
     }
     // Dataverse emits flat joins: a nested link joins against every row
     // produced so far, so an inner child of an outer link removes rows
     // whose outer parent is null.
-    return type === 'matchfirstrowusingcrossapply' ? next : joinTree(next, link);
+    return crossApply || leaf ? next : joinTree(next, link);
   }
 
-  function joinTree(rows, node) {
+  function joinTree(rows, node, remaining = Infinity) {
     const nodeAlias = node === root ? null : plan.aliasOf.get(node);
-    for (const link of children(node, 'link-entity')) {
+    const links = children(node, 'link-entity');
+    for (const link of links) {
       const type = link.attrs['link-type'] ?? 'inner';
       if (SEMI_JOIN_TYPES.has(type)) {
         const test = semiJoinTest(link, nodeAlias);
         rows = rows.filter(test);
         continue;
       }
-      rows = joinRowsForLink(rows, link, nodeAlias, type);
+      rows = joinRowsForLink(rows, link, nodeAlias, type, link === links.at(-1) ? remaining : Infinity);
     }
     return rows;
   }
@@ -1339,6 +1383,29 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     let limit = plan.top != null ? plan.top : plan.page * plan.pageSize + 1;
     if (plan.returnTotal) limit = Math.max(limit, (plan.totalRecordCountLimit ?? FETCH_LIMITS.totalRecordCount) + 1);
     return limit;
+  }
+
+  function sortedRows(input, specs, includePk) {
+    const keyed = input.map((row, index) => ({
+      row,
+      index,
+      keys: specs.map((spec) => sortKeyOf(readSelectedColumn(row, spec), spec.definition)),
+      pk: includePk
+        ? makeSortKey(row.base[rootMapping.idColumn], { definition: { dataverseType: 'primarykey' } })
+        : null,
+    }));
+    keyed.sort((a, b) => {
+      for (let i = 0; i < specs.length; i++) {
+        const result = compareSortKeys(a.keys[i], b.keys[i], collation);
+        if (result) return specs[i].descending ? -result : result;
+      }
+      if (a.pk || b.pk) {
+        const result = compareSortKeys(a.pk, b.pk, collation);
+        if (result) return result;
+      }
+      return a.index - b.index;
+    });
+    return keyed;
   }
 
   // ---- evaluate
@@ -1410,12 +1477,13 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   const applyJoinedFilters = (joined) =>
     afterJoin.length ? joined.filter((row) => afterJoin.every((predicate) => predicate(row))) : joined;
   const limit = earlyLimit();
+  let rootOrder;
   if (limit == null) {
     rows = applyJoinedFilters(joinTree(rows, root));
   } else {
     // Rows of one root stay together and roots keep the final order, so joining roots
     // in that order and stopping once `limit` rows exist gives the same first rows.
-    const specs = children(root, 'order')
+    rootOrder = children(root, 'order')
       .filter((order) => sortable(root, order.attrs.attribute))
       .map((order) => ({
         attribute: order.attrs.attribute,
@@ -1423,23 +1491,15 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         definition: definition(root, order.attrs.attribute),
         read: readColumn(root, order.attrs.attribute),
       }));
-    const keyed = rows.map((row, index) => ({
-      row,
-      index,
-      keys: specs.map((spec) => sortKeyOf(spec.read(row.base), spec.definition)),
-      pk: makeSortKey(row.base[rootMapping.idColumn], { definition: { dataverseType: 'primarykey' } }),
-    }));
-    keyed.sort((a, b) => {
-      for (let i = 0; i < specs.length; i++) {
-        const result = compareSortKeys(a.keys[i], b.keys[i], collation);
-        if (result) return specs[i].descending ? -result : result;
-      }
-      return compareSortKeys(a.pk, b.pk, collation) || a.index - b.index;
-    });
+    const keyed = sortedRows(rows, rootOrder, true);
     const collected = [];
     for (const { row } of keyed) {
-      const joined = applyJoinedFilters(joinTree([row], root));
-      for (const row of joined) collected.push(row);
+      const remaining = afterJoin.length ? Infinity : limit - collected.length;
+      const joined = applyJoinedFilters(joinTree([row], root, remaining));
+      for (const match of joined) {
+        collected.push(match);
+        if (collected.length >= limit) break;
+      }
       if (collected.length >= limit) break;
     }
     rows = collected;
@@ -1550,6 +1610,9 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   };
   collectLinkOrders(root);
 
+  const pk = rootMapping.idColumn;
+  const hasPagingKey =
+    !plan.distinct || columns.some((column) => column.alias == null && column.attribute === pk && !column.aliased);
   const total = { value: 0 };
   let entities,
     keys,
@@ -1558,6 +1621,13 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   if (plan.aggregate) {
     ({ entities, keys } = aggregateRows());
     cookieSupported = false;
+  } else if (rootOrder) {
+    // earlyLimit rules out a seek cookie, distinct and linked orders. The rows
+    // are already in final order, and only the cookie needs the order metadata.
+    entities = rows;
+    keys = rows.map((row) => ({ row, specs: rootOrder }));
+    cookieSupported = true;
+    deferredProjection = true;
   } else {
     const specs = orderSpecs
       .filter(({ order, alias }) => sortable(aliasNode(alias), order.attrs.attribute))
@@ -1574,24 +1644,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
           read: readColumn(node, order.attrs.attribute),
         };
       });
-    const pk = rootMapping.idColumn;
-    const keyed = rows.map((row, index) => ({
-      row,
-      index,
-      keys: specs.map((spec) => sortKeyOf(readSelectedColumn(row, spec), spec.definition)),
-      pk: plan.distinct ? null : makeSortKey(row.base[pk], { definition: { dataverseType: 'primarykey' } }),
-    }));
-    keyed.sort((a, b) => {
-      for (let i = 0; i < specs.length; i++) {
-        const result = compareSortKeys(a.keys[i], b.keys[i], collation);
-        if (result) return specs[i].descending ? -result : result;
-      }
-      if (a.pk || b.pk) {
-        const result = compareSortKeys(a.pk, b.pk, collation);
-        if (result) return result;
-      }
-      return a.index - b.index;
-    });
+    const keyed = sortedRows(rows, specs, hasPagingKey);
     // Distinct needs every projected value to form equality buckets. Ordinary
     // pages need only their returned values; copying every off-page payload
     // made a 50-row grid allocate an entire large table again.
@@ -1623,10 +1676,9 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     }
     entities = projected.map((item) => item.entity);
     keys = projected.map((item) => ({ ...item.entry, specs }));
+    // A distinct cookie cannot identify a row when several projected rows share its root key.
     cookieSupported =
-      !specs.some((spec) => spec.alias != null) &&
-      (!plan.distinct ||
-        columns.some((column) => column.alias == null && column.attribute === rootMapping.idColumn && !column.aliased));
+      hasPagingKey && !specs.some((spec) => spec.alias != null) && (!plan.distinct || hasUniquePagingKeys(keys));
   }
   total.value = entities.length;
 
@@ -1639,7 +1691,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   else {
     start = (plan.page - 1) * plan.pageSize;
     const cookie = plan.pagingCookie ? parsePagingCookie(plan.pagingCookie) : null;
-    if (cookie && cookieSupported && !plan.distinct && cookie.page === plan.page - 1 && keys.length) {
+    if (cookie && cookieSupported && cookie.page === plan.page - 1 && keys.length) {
       const seek = seekIndex(cookie, keys);
       if (seek != null) start = seek;
     }
@@ -1863,9 +1915,44 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return comparison;
   }
 
+  function hasUniquePagingKeys(keyed) {
+    const guids = new Set();
+    const textKeys = [];
+    for (const { pk: key, row } of keyed) {
+      const id = row.base[pk];
+      if (typeof id !== 'string' || !id || key == null) return false;
+      if (key.t === 's') textKeys.push(key);
+      else {
+        if (key.t !== 'g' || guids.has(key.v)) return false;
+        guids.add(key.v);
+      }
+    }
+    // Keep legacy text IDs comparable under the same collation as the cursor.
+    const compare = (a, b) => compareSortKeys(a, b, collation);
+    textKeys.sort(compare);
+    return !textKeys.some((key, index) => index > 0 && compare(textKeys[index - 1], key) === 0);
+  }
+
+  function matchesCookieOrder(item, cookie) {
+    return item.specs.every((spec) => {
+      if (spec.attribute === pk) return true;
+      const value = spec.read(item.row.base);
+      const entry = cookie.values.get(spec.attribute);
+      return entry?.last === cookieValue(value) && entry.empty === (value === '');
+    });
+  }
+
   function seekIndex(cookie, keyed) {
     const specs = keyed[0].specs;
-    const pk = rootMapping.idColumn;
+    const pkEntry = cookie.values.get(pk);
+    if (!pkEntry?.last) return null;
+    const lastPk = makeSortKey(pkEntry.last, { definition: { dataverseType: 'primarykey' } });
+    const related = keyed.filter((item) => compareSortKeys(item.pk, lastPk, collation) === 0);
+    // A join or elastic partition can give several rows the same primary id.
+    if (related.length > 1) return null;
+    // The existing cursor row supplies the position for label and lookup orders, whose labels are absent from the cookie.
+    if (plan.distinct && related.length === 1 && matchesCookieOrder(related[0], cookie))
+      return keyed.indexOf(related[0]) + 1;
     const lastValues = [];
     for (const [index, spec] of specs.entries()) {
       const entry = cookie.values.get(spec.attribute);
@@ -1885,39 +1972,28 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       if (mixesKeyTypes(keyed, index, key)) return null;
       lastValues.push(key);
     }
-    const pkEntry = cookie.values.get(pk);
-    if (!pkEntry?.last) return null;
-    const lastPk = makeSortKey(pkEntry.last, { definition: { dataverseType: 'primarykey' } });
-    // A joined root has several rows with one key: the cookie cannot say how many of them the last page returned.
-    if (keyed.filter((item) => compareSortKeys(item.pk, lastPk, collation) === 0).length > 1) return null;
-    for (let index = 0; index < keyed.length; index++) {
-      if (compareCookiePosition(keyed[index], specs, lastValues, lastPk) > 0) return index;
-    }
-    return keyed.length;
+    const next = keyed.findIndex((item) => compareCookiePosition(item, specs, lastValues, lastPk) > 0);
+    return next === -1 ? keyed.length : next;
   }
 
   function buildCookie(page, keyed) {
     const first = keyed[0],
       last = keyed.at(-1);
     const parts = [];
-    const pk = rootMapping.idColumn;
     // A distinct query that projects the primary key still ends its cookie with it (hosted session F1, DATA-02b: the
     // portal's permission-compiled Liquid queries are distinct, and their cookies list the order columns, then the key).
-    const withKey =
-      !plan.distinct || columns.some((column) => column.alias == null && column.attribute === pk && !column.aliased);
     const seen = new Set();
     for (const spec of first.specs) {
-      if (spec.alias != null || seen.has(spec.attribute) || (spec.attribute === pk && withKey)) continue;
+      if (spec.alias != null || seen.has(spec.attribute) || spec.attribute === pk) continue;
       seen.add(spec.attribute);
       const read = (item) => spec.read(item.row.base);
       parts.push(
         `<${spec.attribute} last="${xmlEscapeAttribute(cookieValue(read(last)))}" first="${xmlEscapeAttribute(cookieValue(read(first)))}"${read(last) === '' ? ' lastempty="1"' : ''} />`,
       );
     }
-    if (withKey)
-      parts.push(
-        `<${pk} last="${xmlEscapeAttribute(cookieValue(last.row.base[pk]))}" first="${xmlEscapeAttribute(cookieValue(first.row.base[pk]))}" />`,
-      );
+    parts.push(
+      `<${pk} last="${xmlEscapeAttribute(cookieValue(last.row.base[pk]))}" first="${xmlEscapeAttribute(cookieValue(first.row.base[pk]))}" />`,
+    );
     return `<cookie page="${page}">${parts.join('')}</cookie>`;
   }
 }

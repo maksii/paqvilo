@@ -260,7 +260,7 @@ test('workflow runs full branch and PR analyses from one head and all nine physi
   const workflow = parse(await readFile(new URL('../.github/workflows/sonarqube.yml', import.meta.url), 'utf8'));
   const analysis = workflow.jobs.analysis;
   assert.equal(analysis.name, 'SonarQube analysis and quality gate');
-  assert.equal(analysis.needs, 'coverage');
+  assert.deepEqual(analysis.needs, ['changes', 'coverage']);
   const jobs = workflow.jobs.coverage.strategy.matrix.include;
   assert.equal(jobs.length, 9);
   assert.equal(new Set(jobs.map((job) => job.artifact)).size, 9);

@@ -54,7 +54,7 @@ import { handleImplicitGrant } from './auth-token.mjs';
 import { standardFields } from './dataverse-standard.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { handleODataFeed } from './odata-feeds.mjs';
-import { platformBundleFor, localAspNetScript } from './platform-manifest.mjs';
+import { platformBundleFor, localAspNetScript, isManagedFrameworkBundle } from './platform-manifest.mjs';
 import { adapterEnabled } from './local-overrides.mjs';
 import { attributeMetadata, attributeTypeDisplayName, attributeTypeNumber } from './attribute-metadata.mjs';
 import {
@@ -1332,7 +1332,7 @@ function applyUserFilters(fetch, model, request, identity, website) {
     );
 }
 
-function applyRelationship(fetch, model, parentId, store) {
+function applyRelationship(fetch, model, parentId) {
   if (model.kind !== 'subgrid' && model.kind !== 'associate') return;
   // A subgrid without a relationship (empty RelationshipName) lists its whole view: no parent
   // filter, table permissions decide.
@@ -1355,27 +1355,35 @@ function applyRelationship(fetch, model, parentId, store) {
     );
     return;
   }
-  // N:N: structural intersect link from the child's perspective.
-  const childMapping = mappingFor(store, model.entity);
-  const reverse = Object.values(childMapping.relationships ?? {}).find(
-    (candidate) =>
-      candidate.intersect?.entity === relation.intersect.entity && candidate.entity === canonical(model.schema.entity),
-  );
-  if (!reverse) fail(`Subgrid ${model.cell.id} intersection is unresolved`, 501, 'SUBGRID_RELATIONSHIP_REQUIRED');
+  // The declared parent navigation contains both intersect columns even without a child navigation.
+  const { intersect } = relation;
+  if (
+    canonical(relation.entity) !== canonical(model.entity) ||
+    ![intersect.entity, intersect.from, intersect.to, relation.from, relation.to].every(safeName)
+  )
+    fail(`Subgrid ${model.cell.id} intersection is unresolved`, 501, 'SUBGRID_RELATIONSHIP_REQUIRED');
   entity.children.push({
     name: 'link-entity',
     attrs: {
-      name: relation.intersect.entity,
-      from: reverse.intersect.from,
-      to: reverse.from,
+      name: intersect.entity,
+      from: intersect.to,
+      to: relation.to,
       'link-type': 'inner',
       intersect: 'true',
     },
-    children: [
-      filterNode('and', [conditionNode({ attribute: reverse.intersect.to, operator: 'eq', value: parentId })]),
-    ],
+    children: [filterNode('and', [conditionNode({ attribute: intersect.from, operator: 'eq', value: parentId })])],
     text: '',
   });
+  return {
+    target: model.entity,
+    parentId,
+    relationship: {
+      entity: canonical(model.schema.entity),
+      from: relation.to,
+      to: relation.from,
+      intersect: { entity: intersect.entity, from: intersect.to, to: intersect.from },
+    },
+  };
 }
 
 /**
@@ -1927,7 +1935,7 @@ export async function executeGridQuery(model, request, context) {
   const tableFields = entityFields(context.metadata, model.entity);
   if (context.calendarWindow) applyCalendarWindow(root, model.calendar, tableFields, context.calendarWindow);
   includeGridStateColumns(root, tableFields);
-  applyRelationship(fetch, model, context.secure?.parent, store);
+  const nativeGridIntersection = applyRelationship(fetch, model, context.secure?.parent);
   applyLookupRelatedRecordFilter(fetch, model, request, store);
   applyUserFilters(fetch, model, request, identity, context.portal.website?.id);
   if (context.workflowRecordId)
@@ -1980,11 +1988,9 @@ export async function executeGridQuery(model, request, context) {
   delete fetch.attrs['paging-cookie'];
   // The server-issued layout binds the label language to this grid. Leave query language and grants unchanged.
   const lcid = context.secure?.choiceLabelLcid;
-  const result = await readProvider.fetchXml(
-    serializeFetchTree(fetch),
-    identity,
-    lcid == null ? undefined : { language: { lcid } },
-  );
+  const languageOption = lcid == null ? {} : { language: { lcid } };
+  const options = lcid == null && !nativeGridIntersection ? undefined : { ...languageOption, nativeGridIntersection };
+  const result = await readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
   const rows = result.entities ?? result.value ?? [];
   const total = Number(result.total_record_count);
   const itemCount = Number.isFinite(total) && total >= 0 ? Math.min(total, 5000) : -1;
@@ -2289,6 +2295,18 @@ async function serveSolutionWebResource(req, res, url, context) {
   return false;
 }
 
+function verifiedManagedFrameworkResource(bundle, path, context) {
+  if (!isManagedFrameworkBundle(bundle) || !context.nativeManagedRichText?.()) return false;
+  const { config, live } = context;
+  const profile = config?.shellProfile;
+  const readiness = profile?.richTextReadiness;
+  if (readiness?.nativeReady !== true || !readiness.origin || readiness.origin !== live?.origin) return false;
+  const managedControls = config.managedControls ?? profile.managedControls;
+  return Object.values(managedControls ?? {}).some(
+    (control) => Array.isArray(control?.scripts) && control.scripts.includes(path),
+  );
+}
+
 /** Serve a native platform path from its local equivalent unless the export or the asset cache owns it. */
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async function serveNativeEquivalent(
   req,
@@ -2332,10 +2350,9 @@ async function serveSolutionWebResource(req, res, url, context) {
     (file) => normalizePortalPath(file.url) === normalizePortalPath(url.pathname),
   );
   if (exported) return false;
-  if (context.cache && equivalent.bundle?.capture !== false) {
-    const cached = await context.cache
-      .get(url.pathname + url.search, { origin: context.live?.origin })
-      .catch(() => null);
+  const resourcePath = url.pathname + url.search;
+  if (context.cache && (bundle?.capture !== false || verifiedManagedFrameworkResource(bundle, resourcePath, context))) {
+    const cached = await context.cache.get(resourcePath, { origin: context.live?.origin }).catch(() => null);
     if (cached) {
       await reportCapturedBundleRequirements(bundle, cached, context, url.pathname);
       return false;
@@ -3909,7 +3926,9 @@ export function antiForgeryCookie(csrf) {
       // Every request passes here; only the token routes read the contact, which copies the contact table.
       contact: /^\/_services\/auth\//i.test(url.pathname) ? contactRow(context) : null,
       origin: context.origin,
+      portalId: (context.config?.observed ?? context.portal?.observed)?.portalId,
       signingKeys: context.implicitGrant?.signingKeys,
+      keyScope: context.store,
       onKeyError: context.recordDiagnostic,
       ...(context.store?.clock ? { clock: () => context.store.clock.now() } : {}),
     })

@@ -3,18 +3,21 @@
 `/_sim/` is the loopback administration workspace of a running Mirage runtime. It is served on its own port, printed as
 `adminUrl`; `/_sim/` on the portal address redirects there. It manages local tables and records, portal and organization
 identities, roles and permissions, presets and scenarios, settings and snippet overrides, the runtime environment,
-providers, backend operations and what the runtime did. Every change affects only local state and rendering. `/_sim/`
-and [`/_setup/`](../../docs/setup.md) share one shell with an **Areas** switch: `/_sim/` for daily work, `/_setup/` for
-project configuration (applied on restart).
+providers, backend operations and what the runtime did. Use the **Areas** switch to move between `/_sim/` for daily
+work and [`/_setup/`](../../docs/setup.md) for project configuration, which takes effect on restart.
+
+On Power Pages, check **Live connection > Request routing** before testing. The default uses local data and pages.
+Live routing can send requests to a real portal through the connected browser. Capturing a page shell or static
+assets also reads from the portal. Use these features only with authorization for the selected site and identity.
 
 `/_sim` and `/__sim` are the same path family. The page calls `/__sim/api/...`; this guide writes `/_sim/api/...`.
 
 ## Sign-in and sessions
 
-Portal requests start anonymous. Local sign-in selects an active synthetic contact (or an explicit role override) and
-sets a per-runtime `paqvilo-mirage-auth-<port>` cookie. The portal sign-in page, `/_sim/` and Lense **Tweaks** all act
-on the browser's own session: signing one browser in does not sign another in, and the saved simulator identity is not a
-substitute for a request cookie. Sign-out clears only the local session. Persona selection, grouped pickers and isolated
+By default, portal requests start anonymous. Local sign-in selects an active synthetic contact or an explicit role
+override and sets a per-runtime `paqvilo-mirage-auth-<port>` cookie. The portal sign-in page, `/_sim/` and Lense
+**Tweaks** all act on the browser's own session. Signing one browser in leaves other browsers unchanged. Sign-out
+clears only the local session. Persona selection, grouped pickers and isolated
 setups are described in [persona catalogues](persona-catalog.md); `/_sim/#access` selects this browser's persona.
 
 `simulator.identityScope` is `"sessions"` (the default) or `"configured"` (`"all-requests"` is an alias). With
@@ -313,8 +316,24 @@ Neither appears for an anonymous browser or a contact without the permission.
 
 ### Implicit grant tokens
 
-`POST /_services/auth/token` and `GET /_services/auth/publickey` follow the
-[implicit grant flow](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow). A refusal is 400
+The [Azure Functions contact access demo](../../examples/implicit-grant/README.md) exercises this flow locally in a
+browser with Azure Functions Core Tools and Mirage's Dataverse API. It also documents publishing the consumer to Azure.
+
+`POST /_services/auth/token` and `GET /_services/auth/publickey` implement the Power Pages
+[implicit grant flow](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow). A successful POST
+returns the RS256 token as `application/jwt`, with `expires_in` and the supplied `state` in response headers. The
+protected JWT header carries `nonce`, including an empty string when omitted. The payload carries the contact subject
+and profile, `aud` and `appid` (both empty without a client ID), and the observed Power Pages `scp` and
+`lp_sdes` claims. `scp` uses `observed.portalId` when known and the exported website ID for a
+local-only site. The public key endpoint returns the PEM-encoded RSA public key.
+
+Parameter names, registered client matching and the `token` response type are case-insensitive. Form values take
+precedence over query values. The first occurrence in each source wins when a key repeats. The token preserves the
+supplied client ID's case. Power Pages sends Unicode state as UTF-8 bytes in the HTTP response header and browsers
+trim leading and trailing spaces and tabs from the value. Use URL-safe ASCII for a state that can be compared directly
+with the browser's header value.
+
+A refusal is 400
 with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts, checked in this order:
 
 | Check                                                               | `ErrorId`       |
@@ -326,17 +345,23 @@ with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts,
 | `response_type` other than `token`                                  | `PortalSTS0007` |
 | `state` with a control character                                    | `PortalSTS0018` |
 
-A missing `client_id` or `response_type` passes. The hosted site, which had no implicit grant certificate, answered
+A missing `client_id` or `response_type` passes. The hosted site used for the refusal observations answered
 every request that passed these checks with `PortalSTS0018` ("The Implicit Grant certificate was not found. …"). That
 includes a `state` with control characters or spaces. Mirage signs with its key instead, except for a `state` with a
-control character, which cannot be returned as the `state` header and is refused with `PortalSTS0018`. A `state` with
-spaces is returned. A body over 64 KiB is refused with 413 `PortalSTS0003`. Every answer is `Cache-Control: no-cache,
+control character, which is refused with `PortalSTS0018`. A body over 64 KiB is refused with 413 `PortalSTS0003`.
+Refusals send `Cache-Control: no-cache,
 no-store, must-revalidate`, and `Timestamp` is written as `11/27/2026 5:59:29 AM` (UTC). `GET /_services/auth/token`
 answers 404 without a body, and `/_services/auth/authorize` is the site's 404 page. Anonymous, a POST is redirected to
 sign-in. An `X-Requested-With: XMLHttpRequest` call gets 200 without a body and `X-Responded-JSON:
 {"status":401,"headers":{"location":"…"}}` with `/` written as `\/`.
 
-Without a configured key, each runtime process signs with a key pair it generates. On the platform, an uploaded custom
+Implicit grant errors use the active website language from the `ContextLanguageCode` cookie. When that cookie is
+absent, the endpoint uses the site default. In paired captures on an English and German site, the cookie took
+precedence over the contact's preference, the page's language and `Accept-Language`. Mirage reproduces the five
+captured German validation messages and the German UTC timestamp format (`11.12.2026 10:05:24`). Uncaptured
+messages use the English text. The demo translates its user-facing guidance separately through the page language.
+
+Without a configured key, each Mirage runtime signs with its own generated key pair. On the platform, an uploaded custom
 certificate signs when `CustomCertificates/ImplicitGrantflow` names its thumbprint. To get stable tokens locally, list
 PEM RSA private key files (unencrypted, at least 2048 bits) in the project file:
 
@@ -349,11 +374,11 @@ implicitGrant:
 ```
 
 Paths resolve against the project file's folder. An entry with a thumbprint signs when the site setting names that
-thumbprint; otherwise the entry without a thumbprint signs, and otherwise the per-process key. The public key endpoint
+thumbprint; otherwise the entry without a thumbprint signs, and otherwise the runtime's generated key. The public key endpoint
 serves the public key of the signing key. Project load refuses a key file that is missing, unreadable, encrypted, not
 RSA, shorter than 2048 bits or inside a portal export or Solution folder, with `IMPLICIT_GRANT_SIGNING_KEY_INVALID`
 naming the file and the reason. A key file that becomes unusable while the runtime runs answers 400 `PortalSTS0018` and is
-reported in `/_sim/api/diagnostics`. The key content never appears in settings, state, responses or logs. A replaced
+reported in `/_sim/api/diagnostics`. The private key content never appears in settings, state, responses or logs. A replaced
 file is read again on the next request.
 
 ### Verification witness
@@ -616,6 +641,13 @@ its row and field security. Backend operation rows link to
 `#activity?kind=flow-run&actorKind=flow&actorId=<process id>`, `#activity?kind=server-logic&q=<name>` or
 `#activity?kind=workflow&q=<name>`.
 
+### Compare a local override with the export
+
+In **Portal configuration** or **Settings & snippet overrides**, search by name or by text anywhere in the
+value, including the part beyond the preview. Select **View** to compare the full effective and source values
+without opening an editor. Markup appears as text. Badges distinguish a missing or removed value from an empty
+string or whitespace. **Escape** closes the comparison. **Reset** removes the local override.
+
 ## Monitor
 
 **Health** answers whether the runtime is wired and up, **Activity** what it did. **Home** (`#home`) holds a **First
@@ -642,9 +674,9 @@ Providers & services panel.
 
 ### Activity
 
-`#activity` lists every activity (trace) with its request audit entry, log lines and findings. Results, failed
-activities, browser probes and what joins a trace are defined in [request tracing](tracing.md#reading-a-trace). The
-address is the whole view state, so a view is a shareable link:
+`#activity` lists retained activities (traces) with their available request audit entries, log lines and findings.
+[Request tracing](tracing.md#reading-a-trace) explains activity results, failed steps, browser probes and how to
+compare two activities. Copy the address to share the current filters and selected activity.
 
 ```text
 #activity?range=15m&result=error,denied&who=contact:<id>&table=contact&recordId=<id>&host=power-pages&q=<text>&live=1
@@ -665,17 +697,29 @@ address is the whole view state, so a view is a shareable link:
   Log stream (retained server-side, `mirage.logs.retain`), Findings (one row per code), Pages & render (route, render
   time, template files and lines, rendering evidence) and Stats. Each tab is shown only when the host serves its route
   or channel.
-- **Live** follows `/_sim/events?channels=trace&events=trace-end`, or the audit through the `logs` channel when tracing
-  is off. **⚙ Settings** changes the trace level, persistence and retention without a restart and has **Clear
-  activities** (audit, log lines and findings stay). **Export** (current filters, at most 200 activities) downloads the
-  [activity bundle](tracing.md#activity-bundle), optionally with `traces=otlp`, or the activities alone from
-  `/trace/export`.
-- **Tracing off:** the request audit keeps recording and Activities lists it; any audit key (`path`, `provider`,
-  `auditKind`, `httpStatus`) also lists the audit. A standalone host has no request audit, log stream or portal: no Log
-  stream or Pages & render tab, and Export offers activities only.
+- **Live** follows `/_sim/events?channels=trace&events=trace-end`, or the request audit through the `logs` channel
+  on Power Pages when tracing is off.
+- **Tools > Tracing settings** changes the trace level, persistence and retention without a restart. **Clear
+  activities** keeps the audit, log lines and findings.
+- Under **Tools**, choose an **Export format** and select **Download export** to save the
+  [activity bundle](tracing.md#activity-bundle) or the activities alone. A standalone runtime has no request audit,
+  log stream or portal. Its bundle omits audit, log and verification evidence. The **Log stream** and
+  **Pages & render** tabs are unavailable.
+- With tracing off on Power Pages, **Activities** lists the request audit. Filtering by `path`, `provider`,
+  `auditKind` or `httpStatus` also displays the audit. Use **Tools > Download request audit (JSON)** to save it.
 
-The request audit stays its own ledger: it records at level `off`, keeps its sequence windows and backs
-`connectRuntime().audit`; each entry names its activity by `traceId`.
+The request audit keeps its own sequence windows and backs `connectRuntime().audit`. Each entry names its activity
+by `traceId`.
+
+#### Find the source of a rendered page
+
+On Power Pages, open an activity and select **Rendered** to see its render and template steps. Mirage resolves
+sources in batches of up to 100 distinct references. In long lists, search across pages by step name or source path.
+If a batch fails, the resolved paths stay visible. Choose **Tools > Refresh** to retry **Source unavailable** rows.
+**No source file found** means the lookup completed without a matching file.
+
+The **Pages & render** tab looks for a route in the latest 200 render activities. If the route has no match in
+that window, search the retained activities before concluding that the page never rendered.
 
 ### Old addresses
 
@@ -703,12 +747,16 @@ Earlier hashes are replaced in place (`history.replaceState`), so bookmarks and 
   (`/_apps/api/webapi` and `/_apps/api/offline`; see [model-driven apps](model-driven-apps.md#routes)), listed only when
   the model-driven surface is enabled (empty on an API-only runtime).
 - `traceHosts`: the values the trace `host` filter accepts; the Activity view's host filter lists them.
-- `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `powerPages`, `dataverseApi` and
+- `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `codeApps`, `powerPages`, `dataverseApi` and
   `dataverseAuthority` addresses, each `null` when the runtime does not serve it.
 - `modelDrivenApps`: the imported model-driven apps as `{ id, uniqueName, name }`.
 - `docs`: documentation keys mapped to `{ href, path, label }`; `href` points at the release tag of the installed
   version (`main` for a prerelease). The Power Pages `GET /_sim/api/state` carries it too.
 - `csrf` (see [tokens](#tokens)), `adminUrl` (`<adminOrigin>/_sim/`) and, on the Power Pages host only, `appsUrl`.
+
+The Organization identity & API view reads `GET /_sim/api/dataverse?summary=1`. It returns retained and failed request
+counts in `requestCounts` and omits the requests array. This read also leaves the one-time managed identity header
+available for an explicit `GET /_sim/api/dataverse`.
 
 ## Capabilities and preflight
 
@@ -742,10 +790,11 @@ The Power Pages host also serves the reads that join other facts to an activity.
 `/logs`, `/render-sources` and `/audit`; its `/activity/export` answers the bundle without audit or log documents.
 `GET /_sim/api/diagnostics` answers on both hosts.
 
-- `GET /_sim/api/logs?since=<sequence>&limit=<n>&type=<type,…>&traceId=<id>` answers the retained lines of the runtime
+- `GET /_sim/api/logs?since=<sequence>&before=<sequence>&limit=<n>&type=<type,…>&traceId=<id>` answers the retained lines of the runtime
   log stream (`mirage.logs.retain`, default 2000) as
   `{ items, latestSequence, oldestSequence, retained, dropped, retain, more }`, oldest first. With `since`, the lines
-  after that sequence; without it, the newest `limit` lines (default 500, 1 to 50000). A line is
+  after that sequence; without it, the newest `limit` lines (default 500, 1 to 50000). With `before`, only lines
+  before that sequence are eligible. Activity's **Older log window** reads up to 500 older lines at a time. A line is
   `{ sequence, type, time, level, traceId, spanId, … }`, with `traceId` and `spanId` `null` outside any activity; its
   `type` is `startup` (one per startup step, with `phase`, `elapsedMs` and `message`), `request`, `liquid` or `data`
   (the finished audit `entry`), `plugin` (one declarative plug-in rule evaluated: `entity`, `operation`, `rule`,
@@ -759,7 +808,8 @@ The Power Pages host also serves the reads that join other facts to an activity.
   `FLOW_TRIGGER_SKIPPED`), connector calls (`CONNECTOR_INVOKE`) and flow actions (`FLOW_ACTION`) also carry `name`,
   `entity` (when there is one) and, for plug-in steps, `message`.
 - `GET /_sim/api/audit?traceId=<id>[,<id>…]` and `/audit/export` select the audit entries of up to 200 activities (more
-  answers 400 `InvalidAuditFilter`).
+  answers 400 `InvalidAuditFilter`). `outcome` accepts a comma-separated list of outcomes. `from` and `to` are
+  inclusive bounds on the request start time. These filters apply before pagination or export.
 - `GET /_sim/api/render-sources?refs=<id>[,<id>…]` resolves the `sourceRefId` of up to 100 render template steps to
   `{ sourceDir, items: [{ id, path, file, line, column, kind, name, recordId, field, languageId }], missing }`; `line`
   and `column` are `null` when the file no longer holds the loaded text; unresolved ids are listed in `missing`. Without

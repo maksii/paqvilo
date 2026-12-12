@@ -4,6 +4,8 @@ import { validateLivePath } from './live.mjs';
 import { officeFontPath } from './asset-cache.mjs';
 import { captureRichTextConfiguration, findRichTextResource } from './richtext-config.mjs';
 import { formMetadataApplies, portalField } from './portal-field.mjs';
+import { isRichTextFrameResource } from './managed-controls.mjs';
+import { managedRichTextPreviewPath } from './managed-preview-resource.mjs';
 
 const base = '/webresources/msdyn_/RichTextEditorControl/',
   editor = base + 'libs/ckeditor_latest/';
@@ -38,6 +40,48 @@ const list = (value) =>
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
+const colorDialogAssets = ['plugins/colordialog/dialogs/colordialog.js', 'plugins/colordialog/dialogs/colordialog.css'];
+const toolbarDialogs = new Map([
+  ['bgcolor', colorDialogAssets],
+  [
+    'image',
+    [
+      'plugins/superimage/dialogs/superimage.js',
+      'plugins/superimage/icons/lock.png',
+      'plugins/superimage/icons/reset.png',
+    ],
+  ],
+  ['link', ['plugins/link/dialogs/link.js']],
+  ['specialchar', ['plugins/specialchar/dialogs/specialchar.js', 'plugins/specialchar/dialogs/lang/en.js']],
+  ['table', ['plugins/table/dialogs/table.js']],
+  ['textcolor', colorDialogAssets],
+]);
+
+/** Native CKEditor registers these dialog assets lazily, after the toolbar is visible. */
+function configuredToolbarDialogAssets(configurations) {
+  const paths = new Set();
+  for (const configuration of configurations) {
+    const toolbar =
+      typeof configuration.toolbar === 'string'
+        ? configuration[`toolbar_${configuration.toolbar}`]
+        : configuration.toolbar;
+    if (!Array.isArray(toolbar)) continue;
+    const commands = toolbar
+      .flatMap((group) => (Array.isArray(group) ? group : (group?.items ?? [])))
+      .map((command) => String(command).toLowerCase());
+    const dialogs = commands.flatMap((command) => toolbarDialogs.get(command) ?? []);
+    if (!dialogs.length) continue;
+    const skin = configuration.skin ?? 'superowa';
+    if (/^[\w-]+$/.test(skin)) paths.add(editor + `skins/${skin}/dialog.css`);
+    if (skin === 'superowa' && commands.includes('image')) {
+      paths.add(editor + 'skins/superowa/images/lock.png');
+      paths.add(editor + 'skins/superowa/images/refresh.png');
+    }
+    for (const path of dialogs) paths.add(editor + path);
+  }
+  return paths;
+}
+
 const safeResource = (path) => {
   validateLivePath(path);
   const url = new URL(path, 'https://local.invalid');
@@ -93,8 +137,10 @@ function processObservedResourceEntry(entry, origin, resources, scripts, stylesh
     const path = localResource(name, origin);
     if (path) {
       resources.push(path);
-      if (entry.type === 'script' || /\.js(?:\?|$)/.test(path)) scripts.push(path);
-      if (entry.type === 'link' || /\.css(?:\?|$)/.test(path)) stylesheets.push(path);
+      if (!isRichTextFrameResource(path)) {
+        if (entry.type === 'script' || /\.js(?:\?|$)/.test(path)) scripts.push(path);
+        if (entry.type === 'link' || /\.css(?:\?|$)/.test(path)) stylesheets.push(path);
+      }
     }
   } catch {
     /* Unsupported optional resources remain outside the local asset inventory. */
@@ -111,13 +157,41 @@ function processObservedResources(names, origin, resources, scripts, stylesheets
   for (const entry of names) processObservedResourceEntry(entry, origin, resources, scripts, stylesheets, fonts);
 }
 
-/** Read resource names only from existing same-origin pages; never navigate or read controls. */
+// Include completed same-origin editor frames. A blank editor wrapper does not
+// establish which resources the platform needs to render its toolbar.
+function observeEditorResources() {
+  const timing = (view) =>
+    view.performance
+      .getEntriesByType('resource')
+      .slice(-2000)
+      .map((entry) => ({ name: entry.name, type: entry.initiatorType }));
+  const resources = timing(globalThis);
+  let mountedNativeEditors = 0;
+  for (const frame of [...document.querySelectorAll('iframe.fullPageContentEditorFrame')].slice(0, 20)) {
+    if (!frame.getClientRects().length || getComputedStyle(frame).visibility === 'hidden') continue;
+    const chrome = frame.contentDocument;
+    const editor = chrome?.querySelector('iframe.cke_wysiwyg_frame')?.contentDocument;
+    const toolbar = chrome?.querySelector('.cke_top');
+    if (
+      !editor?.body?.matches('.cke_editable') ||
+      !toolbar?.getClientRects().length ||
+      !toolbar.querySelector('.cke_button, [role="button"], button')
+    )
+      continue;
+    mountedNativeEditors++;
+    resources.push(...timing(chrome.defaultView), ...timing(editor.defaultView));
+  }
+  return { origin: location.origin, resources, mountedNativeEditors };
+}
+
+/** Read static resource names and mount evidence from existing same-origin pages; no record data. */
 export async function observeManagedResources(live) {
   const resources = [],
     scripts = [],
     stylesheets = [],
     fonts = [],
     diagnostics = [];
+  let mountedNativeEditors = 0;
   const pages = (live.context?.pages?.() ?? []).filter((page) => sameOriginPage(page, live.origin));
   if (pages.length > 20)
     diagnostics.push(
@@ -129,12 +203,15 @@ export async function observeManagedResources(live) {
   for (const page of pages.slice(-20)) {
     try {
       if (new URL(page.url()).origin !== new URL(live.origin).origin) continue;
-      const names = await page.evaluate(() =>
-        performance
-          .getEntriesByType('resource')
-          .slice(-2000)
-          .map((entry) => ({ name: entry.name, type: entry.initiatorType })),
-      );
+      const observed = await page.evaluate(observeEditorResources);
+      const names = Array.isArray(observed) ? observed : observed.resources;
+      if (!Array.isArray(names)) throw new Error('Resource timing observations must be an array.');
+      if (
+        observed.origin === live.origin &&
+        Number.isInteger(observed.mountedNativeEditors) &&
+        observed.mountedNativeEditors > 0
+      )
+        mountedNativeEditors += observed.mountedNativeEditors;
       processObservedResources(names, live.origin, resources, scripts, stylesheets, fonts);
     } catch {
       diagnostics.push(
@@ -157,6 +234,7 @@ export async function observeManagedResources(live) {
     scripts: [...new Set(scripts)].slice(0, 200),
     stylesheets: [...new Set(stylesheets)].slice(0, 200),
     fonts: [...new Set(fonts)].slice(0, 200),
+    mountedNativeEditors,
     diagnostics,
   };
 }
@@ -288,7 +366,7 @@ export function extractManagedRichTextControls(html) {
   visitManagedNode(parse(String(html ?? '')), context);
   const { manifests, scripts, stylesheets, diagnostics } = context;
   // Native vendor GUID tags defer execution; framework bundles export React first.
-  const ordered = orderedScripts(scripts);
+  const ordered = orderedScripts(scripts.filter((path) => !isRichTextFrameResource(path)));
   return {
     managedControls: Object.fromEntries(
       [...manifests].map(([name, manifest]) => [
@@ -303,7 +381,7 @@ export function extractManagedRichTextControls(html) {
           ]),
           stylesheets: [
             ...new Set([
-              ...stylesheets,
+              ...stylesheets.filter((path) => !isRichTextFrameResource(path)),
               ...manifest.Resources.filter((resource) => resource.Type === 1 && guid.test(resource.Path)).map(
                 (resource) => '/_pcfwebresource/' + resource.Path,
               ),
@@ -312,6 +390,7 @@ export function extractManagedRichTextControls(html) {
         },
       ]),
     ),
+    frameResources: [...scripts, ...stylesheets].filter(isRichTextFrameResource),
     diagnostics,
   };
 }
@@ -347,6 +426,7 @@ export function extractManagedRichTextControls(html) {
       diagnostics,
       nativeAssetFailures: [],
       assetFallbacks: [],
+      nativeMissingCrmIconFont: false,
       managedControls: {},
     };
   if (discovery.truncated)
@@ -412,13 +492,23 @@ export function extractManagedRichTextControls(html) {
     }
   }
   const observed = await observeManagedResources(live);
+  const observedNativeEditor = observed.mountedNativeEditors > 0;
   diagnostics.push(...observed.diagnostics);
   const extracted = extractManagedRichTextControls(html);
   diagnostics.push(...extracted.diagnostics);
   result.managedControls = { ...managedControls, ...extracted.managedControls };
+  const frameResources = [...extracted.frameResources, ...observed.resources.filter(isRichTextFrameResource)];
   for (const definition of Object.values(result.managedControls)) {
-    definition.scripts = orderedScripts([...(definition.scripts ?? []), ...observed.scripts]);
-    definition.stylesheets = [...new Set([...(definition.stylesheets ?? []), ...observed.stylesheets])];
+    const scripts = definition.scripts ?? [],
+      stylesheets = definition.stylesheets ?? [];
+    frameResources.push(...[...scripts, ...stylesheets].filter(isRichTextFrameResource));
+    definition.scripts = orderedScripts([
+      ...scripts.filter((path) => !isRichTextFrameResource(path)),
+      ...observed.scripts,
+    ]);
+    definition.stylesheets = [
+      ...new Set([...stylesheets.filter((path) => !isRichTextFrameResource(path)), ...observed.stylesheets]),
+    ];
   }
   const seen = new Set(),
     bodies = new Map();
@@ -571,7 +661,7 @@ export function extractManagedRichTextControls(html) {
     'plugins/copilotrefinement/styles/copilotrefinement.css',
   ])
     paths.push(editor + path);
-  paths.push(...observedResources);
+  paths.push(...configuredToolbarDialogAssets(configurations), ...observedResources, ...frameResources);
   for (const definition of Object.values(result.managedControls)) {
     paths.push(...(definition.scripts ?? []), ...(definition.stylesheets ?? []));
     for (const resource of definition.manifest?.Resources ?? [])
@@ -579,6 +669,13 @@ export function extractManagedRichTextControls(html) {
         paths.push('/_pcfwebresource/' + resource.Path);
   }
   await capture(paths);
+  const previewReference = managedRichTextPreviewPath.slice(base.length - 1);
+  if (
+    Object.values(result.managedControls).some((definition) =>
+      (definition.scripts ?? []).some((script) => bodies.get(script)?.includes(previewReference)),
+    )
+  )
+    await capture([managedRichTextPreviewPath]);
   // The native editor skin and Type1 PCF styles reference this same-origin font.
   // Capture it only when an actual captured stylesheet declares the dependency.
   const stylePaths = [
@@ -606,26 +703,38 @@ export function extractManagedRichTextControls(html) {
         );
         if (observedMissing.length) {
           result.nativeAssetFailures.push(...observedMissing);
-          const fallback = await cache.capturePublicAlias(
-            {
-              sourcePath: '/resource/powerappsportal/fonts/CRMMDL2.woff',
-              targetPath: crmIconFont,
-              requiredCodepoints: codepoints,
-            },
-            { portalOrigin: live.origin },
-          );
-          captured.push(...fallback.captured);
-          failures.push(...native.failures.filter((item) => !observedMissing.includes(item)), ...fallback.failures);
-          const alias = fallback.captured.find((item) => item.path === crmIconFont && item.fallback);
-          if (alias) {
-            result.assetFallbacks.push(alias.fallback);
+          if (observedNativeEditor) {
+            result.nativeMissingCrmIconFont = true;
             diagnostics.push(
               error(
-                'RICHTEXT_NATIVE_FONT_FALLBACK',
-                'The native CRM font returned HTTP 404. A named Microsoft public CDN font with verified CSS glyph coverage is cached for local use; this fallback does not establish native font byte or visual parity.',
+                'RICHTEXT_NATIVE_FONT_OBSERVED_MISSING',
+                'A settled native editor rendered despite the CRM icon font returning HTTP 404. Keep that native response in the local editor.',
                 crmIconFont,
               ),
             );
+            failures.push(...native.failures.filter((item) => !observedMissing.includes(item)));
+          } else {
+            const fallback = await cache.capturePublicAlias(
+              {
+                sourcePath: '/resource/powerappsportal/fonts/CRMMDL2.woff',
+                targetPath: crmIconFont,
+                requiredCodepoints: codepoints,
+              },
+              { portalOrigin: live.origin },
+            );
+            captured.push(...fallback.captured);
+            failures.push(...native.failures.filter((item) => !observedMissing.includes(item)), ...fallback.failures);
+            const alias = fallback.captured.find((item) => item.path === crmIconFont && item.fallback);
+            if (alias) {
+              result.assetFallbacks.push(alias.fallback);
+              diagnostics.push(
+                error(
+                  'RICHTEXT_NATIVE_FONT_FALLBACK',
+                  'The native CRM font returned HTTP 404. A named Microsoft public CDN font with verified CSS glyph coverage is cached for local use; this fallback does not establish native font byte or visual parity.',
+                  crmIconFont,
+                ),
+              );
+            }
           }
         } else failures.push(...native.failures);
       }
@@ -681,7 +790,7 @@ export function extractManagedRichTextControls(html) {
     } catch (cause) {
       failures.push(error('RICHTEXT_FONT_CAPTURE_FAILED', cause.message));
     }
-  } else if (Object.keys(result.managedControls).length)
+  } else if (!observedNativeEditor && Object.keys(result.managedControls).length)
     diagnostics.push(
       error(
         'RICHTEXT_OFFICE_FONTS_UNOBSERVED',
@@ -701,6 +810,10 @@ export function extractManagedRichTextControls(html) {
     ...(cache.manifest?.().assets ?? []).filter((asset) => asset.origin === live.origin),
   ].map((asset) => asset.path);
   const definitions = Object.values(result.managedControls);
+  const officeFontsRequired =
+    !observedNativeEditor || observed.fonts.some((font) => officeFontPath(font).includes('/assets/fonts/'));
+  const officeIconsRequired =
+    !observedNativeEditor || observed.fonts.some((font) => officeFontPath(font).includes('/assets/icons/'));
   result.nativeReady =
     result.assetsComplete &&
     (bundledLanguages.size > 0 || available.includes(editor + 'lang/editor-language-resources.js')) &&
@@ -730,13 +843,13 @@ export function extractManagedRichTextControls(html) {
         available.some((path) => path.startsWith(fabric.fontBaseUrl + '/fonts/'));
       const icons =
         typeof fabric.iconBaseUrl === 'string' && available.some((path) => path.startsWith(fabric.iconBaseUrl));
-      return frameworks && vendors && fonts && icons;
+      return frameworks && vendors && (fonts || !officeFontsRequired) && (icons || !officeIconsRequired);
     });
   if (!result.nativeReady)
     diagnostics.push(
       error(
         'RICHTEXT_NATIVE_NOT_READY',
-        'Native rich text requires the observed static manifest, captured telemetry/framework/vendor resources, and captured font/icon bases. Asset capture alone does not establish native readiness.',
+        'Native rich text requires the observed static manifest, captured telemetry/framework/vendor resources, and any font/icon bases required by the observed editor. Asset capture alone does not establish native readiness.',
       ),
     );
   result.complete = result.nativeReady && !discovery.truncated;

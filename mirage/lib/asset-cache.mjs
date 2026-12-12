@@ -5,6 +5,11 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { validateLivePath } from './live.mjs';
+import {
+  isManagedRichTextPreviewDocument,
+  managedRichTextPreviewMaxBytes,
+  managedRichTextPreviewPath,
+} from './managed-preview-resource.mjs';
 
 const fail = (message, status = 400, code = 'ASSET_CAPTURE') => Object.assign(new Error(message), { status, code });
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -86,7 +91,9 @@ export function officeFontPath(value) {
     throw fail('Office capture is confined to versioned public Fluent UI font files.');
   return officeFontPrefix + url.hostname + url.pathname;
 }
+const managedPreviewExtension = '.managed-preview';
 const types = {
+  [managedPreviewExtension]: ['text/html'],
   '.pcf': ['text/css', 'application/javascript', 'text/javascript', 'application/x-javascript'],
   '.js': [
     'application/javascript',
@@ -175,10 +182,15 @@ function assetPath(value) {
   // A CSS url(%22images%2Ficon.png%22) requests the literal quoted pathname.
   // Validate its static type without rewriting the URL the browser would request.
   let ext;
-  if (isAspNetResourcePath(value) || isResourceManagerPath(parsed.pathname)) ext = '.js';
+  if (value === managedRichTextPreviewPath) ext = managedPreviewExtension;
+  else if (isAspNetResourcePath(value) || isResourceManagerPath(parsed.pathname)) ext = '.js';
   else if (isPcfWebResourcePath(parsed.pathname)) ext = '.pcf';
   else ext = path.posix.extname(parsed.pathname.replace(/(?:%22|%27)$/i, '')).toLowerCase();
-  if (!types[ext] || (ext === '.pcf' && !isPcfWebResourcePath(parsed.pathname)))
+  if (
+    !types[ext] ||
+    (ext === '.pcf' && !isPcfWebResourcePath(parsed.pathname)) ||
+    (ext === managedPreviewExtension && value !== managedRichTextPreviewPath)
+  )
     throw fail(
       'Only static script, style, font, image, source-map and known platform ResourceManager asset paths may be captured.',
     );
@@ -226,6 +238,11 @@ function verifyAsset(bytes, type, extension, { observedEmpty = false } = {}) {
   const contentType = mediaType(type);
   if (!types[extension]?.includes(contentType))
     throw fail('Asset content type does not match its static resource extension.', 502, 'ASSET_CONTENT_TYPE');
+  if (extension === managedPreviewExtension) {
+    if (!isManagedRichTextPreviewDocument(bytes) || credentialValue.test(bytes.toString('utf8')))
+      throw fail('The response is not the static managed editor preview document.', 502, 'ASSET_MANAGED_PREVIEW');
+    return contentType;
+  }
   const prefix = bytes
     .subarray(0, 1024)
     .toString('utf8')
@@ -383,11 +400,13 @@ function crmFontMetadata(bytes, requiredCodepoints) {
 }
 
 function supportedAssetPath(parsed) {
+  const extension = path.posix.extname(parsed.pathname).toLowerCase();
   return (
+    (parsed.pathname === managedRichTextPreviewPath && !parsed.search) ||
     isResourceManagerPath(parsed.pathname) ||
     isPcfWebResourcePath(parsed.pathname) ||
     /\.axd$/i.test(parsed.pathname) ||
-    Boolean(types[path.posix.extname(parsed.pathname).toLowerCase()])
+    (extension !== managedPreviewExtension && Boolean(types[extension]))
   );
 }
 
@@ -464,6 +483,13 @@ function manifestEntry(item) {
   )
     throw fail('Invalid static asset cache metadata.', 500);
   const finalPath = assetPath(item.finalPath ?? item.path).key;
+  if (
+    checked.extension === managedPreviewExtension &&
+    (finalPath !== checked.key ||
+      item.bytes > managedRichTextPreviewMaxBytes ||
+      (item.sourceOrigin && item.sourceOrigin !== origin))
+  )
+    throw fail('Invalid managed editor preview provenance.', 500, 'ASSET_MANAGED_PREVIEW');
   const fallback = assetFallback(item);
   const aspNetObservation = isAspNetResourcePath(item.path) ? checkedAspNetObservation(item.aspNetObservation) : null;
   if (aspNetObservation && (finalPath !== checked.key || (item.sourceOrigin && item.sourceOrigin !== origin)))
@@ -630,6 +656,13 @@ export class AssetCache {
       for (const value of new Set(paths)) {
         try {
           const requested = assetPath(value);
+          const managedPreview = requested.extension === managedPreviewExtension;
+          if (managedPreview && bridge.sourceOrigin && bridge.sourceOrigin !== origin)
+            throw fail(
+              'The managed editor preview must come from the observed portal origin.',
+              400,
+              'ASSET_MANAGED_PREVIEW',
+            );
           const aspNet = isAspNetResourcePath(value);
           const aspNetObservation = aspNet ? checkedAspNetObservation(observedAspNetScripts) : null;
           if (
@@ -649,6 +682,8 @@ export class AssetCache {
             if (bridge.origin !== origin) throw fail('Portal origin changed during capture.');
             response = await bridge.request(target, { method: 'GET' });
             if (response.status >= 300 && response.status < 400) {
+              if (managedPreview)
+                throw fail('The managed editor preview cannot be captured through a redirect.', 502, 'ASSET_REDIRECT');
               if (++redirects > 5) throw fail('Static asset redirect limit exceeded.', 502, 'ASSET_REDIRECT');
               const location = response.headers?.location;
               if (!location) throw fail('Static asset redirect has no location.', 502, 'ASSET_REDIRECT');
@@ -951,7 +986,8 @@ export class AssetCache {
     return {
       status: 200,
       headers: {
-        'content-type': entry.contentType,
+        'content-type':
+          requested.extension === managedPreviewExtension ? 'text/html; charset=utf-8' : entry.contentType,
         'cache-control': 'no-cache',
         'x-sim-asset-sha256': entry.sha256,
         ...(entry.fallback

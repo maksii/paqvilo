@@ -191,11 +191,24 @@ const TAB_IDS = new Set(TABS.map(([id]) => id));
 const TRACE_KEYS = ['range', ...BAR, ...MORE];
 const APPLIES = {
   activities: ['range', ...FILTERS],
-  log: ['range', 'q', 'type'],
-  findings: ['range', 'q'],
+  log: ['range', 'q', 'type', 'from', 'to'],
+  findings: ['range', 'q', 'from', 'to'],
   pages: ['q'],
   stats: TRACE_KEYS,
 };
+const AUDIT_FILTERS = [
+  'range',
+  'result',
+  'who',
+  'table',
+  'q',
+  'hasErrors',
+  'from',
+  'to',
+  'session',
+  'auditId',
+  ...AUDIT_ONLY,
+];
 const DETAIL_TABS = Object.freeze([
   ['steps', 'Steps'],
   ['log', 'Log & findings'],
@@ -239,9 +252,8 @@ const LIMITS = Object.freeze([
 const MAX_INDENT = 12;
 /** Live reloads at most once per this many milliseconds (trailing). */
 export const LIVE_INTERVAL_MS = 1000;
-/** Log lines a page keeps (history plus Live); the oldest beyond it leave the page, not the server. */
-const LOG_KEEP = 1000;
-const LOG_HISTORY = 500;
+/** Log lines per fetch and at most this many event frames between history refreshes. */
+const LOG_WINDOW = 500;
 const chooseLazy = (condition, whenTrue, whenFalse) => {
   if (condition) return whenTrue();
   return whenFalse();
@@ -300,15 +312,18 @@ const stateOf = (ctx) => {
   d.sort ??= defaultSort();
   d.type ??= '';
   d.picked ??= [];
+  d.compare ??= null;
   d.spanSearch ??= '';
   d.exportFormat ??= 'bundle';
   d.generations ??= {};
   d.keys ??= {};
   d.forced ??= new Set();
   d.queued ??= new Set();
+  d.pending ??= new Map();
   d.liveParts ??= new Set();
   d.linked ??= {};
   d.lines ??= new Map();
+  d.logHistory ??= [];
   return d;
 };
 const short = (id) => String(id ?? '').slice(0, 8);
@@ -323,10 +338,13 @@ const failureOf = (error) => {
   };
 };
 /** The list or stats answer that refused a filter (400 Invalid…Filter), or null. */
-const refusedFilter = (d) =>
-  [d.list, d.stats, d.logs].find(
-    (part) => part?.error && part.status === 400 && /Filter$/.test(part.code ?? ''), // NOSONAR: endsWith differs for a trailing line terminator
-  ) ?? null;
+function refusedFilter(ctx, d) {
+  const part = { activities: 'list', stats: 'stats', log: 'logs' }[tabOf(ctx, d)];
+  const answer = d[part];
+  return d.keys[part] === wanted(ctx, d).get(part) && answer?.status === 400 && answer.code?.endsWith('Filter')
+    ? answer
+    : null;
+}
 /** A duration in ms, s, m s or h m. */
 export const duration = (ms) => {
   if (ms === null || ms === undefined) return 'running';
@@ -478,7 +496,7 @@ export function traceQuery(d, now = Date.now()) {
   return query;
 }
 /** The request-audit query of the current state (the audit-backed list): audit keys and the bar keys it knows. */
-export function auditQuery(d) {
+export function auditQuery(d, now = Date.now()) {
   const f = d.filters ?? {};
   const query = new URLSearchParams();
   const set = (name, value) => value && query.set(name, value);
@@ -494,9 +512,15 @@ export function auditQuery(d) {
   set('sessionKey', f.session || (visitor ? `visitor:${visitor}` : ''));
   set('correlationId', f.auditId);
   const results = resultList(f.result);
-  if (results.length === 1) set('outcome', RESULT_OUTCOME[results[0]] ?? results[0]);
-  // ponytail: the audit route takes one outcome, so denied entries are left out; widen the route when tracing-off lists need them
-  else if (!results.length && f.hasErrors === 'true') set('outcome', 'error');
+  if (f.hasErrors === 'true' || f.hasErrors === 'false') {
+    const failedResults = f.hasErrors === 'true';
+    const selected = results.length ? results : RESULTS;
+    const matching = selected.filter((result) => (result === 'error' || result === 'denied') === failedResults);
+    set('outcome', matching.map((result) => RESULT_OUTCOME[result] ?? result).join(',') || 'cancelled');
+  } else set('outcome', results.map((result) => RESULT_OUTCOME[result] ?? result).join(','));
+  set('from', f.from ?? '');
+  set('to', f.to ?? '');
+  if (RANGES[d.range] && !query.has('from')) query.set('from', new Date(now - RANGES[d.range]).toISOString());
   return query;
 }
 /** The same trace filters over the equal-length window just before the current one; null without a start time. */
@@ -583,6 +607,19 @@ const compareOf = (value) => {
     .filter(Boolean);
   return ids.length === 2 && ids[0] !== ids[1] ? ids : null;
 };
+function selectComparison(ctx, d, pair, refresh = false) {
+  if (!refresh && pair?.join(',') === d.compare?.join(',')) return;
+  // Back and Close release the same reads and trees. Forward must read the current state of both activities.
+  d.pending.get('compare')?.controller.abort();
+  d.pending.delete('compare');
+  d.forced.delete('compare');
+  d.liveParts.delete('compare');
+  delete d.keys.compare;
+  d.compared = null;
+  d.compare = pair;
+  for (const key of ['activity-compare', 'activity-compare-tree-a', 'activity-compare-tree-b'])
+    Object.assign(ctx.pager(key), { page: 1, search: '' });
+}
 /** Filters from an address: current keys first, older keys (`entity`, `search`, `sessionKey`, actor and visitor) after. */
 function filtersOf(params) {
   const filters = Object.fromEntries(FILTERS.map((name) => [name, params.get(name)?.trim() ?? '']));
@@ -642,7 +679,7 @@ const auditMode = (ctx, d) => auditServed(ctx) && (tracingOff(d) || AUDIT_ONLY.s
 
 // ---- Loading: each part is fetched when the key of what it shows changed, or when forced (Refresh, Live).
 const listKey = (ctx, d) =>
-  `${auditMode(ctx, d) ? 'audit' : 'trace'}|${new URLSearchParams(Object.entries(d.filters))}|${d.range}|${d.sort.by}|${d.sort.order}|${d.reads ? 1 : 0}`;
+  `${auditMode(ctx, d) ? 'audit' : 'trace'}|${new URLSearchParams(Object.entries(d.filters))}|${d.range}|${d.sort.by}|${d.sort.order}`;
 /** The parts the current state shows, each with the key its answer must match. */
 function wanted(ctx, d) {
   const parts = new Map([['settings', 'settings']]);
@@ -653,39 +690,95 @@ function wanted(ctx, d) {
     parts.set('stats', `${traceQuery(d, 0)}|${d.range}`);
     parts.set('previous', `${traceQuery(d, 0)}|${d.range}`);
   }
-  if (tab === 'log') parts.set('logs', `logs|${d.type}`);
-  if (served(ctx, '/diagnostics')) parts.set('findings', 'findings');
+  if (tab === 'log') parts.set('logs', `${d.type}|${d.logHistory.at(-1) ?? ''}`);
+  if (
+    (tab === 'findings' || (tab === 'activities' && d.list?.total === 0 && !filtered(d))) &&
+    served(ctx, '/diagnostics')
+  )
+    parts.set('findings', 'findings');
   if (tab === 'pages') parts.set('pages', 'pages');
   addTraceParts(ctx, d, parts);
   if (d.compare) parts.set('compare', d.compare.join(','));
-  if (d.sourcesFor && d.pages?.byRoute) parts.set('pageSources', d.sourcesFor);
+  if (tab === 'pages' && d.sourcesFor && d.pages?.byRoute && !refreshing(d, 'pages')) {
+    const last = d.pages.byRoute[d.sourcesFor];
+    parts.set(
+      'pageSources',
+      JSON.stringify([
+        d.sourcesFor,
+        last?.traceId,
+        last?.latestSequence,
+        last?.spanCount,
+        last?.ended,
+        d.sourceVersion,
+      ]),
+    );
+  }
   return parts;
+}
+// A second render can arrive between starting the parent read and receiving its answer.
+function refreshing(d, part) {
+  return d.forced.has(part) || d.pending.has(part);
 }
 function addTraceParts(ctx, d, parts) {
   if (!d.traceId) return;
   parts.set('tree', d.traceId);
   if (d.detail === 'log') parts.set('detailLog', d.traceId);
   if (d.detail === 'request' && auditServed(ctx)) parts.set('request', d.traceId);
-  if (d.detail === 'rendered' && served(ctx, '/render-sources') && d.tree?.trace?.traceId === d.traceId)
-    parts.set('sources', d.traceId);
+  // Refresh and Live may add spans to the same trace. Resolve the new tree once it arrives.
+  if (
+    d.detail === 'rendered' &&
+    served(ctx, '/render-sources') &&
+    d.tree?.trace?.traceId === d.traceId &&
+    !refreshing(d, 'tree')
+  )
+    parts.set('sources', `${d.generations.tree}|${d.sourceVersion}`);
 }
 async function reload(ctx, parts = []) {
   const d = stateOf(ctx);
   for (const part of parts) d.forced.add(part);
   d.queued.add('*');
+  cancelObsolete(d, wanted(ctx, d));
   if (d.reloading) return d.reloading;
   d.reloading = (async () => {
     while (d.queued.size) {
       d.queued.clear();
       await view.load(ctx);
-      ctx.render?.();
+      if (viewActive(ctx)) ctx.render?.();
     }
   })().finally(() => {
     d.reloading = null;
   });
   return d.reloading;
 }
-const get = (ctx, path) => ctx.request(path).catch(failureOf);
+const viewActive = (ctx) => (ctx.view?.() ?? ID) === ID;
+
+/** Stop reads whose result would be discarded. In particular, a slow tab must not hold up the one selected next. */
+function cancelObsolete(d, parts) {
+  for (const [part, job] of d.pending) {
+    if (job.key === parts.get(part)) continue;
+    job.controller.abort();
+    d.pending.delete(part);
+  }
+}
+
+function loadPart(ctx, d, part, key, now) {
+  const existing = d.pending.get(part);
+  if (existing) return existing.done;
+  d.forced.delete(part);
+  const stamp = (d.generations[part] = (d.generations[part] ?? 0) + 1);
+  const controller = new AbortController();
+  const done = FETCHERS[part](ctx, d, now, controller.signal)
+    .then((value) => {
+      if (!controller.signal.aborted && viewActive(ctx)) keepLoadAnswer(ctx, d, part, key, stamp, value);
+    })
+    .finally(() => {
+      if (d.pending.get(part)?.controller === controller) d.pending.delete(part);
+    });
+  d.pending.set(part, { key, controller, done });
+  return done;
+}
+
+const get = (ctx, path, signal) => ctx.request(path, { signal }).catch(failureOf);
 /** One page of the audit for `traceId` (ids as a comma list); page 1 is the first request, later pages name theirs. */
 const auditPage = (traceId, page) =>
   new URLSearchParams({ traceId, pageSize: '100', ...(page > 1 ? { page: String(page) } : {}) });
@@ -697,14 +790,14 @@ const AUDIT_PAGE_LIMIT = 20;
  * AUDIT_PAGE_LIMIT, or a read that `current` reports superseded keeps the entries of the pages before it, with complete
  * false.
  */
-async function auditEntries(ctx, traceId, current = () => true) {
-  const first = await get(ctx, `/audit?${auditPage(traceId, 1)}`);
+async function auditEntries(ctx, traceId, current = () => true, signal) {
+  const first = await get(ctx, `/audit?${auditPage(traceId, 1)}`, signal);
   if (first.error) return first;
   const entries = [...(first.items ?? [])];
   const pageCount = first.pageCount ?? 1;
   for (let page = 2; page <= Math.min(pageCount, AUDIT_PAGE_LIMIT); page++) {
     if (!current()) return { ...first, items: entries, complete: false };
-    const answer = await get(ctx, `/audit?${auditPage(traceId, page)}`);
+    const answer = await get(ctx, `/audit?${auditPage(traceId, page)}`, signal);
     if (answer.error) return { ...first, items: entries, complete: false };
     entries.push(...(answer.items ?? []));
   }
@@ -720,9 +813,9 @@ function loadCurrent(ctx, d, part) {
   return () => d.generations[part] === stamp && wanted(ctx, d).get(part) === key && (ctx.view?.() ?? ID) === ID;
 }
 /** The audit entries of the listed traces, grouped by trace id: { byTrace, complete }, or null when no page was read. */
-async function auditOf(ctx, items, current) {
+async function auditOf(ctx, items, current, signal) {
   if (!items.length || !auditServed(ctx)) return null;
-  const answer = await auditEntries(ctx, items.map((item) => item.traceId).join(','), current);
+  const answer = await auditEntries(ctx, items.map((item) => item.traceId).join(','), current, signal);
   if (answer.error) return null;
   const byTrace = {};
   for (const entry of answer.items) {
@@ -732,22 +825,20 @@ async function auditOf(ctx, items, current) {
   for (const group of Object.values(byTrace)) group.sort((a, b) => a.sequence - b.sequence);
   return { byTrace, complete: answer.complete };
 }
-async function fetchList(ctx, d, now) {
+async function fetchList(ctx, d, now, signal) {
   const current = loadCurrent(ctx, d, 'list');
   const pager = ctx.pager('activity-list');
   const paging = { page: String(pager.page || 1), pageSize: String(pager.size || kit.PAGE_SIZES[0]) };
   if (auditMode(ctx, d)) {
-    const query = new URLSearchParams({ ...paging, ...Object.fromEntries(auditQuery(d)) });
-    const answer = await get(ctx, `/audit?${query}`);
-    return answer.error
-      ? { mode: 'audit', ...answer }
-      : { mode: 'audit', ...answer, items: auditRows(d, answer.items) };
+    const query = new URLSearchParams({ ...paging, ...Object.fromEntries(auditQuery(d, now)) });
+    const answer = await get(ctx, `/audit?${query}`, signal);
+    return { mode: 'audit', ...answer };
   }
   const query = sortQuery(d, traceQuery(d, now));
   for (const [name, value] of Object.entries(paging)) query.set(name, value);
-  const answer = await get(ctx, `/trace?${query}`);
+  const answer = await get(ctx, `/trace?${query}`, signal);
   if (answer.error || !Array.isArray(answer.items)) return { mode: 'trace', ...answer };
-  const audit = await auditOf(ctx, answer.items, current);
+  const audit = current() ? await auditOf(ctx, answer.items, current, signal) : null;
   return {
     mode: 'trace',
     ...answer,
@@ -756,81 +847,121 @@ async function fetchList(ctx, d, now) {
     auditComplete: audit?.complete ?? true,
   };
 }
-/** The audit page as rows: more than one result, or a time range, narrow the page the audit answered. */
-function auditRows(d, items = []) {
-  const results = resultList(d.filters.result);
-  const from = Date.parse(traceQuery(d).get('from') ?? '');
-  const to = Date.parse(d.filters.to ?? '');
-  // ponytail: the audit route filters one outcome and no time; other results and the range narrow this page only.
-  return items.filter(
-    (entry) =>
-      (results.length < 2 || results.includes(OUTCOME_RESULT[entry.outcome])) &&
-      (!Number.isFinite(from) || Date.parse(entry.startedAt) >= from) &&
-      (!Number.isFinite(to) || Date.parse(entry.startedAt) <= to),
-  );
-}
 /** The newest activity of each portal route (traces with a render step), for Pages & render. */
-async function fetchPages(ctx) {
-  const answer = await get(ctx, `/trace?${new URLSearchParams({ kind: 'render', pageSize: '200' })}`);
+async function fetchPages(ctx, signal) {
+  const answer = await get(ctx, '/trace?kind=render&pageSize=200', signal);
   if (answer.error) return answer;
   const byRoute = {};
   for (const item of answer.items ?? []) {
     const route = rootPath(item.root?.name);
     if (route && !byRoute[route]) byRoute[route] = item;
   }
-  return { byRoute };
+  return { byRoute, complete: (answer.pageCount ?? 1) <= 1 };
 }
-/** The render-template steps of a tree with a source reference, and their sources from /render-sources. */
-async function fetchSources(ctx, tree) {
-  const refs = [
-    ...new Set(
-      (tree?.spans ?? [])
-        .map((span) => span.attributes?.sourceRefId)
-        .filter((ref) => typeof ref === 'string' && ref)
-        .slice(0, 100),
-    ),
-  ];
-  if (!refs.length) return { items: [], missing: [] };
-  return get(ctx, `/render-sources?${new URLSearchParams({ refs: refs.join(',') })}`);
+// The view replaces d.keys on leave. Keep at most the two visible trees' references for this visit.
+const sourceLookups = new WeakMap();
+// Steps and other detail tabs need no source read, but switching traces must still end the old lookup.
+function clearTrace(d) {
+  delete sourceLookups.get(d.keys)?.sources;
+  d.tree = null;
+  d.children = null;
+  d.copied = null;
+  d.linked = {};
+  d.detailLog = d.request = d.sources = null;
+}
+function resetSources(d) {
+  sourceLookups.delete(d.keys);
+  d.sourceVersion = (d.sourceVersion ?? 0) + 1;
+}
+function sourceIndex(d, part, tree, refs) {
+  if (!sourceLookups.has(d.keys)) sourceLookups.set(d.keys, {});
+  const lookups = sourceLookups.get(d.keys);
+  const traceId = tree?.trace?.traceId;
+  const previous = lookups[part];
+  const index = traceId && previous?.traceId === traceId ? previous.index : new Map();
+  for (const id of index.keys()) if (!refs.has(id)) index.delete(id);
+  lookups[part] = { traceId, index };
+  return index;
+}
+/** /render-sources accepts at most 100 references. Read one batch at a time so moving away stops the rest. */
+const SOURCE_BATCH_SIZE = 100;
+async function fetchSources(ctx, d, part, tree, signal) {
+  if (signal.aborted) return { items: [], missing: [] };
+  const refs = new Set(
+    (tree?.spans ?? []).map((span) => span.attributes?.sourceRefId).filter((ref) => typeof ref === 'string' && ref),
+  );
+  const index = sourceIndex(d, part, tree, refs);
+  const pending = [...refs].filter((ref) => !index.has(ref));
+  let failure;
+  for (let start = 0; start < pending.length && !signal.aborted; start += SOURCE_BATCH_SIZE) {
+    const query = new URLSearchParams({ refs: pending.slice(start, start + SOURCE_BATCH_SIZE).join(',') });
+    const batch = await get(ctx, `/render-sources?${query}`, signal);
+    if (signal.aborted) break;
+    if (batch.error) {
+      failure = batch;
+      break;
+    }
+    // Record only confirmed answers. Live can interrupt a read between batches and resume with the next tree.
+    for (const item of batch.items ?? []) index.set(item.id, item);
+    for (const id of batch.missing ?? []) index.set(id, null);
+  }
+  return {
+    items: [...index.values()].filter(Boolean),
+    missing: [...refs].filter((ref) => index.get(ref) === null),
+    failure,
+    remaining: refs.size - index.size,
+  };
 }
 const FETCHERS = {
-  settings: (ctx) => get(ctx, '/trace/settings'),
-  list: (ctx, d, now) => fetchList(ctx, d, now),
-  stats: (ctx, d, now) => {
+  settings: (ctx, _d, _now, signal) => get(ctx, '/trace/settings', signal),
+  list: fetchList,
+  stats: (ctx, d, now, signal) => {
     const query = traceQuery(d, now);
-    return get(ctx, `/trace/stats${query.size ? '?' + query : ''}`);
+    return get(ctx, `/trace/stats${query.size ? '?' + query : ''}`, signal);
   },
-  previous: async (ctx, d, now) => {
+  previous: async (ctx, d, now, signal) => {
     const previous = previousWindow(d, now);
     return previous
-      ? { ...(await get(ctx, `/trace/stats?${previous.query}`)), length: previous.length }
+      ? { ...(await get(ctx, `/trace/stats?${previous.query}`, signal)), length: previous.length }
       : { none: true };
   },
-  logs: (ctx, d) =>
-    get(ctx, `/logs?${new URLSearchParams({ limit: String(LOG_HISTORY), ...(d.type ? { type: d.type } : {}) })}`),
-  findings: (ctx) => get(ctx, '/diagnostics'),
-  pages: (ctx) => fetchPages(ctx),
-  tree: (ctx, d) => get(ctx, `/trace/id/${encodeURIComponent(d.traceId)}`),
-  detailLog: async (ctx, d) => {
+  logs: (ctx, d, _now, signal) => {
+    const query = new URLSearchParams({ limit: String(LOG_WINDOW) });
+    if (d.type) query.set('type', d.type);
+    if (d.logHistory.length) query.set('before', d.logHistory.at(-1));
+    return get(ctx, `/logs?${query}`, signal);
+  },
+  findings: (ctx, _d, _now, signal) => get(ctx, '/diagnostics', signal),
+  pages: (ctx, _d, _now, signal) => fetchPages(ctx, signal),
+  tree: (ctx, d, _now, signal) => get(ctx, `/trace/id/${encodeURIComponent(d.traceId)}`, signal),
+  detailLog: async (ctx, d, _now, signal) => {
     const traceId = d.traceId;
     const [logs, findings] = await Promise.all([
-      logServed(ctx) ? get(ctx, `/logs?${new URLSearchParams({ traceId, limit: String(LOG_HISTORY) })}`) : null,
-      served(ctx, '/diagnostics') ? get(ctx, `/diagnostics?${new URLSearchParams({ traceId })}`) : null,
+      logServed(ctx) ? get(ctx, `/logs?${new URLSearchParams({ traceId, limit: String(LOG_WINDOW) })}`, signal) : null,
+      served(ctx, '/diagnostics') ? get(ctx, `/diagnostics?${new URLSearchParams({ traceId })}`, signal) : null,
     ]);
     return { logs, findings };
   },
-  request: (ctx, d) => auditEntries(ctx, d.traceId, loadCurrent(ctx, d, 'request')),
-  sources: (ctx, d) => fetchSources(ctx, d.tree),
-  compare: async (ctx, d) =>
+  request: (ctx, d, _now, signal) => auditEntries(ctx, d.traceId, loadCurrent(ctx, d, 'request'), signal),
+  sources: (ctx, d, _now, signal) => fetchSources(ctx, d, 'sources', d.tree, signal),
+  compare: async (ctx, d, _now, signal) =>
     Object.fromEntries(
-      await Promise.all(d.compare.map(async (id) => [id, await get(ctx, `/trace/id/${encodeURIComponent(id)}`)])),
+      await Promise.all(
+        d.compare.map(async (id) => [id, await get(ctx, `/trace/id/${encodeURIComponent(id)}`, signal)]),
+      ),
     ),
-  pageSources: async (ctx, d) => {
-    const item = d.pages?.byRoute?.[d.sourcesFor];
-    if (!item) return { route: d.sourcesFor, items: [], missing: [] };
-    const tree = await get(ctx, `/trace/id/${encodeURIComponent(item.traceId)}`);
-    if (tree.error) return { route: d.sourcesFor, ...tree };
-    return { route: d.sourcesFor, traceId: item.traceId, spans: tree.spans, ...(await fetchSources(ctx, tree)) };
+  pageSources: async (ctx, d, _now, signal) => {
+    const route = d.sourcesFor;
+    const item = d.pages?.byRoute?.[route];
+    if (!item) return { route, items: [], missing: [] };
+    const tree = await get(ctx, `/trace/id/${encodeURIComponent(item.traceId)}`, signal);
+    if (tree.error) return { route, ...tree };
+    return {
+      route,
+      traceId: item.traceId,
+      spans: tree.spans,
+      ...(await fetchSources(ctx, d, 'pageSources', tree, signal)),
+    };
   },
 };
 // Where each part's answer is kept in the view state.
@@ -839,14 +970,15 @@ const SLOTS = { compare: 'compared', pageSources: 'pageSourcesAnswer' };
 // ---- Live: the trace channel (ended activities; the open activity's steps) and the log channel.
 const streams = {};
 /** Queue `parts` for one trailing reload at most every LIVE_INTERVAL_MS. */
-function schedule(ctx, d, parts) {
+function schedule(ctx, d, parts, renderOnly = false) {
+  if (!parts.length && !renderOnly) return;
   for (const part of parts) d.liveParts.add(part);
   if (d.liveTimer) return;
   d.liveTimer = setTimeout(() => {
     d.liveTimer = null;
     const next = [...d.liveParts];
     d.liveParts.clear();
-    if (d.live) void reload(ctx, next);
+    if (d.live && viewActive(ctx)) void reload(ctx, next);
   }, LIVE_INTERVAL_MS);
 }
 const frameOf = (event) => {
@@ -865,10 +997,12 @@ function open(ctx, d, name, url, listen) {
   streams[name] = { url, stream };
   d.liveStatus = 'Connecting…';
   stream.addEventListener('open', () => {
+    if (!viewActive(ctx) || streams[name]?.stream !== stream) return;
     d.liveStatus = 'Streaming';
     ctx.render?.();
   });
   stream.addEventListener('error', () => {
+    if (!viewActive(ctx) || streams[name]?.stream !== stream) return;
     // An HTTP error answer (404 on a host without the stream) closes the stream for good; a dropped one reconnects.
     if (stream.readyState === globalThis.EventSource.CLOSED) return refused(ctx, d, name, url);
     d.liveStatus = 'Reconnecting…';
@@ -880,22 +1014,48 @@ function close(name) {
   streams[name]?.stream.close();
   delete streams[name];
 }
+function liveSummary(ctx, d) {
+  return { activities: ['list'], stats: ['stats', 'previous'], pages: ['pages'] }[tabOf(ctx, d)] ?? [];
+}
+const traceRunning = (trace) => trace?.status === 'running' || trace?.ended === false;
+// Trace streams send future events only. New work may have started and finished while disconnected.
+function catchUp(ctx, d) {
+  const parts = liveSummary(ctx, d);
+  if (d.compare?.some((id) => traceRunning(d.compared?.[id]?.trace))) parts.push('compare');
+  if (d.traceId && traceRunning(d.tree?.trace)) parts.push('tree', 'detailLog', 'request');
+  schedule(ctx, d, parts);
+}
+
 /** The streams the state needs: Live on, the trace channel served; the log channel on the Log stream tab. */
 function follow(ctx, d) {
-  if (!d.live || channelServed(ctx, 'trace') === false) {
+  if (!viewActive(ctx) || !d.live || channelServed(ctx, 'trace') === false) {
     for (const name of Object.keys(streams)) close(name);
     return;
   }
   const tab = tabOf(ctx, d);
-  open(ctx, d, 'trace', '/__sim/events?channels=trace&events=trace-end', (stream) =>
+  open(ctx, d, 'trace', '/__sim/events?channels=trace&events=trace-end', (stream) => {
+    // The Power Pages host includes the current revision on connect and on source reload.
+    const revision = (event) => {
+      if (streams.trace?.stream !== stream) return;
+      const before = d.sourceRevision;
+      d.sourceRevision = event.data;
+      if (before === event.data || (before === undefined && event.type === 'ready')) return;
+      resetSources(d);
+      // Pausing Live clears the event timer. An already invalidated lookup must still finish.
+      if (d.detail === 'rendered' || d.sourcesFor) void reload(ctx);
+    };
+    stream.addEventListener('ready', revision);
+    stream.addEventListener('reload', revision);
     stream.addEventListener('trace', (event) => {
       const frame = frameOf(event);
+      if (frame?.type === 'connected') return catchUp(ctx, d);
       if (frame?.type !== 'trace-end') return;
-      const parts = { activities: ['list'], stats: ['stats'], pages: ['pages'] }[tabOf(ctx, d)] ?? [];
-      if (frame.trace?.traceId && frame.trace.traceId === d.traceId) parts.push('tree');
+      const parts = liveSummary(ctx, d);
+      if (d.compare?.includes(frame.trace?.traceId)) parts.push('compare');
+      if (frame.trace?.traceId && frame.trace.traceId === d.traceId) parts.push('tree', 'detailLog', 'request');
       schedule(ctx, d, parts);
-    }),
-  );
+    });
+  });
   if (d.traceId && d.tree?.trace?.status === 'running')
     open(
       ctx,
@@ -911,14 +1071,23 @@ function follow(ctx, d) {
   else close('steps');
   // With tracing off no activity ends, so the list (the request audit then) follows the log channel's request lines.
   const auditLive = tab === 'activities' && auditMode(ctx, d);
-  if ((tab === 'log' || auditLive) && logServed(ctx))
+  if ((tab === 'log' || tab === 'findings' || auditLive) && logServed(ctx))
     open(ctx, d, 'log', '/__sim/events?channels=logs', (stream) =>
       stream.addEventListener('log', (event) => {
         const line = frameOf(event);
-        if (!line || line.type === 'connected' || !Number.isFinite(line.sequence)) return;
-        keepLines(d, [line]);
+        if (!line || !Number.isFinite(line.sequence)) return;
+        if (line.type === 'connected') {
+          if (tabOf(ctx, d) === 'log' && !d.logHistory.length && line.sequence > (d.logs?.latestSequence ?? 0))
+            schedule(ctx, d, ['logs']);
+          return;
+        }
+        const logTab =
+          tabOf(ctx, d) === 'log' && !d.logHistory.length && (!d.type || d.type.split(',').includes(line.type));
+        if (logTab) keepLine(d, line);
         const audited = AUDITED_LINES.has(line.type) && tabOf(ctx, d) === 'activities' && auditMode(ctx, d);
-        schedule(ctx, d, audited ? ['list'] : []);
+        const needs = audited ? ['list'] : [];
+        if (line.type === 'diagnostic' && tabOf(ctx, d) === 'findings') needs.push('findings');
+        schedule(ctx, d, needs, logTab);
       }),
     );
   else close('log');
@@ -926,19 +1095,19 @@ function follow(ctx, d) {
 /** The log line types that carry a finished request audit entry. */
 const AUDITED_LINES = new Set(['request', 'liquid', 'data']);
 /** What Live is doing: streaming, or why the list cannot follow (tracing off on a host without the log channel). */
-function liveText(ctx, d) {
+function liveText(ctx, d, unavailable) {
+  if (unavailable) return 'This host does not stream activity.';
+  if (!d.live) return '';
   if (tracingOff(d) && tabOf(ctx, d) === 'activities')
     return logServed(ctx)
       ? `Following the request audit · ${d.liveStatus ?? 'Connecting…'}`
-      : 'Live needs tracing on (⚙ Settings)';
+      : 'Turn on tracing in Tools › Tracing settings to use Live.';
   return d.liveStatus ?? 'Connecting…';
 }
-/** Keeps log lines by sequence (no duplicates between history and the stream), the newest LOG_KEEP. */
-function keepLines(d, lines) {
-  for (const line of lines) if (Number.isFinite(line?.sequence)) d.lines.set(line.sequence, line);
-  if (d.lines.size > LOG_KEEP)
-    for (const sequence of [...d.lines.keys()].sort((a, b) => a - b).slice(0, d.lines.size - LOG_KEEP))
-      d.lines.delete(sequence);
+/** Keep one window of event frames (arrive in sequence order). The history API owns older lines. */
+function keepLine(d, line) {
+  d.lines.set(line.sequence, line);
+  if (d.lines.size > LOG_WINDOW) d.lines.delete(d.lines.keys().next().value);
 }
 function stopLive(d) {
   for (const name of Object.keys(streams)) close(name);
@@ -963,6 +1132,7 @@ async function refused(ctx, d, name, url) {
     } catch {
       // Unreachable host: the notice below says the stream closed.
     }
+  if (d.live || !viewActive(ctx)) return;
   d.liveRefused = chooseLazy(
     status === 404,
     () =>
@@ -979,11 +1149,14 @@ async function refused(ctx, d, name, url) {
  * filters a visible note. Either way the control is described by `<id>-help` (help-content `activity.filters`).
  */
 function field(ctx, id, name, control, { tip = false, key = 'activity.filters' } = {}) {
+  const d = stateOf(ctx);
+  // An audit-only field on Activities is how the user switches the list to the request audit.
+  const visible = appliesToTab(ctx, d, name);
   const text = helpEntry(ctx, key).fields?.[name] ?? '';
   const described = text ? ` aria-describedby="${id}-help"` : '';
   const help = text && tip ? kit.info({ id: `${id}-help`, label: `About ${LABELS[name]}`, text }) : '';
   return (
-    `<div><label for="${id}">${e(LABELS[name])}</label>${help}${control(described)}` +
+    `<div${visible ? '' : ' hidden'}><label for="${id}">${e(LABELS[name])}</label>${help}${control(described)}` +
     `${text && !tip ? kit.fieldHelp(id, text) : ''}</div>`
   );
 }
@@ -1041,22 +1214,23 @@ function searchBox(tab, d) {
 }
 function quickFilter(tab, d) {
   if (tab === 'log')
-    return `<button type="button" class="ui-button ui-small" id="activity-startup" data-activity-action="startup" aria-pressed="${d.type === 'startup'}" aria-label="Startup lines only"><span class="ui-wide">Startup</span><span class="ui-narrow" aria-hidden="true">⏻</span></button>`;
+    return `<button type="button" class="ui-button ui-small" id="activity-startup" data-activity-action="startup" aria-pressed="${d.type === 'startup'}" aria-label="Startup lines only">Startup</button>`;
   return APPLIES[tab]?.includes('result')
-    ? `<button type="button" class="ui-button ui-small" id="activity-errors" data-activity-action="errors" aria-pressed="${d.filters.hasErrors === 'true'}" aria-label="Errors and denied only"><span class="ui-wide">Errors &amp; denied</span><span class="ui-narrow" aria-hidden="true">⚠</span></button>`
+    ? `<button type="button" class="ui-button ui-small" id="activity-errors" data-activity-action="errors" aria-pressed="${d.filters.hasErrors === 'true'}" aria-label="Errors and denied only">Errors &amp; denied</button>`
     : '';
 }
 const RESULT_CHOICES = [['', 'Any result'], [FAILED, 'error or denied'], ...RESULTS.map((result) => [result, result])];
 /** More filters: `active` counts its set filters; it is open when asked, while one is set, or when one was refused. */
-function moreState(d) {
-  const names = [...MORE, ...AUDIT_ONLY];
+function moreState(ctx, d) {
+  const names = [...MORE, ...AUDIT_ONLY].filter((name) => appliesToTab(ctx, d, name));
   const active = names.filter((name) => d.filters[name]).length;
-  const refused = refusedFilter(d)?.parameter;
-  return { active, open: d.more || active > 0 || names.includes(STORE_NAMES[refused] ?? refused) };
+  const refused = refusedFilter(ctx, d)?.parameter;
+  return { active, open: d.more ?? (active > 0 || names.includes(STORE_NAMES[refused] ?? refused)) };
 }
 function filterBar(ctx, d) {
   const f = d.filters;
-  const { active, open: moreOpen } = moreState(d);
+  const tab = tabOf(ctx, d);
+  const { active, open: moreOpen } = moreState(ctx, d);
   const tip = { tip: true };
   const ranges = [
     ...Object.entries(RANGE_LABELS),
@@ -1112,17 +1286,18 @@ function filterBar(ctx, d) {
       anyOf('Any HTTP status', ['2xx', '3xx', '4xx', '5xx', 'pending']),
       f.httpStatus,
     );
-  // A set filter keeps the section open: its toggle says so and is disabled until the filters are cleared.
-  const clearHint = active ? ` aria-disabled="true" title="Clear its ${plural(active, 'filter')} to collapse"` : '';
   const activeCount = active ? ' (' + active + ')' : '';
-  const toggle = `<button type="button" class="ui-link-button" id="activity-more" data-activity-action="more" aria-expanded="${moreOpen}" aria-controls="activity-more-filters"${clearHint}>More filters${activeCount}</button>`;
+  const toggle =
+    tab === 'pages'
+      ? ''
+      : `<button type="button" class="ui-link-button" id="activity-more" data-activity-action="more" aria-expanded="${moreOpen}" aria-controls="activity-more-filters">More filters${activeCount}</button>`;
+  const note =
+    tab === 'pages' ? '<p class="ui-help">Use Search pages in the toolbar to find a page by name or path.</p>' : '';
   // A choice applies at once, a text field when it changes or on Enter; Apply (the drawer's footer) submits the form.
   return (
     `<form id="${FILTER_FORM}" class="ui-form ui-activity-filters" data-activity-filters role="search" aria-label="Activity filters">` +
-    `<div class="ui-activity-fields">${bar}</div>${toggle}` +
-    (moreOpen
-      ? `<div class="ui-activity-more" id="activity-more-filters" data-ui-section="activity:more"><div class="ui-activity-fields">${moreFields}</div></div>`
-      : '') +
+    `${note}<div class="ui-activity-fields">${bar}</div>${toggle}` +
+    `<div class="ui-activity-more" id="activity-more-filters"${moreOpen ? '' : ' hidden'}><div class="ui-activity-fields">${moreFields}</div></div>` +
     '</form>'
   );
 }
@@ -1142,16 +1317,17 @@ function drawerOf(ctx, d) {
 const activeFilters = (d) =>
   FILTERS.filter((name) => d.filters[name]).length + (RANGES[d.range] ? 1 : 0) + (d.type ? 1 : 0);
 /** The banner of a filter the runtime refused: which filter, why, and a way to remove it. */
-function invalidFilter(d) {
-  const refused = refusedFilter(d);
+function invalidFilter(ctx, d) {
+  const refused = refusedFilter(ctx, d);
   if (!refused) return '';
   const store = STORE_NAMES;
   const name = store[refused.parameter] ?? refused.parameter ?? '';
-  const known = FILTERS.includes(name);
+  const known = FILTERS.includes(name) || name === 'type';
   const label = known ? `${LABELS[name]} (${name})` : name || 'a';
+  const value = name === 'type' ? d.type : d.filters[name];
   return (
     kit.notice(
-      `The ${label} filter${known && d.filters[name] ? ' value "' + d.filters[name] + '"' : ''} is not valid: ${refused.error} Nothing is listed until you change or remove it.`,
+      `The ${label} filter${known && value ? ' value "' + value + '"' : ''} is not valid: ${refused.error}`,
       'bad',
     ) +
     (known
@@ -1160,6 +1336,11 @@ function invalidFilter(d) {
   );
 }
 const tabLabel = (id) => TABS.find(([tab]) => tab === id)?.[1] ?? id;
+function appliesToTab(ctx, d, name) {
+  const tab = tabOf(ctx, d);
+  if (AUDIT_ONLY.includes(name) && !auditServed(ctx)) return false;
+  return (tab === 'activities' && auditMode(ctx, d) ? AUDIT_FILTERS : APPLIES[tab]).includes(name);
+}
 /** The active filters as removable chips; one that does not apply to the open tab is dimmed and says so. */
 function chips(ctx, d) {
   const tab = tabOf(ctx, d);
@@ -1182,7 +1363,7 @@ function chips(ctx, d) {
   return (
     `<div class="ui-chips" role="group" aria-label="Active filters">${items
       .map(([name, text]) => {
-        const applies = APPLIES[tab].includes(name);
+        const applies = appliesToTab(ctx, d, name);
         const note = applies ? '' : ` (does not apply to ${tabLabel(tab)})`;
         return `<button type="button" class="ui-chip${applies ? '' : ' is-dimmed'}" id="activity-chip-${e(name)}" data-activity-unfilter="${e(name)}" aria-label="Remove filter ${e(text)}${e(note)}"${applies ? '' : ' title="Does not apply to ' + e(tabLabel(tab)) + '"'}>${e(text)} <span aria-hidden="true">×</span></button>`;
       })
@@ -1191,22 +1372,13 @@ function chips(ctx, d) {
   );
 }
 /** The line under the bar: the zone, named once, and what the list holds. */
-function summaryText(ctx, d) {
-  const parts = [`Times local (${kit.utcOffset()})`];
-  const list = tabOf(ctx, d) === 'activities' ? d.list : null;
-  if (list?.mode === 'trace' && Array.isArray(list.items)) {
-    parts.push(plural(list.total, 'activity').replace('activitys', 'activities'));
-    const roots = d.stats?.roots;
-    if (roots?.p95 !== null && roots?.p95 !== undefined) parts.push(`p95 ${duration(roots.p95)}`);
-  } else if (list?.mode === 'audit' && Array.isArray(list.items)) parts.push(`${list.total} audit entries`);
-  return parts.join(' · ');
-}
+const summaryText = () => `Times local (${kit.utcOffset()})`;
 
 // ---- Activities
 /** A column the runtime sorts by (kit.dataTable renders the header button, ▲/▼ and aria-sort). */
 const sortColumn = (d, by, column) => ({ ...column, label: SORTS[by], sortKey: by });
 /** The list's place in the bottom controls: the view's own actions, then the zone and count summary. */
-const footOf = (ctx, d, actions) => `${actions}<span class="ui-page-summary">${e(summaryText(ctx, d))}</span>`;
+const footOf = (actions) => `${actions}<span class="ui-page-summary">${e(summaryText())}</span>`;
 /** Every result with its meaning: the (i) of the Result column (no permanent legend under the list). */
 const RESULT_HELP =
   RESULTS.map((result) => `${result}: ${RESULT_MEANINGS[result]}.`).join(' ') +
@@ -1248,9 +1420,9 @@ function auditWho(d, entry) {
  * The bottom controls of a tab's list: its own controls, the tab's (i) and the zone/summary on the left,
  * the count, rows per page and pager on the right (only when the list pages).
  */
-function bottomBar(ctx, d, tab, controls, pager) {
+function bottomBar(ctx, tab, controls, pager) {
   return (
-    `<div class="ui-activity-listbar"><div class="ui-toolbar">${controls}${tabHelp(ctx, tab)}<span class="ui-page-summary">${e(summaryText(ctx, d))}</span></div>` +
+    `<div class="ui-activity-listbar"><div class="ui-toolbar">${controls}${tabHelp(ctx, tab)}<span class="ui-page-summary">${e(summaryText())}</span></div>` +
     `${pager ? kit.tableTools(pager.key, pager.page, { searchable: false }) : ''}</div>`
   );
 }
@@ -1307,8 +1479,8 @@ function activityRows(d, list) {
   return rows;
 }
 function activitiesPanel(ctx, d) {
-  if (refusedFilter(d)) return '<p class="ui-help">No activity is listed while a filter is not valid.</p>';
-  const list = d.list;
+  if (refusedFilter(ctx, d)) return '';
+  const list = currentAnswer(ctx, d, 'list');
   if (!list) return '<p role="status" class="ui-help">Loading activities…</p>';
   if (list.error)
     return kit.notice(
@@ -1330,7 +1502,7 @@ const auditIncompleteNotice = (complete) =>
 function activityListTable(ctx, d, list) {
   // Compare carries its own (i) right after it; the tab's (i) follows Show reads, so no two bare (i) sit side by side.
   const pickTools =
-    `<span class="ui-activity-compare"><button type="button" class="ui-button ui-small" id="activity-compare" data-activity-action="compare" aria-describedby="activity-pick-help"${d.picked.length === 2 ? '' : ' disabled'}>Compare ${d.picked.length === 2 ? 'the 2 ticked activities' : 'ticked activities'}</button>${tip(ctx, 'activity-pick-help', 'activity.activities', 'pick', 'About Compare')}</span>` +
+    `<span class="ui-activity-compare"><button type="button" class="ui-button ui-small" id="activity-compare" data-activity-action="compare" aria-describedby="activity-pick-help"${d.picked.length === 2 ? '' : ' disabled'}>Compare selected (${d.picked.length}/2)</button>${tip(ctx, 'activity-pick-help', 'activity.activities', 'pick', 'About Compare')}</span>` +
     `<button type="button" class="ui-button ui-small" id="activity-reads" data-activity-action="reads" aria-pressed="${Boolean(d.reads)}">${d.reads ? 'Hide reads' : 'Show reads'}</button>` +
     tabHelp(ctx, 'activities');
   const caption = chooseLazy(
@@ -1359,7 +1531,7 @@ function activityListTable(ctx, d, list) {
       items: rows,
       result: { ...paging, items: rows },
       sort: { key: d.sort.by, order: d.sort.order },
-      footActions: footOf(ctx, d, pickTools),
+      footActions: footOf(pickTools),
       // One line; an id or table filter says how it matches (the runtime takes 8+ character id prefixes and set names).
       emptyText:
         d.filters.who || d.filters.session || d.filters.recordId || d.filters.table
@@ -1393,7 +1565,8 @@ function activityListTable(ctx, d, list) {
             return (
               `<button type="button" class="ui-link-button ui-trace-root" id="activity-open-${e(item.traceId)}" data-activity-open="${e(item.traceId)}" aria-keyshortcuts="ArrowUp ArrowDown" title="${e(name)}" aria-label="Open activity ${e(name)}">${kit.badge(item.root?.kind ?? '—', 'info')} <span class="ui-trace-name">${e(name)}</span></button>` +
               `<span class="ui-help ui-trace-origin">${whoLink(d, item.root?.actor, item.root?.session)}${item.root?.origin?.host ? ' · ' + e(item.root.origin.host) : ''}</span>` +
-              rowError(item, item.facts.root)
+              rowError(item, item.facts.root) +
+              `<label class="ui-activity-pick"><input type="checkbox" id="activity-pick-${e(item.traceId)}" data-activity-pick="${e(item.traceId)}"${d.picked.includes(item.traceId) ? ' checked' : ''} aria-label="Compare activity ${e(name)}"> Compare</label>`
             );
           },
         },
@@ -1436,17 +1609,6 @@ function activityListTable(ctx, d, list) {
           className: 'ui-trace-extra',
           render: (item) => (item.read ? '' : e(factsText(item.facts.root, item.facts.reads).join(' · ') || '—')),
         },
-        {
-          label: 'Compare',
-          className: 'ui-trace-extra',
-          render: (item) =>
-            chooseLazy(
-              item.read,
-              () => '',
-              () =>
-                `<input type="checkbox" id="activity-pick-${e(item.traceId)}" data-activity-pick="${e(item.traceId)}"${d.picked.includes(item.traceId) ? ' checked' : ''} aria-label="Compare activity ${e(item.root?.name ?? item.traceId)}" aria-describedby="activity-pick-help">`,
-            ),
-        },
       ].filter((column) => column.label !== 'Audit' || auditServed(ctx)),
     })
   );
@@ -1455,7 +1617,7 @@ function activityListTable(ctx, d, list) {
 function auditList(ctx, d, list) {
   const why = chooseLazy(
     tracingOff(d),
-    () => kit.notice('Tracing is off: showing the request audit only; turn it on in ⚙ Settings to see steps.', 'warn'),
+    () => kit.notice('Tracing is off. To see steps, turn it on in Tools › Tracing settings.', 'warn'),
     () =>
       kit.notice(
         `Listing request audit entries: ${AUDIT_ONLY.filter((name) => d.filters[name])
@@ -1475,8 +1637,6 @@ function auditList(ctx, d, list) {
       items: list.items,
       result: { ...paging, items: list.items },
       footActions: footOf(
-        ctx,
-        d,
         `${tabHelp(ctx, 'activities')}<span class="ui-help" title="The audit keeps the newest entries; older ones are dropped beyond its limit.">${e(list.retained ?? 0)} kept · ${e(list.dropped ?? 0)} dropped</span>`,
       ),
       emptyText: 'No audit entry matches these filters.',
@@ -1615,14 +1775,14 @@ function payload(title, value, span) {
   if (value !== undefined)
     return [
       title,
-      `<details class="ui-payload"><summary>Show</summary><pre class="ui-example">${e(JSON.stringify(value, null, 2))}</pre></details>`,
+      `<details class="ui-payload"><summary>Show</summary><pre class="ui-example" tabindex="0" aria-label="${e(title)} as JSON">${e(JSON.stringify(value, null, 2))}</pre></details>`,
     ];
   const what = title.toLowerCase();
   const [state, reason] = chooseLazy(
     span.level === 'summary',
     () => [
       'not captured (level summary)',
-      `This step was recorded at level summary, which keeps attributes and events only. Choose full under ⚙ Settings and run the request again to capture the ${what}.`,
+      `Summary captures attributes and events. To capture the ${what}, select Full in Tools › Tracing settings, then run the request again.`,
     ],
     () =>
       chooseLazy(
@@ -2069,14 +2229,64 @@ function detailLogPanel(ctx, d, tree) {
   }
   return parts.join('');
 }
-/** Render and template steps with their sources (path:line from /render-sources). */
-function renderedRows(d, spans, sources) {
+/** Search the same path, description or recovery message that the Source column displays. */
+function describeSources(sources) {
   const bySource = new Map((sources?.items ?? []).map((item) => [item.id, item]));
+  const missing = new Set(sources?.missing);
+  return (span) => {
+    const attributes = span.attributes ?? {};
+    const ref = attributes.sourceRefId;
+    if (!ref) {
+      if (attributes.sourceOrigin === 'built-in') return { label: 'Built-in template' };
+      if (attributes.sourceOrigin === 'missing') return { label: 'Not in the export' };
+      return { callSite: attributes.callSite };
+    }
+    const source = bySource.get(ref);
+    if (source)
+      return {
+        file: source.file ?? source.path,
+        location: source.path + (source.line ? ':' + source.line : ''),
+        label: [source.kind, source.name].filter(Boolean).join(' · '),
+      };
+    if (missing.has(ref)) return { label: 'No source file found' };
+    return { label: sources ? 'Source unavailable' : '…' };
+  };
+}
+
+/** Render and template steps with their sources (path:line from /render-sources). */
+function renderedRows(ctx, d, spans, sources, page = false) {
+  const describe = describeSources(sources);
+  const warning = sources?.failure
+    ? kit.notice(
+        `Template sources unavailable (${sources.remaining}): ${failed(sources.failure)}. Open Tools and select Refresh to retry.`,
+        'warn',
+      )
+    : '';
   const rendered = (spans ?? []).filter((span) => ['render', 'render-template', 'read'].includes(span.kind));
-  return kit.table({
-    key: 'activity-rendered',
+  const key = page ? 'activity-rendered-page' : 'activity-rendered';
+  const pager = ctx.pager(key);
+  const trace = page ? sources.traceId : d.traceId;
+  if (pager.trace !== trace) Object.assign(pager, { trace, page: 1, search: '' });
+  // Keep short traces together for browser Find. Page long traces and search the full set of resolved paths.
+  const result =
+    rendered.length > 200
+      ? kit.pageItems(rendered, pager, {
+          text: (span) => {
+            const { location, label, callSite } = describe(span);
+            return [span.kind, span.name, span.status, location, label, callSite, duration(span.durationMs)].join(' ');
+          },
+        })
+      : null;
+  if (result) {
+    pager.page = result.page;
+    // pageItems trims its filter. Preserve the space between words while the user is still typing.
+    result.search = pager.search;
+  }
+  const rows = kit.table({
+    key,
+    searchLabel: 'steps and sources',
     caption: 'Render and template steps with their sources',
-    items: rendered,
+    ...(result ? { result } : { items: rendered }),
     emptyText: 'This activity rendered no page or template.',
     columns: [
       {
@@ -2087,25 +2297,18 @@ function renderedRows(d, spans, sources) {
       {
         label: 'Source',
         render: (span) => {
-          const ref = span.attributes?.sourceRefId;
-          // Without a reference the step says where it came from: a built-in template, or one the export lacks.
-          if (!ref) {
-            const origin = { 'built-in': 'Built-in template', missing: 'Not in the export' }[
-              span.attributes?.sourceOrigin
-            ];
-            if (origin) return `<span class="ui-help">${origin}</span>`;
-            return span.attributes?.callSite ? `<code>${e(span.attributes.callSite)}</code>` : '—';
-          }
-          const source = bySource.get(ref);
-          if (source)
-            return `<code class="ui-source" title="${e(source.file ?? source.path)}">${e(source.path)}${source.line ? ':' + e(source.line) : ''}</code> <span class="ui-help">${e([source.kind, source.name].filter(Boolean).join(' · '))}</span>`;
-          return sources && !sources.error ? '<span class="ui-help">source not found (changed since load)</span>' : '…';
+          const { location, file, label, callSite } = describe(span);
+          if (location)
+            return `<code class="ui-source" title="${e(file)}">${e(location)}</code> <span class="ui-help">${e(label)}</span>`;
+          if (label) return `<span class="ui-help">${e(label)}</span>`;
+          return callSite ? `<code>${e(callSite)}</code>` : '—';
         },
       },
       { label: 'Duration', render: (span) => e(duration(span.durationMs)) },
       { label: 'Result', render: (span) => resultBadge(span.status) },
     ],
   });
+  return warning + rows;
 }
 /** The saved rendering evidence of a route, or ''. */
 function evidenceOf(ctx, route) {
@@ -2125,14 +2328,13 @@ const evidenceBadge = (evidence) =>
       ),
   );
 function renderedPanel(ctx, d, tree) {
-  const sources = d.sources;
+  const sources = currentAnswer(ctx, d, 'sources');
   // The route the page rendered (its render step), else the request path: evidence is saved per rendered route.
   const render = (tree.spans ?? []).find((span) => span.kind === 'render');
   const route = pageRoute(String(render?.name ?? '').replace(/^render /, '')) ?? rootPath(tree.root?.name);
   const evidence = route ? evidenceOf(ctx, route) : null;
   return (
-    (sources?.error ? kit.notice(`Template sources could not be resolved: ${failed(sources)}`, 'warn') : '') +
-    renderedRows(d, tree.spans, sources) +
+    renderedRows(ctx, d, tree.spans, sources) +
     chooseLazy(
       evidence,
       () =>
@@ -2360,27 +2562,33 @@ function detailPanel(ctx, d) {
 }
 
 // ---- Compare two activities
+// Literal separators in labels (especially a trailing "#2") must not become path or repeat delimiters.
+const pathPart = (value) => String(value).replaceAll('%', '%25').replaceAll('/', '%2F').replaceAll('#', '%23');
 /** Span path keys of a tree (kind and name from the root; a `#n` suffix for the n-th repeat): key -> node. */
-function pathKeys(tree) {
+function pathKeys(tree, rows) {
   const keys = new Map();
-  const visit = (nodes, prefix) => {
+  const visit = (nodes, prefix, parent) => {
     const seen = new Map();
     for (const node of sorted(nodes)) {
-      const base = `${prefix}/${node.kind} ${node.name}`;
+      const base = `${prefix}/${pathPart(node.kind)} ${pathPart(node.name)}`;
       const repeat = (seen.get(base) ?? 0) + 1;
       seen.set(base, repeat);
       const key = repeat > 1 ? `${base}#${repeat}` : base;
       keys.set(key, node);
-      visit(node.children, key);
+      // Resolve repeat numbers before filtering or paging. Keep the original parent even across a page break.
+      rows?.push({ key, node, parent });
+      visit(node.children, key, node);
     }
   };
   visit(tree?.children ?? [], '');
   return keys;
 }
+const durationDelta = (before, after) => (Number.isFinite(before) && Number.isFinite(after) ? after - before : null);
 /** Matched step pairs (with the duration delta of B against A) and the steps only one side has. */
 export function compareTrees(a, b) {
-  const left = pathKeys(a),
-    right = pathKeys(b);
+  return comparePaths(pathKeys(a), pathKeys(b));
+}
+function comparePaths(left, right) {
   const matched = [...right]
     .filter(([key]) => left.has(key))
     .map(([key, node]) => {
@@ -2389,10 +2597,7 @@ export function compareTrees(a, b) {
         key,
         a: before,
         b: node,
-        delta:
-          before.durationMs === null || node.durationMs === null || before.durationMs === undefined
-            ? null
-            : node.durationMs - before.durationMs,
+        delta: durationDelta(before.durationMs, node.durationMs),
       };
     });
   return {
@@ -2403,45 +2608,76 @@ export function compareTrees(a, b) {
     missing: [...left].filter(([key]) => !right.has(key)).map(([key, node]) => ({ key, node })),
   };
 }
-function compareNode(node, prefix, other, side, seen) {
-  const base = `${prefix}/${node.kind} ${node.name}`;
-  const repeat = (seen.get(base) ?? 0) + 1;
-  seen.set(base, repeat);
-  const key = repeat > 1 ? `${base}#${repeat}` : base;
-  const match = other.get(key);
+// Live updates replace the tree answers. Unrelated renders reuse their paths and duration ranking.
+const comparisons = new WeakMap();
+function comparisonFor(a, b) {
+  const cached = comparisons.get(a);
+  if (cached?.b === b) return cached;
+  const left = [],
+    right = [];
+  const result = comparePaths(pathKeys(a, left), pathKeys(b, right));
+  const completed = result.matched
+    .flatMap(({ a, b, delta }) => (delta === null ? [] : [{ a, b, delta }]))
+    .sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta));
+  const comparison = { b, result, left, right, completed };
+  comparisons.set(a, comparison);
+  return comparison;
+}
+function deltaTone(delta) {
+  if (delta > 0) return 'warn';
+  return delta < 0 ? 'ok' : 'neutral';
+}
+function comparisonMark(node, match, side) {
+  if (!match) return { text: 'only in ' + side.toUpperCase(), tone: 'info' };
+  if (side === 'a') return null;
+  const delta = durationDelta(match.durationMs, node.durationMs);
+  if (delta === null) return null;
+  return { text: signed(delta), tone: deltaTone(delta) };
+}
+function comparisonText(row, other, side) {
+  if (!row.search) {
+    const { node, key } = row;
+    const mark = comparisonMark(node, other.get(key), side);
+    row.search = [node.kind, node.name, duration(node.durationMs), mark?.text].join(' ');
+  }
+  return row.search;
+}
+function compareNode({ key, node, parent }, other, side, groups) {
+  const mark = comparisonMark(node, other.get(key), side);
   const depth = node.depth ?? 0;
-  let mark;
-  if (!match) mark = kit.badge(side === 'a' ? 'only in A' : 'only in B', 'info');
-  else if (side === 'b' && node.durationMs !== null && match.durationMs !== null)
-    mark = kit.badge(
-      signed(node.durationMs - match.durationMs),
-      chooseLazy(
-        node.durationMs > match.durationMs,
-        () => 'warn',
-        () =>
-          chooseLazy(
-            node.durationMs < match.durationMs,
-            () => 'ok',
-            () => 'neutral',
-          ),
-      ),
-    );
-  else mark = '';
-  const childSeen = new Map();
-  const children = sorted(node.children)
-    .map((child) => compareNode(child, key, other, side, childSeen))
-    .join('');
+  const children = (groups.get(node) ?? []).map((child) => compareNode(child, other, side, groups)).join('');
   const childList = () => {
     if (!children) return '';
     const flatClass = depth >= MAX_INDENT ? ' class="is-flat"' : '';
     return `<ul role="group"${flatClass}>${children}</ul>`;
   };
+  const detached = parent && !groups.has(parent);
+  const context = detached ? `<span class="ui-help">Under ${e(parent.name)} · </span>` : '';
+  const level = detached ? ' ' + kit.badge('d' + depth, 'neutral') : depthBadge(depth);
   return (
-    `<li class="data-line${children ? '' : ' ui-tree-leaf'}"><span class="ui-tree-head">${kit.badge(node.kind, 'neutral')} <span class="ui-tree-name" title="${e(node.name)}">${e(node.name)}</span>${depthBadge(depth)} ` +
-    `<span class="ui-tree-facts">${e(duration(node.durationMs))}${mark ? ' ' + mark : ''}</span></span>` +
+    `<li class="data-line${children ? '' : ' ui-tree-leaf'}"><span class="ui-tree-head">${context}${kit.badge(node.kind, 'neutral')} <span class="ui-tree-label">${e(node.name)}</span>${level} ` +
+    `<span class="ui-tree-facts">${e(duration(node.durationMs))}${mark ? ' ' + kit.badge(mark.text, mark.tone) : ''}</span></span>` +
     childList() +
     '</li>'
   );
+}
+function compareList(ctx, rows, other, side) {
+  const label = 'activity ' + side.toUpperCase();
+  let tools = '';
+  if (rows.length > 50) {
+    const key = 'activity-compare-tree-' + side;
+    const pager = ctx.pager(key);
+    const result = kit.pageItems(rows, pager, { text: (row) => comparisonText(row, other, side) });
+    pager.page = result.page;
+    result.search = pager.search;
+    tools = kit.tableTools(key, result, { searchLabel: 'steps in ' + label });
+    rows = result.items;
+    if (!rows.length) return tools + `<p class="ui-empty" role="status">No steps match “${e(result.search)}”.</p>`;
+  }
+  const visible = new Set(rows.map(({ node }) => node));
+  const groups = Map.groupBy(rows, ({ parent }) => (visible.has(parent) ? parent : null));
+  const items = (groups.get(null) ?? []).map((row) => compareNode(row, other, side, groups)).join('');
+  return `${tools}<ul class="ui-tree" aria-label="Step tree of ${label}">${items}</ul>`;
 }
 function comparePanel(ctx, d) {
   const [idA, idB] = d.compare;
@@ -2467,11 +2703,9 @@ function comparePanel(ctx, d) {
         )
         .join('') + closer
     );
-  const result = compareTrees(a, b);
-  const rootDelta =
-    a.trace?.durationMs === null || b.trace?.durationMs === null || a.trace?.durationMs === undefined
-      ? null
-      : b.trace.durationMs - a.trace.durationMs;
+  const { result, completed, left, right } = comparisonFor(a, b);
+  const running = result.matched.length - completed.length;
+  const rootDelta = durationDelta(a.trace?.durationMs, b.trace?.durationMs);
   const names = (items) => {
     if (!items.length) return '0';
     return `${e(items.length)}: ${items
@@ -2489,66 +2723,51 @@ function comparePanel(ctx, d) {
       `${e(duration(a.trace?.durationMs))} → ${e(duration(b.trace?.durationMs))}${rootDelta === null ? '' : ' (' + e(signed(rootDelta)) + ')'}`,
     ],
     ['Steps', `${e(a.trace?.spanCount ?? a.spans?.length ?? 0)} → ${e(b.trace?.spanCount ?? b.spans?.length ?? 0)}`],
-    ['Matching steps', e(result.matched.length)],
+    ['Matching steps', `${result.matched.length} total · ${completed.length} completed · ${running} running`],
     ['Only in B (added)', names(result.added)],
     ['Only in A (missing from B)', names(result.missing)],
   ]);
   const changes = kit.table({
     key: 'activity-compare',
+    searchLabel: 'matching steps',
     caption: 'Matching steps, largest duration change first',
-    items: result.matched
-      .filter((item) => item.delta !== null)
-      .sort((x, y) => {
-        const yDelta = y.delta,
-          yMagnitude = Math.abs(yDelta === null ? 0 : yDelta),
-          xDelta = x.delta;
-        return yMagnitude - Math.abs(xDelta === null ? 0 : xDelta);
-      })
-      .slice(0, 20),
+    result: kit.pageItems(completed, ctx.pager('activity-compare'), { searchable: false }),
+    searchable: false,
     emptyText: 'No matching step has ended in both activities.',
     columns: [
       { label: 'Step', render: (item) => `${kit.badge(item.b.kind, 'neutral')} ${e(item.b.name)}` },
       { label: 'A', render: (item) => e(duration(item.a.durationMs)) },
       { label: 'B', render: (item) => e(duration(item.b.durationMs)) },
-      {
-        label: 'Change',
-        render: (item) =>
-          kit.badge(
-            signed(item.delta),
-            chooseLazy(
-              item.delta > 0,
-              () => 'warn',
-              () =>
-                chooseLazy(
-                  item.delta < 0,
-                  () => 'ok',
-                  () => 'neutral',
-                ),
-            ),
-          ),
-      },
+      { label: 'Change', render: ({ delta }) => kit.badge(signed(delta), deltaTone(delta)) },
     ],
   });
-  const side = (tree, id, which) => {
-    const seen = new Map();
-    return (
-      `<section aria-labelledby="activity-compare-${which}"><h4 id="activity-compare-${which}">${which.toUpperCase()} · <code>${e(short(id))}</code></h4>` +
-      `<ul class="ui-tree" aria-label="Step tree of activity ${which.toUpperCase()}">${sorted(tree.children)
-        .map((node) => compareNode(node, '', which === 'a' ? result.right : result.left, which, seen))
-        .join('')}</ul></section>`
-    );
-  };
-  return facts + changes + `<div class="ui-compare">${side(a, idA, 'a')}${side(b, idB, 'b')}</div>` + closer;
+  const side = (rows, other, id, which) =>
+    `<section aria-labelledby="activity-compare-${which}"><h4 id="activity-compare-${which}">${which.toUpperCase()} · <code>${e(short(id))}</code></h4>` +
+    compareList(ctx, rows, other, which) +
+    '</section>';
+  return (
+    facts +
+    '<h4>Completed matches by largest duration change</h4>' +
+    changes +
+    `<div class="ui-compare">${side(left, result.right, idA, 'a')}${side(right, result.left, idB, 'b')}</div>` +
+    closer
+  );
 }
 
 // ---- Log stream, Findings, Pages & render, Stats
 /** Log lines of the page that the bar keeps (range, search, type), newest first. */
-function streamLines(d) {
+function logWindow(d, answer) {
+  const items = answer.items ?? [];
+  if (d.logHistory.length) return items;
+  const latest = answer.latestSequence ?? items.at(-1)?.sequence ?? 0;
+  return [...items, ...[...d.lines.values()].filter((line) => line.sequence > latest)].slice(-LOG_WINDOW);
+}
+function streamLines(d, recent) {
   const from = Date.parse(traceQuery(d).get('from') ?? '');
   const to = Date.parse(d.filters.to ?? '');
   const q = d.filters.q.toLowerCase();
   const types = d.type ? d.type.split(',') : null;
-  return [...d.lines.values()]
+  return recent
     .filter(
       (line) =>
         (!types || types.includes(line.type)) &&
@@ -2559,11 +2778,12 @@ function streamLines(d) {
     .sort((a, b) => b.sequence - a.sequence);
 }
 function logPanel(ctx, d) {
-  const answer = d.logs;
-  if (answer?.error && !refusedFilter(d))
-    return kit.notice(`The log stream could not be read: ${failed(answer)}`, 'warn');
+  const answer = currentAnswer(ctx, d, 'logs');
+  if (refusedFilter(ctx, d)) return '';
+  if (answer?.error) return kit.notice(`The log stream could not be read: ${failed(answer)}`, 'warn');
   if (!answer) return '<p role="status" class="ui-help">Loading log lines…</p>';
-  const all = streamLines(d);
+  const window = logWindow(d, answer);
+  const all = streamLines(d, window);
   const findings = all.filter((line) => line.type === 'diagnostic');
   const folded = !d.showFindings && d.type !== 'diagnostic';
   const lines = folded ? all.filter((line) => line.type !== 'diagnostic') : all;
@@ -2600,20 +2820,29 @@ function logPanel(ctx, d) {
       `<button type="button" class="ui-button ui-small" id="activity-show-findings" data-activity-action="show-findings" aria-pressed="${!folded}">${folded ? '+' + e(findings.length) + ' findings' : 'Fold findings'}</button>`,
     () => '',
   );
-  const status = `<span class="ui-help" role="status">${e(
-    `${plural(d.lines.size, 'line')} · server keeps ${answer.retain ?? answer.retained ?? '—'}${answer.dropped ? ' · ' + answer.dropped + ' dropped' : ''}`,
-  )}</span>`;
+  const windows =
+    (d.logHistory.length
+      ? '<button type="button" class="ui-button ui-small" id="activity-log-newer" data-activity-action="log-newer">Newer log window</button>'
+      : '') +
+    (window.length && (answer.more || window[0].sequence > answer.items?.[0]?.sequence)
+      ? '<button type="button" class="ui-button ui-small" id="activity-log-older" data-activity-action="log-older">Older log window</button>'
+      : '');
+  const retained = answer.retained ?? window.length;
+  const range = d.logHistory.length ? 'Older window' : 'Latest window';
+  const dropped = answer.dropped ? ` · ${answer.dropped} dropped by retention as of refresh` : '';
+  const statusText = `${range} · ${plural(window.length, 'line')} available to search${dropped}`;
+  const status = `<span class="ui-help" role="status">${e(statusText)}</span>`;
   // The lines start right under the toolbar; the type is a filter (the drawer), the rest sits under the lines.
   return kit.dataTable({
     id: 'activity-log',
     caption: 'Log lines, newest first',
     items: page.items,
     result: page,
-    emptyText: d.lines.size
-      ? 'No log line matches these filters.'
-      : 'No log line yet. Open a portal page; startup lines appear after a restart.',
-    footActions: footOf(ctx, d, toggle + status + tabHelp(ctx, 'log')),
-    rowAttrs: (line) => ({ class: `ui-log-row ui-level-${line.level ?? 'info'}` }),
+    emptyText: retained
+      ? 'No log line matches in this window.'
+      : 'No log lines are recorded yet. Open a portal page to generate activity.',
+    footActions: footOf(toggle + windows + status + tabHelp(ctx, 'log')),
+    rowAttrs: (line) => ({ class: `ui-log-row ui-level-${line.level ?? 'info'}`, 'data-log-sequence': line.sequence }),
     sort: order.sort,
     columns,
   });
@@ -2742,7 +2971,7 @@ function findingsPanel(ctx, d) {
     id: 'activity-findings',
     caption: 'Findings by code',
     result: kit.pageItems(order.items, ctx.pager('activity-findings'), { searchable: false }),
-    footActions: footOf(ctx, d, counts + tabHelp(ctx, 'findings')),
+    footActions: footOf(counts + tabHelp(ctx, 'findings')),
     rowAttrs: () => ({ class: 'ui-finding-row' }),
     sort: order.sort,
     columns,
@@ -2774,7 +3003,7 @@ function pagesPanel(ctx, d) {
         const proof = evidence.path === page.route ? ` · ${evidenceBadge(evidence)}` : '';
         return item
           ? `<a href="${e(openHref(d, item.traceId))}">${when(item.startedAt)}</a> ${activityResult(item, item.root)} ${e(duration(item.durationMs))}${proof}`
-          : `<span class="ui-help">not opened yet</span>${proof}`;
+          : `<span class="ui-help">${e(lastPageActivityText(d))}</span>${proof}`;
       },
     },
     {
@@ -2794,25 +3023,26 @@ function pagesPanel(ctx, d) {
     caption: 'Pages of the portal export with their last activity',
     result: listed,
     sort: order.sort,
-    footActions: footOf(ctx, d, tabHelp(ctx, 'pages')),
+    footActions: footOf(tabHelp(ctx, 'pages')),
     emptyText: pages.length ? 'No page matches the search.' : 'The runtime status lists no page of the portal export.',
     columns,
   });
-  const answer = d.sourcesFor ? d.pageSourcesAnswer : null;
-  const sources = d.sourcesFor
-    ? `<section class="ui-activity-sources" id="activity-page-sources" tabindex="-1" aria-labelledby="activity-page-sources-title"><h3 id="activity-page-sources-title">Template sources of <code>${e(d.sourcesFor)}</code></h3>` +
-      chooseLazy(
-        !answer || answer.route !== d.sourcesFor,
-        () => '<p role="status" class="ui-help">Resolving template sources…</p>',
-        () =>
-          chooseLazy(
-            answer.error,
-            () => kit.notice(`Template sources could not be resolved: ${failed(answer)}`, 'warn'),
-            () => renderedRows(d, answer.spans, answer),
-          ),
-      ) +
-      '</section>'
-    : '';
+  const answer = d.sourcesFor ? currentAnswer(ctx, d, 'pageSources') : null;
+  const sources =
+    d.sourcesFor && byRoute[d.sourcesFor]
+      ? `<section class="ui-activity-sources" id="activity-page-sources" tabindex="-1" aria-labelledby="activity-page-sources-title"><h3 id="activity-page-sources-title">Template sources of <code>${e(d.sourcesFor)}</code></h3>` +
+        chooseLazy(
+          !answer || answer.route !== d.sourcesFor,
+          () => '<p role="status" class="ui-help">Resolving template sources…</p>',
+          () =>
+            chooseLazy(
+              answer.error,
+              () => kit.notice(`Template sources could not be resolved: ${failed(answer)}`, 'warn'),
+              () => renderedRows(ctx, d, answer.spans, answer, true),
+            ),
+        ) +
+        '</section>'
+      : '';
   const urls = Object.entries(evidence.artifactUrls ?? {}).filter(
     ([, url]) => typeof url === 'string' && url.startsWith('/__sim/') && !url.includes('\\'),
   );
@@ -2841,11 +3071,21 @@ function pagesPanel(ctx, d) {
     () => '<p class="ui-help">No rendering evidence is saved: run verify to compare a page with the live site.</p>',
   );
   return (
-    (d.pages?.error ? kit.notice(`Last activities could not be read: ${failed(d.pages)}`, 'warn') : '') +
+    (d.pages?.error
+      ? kit.notice(
+          `Last activities could not be read: ${failed(d.pages)}. Open Tools and select Refresh to retry.`,
+          'warn',
+        )
+      : '') +
     table +
     sources +
     evidenceBlock
   );
+}
+function lastPageActivityText(d) {
+  if (!d.pages) return 'Checking recent activity…';
+  if (d.pages.error) return 'Activity unavailable';
+  return d.pages.complete ? 'No retained activity' : 'No match in latest 200 render activities';
 }
 function timeline(d) {
   const buckets = Array.isArray(d.stats?.timeline) ? d.stats.timeline : [];
@@ -2884,13 +3124,18 @@ function timeline(d) {
 function breakdown(ctx, d) {
   const [key, label, member] = BREAKDOWNS.find(([id]) => id === d.breakdown) ?? BREAKDOWNS[0];
   const rows = Object.entries(d.stats?.[member] ?? {}).map(([name, item]) => ({ name, ...item }));
+  const metric = (label, value) => `<span class="ui-activity-metric" aria-hidden="true">${label}</span>${value}`;
   const columns = [
     { label, sortKey: 'name', render: (item) => `<code>${e(item.name)}</code>` },
-    { label: 'Steps', sortKey: 'count', render: (item) => e(item.count) },
-    { label: 'Errors', sortKey: 'errors', render: (item) => (item.errors ? kit.badge(item.errors, 'bad') : '0') },
-    { label: 'p50', sortKey: 'p50', render: (item) => e(item.p50 === null ? '—' : duration(item.p50)) },
-    { label: 'p95', sortKey: 'p95', render: (item) => e(item.p95 === null ? '—' : duration(item.p95)) },
-    { label: 'Max', sortKey: 'max', render: (item) => e(item.max === null ? '—' : duration(item.max)) },
+    { label: 'Steps', sortKey: 'count', render: (item) => metric('Steps', e(item.count)) },
+    {
+      label: 'Errors',
+      sortKey: 'errors',
+      render: (item) => metric('Errors', item.errors ? kit.badge(item.errors, 'bad') : '0'),
+    },
+    { label: 'p50', sortKey: 'p50', render: (item) => metric('p50', e(item.p50 === null ? '—' : duration(item.p50))) },
+    { label: 'p95', sortKey: 'p95', render: (item) => metric('p95', e(item.p95 === null ? '—' : duration(item.p95))) },
+    { label: 'Max', sortKey: 'max', render: (item) => metric('Max', e(item.max === null ? '—' : duration(item.max))) },
     {
       label: 'Filter',
       className: 'ui-actions',
@@ -2977,11 +3222,11 @@ function spanReferences(d, items, emptyText) {
     .join('')}</ol>`;
 }
 function statsPanel(ctx, d) {
-  if (refusedFilter(d)) return '<p class="ui-help">No statistics while a filter is not valid.</p>';
-  if (!d.stats) return '<p role="status" class="ui-help">Loading statistics…</p>';
-  if (d.stats.error) return kit.notice(`Statistics could not be read: ${failed(d.stats)}`, 'warn');
-  const stats = d.stats,
-    kinds = stats.byKind ?? {},
+  if (refusedFilter(ctx, d)) return '';
+  const stats = currentAnswer(ctx, d, 'stats');
+  if (!stats) return '<p role="status" class="ui-help">Loading statistics…</p>';
+  if (stats.error) return kit.notice(`Statistics could not be read: ${failed(stats)}`, 'warn');
+  const kinds = stats.byKind ?? {},
     status = stats.byStatus ?? {};
   const overall = stats.overall ?? {},
     roots = stats.roots;
@@ -3017,32 +3262,30 @@ function statsPanel(ctx, d) {
     `<div class="ui-span-spotlight"><section aria-labelledby="activity-slowest-title"><h3 id="activity-slowest-title">Slowest steps</h3>${spanReferences(d, (stats.slowest ?? []).slice(0, 5), 'No step has ended.')}</section>` +
     `<section aria-labelledby="activity-errors-title"><h3 id="activity-errors-title">Latest errors</h3>${spanReferences(d, (stats.errors ?? []).slice(0, 5), 'No step ended in error.')}</section></div>` +
     `<h3>Timeline</h3>${timeline(d)}<h3>Breakdown</h3>${breakdown(ctx, d)}` +
-    bottomBar(ctx, d, 'stats', '')
+    bottomBar(ctx, 'stats', '')
   );
 }
 
 // ---- Settings
 const LEVEL_NOTES = {
-  off: 'Nothing is recorded as steps. Each hook reads one setting and returns; the request audit keeps recording.',
+  off: 'Stop recording activities and their steps.',
   summary: 'Every step with names, timing, result, attributes and events. No request or response payload is captured.',
   full: 'Summary plus redacted inputs and outputs (bodies, queries, plug-in targets, flow actions). Each payload costs a deep copy and one JSON serialisation.',
 };
 function settingsPanel(ctx, d) {
-  if (!d.settings || d.settings.error)
-    return kit.notice(
-      d.settings?.error
-        ? `Tracing settings could not be read: ${failed(d.settings)}`
-        : 'This host did not report tracing settings.',
-      'warn',
-    );
+  if (!d.settings) return '<p role="status" class="ui-help">Loading tracing settings…</p>';
+  if (d.settings.error) return kit.notice(`Tracing settings could not be read: ${failed(d.settings)}`, 'warn');
   const settings = d.settings.settings ?? {},
     status = d.settings.status ?? {},
     persist = status.persist ?? {};
-  const levels = LEVELS.map(
-    (level) =>
+  const levels = LEVELS.map((level) => {
+    const note =
+      LEVEL_NOTES[level] + (level === 'off' && auditServed(ctx) ? ' The request audit still records requests.' : '');
+    return (
       `<div class="ui-check"><input type="radio" id="activity-level-${level}" name="level" value="${level}"${settings.level === level ? ' checked' : ''} aria-describedby="activity-level-${level}-help">` +
-      `<label for="activity-level-${level}">${e(level)}</label></div>${kit.fieldHelp('activity-level-' + level, LEVEL_NOTES[level])}`,
-  ).join('');
+      `<label for="activity-level-${level}">${e(level[0].toUpperCase() + level.slice(1))}</label></div>${kit.fieldHelp('activity-level-' + level, note)}`
+    );
+  }).join('');
   return (
     `<form id="${SETTINGS_FORM}" class="ui-form" data-activity-settings><fieldset><legend>Tracing level</legend>${levels}</fieldset>` +
     `<div class="ui-check"><input type="checkbox" id="activity-persist" name="persist"${settings.persist ? ' checked' : ''} aria-describedby="activity-persist-help"><label for="activity-persist">Persist ended activities</label></div>` +
@@ -3103,10 +3346,13 @@ function keepLoadAnswer(ctx, d, part, key, stamp, value) {
       ctx.forgetDraft?.(SETTINGS_FORM);
   }
   if (part === 'list' && value && !value.error && value.page) ctx.pager('activity-list').page = value.page;
-  if (part === 'logs' && Array.isArray(value?.items)) keepLines(d, value.items);
   d[SLOTS[part] ?? part] = value;
   // A page the store clamped (fewer pages than asked) is the page shown: no second read for it.
   d.keys[part] = part === 'list' ? wanted(ctx, d).get('list') : key;
+}
+
+function currentAnswer(ctx, d, part) {
+  return d.keys[part] === wanted(ctx, d).get(part) ? d[SLOTS[part] ?? part] : null;
 }
 function copyAction(ctx, d, what) {
   if (what === 'link') {
@@ -3160,6 +3406,67 @@ function exportLink(ctx, d) {
   return `${API}/trace/export?${query}`;
 }
 
+const TOOLS = 'activity-tools';
+function toolsMenu(ctx, d) {
+  const formats = EXPORT_FORMATS.filter(([value]) => served(ctx, '/activity') || !value.startsWith('bundle'));
+  const selected = formats.some(([value]) => value === d.exportFormat) ? d.exportFormat : formats[0][0];
+  const activities = tabOf(ctx, d) === 'activities';
+  const audit = activities && auditMode(ctx, d);
+  const sort = activities && !audit ? activitySortPicker(d) : '';
+  const exportActivities =
+    `<label for="activity-export-format">Export format</label>${exportHelp(ctx)}` +
+    `<select id="activity-export-format" data-activity-export-format aria-describedby="activity-export-format-help">${formats
+      .map(([value, text]) => `<option value="${value}"${selected === value ? ' selected' : ''}>${e(text)}</option>`)
+      .join('')}</select>` +
+    `<a class="ui-button ui-small" id="activity-export" href="${e(exportLink(ctx, d))}" download>Download export</a>`;
+  let exportAudit = '';
+  if (audit) {
+    const href = `${API}/audit/export?${auditQuery(d)}`;
+    exportAudit = `<a class="ui-button ui-small" id="activity-export-audit" href="${e(href)}" download>Download request audit (JSON)</a>`;
+  }
+  return (
+    `<details class="ui-activity-tools" data-disclosure="${TOOLS}"${ctx.open?.(TOOLS) ? ' open' : ''}>` +
+    '<summary class="ui-button ui-small" id="activity-tools-trigger">Tools</summary>' +
+    '<div class="ui-activity-tools-body" data-disclosure-body><div class="ui-toolbar">' +
+    '<button type="button" class="ui-button ui-small" id="activity-refresh" data-activity-action="refresh">Refresh</button>' +
+    '<button type="button" class="ui-button ui-small" id="activity-settings" data-activity-action="settings">Tracing settings</button></div>' +
+    sort +
+    exportAudit +
+    exportActivities +
+    '</div></details>'
+  );
+}
+
+function activitySortPicker(d) {
+  const options = {
+    'start:desc': 'Newest first',
+    'start:asc': 'Oldest first',
+    'duration:desc': 'Longest duration',
+    'duration:asc': 'Shortest duration',
+    'spans:desc': 'Most steps',
+    'spans:asc': 'Fewest steps',
+    'errors:desc': 'Most errors',
+    'errors:asc': 'Fewest errors',
+  };
+  const selected = `${d.sort.by}:${d.sort.order}`;
+  return (
+    '<label for="activity-order">Sort activities</label><select id="activity-order" data-activity-order>' +
+    Object.entries(options)
+      .map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${label}</option>`)
+      .join('') +
+    '</select>'
+  );
+}
+
+function setSort(ctx, d, by, order, renderNow = true) {
+  if (!Object.hasOwn(SORTS, by)) return;
+  d.sort = { by, order };
+  ctx.pager('activity-list').page = 1;
+  syncHash(d);
+  void reload(ctx);
+  if (renderNow) ctx.render?.();
+}
+
 // ---- Keyboard: `/` focuses search, Escape closes, ↑/↓ move between activities (also when focus is outside the view).
 let keys = null;
 function rowStep(event, from) {
@@ -3179,7 +3486,15 @@ function rowStep(event, from) {
 }
 const typing = (target) => Boolean(target?.closest?.('input, select, textarea, [contenteditable="true"]'));
 
-/* NOSONAR */ function submitFilters(d, event, target, apply) {
+function setLogType(ctx, d, type) {
+  if (d.type === type) return;
+  d.type = type;
+  d.logHistory = [];
+  d.lines.clear();
+  ctx.pager('activity-log').page = 1;
+}
+
+/* NOSONAR */ function submitFilters(ctx, d, event, target, apply) {
   if (event.type !== 'submit' || !target('[data-activity-filters]')) return undefined;
   event.preventDefault();
   const fields = Object.fromEntries(
@@ -3187,7 +3502,7 @@ const typing = (target) => Boolean(target?.closest?.('input, select, textarea, [
   );
   const previous = { ...d.filters };
   for (const name of FILTERS) if (Object.hasOwn(fields, name)) d.filters[name] = fields[name];
-  if (Object.hasOwn(fields, 'type')) d.type = fields.type;
+  if (Object.hasOwn(fields, 'type')) setLogType(ctx, d, fields.type);
   for (const name of ['from', 'to'])
     if (d.filters[name] && d.filters[name] === localInput(previous[name])) d.filters[name] = previous[name];
     else if (d.filters[name]) {
@@ -3218,21 +3533,26 @@ function changeTextFilter(d, event, target, apply) {
   return apply(true);
 }
 
-function changeFilterChoice(d, event, target, apply) {
+function changeFilterChoice(ctx, d, event, target, apply) {
   if (event.type !== 'change' || !target('[data-activity-filters] [data-activity-select]')) return undefined;
   const field = target('[data-activity-select]');
   if (field.name === 'range') {
     if (!Object.hasOwn(RANGES, field.value)) return true;
     d.range = field.value;
     d.filters.from = d.filters.to = '';
-  } else if (field.name === 'type') d.type = field.value;
+  } else if (field.name === 'type') setLogType(ctx, d, field.value);
   else if (FILTERS.includes(field.name)) d.filters[field.name] = field.value;
   return apply();
 }
 
 /* NOSONAR */ function changeActivityControls(ctx, d, event, target) {
   if (event.type === 'change' && target('[data-activity-tab-select]'))
-    return selectTab(ctx, d, 'activity-tabs', target('[data-activity-tab-select]').value);
+    return selectTab(ctx, d, 'activity-tabs', target('[data-activity-tab-select]').value, 'activity-tab-select');
+  if (event.type === 'change' && target('[data-activity-order]')) {
+    const [by, order] = target('[data-activity-order]').value.split(':');
+    setSort(ctx, d, by, order === 'asc' ? 'asc' : 'desc');
+    return true;
+  }
   if (event.type === 'change' && target('[data-table-size="activity-list"]')) {
     const pager = ctx.pager('activity-list');
     pager.size = Number(target('[data-table-size="activity-list"]').value);
@@ -3296,6 +3616,13 @@ function keyboardBucket(ctx, d, event, target) {
 }
 
 function handleActivityKeydown(ctx, d, event, target) {
+  if (event.key === 'Escape' && target('.ui-activity-tools[open]')) {
+    event.preventDefault();
+    target('.ui-activity-tools[open]').open = false;
+    ctx.render?.();
+    focus('activity-tools-trigger');
+    return true;
+  }
   const tabResult = keyboardTab(ctx, d, event, target);
   if (tabResult !== undefined) return tabResult;
   const bucketResult = keyboardBucket(ctx, d, event, target);
@@ -3339,7 +3666,7 @@ export const view = {
     const hosts = hostsOf(ctx);
     if (d.filters.host && hosts.length && !hosts.includes(d.filters.host)) d.filters.host = '';
     // A section the address opens with a More filter set stays open when that filter is cleared.
-    if (moreState(d).active > 0) d.more = true;
+    if (moreState(ctx, d).active > 0) d.more = true;
     const range = params.get('range');
     d.range = chooseLazy(
       Object.hasOwn(RANGES, range),
@@ -3351,7 +3678,7 @@ export const view = {
       order: params.get('order') === 'asc' ? 'asc' : 'desc',
     };
     d.tab = TAB_IDS.has(params.get('tab')) ? params.get('tab') : 'activities';
-    d.type = params.get('type') ?? '';
+    setLogType(ctx, d, params.get('type') ?? '');
     d.whoName = (d.filters.who && params.get('whoName')?.trim()) || null;
     d.reads = params.get('reads') === '1';
     d.live = ['1', 'true', 'on'].includes(params.get('live') ?? '');
@@ -3361,48 +3688,51 @@ export const view = {
     d.stepsAs = params.get('steps') === 'tree' ? 'tree' : 'waterfall';
     d.spanSearch = params.get('spanSearch') ?? '';
     d.errorsOnly = params.get('errorsOnly') === 'true';
-    d.compare = compareOf(params.get('compare'));
+    selectComparison(ctx, d, compareOf(params.get('compare')));
     d.bucketFocus = null;
     if (listKey(ctx, d) !== before.list) ctx.pager('activity-list').page = 1;
-    if (d.traceId !== before.traceId) {
-      d.tree = null;
-      d.children = null;
-      d.copied = null;
-      d.linked = {};
-      d.detailLog = d.request = d.sources = null;
-    }
+    if (d.traceId !== before.traceId) clearTrace(d);
     // The link names a step, an activity or a comparison: that lands in view once it rendered.
     if (d.spanId) ctx.reveal?.('#activity-span-drawer');
     else if (d.traceId) ctx.reveal?.('#activity-detail-title');
     else if (d.compare) ctx.reveal?.('[data-ui-section="activity:compare"]');
     // The controls show the address, not what was typed before.
     ctx.forgetDraft?.(FILTER_FORM);
+    cancelObsolete(d, wanted(ctx, d));
   },
 
   /** Fetches the parts whose key changed, plus the forced ones; an answer is kept only while it still matches. */
   async load(ctx, force = []) {
     const d = stateOf(ctx);
-    for (const part of force ?? []) d.forced.add(part);
-    for (let pass = 0; pass < 3; pass++) {
+    const status = ctx.state?.()?.status;
+    // A workspace Refresh replaces status even when the source fingerprint and runtime revision stay the same.
+    const sourceStamp = JSON.stringify([status?.sourceFingerprint, status?.revision]);
+    if (d.sourceStatus !== status || d.sourceStamp !== sourceStamp) {
+      resetSources(d);
+      d.sourceStatus = status;
+      d.sourceStamp = sourceStamp;
+      d.sourceRevision = status?.revision?.toString();
+    }
+    for (const part of force ?? []) {
+      if (part === 'sources' || part === 'pageSources') resetSources(d);
+      d.pending.get(part)?.controller.abort();
+      d.pending.delete(part);
+      d.forced.add(part);
+    }
+    for (let pass = 0; pass < 3 && viewActive(ctx); pass++) {
       // The settings decide whether the list reads traces or the audit: they come first.
-      if (!d.settings) {
-        d.settings = await FETCHERS.settings(ctx, d);
-        d.keys.settings = 'settings';
-      }
+      if (!d.settings || d.forced.has('settings')) await loadPart(ctx, d, 'settings', 'settings', Date.now());
+      if (!viewActive(ctx)) return;
       // A part is read when what it shows changed, when forced, or when its answer was dropped (an activity closed).
-      const parts = [...wanted(ctx, d)].filter((part) => needsLoad(ctx, d, part));
+      const wantedParts = wanted(ctx, d);
+      cancelObsolete(d, wantedParts);
+      const parts = [...wantedParts].filter((part) => needsLoad(ctx, d, part));
       if (!parts.length) break;
       // One clock reading per load: the range of the list, the stats and the window before it end at the same instant.
       const now = Date.now();
-      const jobs = parts.map(([part, key]) => {
-        d.forced.delete(part);
-        const stamp = (d.generations[part] = (d.generations[part] ?? 0) + 1);
-        return FETCHERS[part](ctx, d, now).then((value) => ({ part, key, stamp, value }));
-      });
-      for (const { part, key, stamp, value } of await Promise.all(jobs)) {
-        keepLoadAnswer(ctx, d, part, key, stamp, value);
-      }
+      await Promise.all(parts.map(([part, key]) => loadPart(ctx, d, part, key, now)));
     }
+    if (!viewActive(ctx)) return;
     d.loaded = true;
     follow(ctx, d);
     if (d.spanId) await loadTargets(ctx, d);
@@ -3414,10 +3744,16 @@ export const view = {
     if (keys) globalThis.document?.removeEventListener?.('keydown', keys);
     keys = null;
     if (d) {
+      selectComparison(ctx, d, null);
+      cancelObsolete(d, new Map());
+      d.queued.clear();
+      d.forced.clear();
+      d.lines.clear();
       d.loaded = false;
       // Coming back reads everything again: the runtime moved on while the view was closed.
       d.keys = {};
-      d.settings = null;
+      for (const part of Object.keys(FETCHERS)) d[SLOTS[part] ?? part] = null;
+      d.linked = {};
     }
   },
 
@@ -3430,35 +3766,8 @@ export const view = {
     const liveOff = channelServed(ctx, 'trace') === false;
     const tabs = tabsFor(ctx);
     const tab = tabOf(ctx, d);
-    const toolbar =
-      // Inside the chrome's toolbar row (kit.pageChrome): Live with its status, the tab's quick filter, Refresh, Export with
-      // its (i) and Settings (⚙, named on hover and for screen readers), so the search and Filters fit the same row.
-      '<span class="ui-activity-actions">' +
-      `<button type="button" class="ui-button ui-small" id="activity-live"${liveOff ? ' disabled' : ''} data-activity-action="live" aria-pressed="${Boolean(d.live)}" aria-label="Live">${d.live ? '● <span class="ui-wide">Live: on</span><span class="ui-narrow">Live</span>' : '<span class="ui-wide">Live: off</span><span class="ui-narrow">Live</span>'}</button><span class="ui-help" role="status">${e(
-        chooseLazy(
-          liveOff,
-          () => 'This host does not stream activity',
-          () =>
-            chooseLazy(
-              d.live,
-              () => liveText(ctx, d),
-              () => '',
-            ),
-        ),
-      )}</span>` +
-      quickFilter(tab, d) +
-      // On a phone the actions keep one row: their words give way to symbols (the accessible names stay).
-      '<button type="button" class="ui-button ui-small" id="activity-refresh" data-activity-action="refresh" aria-label="Refresh"><span class="ui-wide">Refresh</span><span class="ui-narrow" aria-hidden="true">↻</span></button>' +
-      `<select id="activity-export-format" data-activity-export-format aria-label="Export format" aria-describedby="activity-export-format-help">${EXPORT_FORMATS.filter(
-        ([value]) => served(ctx, '/activity') || !value.startsWith('bundle'),
-      )
-        .map(
-          ([value, text]) =>
-            `<option value="${value}"${d.exportFormat === value ? ' selected' : ''}>${e(text)}</option>`,
-        )
-        .join('')}</select>` +
-      `<a class="ui-button ui-small" id="activity-export" href="${e(exportLink(ctx, d))}" download aria-label="Export filtered"><span class="ui-wide">Export</span><span class="ui-narrow" aria-hidden="true">⇩</span></a>${exportHelp(ctx)}` +
-      `<button type="button" class="ui-button ui-small" id="activity-settings" data-activity-action="settings" aria-label="Tracing settings" title="Tracing settings${level ? ' · level ' + e(level) : ''}">⚙</button></span>`;
+    const live = `<button type="button" class="ui-button ui-small" id="activity-live"${liveOff ? ' disabled' : ''} data-activity-action="live" aria-pressed="${Boolean(d.live)}" aria-label="Live" aria-describedby="activity-live-status">Live</button>`;
+    const liveStatus = liveText(ctx, d, liveOff);
     const off = chooseLazy(
       level === 'off' && !auditServed(ctx),
       () => kit.notice('Tracing is off and this host keeps no request audit: nothing new is recorded.', 'warn'),
@@ -3522,7 +3831,7 @@ export const view = {
       tab,
     );
     // On a phone the tabs are one select (the strip would wrap to two rows above the list).
-    const tabPick = `<label class="ui-sr-only" for="activity-tab-select">Tab</label><select id="activity-tab-select" class="ui-activity-tabselect" data-activity-tab-select>${tabs
+    const tabPick = `<label class="ui-sr-only" for="activity-tab-select">Activity section</label><select id="activity-tab-select" class="ui-activity-tabselect" data-activity-tab-select>${tabs
       .map(
         ([id, label]) =>
           `<option value="${e(id)}"${id === tab ? ' selected' : ''}>${e(id === 'findings' ? label + findingCount : label)}</option>`,
@@ -3536,16 +3845,17 @@ export const view = {
       kit.pageChrome({
         breadcrumb: { section: String(ctx.group?.() ?? 'Monitor'), page: LABEL },
         help: aboutHelp(ctx),
-        actions: strip + tabPick + toolbar + searchBox(tab, d),
+        actions: strip + tabPick + live + toolsMenu(ctx, d) + searchBox(tab, d) + quickFilter(tab, d),
         filters: { count: activeFilters(d), drawerId: DRAWER },
         chips: chips(ctx, d),
       }) +
       drawerOf(ctx, d) +
+      `<p class="ui-help ui-activity-live-status" id="activity-live-status" role="status">${e(liveStatus)}</p>` +
       tabNote(ctx, d) +
       (d.liveRefused ? kit.notice(d.liveRefused, 'warn') : '') +
       off +
       noAudit +
-      invalidFilter(d) +
+      invalidFilter(ctx, d) +
       logNote +
       // At 1200 px and wider the open activity sits beside the list (ui-kit.css .ui-trace-layout).
       `<div class="ui-trace-layout${side ? ' has-detail' : ''}"><div class="ui-trace-main">${main}</div>${side ? '<div class="ui-trace-side" data-trace-side="' + e(sideKey(d)) + '">' + side + '</div>' : ''}</div>` +
@@ -3580,7 +3890,6 @@ export const view = {
     const target = (selector) => event.target?.closest?.(selector);
     /** The list state changed: page 1, the address, then what the open tab shows. */
     const apply = (keepForm = false) => {
-      if (moreState(d).open) d.more = true;
       // A text field that applied on change keeps the form as typed (Enter submits it right after the change).
       if (!keepForm) ctx.forgetDraft?.(FILTER_FORM);
       ctx.pager('activity-list').page = 1;
@@ -3592,11 +3901,11 @@ export const view = {
       void reload(ctx);
       return true;
     };
-    const filterResult = submitFilters(d, event, target, apply);
+    const filterResult = submitFilters(ctx, d, event, target, apply);
     if (filterResult !== undefined) return filterResult;
     const textResult = changeTextFilter(d, event, target, apply);
     if (textResult !== undefined) return textResult;
-    const choiceResult = changeFilterChoice(d, event, target, apply);
+    const choiceResult = changeFilterChoice(ctx, d, event, target, apply);
     if (choiceResult !== undefined) return choiceResult;
     const controlResult = changeActivityControls(ctx, d, event, target);
     if (controlResult !== undefined) return controlResult;
@@ -3636,13 +3945,14 @@ export const view = {
     const action = target('[data-activity-action]')?.dataset.activityAction;
     if (action === 'refresh') {
       d.lines.clear();
+      resetSources(d);
       void reload(ctx, [...wanted(ctx, d).keys()]);
       return true;
     }
     if (action === 'clear-filters') {
       d.filters = blankFilters();
       d.range = 'all';
-      d.type = '';
+      setLogType(ctx, d, '');
       d.whoName = null;
       d.sort = defaultSort();
       apply();
@@ -3656,20 +3966,20 @@ export const view = {
       return true;
     }
     if (action === 'startup') {
-      d.type = d.type === 'startup' ? '' : 'startup';
+      setLogType(ctx, d, d.type === 'startup' ? '' : 'startup');
       apply();
       focus('activity-startup');
       return true;
     }
     if (action === 'more') {
-      const { active, open } = moreState(d);
-      // A section with a set filter stays open; otherwise the toggle flips what is shown.
-      d.more = active > 0 || !open;
+      d.more = !moreState(ctx, d).open;
       ctx.render?.();
-      focus(moreState(d).open ? 'activity-kind' : 'activity-more');
+      focus('activity-more');
       return true;
     }
     if (action === 'settings') {
+      const menu = target('.ui-activity-tools');
+      if (menu) menu.open = false;
       ctx.reveal?.('[data-ui-section="activity:settings"]');
       ctx.render?.();
       return true;
@@ -3695,6 +4005,19 @@ export const view = {
       ctx.render?.();
       return true;
     }
+    if (action === 'log-older' || action === 'log-newer') {
+      const answer = currentAnswer(ctx, d, 'logs');
+      if (!answer) return true;
+      if (action === 'log-newer') d.logHistory.pop();
+      else {
+        const oldest = logWindow(d, answer)[0]?.sequence;
+        if (oldest) d.logHistory.push(oldest);
+      }
+      ctx.pager('activity-log').page = 1;
+      ctx.reveal?.('[data-table="activity-log"]');
+      void reload(ctx);
+      return true;
+    }
     if (action === 'clear') {
       ctx.askConfirmation(
         'Clear activities?',
@@ -3702,8 +4025,8 @@ export const view = {
         async () => {
           await ctx.request('/trace/clear', { method: 'POST', body: '{}' });
           d.traceId = d.spanId = null;
-          d.tree = null;
-          d.compare = d.compared = null;
+          clearTrace(d);
+          selectComparison(ctx, d, null);
           d.picked = [];
           ctx.pager('activity-list').page = 1;
           syncHash(d);
@@ -3716,8 +4039,7 @@ export const view = {
     }
     if (action === 'compare') {
       if (d.picked.length !== 2) return true;
-      d.compare = [...d.picked];
-      d.compared = null;
+      selectComparison(ctx, d, [...d.picked], true);
       syncHash(d);
       ctx.reveal?.('[data-ui-section="activity:compare"]');
       void reload(ctx);
@@ -3725,7 +4047,7 @@ export const view = {
       return true;
     }
     if (action === 'close-compare') {
-      d.compare = d.compared = null;
+      selectComparison(ctx, d, null);
       syncHash(d);
       ctx.render?.();
       focus('activity-compare');
@@ -3768,7 +4090,7 @@ export const view = {
     if (chip) {
       const name = chip.dataset.activityUnfilter;
       if (name === 'range') d.range = 'all';
-      else if (name === 'type') d.type = '';
+      else if (name === 'type') setLogType(ctx, d, '');
       else if (FILTERS.includes(name)) d.filters[name] = '';
       if (!d.filters.who) d.whoName = null;
       if (d.range === 'custom' && !d.filters.from && !d.filters.to) d.range = 'all';
@@ -3792,14 +4114,7 @@ export const view = {
     const sort = target('[data-table-sort="activity-list"]');
     if (sort) {
       const by = sort.dataset.sortKey;
-      if (!Object.hasOwn(SORTS, by)) return true;
-      if (d.sort.by === by) d.sort = { by, order: d.sort.order === 'asc' ? 'desc' : 'asc' };
-      else d.sort = { by, order: 'desc' };
-      ctx.pager('activity-list').page = 1;
-      syncHash(d);
-      void reload(ctx);
-      ctx.render?.();
-      globalThis.document?.querySelector?.(`[data-table-sort="activity-list"][data-sort-key="${by}"]`)?.focus();
+      setSort(ctx, d, by, d.sort.by === by && d.sort.order === 'desc' ? 'asc' : 'desc', false);
       return true;
     }
     const page = target('[data-table-page]');
@@ -3850,13 +4165,9 @@ export const view = {
       if (open.dataset.activityOpen !== d.traceId) {
         d.traceId = open.dataset.activityOpen;
         d.spanId = null;
-        d.tree = null;
-        d.children = null;
-        d.copied = null;
+        clearTrace(d);
         d.spanSearch = '';
         d.errorsOnly = false;
-        d.linked = {};
-        d.detailLog = d.request = d.sources = null;
       }
       syncHash(d);
       ctx.reveal?.('#activity-detail-title');
@@ -3883,8 +4194,8 @@ function closeSpan(ctx, d) {
 function closeTrace(ctx, d) {
   const id = d.traceId;
   d.traceId = d.spanId = null;
-  d.tree = null;
-  d.copied = null;
+  clearTrace(d);
+  cancelObsolete(d, wanted(ctx, d));
   syncHash(d);
   ctx.render?.();
   focus(`activity-open-${id}`);
@@ -3896,7 +4207,7 @@ function step(length, index, key) {
   if (key === 'End') return length - 1;
   return (index + (key === 'ArrowRight' ? 1 : -1) + length) % length;
 }
-function selectTab(ctx, d, key, id) {
+function selectTab(ctx, d, key, id, focusId = `${key}-tab-${id}`) {
   if (key === 'activity-tabs') {
     if (!TAB_IDS.has(id)) return true;
     d.tab = id;
@@ -3908,7 +4219,7 @@ function selectTab(ctx, d, key, id) {
     void reload(ctx);
   } else if (BREAKDOWNS.some(([name]) => name === id)) d.breakdown = id;
   ctx.render?.();
-  focus(`${key}-tab-${id}`);
+  focus(focusId);
   return true;
 }
 /* NOSONAR: constant return value is part of the handler contract */ function narrow(ctx, d, bucketStart) {
@@ -3919,7 +4230,7 @@ function selectTab(ctx, d, key, id) {
   d.filters.to = new Date(start + size - 1).toISOString();
   d.range = 'custom';
   d.traceId = d.spanId = null;
-  d.tree = null;
+  clearTrace(d);
   ctx.forgetDraft?.(FILTER_FORM);
   ctx.pager('activity-list').page = 1;
   syncHash(d);

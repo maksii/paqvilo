@@ -1,6 +1,6 @@
 {
   "name": "paqvilo",
-  "version": "0.9.9",
+  "version": "1.0.0",
   "description": "Local development toolkit for Microsoft Power Pages, Dataverse and Power Platform: a local simulator (Mirage) and live-portal source previews (Lense).",
   "keywords": [
     "power-pages",
@@ -89,6 +89,7 @@
     "probe:lense:firefox-transport": "node --test --test-timeout=60000 test-browser/firefox-transport/stream-filter.test.mjs",
     "test:example": "npm install --prefix examples/project --offline --ignore-scripts --no-audit --no-fund --package-lock=false && node --test --test-timeout=180000 examples/project/test/baseline-*.test.mjs examples/project/test/portal.test.mjs examples/project/test/plugins.test.mjs",
     "test:example:browser": "node --test --import=./test/browser-bootstrap.mjs --test-concurrency=2 --test-timeout=300000 examples/project/test/*-browser.test.mjs",
+    "test:implicit-grant": "node --test examples/implicit-grant/run-local.test.mjs && npm --prefix examples/implicit-grant/functions test",
     "test:company": "npm ci --prefix examples/company-operations --offline --ignore-scripts --no-audit --no-fund && npm --prefix examples/company-operations test",
     "test:company:browser": "node test/browser-bootstrap.mjs --npm --prefix examples/company-operations run test:browser",
     "check": "node scripts/check.mjs && npm run check:boundary",

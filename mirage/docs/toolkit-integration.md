@@ -14,14 +14,20 @@ that runs it with `--project`; the catalogue form above does not read that file.
 
 ## The panel
 
+Press **Alt+Shift+P** to open the [Lense panel](../../docs/lense.md). In **Overrides**, press **/** and enter a
+path or status to find a failed request under **Page requests**. Each tab remembers its own search while the page
+stays open. Press **Esc** to clear the filter.
+
 - **Inspect** shows the current page's template chain, access rules, forms, views, tables, columns, snippets and
   settings. Access rules are reported as the runtime enforces them for the selected persona, so an identity with role
   ids but no contact id is anonymous here too. Permission explanations use this browser's session. Source items open
   their portal or Solution file in the configured editor.
 - **Tweaks** signs this browser in or out (from a persona row), selects local enforcement, scenarios and presets.
-  Identity always comes from this browser's session cookie, never from a saved global persona.
-- **Mirage** shows the runtime's revision, source, diagnostics and content policy, and opens the `/_sim/` pages for
-  the current page (its requests, records, personas and settings).
+  By default, the session cookie determines the visitor. See [sign-in and sessions](sim-administration.md#sign-in-and-sessions)
+  for the optional identity setting for offline tools.
+- **Mirage** shows the runtime's revision, source and content policy. Select **Diagnostics** to open findings in
+  [Activity](sim-administration.md#activity) or **Requests for this page** to see the request audit filtered by the
+  current path. **Settings & snippets** opens the [portal configuration](sim-administration.md#portal-values).
 
 Mirage watches its sources and reloads local rendering when they change. When a source is missing, a Solution cannot
 resolve a relationship, a pack does not match or a managed dependency needs enrichment, read the bootstrap and runtime
@@ -58,14 +64,14 @@ A `--runtime model-driven` or `--runtime dataverse-api` start for a catalogue si
 to the folder it was started in: `status` and `stop` without selectors select it there, so a bare `stop` stops it.
 `status` labels each runtime with the site it was started for (`[a]`), also when two sites share a source folder.
 
-`stop` stops exactly what `status` lists, and keeps the records of runtimes started on another host (below); both
-report other toolkit-owned runtimes recorded in the same state folder under `others`, each with the `status` command
-that selects it. A runtime whose `mirage dev` process was killed keeps
-running and is still selected by these rules. A runtime started in the foreground (`mirage serve`) has no ownership
-record: `status` labels it `foreground`, and `stop` leaves it running and names it with its URL and PID (`foreground` in
-`--json`), for example `1 foreground runtime is not stopped by stop: http://127.0.0.1:<port> (pid <n>); press Ctrl+C in
-its terminal.` End it with Ctrl+C in its terminal. `status` and `stop` with a `--config` file that has since been
-removed still select the runtimes recorded for it; `stop` prints
+`stop` acts only on selected background runtimes whose ownership it can verify on this host. Both commands report
+other toolkit-owned runtimes in the same state folder under `others`, each with the `status` command that selects it.
+These rules still select a runtime left running when its `mirage dev` process was killed.
+
+A foreground `mirage serve` process has no ownership record. `status` labels it `foreground` and `stop` reports its URL
+and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal.
+
+If the `--config` file has since been removed, `status` and `stop` still select the runtimes recorded for it. `stop` prints
 `Stopped 1 toolkit-owned Mirage session(s) for the removed catalogue <path>.` and one `stopped <url>` line per runtime.
 
 Ownership records and discovery files (`session-<pid>.json`) name the host that wrote them (`<platform>/<machine

@@ -4,7 +4,7 @@ import { documentAnchors, scriptMarker } from './document-injection.mjs';
 // A decorated document whose page never asks for the image is forgotten after this many limits.
 const NEVER_REQUESTED_FACTOR = 12;
 
-/** Local frame load ordering: a real pending image, never a synthetic load event. */
+/** Local document load ordering, using a pending image and the browser's own load event. */
 export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, limit = 1000 } = {}) {
   const pending = new Map();
   const prefix = '/__sim/frame-ready/';
@@ -14,7 +14,7 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
     pending.delete(id);
     clearTimeout(entry.timer);
     // A document closed or evicted before its page asked for the image held nothing: there is no ordering to report.
-    if (!entry.response && reason === 'aborted') return;
+    if (!entry.response && (reason === 'aborted' || entry.jqueryOnly)) return;
     entry.response?.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
     const expired = reason === 'timeout' || reason === 'never-requested';
     diagnostic({
@@ -41,7 +41,10 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
   // reports that the load was not held. `limit` bounds how many entries are kept until then.
   return {
     // `injectedScripts` is the response's injected-script marker under a nonce policy (lib/document-injection.mjs).
-    decorate(html, { path = '/', observed, head = false, sent = null, injectedScripts = null } = {}) {
+    decorate(
+      html,
+      { path = '/', observed, head = false, sent = null, injectedScripts = null, jqueryOnly = false } = {},
+    ) {
       // `sent` is shown the document as it leaves here (the caller's record of what it answers); it changes nothing.
       const answered = (document) => {
         sent?.(document);
@@ -59,7 +62,7 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
       }
       const id = randomUUID(),
         route = prefix + id,
-        entry = { path };
+        entry = { path, jqueryOnly };
       pending.set(id, entry);
       arm(id, entry, timeoutMs * NEVER_REQUESTED_FACTOR, 'never-requested');
       // The marker script, the last element of the body, requests the image: the browser cannot fetch a script-assigned
@@ -70,7 +73,42 @@ export function createFrameReadiness({ diagnostic = () => {}, timeoutMs = 5000, 
       // throwing ready handler does not prevent the global ready promise settling. Once the
       // frame has loaded, the marker leaves the document (the platform frame has no such image).
       // If CSP permits the blocking image but refuses fetch (connect-src), release through another image request.
-      const markup = `<img hidden alt="" aria-hidden="true" data-paqvilo-frame-ready><script${scriptMarker(injectedScripts)} data-paqvilo-frame-ready>(function(){try{var image=document.querySelector('img[data-paqvilo-frame-ready]');if(image)image.src='${route}';}finally{document.addEventListener('DOMContentLoaded',function(){var jq=window.jQuery;function release(reason){window.__portalSimulation=window.__portalSimulation||{};window.__portalSimulation.frameLoadOrdering=reason;function releaseByImage(){new Image().src='${route}?release='+reason;}fetch('${route}?reason='+reason,{method:'POST',credentials:'same-origin'}).then(function(response){if(response.ok===false)return releaseByImage();return response.arrayBuffer();}).catch(releaseByImage);}if(jq&&jq.ready&&typeof jq.ready.then==='function'){jq.ready.then(function(){setTimeout(function(){release('jquery-ready');},0);});}else release('dom-ready');},{once:true});}window.addEventListener('load',function(){document.querySelectorAll('[data-paqvilo-frame-ready]').forEach(function(node){node.remove();});},{once:true});})();</script>`;
+      // Ordinary portal pages ask for an image only if jQuery's async ready handlers are present. Check at
+      // DOMContentLoaded to include deferred scripts and avoid any network request on pages without jQuery.
+      const markup = `<img hidden alt="" aria-hidden="true" data-paqvilo-frame-ready><script${scriptMarker(injectedScripts)} data-paqvilo-frame-ready>(function () {
+        var jqueryOnly = ${Boolean(jqueryOnly)};
+        function requestBlocker() {
+          var image = document.querySelector('img[data-paqvilo-frame-ready]');
+          if (image) image.src='${route}';
+        }
+        function release(reason) {
+          window.__portalSimulation = window.__portalSimulation || {};
+          window.__portalSimulation.frameLoadOrdering = reason;
+          function releaseByImage() { new Image().src = '${route}?release=' + reason; }
+          if (jqueryOnly) return releaseByImage();
+          fetch('${route}?reason=' + reason, { method: 'POST', credentials: 'same-origin' }).then(function (response) {
+            if (response.ok === false) return releaseByImage();
+            return response.arrayBuffer();
+          }).catch(releaseByImage);
+        }
+        try {
+          if (!jqueryOnly) requestBlocker();
+        } finally {
+          document.addEventListener('DOMContentLoaded', function () {
+            var ready = window.jQuery && window.jQuery.ready;
+            var asyncReady = ready && typeof ready.then === 'function';
+            if (jqueryOnly) {
+              if (!asyncReady) return;
+              requestBlocker();
+            }
+            if (asyncReady) ready.then(function () { setTimeout(function () { release('jquery-ready'); }, 0); });
+            else release('dom-ready');
+          }, { once: true });
+        }
+        window.addEventListener('load', function () {
+          document.querySelectorAll('[data-paqvilo-frame-ready]').forEach(function (node) { node.remove(); });
+        }, { once: true });
+      })();</script>`;
       return answered(html.slice(0, bodyEnd) + markup + html.slice(bodyEnd));
     },
     handle(req, res, url) {

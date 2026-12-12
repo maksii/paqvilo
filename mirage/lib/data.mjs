@@ -624,6 +624,37 @@ const comparable = (value) => {
     .toLowerCase();
 };
 const equal = (a, b) => (a == null || b == null ? a == null && b == null : comparable(a) === comparable(b));
+// Mirror equal(): missing and null match one another, never the strings 'null' or 'undefined'.
+function pluginMatch(value) {
+  if (!Array.isArray(value)) return (raw) => equal(raw, value);
+  const wanted = new Set();
+  let hasNull = false;
+  try {
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value)) continue;
+      const candidate = value[i];
+      if (candidate == null) hasNull = true;
+      else wanted.add(comparable(candidate));
+    }
+  } catch {
+    // A non-coercible candidate may never be reached. Preserve the original comparison order and errors.
+    return (raw) => value.some((candidate) => equal(raw, candidate));
+  }
+  return (raw) => (raw == null ? hasNull : wanted.size > 0 && wanted.has(comparable(raw)));
+}
+// A related expression returns permitted rows in table order, even across repeated or out-of-order edges.
+// For a batch, order only the linked rows against a shared index of the permission-filtered target array.
+function pluginRelatedTargets(targets, parentCount) {
+  if (parentCount > 1) {
+    const positions = new Map();
+    for (let i = 0; i < targets.length; i++) positions.set(targets[i], i);
+    if (positions.size === targets.length)
+      return (linked) =>
+        [...linked].filter((row) => positions.has(row)).toSorted((a, b) => positions.get(a) - positions.get(b));
+  }
+  // Preserve multiplicity when the very same row object occurs at several target positions.
+  return (linked) => targets.filter((row) => linked.has(row));
+}
 const field = (row, name) => {
   if (own(row, name)) return row[name];
   if (name.startsWith('_') && name.endsWith('_value')) return scalar(row[name.slice(1, -6)]);
@@ -895,14 +926,14 @@ const restoreBackupInPlace = (state, backup) => {
   return state;
 };
 /**
- * Key-set continuation for a paged query: the rows strictly after the cursor, in the same order sortRows
- * gives a public page (keys, then the primary-key tie breaker, then input position), keeping only the
+ * A first page (no cursor) or the rows strictly after the cursor, in the same order sortRows
+ * gives a public page (keys, then the primary-key tie breaker, then input position), returning the
  * first `limit` of them. `before` counts the rows up to and including the cursor, which is the offset
  * the page continues from. The cursor is { id, values } (the previous page's last order-column values,
  * as cursorText wrote them, by path, and its primary key): the page resumes after that tuple, so a
  * cursor row deleted or filtered out since skips nothing. A bare id (or values that cannot be read
  * back, see cursorValue) resumes after that row while it is still in the result; null otherwise, and
- * the caller then uses the offset. `work`, when given, is a store's work counters: the rows keyed add to rowsVisited.
+ * the caller then uses the offset. `work`, when given, is a store's work counters: row keying and cursor searches add to rowsVisited.
  */
 export function keysetPage(
   rows,
@@ -911,15 +942,20 @@ export function keysetPage(
   cursor,
   limit,
 ) {
-  if (work) work.rowsVisited += rows.length;
-  const keyed = rows.map((row, index) => ({
+  // Resolve each order path once, lazily so an empty result does not introduce metadata checks.
+  const definitions = [];
+  const definitionAt = (i) => {
+    if (!Object.hasOwn(definitions, i)) definitions[i] = definition(specs[i].path);
+    return definitions[i];
+  };
+  const sortKey = (value, i) => makeSortKey(value, { definition: definitionAt(i), lookupName });
+  const primaryKey = (id) => makeSortKey(id, { definition: { dataverseType: 'primarykey' } });
+  const keyed = (row, index) => ({
     row,
     index,
-    keys: specs.map((spec) =>
-      makeSortKey(valueOf(row, spec.path), { definition: definition(spec.path), rawChoice: false, lookupName }),
-    ),
-    pk: makeSortKey(row?.[mapping.idColumn], { definition: { dataverseType: 'primarykey' } }),
-  }));
+    keys: specs.map((spec, i) => sortKey(valueOf(row, spec.path), i)),
+    pk: primaryKey(row?.[mapping.idColumn]),
+  });
   const compare = (a, b) => {
     for (let i = 0; i < specs.length; i++) {
       const result = compareSortKeys(a.keys[i], b.keys[i], collation);
@@ -928,71 +964,76 @@ export function keysetPage(
     return compareSortKeys(a.pk, b.pk, collation) || a.index - b.index;
   };
   const afterId = cursor !== null && typeof cursor === 'object' ? cursor.id : cursor;
-  const cursorRow = () => keyed.find((entry) => equal(entry.row[mapping.idColumn], afterId));
+  let cursorIndex;
+  const cursorRow = () => {
+    if (cursorIndex === undefined) {
+      cursorIndex = rows.findIndex((row) => equal(row[mapping.idColumn], afterId));
+      if (work) work.rowsVisited += cursorIndex < 0 ? rows.length : cursorIndex + 1;
+    }
+    return cursorIndex < 0 ? null : rows[cursorIndex];
+  };
   const saved = cursor?.values
-    ? specs.map((spec) => {
-        const value = cursorValue(cursor.values, spec.path, definition(spec.path), mapping, lookupName);
+    ? specs.map((spec, i) => {
+        const value = cursorValue(cursor.values, spec.path, definitionAt(i), mapping, lookupName);
         // A cookie without the marker of an empty text (encodeSkipToken) reads as null; the cursor row, while it is there,
         // tells which one it was.
-        const row = value === null ? cursorRow()?.row : null;
+        const row = value === null ? cursorRow() : null;
         return row && valueOf(row, spec.path) === '' ? '' : value;
       })
     : null;
   // The saved tuple stands in for the cursor row; index Infinity puts that row itself (same key and id) before it.
-  const last =
-    saved && !saved.includes(undefined)
-      ? {
-          index: Infinity,
-          keys: saved.map((value, i) =>
-            makeSortKey(value, { definition: definition(specs[i].path), rawChoice: false, lookupName }),
-          ),
-          pk: makeSortKey(afterId, { definition: { dataverseType: 'primarykey' } }),
-        }
-      : cursorRow();
-  if (!last) return null;
-  // The `limit` smallest rows after `last`, through a bounded max-heap: O(n log limit), not a full sort.
-  const heap = [];
-  let after = 0;
-  const swap = (i, j) => {
-    const item = heap[i];
-    heap[i] = heap[j];
-    heap[j] = item;
-  };
-  const up = (i) => {
-    while (i > 0) {
-      const parent = (i - 1) >> 1;
-      if (compare(heap[i], heap[parent]) <= 0) break;
-      swap(i, parent);
-      i = parent;
+  let last = null;
+  if (saved && !saved.includes(undefined))
+    last = { index: Infinity, keys: saved.map(sortKey), pk: primaryKey(afterId) };
+  else if (cursor != null) {
+    const row = cursorRow();
+    if (!row) return null;
+    last = keyed(row, cursorIndex);
+  }
+  if (work) work.rowsVisited += rows.length;
+  return selectPageRows(rows, limit, last, keyed, compare);
+}
+
+// An ordered run needs only its first page (ascending) or a rolling last page (descending).
+// On the first reversal, keep the best page and compact another page of candidates at a time.
+// Sorting a batch preserves the native sort's fast paths for runs and ties without keying the full table.
+function selectPageRows(rows, limit, last, keyed, compare) {
+  const page = [];
+  let after = 0,
+    previous,
+    descending,
+    ordered = true,
+    worst;
+  function compact() {
+    page.sort(/* NOSONAR: sort this bounded buffer in place before dropping off-page entries */ compare);
+    if (page.length > limit) page.length = limit;
+    worst = page.at(-1);
+  }
+  function retain(entry) {
+    if (ordered && previous) {
+      const smaller = compare(entry, previous) < 0;
+      descending ??= smaller;
+      ordered = descending === smaller;
     }
-  };
-  const down = (i) => {
-    for (;;) {
-      const left = 2 * i + 1,
-        right = left + 1;
-      let largest = i;
-      if (left < heap.length && compare(heap[left], heap[largest]) > 0) largest = left;
-      if (right < heap.length && compare(heap[right], heap[largest]) > 0) largest = right;
-      if (largest === i) return;
-      swap(i, largest);
-      i = largest;
-    }
-  };
-  for (const entry of keyed) {
-    if (compare(entry, last) <= 0) continue;
-    after++;
-    if (heap.length < limit) {
-      heap.push(entry);
-      up(heap.length - 1);
-    } else if (limit > 0 && compare(entry, heap[0]) < 0) {
-      heap[0] = entry;
-      down(0);
+    if (ordered) {
+      if (descending || page.length < limit) page[after % limit] = entry;
+      previous = entry;
+    } else if (!worst || compare(entry, worst) < 0) {
+      page.push(entry);
+      if (page.length > 2 * limit) compact();
     }
   }
-  return {
-    before: keyed.length - after,
-    rows: heap.sort(/* NOSONAR: preserve in-place sorting */ compare).map((entry) => entry.row),
-  };
+  for (let index = 0; index < rows.length; index++) {
+    if (index === last?.index) continue;
+    const entry = keyed(rows[index], index);
+    if (last && compare(entry, last) <= 0) continue;
+    if (limit > 0) retain(entry);
+    after++;
+  }
+  if (!ordered && (!worst || page.length > limit)) compact();
+  const selected =
+    ordered && descending ? page.map((_, i) => page[(after - 1 - i) % limit].row) : page.map((entry) => entry.row);
+  return { before: rows.length - after, rows: selected };
 }
 /** The text a paging cookie carries for an order-column value: "" for null, a lookup's id, a choice's value, exact digits. */
 function cursorText(value) {
@@ -4667,35 +4708,56 @@ export class DataStore {
     const relationships = Object.values(mapping.relationships ?? {});
     if (name === mapping.nameColumn || name === mapping.idColumn || relationships.some((rel) => rel?.from === name))
       return null;
-    const column = name.slice(0, -4);
     const display = this.fieldDefinition(mapping.logicalName, name, metadata);
     const attributeOf =
       display?.attributeOf ?? display?.columnMetadata?.attributeOf ?? display?.dataverseMetadata?.AttributeOf;
-    if (display) {
-      const linked =
-        attributeOf != null
-          ? String(attributeOf).toLowerCase() === column
-          : display.validForCreate === false &&
-            display.validForUpdate === false &&
-            standardFields(mapping.logicalName)[name]?.validForUpdate === false;
-      if (!linked || fieldKind(display) !== 'string') return null;
-    }
-    const definition = this.fieldDefinition(mapping.logicalName, column, metadata);
-    const related = relationships.filter((rel) => rel?.many === false && rel.from === column && !rel.intersect);
-    // Without a definition or a relationship, a typed stored value identifies the lookup, as in webapi-format.mjs.
-    const storedLookup = () =>
-      !definition && this.tableRows(mapping.logicalName).some((row) => columnValue(row, column)?.logical_name);
-    if (column === mapping.idColumn || (fieldKind(definition) !== 'lookup' && !related.length && !storedLookup()))
+    if (
+      display &&
+      (fieldKind(display) !== 'string' ||
+        (attributeOf == null &&
+          (display.validForCreate !== false ||
+            display.validForUpdate !== false ||
+            standardFields(mapping.logicalName)[name]?.validForUpdate !== false)))
+    )
       return null;
-    const targets = [].concat(
-      definition?.targets ?? [],
-      definition?.target ?? [],
-      related.map((rel) => rel.entity),
-    );
-    return { column, targets: [...new Set(targets)] };
+    const lookup = (column) => {
+      if (
+        !column ||
+        column === mapping.idColumn ||
+        (attributeOf != null && String(attributeOf).toLowerCase() !== column)
+      )
+        return null;
+      const definition = this.fieldDefinition(mapping.logicalName, column, metadata);
+      const related = relationships.filter((rel) => rel?.many === false && rel.from === column && !rel.intersect);
+      // Without a definition or a relationship, a typed stored value identifies the lookup, as in webapi-format.mjs.
+      const storedLookup = () =>
+        !definition && this.tableRows(mapping.logicalName).some((row) => columnValue(row, column)?.logical_name);
+      if (fieldKind(definition) !== 'lookup' && !related.length && !storedLookup()) return null;
+      const targets = [].concat(
+        definition?.targets ?? definition?.lookupTargets ?? [],
+        definition?.target ?? [],
+        related.map((rel) => rel.entity),
+      );
+      return { column, targets: [...new Set(targets)] };
+    };
+    // A real lookup ending in "yomi" can itself own an ordinary name companion.
+    const regular = lookup(name.slice(0, -4));
+    if (regular || !name.endsWith('yominame')) return regular;
+    const phonetic = lookup(name.slice(0, -8));
+    if (!phonetic) return null;
+    const phoneticColumns = new Map();
+    for (const target of phonetic.targets) {
+      const column = ['yomifullname', 'yominame'].find(
+        (candidate) =>
+          fieldKind(this.fieldDefinition(target, candidate, metadata) ?? standardFields(target)[candidate]) ===
+          'string',
+      );
+      if (column) phoneticColumns.set(target, column);
+    }
+    return phoneticColumns.size ? { ...phonetic, phoneticColumns } : null;
   }
   /** `visible(logical, row)`: the row as the reader of the query receives it (portal-authorization.mjs rowReader). */
-  currentLookupDisplay(row, logical, { column, targets }, visible) {
+  currentLookupDisplay(row, logical, { column, targets, phoneticColumns }, visible) {
     const source = visible(logical, row);
     const reference = columnValue(source, column);
     const id = scalar(reference);
@@ -4716,8 +4778,10 @@ export class DataStore {
       if (index >= 0) {
         const [target] = this.withComputed(mapping.logicalName, [rows[index]]);
         const defaultName = standardTableDef(mapping.logicalName)?.primaryNameAttribute;
-        const name = primaryNameColumn(mapping, mapping.logicalName, defaultName);
-        return visible(mapping.logicalName, target)[name] ?? undefined;
+        const name = phoneticColumns
+          ? phoneticColumns.get(entity)
+          : primaryNameColumn(mapping, mapping.logicalName, defaultName);
+        return name ? (visible(mapping.logicalName, target)[name] ?? undefined) : undefined;
       }
     }
     return undefined;
@@ -5804,8 +5868,9 @@ export class DataStore {
       publicCount = paging ? Math.min(count, 5000) : count;
     // A continuation that names the previous page's last row resumes after that row (key-set
     // paging), so a later page neither re-sorts the whole result nor shifts after a concurrent write.
+    // Use the same bounded selection for a small first page. Offset-only requests still need their prefix.
     const keyset =
-      paging?.after != null && !isElastic(m)
+      paging && !isElastic(m) && (paging.after != null || (paging.offset === 0 && paging.pageSize * 2 < count))
         ? keysetPage(rows, order, { ...sortOptions, work: workOf(this) }, paging.after, paging.pageSize)
         : null;
     if (keyset) rows = keyset.rows;
@@ -6122,7 +6187,7 @@ export class DataStore {
       ids = multiple ? args[1] : [args[1]],
       result = [];
     if (ids.length > 1024) throw new DataError('Plugin related exceeds 1024 parent records', 400, 'InvalidPlugin');
-    const targets = this.rows(relationship.entity, context.identity);
+    const selectTargets = pluginRelatedTargets(this.rows(relationship.entity, context.identity), ids.length);
     const relatedIndex = this.permissionMemo();
     const targetLogical = this.resolveMapping(relationship.entity).logicalName;
     for (const id of ids)
@@ -6133,7 +6198,7 @@ export class DataStore {
         mapping,
         relationship,
         multiple,
-        targets,
+        selectTargets,
         relatedIndex,
         targetLogical,
         result,
@@ -6147,7 +6212,7 @@ export class DataStore {
     mapping,
     relationship,
     multiple,
-    targets,
+    selectTargets,
     relatedIndex,
     targetLogical,
     result,
@@ -6155,7 +6220,7 @@ export class DataStore {
     const parent = this.get(mapping.logicalName, scalar(id), context.identity, { skipPluginRead: true });
     if (!parent) throw new DataError('Plugin relationship parent does not exist', 400, 'InvalidLookup');
     const linked = new Set(relatedIndex.related(parent, relationship, targetLogical));
-    for (const row of targets.filter((item) => linked.has(item))) {
+    for (const row of selectTargets(linked)) {
       const value = args[3] ? field(row, safeName(String(args[3]))) : row;
       result.push(multiple ? { parentId: parent[mapping.idColumn], record: value } : value);
     }
@@ -6184,16 +6249,12 @@ export class DataStore {
     const mapping = this.resolveMapping(safeName(String(args[0])));
     const matches = Object.entries(expr.match ?? {}).map(([key, value]) => [
       safeName(key),
-      this.evaluate(value, context),
+      pluginMatch(this.evaluate(value, context)),
     ]);
     if (!matches.length) throw new DataError('Plugin findMany requires explicit matching fields', 400, 'InvalidPlugin');
     const memo = this.permissionMemo(),
       candidates = this.tableRows(mapping.logicalName).filter((row) =>
-        matches.every(([key, value]) =>
-          Array.isArray(value)
-            ? value.some((candidate) => equal(field(row, key), candidate))
-            : equal(field(row, key), value),
-        ),
+        matches.every(([key, matchesValue]) => matchesValue(field(row, key))),
       ),
       records = candidates.filter((row) =>
         this.allowed(mapping.logicalName, 'read', row, context.identity, new Set(), null, memo),
@@ -8438,7 +8499,7 @@ export class DataStore {
       (options.liquidTag === true || options.authoredPortalFetchXml === true) &&
       !plan.dataverseIdentity;
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
-    // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current primary name, in
+    // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current name, in
     // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
     // table reference): in authored portal FetchXML, through the visitor's column security, and in every query that is not a
     // portal request (SDK, plug-in and store queries). Portal scalar OData translated to FetchXML keeps stored values.
@@ -8455,12 +8516,14 @@ export class DataStore {
     return executeFetch(plan, {
       mapping: (name) => this.resolveMapping(name),
       relationships: ctx.relationships,
+      nativeGridIntersection: options.nativeGridIntersection,
       readableRows: options.noBackendAdmission ? () => [] : ctx.readRows,
       noBackendAdmission: options.noBackendAdmission === true,
       nativeLiquidStructuralEndpoints:
         portalAuthoredFetch && nativeBackend && options.liquidTag === true && profile === 'portal',
       omitLookupDisplayProjection:
         portalAuthoredFetch && this.observed?.portalFetchLookupDisplayProjection === 'omit-scalars',
+      typedNullInequality: portalAuthoredFetch || options.portalRequest !== true,
       // A null that a computed column or Dataverse field security produced is not a stored null (fetchxml-engine.mjs ne).
       canMatchStoredNull: (mapping, row, attribute) =>
         !this.computedColumns(mapping.logicalName)?.has(attribute) &&

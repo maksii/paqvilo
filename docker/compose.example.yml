@@ -3,7 +3,7 @@
 #   docker compose up          (Ctrl+C or docker compose down stops the runtimes and saves their state)
 # Open the addresses the log prints, such as http://127.0.0.1:8787; Mirage answers 127.0.0.1, not localhost.
 # Variables come from the shell or the project's .env: PAQVILO_CONTAINER_IMAGE pins the image (use the version your
-# package.json pins, such as ghcr.io/maksii/paqvilo:0.9.9), PAQVILO_CONTAINER_PORT_FIRST/LAST move the port range.
+# package.json pins, such as ghcr.io/maksii/paqvilo:1.0.0), PAQVILO_CONTAINER_PORT_FIRST/LAST move the port range.
 # Compose names the project after this folder, so copies in other folders (one per branch, say) run side by side; give
 # each its own fixed ports and port range.
 services:

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const [arg] = process.argv.slice(2);
 if (arg === '--help' || arg === '-h') {
   console.log(`Usage: npm run site:build   (node scripts/build-site.mjs)
-Replaces dist/pages with the public site files, two docs/assets images and the site/media screenshots, and checks every
+Replaces dist/pages with the public site files, the social preview and the site/media screenshots, and checks every
 project-site link. Offline. Takes no options; --help prints this help.`);
   process.exit(0);
 }
@@ -42,7 +42,7 @@ for (const name of [
 ])
   fs.copyFileSync(path.join(root, 'site', name), path.join(output, name));
 fs.mkdirSync(path.join(output, 'assets'), { recursive: true });
-// Only the images a page references: the diagram and the social preview.
+// Only the social preview is shared with the documentation.
 for (const name of ['social-preview.png'])
   fs.copyFileSync(path.join(root, 'docs/assets', name), path.join(output, 'assets', name));
 // Screenshots: every file in site/media, flat (stills as WebP, clips as MP4).

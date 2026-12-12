@@ -18,6 +18,7 @@ import { startOnFreePort } from './helpers/debug-port.mjs';
 import { setupNotice } from './helpers/setup-notice.mjs';
 import { browserClosed, stopOwnedChild } from './helpers/workspace-task.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../test/helpers/bounded-command.mjs';
+import { captureBrowserUiCoverage } from '../test/helpers/browser-ui-coverage.mjs';
 
 // These cases exercise the All settings view of /_setup/ (Quick setup is the default for a new browser).
 const allSettings = (page) =>
@@ -40,7 +41,7 @@ before(async () => {
 after(() => browser?.close());
 // Call after temporary(t): the context closes with the test's other resources, once the page's route handlers have
 // ended. A handler that a background poll started would otherwise read its response after the context disposed it.
-async function newPage(t, options) {
+async function newPage(t, setupUrl, options) {
   const context = await browser.newContext(options),
     page = await context.newPage();
   t.resources.push(async () => {
@@ -50,6 +51,7 @@ async function newPage(t, options) {
       await context.close();
     }
   });
+  if (setupUrl) t.resources.push(await captureBrowserUiCoverage(page, setupUrl));
   return page;
 }
 async function temporary(t) {
@@ -167,7 +169,7 @@ test('background preview polling preserves an unsaved settings draft', async (t)
   await prepareProject(work, { name: 'draft-poll', noPack: true });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   await allSettings(page);
   await page.goto(server.url + '#settings');
   await page.waitForFunction(() => document.querySelector('#content')?.getAttribute('aria-busy') === null);
@@ -297,12 +299,77 @@ async function advancedPage(t, sites) {
   await prepareProject(work, { name: 'press-poll', noPack: true, ...(sites ? { sites } : {}) });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   await allSettings(page);
   return { page, server };
 }
 const opened = (page) =>
   page.waitForFunction(() => document.querySelector('#content')?.getAttribute('aria-busy') === null);
+
+// @test-kind contract: paging and filtering settings preserve unsaved fields and their discard protection.
+test('All settings keeps filtered drafts through paging, an unrelated save and a cancelled refresh', async (t) => {
+  const { page, server } = await advancedPage(t, ['example', 'other', 'third']);
+  await page.goto(server.url + '#settings');
+  await opened(page);
+  const levels = page.locator('#runtime-example-level');
+  assert.deepEqual(await levels.locator('option').evaluateAll((options) => options.map((option) => option.value)), [
+    'dry-run',
+    'simulation',
+    'deep',
+    'local-state',
+  ]);
+  assert.match(
+    await page.locator('#runtime-example-level-help').textContent(),
+    /business tables without a declared file/,
+  );
+  const defaults = page.locator('form[data-form=setting][data-key=defaults] textarea');
+  await defaults.evaluate((node) => {
+    for (let parent = node.closest('details'); parent; parent = parent.parentElement.closest('details'))
+      parent.open = true;
+  });
+  const key = await defaults.evaluate((input) => input.closest('[data-list]').dataset.list);
+  const list = page.locator(`[data-list="${key}"]`),
+    filter = list.locator('[data-table-search]'),
+    next = list.getByRole('button', { name: 'Next', exact: true }),
+    previous = list.getByRole('button', { name: 'Previous', exact: true });
+  const original = await defaults.inputValue();
+  const draft = original + '\n# Draft only';
+  await defaults.fill(draft);
+  await next.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await defaults.isVisible(), false);
+  assert.match(await list.innerText(), /Unsaved.*defaults/);
+  assert.equal(await list.locator('[data-table-page]:focus:enabled').count(), 1);
+  await previous.click();
+  assert.equal(await defaults.isVisible(), true);
+  assert.equal(await defaults.inputValue(), draft);
+  await filter.focus();
+  await page.keyboard.type('confinePortalPages other');
+  assert.equal(await filter.inputValue(), 'confinePortalPages other');
+  assert.equal(await list.locator('table form').count(), 1);
+  assert.equal(await defaults.isVisible(), false);
+  const other = list.locator('form[data-key=confinePortalPages][data-site=other]');
+  await other.locator('[name=value]').selectOption('true');
+  await saveForm(page, other);
+  assert.match(await list.innerText(), /Unsaved.*defaults/);
+  let question;
+  page.once('dialog', async (dialog) => {
+    question = dialog.message();
+    await dialog.dismiss();
+  });
+  await page.locator('#refresh').click();
+  assert.match(question, /Discard unsaved/);
+  await filter.clear();
+  assert.equal(await defaults.isVisible(), true);
+  assert.equal(await defaults.inputValue(), draft);
+  assert.equal(await filter.evaluate((input) => input === document.activeElement), true);
+  assert.doesNotMatch(await list.innerText(), /Unsaved.*defaults/);
+  assert.equal(await other.locator('[name=value]').inputValue(), 'true');
+  await defaults.fill(original);
+  await list.locator('form[data-key=defaults] button[type=submit]').click();
+  await setupNotice(page, /Nothing to save: defaults is unchanged/);
+  assert.equal(await list.locator('form.is-changed').count(), 0);
+});
 
 test('the first preview poll leaves a pressed Save in place so its click saves once', async (t) => {
   const { page, server } = await advancedPage(t);
@@ -435,12 +502,122 @@ test('Space held on a button when a dialog opens leaves no press that blocks the
   await saveForm(page, page.locator('form[data-form=yaml]'));
 });
 
+async function quickProject(t, { pack = false } = {}) {
+  const work = await temporary(t);
+  await prepareProject(work, { name: 'quick-draft', sites: ['example', 'other'], noPack: !pack });
+  // Only the other project has findings. Its missing export must not hold this project's Check step open.
+  const file = path.join(work, 'paqvilo.config.yml');
+  const config = YAML.parse(await fs.readFile(file, 'utf8'));
+  config.sites.example.environments.dev = 'http://127.0.0.1:8787';
+  if (pack) config.sites.example.mirage.simulation = { level: 'deep' };
+  await fs.writeFile(file, YAML.stringify(config));
+  await fs.cp(path.join(root, 'examples/project/portal'), path.join(work, 'sources', 'example-portal'), {
+    recursive: true,
+  });
+  const server = await startSetupServer({ directory: work, processEnv: {} });
+  t.resources.push(() => server.close());
+  return server;
+}
+
+// @test-kind contract: Check tracks failures on the selected preview and reports a later recovery.
+test('Quick setup keeps Check open on failed reads, missing components and errors', async (t) => {
+  const server = await quickProject(t, { pack: true });
+  const page = await newPage(t, server.url);
+  let health;
+  await page.route('**/_setup/api/preview', (route) => route.fulfill({ json: livePreview({}) }));
+  await page.route('**/_setup/api/runtime/**', (route) =>
+    route.fulfill(health ? { json: health } : { status: 503, json: {} }),
+  );
+  await page.goto(server.url);
+  const check = page.locator('#quick-check');
+  await check.getByText(/could not read the preview health/).waitFor();
+  assert.equal(await check.locator('.ui-sr-only').first().textContent(), 'next step');
+  const update = async (status) => {
+    health = status && { nodes: [{ id: 'api', status }] };
+    const response = page.waitForResponse(isRelay('dashboard'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await (await response).finished();
+    await gate(page);
+  };
+  for (const status of ['missing', 'error']) {
+    await update(status);
+    assert.match(await check.innerText(), /issues to review/);
+    assert.equal(await page.locator('#quick-check.is-current').count(), 1);
+  }
+  await update('ready');
+  assert.equal(await page.locator('#quick-check.is-done').count(), 1);
+  await update(null);
+  assert.match(await check.innerText(), /could not read the preview health/);
+  assert.match(await check.innerText(), /map shows the last reading/);
+  assert.equal(await page.locator('#quick-check.is-current').count(), 1);
+  await page.locator('#quick-data [data-quick-edit=data]').click();
+  const data = page.locator('#quick-data');
+  assert.match(await data.innerText(), /business tables without a declared file/i);
+  assert.match(await data.innerText(), /schemaPath/);
+  assert.equal(await data.locator('[value=deep]').isChecked(), true);
+});
+
+// @test-kind contract: preview actions use saved settings while an unsaved Quick setup choice remains editable.
+test('Quick setup keeps a draft through preview start, rejection, a live poll and the map', async (t) => {
+  const server = await quickProject(t);
+  const page = await newPage(t, server.url, { viewport: { width: 360, height: 780 }, hasTouch: true });
+  const polls = await holdPreviewPolls(t, page, {
+    relay: (route) => route.fulfill({ json: { nodes: [] } }),
+  });
+  const answer = Promise.withResolvers();
+  t.resources.push(() => answer.resolve());
+  await page.route('**/_setup/api/preview', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await answer.promise;
+    await route.fulfill({ status: 500, json: { error: { message: 'Fixture refused the start.' } } });
+  });
+  await page.goto(server.url);
+  await opened(page);
+  const change = page.locator('#quick-data [data-quick-edit=data]'),
+    level = page.locator('#quick-data input[value=simulation]'),
+    other = page.locator('#quick-data input[value=dry-run]');
+  await change.tap();
+  assert.match(await page.locator('#quick-data').innerText(), /No sample data module was found/);
+  assert.match(await page.locator('#quick-data').innerText(), /business tables without a declared file/i);
+  await level.tap();
+  await page.locator('#quick-run [data-preview=start]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#quick-run .quick-busy').waitFor();
+  assert.equal(await level.isChecked(), true, 'the start action kept the draft');
+  assert.equal(await page.locator('#quick-run .quick-busy:focus').count(), 1);
+  await other.focus();
+  await page.keyboard.press('Space');
+  answer.resolve();
+  await page.getByText('Fixture refused the start.').waitFor();
+  assert.equal(await other.isChecked(), true, 'the rejected start kept the newer choice');
+  assert.equal(await other.evaluate((input) => input === document.activeElement), true);
+  await polls.handled(livePreview);
+  const summary = page.locator('#quick-check .quick-map > summary');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.quick-map [data-ui-section=dashboard-legend]').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#quick-check.is-done').count(), 1);
+  assert.match(await page.locator('#quick-check').innerText(), /reported no components to check/);
+  assert.equal(await summary.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await other.isChecked(), true, 'the map kept the draft');
+  assert.equal(await page.locator('#quick-data form.is-changed').count(), 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.locator('#quick-data [data-quick-edit=""]').focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await change.evaluate((node) => node === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#quick-data [value=local-state]').isChecked(), true, 'Cancel discarded the draft');
+});
+
 test('a preview start answer arriving during a press leaves the pressed control in place', async (t) => {
   const work = await temporary(t);
   await prepareProject(work, { name: 'press-start', sites: ['example'], noPack: true });
+  await fs.cp(path.join(root, 'examples/project/portal'), path.join(work, 'sources', 'example-portal'), {
+    recursive: true,
+  });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   let arrived, release;
   const started = new Promise((resolve) => {
       arrived = resolve;
@@ -560,7 +737,7 @@ test('the Quick setup map opened or closed in the task of a repaint keeps that s
   await prepareProject(work, { name: 'quick-map', sites: ['example'], noPack: true });
   const server = await startSetupServer({ directory: work, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   // The found preview answers its live map read with an empty map; other relay reads are refused.
   const polls = await holdPreviewPolls(t, page, {
     relay: (route) =>
@@ -633,12 +810,12 @@ test('setup UI configures a demo and opens its Mirage setup flow', async (t) => 
   );
   await fs.mkdir(path.join(demo, 'node_modules'));
   await fs.symlink(root, path.join(demo, 'node_modules/paqvilo'), process.platform === 'win32' ? 'junction' : 'dir');
-  const page = await newPage(t, { viewport: { width: 1440, height: 1050 } });
+  const demoServer = await startSetupServer({ directory: demo, processEnv: {} });
+  t.resources.push(() => demoServer.close());
+  const page = await newPage(t, demoServer.url, { viewport: { width: 1440, height: 1050 } });
   await allSettings(page);
   const failures = [];
   page.on('pageerror', (error) => failures.push(error.message));
-  const demoServer = await startSetupServer({ directory: demo, processEnv: {} });
-  t.resources.push(() => demoServer.close());
   // Journey sections are collapsed except the next stage; a hash opens its section.
   await page.goto(demoServer.url + '#portals');
   await page.getByRole('heading', { name: 'Exported files', exact: true }).waitFor();
@@ -692,12 +869,12 @@ test('setup UI configures an independent scaffold with two local Git exports and
   await prepareProject(consumer, { name: 'onboarding', sites: ['alpha', 'beta'], noPack: true });
   await localGit(path.join(sources, 'classic'), path.join(root, 'examples/project/portal'));
   await localGit(path.join(sources, 'code'), path.join(root, 'test-browser/fixtures/code-site'));
-  const page = await newPage(t, { viewport: { width: 1440, height: 1050 } });
+  const server = await startSetupServer({ directory: consumer, processEnv: {} });
+  t.resources.push(() => server.close());
+  const page = await newPage(t, server.url, { viewport: { width: 1440, height: 1050 } });
   await allSettings(page);
   const failures = [];
   page.on('pageerror', (error) => failures.push(error.message));
-  const server = await startSetupServer({ directory: consumer, processEnv: {} });
-  t.resources.push(() => server.close());
   await page.goto(server.url + '#settings');
   await page.getByRole('heading', { name: 'Project settings', exact: true }).waitFor();
   // Missing exports make Sources the next stage, so its section opens without a hash.
@@ -835,7 +1012,7 @@ test('missing and invalid setup documents recover through the browser without to
   const directory = await temporary(t),
     server = await startSetupServer({ directory, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t);
+  const page = await newPage(t, server.url);
   await page.goto(server.url + '#advanced');
   const create = page.locator('form[data-form=create]');
   await create.waitFor();
@@ -967,7 +1144,7 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
   await prepareProject(demo, { name: 'feedback', sites: ['example'], noPack: true });
   const server = await startSetupServer({ directory: demo, processEnv: {} });
   t.resources.push(() => server.close());
-  const page = await newPage(t, { viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  const page = await newPage(t, server.url, { viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   await allSettings(page);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -982,13 +1159,12 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
     await route.continue();
   });
   await page.goto(server.url + '#advanced');
-  await page.locator('#notice.pending').filter({ hasText: 'Loading project configuration' }).waitFor();
+  const loading = page.locator('#content [role=status]').filter({ hasText: 'Loading project configuration' });
+  await loading.waitFor();
+  assert.equal(await page.locator('#notice').isHidden(), true, 'initial loading is announced once');
   assert.equal(await page.locator('#content').getAttribute('aria-busy'), 'true');
   assert.equal(await page.locator('#refresh').isDisabled(), true);
-  assert.equal(
-    await page.locator('#notice').evaluate((node) => getComputedStyle(node, '::before').animationName),
-    'none',
-  );
+  assert.equal(await loading.evaluate((node) => getComputedStyle(node, '::before').animationName), 'none');
   releaseRead();
   await page.getByRole('heading', { name: 'Exported files', exact: true }).waitFor();
   const form = page.locator('form[data-form=yaml]'),
@@ -1046,6 +1222,8 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
   const site = page.locator('form[data-form=runtime][data-site=example]');
   await site.locator('[name=port]').fill('0');
   await saveForm(page, site);
+  assert.equal(await textarea.inputValue(), draft, 'saving the runtime does not discard the unsaved document');
+  assert.equal(await textarea.isDisabled(), false, 'the retained draft remains editable after the other save');
   // Read in one page task. locator.evaluate() resolves its element and evaluates it in two round trips; a repaint
   // between the two round trips moves the focus to the replacing button, so the resolved node would be the replaced one.
   assert.deepEqual(
@@ -1058,6 +1236,13 @@ test('setup shows real loading and save feedback, prevents duplicate writes and 
     }),
     { open: true, focused: true },
   );
+  await form.locator('button[type=submit]').click();
+  await setupNotice(page, /Another form saved changes to this document/);
+  assert.equal(await textarea.inputValue(), draft, 'the stale document remains available to copy');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('#refresh').click();
+  await page.locator('#notice[hidden]').waitFor({ state: 'attached' });
+  assert.notEqual(await textarea.inputValue(), draft, 'refresh loads the updated document after confirmation');
   // A hung local write must release the editor without silently retrying an unknown outcome.
   await page.clock.install();
   let releaseTimeout,

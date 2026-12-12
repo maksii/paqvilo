@@ -7,7 +7,12 @@ import { viewCommon } from './view-common.mjs';
 
 const ID = 'packs';
 const SETUP = '/_setup/#packs';
-const { e, list, helpBlock, heading, panel } = viewCommon({ id: ID, label: 'Data packs', kit, help: HELP });
+const { e, value, list, helpBlock, heading, panel, reveal, renderCurrent } = viewCommon({
+  id: ID,
+  label: 'Data packs',
+  kit,
+  help: HELP,
+});
 const count = (exports) => Object.values(exports ?? {}).reduce((total, item) => total + Number(item || 0), 0);
 const matchedBadge = (pack) => {
   if (pack.matched === true) return kit.badge('matched', 'ok');
@@ -24,9 +29,16 @@ function detail(ctx, pack) {
   const catalog = pack.personaCatalog ?? {};
   const facts = kit.kv([
     ['Module', `<code>${e(pack.module ?? 'supplied object')}</code>`, { mono: true }],
-    ['Registration', e(pack.registration?.source ?? 'unknown')],
-    ['Description', e(pack.description ?? '')],
-    ['Matched', `${matchedBadge(pack)} ${e(pack.matchReason ?? '')}`],
+    [
+      'Registration',
+      e(
+        { project: 'Project configuration', explicit: 'Explicit configuration', api: 'Runtime API' }[
+          pack.registration?.source
+        ] ?? 'Unknown',
+      ),
+    ],
+    ...(pack.description ? [['Description', e(pack.description)]] : []),
+    ['Portal match', `${matchedBadge(pack)} ${e(pack.matchReason ?? '')}`],
     ['Personas', e(pack.personas ?? 0)],
     ['Configuration presets', e(pack.configurationPresets ?? 0)],
     [
@@ -67,8 +79,12 @@ function detail(ctx, pack) {
       { label: 'DATA file', render: (item) => `<code>${e(item.file)}</code>` },
       { label: 'Tables', render: (item) => e((item.tables ?? []).join(', ') || '—') },
       {
-        label: 'Writable',
-        render: (item) => (item.writable ? kit.badge('writable', 'ok') : kit.badge('read-only', 'neutral')),
+        label: 'Write access',
+        render: (item) => {
+          if (!item.writable) return kit.badge('read-only', 'neutral');
+          const tables = item.ownedTables?.length ? `<div class="ui-help">${e(item.ownedTables.join(', '))}</div>` : '';
+          return kit.badge('writable', 'ok') + tables;
+        },
       },
     ],
     'The pack owns no DATA file.',
@@ -91,13 +107,13 @@ function detail(ctx, pack) {
   );
   return kit.section({
     key: `${ID}:detail:${pack.id}`,
-    title: `Pack ${pack.name ?? pack.id}`,
-    summary: pack.id,
+    title: pack.name ?? pack.id,
+    summary: pack.name && pack.name !== pack.id ? pack.id : '',
     open: true,
     help: helpBlock(ctx, `${ID}.diagnostics`),
     body:
-      `${facts}<h3>Exports</h3>${exports}<h3>Presets</h3>${presets}<h3>DATA ownership</h3>${files}<h3>Diagnostics</h3>${diagnostics}` +
-      '<p><button type="button" class="ui-button ui-small" data-pack-details-close>Close details</button></p>',
+      '<p><button type="button" class="ui-button ui-small" data-pack-details-close>Close details</button></p>' +
+      `${facts}<h3>Exports</h3>${exports}<h3>Presets</h3>${presets}<h3>DATA ownership</h3>${files}<h3>Diagnostics</h3>${diagnostics}`,
   });
 }
 
@@ -117,6 +133,9 @@ export const view = {
     const d = ctx.data[ID] ?? {},
       payload = d.payload ?? {},
       packs = payload.packs ?? [];
+    const matchedCount = packs.some((item) => typeof item.matched === 'boolean')
+      ? ` · ${packs.filter((item) => item.matched === true).length} matched`
+      : '';
     const head = heading(ctx);
     const registered = list(
       ctx,
@@ -124,11 +143,11 @@ export const view = {
       packs,
       [
         { label: 'Pack', render: (item) => `<code>${e(item.id)}</code>` },
-        { label: 'Name', render: (item) => e(item.name ?? '') },
+        { label: 'Name', render: (item) => e(item.name === item.id ? '—' : (item.name ?? '—')) },
         {
           label: 'Matched',
           info: "matched: the pack's matches() said it applies to this portal, so it is in use. not matched: it is registered but contributes nothing here.",
-          render: (item) => `${matchedBadge(item)}<div class="ui-help">${e(item.matchReason ?? '')}</div>`,
+          render: matchedBadge,
         },
         {
           label: 'Exports',
@@ -173,6 +192,7 @@ export const view = {
         )}`
       : '';
     const selected = packs.find((item) => item.id === d.selected);
+    const canApply = value(ctx.capabilities)?.powerPages !== false;
     const library = list(
       ctx,
       'packs-library',
@@ -196,16 +216,24 @@ export const view = {
         ctx,
         'registered',
         'Registered packs',
-        `${packs.length} packs · ${packs.filter((item) => item.matched === true).length} matched`,
+        `${packs.length} registered${matchedCount}`,
         registered + failed + (selected ? detail(ctx, selected) : ''),
         true,
       ) +
-      panel(ctx, 'presets', 'Data presets', `${payload.library?.length ?? 0} presets`, library) +
+      panel(
+        ctx,
+        'presets',
+        'Data presets',
+        `${payload.library?.length ?? 0} presets`,
+        (canApply && payload.library?.length
+          ? '<p><a class="ui-button ui-small" href="#plugins?panel=preset-picker">Open preset picker</a></p>'
+          : '') + library,
+      ) +
       panel(
         ctx,
         'lifecycle',
         'Add or change a pack',
-        'write · register · restart · verify',
+        '',
         `<p><a class="ui-button ui-small" href="${e(SETUP)}">Project setup: Data packs →</a></p>`,
       )
     );
@@ -217,13 +245,14 @@ export const view = {
     const details = event.target?.closest?.('[data-pack-details]');
     if (details) {
       d.selected = details.dataset.packDetails;
-      ctx.reveal?.(`[data-ui-section="${ID}:detail:${d.selected.replace(/["\\]/g, (match) => '\\' + match)}"]`);
-      ctx.refresh();
+      reveal(ctx, `[data-ui-section="${ID}:detail:${d.selected.replace(/["\\]/g, (match) => '\\' + match)}"]`);
+      renderCurrent(ctx);
       return true;
     }
     if (event.target?.closest?.('[data-pack-details-close]')) {
+      reveal(ctx, `[data-pack-details="${CSS.escape(d.selected ?? '')}"]`);
       d.selected = null;
-      ctx.refresh();
+      renderCurrent(ctx);
       return true;
     }
     return false;

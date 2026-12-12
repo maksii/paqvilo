@@ -244,9 +244,23 @@ async function datasetPortal(t, options = {}) {
   });
   if (options.initScript) await page.addInitScript(options.initScript);
   if (options.signIn) await signInContext(context, app, options.signIn.contactId, options.signIn);
+  const grid = Promise.withResolvers();
+  if (options.checkPending) {
+    await page.route('**/_services/entity-grid-data.json/**', (route) => grid.resolve(route), { times: 1 });
+  }
   await page.goto(app.url + (host === 'subgrid' ? `/?id=${parentId}` : '/'));
-  // Every data set load settles once (the host traces dataset:loaded or dataset:failed), with or without an updateView.
-  await page.waitForFunction(settledLoads, options.loads ?? 1, { timeout: 20000 });
+  // As for toolbar view changes, wait for the host's lifecycle transition. The test runner guards a stuck load.
+  await Promise.all([
+    page.waitForFunction(settledLoads, options.loads ?? 1),
+    options.checkPending &&
+      grid.promise.then(async (route) => {
+        try {
+          await options.checkPending(page);
+        } finally {
+          await route.continue();
+        }
+      }),
+  ]);
   return { app, page, errors, requests, bodies };
 }
 
@@ -300,6 +314,19 @@ const act = (page, action, expectUpdate = true) =>
     },
     { action, expectUpdate },
   );
+
+// @test-kind contract: initial grid readiness follows the host's dataset lifecycle, including a delayed grid response
+test('a list data set stays pending until the first grid response and then settles once', async (t) => {
+  const { page, errors } = await datasetPortal(t, {
+    async checkPending(page) {
+      assert.equal(await page.evaluate(settledLoads, 1), false);
+      assert.deepEqual(await page.evaluate(() => [window.ds.loading, window.ds.sortedRecordIds.length]), [true, 0]);
+    },
+  });
+  assert.equal(await page.evaluate(settledLoads, 2), false);
+  assert.deepEqual(await page.evaluate(() => [window.ds.loading, window.ds.sortedRecordIds.length]), [false, 3]);
+  assert.deepEqual(errors, []);
+});
 
 test('a list data set binds the first view: captured columns, values and named reference, rows from the grid service', async (t) => {
   const { page, errors, requests, bodies } = await datasetPortal(t);

@@ -34,24 +34,35 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Manrope:wght@400;500;600;700;800&amp;display=swap"
     />
     <link rel="stylesheet" href="style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        "headline": "What can you test locally with Paqvilo?",
+        "url": "https://paqvilo.dev/coverage.html",
+        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "1.0.0" },
+        "image": "https://paqvilo.dev/assets/social-preview.png"
+      }
+    </script>
   </head>
   <body>
-    <a class="skip" href="#main">Skip to content</a>
+    <a class="skip" href="#main" tabindex="0">Skip to content</a>
     <header class="nav wrap">
-      <a class="brand" href="./" aria-label="paqvilo home"><span class="mark">p.</span> paqvilo</a>
+      <a class="brand" href="./"
+        ><span class="mark" aria-hidden="true">p.</span> paqvilo<span class="sr-only"> home</span></a
+      >
       <nav aria-label="Main">
         <a href="guide.html">Guide</a><a href="coverage.html" aria-current="page">Capabilities</a
         ><a href="https://github.com/maksii/paqvilo/blob/main/docs/index.md">Docs ↗</a
         ><a href="https://github.com/maksii/paqvilo">GitHub ↗</a>
       </nav>
     </header>
-    <main id="main" class="wrap doc">
-      <p class="eyebrow">CAPABILITIES · PAQVILO 0.9.9</p>
-      <h1>Power Platform local development: what runs on your machine, and what does not</h1>
+    <main id="main" tabindex="-1" class="wrap doc">
+      <p class="eyebrow">CAPABILITIES · PAQVILO 1.0.0</p>
+      <h1>What can you test locally with Paqvilo?</h1>
       <p class="lead">
-        Paqvilo reads the Power Pages and Solution sources you export with the Power Platform CLI and runs a working
-        model of them on localhost. This page lists each development scenario, how it is executed, and where the model
-        stops. For the commands, see the <a href="guide.html">developer guide</a>.
+        Choose a task in the <a href="#glance-title">scenario table</a> to check how Paqvilo handles it and where you
+        still need a hosted environment. The <a href="guide.html">developer guide</a> walks through the commands.
       </p>
 
       <ul class="legend" aria-label="How a capability is executed">
@@ -70,7 +81,7 @@
       <section class="block" aria-labelledby="glance-title">
         <h2 id="glance-title">Supported scenarios at a glance</h2>
         <div class="table-wrap">
-          <table class="matrix">
+          <table class="matrix" aria-labelledby="glance-title">
             <thead>
               <tr>
                 <th scope="col">Scenario</th>
@@ -94,7 +105,7 @@
                 <td><span class="mode m-live">Live environment</span></td>
                 <td>
                   Your local JavaScript, CSS, markup, code component and code-site files replace the deployed ones in
-                  one browser, with the source of every element.
+                  one browser. Inspect an element to see matching sources.
                 </td>
                 <td><a href="#lense">Live preview ↓</a></td>
               </tr>
@@ -195,12 +206,23 @@
               <p class="sub">You can</p>
               <ul>
                 <li>Render pages from Liquid web templates, content snippets, page copy and language variants.</li>
-                <li>Use basic forms, multistep forms and lists built from the exported metadata.</li>
+                <li>
+                  Test basic forms, multistep forms, lookup views and subgrids using the relationships, views and
+                  permissions in the export.
+                </li>
                 <li>
                   Sign in as local personas with web roles and see table permissions (global, contact, account, parent
                   and self scopes) applied.
                 </li>
                 <li>Call the Power Pages Web API at <code>/_api/</code> with its site-setting and token rules.</li>
+                <li>
+                  Try the
+                  <a href="https://github.com/maksii/paqvilo/tree/main/examples/implicit-grant"
+                    >Azure Functions example</a
+                  >
+                  to test a portal sign-in token and a separate contact permission check. The example also covers a
+                  denied request.
+                </li>
                 <li>
                   Sign in with local accounts (registration, confirmation, password reset, two-factor, invitations) or
                   through the exported OpenID Connect, SAML 2.0, WS-Federation and OAuth 2.0 providers against a local
@@ -262,9 +284,8 @@
                 </li>
                 <li>See a saved stylesheet swap in place, and switch one key between Local and Online.</li>
                 <li>
-                  Pick any element and see its own tag in a template, snippet or page copy, the Liquid code that wrote
-                  it, its form, list or code component, the file it loads, or the script that created or moved it, also
-                  inside closed shadow roots and frames.
+                  Select an element with X-ray to inspect its source, including candidate templates, form controls or
+                  scripts when the export does not identify a single source.
                 </li>
                 <li>
                   List every request of the page by where its answer came from, and see why a local file was not laid
@@ -288,8 +309,10 @@
                   Liquid, Dataverse, authentication and server logic run online. An edit that needs them is listed as
                   needing deployment.
                 </li>
-                <li>It is the real site: submitting a form or calling the Web API changes real data.</li>
-                <li>Only your dedicated browser sees the overlay. Nothing is written to the environment.</li>
+                <li>
+                  Only your browser sees the local overlay. Submitting forms or calling the Web API can change live
+                  records.
+                </li>
                 <li>
                   Live overlays run in Edge, Chrome or Chromium. Firefox and Safari render the panel and rewritten pages
                   but do not host a live overlay, and <code>lense dev</code> does not run in the Docker image.
@@ -663,6 +686,9 @@
               </li>
               <li>See the table-permission decision that hid a row or refused a write.</li>
               <li>
+                In Activity, compare two requests and see up to 20 matching steps with the largest duration changes.
+              </li>
+              <li>
                 Use the Monitor in <code>/_sim/</code>, <code>paqvilo mirage trace</code> or the test API, and export
                 JSON, NDJSON or OTLP.
               </li>
@@ -810,7 +836,7 @@
           Platform CLI.
         </p>
         <div class="table-wrap">
-          <table class="matrix">
+          <table class="matrix" aria-labelledby="fit-title">
             <thead>
               <tr>
                 <th scope="col">Task</th>
@@ -822,38 +848,63 @@
             <tbody>
               <tr>
                 <th scope="row">See a Power Pages change</th>
-                <td><code>pac pages upload</code>, then wait for the cache and refresh.</td>
-                <td>Save the file: the local site reloads, or the live page shows your local file.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">Usual route</span><code>pac pages upload</code>, then
+                  wait for the cache and refresh.
+                </td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>Save the file: the local site reloads,
+                  or the live page shows your local file.
+                </td>
                 <td><a href="guide.html#power-pages-local">Develop locally →</a></td>
               </tr>
               <tr>
                 <th scope="row">Debug a plug-in</th>
-                <td>Profile the step in an environment, then replay it in the Plug-in Registration Tool.</td>
-                <td>Attach VS Code to the original assembly while the local pipeline runs it.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">Usual route</span>Profile the step in an environment,
+                  then replay it in the Plug-in Registration Tool.
+                </td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>Attach VS Code to the original
+                  assembly while the local pipeline runs it.
+                </td>
                 <td><a href="guide.html#plugin-debug">Debug C# →</a></td>
               </tr>
               <tr>
                 <th scope="row">Try a PCF control with data</th>
                 <td>
-                  The test harness (<code>npm start watch</code>) with mock or CSV inputs, or a deployed control
-                  redirected to your local bundle.
+                  <span class="route-label" aria-hidden="true">Usual route</span> The test harness (<code
+                    >npm start watch</code
+                  >) with mock or CSV inputs, or a deployed control redirected to your local bundle.
                 </td>
-                <td>The built control on a local form, with records and a working Web API.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>The built control on a local form,
+                  with records and a working Web API.
+                </td>
                 <td><a href="guide.html#pcf">Host a control →</a></td>
               </tr>
               <tr>
                 <th scope="row">Run a code app</th>
                 <td>
-                  <code>npm run dev</code> with the Power Apps CLI (formerly <code>pac code run</code>), using the
-                  connections of your environment.
+                  <span class="route-label" aria-hidden="true">Usual route</span> <code>npm run dev</code> with the
+                  Power Apps CLI (formerly <code>pac code run</code>), using the connections of your environment.
                 </td>
-                <td>The same dev server against local Dataverse data.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>The same dev server against local
+                  Dataverse data.
+                </td>
                 <td><a href="guide.html#code-apps">Develop a code app →</a></td>
               </tr>
               <tr>
                 <th scope="row">Test integration code</th>
-                <td>A shared development environment and an app registration.</td>
-                <td>A local endpoint that <code>ServiceClient</code> and MSAL can sign in to.</td>
+                <td>
+                  <span class="route-label" aria-hidden="true">Usual route</span>A shared development environment and an
+                  app registration.
+                </td>
+                <td>
+                  <span class="route-label" aria-hidden="true">With Paqvilo</span>A local endpoint that
+                  <code>ServiceClient</code> and MSAL can sign in to.
+                </td>
                 <td><a href="guide.html#dataverse-api">Start the API →</a></td>
               </tr>
             </tbody>
@@ -866,13 +917,13 @@
         <h2 id="boundaries-title">Limits that apply to every scenario</h2>
         <ul>
           <li>
-            <strong>A simulation, not an emulator.</strong> Mirage models the parts of Power Pages and Dataverse it
-            documents and reports what a source uses beyond them. Check what matters in a real environment before you
-            release.
+            <strong>Verify important scenarios on a hosted site.</strong> A local pass covers the exported configuration
+            and the data you tested. Check platform-managed features, permissions and authentication in your test
+            environment.
           </li>
           <li>
-            <strong>No cloud connectors.</strong> Flows, canvas apps and code apps never reach a real connector locally.
-            Dataverse actions use local data; for the rest you supply a provider or a mock.
+            <strong>Check your connectors.</strong> Dataverse actions use local data. For other integrations, configure
+            a provider or mock and review which services it can contact.
           </li>
           <li>
             <strong>Windows, macOS, Linux or Docker.</strong> The toolkit needs Node.js 26.13.1 or later in the 26.x

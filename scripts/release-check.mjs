@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
+import { baseVersion } from './release-version.mjs';
 
 // The C# sources the plug-in hosts compile at run time: the host and the compatible .NET Framework assemblies.
 const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|clr-compat-[a-z0-9-]+)\.cs$/;
@@ -221,6 +222,7 @@ export const REQUIRED_RELEASE_FILES = [
   'lense/setup/server.mjs',
   'lense/setup/app.mjs',
   'lense/setup/index.html',
+  'lense/setup/favicon.svg',
   'lense/setup/style.css',
   'lense/setup/quick.mjs',
   'lense/setup/preview.mjs',
@@ -447,6 +449,16 @@ export const REQUIRED_RELEASE_FILES = [
   'examples/project/pack/fixtures.json',
   'examples/project/solution/Entities/Account/Entity.xml',
   'examples/project/metadata/Other/Relationships.xml',
+  'examples/implicit-grant/README.md',
+  'examples/implicit-grant/run-local.mjs',
+  'examples/implicit-grant/pack.mjs',
+  'examples/implicit-grant/paqvilo.config.yml',
+  'examples/implicit-grant/functions/host.json',
+  'examples/implicit-grant/functions/package-lock.json',
+  'examples/implicit-grant/functions/local.settings.example.json',
+  'examples/implicit-grant/functions/src/index.mjs',
+  'examples/implicit-grant/portal/web-pages/home/content-pages/Home.en-US.webpage.copy.html',
+  'examples/implicit-grant/solution/Entities/Contact/Entity.xml',
 ];
 export function validateReleaseFiles(files) {
   const templates = new Set(PROJECT_TEMPLATE_FILES);
@@ -500,6 +512,7 @@ export function validateReleaseFiles(files) {
     /^licenses\/[a-z0-9-]+(?:\.\d+)?\.txt$/,
     /^lense\/[a-z0-9/-]+\.mjs$/,
     /^lense\/setup\/[a-z0-9-]+\.(?:html|css)$/,
+    /^lense\/setup\/favicon\.svg$/,
     /^docs\/[a-z0-9-]+\.md$/,
     /^docs\/baseline\/[a-z0-9-]+\.md$/,
     /^examples\/project\/(?:README\.md|package\.json|paqvilo\.config\.yml|gitignore\.template|cli\.mjs)$/,
@@ -510,6 +523,10 @@ export function validateReleaseFiles(files) {
     /^examples\/project\/baseline\/data\/catalogue\.json$/,
     /^examples\/project\/baseline\/site\/[a-zA-Z0-9./_ ,-]+\.(?:yml|html|css|js|png)$/,
     /^examples\/project\/baseline\/solution\/[a-zA-Z0-9/_.{}, +()*-]+\.(?:xml|json|yaml|xaml|dll|snk|js|css|html|resx)$/,
+    /^examples\/implicit-grant\/(?:README\.md|(?:pack|run-local)\.mjs|paqvilo\.config\.yml)$/,
+    /^examples\/implicit-grant\/functions\/(?:\.(?:funcignore|gitignore|npmignore)|host\.json|local\.settings\.example\.json|package(?:-lock)?\.json|src\/(?:config|contact-action|index|services)\.mjs|test\/contact-action\.test\.mjs)$/,
+    /^examples\/implicit-grant\/portal\/[A-Za-z0-9_./-]+\.(?:yml|html|css|js)$/,
+    /^examples\/implicit-grant\/solution\/[A-Za-z0-9_./ -]+\.xml$/,
     /^mirage\/(?:[a-z0-9-]+\.mjs|package(?:-lock)?\.json|README\.md)$/,
     /^mirage\/lib\/[a-z0-9-]+\.(?:mjs|js|css|json)$/,
     /^mirage\/lib\/bootstrap-fonts\/glyphicons-halflings-regular\.(?:eot|svg|ttf|woff2?)$/,
@@ -623,7 +640,7 @@ function documentationFiles(root, shipped) {
 // test receipts belong in ignored storage or a private project.
 function evidenceLedgerProblem(name, text) {
   const ledger =
-    /-(?:feedback|receipts?|ledger|qualification)\.md$/.test(name) ||
+    /-(?:feedback|receipts?|ledger|qualification|ux-(?:review|inventory))\.md$/.test(name) ||
     /\b[0-9a-f]{40}\b/.test(text) ||
     /\b(?:results?|verification|measurements?|receipts?|runs?)\b[^\n]{0,40}\bon 20\d\d-\d\d-\d\d\b/i.test(text);
   return ledger ? `Evidence ledger or receipt in documentation: ${name}` : undefined;
@@ -691,10 +708,14 @@ export function checkPackageMetadata(pkg) {
     throw new Error('package.json repository.url must be git+https://github.com/<owner>/<repo>.git for npm provenance');
 }
 
-function checkLockConsistency(root) {
+function checkLockConsistency(root, pkg) {
   const packageLock = fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8');
   const shrinkwrap = fs.readFileSync(path.join(root, 'paqvilo-lock.json'), 'utf8');
   if (packageLock !== shrinkwrap) throw new Error('paqvilo-lock.json must match package-lock.json');
+  baseVersion(pkg.version);
+  const lock = JSON.parse(packageLock);
+  if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version)
+    throw new Error('The package and lockfile versions must agree');
 }
 
 if (isEntryPoint(import.meta.url)) {
@@ -711,8 +732,9 @@ documentation links. Takes no options; --help prints this help.`);
   }
   try {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-    checkLockConsistency(root);
-    checkPackageMetadata(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')));
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    checkLockConsistency(root, pkg);
+    checkPackageMetadata(pkg);
     checkEditorTasks(root);
     checkEditorTasks(path.join(root, 'examples/project'));
     const npmCli = process.env.npm_execpath;

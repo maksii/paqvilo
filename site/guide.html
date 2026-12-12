@@ -3,19 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Paqvilo guide: run, debug and test Power Platform locally</title>
+    <title>Paqvilo guide for Power Pages and Dataverse development</title>
     <meta
       name="description"
-      content="Task-based Paqvilo handbook: run Power Pages locally, preview edits on a live portal, debug Dataverse plug-ins in VS Code, mock the Web API and test in CI."
+      content="Run Power Pages locally, trace a failed save, debug Dataverse plug-ins and preview edits on a live portal. Start with the Paqvilo demo or your own exports."
     />
     <link rel="canonical" href="https://paqvilo.dev/guide.html" />
     <meta property="og:type" content="article" />
     <meta property="og:site_name" content="Paqvilo" />
     <meta property="og:url" content="https://paqvilo.dev/guide.html" />
-    <meta property="og:title" content="Paqvilo guide: run, debug and test Power Platform locally" />
+    <meta property="og:title" content="Paqvilo guide for Power Pages and Dataverse development" />
     <meta
       property="og:description"
-      content="Task-based Paqvilo handbook: run Power Pages locally, preview edits on a live portal, debug Dataverse plug-ins in VS Code, mock the Web API and test in CI."
+      content="Run Power Pages locally, trace a failed save, debug Dataverse plug-ins and preview edits on a live portal. Start with the Paqvilo demo or your own exports."
     />
     <meta property="og:image" content="https://paqvilo.dev/assets/social-preview.png" />
     <meta property="og:image:width" content="1280" />
@@ -38,39 +38,41 @@
       {
         "@context": "https://schema.org",
         "@type": "TechArticle",
-        "headline": "Paqvilo guide: run, debug and test Power Platform locally",
-        "description": "Task-based handbook for Paqvilo 0.9.9: Power Pages local development and live preview, Docker, a local Dataverse Web API, plug-in debugging, model-driven, canvas and code apps, PCF, flows and classic workflows, tracing, static analysis and tests.",
+        "headline": "Paqvilo guide for Power Pages and Dataverse development",
+        "description": "Run Power Pages locally, trace a failed save, debug Dataverse plug-ins and preview edits on a live portal. Start with the Paqvilo demo or your own exports.",
         "url": "https://paqvilo.dev/guide.html",
         "proficiencyLevel": "Intermediate",
-        "dependencies": "Node.js 26.13.1 or later in the 26.x line; Microsoft Edge or Google Chrome",
-        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "0.9.9" },
+        "dependencies": "Node.js 26.13.1 or later in the 26.x line, Microsoft Edge or Google Chrome for the local demo",
+        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "1.0.0" },
         "isPartOf": { "@type": "WebSite", "name": "Paqvilo", "url": "https://paqvilo.dev/" }
       }
     </script>
     <script src="guide.js" defer></script>
   </head>
   <body>
-    <a class="skip" href="#main">Skip to content</a>
+    <a class="skip" href="#main" tabindex="0">Skip to content</a>
     <header class="nav wrap">
-      <a class="brand" href="./" aria-label="paqvilo home"><span class="mark">p.</span> paqvilo</a>
+      <a class="brand" href="./"
+        ><span class="mark" aria-hidden="true">p.</span> paqvilo<span class="sr-only"> home</span></a
+      >
       <nav aria-label="Main">
         <a href="guide.html" aria-current="page">Guide</a><a href="coverage.html">Capabilities</a
         ><a href="https://github.com/maksii/paqvilo/blob/main/docs/index.md">Docs ↗</a
         ><a href="https://github.com/maksii/paqvilo">GitHub ↗</a>
       </nav>
     </header>
-    <main id="main" class="wrap doc">
-      <p class="eyebrow">DEVELOPER GUIDE · PAQVILO 0.9.9</p>
-      <h1>Run, debug and test Power Platform code on your machine</h1>
+    <main id="main" tabindex="-1" class="wrap doc">
+      <p class="eyebrow">DEVELOPER GUIDE · PAQVILO 1.0.0</p>
+      <h1>Run Power Pages locally and debug Dataverse requests</h1>
       <p class="lead">
-        One task per section: what it does, the commands, what you should see. Start with the demo, then jump to the
-        task you need. What each feature supports and where it stops is on the
-        <a href="coverage.html">capabilities page</a>.
+        <a href="#demo">Try the demo</a> without a tenant, <a href="#project">connect an exported site</a> or
+        <a href="#dataverse-api">start a Dataverse API</a> from a Solution. For a deployed site, use
+        <a href="#lense">Lense</a> to preview edits in your own browser.
       </p>
       <p class="version">
-        Commands are for Paqvilo 0.9.9. The <code>paqvilo</code> commands work the same in PowerShell, Command Prompt
-        and bash; a block marked bash needs translating for the other two. Text in
-        <code>&lt;angle brackets&gt;</code> is yours to replace.
+        Run these commands in your project folder. Replace <code>&lt;placeholders&gt;</code> with your values and quote
+        paths that contain spaces. Check <a href="coverage.html">what the simulator supports</a>
+        before relying on a local test.
       </p>
 
       <div class="guide-layout">
@@ -98,6 +100,7 @@
                   <li><a href="#identities">Personas and permissions</a></li>
                   <li><a href="#sign-in">The site's own sign-in</a></li>
                   <li><a href="#data">Local data</a></li>
+                  <li><a href="#implicit-grant">Portal tokens and Azure Functions</a></li>
                   <li><a href="#lense">Preview on a live portal</a></li>
                   <li><a href="#lense-panel">The Lense panel</a></li>
                   <li><a href="#xray">Find the source of an element</a></li>
@@ -140,7 +143,10 @@
 
             <article class="task" id="install">
               <h3>Install Paqvilo</h3>
-              <p class="what">One npm package supplies every command. You do not clone the repository.</p>
+              <p class="what">
+                Install the npm package to use Mirage and Lense. To try Mirage without installing Node.js,
+                <a href="#docker">use Docker</a>.
+              </p>
               <ol>
                 <li>
                   Install <a href="https://nodejs.org/en/download">Node.js 26.13.1 or later in the 26.x line</a>, Edge
@@ -150,32 +156,34 @@
                 <li>
                   In a project folder (skip <code>npm init</code> when it already has a <code>package.json</code>):
                   <div class="cmd">
-                    <pre><code>npm init -y
-npm install --save-dev paqvilo
+                    <pre role="group" aria-label="Install Paqvilo and check dependencies"><code>npm init -y
+npm install --save-dev paqvilo@^1.0.0
 npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   </div>
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> <code>doctor</code> reports Node, Git, dependencies and the browser as ready. With Chrome
-                only, pass <code>--browser chrome</code>. On an older Node.js every command names the required version
-                and stops; to skip installing Node, <a href="#docker">run the Docker image</a>.
+                <b>Result</b> <code>doctor</code> checks Node.js, Git, package dependencies and Edge. For Chrome, use
+                <code>--browser chrome</code> here and when launching the demo.
               </p>
               <p class="note">
-                <b>Note</b> In Git Bash, set <code>MSYS_NO_PATHCONV=1</code> for commands with an option value that
-                starts with <code>/</code>, such as <code>--page /</code>. If PowerShell blocks <code>npm.ps1</code>,
-                use Command Prompt. On macOS the <kbd>Alt</kbd> shortcuts in this guide use the Option key.
+                <b>Note</b> In Git Bash, set <code>MSYS_NO_PATHCONV=1</code> when an option starts with <code>/</code>,
+                such as <code>--page /</code>. In PowerShell, use <code>npm.cmd</code> and <code>npx.cmd</code> if
+                script execution is blocked. On macOS, use Option for <kbd>Alt</kbd>.
               </p>
             </article>
 
             <article class="task" id="demo">
               <h3>Run the local demo</h3>
               <p class="what">
-                A complete invented portal on localhost, with forms, lists, a Web API page, PCF controls, C# plug-in
-                steps, a cloud flow and a model-driven app. No Power Pages account is needed.
+                Explore a sample portal with forms, lists and a model-driven app. The demo uses local data and needs no
+                Power Pages account.
               </p>
               <div class="cmd">
-                <pre><code>npx --no-install paqvilo mirage demo</code></pre>
+                <pre
+                  role="group"
+                  aria-label="Run the sample portal"
+                ><code>npx --no-install paqvilo mirage demo</code></pre>
               </div>
               <p class="result">
                 <b>Result</b> The sample is copied to <code>paqvilo-example/</code> and the portal opens in a dedicated
@@ -183,8 +191,14 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
               </p>
               <ol>
                 <li>Press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> to open the developer panel.</li>
-                <li>On its <b>Tweaks</b> tab, sign in as one of the invented personas.</li>
-                <li>Edit a file under <code>paqvilo-example/</code> and save: the page reloads with your change.</li>
+                <li>
+                  Use <b>Tweaks</b> to sign in as a sample persona. Open a list to see the rows available to that
+                  contact.
+                </li>
+                <li>
+                  Use <a href="#xray">X-ray</a> to find a heading's source under <code>paqvilo-example/</code>. Change
+                  its text, save and check the reloaded page.
+                </li>
                 <li>Press <kbd>Ctrl</kbd>+<kbd>C</kbd> in the terminal, or close the browser, to stop.</li>
               </ol>
               <figure class="shot">
@@ -207,23 +221,25 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
             <article class="task" id="docker">
               <h3>Run in Docker</h3>
               <p class="what">
-                One image with Node, Git, the toolkit and a headless Chromium, for amd64 and arm64. Your own browser
-                opens the portal through ports published on <code>127.0.0.1</code>; nothing else is installed.
+                Docker runs Mirage and the demo on Linux containers for amd64 and arm64. Use this command in Bash. The
+                published ports bind to the loopback interface.
               </p>
               <div class="cmd">
-                <pre><code>docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
-  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo</code></pre>
+                <pre
+                  role="group"
+                  aria-label="Docker command for Bash"
+                ><code>docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
+  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo:1.0.0</code></pre>
               </div>
               <p class="result">
-                <b>Result</b> The demo runs at <code>http://127.0.0.1:8787/</code>, with the administration address in
-                the terminal. Use <code>127.0.0.1</code>, not <code>localhost</code>.
+                <b>Result</b> Open <code>http://127.0.0.1:8787/</code> in your browser. Keep that host name when opening
+                the administration address printed in the terminal.
               </p>
               <p class="more">
-                For your own project, copy <code>docker/compose.example.yml</code> beside your catalogue as
-                <code>compose.yaml</code>, mount your exports and run <code>docker compose up</code>. Pick the image tag
-                your <code>package.json</code> pins; <code>-slim</code> has no browser, <code>-msedge</code> adds Edge.
-                Running several, one per branch or test run? Name each with <code>PAQVILO_MIRAGE_NAME</code> and ask any
-                address which one it is with <code>paqvilo mirage whoami --url http://127.0.0.1:8787</code>.
+                For your own project, copy
+                <a href="https://github.com/maksii/paqvilo/blob/main/docker/compose.example.yml">the Compose example</a>
+                beside your catalogue as <code>compose.yaml</code>, adjust the export mounts and run
+                <code>docker compose up</code>.
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/docker.md">Docker guide ↗</a>
               </p>
             </article>
@@ -231,20 +247,19 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
             <article class="task" id="project">
               <h3>Set up a Paqvilo project</h3>
               <p class="what">
-                A Paqvilo project is a folder with the package and a catalogue (<code>paqvilo.config.yml</code>) that
-                says where your sources are. Put it wherever you like. A folder of its own, beside your repositories, is
-                the recommended setup: the portal export, the Solutions and the Paqvilo project can each live in a
-                different repository. Paqvilo only reads those folders; it does not download or move them.
+                Keep the Paqvilo project beside your source repositories. Its catalogue
+                (<code>paqvilo.config.yml</code>) points to existing website and Solution exports. Setup reads the
+                folders you select. It does not download or deploy your site.
               </p>
               <ol>
                 <li>
-                  Create the project folder, install Paqvilo and open the setup workspace:
+                  In a folder where you <a href="#install">installed Paqvilo</a>, open the setup workspace. If you want
+                  VS Code tasks and starter tests, <a href="#scaffold">generate a project</a> instead.
                   <div class="cmd">
-                    <pre><code>mkdir paqvilo-project
-cd paqvilo-project
-npm init -y
-npm install --save-dev paqvilo
-npx --no-install paqvilo setup --open</code></pre>
+                    <pre
+                      role="group"
+                      aria-label="Open local setup"
+                    ><code>npx --no-install paqvilo setup --open</code></pre>
                   </div>
                 </li>
                 <li>
@@ -258,7 +273,8 @@ npx --no-install paqvilo setup --open</code></pre>
                   what it sees (<i>This folder is a Website export</i>). Press <b>Use this folder</b>.
                 </li>
                 <li>
-                  Press <b>Add a Solution folder…</b> for each unpacked Solution, wherever it is, then <b>Save</b>.
+                  Select <b>Add a Solution folder…</b> for each unpacked Solution and then <b>Save</b>. Under
+                  <b>Data</b>, select only sample modules you trust. They run as code when the preview starts.
                 </li>
                 <li>
                   Under <b>Run it</b>, press <b>Start preview</b>, then <b>Open website</b> for the local site or
@@ -272,7 +288,7 @@ npx --no-install paqvilo setup --open</code></pre>
                   width="1600"
                   height="900"
                   loading="lazy"
-                  alt="The setup workspace with the dialog Choose your website export folder. The Folder field holds a path in another repository, and the dialog says: This folder is a Website export. Buttons: Use this folder and Cancel."
+                  alt="The folder picker confirms it found the website export and enables Use this folder."
                 />
                 <figcaption>Pointing the project at a website export that lives in another repository.</figcaption>
               </figure>
@@ -282,21 +298,21 @@ npx --no-install paqvilo setup --open</code></pre>
                   width="1600"
                   height="900"
                   loading="lazy"
-                  alt="Quick setup with five steps. Your exported files lists the website in one repository and the Solution in another. Run it shows the preview running, with Open website, Open apps, Open simulator, Restart and Stop."
+                  alt="Quick setup with website and Solution folders selected. Run it offers Open website, Open apps and Open simulator."
                 />
                 <figcaption>
                   Quick setup with the website and the Solution in two other repositories, and the preview running.
                 </figcaption>
               </figure>
               <p class="result">
-                <b>Result</b> A catalogue that points at your sources, and a preview on localhost. Each answer is saved
-                at once and applies at the next preview start.
+                <b>Result</b> The preview runs on your machine. Restart it after saving configuration changes. If the
+                preview started in a terminal, restart it there.
               </p>
               <p class="note">
-                <b>Note</b> If the project folder already contains exports, for example when you install Paqvilo inside
-                the portal repository, Quick setup finds them and offers them. <b>All settings</b> (top right) is the
-                full editor in nine stages: ports, live environments for Lense, test people, sample data, outside
-                services and Web API access. Setup never deploys, synchronizes or contacts a live portal.
+                <b>Sharing a catalogue</b> In <b>All settings</b>, use the shared layer for team defaults. For
+                machine-specific paths, add <code>paqvilo.config.local.yml</code> to <code>.gitignore</code> and select
+                the personal layer. Removing a personal override restores the shared value. Also ignore
+                <code>.paqvilo/</code> and <code>node_modules/</code>.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/setup.md">Setup workspace ↗</a> ·
@@ -307,42 +323,42 @@ npx --no-install paqvilo setup --open</code></pre>
             <article class="task" id="sources">
               <h3>Point at your sources in the catalogue</h3>
               <p class="what">
-                The setup workspace edits <code>paqvilo.config.yml</code>; you can write the same file by hand. Each
-                path may be absolute, or relative to the catalogue's folder.
+                You can edit <code>paqvilo.config.yml</code> by hand. Relative website and Solution paths resolve from
+                <code>sourceRoot</code>, which defaults to the catalogue folder. Absolute paths also work.
               </p>
               <ol>
                 <li>
-                  Name the website export, at least one environment, and the unpacked Solutions:
+                  Here the website and one Solution are in sibling repositories. Omit <code>solutionRoots</code>
+                  if you have no unpacked Solution.
                   <div class="cmd file">
-                    <pre><code>sites:
+                    <pre role="group" aria-label="Catalogue for a local portal"><code>sites:
   portal:
     source: ../portal-repository/site        # the folder with website.yml
     environments:
       local: http://127.0.0.1:8787
     mirage:
       solutionRoots:
-        - ../solutions-repository/Core       # omit without a Solution export
-        - C:/work/another-repository/Sales   # absolute paths work too</code></pre>
+        - ../solutions-repository/Core</code></pre>
                   </div>
                 </li>
                 <li>
                   Check what Paqvilo reads from them:
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo mirage inspect --config ./paqvilo.config.yml --site portal
+                    <pre
+                      role="group"
+                      aria-label="Inspect the export and check requirements"
+                    ><code>npx --no-install paqvilo mirage inspect --config ./paqvilo.config.yml --site portal
 npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site portal</code></pre>
                   </div>
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> <code>mirage inspect</code> lists the pages, forms and templates of the export and names
-                the folder it read. <code>mirage preflight</code> lists each Solution it loaded and reports a path it
-                could not read.
+                <b>Result</b> Check that <code>mirage inspect</code> lists the expected pages, forms and templates. Use
+                <code>mirage preflight</code> to identify missing sources or unsupported requirements.
               </p>
               <p class="note">
-                <b>Note</b> To use another checkout of the portal once, for example a second worktree, leave the
-                catalogue alone and add <code>--repo &lt;folder&gt;</code> (or set <code>PAQVILO_REPO</code>). Since
-                0.9.8 a command run in a folder without <code>paqvilo.config.yml</code> stops with
-                <code>CONFIG_NOT_FOUND</code>: run it from the project folder or pass <code>--config</code>.
+                <b>Another checkout</b> Pass <code>--repo &lt;folder&gt;</code> or set <code>PAQVILO_REPO</code>
+                to override the source root for a run. Check that relative paths still point to the intended folders.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/configuration.md">Configuration ↗</a>
@@ -352,12 +368,14 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
             <article class="task" id="scaffold">
               <h3>Generate a full project</h3>
               <p class="what">
-                <code>paqvilo init</code> writes a complete project around the catalogue: npm scripts, VS Code tasks and
-                launch settings, a data pack, starter tests and guides for your team. Choose it for a project you will
-                keep and share.
+                Use <code>paqvilo init</code> for a team project with npm scripts, VS Code tasks, a data pack and
+                starter tests. Start from the parent of a new or empty folder.
               </p>
               <div class="cmd">
-                <pre><code>npx paqvilo@0.9 init ./paqvilo-project
+                <pre
+                  role="group"
+                  aria-label="Generate the project and open setup"
+                ><code>npx paqvilo@^1.0.0 init ./paqvilo-project
 cd paqvilo-project
 npm run setup
 npm run configure</code></pre>
@@ -368,20 +386,23 @@ npm run configure</code></pre>
                   Node, Git and the browser.
                 </li>
                 <li>
-                  <code>npm run configure</code> opens the <a href="#project">setup workspace</a>. Point it at your
-                  sources there, or <a href="#sources">edit the catalogue</a>: the generated one holds placeholders.
+                  Use <code>npm run configure</code> to <a href="#project">select your exports</a> or
+                  <a href="#sources">edit the catalogue</a> directly. Replace the generated placeholders. Stop the setup
+                  server with <kbd>Ctrl</kbd>+<kbd>C</kbd> when done.
                 </li>
                 <li>
                   List what is still unfinished:
                   <div class="cmd">
-                    <pre><code>npm run check:scaffold</code></pre>
+                    <pre role="group" aria-label="Refresh editor files and check readiness"><code>npm run editor:refresh
+npm run check:scaffold
+npm run check:project</code></pre>
                   </div>
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> <code>check:scaffold</code> lists each open <code>TODO(paqvilo-init)</code> marker with
-                file and line; a new project has about ten. <code>npm run mirage:dev</code> and
-                <code>npm run dev</code> start Mirage and Lense.
+                <b>Result</b> <code>check:scaffold</code> lists unresolved <code>TODO(paqvilo-init)</code> markers by
+                file and line. Resolve each item, then use <code>check:project</code> to check paths and configuration
+                before starting Mirage.
               </p>
               <p class="note">
                 <b>Note</b> In a folder that already has files, add <code>--into-existing</code>. It adds the missing
@@ -396,10 +417,10 @@ npm run configure</code></pre>
             <article class="task" id="choose">
               <h3>Choose a workflow</h3>
               <p class="what">
-                Paqvilo has two tools. <b>Mirage</b> is the local simulator: it runs your sources on localhost with
-                local data. <b>Lense</b> is the live preview: it shows local edits on a deployed portal.
+                <b>Mirage</b> renders local sources with simulated data. <b>Lense</b> changes what your browser sees on
+                a live site. Form submissions on that site can change real records.
               </p>
-              <table class="choose">
+              <table class="choose" aria-label="Choose a development workflow">
                 <thead>
                   <tr>
                     <th scope="col">You want to</th>
@@ -452,22 +473,23 @@ npm run configure</code></pre>
                 Mirage renders your exported site on localhost with local Liquid, forms, lists and permissions.
               </p>
               <div class="cmd">
-                <pre><code>npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal</code></pre>
+                <pre
+                  role="group"
+                  aria-label="Launch the local portal"
+                ><code>npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal</code></pre>
               </div>
               <p class="result">
-                <b>Result</b> The portal opens in a dedicated browser. The terminal prints the portal address (port 8787
-                unless configured) and a separate <code>admin</code> address for <code>/_sim/</code> and
-                <code>/_setup/</code>.
+                <b>Result</b> The portal opens in a dedicated browser. Use the addresses in the terminal. The portal and
+                the administration workspace (<code>/_sim/</code> and <code>/_setup/</code>) use different ports.
               </p>
               <ol>
                 <li>
-                  Edit a web template, snippet, page, CSS or JavaScript file in the export and save. Every open tab
-                  reloads.
+                  Change a heading in a web template, save the file and check the page that uses it. If nothing changes,
+                  confirm the language and template in <b>Inspect</b>.
                 </li>
                 <li>
-                  Press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> for the panel: <b>Inspect</b> lists the templates,
-                  forms and tables behind the page, <b>Mirage</b> the runtime and its diagnostics, <b>Issues</b> what
-                  failed.
+                  Press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>. <b>Inspect</b> lists the templates, forms and
+                  tables behind the page. Check <b>Issues</b> for errors and <b>Mirage</b> for runtime diagnostics.
                 </li>
                 <li>Close the browser or press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop.</li>
               </ol>
@@ -485,8 +507,8 @@ npm run configure</code></pre>
             <article class="task" id="sim">
               <h3>Manage the running simulator in <code>/_sim/</code></h3>
               <p class="what">
-                <code>/_sim/</code> is the administration workspace of a running Mirage: what is ready, what each
-                request did, the local records, and who the browser is signed in as.
+                Use <code>/_sim/</code> to inspect a request, change local records or switch the current browser's
+                identity.
               </p>
               <ol>
                 <li>
@@ -495,12 +517,15 @@ npm run configure</code></pre>
                   <code>/_sim/</code> after the portal address also works: the browser is redirected.
                 </li>
                 <li>
-                  It opens on <b>Monitor → Health</b>: readiness, request and failure counts, and a map of the simulated
-                  system.
+                  Start at <b>Monitor → Health</b>. Check the runtime, the number of failed requests and which
+                  components are ready or using local substitutes.
                 </li>
-                <li>Use the navigation on the left for the rest:</li>
+                <li>
+                  For a portal setting or snippet, open <b>Platform → Settings &amp; snippet overrides</b>. Check the
+                  project and site before making a local override.
+                </li>
               </ol>
-              <table class="choose">
+              <table class="choose" aria-label="Simulator navigation groups">
                 <thead>
                   <tr>
                     <th scope="col">Group</th>
@@ -510,13 +535,12 @@ npm run configure</code></pre>
                 <tbody>
                   <tr>
                     <th scope="row">Monitor</th>
-                    <td>See health, and in <b>Activity</b> <a href="#trace">every request as a tree of steps</a>.</td>
+                    <td>Review <b>Health</b> or <a href="#trace">trace a request</a> in <b>Activity</b>.</td>
                   </tr>
                   <tr>
                     <th scope="row">Data</th>
                     <td>
-                      Browse, create, edit and delete rows in <b>Data records</b>; see the loaded
-                      <a href="#data">data packs</a> and their endpoints.
+                      Edit local rows in <b>Data records</b> and inspect <a href="#data">data packs</a> and endpoints.
                     </td>
                   </tr>
                   <tr>
@@ -535,7 +559,7 @@ npm run configure</code></pre>
                   </tr>
                   <tr>
                     <th scope="row">Runtime</th>
-                    <td>See the simulation level and where changes are saved; export or import the state.</td>
+                    <td>Check where local edits are saved. Use <b>Runtime state</b> for exports and imports.</td>
                   </tr>
                 </tbody>
               </table>
@@ -545,16 +569,15 @@ npm run configure</code></pre>
                   width="1600"
                   height="900"
                   loading="lazy"
-                  alt="The simulator workspace of the demo on Monitor, Health: the Power Pages runtime is OK with 61 of 83 parts ready, counters for requests, plug-in step runs and flow runs, and the navigation groups Workspace, Monitor, Data and Platform on the left."
+                  alt="Monitor → Health shows the runtime status, requests, failures and a map of simulated services."
                 />
                 <figcaption>
                   <code>/_sim/</code> of the demo. The top bar opens the apps, project setup and the portal.
                 </figcaption>
               </figure>
               <p class="note">
-                <b>Note</b> <code>/_sim/</code> manages a running preview;
-                <a href="#project"><code>/_setup/</code></a> changes its configuration, which applies at the next start.
-                <b>Project setup</b> in the top bar switches between them.
+                <b>Configuration changes</b> Choose <b>Project setup</b> to edit the catalogue in <code>/_setup/</code>.
+                Restart the preview to load those changes.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/sim-administration.md"
@@ -565,32 +588,27 @@ npm run configure</code></pre>
 
             <article class="task" id="identities">
               <h3>Sign in as a persona and test permissions</h3>
-              <p class="what">See a page as different web roles. Sign-in is local: no credentials are sent anywhere.</p>
+              <p class="what">Test access to the same page as two different contacts in Mirage.</p>
               <ol>
                 <li>
-                  Open the panel, then <b>Tweaks</b>. Press the sign-in button of a persona, or open the portal's own
-                  sign-in page, which lists the same personas.
+                  Open <b>Tweaks</b>. Find a persona by name or web role and sign in. Other browsers keep their own
+                  sessions.
                 </li>
                 <li>
-                  Reload a list or form page. Rows and actions now follow that contact's web roles and the exported
-                  table permissions.
+                  Open a list or form and note the visible rows and actions. Switch personas and reload the same URL.
+                  Keep <b>Table permissions</b> on <b>Enforce</b> for both checks.
                 </li>
                 <li>
-                  To see whether a missing row is a permission or missing data, switch <b>Table permissions</b> in
-                  Tweaks from <b>Enforce</b> to <b>Permissive</b> and compare.
-                </li>
-                <li>
-                  For the exact reason of a refusal, <a href="#trace">trace the request</a>: the trace names the
-                  permission decision.
+                  For a missing row, confirm it exists in <b>Data records</b> and check the contact's web roles.
+                  <a href="#trace">Trace the request</a> to see the permission decision.
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> The same page now shows what that persona may see. The Tweaks tab names who this browser
-                is signed in as, with <b>Sign out</b>.
+                <b>Result</b> <b>Tweaks</b> names the signed-in contact. Choose <b>Sign out</b> and reload the page to
+                compare it with the anonymous view.
               </p>
               <p class="more">
-                Personas come from contacts in your local data. To test the site's own sign-in pages, see
-                <a href="#sign-in">the site's own sign-in</a>.
+                For registration or account recovery, <a href="#sign-in">test the site's own sign-in</a>.
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/persona-catalog.md"
                   >Persona catalogue ↗</a
                 >
@@ -600,35 +618,26 @@ npm run configure</code></pre>
             <article class="task" id="sign-in">
               <h3>Test the site's own sign-in</h3>
               <p class="what">
-                Exercise registration, local accounts and the site's identity providers as Power Pages serves them,
-                against a local identity provider. No credentials leave your machine.
+                Use a synthetic account and a test password to exercise the local registration and recovery pages.
               </p>
               <ol>
                 <li>
-                  For local accounts, set <code>mirage.identityProvider.localAccounts: true</code> in the catalogue and
-                  restart: registration, sign-in, email confirmation, lockout, password reset and change, email
-                  two-factor sign-in and invitation codes then work as on the portal.
+                  Set <code>identityProvider.localAccounts</code> to <code>true</code> under the site's
+                  <code>mirage</code> settings. Restart Mirage, register an account and request a password reset.
                 </li>
                 <li>
-                  An exported OpenID Connect, SAML 2.0, WS-Federation or OAuth 2.0 provider signs in through the local
-                  identity provider with its own protocol and maps the issued claims to the contact; it never calls the
-                  provider's online endpoints.
-                </li>
-                <li>
-                  Confirmation, reset and security code mails are never sent: read them from the fixture mailbox,
-                  <code>GET /_sim/api/local-accounts/messages</code> on the administration address.
+                  Read the reset link in the fixture mailbox. Requests to
+                  <code>GET /_sim/api/local-accounts/messages</code> use the administration address and require the
+                  <code>x-sim-csrf</code> header. Restarting the runtime clears the mailbox.
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> The account pages answer with the platform's messages, and the session follows the site's
-                <code>Authentication/ApplicationCookie/*</code> settings: lifetime, sliding renewal and the security
-                stamp check.
+                <b>Result</b> Use the link once, set a new password and sign in. Mirage applies the site's
+                <code>Authentication/ApplicationCookie/*</code> settings for session expiry and renewal.
               </p>
               <p class="note">
-                <b>Note</b> Registration asks for a CAPTCHA unless
-                <code>Authentication/Registration/CaptchaEnabled</code> is <code>false</code>, as on a new hosted site.
-                A contact allowed to preview unpublished content turns the publishing preview on or off in
-                <code>/_sim/</code> and in <b>Tweaks</b>.
+                <b>External sign-in</b> For an exported OpenID Connect, SAML 2.0, WS-Federation or OAuth 2.0 provider,
+                Mirage uses a local provider to test claim mapping to contacts.
               </p>
               <p class="more">
                 <a
@@ -640,34 +649,41 @@ npm run configure</code></pre>
 
             <article class="task" id="data">
               <h3>Load local data</h3>
-              <p class="what">Rows live in a local state file. Nothing is read from or written to an environment.</p>
+              <p class="what">
+                Choose where edits go before generating rows. <b>Quick setup</b> starts in <code>dry-run</code>, so
+                record changes disappear on restart. A catalogue without a simulation level, like the
+                <a href="#sources">handwritten example</a>, keeps changes in a private state file.
+              </p>
               <ol>
                 <li>
-                  For quick generated rows from your Solution metadata, stop the session, then:
+                  For a state-file project with Solution metadata, stop the preview. Generate a small dataset in a
+                  separate file and start Mirage with that same file.
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo mirage data scaffold --config ./paqvilo.config.yml --site portal --profile smoke --state .paqvilo/smoke-state.json
+                    <pre
+                      role="group"
+                      aria-label="Generate and use local sample rows"
+                    ><code>npx --no-install paqvilo mirage data scaffold --config ./paqvilo.config.yml --site portal --profile smoke --state .paqvilo/smoke-state.json
 npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal --state .paqvilo/smoke-state.json</code></pre>
                   </div>
                 </li>
                 <li>
-                  For realistic, repeatable cases, use a data pack: a module in your project that supplies rows,
-                  personas and presets. A project from <code>paqvilo init</code> already registers
-                  <code>pack/pack.mjs</code> under <code>mirage.dataPacks</code> in the catalogue. Add your rows there,
-                  and make its <code>matches</code> function return <code>true</code> for your export: until it does,
-                  the pack stays inactive.
+                  For repeatable data across runs, including dry runs, register a trusted data pack. By default
+                  <code>paqvilo init</code> registers <code>pack/pack.mjs</code>. Add sample rows and update
+                  <code>matches</code> to recognize your export. Restart the preview after changes.
                 </li>
-                <li>
-                  Edit rows, apply a preset or reset everything in the <b>Data</b> views of <code>/_sim/</code> on the
-                  administration address.
-                </li>
+                <li>Open <b>Data → Data records</b> in <code>/_sim/</code> to check the generated rows.</li>
               </ol>
               <p class="result">
-                <b>Result</b> Lists and forms show the rows. The state file keeps your edits between sessions until you
-                reset it.
+                <b>Result</b> A list can now show rows that pass its filters and the visitor's table permissions. Check
+                the scaffold report for <code>referencedWithoutMetadata</code> if a table has no rows.
               </p>
               <p class="note">
-                <b>Note</b> A pack module is loaded at start: restart the session after you change it. In the catalogue,
-                the <code>id</code> of a <code>dataPacks</code> entry must equal the <code>id</code> the module exports.
+                <b>Persistence</b> The <code>simulation</code> and <code>deep</code> levels write records to declared
+                pack data files. Check
+                <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/simulation-levels.md"
+                  >simulation levels</a
+                >
+                before editing shared fixtures.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/data-packs.md">Data packs ↗</a> ·
@@ -677,17 +693,64 @@ npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal 
               </p>
             </article>
 
-            <article class="task" id="lense">
-              <h3>Preview local edits on a live portal</h3>
+            <article class="task" id="implicit-grant">
+              <h3>Test a Power Pages token with an Azure Function</h3>
               <p class="what">
-                Lense opens your deployed portal in a dedicated browser and serves your local JavaScript, CSS, images
-                and literal markup in place of the deployed ones. Nothing is uploaded.
+                Run the implicit grant example to check why two signed-in contacts get different responses from the same
+                Function. The portal, Function and Dataverse API all run locally.
               </p>
               <ol>
                 <li>
-                  Name the environment in the catalogue. Mark one that holds real data:
+                  Use a
+                  <a href="https://github.com/maksii/paqvilo/blob/main/CONTRIBUTING.md#set-up"
+                    >prepared toolkit checkout</a
+                  >
+                  for this example. Install Azure Functions Core Tools v4. Set
+                  <code>IMPLICIT_GRANT_FUNCTIONS_NODE</code> to a Node.js 22 or 24 executable for the worker and keep
+                  Node.js 26 for Mirage.
+                </li>
+                <li>
+                  From the checkout root, install the Function dependencies and check the tools and ports.
+                  <div class="cmd">
+                    <pre
+                      role="group"
+                      aria-label="Run the Azure Functions example"
+                    ><code>npm --prefix examples/implicit-grant/functions ci
+node examples/implicit-grant/run-local.mjs --check
+node examples/implicit-grant/run-local.mjs</code></pre>
+                  </div>
+                </li>
+                <li>
+                  Open <code>http://127.0.0.1:8788/</code>, sign in as <b>Avery Grant</b> and choose <b>Open guide</b>.
+                  Sign out and try again as <b>Morgan Vale</b>.
+                </li>
+              </ol>
+              <p class="result">
+                <b>Result</b> Avery receives the guide. Morgan gets HTTP 403. The Function verifies the portal ID token
+                and uses its own application identity to read the contact's current permission in Dataverse. Find the
+                decision by its request reference in the Core Tools log. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop.
+              </p>
+              <p class="more">
+                <a href="https://github.com/maksii/paqvilo/blob/main/examples/implicit-grant/README.md"
+                  >Example configuration and troubleshooting ↗</a
+                >
+              </p>
+            </article>
+
+            <article class="task" id="lense">
+              <h3>Preview local edits on a live portal</h3>
+              <p class="what">
+                Lense overlays local JavaScript, stylesheets, images and supported markup in a dedicated browser. The
+                portal still runs Liquid and Dataverse online. <b>Submitting a form can change real data.</b>
+                Use a development environment you have permission to access.
+              </p>
+              <ol>
+                <li>
+                  Add the development URL to your existing <code>sites.portal.environments</code> mapping. Keep
+                  <code>source</code> and the other site settings. Mark environments that contain real data with
+                  <code>caution: true</code>.
                   <div class="cmd file">
-                    <pre><code>sites:
+                    <pre role="group" aria-label="Live environment mapping"><code>sites:
   portal:
     environments:
       dev: https://your-portal.example.test
@@ -697,23 +760,23 @@ npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal 
                   </div>
                 </li>
                 <li>
-                  Commit the export once, in the repository that holds it (run <code>git init</code> there if it is not
-                  a repository yet). Lense compares your files with this Git baseline to patch markup; a repository
-                  around the Paqvilo project does not supply it:
-                  <div class="cmd">
-                    <pre><code>git add .
-git commit -m "Baseline portal export"</code></pre>
-                  </div>
+                  For markup comparisons, use a Git baseline from the repository that holds the export. Check
+                  <code>git status</code> there and confirm that the unedited export is committed before you start
+                  making changes.
                 </li>
                 <li>
                   Start Lense and sign in on the portal's own sign-in page:
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo lense dev --config ./paqvilo.config.yml --site portal --env dev</code></pre>
+                    <pre
+                      role="group"
+                      aria-label="Preview a development portal with Lense"
+                    ><code>npx --no-install paqvilo lense dev --config ./paqvilo.config.yml --site portal --env dev</code></pre>
                   </div>
                 </li>
                 <li>
-                  Save a CSS file: the stylesheet swaps in place. Save a script: the affected tabs reload.
-                  <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> switches all tabs between <b>Local</b> and <b>Online</b>.
+                  Save a CSS edit to swap the stylesheet, or change a script to reload affected tabs. Press
+                  <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> to compare <b>Local</b> and <b>Online</b>
+                  across this site's tabs.
                 </li>
                 <li>
                   Open the panel's <b>Issues</b> tab. An edit Lense cannot show, such as a Liquid change, is listed
@@ -721,20 +784,15 @@ git commit -m "Baseline portal export"</code></pre>
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> The live page shows your local files. The panel's <b>Overrides</b> tab lists each one as
-                <b>differs from deployed</b> or <b>same as deployed</b>.
+                <b>Result</b> Check <b>Overrides</b> for the files applied to this page. Use <b>Page requests</b> to
+                investigate a file that still came from the portal.
               </p>
               <p class="note">
-                <b>Note</b> This is the real site. Liquid, Dataverse and server logic run online, and submitting a form
-                changes real data. The dedicated profile keeps your portal sign-in between runs; on Windows the saved
-                cookies are encrypted for your Windows account (DPAPI). To use your everyday Edge or Chrome profile
-                instead, enable remote debugging in that browser and add
-                <code>--cdp-url msedge --profile-directory "&lt;profile&gt;"</code>; <code>lense list</code> shows which
-                profile a run uses.
+                <b>Session</b> The dedicated browser profile can keep your sign-in between runs. Check the profile and
+                origin with <code>npx --no-install paqvilo lense list</code>
+                before switching environments.
               </p>
               <p class="more">
-                Lense runs in Edge, Chrome or Chromium. With a code-site project as the source, it lays your local build
-                over the live site.
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md">Lense reference ↗</a> ·
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md#which-browser-profile"
                   >Browser profiles ↗</a
@@ -745,9 +803,9 @@ git commit -m "Baseline portal export"</code></pre>
             <article class="task" id="lense-panel">
               <h3>Use the Lense panel</h3>
               <p class="what">
-                The panel is where you see what Lense did to the page, find the file behind an element and read what
-                still needs a deployment. It starts as a pill in the corner; click it or press
-                <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> to open it.
+                Click the pill or press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>. With a tab focused, use
+                <kbd>←</kbd> and <kbd>→</kbd> to change tabs. Press <kbd>Shift</kbd> and an arrow key on a tab or the
+                pill to move the panel to that edge.
               </p>
               <figure class="shot pill">
                 <img
@@ -763,8 +821,12 @@ git commit -m "Baseline portal export"</code></pre>
                 </figcaption>
               </figure>
               <p>
-                Each view below is the panel on a live demo portal with three local edits: a stylesheet, a script and a
-                page copy. Select a number on the picture, or an item in the list, to see what that part does.
+                Press <kbd>/</kbd> to search the active tab. Each tab remembers its own query. <b>Clear filter</b> or
+                <kbd>Esc</kbd> clears the field. Search includes collapsed groups. Use <b>Show all</b> for long groups.
+              </p>
+              <p>
+                This example follows three local edits to a stylesheet, a script and a page copy. Choose a panel view
+                and select a number to highlight a control. On small screens the numbers sit below the image.
               </p>
               <div class="tour">
                 <section class="tour-view" id="lense-overrides">
@@ -786,63 +848,63 @@ git commit -m "Baseline portal export"</code></pre>
                         class="spot to-down"
                         href="#lp-overrides-1"
                         style="--x: 1.28%; --y: 0.68%; --w: 16.51%; --h: 4.3%"
-                        aria-label="1"
+                        aria-label="1. Site and environment"
                         ><span>1</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-overrides-2"
                         style="--x: 65.06%; --y: 1.36%; --w: 12.5%; --h: 2.71%"
-                        aria-label="2"
+                        aria-label="2. Local and Online modes"
                         ><span>2</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-overrides-3"
                         style="--x: 78.26%; --y: 1.13%; --w: 20.7%; --h: 3.17%"
-                        aria-label="3"
+                        aria-label="3. Panel tools"
                         ><span>3</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-overrides-4"
                         style="--x: 1.28%; --y: 5.43%; --w: 97.44%; --h: 2.94%"
-                        aria-label="4"
+                        aria-label="4. Git baseline"
                         ><span>4</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-overrides-5"
                         style="--x: 1.28%; --y: 17.76%; --w: 33.08%; --h: 2.71%"
-                        aria-label="5"
+                        aria-label="5. Edited and deployed filters"
                         ><span>5</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-overrides-6"
                         style="--x: 76.1%; --y: 17.76%; --w: 22.62%; --h: 2.71%"
-                        aria-label="6"
+                        aria-label="6. Local file scope"
                         ><span>6</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-overrides-7"
                         style="--x: 1.28%; --y: 78.22%; --w: 84.88%; --h: 5.43%"
-                        aria-label="7"
+                        aria-label="7. File details"
                         ><span>7</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-overrides-8"
                         style="--x: 86.05%; --y: 79.3%; --w: 10%; --h: 3.17%"
-                        aria-label="8"
+                        aria-label="8. Compare, pause or copy a file"
                         ><span>8</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-overrides-9"
                         style="--x: 1.51%; --y: 97.23%; --w: 96.98%; --h: 2.26%"
-                        aria-label="9"
+                        aria-label="9. Shortcuts and counts"
                         ><span>9</span></a
                       >
                     </div>
@@ -850,39 +912,37 @@ git commit -m "Baseline portal export"</code></pre>
                   <p class="tour-caption" hidden></p>
                   <ol class="tour-legend">
                     <li id="lp-overrides-1">
-                      <b>Where you are.</b> The site and the environment. <b>REAL DATA</b> marks an environment flagged
-                      <code>caution: true</code> in the catalogue.
+                      <b>Site and environment.</b> Check both before interacting with a live page.
+                      <b>REAL DATA</b> appears when the catalogue sets <code>caution: true</code>.
                     </li>
                     <li id="lp-overrides-2">
-                      <b>Local | Online.</b> <b>Local</b> lays your files over the site. <b>Online</b> shows it as
-                      deployed, in every tab of this site (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>).
+                      <b>Local</b> applies your overrides. <b>Online</b> turns them off in every tab of this site. Both
+                      modes use the same live environment.
                     </li>
                     <li id="lp-overrides-3">
-                      <b>Tools</b>, left to right: live reload on save, <a href="#xray">X-ray</a>, project setup (opens
-                      <a href="#project">setup</a> in a new tab), panel size, hide everything
-                      (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>), collapse
-                      (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
+                      <b>Tools</b> control live reload, <a href="#xray">X-ray</a>, <a href="#project">project setup</a>,
+                      panel size and visibility. Use <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> to hide the tools.
                     </li>
                     <li id="lp-overrides-4">
-                      <b>Git baseline.</b> The branch and the commit your files are compared with. It is the local
-                      history of the export, not the deployed version.
+                      <b>Git baseline.</b> The branch and commit used for comparison come from the export's local
+                      history.
                     </li>
                     <li id="lp-overrides-5">
-                      <b>Filters.</b> <b>Edited</b>: files you changed since the baseline. <b>Differs from deployed</b>:
-                      files whose content is not what the portal serves.
+                      <b>Edited</b> shows files changed since the Git baseline. <b>Differs from deployed</b> compares
+                      them with what the portal served.
                     </li>
                     <li id="lp-overrides-6">
-                      <b>Local files.</b> <b>all</b> overrides the site with every local file;
-                      <b>changed vs Git</b> only with the ones you changed. Switching reloads the page.
+                      <b>Local files.</b> Choose <b>all</b> to apply every supported local file or
+                      <b>changed vs Git</b> to limit overrides to edits. Changing scope reloads the page.
                     </li>
                     <li id="lp-overrides-7">
-                      <b>A file.</b> Its kind, name and state: <b>edited</b>, <b>differs from deployed</b> or
-                      <b>same as deployed</b>, and how often the page requested it. Click the row to open the file in
-                      your editor.
+                      <b>File row.</b> Check the file kind, name, comparison status and request count. Select the row to
+                      open the file in your editor.
                     </li>
                     <li id="lp-overrides-8">
-                      <b>Per file:</b> compare it with the deployed version, pause this override to see the online one,
-                      copy the path.
+                      <b>File actions.</b> Compare versions, pause the override or copy the path. In a comparison, move
+                      between local lines with <kbd>↑</kbd> and <kbd>↓</kbd>. Press <kbd>Enter</kbd> to open a line or
+                      <kbd>Esc</kbd> to return.
                     </li>
                     <li id="lp-overrides-9">
                       <b>Footer.</b> The shortcuts, and how many files and scripts the local sources hold.
@@ -908,49 +968,49 @@ git commit -m "Baseline portal export"</code></pre>
                         class="spot to-up"
                         href="#lp-inspect-1"
                         style="--x: 1.28%; --y: 13.46%; --w: 86.28%; --h: 3.39%"
-                        aria-label="1"
+                        aria-label="1. Filter sources"
                         ><span>1</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-inspect-2"
                         style="--x: 88.49%; --y: 13.57%; --w: 10.23%; --h: 3.17%"
-                        aria-label="2"
+                        aria-label="2. Inspection tools"
                         ><span>2</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-inspect-3"
                         style="--x: 1.28%; --y: 17.76%; --w: 69.65%; --h: 2.71%"
-                        aria-label="3"
+                        aria-label="3. Sections"
                         ><span>3</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-inspect-4"
                         style="--x: 1.28%; --y: 21.38%; --w: 95.7%; --h: 8.37%"
-                        aria-label="4"
+                        aria-label="4. Page and template"
                         ><span>4</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-inspect-5"
                         style="--x: 1.28%; --y: 45.08%; --w: 95.7%; --h: 5.43%"
-                        aria-label="5"
+                        aria-label="5. Open or copy the source"
                         ><span>5</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-inspect-6"
                         style="--x: 1.28%; --y: 71.44%; --w: 95.7%; --h: 5.49%"
-                        aria-label="6"
+                        aria-label="6. Access rules"
                         ><span>6</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-inspect-7"
                         style="--x: 1.28%; --y: 78.05%; --w: 95.7%; --h: 3.62%"
-                        aria-label="7"
+                        aria-label="7. Template chain"
                         ><span>7</span></a
                       >
                     </div>
@@ -959,8 +1019,8 @@ git commit -m "Baseline portal export"</code></pre>
                   <ol class="tour-legend">
                     <li id="lp-inspect-1"><b>Filter</b> by the name of a table, template or setting.</li>
                     <li id="lp-inspect-2">
-                      <b>Refresh</b> re-reads your sources and the page. <b>Select an element</b> lets you pick
-                      something on the page. The third button collapses or expands every group.
+                      <b>Refresh</b> reads the sources and page again. <b>Select an element</b> starts the picker. The
+                      third button collapses or expands the current section's groups.
                     </li>
                     <li id="lp-inspect-3">
                       <b>Sections:</b> <b>Page &amp; templates</b>, <b>Forms &amp; controls</b>,
@@ -1002,42 +1062,42 @@ git commit -m "Baseline portal export"</code></pre>
                         class="spot to-left"
                         href="#lp-element-1"
                         style="--x: 91.98%; --y: 13.57%; --w: 3.26%; --h: 3.17%"
-                        aria-label="1"
+                        aria-label="1. Select an element"
                         ><span>1</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-element-2"
                         style="--x: 1.4%; --y: 22.4%; --w: 91.51%; --h: 5.43%"
-                        aria-label="2"
+                        aria-label="2. Selection details"
                         ><span>2</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-element-3"
                         style="--x: 93.26%; --y: 22.62%; --w: 3.26%; --h: 3.17%"
-                        aria-label="3"
+                        aria-label="3. Clear the selection"
                         ><span>3</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-element-4"
                         style="--x: 2.33%; --y: 31.45%; --w: 93.6%; --h: 4.64%"
-                        aria-label="4"
+                        aria-label="4. Containing page, form or list"
                         ><span>4</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-element-5"
                         style="--x: 2.33%; --y: 40.55%; --w: 85.47%; --h: 7.41%"
-                        aria-label="5"
+                        aria-label="5. File matching evidence"
                         ><span>5</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-element-6"
                         style="--x: 88.37%; --y: 42.65%; --w: 6.63%; --h: 3.17%"
-                        aria-label="6"
+                        aria-label="6. Open or copy a source reference"
                         ><span>6</span></a
                       >
                     </div>
@@ -1077,35 +1137,35 @@ git commit -m "Baseline portal export"</code></pre>
                         class="spot to-up"
                         href="#lp-issues-1"
                         style="--x: 1.28%; --y: 17.76%; --w: 97.44%; --h: 9.11%"
-                        aria-label="1"
+                        aria-label="1. Changes that need deployment or a source fix"
                         ><span>1</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-issues-2"
                         style="--x: 1.28%; --y: 28%; --w: 97.44%; --h: 9.05%"
-                        aria-label="2"
+                        aria-label="2. JavaScript errors"
                         ><span>2</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-issues-3"
                         style="--x: 83.31%; --y: 13.8%; --w: 11.92%; --h: 2.71%"
-                        aria-label="3"
+                        aria-label="3. Local files filter"
                         ><span>3</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-issues-4"
                         style="--x: 94.53%; --y: 22.45%; --w: 3.26%; --h: 3.17%"
-                        aria-label="4"
+                        aria-label="4. Copy an issue"
                         ><span>4</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-issues-5"
                         style="--x: 95.47%; --y: 13.57%; --w: 3.26%; --h: 3.17%"
-                        aria-label="5"
+                        aria-label="5. Clear recorded issues"
                         ><span>5</span></a
                       >
                     </div>
@@ -1113,17 +1173,20 @@ git commit -m "Baseline portal export"</code></pre>
                   <p class="tour-caption" hidden></p>
                   <ol class="tour-legend">
                     <li id="lp-issues-1">
-                      <b>Needs deployment or a source fix.</b> An edit Lense cannot lay over the page, with the file and
-                      the reason. Here a page copy change: this site has the page copy preview switched off, so only a
-                      deployment shows it.
+                      <b>Needs deployment or a source fix.</b> Read why an edit was skipped. In this example the site
+                      has disabled page copy preview.
                     </li>
                     <li id="lp-issues-2">
-                      <b>JavaScript errors</b> on the page, with their source and count. This one comes from a platform
-                      script, not from a local file.
+                      <b>JavaScript errors.</b> Check the source and occurrence count. This message comes from a
+                      platform script.
                     </li>
                     <li id="lp-issues-3"><b>Local files only</b> hides issues that do not come from your files.</li>
-                    <li id="lp-issues-4"><b>Copy the message</b>, for a ticket or a colleague.</li>
-                    <li id="lp-issues-5"><b>Clear the list.</b></li>
+                    <li id="lp-issues-4">
+                      <b>Copy</b> the message for debugging. Check it for private information before sharing.
+                    </li>
+                    <li id="lp-issues-5">
+                      <b>Clear</b> removes recorded errors, warnings and failed requests, including filtered entries.
+                    </li>
                   </ol>
                 </section>
                 <section class="tour-view" id="lense-activity">
@@ -1144,28 +1207,28 @@ git commit -m "Baseline portal export"</code></pre>
                         class="spot to-up"
                         href="#lp-activity-1"
                         style="--x: 1.28%; --y: 24.94%; --w: 97.44%; --h: 5.49%"
-                        aria-label="1"
+                        aria-label="1. Files changed on save"
                         ><span>1</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-activity-2"
                         style="--x: 1.28%; --y: 17.76%; --w: 97.44%; --h: 7.24%"
-                        aria-label="2"
+                        aria-label="2. Override switches"
                         ><span>2</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-activity-3"
                         style="--x: 1.28%; --y: 13.46%; --w: 93.26%; --h: 3.39%"
-                        aria-label="3"
+                        aria-label="3. Search activity"
                         ><span>3</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-activity-4"
                         style="--x: 95.47%; --y: 13.57%; --w: 3.26%; --h: 3.17%"
-                        aria-label="4"
+                        aria-label="4. Clear activity"
                         ><span>4</span></a
                       >
                     </div>
@@ -1178,14 +1241,14 @@ git commit -m "Baseline portal export"</code></pre>
                     </li>
                     <li id="lp-activity-2"><b>Settings.</b> Each switch of the overrides, with the time.</li>
                     <li id="lp-activity-3"><b>Filter</b> the log by text.</li>
-                    <li id="lp-activity-4"><b>Clear the list.</b></li>
+                    <li id="lp-activity-4"><b>Clear</b> removes all recorded activity, including filtered entries.</li>
                   </ol>
                 </section>
                 <section class="tour-view" id="lense-explore">
                   <h4>Explore</h4>
                   <p class="tour-lead">
-                    Search the whole site export, not only the current page: pages, scripts, styles, templates and
-                    snippets.
+                    Find a page, script, style, template or snippet anywhere in the site export. Search for
+                    <code>liquid</code> in the demo to find the Liquid page and the files behind it.
                   </p>
                   <div class="tour-stage">
                     <div class="tour-frame">
@@ -1194,48 +1257,49 @@ git commit -m "Baseline portal export"</code></pre>
                         width="1720"
                         height="1768"
                         loading="lazy"
-                        alt="The Explore tab with the search text liquid and 44 matches: a page row and rows for its script, style, copy and summary files."
+                        alt="Explore shows 52 matches for liquid. The first result opens /liquid/ and the next opens the English page script in the editor."
                       />
                       <a
                         class="spot to-up"
                         href="#lp-explore-1"
-                        style="--x: 1.28%; --y: 13.46%; --w: 97.44%; --h: 3.39%"
-                        aria-label="1"
+                        style="--x: 1.28%; --y: 13.46%; --w: 93.26%; --h: 3.39%"
+                        aria-label="1. Search the catalogue"
                         ><span>1</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-explore-2"
-                        style="--x: 1.28%; --y: 20.93%; --w: 87.21%; --h: 5.43%"
-                        aria-label="2"
+                        style="--x: 1.28%; --y: 20.93%; --w: 90.58%; --h: 5.41%"
+                        aria-label="2. Open a page"
                         ><span>2</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-explore-3"
-                        style="--x: 1.28%; --y: 26.36%; --w: 87.21%; --h: 5.43%"
-                        aria-label="3"
+                        style="--x: 1.28%; --y: 26.33%; --w: 87.21%; --h: 5.41%"
+                        aria-label="3. Open a file"
                         ><span>3</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-explore-4"
-                        style="--x: 89.42%; --y: 22%; --w: 6.63%; --h: 3.17%"
-                        aria-label="4"
+                        style="--x: 92.79%; --y: 21.99%; --w: 3.26%; --h: 3.17%"
+                        aria-label="4. Copy an address or path"
                         ><span>4</span></a
                       >
                     </div>
                   </div>
                   <p class="tour-caption" hidden></p>
                   <ol class="tour-legend">
-                    <li id="lp-explore-1"><b>Search</b> for a page, file, template or snippet.</li>
-                    <li id="lp-explore-2"><b>A page.</b> The arrow opens it in this browser.</li>
+                    <li id="lp-explore-1">
+                      <b>Search</b> by name or path. Use <b>Next</b> and <b>Previous</b> for more than 80 matches.
+                    </li>
+                    <li id="lp-explore-2"><b>Open a page.</b> Select its name to load it in the current tab.</li>
                     <li id="lp-explore-3">
-                      <b>A file</b> with its kind and path. Click the row to open it in your editor.
+                      <b>Open a file.</b> Select the file name to edit it. The arrow on the right opens the associated
+                      address in the browser.
                     </li>
-                    <li id="lp-explore-4">
-                      <b>Go to</b> the page, or copy its address. A file row copies the file path.
-                    </li>
+                    <li id="lp-explore-4"><b>Copy</b> the full page address or the local file path.</li>
                   </ol>
                 </section>
                 <section class="tour-view" id="lense-online">
@@ -1257,28 +1321,28 @@ git commit -m "Baseline portal export"</code></pre>
                         class="spot to-left"
                         href="#lp-online-1"
                         style="--x: 65.06%; --y: 1.36%; --w: 12.5%; --h: 2.71%"
-                        aria-label="1"
+                        aria-label="1. Selected mode"
                         ><span>1</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-online-2"
                         style="--x: 1.28%; --y: 70.36%; --w: 84.3%; --h: 4.64%"
-                        aria-label="2"
+                        aria-label="2. Overrides banner"
                         ><span>2</span></a
                       >
                       <a
                         class="spot to-left"
                         href="#lp-online-3"
                         style="--x: 86.16%; --y: 71.15%; --w: 11.4%; --h: 3.05%"
-                        aria-label="3"
+                        aria-label="3. Back to local"
                         ><span>3</span></a
                       >
                       <a
                         class="spot to-up"
                         href="#lp-online-4"
                         style="--x: 1.28%; --y: 75.85%; --w: 97.44%; --h: 10.75%"
-                        aria-label="4"
+                        aria-label="4. File list in Online mode"
                         ><span>4</span></a
                       >
                     </div>
@@ -1296,10 +1360,9 @@ git commit -m "Baseline portal export"</code></pre>
                 </section>
               </div>
               <p class="note">
-                <b>Note</b> <code>mirage dev</code> shows the same panel on localhost. There it has no
-                <b>Local | Online</b> switch, and adds the <b>Tweaks</b> tab to
-                <a href="#identities">sign in as a persona</a> and the <b>Mirage</b> tab for the runtime, its
-                diagnostics and the links to <a href="#sim"><code>/_sim/</code></a
+                <b>On localhost</b> <code>mirage dev</code> omits the <b>Local | Online</b> switch. Use <b>Tweaks</b> to
+                <a href="#identities">sign in as a persona</a>, or <b>Mirage</b> for diagnostics and links to
+                <a href="#sim"><code>/_sim/</code></a
                 >.
               </p>
               <p class="more">
@@ -1312,21 +1375,22 @@ git commit -m "Baseline portal export"</code></pre>
             <article class="task" id="xray">
               <h3>Find the source of an element</h3>
               <p class="what">
-                X-ray maps what you see to the exported file that produces it. It works in Mirage and in Lense.
+                Use X-ray in Mirage or Lense to find the source of a heading, form field or other element.
               </p>
               <ol>
                 <li>Press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd>, or the target button in the panel header.</li>
                 <li>
-                  Click an element. A card beside it lists its <b>Source files</b> and how certain each match is:
-                  <b>Exact</b>, <b>Likely</b>, <b>Conflict</b>, <b>Not found</b> or <b>Outdated</b>.
+                  Click an element or press <kbd>→</kbd> in Inspect mode to select an outline. Move through visible
+                  outlines with <kbd>←</kbd> and <kbd>→</kbd>, or between parent and child with <kbd>↑</kbd> and
+                  <kbd>↓</kbd>.
                 </li>
                 <li>
-                  Open the file from the card. It opens in VS Code at the line; set <code>editor</code> in the catalogue
-                  for another editor.
+                  Read <b>Source files</b> and the reason for each match. Open the matching line in VS Code or set
+                  <code>editor</code> in the catalogue to use another editor.
                 </li>
                 <li>
-                  Tap <kbd>Ctrl</kbd> to use the page normally (open a menu or a modal), then tap it again to keep
-                  inspecting.
+                  Tap <kbd>Ctrl</kbd> to interact with a menu or dialog, then tap it again to resume inspection. Press
+                  <kbd>Esc</kbd> to clear the selection and again to leave X-ray.
                 </li>
               </ol>
               <figure class="shot">
@@ -1340,13 +1404,13 @@ git commit -m "Baseline portal export"</code></pre>
                 <figcaption>X-ray on a local page: the selected element and its source.</figcaption>
               </figure>
               <p class="result">
-                <b>Result</b> Your editor opens the exported file at the line that produces the element.
+                <b>Result</b> Check whether the match is <b>Exact</b> or <b>Likely</b> before editing. If you see
+                <b>Conflict</b>, <b>Not found</b> or <b>Outdated</b>, check the parent and the active version of the
+                page.
               </p>
               <p class="note">
-                <b>Note</b> On a live portal every element gets an answer: its own tag in a template, snippet or page
-                copy, the Liquid code that generated it, its form, list, column or code component, the file it loads,
-                the portal's page shell, or the element a script created it in. An element a script moved or changed
-                says so and names the script's line. Closed shadow roots and cross-origin frames are read too.
+                <b>On a small screen</b> Choose <b>Move details</b> to switch the card between the top and bottom.
+                <b>Reveal</b> scrolls the selected element into view.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md#selection-evidence"
@@ -1356,16 +1420,15 @@ git commit -m "Baseline portal export"</code></pre>
             </article>
 
             <article class="task" id="lense-evidence">
-              <h3>See what a live page loads and which version it serves</h3>
+              <h3>Find out which files a live page used</h3>
               <p class="what">
-                Lense compares the page the portal sent with your sources, so you can tell your change apart from what
-                is deployed.
+                If an edit has no visible effect, check the response source before changing your Git baseline.
               </p>
               <ol>
                 <li>
-                  On the panel's <b>Overrides</b> tab, read <b>Page requests</b>: every request of the page by where its
-                  answer came from (your sources, pages, portal data, portal runtime files, other sites, not
-                  identified), and why a file of your sources was not laid over.
+                  Open <b>Overrides → Page requests</b> and search by method, URL, status or reason. The page total
+                  stays fixed while the group counts show matching requests. Check
+                  <b>In your sources, not laid over</b> for an override that did not apply.
                 </li>
                 <li>
                   When the portal serves another version of a template, snippet or page copy than your Git baseline, a
@@ -1374,21 +1437,23 @@ git commit -m "Baseline portal export"</code></pre>
                   over the page.
                 </li>
                 <li>
-                  On <b>Inspect</b>, press <b>Check identification</b> to count how X-ray identifies every element of
-                  the page; scripts get the same counts from:
+                  In <b>Inspect</b>, choose <b>Check identification</b> to see how many elements have a source match. To
+                  script that check, use the session path and page ID from the <a href="#agents">agent commands</a>.
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo lense agent coverage --session &lt;discovery file&gt; --page-id &lt;id&gt; --json</code></pre>
+                    <pre
+                      role="group"
+                      aria-label="Check source identification"
+                    ><code>npx --no-install paqvilo lense agent coverage --session "&lt;discovery file&gt;" --page-id "&lt;id&gt;" --json</code></pre>
                   </div>
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> You know which files the page took from your sources, which it took from the portal, and
-                whether your baseline matches what is deployed.
+                <b>Result</b> The comparison describes the pages you opened. A matching Git ref can explain those
+                responses, but it cannot identify a deployed commit.
               </p>
               <p class="note">
-                <b>Note</b> A code component's bundle and style sheets (<code>/_pcfwebresource/</code>) and Solution web
-                resources are laid over from your Solution roots or a <code>pcf.sources</code> build. Comparing with a
-                ref shows what the opened pages hold; it does not name a deployment.
+                <b>PCF and web resources</b> Check your Solution roots and <code>pcf.sources</code> build folders for
+                missing bundles and stylesheets.
               </p>
               <p class="more">
                 <a
@@ -1417,40 +1482,44 @@ git commit -m "Baseline portal export"</code></pre>
                 <b>Result</b> VS Code pauses in your source file, with the call stack and variables of the page.
               </p>
               <p class="more">
-                Without the generated configurations, add <code>--debug-port 9222</code> to <code>mirage dev</code> or
-                <code>lense dev</code> and attach any Chromium debugger to that port. After changing the catalogue, run
-                <code>npm run editor:refresh</code>.
+                To attach manually, add <code>--debug-port 9222</code> to <code>mirage dev</code> or
+                <code>lense dev</code> if that port is free. Confirm the port before connecting your Chromium debugger.
+                In generated projects, run <code>npm run editor:refresh</code> after catalogue changes.
               </p>
             </article>
 
             <article class="task" id="check">
               <h3>Check a change before you deploy</h3>
-              <p class="what">Offline checks for a script or CI, and one that looks at the live page.</p>
+              <p class="what">
+                Start offline. Check the catalogue and sources, look for blocked or unmapped resources and list editable
+                files for the home page.
+              </p>
               <div class="cmd">
-                <pre><code>npx --no-install paqvilo lense doctor --config ./paqvilo.config.yml --all
+                <pre
+                  role="group"
+                  aria-label="Offline Lense checks"
+                ><code>npx --no-install paqvilo lense doctor --config ./paqvilo.config.yml --all
 npx --no-install paqvilo lense audit --config ./paqvilo.config.yml --all --strict
-npx --no-install paqvilo lense resources --config ./paqvilo.config.yml --site portal --env dev --page /
-npx --no-install paqvilo lense verify --config ./paqvilo.config.yml --site portal --env dev</code></pre>
+npx --no-install paqvilo lense resources --config ./paqvilo.config.yml --site portal --env dev --page /</code></pre>
               </div>
-              <ul>
-                <li>
-                  <code>doctor</code>: the catalogue, sources and baseline are usable; includes analysis findings.
-                </li>
-                <li>
-                  <code>audit --strict</code>: every source file is classified, and fails when one is not. Offline.
-                </li>
-                <li><code>resources</code>: what Lense would override on one page. Offline.</li>
-                <li>
-                  <code>verify</code>: opens the live page and reports which overrides applied. Add
-                  <code>--signed-in --headed</code> for pages behind sign-in, with the dev session closed.
-                </li>
-              </ul>
+              <p>
+                With permission to open the live development site, run a separate browser check.
+                <code>verify</code> edits a temporary copy of your export.
+              </p>
+              <div class="cmd">
+                <pre
+                  role="group"
+                  aria-label="Live verification in a browser"
+                ><code>npx --no-install paqvilo lense verify --config ./paqvilo.config.yml --site portal --env dev --strict</code></pre>
+              </div>
               <p class="result">
-                <b>Result</b> Each command exits non-zero when its check fails, so a script or pipeline can stop on it.
+                <b>Result</b> Check the applied changes, skipped checks, diagnostics and cleanup. A run can pass with
+                partial coverage. Add <code>--json</code> for scripts and check the exit code.
               </p>
               <p class="note">
-                <b>Note</b> Add <code>--json</code> for scripts. A classified source is not proof that the browser
-                applied it; <code>verify</code> and the panel's <b>Overrides</b> tab show that.
+                <b>Private page</b> Close the development session first, then add
+                <code>--signed-in --headed --sign-in-timeout 120000</code> to reuse its profile and allow two minutes
+                for sign-in. Confirm you reached the intended page.
               </p>
             </article>
           </section>
@@ -1458,23 +1527,24 @@ npx --no-install paqvilo lense verify --config ./paqvilo.config.yml --site porta
           <section class="group" aria-labelledby="platform-title">
             <h2 id="platform-title">Dataverse and apps</h2>
             <p>
-              These surfaces run beside a portal, or without one from a project file (<code>--project</code>). On a
-              portal runtime they are served on a separate apps address: open them with the <b>Model-driven apps</b>,
-              <b>Canvas apps</b> and <b>Code apps</b> links in <code>/_sim/</code>; scripts read
-              <code>appsUrl</code> from <code>npx --no-install paqvilo mirage status --json</code>.
+              You can run apps alongside a portal or use a standalone project file (<code>--project</code>). Open apps
+              from <code>/_sim/</code>. A portal runtime serves them at a separate <code>appsUrl</code>. Under
+              <b>Identity → Organization identity &amp; API</b>, select a staff user for app tests. The browser's portal
+              persona and its staff user are separate identities.
             </p>
 
             <article class="task" id="dataverse-api">
               <h3>Start a local Dataverse Web API</h3>
               <p class="what">
-                A local organization that OData clients, <code>ServiceClient</code> and MSAL can sign in to, for
-                integration code and API tests.
+                Test an integration without a portal. This example creates a local organization and calls
+                <code>WhoAmI</code> with an application identity.
               </p>
               <ol>
                 <li>
-                  Create <code>mirage.project.yml</code> next to an unpacked Solution:
+                  Create <code>mirage.project.yml</code> beside a folder named <code>solution</code> that holds your
+                  unpacked Solution. The administrator role in this example is for local tests only.
                   <div class="cmd file">
-                    <pre><code>version: 2
+                    <pre role="group" aria-label="Dataverse project settings"><code>version: 2
 runtime: { kind: dataverse-api }
 simulation: { level: dry-run }
 solutions:
@@ -1490,40 +1560,43 @@ dataverse:
                   </div>
                 </li>
                 <li>
-                  Set <code>SIM_CLIENT_SECRET</code> to any test value, then start it and read its addresses:
+                  Set the <code>SIM_CLIENT_SECRET</code> environment variable to a synthetic value in your shell. Start
+                  the organization and check its addresses.
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo mirage start --project ./mirage.project.yml
+                    <pre
+                      role="group"
+                      aria-label="Start and inspect the local organization"
+                    ><code>npx --no-install paqvilo mirage start --project ./mirage.project.yml
 npx --no-install paqvilo mirage status --project ./mirage.project.yml --json</code></pre>
                   </div>
                 </li>
                 <li>
-                  Request a token, then call the API with it (bash; <code>ORIGIN</code> is the address
-                  <code>mirage start</code> printed as <code>Dataverse API:</code>, also
-                  <code>links.dataverseApi</code> in the status):
+                  In Bash, set <code>ORIGIN</code> to the loopback URL printed as <b>Dataverse API</b> by
+                  <code>mirage start</code>. Request a token and call the API in the same shell.
                   <div class="cmd">
-                    <pre><code>ACCESS_TOKEN=$(curl -s -X POST "$ORIGIN/11111111-1111-1111-1111-111111111111/oauth2/v2.0/token" \
+                    <pre
+                      role="group"
+                      aria-label="Request a token and call WhoAmI in Bash"
+                    ><code>ACCESS_TOKEN=$(curl -fsS "$ORIGIN/11111111-1111-1111-1111-111111111111/oauth2/v2.0/token" \
   -d grant_type=client_credentials \
   -d client_id=22222222-2222-2222-2222-222222222222 \
-  -d client_secret="$SIM_CLIENT_SECRET" \
-  -d scope="$ORIGIN/.default" \
+  --data-urlencode "client_secret=$SIM_CLIENT_SECRET" \
+  --data-urlencode "scope=$ORIGIN/.default" \
   | node -pe "JSON.parse(require('fs').readFileSync(0)).access_token")
 
-curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"</code></pre>
+curl -fsS "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"</code></pre>
                   </div>
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> <code>WhoAmI</code> answers 200 with the token and 401 without. Stop with
-                <code>mirage stop --project ./mirage.project.yml</code>.
+                <b>Result</b> <code>WhoAmI</code> returns the local user and organization IDs. Stop with
+                <code>npx --no-install paqvilo mirage stop --project ./mirage.project.yml</code>.
               </p>
               <p class="note">
-                <b>Note</b> For an SDK, the organization URL is that origin, the authority
-                <code>&lt;origin&gt;/&lt;tenantId&gt;</code> and the scope <code>&lt;origin&gt;/.default</code>. MSAL
-                needs <code>tls: true</code> and trust of the local certificate: <code>trustCertificateFile</code> in
-                the status (<code>dataverse-ca.crt</code>), or in a dry run, which writes no file,
-                <code>GET /_sim/api/dataverse/certificate</code>. The .NET <code>ServiceClient</code> needs
-                <code>http_proxy</code> set to that origin, or <code>port: 80</code>. Beside a portal, enable the
-                endpoint with <code>mirage.dataverse.enabled: true</code> in the catalogue.
+                <b>SDK clients</b> MSAL needs a trusted local HTTPS authority. Enable <code>tls: true</code> and use the
+                certificate from <code>GET /_sim/api/dataverse/certificate</code> in a dry run. Check the
+                client-specific connection instructions below before using .NET <code>ServiceClient</code>, which drops
+                the port from the organization URL.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/dataverse-api.md"
@@ -1542,24 +1615,22 @@ curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"<
 
             <article class="task" id="plugins">
               <h3>Run plug-in steps on local writes</h3>
-              <p class="what">
-                The steps registered in your Solution run when a local form, Web API call or app saves a row.
-              </p>
+              <p class="what">Enforce an account name rule on a synchronous plug-in step and trace a rejected save.</p>
               <ol>
                 <li>
-                  Open <code>/_sim/</code> on the administration address and go to <b>Backend operations</b>. Each
-                  exported step is listed with its message, table and stage.
+                  Open <b>Platform → Backend operations</b> in <code>/_sim/</code>. Identify a synchronous account
+                  Create or Update step from your Solution and note its ID.
                 </li>
                 <li>
-                  Choose how a step runs: the original assembly (Windows, or .NET 10+ on macOS and Linux;
-                  <a href="#plugin-debug">debugging in VS Code</a>), a project handler, a JSON mock, a placeholder or
-                  disabled.
+                  Check how the step runs. You can <a href="#plugin-debug">debug the original assembly</a>, use a
+                  project handler or JSON mock, leave a placeholder or disable a step. Run only assemblies and handlers
+                  you trust.
                 </li>
                 <li>
-                  A project handler is a synchronous JavaScript function in the default export of your
-                  <a href="#data">data pack</a> (<code>pack/pack.mjs</code>), registered by step id:
+                  To try a project handler, add <code>pluginSteps</code> to your <a href="#data">data pack</a>. Keep the
+                  existing fields in its default export and replace the step ID below.
                   <div class="cmd file">
-                    <pre><code>const pluginSteps = {
+                    <pre role="group" aria-label="Account name validation handler"><code>const pluginSteps = {
   '&lt;step id&gt;': ({ target, reject }) => {
     if (Object.hasOwn(target, 'name') &amp;&amp; String(target.name ?? '').trim().length &lt; 3)
       reject('Account name must contain at least 3 characters.');
@@ -1572,18 +1643,19 @@ export default {
 };</code></pre>
                   </div>
                 </li>
-                <li>Save a row that breaks the rule.</li>
+                <li>
+                  Restart Mirage. Confirm the project handler is active and save an account with a two-letter name.
+                </li>
               </ol>
               <p class="result">
-                <b>Result</b> The write is refused with your message and rolled back. The
-                <a href="#trace">trace</a> shows the stage and step that refused it.
+                <b>Result</b> The step rejects the write. Follow the <a href="#trace">trace</a> to the failed stage. A
+                Power Pages basic form displays the custom error only when <code>Site/EnableCustomPluginError</code> is
+                <code>true</code>.
               </p>
               <p class="note">
-                <b>Note</b> A step whose Solution export contains the assembly runs that assembly by default when no
-                handler or mock is registered for it. Without the .NET Framework (Windows) or the .NET 10 SDK (macOS,
-                Linux) such a step fails its write (<code>0x80040224</code>) until you give it a handler or a mock; set
-                <code>uploadedAssemblies: placeholder</code> to start them all as placeholders. When the exported DLL is
-                older than your sources, point <code>pluginAssemblyBuilds</code> at your build folder.
+                <b>Assembly selection</b> An exported assembly can run by default when no handler or mock is registered.
+                Use <code>uploadedAssemblies: placeholder</code> if the local host is unavailable. Use
+                <code>pluginAssemblyBuilds</code> to test a newer build than the one in the export.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/dataverse-plugins.md"
@@ -1600,15 +1672,14 @@ export default {
               </p>
               <ol>
                 <li>
-                  Prerequisites: Windows x64 with .NET Framework 4.x (part of Windows), or macOS or Linux with the .NET
-                  10 SDK or later; the Dataverse SDK assemblies (the
-                  <code>Microsoft.CrmSdk.CoreAssemblies</code> NuGet package), VS Code with the C# extension, and a
-                  Debug build with <code>&lt;DebugType&gt;portable&lt;/DebugType&gt;</code>.
+                  Use Windows x64 with .NET Framework 4.x, or macOS or Linux with the .NET 10 SDK or later. Install the
+                  C# extension for VS Code and the <code>Microsoft.CrmSdk.CoreAssemblies</code> NuGet package. Build
+                  your plug-in in Debug mode with <code>&lt;DebugType&gt;portable&lt;/DebugType&gt;</code>.
                 </li>
                 <li>
-                  In your data pack's <code>pluginRuntimes</code> descriptor for the step, point at the Debug build:
+                  In your data pack's <code>pluginRuntimes</code> descriptor for the step, point at the Debug build.
                   <div class="cmd file">
-                    <pre><code>{
+                    <pre role="group" aria-label="CLR debugging settings"><code>{
   // trust, root, typeName, SDK, context and serviceProfile fields stay as they are
   defaultMode: 'clr',
   assembly: 'bin/Debug/net462/Example.Plugins.dll',
@@ -1629,7 +1700,7 @@ export default {
               </ol>
               <p class="result">
                 <b>Result</b> VS Code pauses in your C# source. Inspect <code>InputParameters</code>, images and
-                <code>SharedVariables</code>; the request stays pending while you are paused.
+                <code>SharedVariables</code> while the request waits for you to resume.
               </p>
               <figure class="shot">
                 <img
@@ -1639,14 +1710,12 @@ export default {
                   loading="lazy"
                   alt="Left: VS Code paused on a breakpoint at a trace call inside a C# plug-in's Execute method. Right: the model-driven form whose save triggered the step, still showing Saving."
                 />
-                <figcaption>
-                  A C# plug-in step paused in VS Code; the local model-driven form that triggered it is still saving.
-                </figcaption>
+                <figcaption>The model-driven form waits for the C# plug-in step paused in VS Code.</figcaption>
               </figure>
               <p class="note">
-                <b>Note</b> There is no hot reload. To rebuild: stop Mirage, build, start again and attach to the new
-                process. The launch configuration comes from <code>paqvilo init</code>; add it to an existing project
-                with <code>npx --no-install paqvilo init --refresh-editor</code>.
+                <b>Note</b> After changing the code, stop Mirage, rebuild, restart and attach to the new process.
+                <code>paqvilo init</code> creates the launch configuration. Add it to an existing project with
+                <code>npx --no-install paqvilo init --refresh-editor</code>.
               </p>
               <p class="more">
                 <a
@@ -1661,9 +1730,11 @@ export default {
               <p class="what">Open the apps of an exported Solution with their sitemap, views and main forms.</p>
               <ol>
                 <li>
-                  In the catalogue (<code>mirage.modelDriven</code>) or a project file, opt in to your scripts:
+                  Save the following as <code>mirage.project.yml</code> beside your unpacked
+                  <code>solution</code> folder. Enable <code>trustedExtensions</code> only for sources you trust. In a
+                  catalogue, the corresponding setting is under <code>mirage.modelDriven</code>.
                   <div class="cmd file">
-                    <pre><code>version: 2
+                    <pre role="group" aria-label="Model-driven project settings"><code>version: 2
 runtime: { kind: model-driven }
 modelDriven: { trustedExtensions: true }
 solutions:
@@ -1671,20 +1742,39 @@ solutions:
                   </div>
                 </li>
                 <li>
-                  Start it:
+                  Start Mirage and open the app picker.
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo mirage dev --project ./mirage.project.yml</code></pre>
+                    <pre
+                      role="group"
+                      aria-label="Run the model-driven app"
+                    ><code>npx --no-install paqvilo mirage dev --project ./mirage.project.yml</code></pre>
                   </div>
                 </li>
                 <li>
-                  Pick an app, or open one directly:
+                  Pick an app or open a specific table at
                   <code>/main.aspx?appname=&lt;UniqueName&gt;&amp;pagetype=entitylist&amp;etn=&lt;table&gt;</code>.
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> Views and forms render from the Solution metadata against local rows. With trusted
-                extensions on, form scripts, commands and PCF controls run; a client API member that is not supported
-                throws instead of silently doing nothing.
+                <b>Result</b> Check the sitemap, views and forms against the selected user's local rows and roles.
+                Trusted extensions allow form scripts, commands and PCF controls to run.
+              </p>
+              <p>
+                To use the
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/model-driven-actions.md">Lense Actions tab</a
+                >, stop the dev session. Start Mirage on a free port and open a separate Lense browser on that address.
+              </p>
+              <div class="cmd">
+                <pre
+                  role="group"
+                  aria-label="Attach Lense to a local model-driven app"
+                ><code>npx --no-install paqvilo mirage start --project ./mirage.project.yml --port 8787
+npx --no-install paqvilo lense model-driven dev --project ./mirage.project.yml --url http://127.0.0.1:8787 --local-simulation</code></pre>
+              </div>
+              <p>
+                Open a form and choose <b>Actions → Logical names</b> to see each field's logical name. Closing Lense
+                leaves Mirage running. Stop it with
+                <code>npx --no-install paqvilo mirage stop --project ./mirage.project.yml</code>.
               </p>
               <figure class="shot">
                 <img
@@ -1716,11 +1806,11 @@ solutions:
                   List the app sources in the project file (an <code>.msapp</code> file or a folder with extracted
                   <code>Src/*.pa.yaml</code>). Canvas apps inside a Solution root are found automatically.
                   <div class="cmd file">
-                    <pre><code>canvas:
+                    <pre role="group" aria-label="Canvas app source folder"><code>canvas:
   sources: [apps/my-canvas-app]</code></pre>
                   </div>
                 </li>
-                <li>Start the runtime, open <code>/_sim/</code> and select a staff user: the app runs as that user.</li>
+                <li>Start the runtime and select a staff user in <code>/_sim/</code>. The app runs as that user.</li>
                 <li>
                   Open <b>Canvas apps</b> (<code>/_apps/canvas/</code> on the apps address), choose the app and press
                   <b>Start the app</b> on its page.
@@ -1760,7 +1850,7 @@ solutions:
                 <li>
                   Install <code>paqvilo</code> in the app project and select its Vite plug-in for local serving only:
                   <div class="cmd file">
-                    <pre><code>import { defineConfig } from 'vite';
+                    <pre role="group" aria-label="Vite configuration"><code>import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react'; // keep your framework plug-in
 import { powerApps } from '@microsoft/power-apps-vite/plugin';
 import { codeApps } from 'paqvilo/mirage/code-apps/vite';
@@ -1774,7 +1864,7 @@ export default defineConfig(({ command, mode }) => {
                 <li>
                   Register the app and its dev server in a project file:
                   <div class="cmd file">
-                    <pre><code>version: 2
+                    <pre role="group" aria-label="Code app project settings"><code>version: 2
 runtime: { kind: dataverse-api }
 simulation: { level: dry-run }
 dataverse: { enabled: true }
@@ -1789,12 +1879,18 @@ codeApps:
                   </div>
                 </li>
                 <li>
-                  Start everything with one command:
+                  Start Mirage and the configured Vite server.
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo mirage dev --project ./mirage.project.yml --debug-port 9222</code></pre>
+                    <pre
+                      role="group"
+                      aria-label="Run the code app workbench"
+                    ><code>npx --no-install paqvilo mirage dev --project ./mirage.project.yml</code></pre>
                   </div>
                 </li>
-                <li>Select a staff user in <code>/_sim/</code>, then pick the app in the workbench.</li>
+                <li>
+                  Select a staff user in <code>/_sim/</code>, then pick the app in the workbench. If you see
+                  <code>401 StaffSessionRequired</code>, select a staff user again after the restart.
+                </li>
               </ol>
               <p class="result">
                 <b>Result</b> Mirage starts the runtime and the dev server and opens the workbench at
@@ -1836,7 +1932,10 @@ codeApps:
                   On a portal page, use the Liquid tag; on a form field, list or subgrid, keep the control binding from
                   the designer:
                   <div class="cmd file">
-                    <pre><code>{% codecomponent name:vendor_Controls.RatingInput maxValue:5 %}</code></pre>
+                    <pre
+                      role="group"
+                      aria-label="Liquid component tag"
+                    ><code>{% codecomponent name:vendor_Controls.RatingInput maxValue:5 %}</code></pre>
                   </div>
                 </li>
                 <li>
@@ -1879,11 +1978,9 @@ codeApps:
                 actions.
               </p>
               <p class="note">
-                <b>Note</b> Dataverse connector actions use local rows. No other cloud connector is called: map a
-                connection to a local provider under <code>connections</code>, or mock the operation. A classic workflow
-                built in the designer (conditions, field reads, create, update, set state, stop) runs as its run-as
-                user, real-time or in the background; other XAML keeps a placeholder until you mock it or give it a pack
-                handler.
+                <b>Connector limits</b> Dataverse actions use local rows. For other connections, register a local
+                provider under <code>connections</code> or use a mock. Check the chosen mode before testing a classic
+                workflow. Unsupported XAML can leave a placeholder instead of executing the rule.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/operations.md"
@@ -1899,18 +1996,26 @@ codeApps:
             <article class="task" id="trace">
               <h3>Trace a local request</h3>
               <p class="what">
-                Every request to a local runtime is recorded as one tree: render, Web API step, Dataverse operation,
-                plug-in stages, permission decisions, flows.
+                A portal can return HTTP 200 even when a plug-in rejects a save. Use the request's trace to find which
+                operation failed and why.
               </p>
               <ol>
                 <li>
-                  In the browser: open <code>/_sim/</code> on the administration address, then <b>Monitor</b> →
-                  <b>Activity</b>, and select a request.
+                  In <code>/_sim/</code>, open <b>Monitor → Activity</b> and choose <b>Errors &amp; denied</b>. Open the
+                  failed request and follow its steps to the permission check or plug-in. Use <b>Find steps</b> to
+                  locate a particular operation in the trace.
                 </li>
                 <li>
-                  In a terminal, from the project folder while the runtime runs:
+                  To compare two runs, select both activities and choose <b>Compare selected</b>. The table shows up to
+                  20 matching steps with the largest changes in duration.
+                </li>
+                <li>
+                  To inspect the latest activity from your terminal, run these commands from the project folder.
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo mirage trace list
+                    <pre
+                      role="group"
+                      aria-label="Inspect and export traces"
+                    ><code>npx --no-install paqvilo mirage trace list
 npx --no-install paqvilo mirage trace show --latest
 npx --no-install paqvilo mirage trace export --format otlp</code></pre>
                   </div>
@@ -1934,9 +2039,9 @@ npx --no-install paqvilo mirage trace export --format otlp</code></pre>
                 </figcaption>
               </figure>
               <p class="note">
-                <b>Note</b> Tracing is on at <code>summary</code>. For redacted payloads run
-                <code>mirage trace settings --level full</code>; set <code>mirage.trace.level: off</code> to disable it.
-                For a runtime started elsewhere, pass <code>--origin http://127.0.0.1:&lt;port&gt;</code>.
+                <b>Tracing</b> The default level is <code>summary</code>. Use
+                <code>mirage trace settings --level full</code> to capture redacted payloads. If several runtimes are
+                active, pass <code>--origin http://127.0.0.1:&lt;port&gt;</code>.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/tracing.md">Tracing reference ↗</a>
@@ -1946,56 +2051,70 @@ npx --no-install paqvilo mirage trace export --format otlp</code></pre>
             <article class="task" id="analyze">
               <h3>Analyze sources offline</h3>
               <p class="what">
-                Rules for Power Pages, Dataverse and ALM, model-driven and canvas apps, PCF, code apps, flows and
-                connectors. Nothing is built, executed or sent anywhere.
+                Run the first command on a source folder, or use the second for every site in a catalogue. Neither
+                command builds or executes the exported code.
               </p>
               <div class="cmd">
-                <pre><code>npx --no-install paqvilo analyze --source ./sources
-npx --no-install paqvilo analyze --config ./paqvilo.config.yml --all --fail-on warning --json</code></pre>
+                <pre
+                  role="group"
+                  aria-label="Analyze a source folder"
+                ><code>npx --no-install paqvilo analyze --source ./sources</code></pre>
+              </div>
+              <div class="cmd">
+                <pre
+                  role="group"
+                  aria-label="Analyze all sites in a catalogue"
+                ><code>npx --no-install paqvilo analyze --config ./paqvilo.config.yml --all --fail-on warning --json</code></pre>
               </div>
               <p class="result">
-                <b>Result</b> Each finding has a rule id, severity, file and line, an explanation and a remedy. The
-                command exits 1 when a finding reaches <code>--fail-on</code> (<code>error</code> by default;
-                <code>warning</code>, <code>hint</code> or <code>none</code>).
+                <b>Result</b> Review the rule, severity, source location and proposed fix. An incomplete inspection or a
+                finding at the selected threshold returns exit code 1. The default threshold is <code>error</code>.
               </p>
               <p class="more">
-                <code>--source</code> needs no catalogue.
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/static-analysis.md">Rules reference ↗</a>
               </p>
             </article>
 
             <article class="task" id="tests">
               <h3>Write a repeatable test</h3>
-              <p class="what">Node tests that talk to a running local runtime, for CI without an environment.</p>
+              <p class="what">
+                Check an anonymous page on a local portal with Node.js. Choose a public page with a known heading.
+              </p>
               <ol>
                 <li>
                   Start the runtime in the background:
                   <code>npx --no-install paqvilo mirage start --config ./paqvilo.config.yml --site portal</code>.
                 </li>
                 <li>
-                  Connect and assert on what the portal answers:
+                  Save this as <code>portal.test.mjs</code>. Replace the page path and heading with values from your
+                  export. A redirect or sign-in page should fail the test.
                   <div class="cmd file">
-                    <pre><code>import assert from 'node:assert/strict';
+                    <pre role="group" aria-label="Portal test in Node.js"><code>import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectRuntime } from 'paqvilo/mirage/testing';
 
 test('the home page renders for an anonymous visitor', async () => {
   const sim = await connectRuntime({ config: './paqvilo.config.yml', site: 'portal' });
-  const response = await fetch(`${sim.origin}/`);
+  const response = await fetch(`${sim.origin}/`, { redirect: 'manual' });
   assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes('Welcome to the portal'), 'expected home page heading');
 });</code></pre>
                   </div>
                 </li>
-                <li>Run <code>node --test</code>, then <code>npx --no-install paqvilo mirage stop</code>.</li>
+                <li>
+                  Run <code>node --test portal.test.mjs</code>. Stop the runtime afterward with the command printed by
+                  <code>mirage start</code>, including when a test fails.
+                </li>
               </ol>
               <p class="result">
-                <b>Result</b> The test passes without a browser, an environment or a tenant, so it can run in CI.
+                <b>Result</b> The test checks the response and expected page text without launching a browser. Add a
+                second test for a protected page to verify what changes after sign-in.
               </p>
               <p class="note">
                 <b>Note</b> To test as a persona, <a href="#data">load contacts</a> first, then pass the headers of
                 <code>await sim.signIn(null, { contactId: '&lt;contact id&gt;' })</code> to <code>fetch</code>. Assert
-                on status, content and trace steps, never on durations. A passing test describes the local model;
-                confirm what matters in a real environment.
+                on status, content and trace steps. Verify behavior that depends on a hosted environment separately.
               </p>
               <p class="more">
                 A project from <code>paqvilo init</code> has an <code>npm test</code> script and sample tests.
@@ -2004,37 +2123,38 @@ test('the home page renders for an anonymous visitor', async () => {
             </article>
 
             <article class="task" id="agents">
-              <h3>Work with an AI coding agent</h3>
-              <p class="what">
-                Give an agent the same loop a developer has: edit sources, run a local check, look at the page.
-              </p>
+              <h3>Inspect a page with a coding agent</h3>
+              <p class="what">Use a local development session to collect evidence of what loaded after an edit.</p>
               <ol>
                 <li>
                   Point the agent at the <code>AGENTS.md</code> that <code>paqvilo init</code> generated. It lists the
                   project's commands and boundaries.
                 </li>
                 <li>
-                  Let it verify offline first: <code>analyze</code>, <code>lense audit --all --strict</code>,
-                  <code>mirage inspect</code> and your tests, all with <code>--json</code>.
+                  Run offline checks first. <code>analyze</code>, <code>lense audit --all --strict</code> and
+                  <code>mirage inspect</code> support JSON output.
                 </li>
                 <li>
-                  For a look at the running page, it can use the bounded browser API of a <code>dev</code> session:
+                  Choose the intended session from <code>sessions</code>. Pass its discovery file path to
+                  <code>pages</code>, then use the returned page ID for the snapshot and screenshot.
                   <div class="cmd">
-                    <pre><code>npx --no-install paqvilo lense agent sessions --json
-npx --no-install paqvilo lense agent pages --session &lt;discovery file&gt; --json
-npx --no-install paqvilo lense agent snapshot --session &lt;discovery file&gt; --page-id &lt;id&gt; --json
-npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt; --page-id &lt;id&gt; --output shot.png --json</code></pre>
+                    <pre
+                      role="group"
+                      aria-label="List sessions and inspect a page"
+                    ><code>npx --no-install paqvilo lense agent sessions --json
+npx --no-install paqvilo lense agent pages --session "&lt;discovery file&gt;" --json
+npx --no-install paqvilo lense agent snapshot --session "&lt;discovery file&gt;" --page-id "&lt;id&gt;" --json
+npx --no-install paqvilo lense agent screenshot --session "&lt;discovery file&gt;" --page-id "&lt;id&gt;" --output .paqvilo/shot.png --json</code></pre>
                   </div>
                 </li>
               </ol>
               <p class="result">
-                <b>Result</b> Each command prints one JSON document: the pages of the session, a sanitized snapshot of
-                elements, or the path of the PNG it wrote.
+                <b>Result</b> Compare the sanitized snapshot and screenshot with the intended page. Use a new output
+                filename each time. Review screenshots for private data before sharing.
               </p>
               <p class="note">
-                <b>Note</b> The API is confined to the session's origin and has no script evaluation or form actions.
-                Discovery files under <code>.paqvilo/</code> contain access tokens: never print or commit them. Running
-                Lense for an agent does not authorize it to change live data.
+                <b>Session privacy</b> Discovery files under <code>.paqvilo/</code> contain access tokens. Never print,
+                copy, share or commit them. Access to a development session grants no permission to change live data.
               </p>
               <p class="more">
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/lense.md#agent-api-reference"
@@ -2045,7 +2165,7 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
 
             <article class="task" id="troubleshooting">
               <h3>Troubleshooting</h3>
-              <table class="choose">
+              <table class="choose" aria-label="Common errors and remedies">
                 <thead>
                   <tr>
                     <th scope="col">Problem</th>
@@ -2059,10 +2179,7 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                   </tr>
                   <tr>
                     <th scope="row"><code>unsupported_option</code>, or "may be given only once"</th>
-                    <td>
-                      Since 0.9.8, commands reject options they used to ignore. Check the command's
-                      <code>--help</code> and fix the script.
-                    </td>
+                    <td>Append <code>--help</code> to the exact command and remove unsupported or repeated options.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>unsupported_node</code>, or a required Node.js version</th>
@@ -2071,8 +2188,8 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                   <tr>
                     <th scope="row"><code>StateVersion</code></th>
                     <td>
-                      The state file was written by a newer Paqvilo. Use that release, or another
-                      <code>--state</code> file; the refused file is left unchanged.
+                      Use the release that wrote the file, or choose a separate <code>--state</code> file. Mirage leaves
+                      the refused file unchanged.
                     </td>
                   </tr>
                   <tr>
@@ -2085,15 +2202,14 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                   <tr>
                     <th scope="row">403 <code>AdminOriginRequired</code> or <code>AppsOriginRequired</code></th>
                     <td>
-                      A script must call <code>/_sim/</code> on the administration address printed at start and
-                      <code>/_apps/</code> on <code>appsUrl</code>, not on the portal address. A browser is redirected
-                      by itself.
+                      Use the administration address for <code>/_sim/</code> and <code>appsUrl</code> for
+                      <code>/_apps/</code>. Scripts need the correct origin even if your browser redirects.
                     </td>
                   </tr>
                   <tr>
                     <th scope="row">Mirage does not start</th>
                     <td>
-                      Run <code>mirage preflight</code> with the same options; read
+                      Run <code>mirage preflight</code> for the same site or project and review
                       <code>.paqvilo/mirage/logs/startup-*.log</code>.
                     </td>
                   </tr>
@@ -2106,7 +2222,10 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                   </tr>
                   <tr>
                     <th scope="row">A saved change is missing in Lense</th>
-                    <td>Read the panel's <b>Overrides</b> and <b>Issues</b> tabs: it may need deployment.</td>
+                    <td>
+                      Use <a href="#lense-evidence">Page requests</a> to confirm which file was served. Check
+                      <b>Issues</b> for unsupported edits.
+                    </td>
                   </tr>
                   <tr>
                     <th scope="row">Edge cannot launch</th>
@@ -2118,7 +2237,7 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
 
             <article class="task" id="reference">
               <h3>Shortcuts and reference</h3>
-              <table class="choose">
+              <table class="choose" aria-label="Keyboard shortcuts">
                 <thead>
                   <tr>
                     <th scope="col">Key</th>
@@ -2132,7 +2251,7 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                   </tr>
                   <tr>
                     <th scope="row"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></th>
-                    <td>X-ray on or off; tap <kbd>Ctrl</kbd> inside X-ray to interact with the page</td>
+                    <td>Toggle X-ray. Tap <kbd>Ctrl</kbd> to interact with the page.</td>
                   </tr>
                   <tr>
                     <th scope="row"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></th>
@@ -2142,25 +2261,40 @@ npx --no-install paqvilo lense agent screenshot --session &lt;discovery file&gt;
                     <th scope="row"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></th>
                     <td>Hide or show the whole tool on the page</td>
                   </tr>
+                  <tr>
+                    <th scope="row"><kbd>/</kbd></th>
+                    <td>Focus the current panel tab's search field</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><kbd>Shift</kbd> + arrow key</th>
+                    <td>Move the panel to that edge when a tab or the pill has focus</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><kbd>Esc</kbd></th>
+                    <td>Clear the search, close a comparison or leave X-ray, depending on focus</td>
+                  </tr>
                 </tbody>
               </table>
               <ul>
                 <li>
-                  <a href="https://github.com/maksii/paqvilo/blob/main/docs/cli.md">CLI reference ↗</a>: every command,
-                  JSON output and exit status. Each command also answers <code>--help</code>.
+                  <a href="https://github.com/maksii/paqvilo/blob/main/docs/cli.md"
+                    >CLI commands, JSON output and exit status ↗</a
+                  >
                 </li>
                 <li>
-                  <a href="https://github.com/maksii/paqvilo/blob/main/docs/configuration.md">Configuration ↗</a>: every
-                  catalogue and project key.
+                  <a href="https://github.com/maksii/paqvilo/blob/main/docs/configuration.md"
+                    >Catalogue and project settings ↗</a
+                  >
                 </li>
                 <li>
                   <a href="https://github.com/maksii/paqvilo/blob/main/docs/project-extensions.md"
-                    >Project extensions ↗</a
-                  >: data packs, personas, providers and generators.
+                    >Data packs, personas and providers ↗</a
+                  >
                 </li>
                 <li>
-                  <a href="https://github.com/maksii/paqvilo/blob/main/docs/release-notes.md">Release notes ↗</a>: what
-                  changed in 0.9.9 and what to do when upgrading.
+                  <a href="https://github.com/maksii/paqvilo/blob/main/docs/release-notes.md"
+                    >Release notes and upgrade guidance ↗</a
+                  >
                 </li>
                 <li>
                   <a href="https://github.com/maksii/paqvilo/blob/main/docs/faq.md">FAQ ↗</a> and

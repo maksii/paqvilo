@@ -300,9 +300,13 @@ function signInPersonaRows(ordered, defaultContactId) {
     .join('');
 }
 
-function signInPersonaList(personaCatalog, ordered, rows) {
+function signInPersonaList(personaCatalog, ordered, rows, returnUrl) {
   if (personaCatalog?.enabled)
-    return renderPersonaPicker(personaCatalog, { mode: 'signin', adminUrl: personaCatalog.administrationUrl });
+    return renderPersonaPicker(personaCatalog, {
+      mode: 'signin',
+      adminUrl: personaCatalog.administrationUrl,
+      returnUrl,
+    });
   if (ordered.length) return `<ul class="list-group">${rows}</ul>`;
   return '<p>No local contacts are available. Create personas under <a href="/_sim/">Identity &amp; permissions</a>.</p>';
 }
@@ -326,7 +330,7 @@ function signInLocalSection({
     `<p class="paqvilo-mirage-sign-in-label" style="display:inline-block;padding:2px 8px;border:1px dashed #8a6d3b;border-radius:4px;color:#8a6d3b;font-size:12px">Local sign-in simulation · no credentials are sent anywhere</p>`,
     providerNote,
     `<form method="post" action="/SignIn"><input type="hidden" name="ReturnUrl" value="${escapeHtml(personaCatalog?.enabled ? (personaReturnUrl ?? '') : returnUrl)}"><input name="__RequestVerificationToken" type="hidden" value="${escapeHtml(csrf)}">`,
-    signInPersonaList(personaCatalog, rows.ordered, rows.html),
+    signInPersonaList(personaCatalog, rows.ordered, rows.html, personaReturnUrl),
     `</form>`,
     `<p><a class="paqvilo-mirage-continue-anonymously" href="${escapeHtml(anonymousUrl)}">Continue anonymously</a></p>`,
     `</div>`,

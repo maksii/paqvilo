@@ -69,9 +69,9 @@ test('knowledge categories load lazily through the current data provider and fol
       return {
         entities: [
           {
-            categoryid: 'pms',
+            categoryid: 'catalogue',
             categorynumber: 'CAT-01003',
-            title: 'PMS guidance',
+            title: 'Catalogue guidance',
           },
         ],
         more_records: false,
@@ -83,14 +83,14 @@ test('knowledge categories load lazily through the current data provider and fol
   const allowed = await renderer.renderPage('/work/', {
     user: { id: 'allowed' },
   });
-  assert.match(allowed.html, /<h1>PMS guidance<\/h1>/);
+  assert.match(allowed.html, /<h1>Catalogue guidance<\/h1>/);
   assert.match(allowed.html, /CAT-01001 CAT-01003/);
   assert.equal(reads.length, 2);
   assert.ok(reads.every((read) => read.user.id === 'allowed'));
   const denied = await renderer.renderPage('/work/', {
     user: { id: 'denied' },
   });
-  assert.doesNotMatch(denied.html, /PMS guidance|CAT-01003/);
+  assert.doesNotMatch(denied.html, /Catalogue guidance|CAT-01003/);
   assert.equal(reads.length, 3);
   portal.templates.content.source = '<h1>Ordinary page</h1>';
   await renderer.renderPage('/work/', { user: { id: 'allowed' } });

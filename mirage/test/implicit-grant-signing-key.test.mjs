@@ -109,7 +109,7 @@ test('implicitGrant validates signing key entries and resolves key files against
     assert.throws(() => implicitGrantSettings(value, 'implicitGrant', base), message);
 });
 
-// @test-kind contract: a configured key signs and is served on the existing public key endpoint; without one the per-process key is unchanged.
+// @test-kind contract: a configured key signs and is served on the existing public key endpoint; without one the generated key is used.
 test('tokens verify with the configured public key, which the public key endpoint serves', async (t) => {
   const { keys } = await workspace(t);
   const pair = pemPair();
@@ -122,12 +122,31 @@ test('tokens verify with the configured public key, which the public key endpoin
   const token = await call('/_services/auth/token', { signingKeys });
   assert.equal(token.status, 200);
   assert.equal(verifies(token.body, pair.publicPem), true);
-  // Default behaviour: no configured key keeps the per-process key, which the configured key does not verify.
+  // The generated key and configured key are independent.
   const generated = await call('/_services/auth/publickey');
   assert.notEqual(generated.body, pair.publicPem);
   const local = await call('/_services/auth/token');
   assert.equal(verifies(local.body, generated.body), true);
   assert.equal(verifies(local.body, pair.publicPem), false);
+});
+
+// @test-kind security: independent portal runtimes must not share generated signing keys.
+test('a generated signing key belongs to one Mirage runtime and survives source reload', async (t) => {
+  const { site } = await workspace(t);
+  const start = async () => {
+    const app = await createSimulator({ sourceDir: site, watch: false });
+    ownedFixture(t).add(() => app.close());
+    return app;
+  };
+  const [first, other] = await Promise.all([start(), start()]);
+  const publicKey = (app) => fetch(app.url + '/_services/auth/publickey').then((response) => response.text());
+  const [firstKey, otherKey] = await Promise.all([publicKey(first), publicKey(other)]);
+  assert.notEqual(firstKey, otherKey);
+  await first.reload();
+  assert.equal(await publicKey(first), firstKey);
+  const token = await (await fetch(first.url + '/_services/auth/portalusertoken', { method: 'POST' })).text();
+  assert.equal(verifies(token, firstKey), true);
+  assert.equal(verifies(token, otherKey), false);
 });
 
 // @test-kind compatibility: CustomCertificates/ImplicitGrantflow names the certificate by thumbprint, https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#custom-certificates

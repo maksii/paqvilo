@@ -126,6 +126,7 @@ export const UNSUPPORTED_FETCH_OPERATORS = UNSUPPORTED_OPERATORS;
 export const dataverseFetchOperator = (operator) =>
   FETCH_OPERATORS.has(operator) || (DATAVERSE_IDENTITY_OPERATORS.has(operator) && !HIERARCHY_OPERATORS.has(operator));
 const COLUMN_COMPARISON_OPERATORS = new Set(['eq', 'ne', 'gt', 'ge', 'lt', 'le']);
+export const FETCHXML_TYPED_NULL_INEQUALITY_KINDS = new Set(['integer', 'boolean', 'choice']);
 
 export const nullMessage = (attribute) =>
   `Condition for attribute '${attribute}': null is not a valid value for an attribute. Use 'Null' or 'NotNull' conditions instead.`;

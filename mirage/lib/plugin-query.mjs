@@ -1,4 +1,6 @@
 import { DataError } from './data-error.mjs';
+import { FETCHXML_TYPED_NULL_INEQUALITY_KINDS } from './dataverse-conditions.mjs';
+import { fieldKind } from './dataverse-values.mjs';
 import { parseODataExpression } from './odata-query.mjs';
 import { isExactNumeric, decimalParts } from './exact-numeric.mjs';
 import { queryExpressionToFetch } from './plugin-sdk-query.mjs';
@@ -200,32 +202,37 @@ function crmFilter(node, negate, logical, variable, context) {
     },
   };
 }
-/* NOSONAR */ function comparisonFilter(node, negate, variable, { column, literal }) {
+/* NOSONAR */ function comparisonFilter(node, negate, logical, variable, { column, literal, store }) {
+  const attributeName = column(node.left, variable);
+  const operatorName =
+    node.right?.value === null
+      ? ({ eq: negate ? 'NotNull' : 'Null', ne: negate ? 'Null' : 'NotNull' }[node.op] ??
+        fail('Unsupported null comparison.'))
+      : ({
+          eq: negate ? 'NotEqual' : 'Equal',
+          ne: negate ? 'Equal' : 'NotEqual',
+          gt: negate ? 'LessEqual' : 'GreaterThan',
+          ge: negate ? 'LessThan' : 'GreaterEqual',
+          lt: negate ? 'GreaterEqual' : 'LessThan',
+          le: negate ? 'GreaterThan' : 'LessEqual',
+        }[node.op] ?? fail('Unsupported comparison.'));
+  const compareColumns = node.right?.type === 'path';
+  const condition = {
+    attributeName,
+    operatorName,
+    ...(compareColumns ? { compareColumns: true } : {}),
+    values: node.right?.value === null ? [] : [compareColumns ? column(node.right, variable) : literal(node.right)],
+  };
+  // The equivalent FetchXML literal inequality can match a stored null. OData retains unknown for these column types,
+  // including when a predicate is inverted as part of an any/all expression.
+  const needsNullGuard =
+    operatorName === 'NotEqual' &&
+    !compareColumns &&
+    FETCHXML_TYPED_NULL_INEQUALITY_KINDS.has(fieldKind(store?.fieldDefinition?.(logical, attributeName)));
   return {
     operatorName: 'And',
     filters: [],
-    conditions: [
-      {
-        attributeName: column(node.left, variable),
-        operatorName:
-          node.right?.value === null
-            ? ({ eq: negate ? 'NotNull' : 'Null', ne: negate ? 'Null' : 'NotNull' }[node.op] ??
-              fail('Unsupported null comparison.'))
-            : ({
-                eq: negate ? 'NotEqual' : 'Equal',
-                ne: negate ? 'Equal' : 'NotEqual',
-                gt: negate ? 'LessEqual' : 'GreaterThan',
-                ge: negate ? 'LessThan' : 'GreaterEqual',
-                lt: negate ? 'GreaterEqual' : 'LessThan',
-                le: negate ? 'GreaterThan' : 'LessEqual',
-              }[node.op] ?? fail('Unsupported comparison.')),
-        ...(node.right?.type === 'path' ? { compareColumns: true } : {}),
-        values:
-          node.right?.value === null
-            ? []
-            : [node.right?.type === 'path' ? column(node.right, variable) : literal(node.right)],
-      },
-    ],
+    conditions: needsNullGuard ? [{ attributeName, operatorName: 'NotNull', values: [] }, condition] : [condition],
   };
 }
 /* NOSONAR */ function filterNode(node, negate, logical, variable, context) {
@@ -294,7 +301,7 @@ function crmFilter(node, negate, logical, variable, context) {
       ],
     };
   if (node.type === 'crm') return crmFilter(node, negate, logical, variable, context);
-  if (node.type === 'compare') return comparisonFilter(node, negate, variable, context);
+  if (node.type === 'compare') return comparisonFilter(node, negate, logical, variable, context);
   fail('SDK read observer query conversion requires explicit support for ' + node.type + '.');
 }
 /** Source-preserving subset for local OData reads. This is not a claim about

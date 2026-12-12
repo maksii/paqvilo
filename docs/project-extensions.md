@@ -1,7 +1,7 @@
 # Your portal project, data packs and tests
 
 Keep your portal and business behaviour in a separate repository. Generate it with
-`npx paqvilo init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
+`npx paqvilo@^1.0.0 init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
 uses `pack/`; several `--pack` options use `packs/<id>/`. The main parts of the generated project (single pack, default
 site `portal`) are:
 
@@ -33,7 +33,6 @@ without editing Paqvilo's core:
 
 ```js
 import { createSimulator, DataStore, discoverPacks, presetLibrary } from 'paqvilo/mirage';
-import { signInHeaders } from 'paqvilo/mirage/testing';
 
 const packs = await discoverPacks({ explicit: [{ module: './pack/pack.mjs' }] });
 const library = presetLibrary({ packs });
@@ -46,10 +45,17 @@ const simulator = await createSimulator({
   port: 0,
   watch: false,
 });
-// Sign a request in explicitly to exercise protected routes; the contact must be active in the local data.
-const headers = signInHeaders(simulator, 'your-synthetic-contact-id');
-// Assert your own page/data contracts, then await simulator.close().
+try {
+  const response = await fetch(simulator.url, { redirect: 'manual', headers: { 'x-paqvilo-local-only': 'true' } });
+  console.log('Anonymous home page', response.status);
+} finally {
+  await simulator.close();
+}
 ```
+
+The starter preset has no contacts. To test protected pages, first load data with an active synthetic contact.
+Import `signInHeaders` from `paqvilo/mirage/testing` and pass `signInHeaders(simulator, contactId)` as the request
+headers while the simulator is running. Assert the page content and the access decision you expect.
 
 Large generated presets may use the [`createOwned()` factory](../mirage/docs/data-packs.md) to hand over a fresh private
 dataset instead of a memoized baseline plus a copy; `load()` presets keep their copy semantics.

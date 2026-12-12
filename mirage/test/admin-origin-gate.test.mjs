@@ -341,10 +341,10 @@ test('the portal sign-in page links a context persona to the administration and 
   });
   assert.equal(page.status, 200);
   assert.ok(
-    page.text.includes(`href="${app.adminOrigin}/_sim/#access?contact=${CONTEXT_PERSONA}"`),
+    page.text.includes(`href="${app.adminOrigin}/_sim/#access?panel=session&amp;persona=${CONTEXT_PERSONA}"`),
     'administration link',
   );
-  assert.ok(page.text.includes('Open context in the administration'));
+  assert.ok(page.text.includes('Choose in Mirage'));
   assert.equal(page.text.includes(`name="personaKey" value="${CONTEXT_PERSONA}"`), false);
   assert.ok(page.text.includes(`name="personaKey" value="${PLAIN_PERSONA}"`));
 });

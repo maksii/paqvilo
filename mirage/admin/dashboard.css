@@ -902,17 +902,6 @@
   box-sizing: border-box;
   padding: 14px 5% 14px 0%;
 }
-.dm-band-empty {
-  grid-column: 1 / -1;
-  align-self: center;
-  margin: 0 12px;
-  padding: 14px;
-  border: 1px dashed var(--ui-l-c9d0dc, #c9d0dc);
-  border-radius: var(--dm-radius);
-  color: var(--dm-muted);
-  font-size: 13px;
-  text-align: center;
-}
 
 .dm-skeleton {
   display: grid;
@@ -1268,6 +1257,12 @@
 }
 .dm-member {
   display: grid;
+  width: 100%;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 9px;
   align-items: center;
@@ -2071,4 +2066,123 @@
   margin-top: 4px;
   color: #fff;
   font-weight: 650;
+}
+
+/* Health reads from status to next actions without the runtime configuration pushing them below the fold. */
+.dm-hero.is-health {
+  gap: 14px 24px;
+  margin-bottom: 16px;
+}
+.dm-hero-stats {
+  min-width: 0;
+}
+.dm-hero-stats li {
+  white-space: normal;
+}
+.dm-hero-stats .dm-dot {
+  flex: none;
+}
+.dm-kpi-head .dm-kpi-expand {
+  min-height: 32px;
+}
+.dm-dashboard .ui-section > summary {
+  padding-inline-end: 46px;
+}
+.dm-dashboard .dm-kpi-card > summary {
+  min-height: 48px;
+  padding-inline-end: 146px;
+}
+.sim-workspace .dm-hero :is(a, button):focus-visible {
+  outline-color: #b6ceff;
+}
+.dm-card {
+  width: auto;
+  border: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.dm-node-modal {
+  width: min(540px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: var(--dm-surface);
+}
+.dm-node-modal .dm-drawer {
+  margin: 0;
+  padding: clamp(14px, 3vw, 24px);
+  box-shadow: none;
+}
+.dm-node-modal [data-drawer-close] {
+  flex: none;
+}
+.dm-node-modal .ui-help {
+  padding-inline: 16px;
+}
+.dm-hero .dm-strip span {
+  color: #d9e5ff;
+}
+.dm-dashboard #dashboard-preflight {
+  gap: 10px;
+}
+.dm-dashboard #dashboard-preflight label:not(.ui-check) {
+  margin-bottom: 3px;
+}
+.dm-dashboard #dashboard-preflight .ui-check {
+  align-items: center;
+  min-height: 30px;
+  margin: 0;
+}
+.dm-dashboard #dashboard-preflight .ui-field-help {
+  margin: 0;
+}
+.dm-dashboard #dashboard-preflight .ui-button {
+  justify-self: start;
+}
+.dm-dashboard #dashboard-preflight-result:not(:empty) {
+  margin: 12px 0 0;
+  scroll-margin-block: 12px;
+}
+@container dm-map (max-width: 879px) {
+  .dm-links b {
+    color: var(--dm-ink-2);
+  }
+}
+@container dm-map (max-width: 370px) {
+  .dm-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container dm-dash (max-width: 760px) {
+  .dm-hero.is-compact {
+    flex-wrap: wrap;
+  }
+}
+@container dm-dash (max-width: 500px) {
+  .dm-hero.is-health {
+    padding: 16px 14px;
+  }
+  .dm-hero.is-health .dm-mark {
+    display: none;
+  }
+  .dm-hero.is-health .dm-health-ring,
+  .dm-hero.is-health .dm-health-ring svg {
+    width: 80px;
+    height: 80px;
+  }
+  .dm-hero.is-health .dm-health-value strong {
+    font-size: 23px;
+  }
+  .dm-hero.is-health .dm-health-value span {
+    font-size: 10px;
+  }
+  .dm-hero.is-health .dm-hero-health {
+    gap: 10px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+  .dm-hero-stats {
+    font-size: 12px;
+  }
 }

@@ -1,6 +1,6 @@
 /* /_setup/-only extras. Tokens, base elements, the shell and every shared component come from ui-kit.css and
    shell.css; this sheet adds the compact heading, stage rail, status strip, sections, forms, YAML editor and notice states.
-   Guidance lives in kit.info tooltips, so the page shows values and controls only. */
+   Keep input instructions with their controls and longer references in contextual help. */
 
 /* Heading: the title and the configuration folder on one line. */
 .compact-heading {
@@ -12,12 +12,34 @@
 }
 .compact-heading h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: clamp(20px, 3vw, 26px);
   letter-spacing: -0.4px;
 }
-.compact-heading .code-text {
-  font-size: 12px;
+.setup-location {
+  flex: 1 0 100%;
+  font-size: 13px;
+  color: var(--ui-muted);
   overflow-wrap: anywhere;
+}
+.setup-location summary {
+  width: fit-content;
+  padding: 5px 0;
+  cursor: pointer;
+}
+.setup-location code {
+  display: block;
+  margin-top: 2px;
+}
+#setup-nav {
+  min-width: 0;
+}
+.sidebar .nav-item[aria-disabled='true'] {
+  opacity: 1;
+}
+.breadcrumb,
+.button.quiet,
+.workspace > footer {
+  color: var(--ui-muted);
 }
 
 /* View switch: Quick setup (plain-language steps) and All settings (every key). Quick setup hides the stage navigation. */
@@ -30,7 +52,7 @@
   background: #fff;
 }
 .view-option {
-  padding: 5px 14px;
+  padding: 9px 14px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -77,6 +99,8 @@ body[data-setup-view='quick'] #stage-rail {
 }
 .quick-steps {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 0;
   margin: 0;
   padding: 0;
@@ -133,9 +157,6 @@ body[data-setup-view='quick'] #stage-rail {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.quick-step.is-locked .quick-title h3 {
-  color: #98a3b8;
-}
 .quick-step-body {
   margin-top: 10px;
   font-size: 13.5px;
@@ -147,9 +168,13 @@ body[data-setup-view='quick'] #stage-rail {
   display: grid;
   gap: 12px;
 }
+.quick-form > p {
+  margin: 0;
+}
 .quick-choices {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  min-inline-size: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 10px;
   margin: 0;
   padding: 0;
@@ -157,6 +182,7 @@ body[data-setup-view='quick'] #stage-rail {
 }
 .quick-group {
   display: grid;
+  min-inline-size: 0;
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -209,6 +235,9 @@ body[data-setup-view='quick'] #stage-rail {
   gap: 4px;
   max-width: 420px;
   margin: 0;
+}
+.quick-field + .field-hint {
+  margin-top: -7px;
 }
 .quick-field textarea {
   max-width: 100%;
@@ -270,6 +299,7 @@ body[data-setup-view='quick'] #stage-rail {
   inset: auto 20px 20px auto;
   z-index: 60;
   pointer-events: none;
+  overflow-wrap: anywhere;
   max-width: min(460px, calc(100vw - 40px));
   margin: 0;
   box-shadow: 0 10px 30px rgba(15, 23, 42, 0.18);
@@ -338,10 +368,6 @@ body[data-setup-view='quick'] #stage-rail {
 .quick-group > [data-pick-folder] {
   justify-self: start;
 }
-/* All settings ends with room to spare, so the last section can scroll to the top and a shorter repaint never moves the page. */
-body[data-setup-view='all'] #content {
-  padding-bottom: 60vh;
-}
 /* All settings: a field with its Choose folder… action under it; the run controls of Start & check. */
 /* A simulator link wraps on narrow screens instead of widening the page. */
 .sim-link {
@@ -382,9 +408,6 @@ body[data-setup-view='all'] #content {
   min-width: 168px;
   justify-content: center;
 }
-.quick-locked {
-  margin: 2px 0 0;
-}
 .folder-picker {
   width: min(640px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
@@ -419,6 +442,7 @@ body[data-setup-view='all'] #content {
   font-weight: 600;
 }
 .folder-picker-here {
+  overflow-wrap: anywhere;
   padding: 8px 12px;
   border-radius: 8px;
   background: #f3f5fa;
@@ -428,6 +452,10 @@ body[data-setup-view='all'] #content {
   background: var(--ui-ok-bg);
   color: var(--ui-ok);
   font-weight: 600;
+}
+.folder-picker-here.is-error {
+  background: var(--ui-bad-bg);
+  color: var(--ui-bad);
 }
 .folder-picker-list {
   display: grid;
@@ -442,6 +470,8 @@ body[data-setup-view='all'] #content {
 }
 .folder-picker-list .folder-row {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -466,6 +496,7 @@ body[data-setup-view='all'] #content {
 }
 .folder-picker-list .tag {
   flex: none;
+  max-inline-size: 100%;
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--ui-ok-bg);
@@ -501,6 +532,9 @@ body[data-setup-view='all'] #content {
 .ui-info.is-up .ui-info-pop::before {
   top: auto;
   bottom: -8px;
+}
+.ui-info.is-dismissed .ui-info-pop {
+  display: none;
 }
 #stage-rail .ui-badge {
   flex: none;
@@ -552,15 +586,19 @@ body[data-setup-view='all'] #content {
 }
 .save-target {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 .save-target label {
   margin: 0;
 }
 .compact-select {
   width: auto;
+  max-width: 100%;
   padding: 3px 8px;
 }
 .status-line .command-text {
@@ -671,6 +709,17 @@ code {
 .stage-body > :first-child {
   margin-top: 0;
 }
+.stage-context {
+  display: flex;
+  align-items: center;
+  color: var(--ui-muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+#content .ui-info-button {
+  min-width: 24px;
+  min-height: 24px;
+}
 .stage-body h3,
 .stage-body .title-row {
   margin: 14px 0 6px;
@@ -707,7 +756,7 @@ code {
   max-width: 1180px;
 }
 .stage .inline-fields {
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
   gap: 12px;
   align-items: end;
 }
@@ -715,6 +764,17 @@ code {
   display: flex;
   align-items: center;
   min-height: 18px;
+}
+.field-hint {
+  display: block;
+  margin: 3px 0 0;
+  color: var(--ui-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.form-grid label:has(+ .field-hint) {
+  margin-bottom: 0;
 }
 .form-grid label > input,
 .form-grid label > select,
@@ -794,11 +854,18 @@ code {
 /* Templates grid */
 .templates {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 10px;
   border: 0;
   padding: 0;
   margin: 0;
+  min-width: 0;
+}
+.template-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px;
   min-width: 0;
 }
 .template {
@@ -829,20 +896,7 @@ code {
   font-size: 12px;
 }
 
-/* Start & verify: requirements check and commands. */
-.preflight-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  max-width: 920px;
-}
-.preflight-form input[type='text'] {
-  flex: 1 1 320px;
-}
-.preflight-form .checkbox-line {
-  margin: 0;
-}
+/* Start and check */
 .chip-row {
   display: flex;
   flex-wrap: wrap;
@@ -903,10 +957,13 @@ code {
   }
 }
 @media (max-width: 700px) {
-  .sidebar nav.nav-group {
+  #setup-nav nav {
     display: flex;
     flex-wrap: wrap;
     gap: 3px;
+  }
+  #setup-nav .nav-item {
+    white-space: normal;
   }
   .save-target {
     margin-left: 0;
@@ -945,4 +1002,62 @@ code {
 }
 .findings .row {
   flex-wrap: wrap;
+}
+
+@media (max-width: 759px) {
+  .view-switch {
+    margin-left: 0;
+  }
+  .quick {
+    padding: 14px !important;
+  }
+  .quick-step {
+    padding: 12px 0;
+  }
+  .quick-step-head {
+    align-items: center;
+    gap: 8px;
+  }
+  .quick-num {
+    position: static;
+    flex: none;
+    width: 26px;
+    height: 26px;
+  }
+  .quick-title h3 {
+    margin: 0;
+  }
+  #setup-actions .button,
+  #content .button,
+  #setup-menu,
+  #setup-actions-toggle,
+  .folder-picker .button {
+    min-block-size: 40px;
+  }
+  #content :is(input:not([type='checkbox'], [type='radio']), select, textarea),
+  .folder-picker input {
+    font-size: 16px;
+  }
+  .folder-picker-path {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .folder-picker-path label {
+    grid-column: 1 / -1;
+  }
+  #notice {
+    inset: auto 14px 14px;
+    max-width: none;
+  }
+  .ui-info .ui-info-pop,
+  .ui-info:is(.is-up, .is-end) .ui-info-pop {
+    position: fixed;
+    inset: auto 14px 16px;
+    width: auto;
+    max-width: none;
+    max-height: min(50dvh, 20rem);
+    overflow: auto;
+  }
+  .ui-info .ui-info-pop::before {
+    content: none;
+  }
 }

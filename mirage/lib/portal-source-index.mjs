@@ -355,10 +355,10 @@ function portalSourceRevision(sourceRevision, portal, profileId, sources) {
 }
 
 function updateSourceEditorRefs(sources, revision, portal) {
-  const editorCache = new Map();
+  const targets = sourceEditorTargets(sources.values());
   for (const source of sources.values()) {
     source.sourceRevision = revision;
-    const target = sourceEditorTarget(source, source.region, editorCache);
+    const target = targets.get(source);
     if (target)
       source.ref = target.externalProfile
         ? '_profiles/' + hash(target.file).slice(0, 24) + '/' + path.basename(target.file)
@@ -376,6 +376,37 @@ function componentSourceKeys(metadata, pcf) {
   for (const view of metadata.views ?? []) componentKeys.push(`view:${norm(view.id)}`);
   for (const control of pcf?.controls ?? []) componentKeys.push('pcf:' + control.name.toLowerCase());
   return componentKeys;
+}
+
+// Rendering only needs the Solution definitions it actually names. Keep the full inventory in export
+// order for inspection, including placements that a render may have loaded first.
+function solutionSources(metadataIndex, keys, sources, portal) {
+  let pending = new Set(keys);
+  const store = (ref) => ({ ...ref, file: ref.ref, sourceDir: portal.sourceDir });
+  return {
+    componentSourceIds(key) {
+      const refs = metadataIndex.sourceRefsFor([key]);
+      if (pending?.has(key)) {
+        for (const ref of refs) if (!sources.has(ref.id)) sources.set(ref.id, store(ref));
+        pending.delete(key);
+      }
+      return refs.map((ref) => ref.id).filter((id) => sources.has(id));
+    },
+    complete() {
+      if (!pending) return sources;
+      const refs = metadataIndex.sourceRefsFor(keys);
+      const loaded = new Map();
+      for (const [id, source] of sources) {
+        if (!id.startsWith('model-source:')) continue;
+        loaded.set(id, source);
+        sources.delete(id);
+      }
+      for (const ref of refs) sources.set(ref.id, loaded.get(ref.id) ?? store(ref));
+      for (const [id, source] of loaded) sources.set(id, source);
+      pending = null;
+      return sources;
+    },
+  };
 }
 
 function collectSnapshotReferences(value, depth, references) {
@@ -499,9 +530,7 @@ export function buildPortalSourceIndex({
     { metadata, pcf, assets: codeCatalogue?.assets },
     { sourceRevision: revision },
   );
-  const componentKeys = componentSourceKeys(metadata, pcf);
-  for (const ref of metadataIndex.sourceRefsFor(componentKeys))
-    sources.set(ref.id, { ...ref, file: ref.ref, sourceDir: portal.sourceDir });
+  const definitions = solutionSources(metadataIndex, componentSourceKeys(metadata, pcf), sources, portal);
   const formSourceEntries = new Map();
   // The placements of one form: its refs (added to `sources`), controls and structure, from the metadata index.
   const loadFormSources = (key) => {
@@ -519,7 +548,16 @@ export function buildPortalSourceIndex({
   };
   return {
     sourceRevision: revision,
-    sources,
+    get sources() {
+      return definitions.complete();
+    },
+    renderSources: sources,
+    sourceById(id) {
+      // Only Solution references can be absent from the render index until full inspection.
+      if (id.startsWith('model-source:') && !sources.has(id)) definitions.complete();
+      return sources.get(id);
+    },
+    componentSourceIds: definitions.componentSourceIds,
     records,
     snippets,
     templates,
@@ -549,7 +587,7 @@ export function buildPortalSourceIndex({
       return formSourceEntries.get(key);
     },
     snapshot(report = null) {
-      return portalSourceSnapshot({ report, sources, metadataIndex, portal });
+      return portalSourceSnapshot({ report, sources: definitions.complete(), metadataIndex, portal });
     },
     diagnostics: [...identityDiagnostics, ...resourceDiagnostics],
     portal,
@@ -571,24 +609,44 @@ const cachedRealpath = (value, cache) => {
   return paths.get(value);
 };
 
-// Line of `offset` (CRLF, CR and LF each end one line) and the position of the
-// last line-break character before it. Breaks are indexed once per snapshot
-// text, so every row of a shared export file costs a binary search, not a rescan.
-const textPosition = (snapshot, text, offset) => {
-  const key = text === snapshot.bytes ? 'rawBreaks' : 'normalizedBreaks';
-  const breaks = (snapshot[key] ??= Array.from(text.matchAll(/\r\n|\r|\n/g), (match) => [
-    match.index,
-    match.index + match[0].length,
-  ]));
-  let low = 0,
-    high = breaks.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (breaks[middle][0] < offset) low = middle + 1;
-    else high = middle;
+// Store one position per short block of UTF-16 code units. Search for breaks
+// natively so looking up a position in minified or single-line text stays cheap.
+const POSITION_STRIDE = 256;
+function indexPositions(text) {
+  const blocks = [];
+  const pattern = /\r\n?|\n/g;
+  let line = 1,
+    last = -1;
+  while (pattern.test(text)) {
+    const end = pattern.lastIndex - 1;
+    if (blocks.length * POSITION_STRIDE <= end) {
+      const position = { line, last };
+      while (blocks.length * POSITION_STRIDE <= end) blocks.push(position);
+    }
+    line++;
+    last = end;
   }
-  return { line: low + 1, last: low ? Math.min(breaks[low - 1][1], offset) - 1 : -1 };
-};
+  return { blocks, end: { line, last } };
+}
+
+function textPosition(snapshot, text, offset) {
+  if (!offset) return { line: 1, last: -1 };
+  const key = text === snapshot.bytes ? 'rawPositions' : 'normalizedPositions';
+  const { blocks, end } = (snapshot[key] ??= indexPositions(text));
+  if (offset > end.last) return end;
+  const block = Math.floor(offset / POSITION_STRIDE);
+  let { line, last } = blocks[block];
+  for (let i = block * POSITION_STRIDE; i < offset; i++) {
+    const character = text[i];
+    if (character === '\n' || (character === '\r' && text[i + 1] !== '\n')) {
+      line++;
+      last = i;
+    }
+  }
+  // Between CR and LF, count the CR even though the index records the final LF.
+  if (text[offset - 1] === '\r' && text[offset] === '\n') return { line: line + 1, last: offset - 1 };
+  return { line, last };
+}
 
 function sourceContainerTarget(source, file, snapshot, text, externalProfile) {
   const located = loadChangedSourceRecord(source, file, snapshot, text);
@@ -763,6 +821,30 @@ function sourceSnapshotText(snapshot, source, bytes, rawRevision) {
     revision = snapshot.normalizedRevision;
   }
   return { text, revision };
+}
+
+// A full index or a trace can span many large files. Share one checked snapshot across all
+// references to a file, then release its bytes, parsed records and line index before the next.
+export function sourceEditorTargets(sources) {
+  const cache = new Map();
+  const targets = new Map();
+  const groups = Map.groupBy(sources, (source) => {
+    if (!source?.file || !source.sourceDir) return null;
+    try {
+      return cachedRealpath(source.file, cache);
+    } catch {
+      return null;
+    }
+  });
+  for (const [file, group] of groups) {
+    if (!file) continue;
+    for (const source of group) {
+      const target = sourceEditorTarget(source, source.region, cache);
+      if (target) targets.set(source, target);
+    }
+    cache.clear();
+  }
+  return targets;
 }
 
 /** Recompute a physical location only for an actual unchanged standalone source file. */

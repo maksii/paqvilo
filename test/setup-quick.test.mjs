@@ -131,7 +131,10 @@ test('a created project and quick edits use the found exports, a local address a
     packs: [{ value: './data/pack.mjs' }],
   };
   const all = { website: true, modelDriven: true, canvas: true, api: false };
-  const catalogue = createDocument({ parts: all, name: 'invented', candidates, port: 8801 });
+  const unselected = createDocument({ parts: all, name: 'invented', candidates, port: 8801 });
+  assert.equal(unselected.sites.invented.mirage.dataPacks, undefined, 'discovery alone never registers a module');
+  const packPaths = ['./data/pack.mjs'];
+  const catalogue = createDocument({ parts: all, name: 'invented', candidates, port: 8801, packPaths });
   assert.deepEqual(catalogue.sites.invented, {
     source: 'exports/site',
     defaultEnv: 'local',
@@ -161,8 +164,8 @@ test('a created project and quick edits use the found exports, a local address a
   );
   // Parts combine: a website with the API and without model-driven or canvas apps switches those surfaces off.
   assert.deepEqual(
-    createDocument({ parts: { website: true, api: true }, name: 'invented', candidates, port: 8801 }).sites.invented
-      .mirage,
+    createDocument({ parts: { website: true, api: true }, name: 'invented', candidates, port: 8801, packPaths }).sites
+      .invented.mirage,
     {
       port: 8801,
       runtime: { kind: 'power-pages' },

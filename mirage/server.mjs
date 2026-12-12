@@ -476,7 +476,11 @@ import {
 } from './lib/portal-data-summary.mjs';
 import { keepIdleConnections } from './lib/idle-connections.mjs';
 import { invokePackMutation } from './lib/pack-endpoint-writes.mjs';
-import { externalFrameOrigins, portalContentSecurityPolicy } from './lib/content-policy.mjs';
+import {
+  externalFrameOrigins,
+  localServiceConnectOrigins,
+  portalContentSecurityPolicy,
+} from './lib/content-policy.mjs';
 import {
   buildPermissionModel,
   resolvePortalIdentity,
@@ -939,7 +943,7 @@ function renderedSources(spans, index, fallback) {
     components = [];
   for (const span of spans) {
     const refId = span.attributes?.sourceRefId;
-    const source = refId ? (index.sources.get(refId) ?? fallback.sources.get(refId)) : null;
+    const source = refId ? (index.renderSources.get(refId) ?? fallback.renderSources.get(refId)) : null;
     if (source) sources.push(source);
     else if (span.kind === 'render-template')
       slots.push({ name: span.name, origin: span.attributes?.sourceOrigin ?? 'built-in' });
@@ -1806,10 +1810,11 @@ export async function createSimulator(options) {
           dataPacks: [],
         };
   // Loopback confinement of portal pages: an explicit opt-in (config.confinePortalPages)
-  // that adds the loopback policy (externalAssets and externalFrameOrigins are its
-  // exceptions) as a separate Content-Security-Policy header; off, portal pages carry
+  // that adds the loopback policy as a separate Content-Security-Policy header; off, portal pages carry
   // only the headers derived from HTTP/* site settings, as the platform sends them.
-  const confinementPolicy = () => (config().confinePortalPages === true ? portalContentSecurityPolicy(config()) : null);
+  const serviceConnectOrigins = localServiceConnectOrigins(settingOptionsRest.localServices);
+  const confinementPolicy = () =>
+    config().confinePortalPages === true ? portalContentSecurityPolicy(config(), serviceConnectOrigins) : null;
   const confinementStatus = () => ({
     portalPages: config().confinePortalPages === true,
     policy: confinementPolicy(),
@@ -2089,6 +2094,8 @@ export async function createSimulator(options) {
             failures.push(cause);
           }
         };
+      // A held flow response is itself an active request. Leave committed work and durable runs to the normal drain.
+      await attempt(() => organization?.api?.flowRuns?.closeResponses());
       await attempt(() => personaRuntimes.close());
       await attempt(() => watcher?.close());
       await reloadPromise?.catch(() => {});
@@ -2620,6 +2627,7 @@ export async function createSimulator(options) {
             fetchCache: fetchOptions.fetchCache,
             diagnostic: fetchOptions.diagnostic,
             liquidTag: fetchOptions.liquidTag,
+            nativeGridIntersection: fetchOptions.nativeGridIntersection,
           }),
         ),
         xml,
@@ -2983,6 +2991,11 @@ export async function createSimulator(options) {
       });
       return powerPagesFlowAnswer({ answer, runId, responds });
     } catch (cause) {
+      if (closing && cause?.code === 'FlowResponseHostClosed')
+        return {
+          status: 503,
+          error: { ErrorCode: 'SIMULATOR_CLOSING', Message: 'The local runtime is shutting down.' },
+        };
       return powerPagesFlowAnswer({ error: cause, runId, responds });
     }
   };
@@ -3553,6 +3566,7 @@ export async function createSimulator(options) {
       modelDriven: modelDrivenSettingsValue.enabled === false ? null : `${appsOrigin}/main.aspx`,
       canvas:
         organizationHost.canvas.enabled && organizationHost.canvasApps().length ? `${appsOrigin}/_apps/canvas/` : null,
+      codeApps: `${appsOrigin}/_apps/code/`,
       powerPages: '/',
       dataverseApi: dataverse?.origin ?? null,
       // The token authority that mirage/docs/dataverse-api.md tells clients to read (mirage status prints it).
@@ -6221,6 +6235,7 @@ export async function createSimulator(options) {
                 nativeReady: richText.nativeReady === true,
                 capturedAt: new Date().toISOString(),
                 origin: live.origin,
+                ...(richText.nativeMissingCrmIconFont ? { nativeMissingCrmIconFont: true } : {}),
               };
             report.complete = report.complete && richText.complete;
             report.shellProfile = mergeShellProfile(config().shellProfile, report.shellProfile, {
@@ -6741,7 +6756,7 @@ export async function createSimulator(options) {
       contentPlatform: signInPartTags({ portal, index, providers: externalSignIn?.signInProviders() ?? [] }),
       resourcePlatform: shellTags(portal, index, null),
       copySourceRefId,
-      copySource: copySourceRefId ? (index.sources.get(copySourceRefId) ?? null) : null,
+      copySource: copySourceRefId ? (index.renderSources.get(copySourceRefId) ?? null) : null,
     });
     return { html: applyMarkupEdits(html, edits), edits };
   };
@@ -8221,6 +8236,8 @@ export async function createSimulator(options) {
         change,
         origin: localOrigin,
         cache,
+        nativeManagedRichText: () =>
+          config().mode === 'local' && config().pageMode !== 'live' && !richTextCompatibility(),
         recordDiagnostic,
         implicitGrant: settingOptionsRest.implicitGrant,
         decorateDocument: (html) =>
@@ -8982,6 +8999,7 @@ export async function createSimulator(options) {
         built(`${styles}${headScripts}`),
         proving ? layout.headFragment : layout.head,
         built(modalPlatform.headEnd),
+        built(/MultiSelectPicklist\.UpdMSPicklistControl/.test(html) ? modalPlatform.controlsStyle : ''),
         `</head>${layout.body}`,
         built(modalPlatform.bodyOpen),
         layout.chromeFragment ?? layout.chrome,
@@ -9330,9 +9348,8 @@ export async function createSimulator(options) {
       const responseHeaders = scriptDebugging ? { vary: 'Accept-Encoding, Service-Worker' } : {};
       if (req.method === 'GET' && kind === 'script' && !jsonPayload) {
         const index = renderer.sourceIndex();
-        const source = [...index.sources.values()].find(
-          (source) => source.rawBytes && source.recordId === String(asset.id).replace(/[{}]/g, '').toLowerCase(),
-        );
+        const recordId = String(asset.id).replace(/[{}]/g, '').toLowerCase();
+        const source = index.renderSources.values().find((item) => item.rawBytes && item.recordId === recordId);
         if (source && source.contentRevision === createHash('sha256').update(originalBody).digest('hex')) {
           const proofId = randomUUID();
           const { text: _text, file: _file, sourceDir: _root, ...sourceRef } = source; // NOSONAR: binding is excluded from the rest object or is a placeholder
@@ -9390,6 +9407,21 @@ export async function createSimulator(options) {
       captchaResource(req, res, url, portal)
     )
       return;
+    if (
+      url.pathname === '/uclient/resources/styles/CRMMDL2.woff' &&
+      !url.search &&
+      ['GET', 'HEAD'].includes(req.method)
+    ) {
+      const readiness = config().shellProfile?.richTextReadiness;
+      if (
+        readiness?.nativeReady === true &&
+        readiness.origin === live.origin &&
+        readiness.nativeMissingCrmIconFont === true
+      ) {
+        res.writeHead(404, { 'content-length': 0 });
+        return res.end();
+      }
+    }
     if (cache && !deniedRoute) {
       const cached = await cache.get(url.pathname + url.search, {
         origin: live.origin,
@@ -9744,6 +9776,13 @@ export async function createSimulator(options) {
           },
         )
       : html;
+    if (isDocument && !renderedSource.isSpaSite && !route)
+      responseBody = frameReadiness.decorate(responseBody, {
+        path: url.pathname,
+        head: req.method === 'HEAD',
+        jqueryOnly: true,
+        ...injected,
+      });
     // The toolkit's scripts added above get the nonce too (render-provenance.mjs nonceInjectedScripts).
     if (scriptPolicy) responseBody = nonceInjectedScripts(responseBody, scriptNonce);
     if (rendered.provenance) {

@@ -413,7 +413,7 @@ test('live dashboard: hero, KPIs, layered map with accessible summary, drawer sl
   );
   noUnsafeMarkup(html);
   assert.match(html, /data-dashboard-mode="live"/);
-  assert.match(html, /Live · refreshed 3 s ago/);
+  assert.match(html, /data-dashboard-freshness>Updated at /);
   assert.match(html, /<strong>2<\/strong> preflight blocking/);
   assert.match(
     html,
@@ -422,7 +422,10 @@ test('live dashboard: hero, KPIs, layered map with accessible summary, drawer sl
   assert.match(html, /<desc id="dashboard-topology-desc">6 layers, 60 components, \d+ ready; \d+ connections/);
   for (const band of BANDS)
     assert.match(html, new RegExp(`<h3 id="dashboard-topology-band-${band.id}">${kit.escapeHtml(band.title)}</h3>`));
-  assert.match(html, /aria-label="Power Pages site: [a-z]+"/);
+  assert.match(
+    html,
+    /<button type="button" class="dm-card dm-node[^>]*data-node="host:portal"[^>]*>.*?dm-name">Power Pages site<\/span>/,
+  );
   assert.match(
     html,
     /data-ui-section="dashboard-group:logic"/,
@@ -520,7 +523,7 @@ test('sparklines work with empty and full history; counters plot the change per 
   assert.match(sparkline([1, 4, 2]), /<polyline class="dm-spark-line" points="0.0,[\d.]+ 50.0,[\d.]+ 100.0,[\d.]+"/);
   const empty = renderDashboard({ nodes: [], edges: [], activity: activity(1) }, { kit });
   assert.doesNotMatch(empty, /trend appears/, 'no filler text before there is a trend');
-  assert.match(empty, /no earlier refresh to compare/);
+  assert.doesNotMatch(empty, /class="dm-delta /, 'there is no delta before the first comparison');
   const moving = renderDashboard({ nodes: [], edges: [], activity: activity(20) }, { kit, history: full });
   assert.match(moving, /change per refresh, last 11 refreshes/);
   assert.match(moving, /class="dm-delta is-up"/);
@@ -539,7 +542,10 @@ test('planned and starting modes', () => {
   assert.match(planned, /data-dashboard-mode="planned"/);
   assert.match(planned, /Planned from configuration — start the preview to see live status\./);
   assert.match(planned, /<title id="dashboard-topology-title">Planned system map<\/title>/);
-  assert.match(planned, /aria-label="TDS endpoint \(SQL\): disabled"/);
+  assert.match(
+    planned,
+    /<button type="button" class="dm-card dm-node is-disabled[^>]*data-node="host:tds"[^>]*>.*?dm-name">TDS endpoint \(SQL\)<\/span>/,
+  );
   assert.doesNotMatch(planned, /dm-kpi|id="dashboard-preflight"/);
   assert.match(planned, /<span class="dm-pill is-info">1 planned<\/span>/);
   assert.match(planned, /<span class="dm-pill is-info">1 off<\/span>/);
@@ -722,16 +728,13 @@ test('Health arrangement: the hero with readiness and key numbers, Key numbers a
   for (const fact of [
     /<li><span>Site<\/span><strong>Invented site<\/strong>/,
     /<code>http:\/\/localhost:5501<\/code>/,
-    /<li><span>Source version<\/span><strong>4<\/strong>/,
+    /<dt>Source version<\/dt><dd>4<\/dd>/,
     /<li><span>Uptime<\/span><strong>2 h 5 min<\/strong>/,
   ])
     assert.match(html, fact);
   for (const [href, value] of [
-    ['#activity?host=power-pages', '19'],
     ['#activity?hasErrors=true', '7'],
     ['#activity?tab=stats', '137 ms'],
-    ['#activity?kind=plugin-step', '3'],
-    ['#activity?tab=findings', '2'],
   ])
     assert.match(
       html,
@@ -739,7 +742,11 @@ test('Health arrangement: the hero with readiness and key numbers, Key numbers a
         `<a href="${RegExp.escape(kit.escapeHtml(href))}" title="[^"]*"><strong>${RegExp.escape(value)}</strong>`,
       ),
     );
-  // Compact tiles: number, label and change only; Expand shows the graphs.
+  for (const label of ['Portal requests', 'Plug-in step runs', 'Findings'])
+    assert.match(html.slice(tiles, map), new RegExp(`dm-kpi-label">${label}</span>`));
+  assert.equal((html.match(/dm-kpi-label">Findings<\/span>/g) ?? []).length, 1);
+  assert.doesNotMatch(html.slice(banner, tiles), /Plug-in step runs|Flow runs|<span>Findings<\/span>/);
+  // The compact tiles show their graphs on request.
   assert.match(
     html,
     /<button type="button" class="ui-button ui-small dm-kpi-expand" data-dashboard-expand aria-expanded="false"/,

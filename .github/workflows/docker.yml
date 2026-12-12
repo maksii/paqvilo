@@ -8,17 +8,22 @@ on:
     branches:
       - main
       - 0.9.9
+      - 1.0.0
     paths:
       - Dockerfile
       - .dockerignore
       - docker/**
+      - lense/entry-point.mjs
       - lense/process-identity.mjs
       - scripts/docker-image.mjs
       - scripts/docker-smoke.mjs
+      - scripts/release-version.mjs
       - package.json
       - package-lock.json
       - paqvilo-lock.json
+      - .node-version
       - .npmrc
+      - .github/scripts/change-scope.mjs
       - .github/workflows/docker.yml
   push:
     branches:
@@ -27,13 +32,17 @@ on:
       - Dockerfile
       - .dockerignore
       - docker/**
+      - lense/entry-point.mjs
       - lense/process-identity.mjs
       - scripts/docker-image.mjs
       - scripts/docker-smoke.mjs
+      - scripts/release-version.mjs
       - package.json
       - package-lock.json
       - paqvilo-lock.json
+      - .node-version
       - .npmrc
+      - .github/scripts/change-scope.mjs
       - .github/workflows/docker.yml
   workflow_dispatch:
     inputs:
@@ -74,7 +83,35 @@ concurrency:
 env:
   PUBLISH: ${{ inputs.publish == true }}
 jobs:
+  changes:
+    if: inputs.ref == '' && (github.event_name == 'push' || github.event_name == 'pull_request')
+    name: Docker build scope
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version_only: ${{ steps.scope.outputs.versionOnly }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Classify changes
+        id: scope
+        run: node .github/scripts/change-scope.mjs
+      - name: Require a version change decision
+        if: steps.scope.outputs.versionOnly != 'true' && steps.scope.outputs.versionOnly != 'false'
+        run: exit 1
   build:
+    needs: changes
+    # Reusable releases and manual builds always exercise every available variant.
+    if: >-
+      ${{ !cancelled() &&
+          ((needs.changes.result == 'success' && needs.changes.outputs.version_only == 'false') ||
+           (needs.changes.result == 'skipped' && (inputs.ref != '' || github.event_name == 'workflow_dispatch'))) }}
     name: Build and test (${{ matrix.variant }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45

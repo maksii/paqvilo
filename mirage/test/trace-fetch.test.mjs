@@ -453,6 +453,27 @@ test('closing the trace store cancels an open capture: its body is cancelled and
   assert.equal(span.status, 'cancelled');
 });
 
+// @test-kind contract: a real Response clone shares its source with the caller, who may outlive the trace store
+test('closing the trace store releases the capture before the caller finishes its open response', async (t) => {
+  const traces = createTraceStore({ settings: { level: 'full' } });
+  const ended = nextSpanEnd(traces);
+  const held = await heldServer(t);
+  const response = await tracedFetch(traces, { url: held.url });
+  const closed = traces.close();
+  // Keep the caller's branch open through the next turn. Awaiting the shared source here would deadlock shutdown.
+  const beforeCaller = await Promise.race([
+    closed.then(() => true),
+    new Promise((resolve) => setImmediate(resolve, false)),
+  ]);
+  const reader = response.body.getReader();
+  assert.equal(Buffer.from((await reader.read()).value).toString(), 'first ');
+  await reader.cancel();
+  await held.closed;
+  await closed;
+  assert.equal(beforeCaller, true);
+  assert.equal((await ended).status, 'cancelled');
+});
+
 // A real answer whose own body is `text`; the capture reads `clone` in place of a copy of that body.
 function answerWithCaptureStream(text, clone) {
   const answer = new Response(text, { status: 200, headers: { 'content-type': 'text/plain' } });
@@ -482,8 +503,16 @@ test('a body read that fails without an abort is recorded as unreadable, and the
 });
 
 // @test-kind contract: a capture stops reading once the body passes the payload limit and records the first bytes as truncated (ADM-5)
-test('a body larger than the payload limit stops the capture at the limit, and the caller reads the whole body', async () => {
+test('a body larger than the payload limit stops the capture at the limit, and the caller reads the whole body', async (t) => {
   const limit = 256;
+  const oversized = Buffer.alloc(1024 * 1024, 'z').fill('a', 0, limit);
+  const concat = Buffer.concat;
+  let copied = 0;
+  t.mock.method(Buffer, 'concat', (chunks, length) => {
+    const result = concat(chunks, length);
+    if (chunks.includes(oversized)) copied += result.byteLength;
+    return result;
+  });
   let pulls = 0;
   let cancelled = false;
   // highWaterMark 0: each pull is one read of the capture. The second chunk is offered only if the capture reads again.
@@ -491,7 +520,7 @@ test('a body larger than the payload limit stops the capture at the limit, and t
     {
       pull(c) {
         pulls++;
-        if (pulls === 1) c.enqueue(new TextEncoder().encode('a'.repeat(limit) + 'past the limit'));
+        if (pulls === 1) c.enqueue(oversized);
         else {
           c.enqueue(new TextEncoder().encode('second chunk'));
           c.close();
@@ -515,12 +544,14 @@ test('a body larger than the payload limit stops the capture at the limit, and t
   // The store bounds the whole recorded output by the same limit: it keeps that output as a preview with its size.
   const recorded = { status: 200, headers: { 'content-type': 'text/plain' }, body: 'a'.repeat(limit), truncated: true };
   assert.equal(span.output.truncated, true);
+  assert.match(span.output.preview, /"body":"a+$/);
   assert.equal(
     span.output.bytes,
     Buffer.byteLength(JSON.stringify(recorded)),
     'the first bytes up to the limit, truncated',
   );
   assert.equal(pulls, 1, 'the capture does not read past the chunk that passes the limit');
+  assert.ok(copied <= limit, `the capture copied ${copied} bytes to build a ${limit} byte preview`);
   assert.equal(cancelled, true, 'the capture releases its stream');
   assert.equal(await response.text(), whole, 'the caller reads its whole body');
 });

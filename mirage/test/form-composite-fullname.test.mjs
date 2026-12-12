@@ -106,7 +106,7 @@ test('a computed composite address renders the address trigger box and its part 
   assert.match(html, /<td colspan="1" rowspan="1" class="clearfix cell text form-control-cell">/);
   assert.match(
     html,
-    /<textarea name="[^"]*\$address1_composite" rows="4" cols="20" id="address1_composite" class="trigger text form-control {2}addressCompositeControl readonly " data-composite-control="" data-content-id="([0-9a-f-]{36})" data-editable="False" data-content-template="\{address1_composite_line1\} \{address1_composite_line2\} \{address1_composite_line3\}\{BREAK\}\{address1_composite_city\} \{address1_composite_stateorprovince\} \{address1_composite_postalcode\}\{BREAK\}\{address1_composite_country\}" readonly="readonly"><\/textarea><div id="\1" class="content d-none addressCompositeControlContainer">/,
+    /<textarea name="[^"]*\$address1_composite" rows="4" cols="20" id="address1_composite" class="trigger text form-control {2}addressCompositeControl readonly " data-composite-control="" data-content-id="([0-9a-f-]{36})" data-editable="False" data-content-template="\{address1_composite_line1\} \{address1_composite_line2\} \{address1_composite_line3\}\{BREAK\}\{address1_composite_city\} \{address1_composite_stateorprovince\} \{address1_composite_postalcode\}\{BREAK\}\{address1_composite_country\}" readonly="readonly"><\/textarea><div id="\1" hidden class="content d-none addressCompositeControlContainer">/,
   );
   assert.match(
     html,

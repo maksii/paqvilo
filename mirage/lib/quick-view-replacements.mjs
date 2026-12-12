@@ -4,6 +4,7 @@ import { sameSendReceipt } from './intentional-abort.mjs';
 
 const quickPath = /^\/_portal\/quickform-template-path\/[0-9a-f-]{36}\/?$/i;
 const compatPath = '/xrm-adx/js/crmentityformview.js';
+const localHeadAsset = /^\/_sim-local\/head\/\d+\.(?:css|js)$/;
 const identityKeys = ['entityid', 'entityname', 'formname', 'controlid'];
 const primaryKey = 'entityprimarykeyname';
 
@@ -159,7 +160,7 @@ function completedReplacement(before, rows) {
   return next;
 }
 
-function replacementCommit(before, next, request, rows, events) {
+function replacementLifecycle(before, next, rows, events) {
   const frameEvents = events.filter(
     (event) => event.frameId === before.frameId && event.observedTicks >= before.observedTicks,
   );
@@ -195,6 +196,13 @@ function replacementCommit(before, next, request, rows, events) {
   const priorCommits = frameEvents.filter(
     (event) => event.event === 'frameNavigated' && event.observedTicks < navigation.observedTicks,
   );
+  return { navigation, commit, priorCommits };
+}
+
+function replacementCommit(before, next, request, rows, events) {
+  const lifecycle = replacementLifecycle(before, next, rows, events);
+  if (!lifecycle) return null;
+  const { navigation, commit, priorCommits } = lifecycle;
   if (!priorCommits.length) return sameSendReceipt(request.endedTicks, navigation.observedTicks) ? commit : null;
   const [predecessorCommit] = priorCommits;
   // A committed document can stream until the successor commits. Correlate its abort with that
@@ -250,6 +258,99 @@ export function reconcileQuickViewReplacement(failure, { request, rows, events, 
       loaderId: next.loaderId,
       status: next.status,
       committedAt: commit.observedAt,
+      compatibilitySha256: next.quickViewRefresh,
+    },
+  };
+}
+
+/** A completed initial frame can start a local head asset just before the verified refresh replaces its loader. */
+export function reconcileQuickViewAssetReplacement(failure, { request, rows, events, origin }) {
+  if (
+    failure.method !== 'GET' ||
+    failure.errorText !== 'net::ERR_ABORTED' ||
+    (failure.status !== undefined && failure.status !== 200) ||
+    request?.finished !== false ||
+    !['script', 'stylesheet'].includes(request.type) ||
+    !localHeadAsset.test(request.path)
+  )
+    return null;
+  const candidates = rows.filter(
+    (row) =>
+      row.path === request.path &&
+      row.method === 'GET' &&
+      row.type?.toLowerCase() === request.type &&
+      row.frameId === request.cdpFrameId &&
+      row.failure === failure.errorText &&
+      sameSendReceipt(request.startedTicks, row.observedTicks),
+  );
+  if (candidates.length !== 1) return null;
+  const [asset] = candidates;
+  if (
+    asset.redirected ||
+    asset.finishedTimestamp !== undefined ||
+    (asset.status !== undefined && asset.status !== 200) ||
+    !Number.isFinite(asset.failedTimestamp) ||
+    asset.failedTimestamp < asset.startedTimestamp ||
+    !sameSendReceipt(request.endedTicks, asset.failedObservedTicks)
+  )
+    return null;
+  const before = rows.find((row) => row.type === 'Document' && row.frameId === asset.frameId);
+  const initial = before && localQuickViewUrl(before.path, origin);
+  if (
+    !initial ||
+    before.loaderId !== asset.loaderId ||
+    before.status !== 200 ||
+    before.mimeType !== 'text/html' ||
+    before.redirected ||
+    before.failure ||
+    before.quickViewRefresh ||
+    !Number.isFinite(before.finishedTimestamp) ||
+    before.finishedTimestamp > asset.startedTimestamp
+  )
+    return null;
+  const next = completedReplacement(before, rows);
+  // The cancel and replacement send share Chromium's clock. Chromium may cancel the old asset just before sending
+  // the new document, or cancel it while that response is committing.
+  if (!next || !sameBinding(initial, next, origin) || asset.failedTimestamp < next.startedTimestamp - 0.025)
+    return null;
+  const lifecycle = replacementLifecycle(before, next, rows, events);
+  if (
+    lifecycle?.priorCommits.length !== 1 ||
+    lifecycle.priorCommits[0].loaderId !== before.loaderId ||
+    lifecycle.priorCommits[0].parentFrameId !== lifecycle.commit.parentFrameId ||
+    asset.failedObservedTicks > lifecycle.commit.observedTicks
+  )
+    return null;
+  const reloaded = rows.filter(
+    (row) =>
+      row.method === asset.method &&
+      row.type === asset.type &&
+      row.path === asset.path &&
+      row.frameId === next.frameId &&
+      row.loaderId === next.loaderId &&
+      row.startedTimestamp >= next.startedTimestamp,
+  );
+  if (
+    reloaded.length !== 1 ||
+    reloaded[0].status !== 200 ||
+    reloaded[0].redirected ||
+    reloaded[0].failure ||
+    !Number.isFinite(reloaded[0].finishedTimestamp) ||
+    reloaded[0].finishedTimestamp < reloaded[0].startedTimestamp
+  )
+    return null;
+  return {
+    classification: 'bound-quick-view-asset-reloaded',
+    requestKey: failure.requestKey,
+    requestId: asset.requestId,
+    path: asset.path,
+    frameId: asset.frameId,
+    loaderId: asset.loaderId,
+    replacement: {
+      requestId: reloaded[0].requestId,
+      loaderId: next.loaderId,
+      status: reloaded[0].status,
+      committedAt: lifecycle.commit.observedAt,
       compatibilitySha256: next.quickViewRefresh,
     },
   };

@@ -116,3 +116,60 @@ for (const redirected of ['dist', 'dist/pages']) {
     assert.equal(fs.existsSync(path.join(external, 'index.html')), false);
   });
 }
+
+test('Pages identifies the release consistently in visible text, search metadata and the sitemap', () => {
+  const read = (name) => fs.readFileSync(path.join(root, 'site', name), 'utf8');
+  const version = read('index.html').match(/PAQVILO (\d+\.\d+\.\d+)/)?.[1];
+  assert.ok(version, 'the home page identifies the documented release');
+  const sitemap = read('sitemap.xml');
+  const titles = new Set();
+  for (const name of ['index.html', 'coverage.html', 'guide.html']) {
+    const page = read(name);
+    const url = new URL(name === 'index.html' ? '/' : name, 'https://paqvilo.dev/').href;
+    assert.ok(sitemap.includes('<loc>' + url + '</loc>'), name);
+    assert.ok(page.includes('rel="canonical" href="' + url + '"'), name);
+    assert.ok(page.includes('property="og:url" content="' + url + '"'), name);
+    const title = page.match(/<title>([^<]+)<\/title>/)?.[1];
+    assert.ok(title && !titles.has(title), name);
+    titles.add(title);
+    assert.match(page, /name="description"\s+content="[^"]+"/);
+    assert.equal(page.match(/<h1\b/g)?.length, 1, name);
+    const ids = [...page.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+    assert.equal(new Set(ids).size, ids.length, name);
+    const metadata = JSON.parse(page.split('<script type="application/ld+json">')[1].split('</script>')[0]);
+    assert.equal((metadata.about ?? metadata).softwareVersion, version, name);
+    assert.equal(page.match(/<p class="eyebrow">[^<]*PAQVILO (\d+\.\d+\.\d+)/)?.[1], version, name);
+    assert.match(page, /<a class="skip" href="#main" tabindex="0">/);
+    assert.match(page, /<main id="main" tabindex="-1"/);
+  }
+});
+
+test('code and tables reflow without extra keyboard stops, even without JavaScript', () => {
+  const guide = fs.readFileSync(path.join(root, 'site', 'guide.html'), 'utf8');
+  const blocks = [...guide.matchAll(/<pre\b[^>]*>/g)];
+  assert.ok(blocks.length > 0);
+  for (const [tag] of blocks) {
+    assert.doesNotMatch(tag, /\btabindex=/);
+    assert.match(tag, /role="group"/);
+    assert.match(tag, /aria-label="[^"]+"/);
+  }
+  const coverage = fs.readFileSync(path.join(root, 'site', 'coverage.html'), 'utf8');
+  const tables = [...coverage.matchAll(/<div class="table-wrap"[^>]*>/g)];
+  assert.equal(tables.length, 2);
+  for (const [tag] of tables) assert.doesNotMatch(tag, /\btabindex=/);
+  const css = fs.readFileSync(path.join(root, 'site', 'style.css'), 'utf8');
+  assert.match(css, /\.cmd pre\s*\{[^}]*white-space:\s*pre-wrap/);
+  assert.match(css, /\.doc \.cmd code\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.matrix tr\s*\{[^}]*display:\s*block/);
+  assert.doesNotMatch(css, /\.(?:cmd pre|table-wrap)\s*\{[^}]*overflow(?:-x)?:\s*(?:auto|scroll)/);
+});
+
+test('the guide keeps numbered tour explanations accessible without its script', () => {
+  const guide = fs.readFileSync(path.join(root, 'site', 'guide.html'), 'utf8');
+  const spots = [...guide.matchAll(/<a\s+class="spot[^"]*"[^>]*>/g)];
+  assert.ok(spots.length > 0);
+  for (const [spot] of spots) {
+    assert.match(spot, /href="#[^"]+"/);
+    assert.match(spot, /aria-label="[^"]*[a-z]/i);
+  }
+});

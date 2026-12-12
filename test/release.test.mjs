@@ -121,6 +121,9 @@ test('release rejects evidence ledgers and test receipts among shipped guides', 
   write('docs/guide.md', '# Guide\n\nA calendar view from 2026-01-01 and a receipt ID returned by the collector.\n');
   assert.doesNotThrow(() => checkDocumentation(root));
   for (const [name, text] of [
+    ['docs/lense-ux-inventory.md', '# Function grades\n'],
+    ['docs/lense-ux-review.md', '# Interaction review\n'],
+    ['docs/mirage-admin-ux-review.md', '# Scores\n'],
     ['docs/consumer-feedback.md', '# Consumer\n'],
     ['mirage/docs/startup-receipt.md', '# Startup\n'],
     [
@@ -183,6 +186,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
     'mirage/admin/Unreviewed.mjs',
     'mirage/admin/nested/unreviewed.mjs',
     'lense/setup/unreviewed.js',
+    'lense/setup/unreviewed.svg',
     '.env',
     '.paqvilo/agents/session.json',
     'profiles/Default/Cookies',
@@ -204,6 +208,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
   }
   assert.throws(() => validateReleaseFiles(required.slice(1)), /Required release file/);
   for (const requiredPath of [
+    'lense/setup/favicon.svg',
     'mirage/lib/model-driven/icons.mjs',
     'mirage/lib/model-driven/control-descriptors.mjs',
     'mirage/lib/model-driven/providers.mjs',

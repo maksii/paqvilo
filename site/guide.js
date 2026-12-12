@@ -25,6 +25,7 @@ for (const block of document.querySelectorAll('.cmd')) {
 
 // The contents list is a sidebar on wide screens and a closed disclosure above the tasks on narrow ones.
 const contents = document.querySelector('.toc details');
+contents.closest('nav').classList.add('is-enhanced');
 const narrow = globalThis.matchMedia('(max-width: 1100px)');
 const fit = () => {
   contents.open = !narrow.matches;
@@ -33,6 +34,12 @@ fit();
 narrow.addEventListener('change', fit);
 contents.addEventListener('click', (event) => {
   if (narrow.matches && event.target.closest('a')) contents.open = false;
+});
+
+contents.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !narrow.matches || !contents.open) return;
+  contents.open = false;
+  contents.querySelector('summary').focus();
 });
 
 // Mark the task being read.
@@ -55,7 +62,7 @@ if ('IntersectionObserver' in globalThis) {
 }
 
 // Panel tour. Without this every view is shown in full, one under the other, and a number links to its explanation.
-for (const tour of document.querySelectorAll('.tour')) {
+function enhanceTour(tour) {
   const views = [...tour.querySelectorAll('.tour-view')];
   const tabs = Object.assign(document.createElement('div'), { className: 'tour-tabs' });
   tabs.setAttribute('role', 'tablist');
@@ -80,17 +87,29 @@ for (const tour of document.querySelectorAll('.tour')) {
       buttons[position].tabIndex = position === index ? 0 : -1;
     }
   };
-  for (const [index, button] of buttons.entries()) button.addEventListener('click', () => show(index));
+  function activate(index) {
+    show(index);
+    // Moving the tab list on focus would move the button out from under a tap before the click.
+    if (narrow.matches) tabs.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+  for (const [index, button] of buttons.entries()) button.addEventListener('click', () => activate(index));
   tabs.addEventListener('keydown', (event) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-    if (!step) return;
-    const next = (buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length;
-    show(next);
+    const current = buttons.indexOf(document.activeElement);
+    const next = {
+      ArrowRight: (current + 1) % buttons.length,
+      ArrowLeft: (current + buttons.length - 1) % buttons.length,
+      Home: 0,
+      End: buttons.length - 1,
+    }[event.key];
+    if (!Number.isInteger(next)) return;
+    event.preventDefault();
+    activate(next);
     buttons[next].focus();
   });
   tour.prepend(tabs);
   tour.classList.add('is-tabbed');
 
+  const parts = new Map();
   for (const view of views) {
     const caption = view.querySelector('.tour-caption');
     const spots = [...view.querySelectorAll('.spot')];
@@ -111,6 +130,10 @@ for (const tour of document.querySelectorAll('.tour')) {
       select(index);
     };
     for (const [index, spot] of spots.entries()) {
+      parts.set(items[index].id, () => {
+        show(views.indexOf(view));
+        select(index);
+      });
       spot.addEventListener('click', (event) => {
         event.preventDefault();
         use(index);
@@ -122,6 +145,17 @@ for (const tour of document.querySelectorAll('.tour')) {
     }
     select(0);
   }
-  const wanted = views.findIndex((view) => location.hash.startsWith(`#${view.id}`) || view.querySelector(':target'));
-  show(Math.max(wanted, 0));
+  function followFragment() {
+    const id = location.hash.slice(1);
+    if (parts.has(id)) parts.get(id)();
+    else {
+      const index = views.findIndex((view) => view.id === id);
+      if (index >= 0) show(index);
+    }
+  }
+  show(0);
+  followFragment();
+  globalThis.addEventListener('hashchange', followFragment);
 }
+
+for (const tour of document.querySelectorAll('.tour')) enhanceTour(tour);

@@ -140,6 +140,45 @@ test('a scoped jQuery copy can open a dialog, preserve authored focus and restor
   assert.equal(await launch.evaluate((element) => document.activeElement === element), true);
 });
 
+// @test-kind observation: jQuery UI 1.11.4 ui/widget.js and ui/dialog.js resolve the dialog host in the element's owner document.
+test('a parent jQuery copy keeps a dialog and its backdrop in the child document', async (t) => {
+  const page = await dialogPage(
+    t,
+    `<div id="mount"></div><iframe title="Record form" srcdoc="
+      <div id='mount'><button id='launch'>Open</button><div id='confirm' hidden>Review details</div></div>
+    "></iframe>`,
+  );
+  const frame = page.frameLocator('iframe');
+  const launch = frame.getByRole('button', { name: 'Open' });
+  await launch.focus();
+  await page.evaluate(() => {
+    const child = document.querySelector('iframe').contentDocument;
+    const $ = window.jQuery;
+    $(child.getElementById('confirm')).dialog({
+      appendTo: '#mount',
+      modal: true,
+      open() {
+        child.querySelector('.ui-dialog-buttonset button')?.classList.add('authored-button');
+      },
+      buttons: {
+        Continue() {
+          $(this).dialog('close');
+        },
+      },
+    });
+  });
+  const dialog = frame.locator('#mount > .ui-dialog');
+  assert.equal(await page.locator('.ui-dialog, .ui-widget-overlay').count(), 0);
+  assert.equal(await frame.locator('#mount > .ui-widget-overlay').count(), 1);
+  assert.equal(await dialog.isVisible(), true);
+  const confirm = dialog.getByRole('button', { name: 'Continue' });
+  assert.equal(await confirm.getAttribute('class').then((value) => value.includes('authored-button')), true);
+  await confirm.click();
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(await frame.locator('.ui-widget-overlay').count(), 0);
+  assert.equal(await launch.evaluate((element) => element.ownerDocument.activeElement === element), true);
+});
+
 // @test-kind observation: jQuery UI 1.11.4 dialog.js places each new modal overlay above earlier dialog siblings
 test('a newer modal backdrop blocks interaction with an earlier dialog', async (t) => {
   const page = await dialogPage(t, '<div id="first">First</div><div id="second">Second</div>');
@@ -157,7 +196,7 @@ test('a newer modal backdrop blocks interaction with an earlier dialog', async (
   assert.deepEqual(result, { blocked: true, reachable: true });
 });
 
-// @test-kind contract: the default dims by 30 percent and respects authored colors, opacity and style policy
+// @test-kind contract: the default dims by 30 percent, places the close button in the title bar and respects authored styles
 test('jQuery UI dialog backdrops dim under a same-origin style policy and use authored overlay styles', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'dialog-overlay-'));
   ownedFixture(t).remove(() => removeFixtureDirectory(root));
@@ -180,8 +219,8 @@ test('jQuery UI dialog backdrops dim under a same-origin style policy and use au
     route.fulfill({
       contentType: 'text/css',
       body: `body { background: #fff }
-        body[data-overlay="black"] .ui-widget-overlay { background: #000; opacity: .5 }
-        @layer theme { body[data-overlay="red"] .ui-widget-overlay { background: #f00; opacity: .5 } }`,
+        body[data-overlay="black"] .ui-dialog + .ui-widget-overlay { background: #000; opacity: .5 }
+        @layer theme { body[data-overlay="red"] .ui-dialog + .ui-widget-overlay { background: #f00; opacity: .5 } }`,
     }),
   );
   const stylesheetUrl = `${app.url}/__sim-static/jqueryui-dialog-compat.css`;
@@ -192,7 +231,17 @@ test('jQuery UI dialog backdrops dim under a same-origin style policy and use au
   const response = await page.goto(app.url);
   assert.equal(response.headers()['content-security-policy'], "style-src 'self'");
   assert.deepEqual(stylesheetResponses, [200]);
-  assert.equal(await page.locator('.ui-widget-overlay').count(), 1);
+  assert.equal(await page.locator('.ui-dialog + .ui-widget-overlay').count(), 1);
+  const closePosition = await page.locator('.ui-dialog-titlebar-close').evaluate((close) => {
+    const titlebar = close.parentElement.getBoundingClientRect();
+    const button = close.getBoundingClientRect();
+    return {
+      titlebarContainsButton: titlebar.right >= button.right && titlebar.left <= button.left,
+      nearRight: titlebar.right - button.right < 10,
+      centered: Math.abs(titlebar.y + titlebar.height / 2 - button.y - button.height / 2) < 1,
+    };
+  });
+  assert.deepEqual(closePosition, { titlebarContainsButton: true, nearRight: true, centered: true });
   const sampleBackdrop = async (expected) => {
     const { data } = PNG.sync.read(await page.screenshot({ clip: { x: 5, y: 5, width: 1, height: 1 } }));
     const rgb = [...data.subarray(0, 3)];

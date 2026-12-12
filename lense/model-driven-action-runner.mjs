@@ -184,8 +184,10 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
       'navigation:pin-to-side-panel': state.panes.length > 0,
     });
     state.clearLabels = () => {
+      state.stopLabels?.();
+      state.stopLabels = undefined;
       const labels = state.labels.splice(0);
-      for (const node of labels) node.remove();
+      for (const remove of labels) remove();
       return labels.length;
     };
     state.cancelPending = () => {
@@ -278,6 +280,98 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
     const entries = [];
     collection.forEach?.((entry) => entries.push(entry));
     return entries;
+  };
+  // A sibling button keeps its logical name and copy feedback out of the field's accessible name.
+  // Size it to the caption's content box even when the column resizes or the name needs truncation.
+  const measureBadge = (placement) => {
+    const { badge, caption } = placement;
+    const box = caption.getBoundingClientRect(),
+      style = getComputedStyle(caption),
+      visibility = style.visibility,
+      inset = (...sides) => sides.reduce((sum, side) => sum + (Number.parseFloat(style[side]) || 0), 0),
+      top = box.top + inset('paddingTop', 'borderTopWidth'),
+      right = box.right - inset('paddingRight', 'borderRightWidth'),
+      bottom = box.bottom - inset('paddingBottom', 'borderBottomWidth'),
+      own = badge.getBoundingClientRect();
+    let left = box.left + inset('paddingLeft', 'borderLeftWidth'),
+      width = right - left,
+      height = bottom - top;
+    const control = caption.querySelector('input,select,textarea')?.getBoundingClientRect();
+    if (control) {
+      if (control.top - top >= 15) height = control.top - top;
+      else if (right - control.right > control.left - left) {
+        left = control.right;
+        width = right - left;
+      } else width = control.left - left;
+    }
+    return () => {
+      const set = (key, pixels) => badge.style.setProperty(key, pixels + 'px', 'important');
+      placement.x += left - own.left;
+      placement.y += top - own.top;
+      badge.style.setProperty('transform', `translate(${placement.x}px,${placement.y}px)`, 'important');
+      set('width', Math.max(0, width));
+      set('height', Math.max(0, height));
+      badge.style.setProperty('visibility', width < 10 || height < 10 ? 'hidden' : visibility, 'important');
+    };
+  };
+  const logicalBadge = (node, name, placements) => {
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.textContent = name;
+    badge.dataset.paqModelLogicalName = name;
+    badge.setAttribute('aria-live', 'polite');
+    badge.setAttribute('aria-label', `Copy ${name}`);
+    // Inline and !important: host button rules and a CSP that forbids injected stylesheets also apply to us.
+    badge.style.cssText =
+      'position:absolute!important;z-index:2!important;box-sizing:border-box!important;display:block!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0 4px!important;font:12px/15px Consolas,monospace!important;letter-spacing:0!important;text-transform:none!important;text-indent:0!important;color:#005a9e!important;background:#eff6fc!important;border:1px solid #c7e0f4!important;border-radius:2px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;text-align:left!important;cursor:copy!important;outline-offset:-2px!important;';
+    let timer;
+    const answer = (text) => {
+      if (!badge.isConnected) return;
+      badge.textContent = text === 'Copy blocked' ? 'Blocked' : text;
+      badge.setAttribute('aria-label', `${name}: ${text}`);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        badge.textContent = name;
+        badge.setAttribute('aria-label', `Copy ${name}`);
+      }, 1500);
+    };
+    for (const type of ['keydown', 'keyup', 'keypress'])
+      badge.addEventListener(type, (event) => event.stopPropagation());
+    badge.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        await navigator.clipboard.writeText(name);
+        answer('Copied');
+      } catch {
+        answer('Copy blocked');
+      }
+    });
+    const caption = node.closest('label') ?? node.querySelector('label');
+    const remove = () => {
+      clearTimeout(timer);
+      badge.remove();
+    };
+    state.labels.push(remove);
+    rollback.push(() => {
+      drop(state.labels, remove);
+      remove();
+    });
+    if (caption) {
+      let shown = caption.textContent.trim();
+      while (shown.endsWith('*')) shown = shown.slice(0, -1).trimEnd();
+      badge.title = `${shown} · click to copy ${name}`;
+      // Keep the static anchor next to the caption. Moving a whole row (e.g. a validation message above it)
+      // does not resize it, so let layout carry both siblings together and translate only by the local offset.
+      badge.style.setProperty('inset', 'auto', 'important');
+      badge.style.setProperty('transform', 'none', 'important');
+      caption.before(badge);
+      placements.push({ badge, caption, x: 0, y: 0 });
+    } else {
+      badge.title = `Click to copy ${name}`;
+      badge.style.setProperty('margin-top', '-17px', 'important');
+      node.prepend(badge);
+    }
   };
   const requireForm = () => (form?.data?.entity && form?.ui ? form : fail('Open a record form first.'));
   const entity = () => logical(captured.entity);
@@ -540,14 +634,12 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
       const removed = state.clearLabels();
       let count = 0;
       if (action.endsWith('show-logical-names')) {
-        // Inline and !important: the app's own button and label rules cannot resize or move a badge, and an app whose
-        // Content-Security-Policy refuses injected <style> elements (Mirage does) still applies it.
-        const look =
-          'position:absolute!important;z-index:2!important;box-sizing:border-box!important;display:flex!important;align-items:center!important;justify-content:flex-start!important;width:max-content!important;height:auto!important;margin:0!important;padding:0 4px!important;font:11px/15px Consolas,monospace!important;letter-spacing:0!important;text-transform:none!important;text-indent:0!important;color:#005a9e!important;background:#eff6fc!important;border:1px solid #c7e0f4!important;border-radius:2px!important;white-space:normal!important;overflow-wrap:anywhere!important;text-align:left!important;cursor:copy!important;';
+        const candidates = [...document.querySelectorAll('[data-id],[id]')],
+          placements = [];
         for (const attribute of list(form.data.entity.attributes).slice(0, 200)) {
           const name = safe(() => attribute.getName());
           if (!/^[a-z]\w*$/i.test(name ?? '')) continue;
-          const nodes = [...document.querySelectorAll('[data-id],[id]')].filter(
+          const nodes = candidates.filter(
             (node) =>
               node.id === `${name}_c` ||
               /* NOSONAR */ node.getAttribute('data-id') === name ||
@@ -556,62 +648,28 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
           const node =
             nodes.find((node) => !['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName)) ?? nodes[0]?.parentElement;
           if (node?.getRootNode() !== document) continue;
-          const label = document.createElement('button');
-          label.type = 'button';
-          label.textContent = name;
-          label.dataset.paqModelLogicalName = '';
-          // The click answers on the label itself: it says the name was copied, or that the browser refused.
-          const answer = (text) => {
-            label.textContent = text;
-            clearTimeout(label.paqAnswer);
-            label.paqAnswer = setTimeout(() => {
-              label.textContent = name;
-            }, 1500);
-          };
-          label.addEventListener('click', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            Promise.resolve(navigator.clipboard?.writeText(name) ?? Promise.reject(new Error('no clipboard'))).then(
-              () => answer(`${name} copied`),
-              () => answer(`${name}: copy blocked`),
-            );
-          });
-          // Out of flow, so the form's grid or flex layout keeps every cell where it was. The badge takes the place of
-          // the label text: it starts at the label's content box and is at least as wide and tall, so it covers the
-          // display name (kept in the tooltip) and never reaches the control and its value. A name longer than the
-          // label grows the badge to at most 24 characters, then wraps. A field without a visible label gets the badge
-          // just above its top-left corner.
-          const found = node.tagName === 'LABEL' ? node : node.querySelector('label'),
-            caption = found?.getClientRects().length ? found : null;
-          if (caption) {
-            const box = caption.getBoundingClientRect(),
-              style = getComputedStyle(caption),
-              inset = (...sides) => sides.reduce((sum, side) => sum + (Number.parseFloat(style[side]) || 0), 0);
-            const width = Math.max(
-                0,
-                box.width - inset('paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'),
-              ),
-              height = Math.max(
-                0,
-                box.height - inset('paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'),
-              );
-            // The display name without the required marker the app appends to the caption (Name*).
-            let shown = caption.textContent.trim();
-            while (shown.endsWith('*')) shown = shown.slice(0, -1).trimEnd();
-            label.title = `${shown} · click to copy ${name}`;
-            label.style.cssText = `${look}min-width:${width}px!important;max-width:max(${width}px,24ch)!important;min-height:${height}px!important;`;
-            caption.prepend(label);
-          } else {
-            label.title = `Click to copy ${name}`;
-            label.style.cssText = `${look}margin-top:-17px!important;`;
-            node.prepend(label);
-          }
-          state.labels.push(label);
-          rollback.push(() => {
-            drop(state.labels, label);
-            label.remove();
-          });
+          logicalBadge(node, name, placements);
           count++;
+        }
+        if (placements.length) {
+          // Read every caption before moving any badge. Nested scrolling may move a caption independently
+          // of the absolute containing block shared by its badge.
+          const fit = () => {
+            for (const apply of placements.map(measureBadge)) apply();
+          };
+          const observer = new ResizeObserver(fit);
+          const stop = () => {
+            observer.disconnect();
+            document.removeEventListener('scroll', fit, true);
+          };
+          rollback.push(stop);
+          for (const { caption } of placements) {
+            observer.observe(caption);
+            observer.observe(caption.parentElement);
+          }
+          document.addEventListener('scroll', fit, true);
+          fit();
+          state.stopLabels = stop;
         }
       }
       outcome = result(
@@ -990,27 +1048,30 @@ export function modelDrivenActionAvailability({ origin, actions = [], localSimul
           'themeoption=darkmode',
         ]),
         url = new URL(location.href);
-      if (action === 'debugging:clear-flags')
-        url.search = new URLSearchParams(
-          [...url.searchParams].filter(
-            ([name, value]) =>
-              !(name === 'flags' && flags.has(value)) &&
-              !(['monitor', 'ribbondebug', 'perf'].includes(name) && value === 'true'),
-          ),
-        ).toString();
-      else {
+      if (action === 'debugging:clear-flags') {
+        const retained = [...url.searchParams].filter(
+          ([name, value]) =>
+            !(name === 'flags' && flags.has(value)) &&
+            !(['monitor', 'ribbondebug', 'perf'].includes(name) && value === 'true'),
+        );
+        if (retained.length !== url.searchParams.size) url.search = new URLSearchParams(retained).toString();
+      } else {
         const change = changes[action];
         if (!change) fail('Unknown diagnostic operation.');
         if (!url.searchParams.getAll(change[0]).includes(change[1])) url.searchParams.append(...change);
       }
-      if (
-        safe(() => form?.data?.entity?.getIsDirty()) &&
-        !globalThis.confirm('Reload the app and discard your unsaved changes?')
-      )
-        fail('The draft was kept.', 'cancelled');
-      check();
-      if (url.href === location.href) outcome = result('Diagnostics', 'This option is already on.');
+      if (url.href === location.href)
+        outcome = result(
+          'Diagnostics',
+          action === 'debugging:clear-flags' ? 'No diagnostic options are on.' : 'This option is already on.',
+        );
       else {
+        if (
+          safe(() => form?.data?.entity?.getIsDirty()) &&
+          !globalThis.confirm('Reload the app and discard your unsaved changes?')
+        )
+          fail('The draft was kept.', 'cancelled');
+        check();
         deliver(
           result(
             'Diagnostics',

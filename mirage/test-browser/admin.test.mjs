@@ -616,7 +616,7 @@ test('admin: record and configuration CRUD, routing, identity, presets, errors, 
     ),
   );
   await page.locator('[data-disclosure="snippet-compositions"] > summary').click();
-  await page.getByLabel('Observed page path', { exact: true }).fill('/owned-products/');
+  await page.getByLabel('Observed page path', { exact: true }).fill('/catalogue/');
   await page.getByLabel('Parent snippet name', { exact: true }).fill('Empty state');
   await page.getByLabel('Existing action snippet name', { exact: true }).fill('Create action');
   await page.getByRole('button', { name: 'Observe static composition', exact: true }).click();
@@ -629,7 +629,7 @@ test('admin: record and configuration CRUD, routing, identity, presets, errors, 
     mutations.some(
       (item) =>
         item.route.join('/') === 'assets/capture-snippet-composition' &&
-        item.body.path === '/owned-products/' &&
+        item.body.path === '/catalogue/' &&
         item.body.parentName === 'Empty state' &&
         item.body.childName === 'Create action',
     ),

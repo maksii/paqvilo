@@ -29,6 +29,7 @@ import {
   observeQuickViewCompatibility,
   observedQuickViewDocument,
   quickViewRefreshCaller,
+  reconcileQuickViewAssetReplacement,
   responseTimingKey,
   reconcileQuickViewReplacement,
 } from './lib/quick-view-replacements.mjs';
@@ -1228,14 +1229,17 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         if (!isLive) {
           const rows = [...cdpRecords.values()];
           await quickViewCompatibility.verify(rows);
-          const quickViews = unexpectedRequests.filter(isLocalQuickViewFailure).map((failure) =>
-            reconcileQuickViewReplacement(failure, {
+          const quickViews = unexpectedRequests.map((failure) => {
+            const reconcile = isLocalQuickViewFailure(failure)
+              ? reconcileQuickViewReplacement
+              : reconcileQuickViewAssetReplacement;
+            return reconcile(failure, {
               request: observation.resources[Number(failure.requestKey) - 1],
               rows,
               events: frameEvents,
               origin,
-            }),
-          );
+            });
+          });
           const quickViewProofs = oneProofPerRecord(quickViews.filter(Boolean));
           if (quickViewProofs.length) {
             observation.quickViewReplacements = quickViewProofs;

@@ -465,7 +465,7 @@ export function standardRelationships() {
  * including intersect tables of many-to-many relationships
  * (https://learn.microsoft.com/power-apps/developer/data-platform/entity-metadata#table-names).
  * The selected exports show the generator's English rules for custom tables
- * (for example x_epiversions -> x_epiversionses). Results are marked inferred.
+ * (for example x_itemversions -> x_itemversionses). Results are marked inferred.
  */
 export function pluralizeEntitySetName(logicalName) {
   const name = String(logicalName ?? '');

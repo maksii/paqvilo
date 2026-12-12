@@ -9,6 +9,91 @@ import { enablePanel } from '../lense/panel.mjs';
 import { SITE } from '../test/fixture.mjs';
 import { personaFixture, contactId } from '../mirage/test/fixtures/persona-catalog.mjs';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
+import { panelUi } from '../lense/panel-ui.mjs';
+import { panelSession } from './helpers/panel-session.mjs';
+
+async function openCatalogue(t, tweaks) {
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  const origin = 'http://127.0.0.1:11114';
+  const { state, page } = await panelSession(t, browser, origin);
+  ownedFixture(t).add(() => browser.close());
+  await page.route('**/*', (route) =>
+    route.request().resourceType() === 'document'
+      ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><main>Invented page</main>' })
+      : route.fulfill({ json: tweaks }),
+  );
+  await page.goto(origin);
+  state.ui = { open: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  return page.locator('#paqvilo-panel');
+}
+
+test('co-occurring web roles beyond the first 24 can be selected by keyboard and stay visible when folded', async (t) => {
+  const roles = Array.from({ length: 26 }, (_, i) => 'Role' + (i + 1));
+  const panel = await openCatalogue(t, {
+    ok: true,
+    personas: [{ name: 'Reviewer', contactId: contactId(1), roles }],
+    session: { supported: true },
+  });
+  await panel.locator('[data-act="persona-filters"]').click();
+  const search = panel.locator('[data-panel-persona-query]');
+  await search.fill('Role25');
+  assert.equal(await panel.locator('[data-panel-persona-row]').count(), 1);
+  const group = panel.getByRole('group', { name: 'Web role', exact: true });
+  const more = group.locator('button[aria-expanded]');
+  assert.equal(await more.count(), 1, 'co-occurring roles cannot be narrowed by persona search alone');
+  assert.equal(await more.getAttribute('aria-label'), 'Show 2 more (Web role)');
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
+  assert.equal(await group.getByText('Role25', { exact: true }).count(), 0);
+  await more.press('Enter');
+  assert.equal(await more.getAttribute('aria-expanded'), 'true');
+  await panel.page().keyboard.press('Tab');
+  const role = group.getByRole('button', { name: 'Role25', exact: true });
+  assert.equal(await role.evaluate((button) => button.matches(':focus')), true);
+  await role.press('Space');
+  await more.press('Space');
+  assert.equal(await more.innerText(), 'Show 1 more');
+  assert.equal(await role.getAttribute('aria-pressed'), 'true');
+  assert.equal(await group.getByText('Role26', { exact: true }).count(), 0);
+  await group.getByRole('button', { name: 'Role2', exact: true }).press('Enter');
+  assert.deepEqual(await group.locator('[aria-pressed="true"]').allInnerTexts(), ['Role2', 'Role25']);
+  await more.press('Enter');
+  await panel.locator('[data-act="persona-clear"]').click();
+  await panel.locator('[data-act="persona-filters"]').click();
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
+  assert.equal(await role.count(), 0);
+});
+
+test('a partial subgroup shortcut filters to that subgroup, excluding siblings and direct members', async (t) => {
+  const teams = [...Array(3).fill(undefined), ...Array(45).fill('red'), ...Array(15).fill('blue')];
+  const personas = teams.map((subgroup, i) => ({
+    key: 'member-' + i,
+    contactId: contactId(i + 1),
+    name: 'Member ' + i,
+    group: 'team',
+    subgroup,
+  }));
+  const subgroups = [
+    { id: 'red', label: 'Red' },
+    { id: 'blue', label: 'Blue' },
+  ];
+  const tweaks = {
+    ok: true,
+    personas,
+    personaIndex: personas.map((person) => ({ ...person, text: person.name.toLowerCase() })),
+    personaCatalog: { groups: [{ id: 'team', label: 'Team', subgroups }] },
+    session: { supported: true },
+  };
+  const panel = await openCatalogue(t, tweaks);
+  const shortcut = panel.locator('[data-group="persona:team:blue"] [data-act="persona-group"]');
+  assert.equal(await shortcut.innerText(), 'Filter by Team / Blue');
+  await shortcut.click();
+  assert.equal(await panel.locator('[data-panel-persona-count]').innerText(), '1–15 of 15 personas');
+  assert.equal(await panel.locator('[data-group="persona:team:blue"] [data-panel-persona-row]').count(), 15);
+  assert.equal(await panel.locator('[data-facet="subgroups"][aria-pressed="true"]').innerText(), 'Team / Blue');
+});
 
 test('Lense picker searches 500 personas, combines facets and opens a catalogue setup through portal sign-in', async (t) => {
   const fixture = await personaFixture(t, { count: 500, curated: 490, groupCount: 20 });
@@ -57,6 +142,23 @@ test('Lense picker searches 500 personas, combines facets and opens a catalogue 
   const groups = root.locator('[data-panel-persona-results] .group');
   assert.equal(await groups.first().getAttribute('data-group'), 'persona:default');
   assert.equal(await groups.first().locator('[data-contact]').first().getAttribute('data-contact'), contactId(499));
+  const rows = root.locator('[data-panel-persona-row]');
+  const keys = () => rows.evaluateAll((nodes) => nodes.map((node) => node.dataset.panelPersonaRow));
+  assert.equal((await keys()).length, 51, 'the default supplements the first 50 catalogue rows');
+  assert.equal(await root.locator('[data-panel-persona-count]').innerText(), '1–51 of 500 personas');
+  await root.getByRole('button', { name: 'Skip to local settings' }).press('Enter');
+  assert.equal(await root.locator('[data-act="permissions"]:focus').count(), 1);
+  const all = new Set(await keys());
+  for (let pageNumber = 2; pageNumber <= 10; pageNumber++) {
+    await root.locator('[data-act="persona-page"][data-direction="1"]').click();
+    const next = await keys();
+    assert.equal(next.length, pageNumber === 10 ? 49 : 50);
+    for (const key of next) all.add(key);
+    assert.equal(all.size, Math.min(500, pageNumber * 50 + 1), 'no duplicates across pages');
+  }
+  assert.equal(await root.locator('[data-panel-persona-count]').innerText(), '452–500 of 500 personas');
+  await root.locator('[data-panel-persona-query]').fill('requester');
+  await root.locator('[data-act="persona-clear"]').click();
   // One header per group and subgroup: the first two "Group N / Team" sections fill the first page.
   const teams = root.locator('[data-panel-persona-results] .group[data-group$=":team"]');
   assert.ok((await teams.nth(0).locator('[data-panel-persona-row]').count()) >= 23);
@@ -76,6 +178,11 @@ test('Lense picker searches 500 personas, combines facets and opens a catalogue 
   await root.locator('[data-act="persona-clear"]').click();
   assert.equal(await root.locator('[data-panel-persona-facets]').count(), 0, 'clearing closes the filter chips');
   await root.locator('[data-act="persona-filters"]').click();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  assert.equal(await root.locator('[data-act="persona-skip"]:focus').count(), 1, 'skip precedes all filter chips');
+  await page.keyboard.press('Enter');
+  assert.equal(await root.locator('[data-act="permissions"][aria-pressed="true"]:focus').count(), 1);
   await root.locator('[data-panel-persona-query]').fill('requester');
   await root.locator('[data-panel-persona-count]').filter({ hasText: 'of 1 personas' }).waitFor();
   await root.locator('[data-act="persona-facet"][data-facet="roles"][data-v="Reviewer"]').click();

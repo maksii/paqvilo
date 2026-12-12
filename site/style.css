@@ -44,7 +44,8 @@ img {
   padding-inline: 44px;
 }
 .nav {
-  height: 106px;
+  min-height: 96px;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -66,6 +67,11 @@ img {
   color: var(--green);
   border-radius: 12px;
   margin-right: 8px;
+}
+.nav nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 .nav nav {
   display: flex;
@@ -351,7 +357,7 @@ h3 {
   color: var(--green);
 }
 .terminal {
-  border: 1px solid #50625a;
+  border: 1px solid #a5b9af;
   border-radius: 10px;
   background: #112321;
   overflow: hidden;
@@ -447,11 +453,11 @@ code {
 }
 @media (max-width: 640px) {
   .nav {
-    height: 84px;
+    min-height: 76px;
   }
   .nav nav {
-    gap: 14px;
-    font-size: 12px;
+    gap: 12px;
+    font-size: 13px;
   }
   .brand {
     font-size: 21px;
@@ -688,7 +694,7 @@ summary:focus-visible {
   background: none;
   border-radius: 0;
   padding: 0;
-  overflow-wrap: normal;
+  overflow-wrap: anywhere;
 }
 .version {
   font-size: 13px;
@@ -759,8 +765,10 @@ summary:focus-visible {
 }
 .table-wrap {
   max-width: 100%;
-  overflow-x: auto;
   margin: 22px 0 0;
+}
+.route-label {
+  display: none;
 }
 .matrix {
   border-collapse: collapse;
@@ -937,6 +945,7 @@ summary:focus-visible {
   font-size: 13.5px;
 }
 .toc summary {
+  padding-block: 10px;
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 1.8px;
@@ -944,6 +953,9 @@ summary:focus-visible {
   color: var(--muted);
   cursor: pointer;
   list-style: none;
+}
+.toc summary:focus-visible {
+  outline-offset: -3px;
 }
 .toc summary::-webkit-details-marker {
   display: none;
@@ -1050,15 +1062,18 @@ kbd {
   white-space: nowrap;
 }
 .cmd {
-  position: relative;
+  display: flex;
+  align-items: flex-start;
   border-radius: 8px;
   background: #112321;
   margin: 12px 0;
 }
 .cmd pre {
+  min-width: 0;
+  flex: 1;
   margin: 0;
   padding: 14px 16px;
-  overflow-x: auto;
+  white-space: pre-wrap;
   font-size: 13.5px;
   line-height: 1.7;
   color: var(--green);
@@ -1067,9 +1082,8 @@ kbd {
   color: #dfe9f3;
 }
 .cmd button {
-  position: absolute;
-  top: 8px;
-  right: 8px;
+  margin: 8px 8px 8px 0;
+  min-height: 36px;
   background: #112321;
   color: var(--green);
   border: 1px solid #50625a;
@@ -1120,6 +1134,7 @@ kbd {
 }
 .tour-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   overflow-x: auto;
   padding: 6px;
@@ -1189,6 +1204,7 @@ kbd {
   color: #fff;
 }
 .tour-stage {
+  container-type: inline-size;
   background: var(--ink);
   padding: 20px;
   margin-top: 12px;
@@ -1201,7 +1217,6 @@ kbd {
 }
 .tour-frame {
   position: relative;
-  min-width: 520px;
   border-radius: 8px;
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
 }
@@ -1215,8 +1230,8 @@ kbd {
   position: absolute;
   left: var(--x);
   top: var(--y);
-  width: var(--w);
-  height: var(--h);
+  width: max(24px, var(--w));
+  height: max(24px, var(--h));
   border: 2px solid transparent;
   border-radius: 6px;
   transition:
@@ -1249,7 +1264,7 @@ kbd {
   inset: 0;
   border-radius: 50%;
   box-shadow: 0 0 0 0 rgba(185, 237, 123, 0.9);
-  animation: spot-pulse 2.6s ease-out infinite;
+  animation: spot-pulse 2s ease-out 2;
 }
 .spot:nth-of-type(2n) span::after {
   animation-delay: 0.5s;
@@ -1286,6 +1301,10 @@ kbd {
   outline: none;
   text-decoration: none;
 }
+.spot:focus-visible {
+  outline: 3px solid #0053a6;
+  outline-offset: 2px;
+}
 .spot:hover span,
 .spot:focus-visible span,
 .spot.is-on span {
@@ -1308,6 +1327,52 @@ kbd {
 .spot.to-down:focus-visible span,
 .spot.to-down.is-on span {
   top: calc(100% + 4px);
+}
+/* On small screenshots the original hit areas overlap. Put the numbers below the image and
+   highlight the corresponding rectangle in the image row. */
+@container (max-width: 650px) {
+  .tour-frame {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(40px, 1fr));
+    gap: 6px;
+    box-shadow: none;
+  }
+  .tour-frame img {
+    grid-column: 1 / -1;
+  }
+  .tour-frame .spot {
+    position: static;
+    display: grid;
+    place-items: center;
+    width: auto;
+    height: 42px;
+    border: 1px solid #a5b9af;
+  }
+  .tour-frame .spot span {
+    position: static;
+    box-shadow: none;
+    transition: none;
+  }
+  .tour-frame .spot span::after {
+    display: none;
+  }
+  .tour-frame .spot:focus-visible {
+    outline: 2px solid var(--green);
+  }
+  .tour-frame .spot:is(:hover, :focus-visible, .is-on)::before {
+    content: '';
+    position: absolute;
+    grid-area: 1 / 1 / 2 / -1;
+    left: var(--x);
+    top: var(--y);
+    width: var(--w);
+    height: var(--h);
+    outline: 2px solid var(--ink);
+    box-shadow: 0 0 0 4px var(--green);
+    background: rgb(185 237 123 / 28%);
+    pointer-events: none;
+    border-radius: 3px;
+  }
 }
 .tour-caption {
   margin: 0;
@@ -1379,12 +1444,25 @@ kbd {
     sans-serif;
   text-align: center;
 }
-.tour-legend > li:target,
+.tour:not(.is-tabbed) .tour-legend > li:target,
 .tour-legend > li.is-on {
   background: #e4f3cf;
 }
 .tour.is-tabbed .tour-legend > li {
   cursor: pointer;
+}
+@media (forced-colors: active) {
+  .tour-tabs button[aria-selected='true'],
+  .spot.is-on,
+  .tour-legend > li.is-on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .spot:focus-visible,
+  .tour-tabs button:focus-visible {
+    outline: 3px solid CanvasText;
+    outline-offset: 1px;
+  }
 }
 @media (max-width: 700px) {
   .tour-legend {
@@ -1427,13 +1505,40 @@ kbd {
     grid-template-columns: 1fr;
     gap: 0;
   }
+  html:has(.guide-layout) {
+    scroll-padding-top: 64px;
+  }
   .toc {
     position: static;
     max-height: none;
-    padding-block: 20px 0;
+    padding: 4px;
+  }
+  .toc.is-enhanced {
+    position: sticky;
+    z-index: 2;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+    max-height: 70vh;
+    max-height: 70dvh;
+    scroll-padding-top: 54px;
+  }
+  .toc.is-enhanced summary {
+    position: sticky;
+    top: 0;
+    background: var(--paper);
+  }
+  .toc summary {
+    min-height: 44px;
+    padding-inline: 6px;
+  }
+  .toc a {
+    padding-block: 8px;
   }
   .toc summary::after {
     content: ' ▾';
+  }
+  .toc details[open] summary::after {
+    content: ' ▴';
   }
   .toc details > div {
     display: grid;
@@ -1456,6 +1561,7 @@ kbd {
     padding-top: 30px;
   }
   /* The matrix becomes one card per scenario. */
+  .choose thead,
   .matrix thead {
     position: absolute;
     width: 1px;
@@ -1477,6 +1583,15 @@ kbd {
   .matrix tbody th {
     font-size: 16px;
   }
+  .matrix td:last-child,
+  .matrix .mode {
+    white-space: normal;
+  }
+  .route-label {
+    display: block;
+    margin-top: 6px;
+    font-weight: 700;
+  }
   .cap-body,
   .split,
   .limits ul {
@@ -1491,9 +1606,6 @@ kbd {
   .cmd pre {
     font-size: 12.5px;
   }
-  .choose thead {
-    display: none;
-  }
   .choose tr {
     display: block;
     padding: 10px 0;
@@ -1504,6 +1616,33 @@ kbd {
     display: block;
     border: 0;
     padding: 2px 0;
+  }
+}
+@media (max-width: 500px) {
+  .nav {
+    padding-top: 14px;
+    gap: 2px;
+  }
+  .nav nav {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .hero {
+    padding-block: 36px 48px;
+  }
+  .cmd {
+    flex-direction: column;
+  }
+  .cmd pre {
+    width: 100%;
+  }
+  .cmd button {
+    margin: 0 12px 12px;
+    align-self: flex-end;
+  }
+  .tour-tabs button {
+    padding: 12px 10px;
   }
 }
 @media (max-width: 420px) {

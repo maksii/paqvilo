@@ -8,13 +8,18 @@ not valid YAML is refused by position, without its content, for example
 
 ## Select a catalogue
 
-Commands use `--config <file>`, else `paqvilo.config.yml` in the working directory. Without either, a command refuses
-with `No catalogue: <folder>/paqvilo.config.yml does not exist. Run in the folder that holds paqvilo.config.yml, or pass
---config <catalogue>.`, and a `--config` file that does not exist with `--config file not found: <file>. Pass an
-existing file.` (only `mirage status` and `stop` still select the runtimes recorded for a removed catalogue). A
-`--source <export>` or Mirage `--project <file>` run without `--site` needs no catalogue: it takes the site defaults
-of the toolkit's bundled example (whose live URL is an inert placeholder) and keeps `.env`, personal settings and
-`.paqvilo/` state in the working directory. `paqvilo setup` has no bundled fallback.
+Catalogue commands use `--config <file>` or look for `paqvilo.config.yml` in the working directory.
+If the file is missing, run `paqvilo setup --open` to create it or pass the path to an existing catalogue.
+
+- In an interactive terminal, `lense dev`, `mirage dev` and `mirage start` open [setup](setup.md) when the
+  catalogue is missing and you haven't supplied `--project` or `--json`. Save, press **Ctrl+C** and rerun the command.
+  `mirage start --json` reports `CONFIG_NOT_FOUND`. The interactive `dev` commands reject `--json` for startup.
+- Without a catalogue or an explicit `--config`, you can pass `--source <export>` or Mirage `--project <file>`
+  without `--site`. The toolkit uses its bundled example's site defaults and keeps `.env`, personal settings and
+  `.paqvilo/` state in the working directory. Setup always edits your own project.
+- `mirage status` and `mirage stop` can still find runtimes recorded for a removed catalogue.
+
+For example, this catalogue defines a portal, two live environments and a local Mirage preview.
 
 ```yaml
 sourceRoot: ./sources

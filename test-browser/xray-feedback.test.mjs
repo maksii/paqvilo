@@ -443,9 +443,19 @@ test('crowded native pages keep picked native fields and unknown elements ahead 
   // A table's permission rules page inside its API context.
   // A paged list says which rows it shows, as a range of the whole.
   assert.match(await context.innerText(), /1–8 of 1000/);
+  assert.equal(await context.getByText('Invented rule 0', { exact: true }).count(), 1, 'one ruleset per visible table');
+  assert.equal(await context.getByRole('button', { name: 'Next permissions for x_first' }).count(), 1);
+  assert.equal(await context.getByRole('button', { name: 'Next Web API calls' }).count(), 1);
   await context.locator('button[data-context="api-permissions:x_first"]', { hasText: 'Next' }).first().click();
   assert.match(await context.innerText(), /Invented rule 8\b/);
   assert.doesNotMatch(await context.innerText(), /Invented rule 0\b/);
+  await context.getByRole('button', { name: 'Next Web API calls' }).click();
+  assert.match(await context.innerText(), /9–16 of 300/);
+  assert.equal(
+    await context.getByText('Invented rule 8', { exact: true }).count(),
+    1,
+    'permission paging survives navigation within the same table',
+  );
   // An unknown element keeps the explicit disclosure choice and claims no owner.
   for (const selector of ['invented-widget#unknown120', '#x_field11']) {
     await pick(selector);

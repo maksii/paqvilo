@@ -24,8 +24,10 @@ only to rebuild its C# plug-ins, and PAC only to deploy or export a site.
 ## Does saving a file deploy it or change Dataverse?
 
 No. Saving changes a local file, which Lense previews in its browser and Mirage renders locally. Lense's portal actions
-still use live Dataverse, so submitting or deleting a record affects that environment. Mirage actions use local state
-unless you explicitly configure a live provider or pass `--allow-live-writes`.
+still use live Dataverse, so submitting or deleting a record affects that environment. Mirage reads and writes local
+data by default. A live provider can route reads to a connected environment. Live creates, updates and deletes also
+require both `--allow-live-writes` at startup and the live writes switch under **Runtime > Live connection** in
+[`/_sim/`](../mirage/docs/sim-administration.md).
 
 ## Why does my own Mirage portal start empty?
 

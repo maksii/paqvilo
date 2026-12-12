@@ -9,10 +9,13 @@
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage.mjs';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { measureView } from './readability.mjs';
+import { workspaceSettled } from './shared-browser.mjs';
 import { endedTree, REJECTED, runTraceScenario, STRANGER } from '../test/support/trace-scenario.mjs';
 
 const SHOTS = process.env.PAQVILO_ACTIVITY_SCREENSHOTS;
@@ -46,8 +49,16 @@ after(async () => {
 /** A new page at `viewport` in `colorScheme`; page errors are collected. */
 async function pageOf(t, { width = 1440, height = 1000, colorScheme = 'light' } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme });
-  ownedFixture(t).add(() => context.close());
+  let stopCoverage;
+  ownedFixture(t).add(async () => {
+    try {
+      await stopCoverage?.();
+    } finally {
+      await context.close();
+    }
+  });
   const page = await context.newPage();
+  stopCoverage = await captureBrowserUiCoverage(page, new URL(run.sim.adminUrl).origin);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   return { page, errors };
@@ -359,9 +370,7 @@ test('tracing off lists the request audit with a banner; Live shows a new activi
   await settings('off');
   t.after(() => settings('full'));
   await page.goto(`${sim.url}/_sim/#activity`);
-  await page
-    .getByText('Tracing is off: showing the request audit only; turn it on in ⚙ Settings to see steps.')
-    .waitFor();
+  await page.getByText('Tracing is off. To see steps, turn it on in Tools › Tracing settings.').waitFor();
   assert.ok((await page.locator('table[data-table="activity-list"] tbody tr').count()) > 0, 'never a blank page');
   await settings('full');
   // A new page load reads the settings again (the view keeps them while it is open).
@@ -413,6 +422,16 @@ test('1,000 retained activities render one page of rows and stay responsive to t
   await page.locator('.ui-table-count', { hasText: 'Page 2 of' }).waitFor();
   await page.locator('#activity-tabs-tab-stats').click();
   await page.locator('#activity-slowest-title').waitFor();
+  await page.getByRole('tab', { name: 'Log stream' }).click();
+  const firstLine = page.locator('[data-log-sequence]').first();
+  await firstLine.waitFor();
+  const newest = Number(await firstLine.getAttribute('data-log-sequence'));
+  await page.getByRole('button', { name: 'Older log window' }).click();
+  await page.getByRole('button', { name: 'Newer log window' }).waitFor();
+  assert.ok(Number(await firstLine.getAttribute('data-log-sequence')) <= newest - 500);
+  await page.getByRole('button', { name: 'Newer log window' }).click();
+  await page.getByText(/^Latest window ·/).waitFor();
+  assert.equal(Number(await firstLine.getAttribute('data-log-sequence')), newest, 'return to the newest log window');
   if (SHOTS)
     console.log(`long tasks over 1,000 activities: ${JSON.stringify(await page.evaluate(() => globalThis.longTasks))}`);
   assert.deepEqual(errors, []);
@@ -423,11 +442,13 @@ test('at phone width nothing scrolls sideways and step names wrap; dark and ligh
   const { page, errors } = await pageOf(t, { width: 390, height: 844 });
   await page.goto(`${sim.url}/_sim/#activity`);
   await page.locator('table[data-table="activity-list"]').waitFor();
+  await workspaceSettled(page);
   assert.equal(await sideways(page), 0);
   await page.locator('table[data-table="activity-list"]').scrollIntoViewIfNeeded();
   await shot(page, 'activity-390-light-list');
   await page.goto(`${sim.url}/_sim/#activity/${reject.traceId}`);
   await page.locator('#activity-why').waitFor();
+  await workspaceSettled(page);
   await page.locator('#activity-why').scrollIntoViewIfNeeded();
   assert.equal(await sideways(page), 0);
   const waterfallNames = page.locator('.ui-waterfall-name');
@@ -438,9 +459,23 @@ test('at phone width nothing scrolls sideways and step names wrap; dark and ligh
   assert.deepEqual(cut, []);
   await shot(page, 'activity-390-light-why');
   // Pages & render: two columns with the actions stacked, inside the frame.
+  // The table is visible while recent activity is still loading. Measure again after its rows are replaced.
+  const reached = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  ownedFixture(t).add(() => release.resolve());
+  await page.route('**/api/trace?kind=render*', async (route) => {
+    reached.resolve();
+    await release.promise;
+    await route.continue();
+  });
   await page.goto(`${sim.url}/_sim/#activity?tab=pages`);
   const pages = page.locator('table[data-table="activity-pages"]');
+  await reached.promise;
   await pages.waitFor();
+  assert.equal(await page.locator('#content').getAttribute('aria-busy'), 'true');
+  assert.equal(await sideways(page), 0);
+  release.resolve();
+  await workspaceSettled(page);
   await pages.scrollIntoViewIfNeeded();
   assert.equal(await sideways(page), 0);
   assert.equal(
@@ -535,6 +570,7 @@ test('a denied request shows its code and portal code, audit filters narrow, and
   assert.equal(await page.evaluate(() => window.__pwned), undefined);
   // Export filtered downloads the bundle of the current filters.
   await page.goto(`${sim.url}/_sim/#activity?result=error`);
+  await page.locator('#activity-tools-trigger').click();
   await page.locator('#activity-export').waitFor();
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#activity-export').click()]);
   assert.equal(download.suggestedFilename(), 'simulator-activity-bundle.ndjson');
@@ -566,6 +602,7 @@ test('the Log stream filters by type, follows Live and opens a line’s activity
   await page.locator('#activity-log-type').selectOption('request');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => location.hash.includes('type=request'));
+  await page.locator('.ui-log-row').first().waitFor();
   const types = await page.locator('.ui-log-row .ui-badge').allInnerTexts();
   assert.ok(types.length > 0 && types.every((type) => type === 'request'), types.join());
   // The newest line: lines are newest first, so a line that arrives Live becomes the first one.
@@ -809,5 +846,169 @@ test('at phone width a log line takes the row and its action sits under it', asy
   assert.ok(select.text <= select.room, `the tab names need ${select.text} px of ${select.room}`);
   assert.equal(await sideways(page), 0);
   await shot(page, 'activity-390-log-rows');
+  assert.deepEqual(errors, []);
+});
+
+test('at 320 px comparison, sort, format selection and downloads are reachable', async (t) => {
+  const { sim } = run;
+  const { page, errors } = await pageOf(t, { width: 320, height: 800 });
+  await page.goto(`${sim.url}/_sim/#activity`);
+  const selectors = page.getByRole('checkbox', { name: /^Compare activity/ });
+  await selectors.first().waitFor();
+  assert.equal(await sideways(page), 0);
+  await selectors.nth(0).check();
+  await selectors.nth(1).check();
+  await page.getByRole('button', { name: 'Compare selected (2/2)' }).click();
+  await page.getByText('Compare activities', { exact: true }).waitFor();
+
+  const tools = page.locator('#activity-tools-trigger');
+  await tools.press('Enter');
+  const format = page.getByLabel('Export format');
+  await format.selectOption('json');
+  await page.getByLabel('Sort activities').selectOption('duration:desc');
+  await page.waitForFunction(() => location.hash.includes('sort=duration'));
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download export' }).click();
+  assert.equal((await download).suggestedFilename(), 'simulator-traces.json');
+  await page.getByRole('link', { name: 'Download export' }).press('Escape');
+  await format.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'activity-tools-trigger');
+  assert.equal(await sideways(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('the detailed Activity tables fit a 320 px phone without horizontal scrolling', async (t) => {
+  const { sim, member, orderId } = run;
+  const response = await fetch(`${sim.url}/order/?id=${orderId}`, { headers: { cookie: member } });
+  assert.equal(response.status, 200);
+  await response.text();
+  const traceId = response.headers.get('x-trace-id');
+  await endedTree(sim.trace, traceId);
+  const { page, errors } = await pageOf(t, { width: 320, height: 800 });
+  for (const [hash, table] of [
+    ['#activity?tab=stats', 'activity-breakdown'],
+    [`#activity/${traceId}?detail=request`, 'activity-reads'],
+    [`#activity/${traceId}?detail=rendered`, 'activity-rendered'],
+  ]) {
+    await page.goto(`${sim.url}/_sim/${hash}`);
+    const view = page.locator(`[data-table="${table}"]`);
+    await view.waitFor();
+    assert.ok(
+      (await view.evaluate((node) => node.scrollWidth - node.closest('.ui-table-wrap').clientWidth)) <= 1,
+      `${table} fits its frame`,
+    );
+    assert.equal(await sideways(page), 0);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('an invalid log type has its own recovery and does not block Activities', async (t) => {
+  const { sim } = run;
+  const { page, errors } = await pageOf(t);
+  let findingsReads = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/__sim/api/diagnostics') findingsReads++;
+  });
+  await page.goto(`${sim.url}/_sim/#activity?tab=log&type=unknown-type`);
+  const remove = page.getByRole('button', { name: 'Remove the Log type filter' });
+  await remove.waitFor();
+  await page.getByRole('tab', { name: 'Activities' }).click();
+  await page.locator('[data-activity-row]').first().waitFor();
+  assert.equal(await remove.count(), 0);
+  assert.equal(findingsReads, 0, 'unopened Findings requires no diagnostics payload');
+  await page.getByRole('tab', { name: 'Log stream' }).click();
+  await remove.click();
+  await page.locator('.ui-log-row').first().waitFor();
+  assert.equal(new URLSearchParams(await page.evaluate(() => location.hash.split('?')[1])).get('type'), null);
+  assert.deepEqual(errors, []);
+});
+
+test('switching tabs abandons an unanswered log read and does not hold up Activities', async (t) => {
+  const { sim } = run;
+  const { page, errors } = await pageOf(t);
+  await page.goto(`${sim.url}/_sim/#activity`);
+  await page.locator('[data-activity-row]').first().waitFor();
+  const { promise: gate, resolve: release } = Promise.withResolvers();
+  const { promise: reached, resolve: entered } = Promise.withResolvers();
+  await page.route('**/__sim/api/logs?*', async (route) => {
+    entered();
+    await gate;
+    await route.abort().catch(() => {});
+  });
+  try {
+    await page.getByRole('tab', { name: 'Log stream' }).click();
+    await reached;
+    await page.getByRole('tab', { name: 'Activities' }).click();
+    await page.locator('[data-activity-row]').first().waitFor({ timeout: 5_000 });
+    assert.equal(await page.getByText('Loading log lines…').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+  }
+});
+
+test('tracing settings switch Activities to the request audit and export its time and outcome filters', async (t) => {
+  const { sim, member, stranger, orderId } = run;
+  const { page, errors } = await pageOf(t);
+  const settingsUrl = `${sim.url}/_sim/api/trace/settings`;
+  const settings = async () => {
+    const response = await fetch(settingsUrl);
+    assert.equal(response.status, 200);
+    return (await response.json()).settings;
+  };
+  const saved = await settings();
+  t.after(async () => {
+    const response = await fetch(settingsUrl, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': sim.csrf },
+      body: JSON.stringify(saved),
+    });
+    assert.equal(response.status, 200, await response.text());
+  });
+
+  await page.goto(`${sim.url}/_sim/#activity`);
+  const tools = page.locator('#activity-tools-trigger');
+  await tools.click();
+  await page.getByRole('button', { name: 'Tracing settings', exact: true }).click();
+  await page.getByRole('radio', { name: 'Off', exact: true }).check();
+  await page.getByRole('button', { name: 'Save tracing settings' }).click();
+  await page.getByText('Tracing is off. To see steps, turn it on in Tools › Tracing settings.').waitFor();
+  assert.equal((await settings()).level, 'off');
+
+  const denied = await fetch(`${sim.url}/_api/x_orders(${orderId})`, { headers: { cookie: stranger } });
+  const failed = await fetch(`${sim.url}/_api/x_orders`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: member, __requestverificationtoken: sim.csrf },
+    body: JSON.stringify({ x_name: `Order ${REJECTED}` }),
+  });
+  await Promise.all([denied.text(), failed.text()]);
+  assert.deepEqual([denied.status, failed.status], [403, 400]);
+
+  await page.getByRole('button', { name: 'Errors and denied only' }).click();
+  const filters = page.locator('[data-filter-toggle="activity-filter-drawer"]');
+  await filters.click();
+  const auditList = page.locator('[data-table="activity-list"]');
+  const range = page.getByLabel('Time', { exact: true });
+  await range.selectOption('1h');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => location.hash.includes('range=1h'));
+  await auditList.getByText('HTTP 403', { exact: true }).first().waitFor();
+  await auditList.getByText('HTTP 400', { exact: true }).first().waitFor();
+
+  await tools.click();
+  const link = page.getByRole('link', { name: 'Download request audit (JSON)' });
+  const url = new URL(await link.getAttribute('href'), sim.url);
+  assert.equal(url.searchParams.get('outcome'), 'error,denied');
+  const from = Date.parse(url.searchParams.get('from'));
+  assert.ok(Number.isFinite(from), 'the time window is included in the export');
+  const exported = page.waitForEvent('download');
+  await link.click();
+  const download = await exported;
+  assert.equal(download.suggestedFilename(), 'simulator-audit.json');
+  const { items } = JSON.parse(await readFile(await download.path(), 'utf8'));
+  const exportedIds = new Set(items.map((entry) => entry.id));
+  assert.ok(exportedIds.has(denied.headers.get('x-sim-trace-id')));
+  assert.ok(exportedIds.has(failed.headers.get('x-sim-trace-id')));
+  assert.ok(items.every((entry) => Date.parse(entry.startedAt) >= from && ['error', 'denied'].includes(entry.outcome)));
   assert.deepEqual(errors, []);
 });

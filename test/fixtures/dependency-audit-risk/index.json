@@ -38,6 +38,15 @@
       "rawAuditSha256": "6d31e957dc14f2847573c528dd4fdfd3b80883e8f4d401404880b25afa9bf1b6",
       "status": 0
     },
+    "examples/implicit-grant/functions": {
+      "file": "examples__implicit-grant__functions.json",
+      "source": "Raw npm 12.2.2 audit JSON captured against the original locked sample, with no changed inputs.",
+      "capturedAt": "2026-12-11T10:43:58.057+00:00",
+      "manifestSha256": "0cead9c4e2b8bb9dbd95d236af5beef818768c4f917a402e8ef5ce57d0a31333",
+      "lockSha256": "012059a4d5722e96b6294ccf29aed3b8086dc46417b6a4e868a9dee66328024f",
+      "rawAuditSha256": "08886336e9ac4c3334d9e199091490029d90496fed849454723ebd7dbc3ceb6d",
+      "status": 0
+    },
     "mirage/test-sdk/tds": {
       "file": "mirage__test-sdk__tds.json",
       "rawAuditSha256": "64d3ed05717c631b2a25fbab02a145173311903394657d10a4a5277b0fc4f5ee",
