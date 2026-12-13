@@ -1021,7 +1021,8 @@
         modal.setAttribute('aria-hidden', 'true');
         const frame = modal.querySelector('iframe');
         if (frame) frame.setAttribute('src', '');
-        if (focusTarget?.isConnected) focusTarget.focus();
+        // A fading form can finish closing after focus has moved into the next dialog's iframe.
+        if (focusTarget?.isConnected && !document.activeElement?.closest('.modal.in, .modal.show')) focusTarget.focus();
       };
       if ($) $(modal).off('hidden.bs.modal.entitygrid').on('hidden.bs.modal.entitygrid', reset);
       else modal.addEventListener('hidden.bs.modal', reset);
