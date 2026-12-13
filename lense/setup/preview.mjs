@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
+import { portalSourceDir } from '../portal-model.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -279,7 +280,7 @@ export async function freePort(preferred = 8787) {
   return (await attempt(preferred)) ?? attempt(0);
 }
 
-const samePath = (a, b) => Boolean(a && b) && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const samePath = (a, b) => Boolean(a && b) && path.relative(a, b) === '';
 // What each live preview process answered when it was last seen ready: by state folder, then by process and address.
 // A status read asks every live preview whether it answers, within a short limit. "Starting" is the phase before the
 // first answer: a process that has answered and is still alive is running, also while one later read gets no answer
@@ -287,17 +288,51 @@ const samePath = (a, b) => Boolean(a && b) && path.resolve(a).toLowerCase() === 
 // entries of the processes it found alive, no others.
 const seenReady = new Map();
 
+function matchesCheckout(choice, session) {
+  if (!choice) return !session.sourceSelection;
+  if (choice.sourceDir && !samePath(portalSourceDir(choice.sourceDir), session.sourceDir)) return false;
+  for (const key of ['portal', 'solutions', 'plugins']) {
+    const expected = choice.sourceSelection?.[key];
+    const actual = session.sourceSelection?.[key];
+    if (expected?.root !== actual?.root || expected?.branch !== actual?.branch) return false;
+  }
+  if (!choice.solutions?.length || !session.solutionRoots) return true;
+  return (
+    choice.solutions.length === session.solutionRoots.length &&
+    choice.solutions.every((root, index) => samePath(root, session.solutionRoots[index]))
+  );
+}
+
+// A saved choice can change while both previews are running. Never let scan
+// order select a different profile or an ambiguous process for the live views.
+function matchProfiles(sessions, sites, live) {
+  for (const site of sites) {
+    const siblings = sessions.filter((item) => item.site === site.id);
+    if (!site.choice && !siblings.some((item) => item.sourceProfile)) continue;
+    const { current = 'default', environment } = site.choice ?? {};
+    const matches = siblings.filter((item) => {
+      if (!item.owned || item.profileMismatch) return false;
+      if (live) return URL.parse(item.url)?.origin === live;
+      return (item.sourceProfile ?? 'default') === current && (!environment || !item.env || environment === item.env);
+    });
+    for (const item of siblings) item.profileMismatch = matches.length !== 1 || matches[0] !== item;
+  }
+  return sessions;
+}
+
 /** A running profile can outlive its original checkout. Match its recorded site before falling back to folders. */
-export async function previewSessions({ kind, file, sites = [] }) {
+export async function previewSessions({ kind, file, sites = [], live }) {
   const { mirageStatus, miragePaths } = await import('../commands/mirage.mjs');
   const paths = miragePaths(null, kind === 'project' ? { project: file } : { config: file });
-  const sessions = (await mirageStatus(paths)).filter((session) => session.processAlive && session.url);
+  const sessions = (await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file })).filter(
+    (session) => session.processAlive && session.url && (kind !== 'project' || samePath(session.project, file)),
+  );
   const before = seenReady.get(paths.discoveryRoot) ?? new Map();
   const now = new Map();
   seenReady.set(paths.discoveryRoot, now);
-  return sessions.map((session) => {
+  const previews = sessions.map((session) => {
     const site =
-      (session.sourceSelection && sites.find((item) => item.id === session.site)) ??
+      (session.env && sites.find((item) => item.id === session.site)) ??
       sites.find((item) => samePath(item.sourceDir, session.sourceDir)) ??
       sites.find((item) => session.stateFile && path.basename(path.dirname(session.stateFile)) === item.id);
     const key = `${session.pid} ${session.url}`;
@@ -314,7 +349,8 @@ export async function previewSessions({ kind, file, sites = [] }) {
     if (answered) now.set(key, answered);
     return {
       site: site?.id ?? null,
-      ...(session.sourceSelection ? { sourceProfile: session.sourceSelection.name, env: session.env } : {}),
+      ...(!live && site?.choice && !matchesCheckout(site.choice, session) ? { profileMismatch: true } : {}),
+      ...(session.env ? { sourceProfile: session.sourceSelection?.name ?? 'default', env: session.env } : {}),
       url: session.url,
       adminUrl: session.adminUrl ?? null,
       ready: Boolean(answered),
@@ -326,6 +362,7 @@ export async function previewSessions({ kind, file, sites = [] }) {
       kind: answered?.kind ?? null,
     };
   });
+  return matchProfiles(previews, sites, live);
 }
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);
@@ -363,7 +400,7 @@ export async function previewOperation(file) {
  * Starts, stops or restarts the local preview of `site` in a detached runner, so a restart outlives the preview that
  * serves this page. One operation at a time.
  */
-export async function runPreviewOperation({ kind, file, site = null, action }) {
+export async function runPreviewOperation({ kind, file, site = null, action, selection = null }) {
   if (!ACTIONS.has(action)) throw Object.assign(new Error('Choose start, stop or restart.'), { status: 400 });
   const current = await previewOperation(file);
   if (current?.state === 'running')
@@ -375,7 +412,15 @@ export async function runPreviewOperation({ kind, file, site = null, action }) {
   const runner = fileURLToPath(new URL('./preview-runner.mjs', import.meta.url));
   const child = spawn(
     process.execPath,
-    [runner, target, action, kind === 'project' ? '--project' : '--config', file, site ?? ''],
+    [
+      runner,
+      target,
+      action,
+      kind === 'project' ? '--project' : '--config',
+      file,
+      site ?? '',
+      JSON.stringify(selection),
+    ],
     { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: true },
   );
   const record = {

@@ -834,6 +834,37 @@ test('Quick setup keeps a draft through preview start, rejection, a live poll an
   assert.equal(await page.locator('#quick-data [value=local-state]').isChecked(), true, 'Cancel discarded the draft');
 });
 
+test('a preview poll during a Stop press cannot retarget the click to a different profile', async (t) => {
+  const work = await temporary(t);
+  await prepareProject(work, { name: 'press-stop', sites: ['example'], noPack: true });
+  const server = await startSetupServer({ directory: work, processEnv: {} });
+  t.resources.push(() => server.close());
+  const page = await newPage(t, server.url);
+  const polls = await holdPreviewPolls(t, page);
+  await page.route('**/_setup/api/preview', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 409, json: { error: { message: 'The selected preview changed.' } } })
+      : route.fallback(),
+  );
+  await page.goto(server.url);
+  await opened(page);
+  const running = (pid, sourceProfile) => (data) => {
+    const answer = livePreview(data);
+    Object.assign(answer.sessions[0], { pid, sourceProfile, owned: true, profileMismatch: false });
+    return answer;
+  };
+  await polls.handled(running(101, 'default'));
+  const stop = page.locator('#quick [data-preview=stop]');
+  await stop.waitFor();
+  await pointerDownOn(page, stop);
+  await polls.handled(running(102, 'release'));
+  const submitted = page.waitForRequest(
+    (request) => request.url().endsWith('/_setup/api/preview') && request.method() === 'POST',
+  );
+  await page.mouse.up();
+  assert.deepEqual((await submitted).postDataJSON(), { site: 'example', action: 'stop', pid: 101 });
+});
+
 test('a preview start answer arriving during a press leaves the pressed control in place', async (t) => {
   const work = await temporary(t);
   await prepareProject(work, { name: 'press-start', sites: ['example'], noPack: true });

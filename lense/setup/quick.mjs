@@ -623,8 +623,10 @@ function renderStartedPreview({ state, esc, target, session, restartHint, preset
   const restartCommandHint = state.runtime?.restartCommand
     ? ` and start it again with <code>${esc(state.runtime.restartCommand)}</code>`
     : '';
+  // A poll can complete while a button is pressed. Keep the process the user saw.
+  const owner = session.profileMismatch === false ? ` data-preview-pid="${esc(session.pid)}"` : '';
   const controls = session.owned
-    ? `<div class="toolbar"><button type="button" class="button${restartClass}" data-preview="restart">Restart</button><button type="button" class="button quiet" data-preview="stop">Stop</button></div>`
+    ? `<div class="toolbar"><button type="button" class="button${restartClass}" data-preview="restart"${owner}>Restart</button><button type="button" class="button quiet" data-preview="stop"${owner}>Stop</button></div>`
     : `<p class="muted small">This preview was started from a terminal: stop it there (Ctrl+C)${restartCommandHint}.</p>`;
   let readyText = 'Your preview is starting…';
   if (session.ready) readyText = `Your preview is running on this computer at <code>${esc(session.url)}</code>.`;

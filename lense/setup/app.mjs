@@ -77,7 +77,10 @@ let quick = null,
 const quickTarget = () => (state ? quickUi.targetOf(state, quickSite ?? state.settings?.defaultSite) : null);
 const quickSession = () => {
   const target = quickTarget();
-  return (preview?.sessions ?? []).find((item) => (target?.project ? true : item.site === target?.id)) ?? null;
+  return (
+    (preview?.sessions ?? []).find((item) => !item.profileMismatch && (target?.project || item.site === target?.id)) ??
+    null
+  );
 };
 const extraAttributes = (extra, hint) => {
   let attributes = '';
@@ -149,7 +152,11 @@ const liveBase = () => {
   return null;
 };
 const liveQuery = (query = new URLSearchParams()) => {
-  if (!liveRuntime() && !state?.runtime?.liveProxy && quickSession()?.site) query.set('site', quickSession().site);
+  if (!liveRuntime() && !state?.runtime?.liveProxy && quickSession()?.site) {
+    const session = quickSession();
+    query.set('site', session.site);
+    if (session.sourceProfile) query.set('pid', session.pid);
+  }
   return query.size ? `?${query}` : '';
 };
 // A data module registered by its path alone uses the id it declares; "id | path" names the id it must declare.
@@ -598,6 +605,14 @@ async function save(payload, form) {
     });
     form?.classList.remove('is-changed');
     savedAt = Date.now();
+    if (edit.sourceChoice && !state.runtime) {
+      previewActionVersion++;
+      preview = { ...preview, sessions: [] };
+      resetRuntimeReadings();
+      await pollPreview(true);
+      liveChanged();
+      await loadRuntimeInfo();
+    }
     if (!state.runtime && quickSession()?.ready) restartHint = true;
     await released();
     renderPreservingContext();
@@ -1618,8 +1633,12 @@ function handlePreviewTransition(before, now) {
   dashboard = null;
   return 'load-runtime';
 }
+function previewIdentity() {
+  const session = quickSession();
+  return session?.ready && session.sourceProfile ? session.pid : Boolean(session?.ready);
+}
 function shouldRefreshRuntimeInfo() {
-  return view === 'all' && !state.runtime && !pending && Boolean(quickSession()?.ready) !== lastLive;
+  return view === 'all' && !state.runtime && !pending && previewIdentity() !== lastLive;
 }
 function handlePreviewReadFailure() {
   if (preview?.operation?.state !== 'running') {
@@ -1644,7 +1663,7 @@ function renderPreviewStatusChange() {
 async function pollPreview(silent = false) {
   if (previewPolling || previewWrite || !state || document.visibilityState !== 'visible') return;
   previewPolling = true;
-  const wasReady = Boolean(quickSession()?.ready);
+  const previous = previewIdentity();
   const before = preview?.operation?.state;
   const version = previewActionVersion;
   try {
@@ -1656,6 +1675,7 @@ async function pollPreview(silent = false) {
     const data = await response.json();
     if (version !== previewActionVersion) return;
     preview = data;
+    if (!state.runtime && typeof previous === 'number' && previous !== previewIdentity()) resetRuntimeReadings();
     previewError = '';
   } catch {
     // While the preview that serves this page restarts, nothing answers: keep the last state and try again.
@@ -1677,12 +1697,12 @@ async function pollPreview(silent = false) {
     renderPreviewStatusChange();
   }
   // The dashboard has its own timer. A newly detected preview needs an immediate first reading.
-  if (!silent && (transition || wasReady !== Boolean(quickSession()?.ready))) void pollDashboard();
+  if (!silent && (transition || previous !== previewIdentity())) void pollDashboard();
 }
 // All settings reads the found preview as Quick setup does; it repaints when the preview starts or stops.
 let lastLive = null;
 const liveChanged = () => {
-  const now = Boolean(quickSession()?.ready);
+  const now = previewIdentity();
   const changed = now !== lastLive;
   lastLive = now;
   if (changed && !now) {
@@ -1782,7 +1802,7 @@ function syncShell() {
   if (!state || state.runtime) return;
   const session = quickSession()?.ready
       ? quickSession()
-      : ((preview?.sessions ?? []).find((item) => item.ready) ?? null),
+      : ((preview?.sessions ?? []).find((item) => item.ready && !item.profileMismatch) ?? null),
     link = (key) => (session?.links?.[key] ? new URL(session.links[key], session.url).href : null);
   const target = session && session !== quickSession() ? quickUi.targetOf(state, session.site) : quickTarget();
   const admin = session ? (link('administration') ?? new URL('/_sim/', session.url).href) : null,
@@ -1832,7 +1852,7 @@ function previewStep(action) {
   if (action === 'stop' || action === 'restart') return 'stop';
   return 'start';
 }
-async function previewAction(action) {
+async function previewAction(action, pid) {
   const target = quickTarget();
   if (!target || previewWrite || preview?.operation?.state === 'running') return;
   if (
@@ -1863,7 +1883,11 @@ async function previewAction(action) {
     const data = await request('/_setup/api/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Paqvilo-Setup-CSRF': state.csrf },
-      body: JSON.stringify({ action, site: target?.project ? null : target?.id }),
+      body: JSON.stringify({
+        action,
+        site: target?.project ? null : target?.id,
+        pid: pid ? Number(pid) : undefined,
+      }),
     });
     preview = { ...preview, operation: data.operation };
     previewError = '';
@@ -2451,7 +2475,9 @@ function profileForm(site, row) {
 
 function sourcePicker(site, runtime, sessions = []) {
   if (!site.sourceChoices) return '';
-  const running = runtime?.site === site.id ? runtime : sessions.find((item) => item.site === site.id);
+  const running =
+    runtime?.site === site.id ? runtime : sessions.find((item) => item.site === site.id && !item.profileMismatch);
+  const others = sessions.filter((item) => item.site === site.id && item.profileMismatch && item.sourceProfile);
   const atLaunch = running?.sourceProfile
     ? `<p>Running preview · ${esc(running.env || site.id)} · ${esc(profileLabel(running.sourceProfile))}</p>`
     : '';
@@ -2466,6 +2492,7 @@ function sourcePicker(site, runtime, sessions = []) {
   return `<details class="disclosure" data-section-key="sources-${esc(site.id)}" open><summary>Source profiles</summary>
     <p>Saved on this computer for the next launch. Restart a running preview to apply changes. Git branches and files stay in place.</p>
     ${atLaunch}
+    ${others.map((item) => `<p>Another preview is running · ${esc(item.env ?? site.id)} · ${esc(profileLabel(item.sourceProfile))}. Select its environment and profile to manage it, or use its original stop command.</p>`).join('')}
     <p class="muted small">Start &amp; check selects <code>--site ${esc(site.id)}</code>. Without <code>--site</code>, terminal launches can also use PAQVILO_ENV and PAQVILO_SOURCE.</p>
     ${reminder ? `<p>The running command uses ${reminder}. Command options take priority over saved choices. Omit them on restart to use only your settings.</p>` : ''}
     ${site.sourceChoices.rows.map((row) => profileForm(site, row)).join('')}
@@ -3464,7 +3491,7 @@ function handlePickAndProfileClick(target) {
   }
   const previewButton = target.closest('[data-preview]');
   if (previewButton) {
-    void previewAction(previewButton.dataset.preview);
+    void previewAction(previewButton.dataset.preview, previewButton.dataset.previewPid);
     return true;
   }
   return false;

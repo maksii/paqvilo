@@ -177,6 +177,10 @@ api:
   stop command printed at startup. A recorded Mirage session can still be stopped after a worktree disappears.
   Named selections have separate generated Lense maps and default Mirage state. An explicit `--state` is your
   choice of file.
+- When several previews share a site, Setup's **Start & check** shows the selected environment and profile.
+  Stop and Restart check the displayed process again. If the choice has changed, refresh before trying again.
+  Select the other profile to manage its preview, or use its original stop command. In the CLI, include
+  `--source-profile default` to select only the ordinary folders. Omitting the flag can match several profiles.
 
 ```sh
 paqvilo lense list --site web --env dev --json

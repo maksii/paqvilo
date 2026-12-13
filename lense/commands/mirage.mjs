@@ -1291,7 +1291,7 @@ function isSelectedOwnedTarget(entry, pids, folders) {
 /** Sessions with ownership, project and portal information merged from both record kinds. */
 export async function mirageStatus(
   paths = DEFAULT_PATHS,
-  { identityOf = recordedIdentity, alive = isAlive, signal, probeTimeout, hostName = lockHost() } = {},
+  { identityOf = recordedIdentity, alive = isAlive, signal, probeTimeout, hostName = lockHost(), catalogueFile } = {},
 ) {
   // Another host's records name processes this one cannot see: they are its status to list.
   const recorded = await ownedSessions(paths);
@@ -1312,8 +1312,13 @@ export async function mirageStatus(
     return reads.get(key);
   };
   const sessions = [];
+  const outsideCatalogue = (owner) => {
+    const file = owner?.identity?.scope?.configFile;
+    return catalogueFile && file && !samePath(file, catalogueFile);
+  };
   for (const session of found) {
     const owner = owned.find((item) => item.pid === session.pid && item.discovery === session.discovery);
+    if (outsideCatalogue(owner)) continue;
     const isOwned = Boolean(owner && session.processAlive && owner.processIdentity && (await ours(owner)));
     sessions.push({
       ...session,
@@ -1330,6 +1335,7 @@ export async function mirageStatus(
   }
   for (const entry of owned) {
     if (
+      outsideCatalogue(entry) ||
       found.some((session) => session.pid === entry.pid) ||
       !alive(entry.pid) ||
       !entry.processIdentity ||
@@ -3554,8 +3560,10 @@ async function portalConfigs(cfg, args, action) {
   if (conflicts.length) {
     const conflictNames = conflicts.map((option) => '--' + option).join(', ');
     let selectedHint = '';
-    if (selectedOnly.length)
-      selectedHint = ' (' + selectedOnly.map((option) => '--' + option).join(', ') + ' apply to the selected site.)';
+    if (selectedOnly.length) {
+      const available = selectedOnly.filter((option) => option !== 'source-profile' || cfg.site?.sourceProfiles);
+      selectedHint = ' (' + available.map((option) => '--' + option).join(', ') + ' apply to the selected site.)';
+    }
     throw new Error(
       `--portals all manages one Mirage per catalogue site; ${conflictNames} applies to a single runtime.${selectedHint} Set it per site in the catalogue (sites.<id>.mirage) or use --portals selected.`,
     );
