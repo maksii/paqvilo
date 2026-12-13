@@ -27,7 +27,7 @@ import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
 import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
-import { projectKeys, runtimeIdentity, runtimeOptions } from '../../mirage/lib/config-keys.mjs';
+import { projectKeys, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../../mirage/lib/config-keys.mjs';
 import { docsLinks } from '../../mirage/lib/docs-links.mjs';
 import { renderTemplate } from './templates.mjs';
 import { runtimeSources, setupSources, sourceChoiceEdit } from './source-profiles.mjs';
@@ -724,6 +724,7 @@ export class SetupStore {
       const portal = project.portals.find((item) => item.id === project.defaultPortal) ?? null;
       value = {
         settings: runtimeIdentity(runtimeOptions({ project, portal })),
+        startup: startupPresetChoice({}, { project }),
         sourceDir: portal?.sourceDir ?? null,
         solutionRoots: portal?.solutionRoots ?? project.solutionRoots,
         solutionOrder: project.solutionOrder,
@@ -762,6 +763,7 @@ export class SetupStore {
         presetConfiguration,
         project,
         linked: linked && {
+          startup: startupPresetChoice({}, { project: linked }),
           solutionRoots: linked.solutionRoots,
           dataPacks: linked.dataPacks,
           environmentVariables: linked.environmentVariables,
@@ -968,6 +970,9 @@ export class SetupStore {
                   Object.hasOwn(values, `PAQVILO_${id}_ENV_${name}`.toUpperCase().replaceAll('-', '_')),
                 ),
               },
+              personalStartup: ['preset', 'presetMode', 'presetConfiguration'].filter((key) =>
+                Object.hasOwn(personal.sites?.[id]?.mirage ?? {}, key),
+              ),
               inherited,
               runtime: mirage.runtime ?? runtimeSettings(),
               effectiveMirage: redactSettings(mirage),

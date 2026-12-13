@@ -6,8 +6,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
-import { portalSourceDir } from '../portal-model.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
+import { portalSourceDir } from '../portal-model.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -296,15 +296,31 @@ export async function freePort(preferred = 8787) {
 }
 
 const samePath = (a, b) => Boolean(a && b) && path.relative(a, b) === '';
-// What each live preview process answered when it was last seen ready: by state folder, then by process and address.
+// What each live preview process answered when it was last seen ready: by configuration, then by process and address.
 // A status read asks every live preview whether it answers, within a short limit. "Starting" is the phase before the
 // first answer: a process that has answered and is still alive is running, also while one later read gets no answer
 // in time (a busy computer, a long request); an answer that is not a status (refused) ends it. Each read keeps the
 // entries of the processes it found alive, no others.
 const seenReady = new Map();
 
+function sessionSite(sites, session, kind) {
+  const recorded =
+    kind === 'project' ? session.portal : (session.catalogueScope?.catalogueSite ?? session.catalogueScope?.siteName);
+  if (recorded) return sites.find((item) => item.id === recorded);
+  if (kind !== 'project' && session.sourceSelection && session.site)
+    return sites.find((item) => item.id === session.site);
+  const matches = sites.filter((item) => samePath(item.sourceDir, session.sourceDir));
+  if (matches.length === 1) return matches[0];
+  return sites.find((item) => session.stateFile && path.basename(path.dirname(session.stateFile)) === item.id);
+}
+
+function matchesProject(session, file) {
+  return typeof session.project === 'string' && path.isAbsolute(session.project) && samePath(session.project, file);
+}
+
 function matchesCheckout(choice, session) {
   if (!choice) return !session.sourceSelection;
+  if (choice.error) return false;
   if (choice.sourceDir && !samePath(portalSourceDir(choice.sourceDir), session.sourceDir)) return false;
   for (const key of ['portal', 'solutions', 'plugins']) {
     const expected = choice.sourceSelection?.[key];
@@ -340,16 +356,13 @@ export async function previewSessions({ kind, file, sites = [], live }) {
   const { mirageStatus, miragePaths } = await import('../commands/mirage.mjs');
   const paths = miragePaths(null, kind === 'project' ? { project: file } : { config: file });
   const sessions = (await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file })).filter(
-    (session) => session.processAlive && session.url && (kind !== 'project' || samePath(session.project, file)),
+    (session) => session.processAlive && session.url && (kind !== 'project' || matchesProject(session, file)),
   );
-  const before = seenReady.get(paths.discoveryRoot) ?? new Map();
+  const before = seenReady.get(file) ?? new Map();
   const now = new Map();
-  seenReady.set(paths.discoveryRoot, now);
+  seenReady.set(file, now);
   const previews = sessions.map((session) => {
-    const site =
-      (session.env && sites.find((item) => item.id === session.site)) ??
-      sites.find((item) => samePath(item.sourceDir, session.sourceDir)) ??
-      sites.find((item) => session.stateFile && path.basename(path.dirname(session.stateFile)) === item.id);
+    const site = sessionSite(sites, session, kind);
     const key = `${session.pid} ${session.url}`;
     let answered;
     // An owned preview recorded as ready stays ready on a read that got no answer; that read carries no links, so
@@ -365,7 +378,9 @@ export async function previewSessions({ kind, file, sites = [], live }) {
     return {
       site: site?.id ?? null,
       ...(!live && site?.choice && !matchesCheckout(site.choice, session) ? { profileMismatch: true } : {}),
-      ...(session.env ? { sourceProfile: session.sourceSelection?.name ?? 'default', env: session.env } : {}),
+      ...(session.env || session.sourceSelection
+        ? { sourceProfile: session.sourceSelection?.name ?? 'default', env: session.env }
+        : {}),
       url: session.url,
       adminUrl: session.adminUrl ?? null,
       ready: Boolean(answered),
@@ -377,7 +392,7 @@ export async function previewSessions({ kind, file, sites = [], live }) {
       kind: answered?.kind ?? null,
     };
   });
-  return matchProfiles(previews, sites, live);
+  return kind === 'project' ? previews : matchProfiles(previews, sites, live);
 }
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);

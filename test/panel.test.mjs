@@ -47,7 +47,8 @@ const sessionFlow = (page) => evaluation(page, (fn) => fn?.name === 'runSessionF
 /** A dev loop with one tab on the portal, and a way to press the buttons of its panel. */
 async function setup(online = {}, overrides = {}, panelOptions = {}) {
   const b = fakeBrowser(online);
-  const tab = b.openTab(`${ORIGIN}/scripts/`);
+  const origin = overrides.origin ?? ORIGIN;
+  const tab = b.openTab(`${origin}/scripts/`);
   const session = new OverlaySession({
     origin: ORIGIN,
     sourceDir: fx.dir,
@@ -68,7 +69,7 @@ async function setup(online = {}, overrides = {}, panelOptions = {}) {
   });
   await panel.ready;
   panels.push(panel);
-  await interceptOrigin(b.context, ORIGIN, session.route);
+  await interceptOrigin(b.context, origin, session.route);
   const { token } = panel.stateFor(tab.page);
   const pendingByCdp = new WeakMap();
   const request = (from, id, url, options) => {
@@ -101,7 +102,7 @@ async function setup(online = {}, overrides = {}, panelOptions = {}) {
   let n = 0;
   const call = async (name, body, headers = { 'x-paqvilo-token': token }) => {
     const id = `api${++n}`;
-    const answers = await request(tab, id, `${ORIGIN}/__paqvilo/api/${name}`, {
+    const answers = await request(tab, id, `${origin}/__paqvilo/api/${name}`, {
       type: 'Fetch',
       method: 'POST',
       headers,
@@ -716,7 +717,7 @@ test('Mirage inspection: redraws carry a compact summary; the Inspect report arr
 });
 
 test('Mirage tweaks read personas lazily and write through the CSRF-protected admin API, retrying once for a restarted runtime', async () => {
-  const { b, tab, session, call } = await setup();
+  const { b, tab, session, call } = await setup({}, { origin: 'http://127.0.0.1:8765' });
   assert.equal((await call('persona', { contactId: 'alex' })).ok, false, 'overlay sessions have no Mirage tweaks');
   session.cfg.mirage = true;
   let rejectOnce = true;
@@ -794,6 +795,190 @@ test('Mirage tweaks read personas lazily and write through the CSRF-protected ad
   assert.ok(routes.includes('PATCH /_sim/api/config {"permissionMode":"permissive"}'));
   assert.ok(routes.includes('POST /_sim/api/presets/demo/apply {}'));
   assert.ok(routes.includes('POST /_sim/api/scenarios/reviewer/apply {}'));
+});
+
+const presetOrigin = 'http://127.0.0.1:8910';
+const presetStatus = () => ({
+  presetRevision: 'private-runtime:1:0',
+  startupPreset: { name: 'orders', mode: 'bootstrap', applied: false, extra: 'secret-field' },
+  lastAppliedPreset: { id: 'orders', via: 'manual', configurationPreset: 'staff', token: 'secret-field' },
+  simulation: { level: 'simulation', recordPersistence: 'pack-data-files' },
+  presets: [
+    {
+      id: 'orders',
+      name: 'Sales',
+      description: 'Review returns. token=hidden-value',
+      source: 'builtin',
+      pack: 'orders-pack',
+      configurationPreset: 'staff',
+      tables: ['secret-field'],
+    },
+    { id: 'gone', name: 'Sales', source: 'stored', unavailable: true, unavailableReason: 'Module missing' },
+    { id: 'disabled', available: false },
+    { id: 'duplicate', name: 'First' },
+    { id: 'duplicate', name: 'Second' },
+    { id: 'odd', name: { text: 'secret-field' }, configurationPreset: { token: 'secret-field' } },
+    { id: 'panel-csrf', name: 'Do not publish' },
+    { id: 'bad-link', configurationPreset: 'panel-csrf' },
+  ],
+});
+
+// @test-kind security+contract: the picker receives descriptive metadata only and verifies the reviewed target on apply.
+test('preset discovery preserves unavailable choices, redacts metadata and rejects stale or ambiguous writes', async () => {
+  const { b, call } = await setup({}, { origin: presetOrigin, mirage: true });
+  const status = presetStatus();
+  const calls = fakeMirage(b, {
+    status,
+    onWrite: async () => ({
+      status: 200,
+      body: {
+        lastAppliedPreset: { id: 'orders', via: 'manual', configurationPreset: 'staff' },
+        presetRevision: 'next',
+        tables: ['secret-field'],
+      },
+    }),
+  });
+  const choices = await call('tweaks');
+  assert.equal(choices.ok, true);
+  assert.equal(choices.presets.find((item) => item.id === 'gone')?.reason, 'Module missing');
+  assert.equal(choices.presets.find((item) => item.id === 'orders').pack, 'orders-pack');
+  assert.equal(choices.presets.find((item) => item.id === 'orders').configurationPreset, 'staff');
+  assert.equal(
+    choices.presets.some((item) => item.id === 'duplicate' && !item.unavailable),
+    false,
+  );
+  assert.doesNotMatch(JSON.stringify(choices), /panel-csrf|secret-field|hidden-value|private-runtime/);
+  const { version, target, persistence, startupPreset, lastAppliedPreset } = choices.presetContext;
+  assert.match(target, /Test.*127\.0\.0\.1:8910/);
+  assert.match(persistence, /DATA/);
+  assert.deepEqual(startupPreset, { name: 'orders', mode: 'bootstrap', applied: false });
+  assert.equal(lastAppliedPreset.applyConfiguration, true);
+  const write = (body) => call('preset', { id: 'orders', version, ...body });
+  for (const bad of [
+    { id: 'duplicate' },
+    { id: 'gone' },
+    { id: 'disabled' },
+    { id: '..' },
+    { id: 'odd', applyConfiguration: true },
+    { applyConfiguration: 'false' },
+    { version: undefined },
+    { version: 'other' },
+  ])
+    assert.equal((await write(bad)).ok, false);
+  status.presetRevision = 'changed';
+  assert.equal((await write({})).ok, false);
+  assert.equal(
+    calls.some(([method]) => method === 'POST'),
+    false,
+  );
+  const fresh = await call('tweaks');
+  const result = await write({ version: fresh.presetContext.version, applyConfiguration: true });
+  assert.equal(result.ok, true);
+  assert.doesNotMatch(JSON.stringify(result), /secret-field/);
+  const writes = calls.filter(([method]) => method === 'POST');
+  assert.equal(writes.length, 1);
+  const [, url, csrf, raw] = writes[0];
+  assert.equal(csrf, 'panel-csrf');
+  assert.equal(new URL(url).searchParams.get('summary'), '1');
+  assert.equal(new URL(url).searchParams.get('receipt'), '1');
+  assert.deepEqual(JSON.parse(raw), { presetRevision: 'changed', applyConfiguration: true });
+});
+
+// @test-kind security: a panel cannot send a preset to a remote origin, retry against a restarted runtime or return admin errors verbatim.
+test('preset actions stay local, do not replay on CSRF rejection and report failed reads safely', async () => {
+  const live = await setup();
+  const external = fakeMirage(live.b);
+  assert.equal((await live.call('preset', { id: 'demo' })).ok, false);
+  live.session.cfg.mirage = true;
+  assert.equal((await live.call('preset', { id: 'demo' })).ok, false);
+  assert.equal(external.length, 0);
+  const { b, call } = await setup({}, { origin: presetOrigin, mirage: true });
+  const status = presetStatus();
+  const writes = fakeMirage(b, {
+    status,
+    onWrite: async () => ({ status: 403, body: { error: { message: 'Missing simulator CSRF token. panel-csrf' } } }),
+  });
+  const { presetContext } = await call('tweaks');
+  const result = await call('preset', { id: 'orders', version: presetContext.version });
+  assert.equal(result.ok, false);
+  assert.doesNotMatch(result.error, /panel-csrf/);
+  assert.equal(writes.filter(([method]) => method === 'POST').length, 1);
+  b.context.request.get = async () => {
+    throw new Error('secret-field');
+  };
+  const read = await call('preset', { id: 'orders', version: presetContext.version });
+  assert.equal(read.ok, false);
+  assert.doesNotMatch(read.error, /secret-field/);
+  assert.equal(writes.filter(([method]) => method === 'POST').length, 1);
+  const failed = await call('tweaks');
+  assert.equal(failed.ok, false);
+  assert.doesNotMatch(JSON.stringify(failed), /secret-field/);
+});
+
+// @test-kind security: reusing the same address for a different profile never retargets a running panel.
+test('preset review remains bound to the launched Mirage instance even after a refresh', async () => {
+  const { b, call } = await setup(
+    {},
+    {
+      origin: presetOrigin,
+      mirage: true,
+      mirageSession: { pid: 7, instanceId: 'first' },
+      sourceSelection: { name: 'dev' },
+    },
+  );
+  const status = { ...presetStatus(), instance: { pid: 7, id: 'first' } };
+  const calls = fakeMirage(b, { status });
+  const initial = await call('tweaks');
+  assert.equal(initial.presets.find((item) => item.id === 'orders').unavailable, undefined);
+  status.instance.id = 'second';
+  const refreshed = await call('tweaks');
+  assert.match(refreshed.presets.find((item) => item.id === 'orders').reason, /reopen/i);
+  assert.equal((await call('preset', { id: 'orders', version: refreshed.presetContext.version })).ok, false);
+  assert.equal(
+    calls.some(([method]) => method === 'POST'),
+    false,
+  );
+  assert.match(initial.presetContext.target, /dev/);
+});
+
+// @test-kind security: older launch records may identify a process without an instance ID.
+test('a legacy launch cannot apply to a different process advertising the same presets', async () => {
+  const { b, call } = await setup({}, { origin: presetOrigin, mirage: true, mirageSession: { pid: 7 } });
+  const status = { ...presetStatus(), instance: { pid: 8, id: 'new' } };
+  const calls = fakeMirage(b, { status });
+  const refreshed = await call('tweaks');
+  assert.match(refreshed.presets.find((item) => item.id === 'orders').reason, /reopen/i);
+  assert.equal((await call('preset', { id: 'orders', version: refreshed.presetContext.version })).ok, false);
+  assert.equal(
+    calls.some(([method]) => method === 'POST'),
+    false,
+  );
+});
+
+// @test-kind contract: unknown history is distinct from no startup selection and unverifiable replies never report success.
+test('preset history distinguishes missing metadata and a missing receipt from an empty selection', async () => {
+  const { b, call } = await setup({}, { origin: presetOrigin, mirage: true });
+  const status = {};
+  fakeMirage(b, { status, onWrite: async () => ({ status: 200, body: { ok: false } }) });
+  const legacy = (await call('tweaks')).presetContext;
+  assert.equal(legacy.startupPreset, undefined);
+  assert.equal(legacy.lastAppliedPreset, undefined);
+  assert.equal((await call('preset', { id: 'demo', version: legacy.version })).ok, false);
+  fakeMirage(b, { status });
+  status.startupPreset = { name: null, mode: 'always', applied: false };
+  status.lastAppliedPreset = null;
+  status.presetRevision = 'current';
+  const empty = (await call('tweaks')).presetContext;
+  assert.equal(empty.startupPreset, null);
+  assert.equal(empty.lastAppliedPreset, null);
+  const result = await call('preset', { id: 'demo', version: empty.version });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /confirm/);
+  status.startupPreset = { name: 'demo', mode: { value: 'secret-field' } };
+  status.lastAppliedPreset = { id: 'demo', via: 'secret-field' };
+  assert.doesNotMatch(JSON.stringify(await call('tweaks')), /secret-field/);
+  status.presets = {};
+  assert.equal((await call('tweaks')).ok, false);
 });
 
 // @test-kind contract: Mirage administration pages are neither decorated nor inspected

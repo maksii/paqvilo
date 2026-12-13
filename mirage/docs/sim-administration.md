@@ -452,6 +452,35 @@ Outside `/_sim/api`: `/_sim/events` (server-sent `logs` and `trace` channels), `
 
 ### Data presets
 
+In **Setup → Quick → Data**, choose the **startup** preset and when to load it. Save the settings, then restart
+the local preview. Saving in Setup leaves the running records alone. If the preview is offline, a manually entered
+ID cannot be verified. Once the matching preview is running, refresh its status and check the preset ID, source
+and description. Register only trusted pack modules. A missing or failed pack needs to be corrected before retrying.
+If personal settings override a shared choice, edit the personal file under **All settings**. If a linked project
+requires linked settings, change its `presetConfiguration` to `data-only` before choosing data alone in the catalogue.
+
+- **Bootstrap** loads the preset only when there is no saved state file. An existing file with zero rows still
+  counts. A dry run ignores saved state, so a bootstrap preset can run again on every dry run.
+- **Every start** (`always`) reapplies the preset even with saved state. This is also the runtime default when a
+  preset is configured without a mode. Both startup modes keep rows owned by project DATA files in `simulation`
+  and `deep`.
+- **Apply now** in [Lense Tweaks](../../docs/lense.md) changes the running Power Pages preview, including
+  DATA-backed rows where permitted. It does not edit the launch configuration. In standalone runtimes, use startup
+  presets. Manual switches and optional linked configuration require a Power Pages preview.
+
+To review a switch programmatically, read `GET /_sim/api/status`. The `presets` list provides descriptions, sources
+and availability without loading table contents. `startupPreset.applied` reports whether startup used the configured
+preset. `lastAppliedPreset` reports the last successful application in this process (startup, manual or scenario),
+or `null` if none. Subsequent edits may have changed the contents. Applying data does not select another browser
+persona. If a preset removes the signed-in contact, the session can become anonymous. If it keeps that contact ID,
+the session uses the new record.
+
+On Power Pages, pass the returned `presetRevision` in the JSON body of
+`POST /_sim/api/presets/<id>/apply?summary=1&receipt=1` with the usual admin CSRF header. This returns only the new
+revision and last application. A stale revision returns 409 `PresetChanged`. Read the choices again and review the
+target before retrying. Only set `applyConfiguration` to `true` to apply the named linked configuration too. Check
+the local records if a response is lost. Older runtimes may only offer the full response and no revision guard.
+
 `GET /_sim/api/presets` lists the runtime's data presets (built-in, pack and saved); `GET /presets/<id>` answers one,
 `POST`, `PATCH` and `DELETE` manage saved ones. `POST /presets/<id>/apply` takes `{ "applyConfiguration": true }`
 (optional boolean; also apply the preset's linked [configuration preset](configuration-experiments.md)) and answers the
@@ -460,7 +489,8 @@ runtime state. An apply of an unknown id answers 404
 `GET`, `PATCH` and `DELETE` of an unknown id answer 404 `Configuration item not found.`.
 
 A preset replaces each business section it carries (`mappings`, `tables`, `permissions`, `plugins`, `settings`) and
-keeps the rest. Its table mappings are declared schema and are accepted at every
+keeps the rest. It can also supply identity, role assignments or endpoints independently of the optional linked
+configuration. Its table mappings are declared schema and are accepted at every
 [simulation level](simulation-levels.md#private-runtime-and-identity-state); any other schema it carries (custom API
 definitions, request parameters, response properties) is refused below `deep` (403 `SimulationSchemaDisabled`, nothing
 applied). `POST /_sim/api/mappings` at `dry-run` or `simulation` is still a schema change (403

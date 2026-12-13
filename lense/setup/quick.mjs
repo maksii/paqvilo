@@ -112,8 +112,9 @@ export function targetOf(state, siteId) {
       solutionRoots: (settings.solutions ?? []).map((item) => item.path),
       solutions: state.solutions ?? [],
       packs: state.packs ?? [],
-      preset: null,
-      presetMode: null,
+      preset: settings.mirage?.preset ?? null,
+      presetMode: settings.mirage?.presetMode ?? null,
+      presetConfiguration: settings.mirage?.presetConfiguration ?? null,
       level: settings.simulation?.level ?? null,
       port: null,
     };
@@ -121,6 +122,7 @@ export function targetOf(state, siteId) {
   const site = (state.sites ?? []).find((item) => item.id === siteId) ?? (state.sites ?? [])[0];
   if (!site) return null;
   const mirage = site.mirage ?? {},
+    linkedStartup = state.layers?.[`project:${site.id}`]?.values,
     effective = site.effectiveMirage ?? mirage,
     kind = site.runtime?.kind ?? 'power-pages';
   const switches = { modelDriven: effective.modelDriven, canvas: effective.canvas, dataverse: effective.dataverse };
@@ -137,7 +139,11 @@ export function targetOf(state, siteId) {
     solutions: site.solutions ?? [],
     packs: site.packs ?? [],
     preset: mirage.preset ?? null,
-    presetMode: mirage.presetMode ?? null,
+    presetMode: mirage.presetMode ?? linkedStartup?.presetMode ?? null,
+    presetConfiguration:
+      linkedStartup?.presetConfiguration === 'apply' ? 'apply' : (mirage.presetConfiguration ?? null),
+    personalStartup: site.personalStartup,
+    linkedStartup,
     level: effective.simulation?.level ?? null,
     port: mirage.port ?? null,
     environments: site.environments ?? {},
@@ -265,14 +271,17 @@ function fileSummary(target, esc) {
 }
 
 function dataSummary(target, presets, esc) {
-  if (!target.packs.length && ['simulation', 'deep'].includes(target.level))
-    return 'Business record edits require a sample data module with declared data files.';
-  let data = 'No sample data';
-  if (target.packs.length)
-    data = target.preset
-      ? `Starts with: ${esc(presets.find(([id]) => id === target.preset)?.[1] ?? target.preset)}`
-      : 'Sample data module added; choose its starting data once the preview runs';
-  return `${data} · ${esc(LEVELS[target.level]?.[0] ?? 'Changes are kept in a local state file')}`;
+  const selected = presets.find((item) => item.id === target.preset);
+  const when =
+    target.presetMode === 'bootstrap' && target.level !== 'dry-run' ? 'Only without a state file' : 'Every start';
+  const startup = target.preset
+    ? `Startup preset <strong>${esc(selected?.label ?? target.preset)}</strong> · ${when}`
+    : 'No startup preset set here';
+  const persistence =
+    !target.packs.length && ['simulation', 'deep'].includes(target.level)
+      ? 'Business record edits require a sample data module with declared data files.'
+      : (LEVELS[target.level]?.[0] ?? 'Changes are kept in a local state file');
+  return `${startup} · ${esc(persistence)}`;
 }
 
 function runSummary({ state, esc, session, operation, checking }) {
@@ -438,44 +447,178 @@ function filesStep({ esc, target, quick }) {
   );
 }
 
-// Data sets of the project's own modules first, then the built-in examples; with none chosen, the project's first is selected.
-export function presetGroups(esc, presets, chosen, suggest = true) {
-  if (suggest) chosen ||= presets.find((item) => item[2])?.[0];
-  const option = ([id, name]) => {
-    const label = name === id ? id : `${name} (${id})`;
-    return `<option value="${esc(id)}" ${id === chosen ? 'selected' : ''}>${esc(label)}</option>`;
-  };
-  const own = [...new Set(presets.filter((item) => item[2]).map((item) => item[2]))];
-  return (
-    own
-      .map((pack) => {
-        const groupLabel = esc(`From your project: ${pack}`);
-        const groupOptions = presets
-          .filter((item) => item[2] === pack)
-          .map(option)
-          .join('');
-        return `<optgroup label="${groupLabel}">${groupOptions}</optgroup>`;
-      })
-      .join('') +
-    (presets.some((item) => !item[2])
-      ? `<optgroup label="Built-in examples (general test setups, not your project's data)">${presets
-          .filter((item) => !item[2])
-          .map(option)
-          .join('')}</optgroup>`
-      : '')
-  );
+// The status list includes stored overrides and availability. A module's library alone does not.
+const sensitiveMetadata = /(?:password|passwd|secret|token|authorization|cookie|api[_-]?key)["']?\s*[:=]/i;
+const safeLabel = (value) => {
+  if (typeof value !== 'string') return '';
+  const text = value.trim().slice(0, 1024);
+  return sensitiveMetadata.test(text) || /\b(?:bearer\s|eyJ[\w-]+\.|https?:\/\/)/i.test(text) ? '[redacted]' : text;
+};
+const displayLabel = (name, id) => (name && name !== id ? `${name} (${id})` : id);
+const validId = (value) =>
+  typeof value === 'string' &&
+  /^[\w.-]+$/.test(value) &&
+  !['.', '..', '__proto__', 'constructor', 'prototype'].includes(value) &&
+  safeLabel(value) === value;
+function presetGroup(item, modules) {
+  if (item.source === 'stored') return 'Saved in the preview';
+  if (!validId(item.pack)) return 'Built-in examples';
+  return `Project module · ${displayLabel(modules.get(item.pack), item.pack)}`;
 }
-function presetPickerHtml(esc, presets, target) {
-  if (presets.length) {
-    const extraOption =
-      target.preset && !presets.some(([id]) => id === target.preset)
-        ? `<option value="${esc(target.preset)}" selected>${esc(target.preset)}</option>`
-        : '';
-    return `<label class="quick-field">Start with <span class="muted small">The example records your tables start with. A change takes effect when you restart the preview.</span><select name="preset"><option value="">No starting data</option>${presetGroups(esc, presets, target.preset)}${extraOption}</select></label>`;
+function configurationLink(item, status) {
+  const id = item.configurationPreset;
+  if (item.configurationUnavailableReason) return { reason: safeLabel(item.configurationUnavailableReason) };
+  if (!id) return {};
+  if (
+    status.linkedPresetConfiguration !== true ||
+    typeof id !== 'string' ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id)
+  )
+    return { reason: 'Linked settings are unavailable. You can still choose the data alone.' };
+  return { id };
+}
+// These two projections are also the complete allowlist for Setup's discovered project relay.
+export function presetPacks(packs) {
+  if (!Array.isArray(packs?.packs)) return [];
+  return packs.packs.filter((item) => validId(item?.id)).map((item) => ({ id: item.id, name: safeLabel(item.name) }));
+}
+function presetEntry(item, status) {
+  const link = configurationLink(item, status);
+  const reason =
+    safeLabel(item.unavailableReason) ||
+    (item.unavailable || item.available === false ? 'Unavailable in this preview.' : '');
+  return {
+    id: item.id,
+    name: safeLabel(item.name),
+    description: safeLabel(item.description),
+    source: item.source === 'stored' ? 'stored' : 'builtin',
+    pack: validId(item.pack) ? item.pack : undefined,
+    unavailableReason: reason,
+    configurationPreset: link.id,
+    configurationUnavailableReason: link.reason,
+  };
+}
+export function presetStatus(status) {
+  const entries = status?.presets ?? status?.availablePresets;
+  const startup = status?.startupPreset;
+  const last = status?.lastAppliedPreset;
+  return {
+    startupPreset: validId(startup?.name) ? { name: startup.name, applied: startup.applied === true } : null,
+    lastAppliedPreset: validId(last?.id) ? { id: last.id } : null,
+    manualPresetApplication: status?.manualPresetApplication === true,
+    linkedPresetConfiguration: status?.linkedPresetConfiguration === true,
+    presets: Array.isArray(entries)
+      ? entries.filter((item) => validId(item?.id)).map((item) => presetEntry(item, status))
+      : [],
+  };
+}
+export function presetChoices({ status, packs }) {
+  const modules = new Map(presetPacks(packs).map((item) => [item.id, item.name]));
+  const entries = presetStatus(status).presets;
+  const byId = new Map();
+  for (const item of entries) {
+    const id = item.id;
+    if (byId.has(id)) {
+      byId.get(id).reason = 'Duplicate preset ID. Give each preset a unique ID.';
+      continue;
+    }
+    byId.set(id, {
+      id,
+      label: displayLabel(item.name, id),
+      description: item.description,
+      group: presetGroup(item, modules),
+      module: Boolean(item.pack),
+      reason: item.unavailableReason,
+      link: { id: item.configurationPreset, reason: item.configurationUnavailableReason },
+    });
   }
-  if (target.preset)
-    return `<p>Starts with the data set <code>${esc(target.preset)}</code>. Start the preview to choose another.</p>`;
-  return '<p class="muted">The data sets this module offers are listed here once the preview runs (step 4). Until then the preview starts with empty tables.</p>';
+  return [...byId.values()].sort((a, b) => Number(b.module) - Number(a.module));
+}
+function presetGroups(esc, presets, chosen) {
+  const groups = new Map();
+  for (const item of presets) {
+    const text = [item.label, item.reason ? 'Unavailable' : item.description].filter(Boolean).join(' · ');
+    const option = `<option value="${esc(item.id)}"${item.id === chosen ? ' selected' : ''}${item.reason ? ' disabled' : ''}>${esc(text)}</option>`;
+    groups.set(item.group, (groups.get(item.group) ?? '') + option);
+  }
+  return [...groups].map(([label, html]) => `<optgroup label="${esc(label)}">${html}</optgroup>`).join('');
+}
+function runtimeStartup(esc, status) {
+  const startup = status?.startupPreset;
+  const last = status?.lastAppliedPreset;
+  const verb = startup?.applied ? 'applied' : 'skipped';
+  const atStart = validId(startup?.name) ? `At startup, ${esc(startup.name)} was ${verb}.` : '';
+  const applied = validId(last?.id) ? `Last applied in this run · ${esc(last.id)}.` : '';
+  return atStart || applied ? `<p class="muted small">${atStart} ${applied}</p>` : '';
+}
+export function presetDetails(esc, item, apply = false) {
+  if (!item || item.reason) return '';
+  const details = `<strong>${esc(item.label)}</strong> · ${esc(item.group)}`;
+  const repair =
+    apply && item.link.reason
+      ? '<label class="checkbox-line"><input type="checkbox" name="discardPresetConfiguration">Use data only and remove the unavailable link from startup settings</label>'
+      : '';
+  const checked = apply ? ' checked' : '';
+  const description = item.description ? `<p>${esc(item.description)}</p>` : '';
+  const link = item.link.id
+    ? `<label class="checkbox-line"><input type="checkbox" name="presetConfiguration" value="apply"${checked}>Also load linked settings (${esc(item.link.id)}). This can change the preview persona or scenario.</label>`
+    : esc(item.link.reason ?? '');
+  return `<p>${details}</p>${description}${link}${repair}`;
+}
+function unavailablePresets(esc, presets, missing) {
+  const reasons = presets
+    .filter((item) => item.reason)
+    .map((item) => `<li>${esc(item.label)} · ${esc(item.reason)}</li>`);
+  if (missing)
+    reasons.unshift(`<li>${esc(missing)} is missing from this preview. Check the module and restart the preview.</li>`);
+  return reasons.length ? `<ul class="quick-warn">${reasons.join('')}</ul>` : '';
+}
+function linkedStartupHint(esc, linked) {
+  if (!linked?.preset && !linked?.presetConfiguration) return '';
+  const preset = linked.preset
+    ? `The linked project sets ${esc(linked.preset)} when no catalogue preset is chosen.`
+    : '';
+  const apply =
+    linked.presetConfiguration === 'apply'
+      ? 'The linked project enables linked settings. Change it to data-only there before saving a data-only choice here.'
+      : '';
+  return `<p class="quick-warn">${preset} ${apply}</p>`;
+}
+function manualStartup(esc, target, id) {
+  const tick = target.presetConfiguration === 'apply' ? ' checked' : '';
+  const link =
+    target.kind === 'power-pages'
+      ? `<label class="checkbox-line"><input type="checkbox" name="presetConfiguration" value="apply"${tick}>Also load linked settings if present. Verify the link in the preview before restarting.</label>`
+      : '';
+  return `<label class="quick-field">Startup preset ID (optional)<input type="text" name="preset" value="${esc(target.preset ?? '')}" id="${id}"></label><p class="muted small">Start this preview and use Refresh status to list its presets. A manually entered ID cannot be checked offline.</p>${link}`;
+}
+function presetControl(esc, presets, target, fieldId, missing) {
+  const id = esc(fieldId);
+  if (!presets.length) return manualStartup(esc, target, id);
+  const extra = missing ? `<option value="${esc(missing)}" disabled selected>${esc(missing)} (missing)</option>` : '';
+  return `<label class="quick-field">Startup preset<select id="${id}" name="preset"><option value="">No startup preset here</option>${presetGroups(esc, presets, target.preset)}${extra}</select></label>`;
+}
+const startupMode = (target) => target.presetMode ?? (target.preset || target.linkedStartup?.preset ? 'always' : '');
+export function presetPickerHtml(esc, presets, target, status, fieldId) {
+  if (!presets.length && status !== undefined)
+    return `<p class="quick-warn" id="${esc(fieldId)}">No startup presets could be verified for this preview. Saved startup settings are unchanged. Check the project and use Refresh status.</p>`;
+  const selected = presets.find((item) => item.id === target.preset);
+  const missing = !selected && presets.length ? target.preset : '';
+  const timing = startupMode(target);
+  const defaultOption = timing ? '' : '<option value="" disabled selected>Choose a preset first</option>';
+  const apply = target.presetConfiguration === 'apply';
+  const manual = status?.manualPresetApplication ? ' For an immediate change, use Apply now in Lense Tweaks.' : '';
+  return `<fieldset class="quick-group startup-presets"><legend>Startup data</legend>
+    ${runtimeStartup(esc, status)}${linkedStartupHint(esc, target.linkedStartup)}
+    ${presetControl(esc, presets, target, fieldId, missing)}
+    ${unavailablePresets(esc, presets, missing)}
+    <div data-preset-details role="status" data-revision="${esc(typeof status?.presetRevision === 'string' ? status.presetRevision : '')}">${presetDetails(esc, selected, apply)}</div>
+    <label class="quick-field">When to load the preset<select name="presetMode">${defaultOption}
+      <option value="bootstrap"${timing === 'bootstrap' ? ' selected' : ''}>Bootstrap · only without a state file</option>
+      <option value="always"${timing === 'always' ? ' selected' : ''}>Every start · even with saved state</option>
+    </select></label>
+    <p class="muted small">Saving changes startup settings only.${manual} Bootstrap skips a preset if a state file exists. Dry-run ignores saved state and loads the preset each time. Every start can replace saved sections. Rows in project data files take priority at startup.</p>
+  </fieldset>`;
 }
 export function packFieldset(esc, found) {
   if (!found.length) return '';
@@ -487,11 +630,11 @@ export function packFieldset(esc, found) {
     .join('');
   return `<fieldset class="quick-group"><legend>Sample data modules (optional)</legend><p class="muted small">Choose only modules you trust. Their code runs when the preview starts.</p>${items}</fieldset>`;
 }
-function dataStep({ state, esc, target, quick, presets }) {
+function dataStep({ state, esc, target, quick, presets, presetStatus }) {
   const found = quick?.candidates?.packs ?? [];
   const intro =
     target.packs.length || found.length
-      ? '<p class="muted small">A sample data module fills your tables with example records when you start the preview.</p>'
+      ? '<p class="muted small">A sample data module can provide example presets and project data files.</p>'
       : '';
   let packs;
   if (target.packs.length) {
@@ -501,7 +644,7 @@ function dataStep({ state, esc, target, quick, presets }) {
           `<code>${esc(shortPath(state.directory, item.module))}</code>${item.exists ? '' : ' <span class="quick-warn">(file not found)</span>'}`,
       )
       .join(', ');
-    packs = `<p>Sample data module: ${packItems}</p>` + presetPickerHtml(esc, presets, target);
+    packs = `<p>Sample data module: ${packItems}</p>`;
   } else if (found.length) {
     packs = packFieldset(esc, found);
   } else {
@@ -531,7 +674,7 @@ function dataStep({ state, esc, target, quick, presets }) {
     )
     .join('');
   return (
-    `<form data-form="quick-data" class="quick-form">${intro}${packs}<fieldset class="quick-group"><legend>When you add or change records in the preview</legend>${levels}</fieldset>` +
+    `<form data-form="quick-data" class="quick-form">${intro}${packs}${presetPickerHtml(esc, presets, target, presetStatus, 'quick-preset')}<fieldset class="quick-group"><legend>When you add or change records in the preview</legend>${levels}</fieldset>` +
     '<div class="toolbar"><button type="submit" class="button primary">Save</button><button type="button" class="button quiet" data-quick-edit="">Cancel</button></div></form>'
   );
 }
@@ -623,8 +766,9 @@ function previewActionItems(opens, restart, esc) {
 }
 
 function previewSampleDataHint(session, target, presets) {
-  if (!(session.ready && target.packs.length && !target.preset && presets.some((item) => item[2]))) return '';
-  return `<p class="quick-hint">Your sample data module offers ${plural(presets.filter((item) => item[2]).length, 'data set')}. <button type="button" class="button small" data-quick-edit="data">Choose starting data</button></p>`;
+  if (!(session.ready && target.packs.length && !target.preset && presets.some((item) => item.module && !item.reason)))
+    return '';
+  return `<p class="quick-hint">Your sample data module offers ${plural(presets.filter((item) => item.module && !item.reason).length, 'data set')}. <button type="button" class="button small" data-quick-edit="data">Choose starting data</button></p>`;
 }
 
 function previewApiHint(parts, session, esc) {
@@ -890,6 +1034,24 @@ export function filesEdits(target, { website, solutions }) {
     );
   return edits;
 }
+function presetEdit(target, path, preset) {
+  if (preset && !validId(preset)) throw new Error('Use a valid startup preset ID.');
+  // An explicit null masks an inherited catalogue default, while deletion would silently restore it.
+  return !preset && target.project ? remove(path) : set(path, preset || null);
+}
+function startupEdits(target, prefix, { preset, presetMode, presetConfiguration, discardLink }) {
+  const edits = [];
+  const changed = preset !== undefined && preset !== (target.preset ?? '');
+  if (changed) edits.push(presetEdit(target, [...prefix, 'preset'], preset));
+  const mode = presetMode || (changed && preset && !target.presetMode ? 'bootstrap' : '');
+  if (mode && mode !== startupMode(target)) edits.push(set([...prefix, 'presetMode'], mode));
+  let link = presetConfiguration;
+  if (discardLink || (changed && !link)) link = 'data-only';
+  if (link && link !== (target.presetConfiguration ?? 'data-only'))
+    edits.push(set([...prefix, 'presetConfiguration'], link));
+  return edits;
+}
+
 // Checkboxes are submitted in discovery order. Retain the user's layer order and original path spellings.
 export function selectedSolutions(roots, solutions) {
   const selected = new Map(solutions.filter(Boolean).map((item) => [sourcePath(item), item]));
@@ -897,13 +1059,21 @@ export function selectedSolutions(roots, solutions) {
   return [...existing, ...selected.values()];
 }
 /** Edits for the starting data, newly registered data modules and how record changes are kept. */
-export function dataEdits(target, { preset, packs = [], level }) {
-  const prefix = target.project ? [] : ['sites', target.id, 'mirage'],
-    edits = [];
-  if (!target.project && preset !== undefined && preset !== (target.preset ?? '')) {
-    edits.push(preset ? set([...prefix, 'preset'], preset) : remove([...prefix, 'preset']));
-    if (preset && !target.presetMode) edits.push(set([...prefix, 'presetMode'], 'bootstrap'));
-  }
+export function dataEdits(target, values) {
+  const { preset, presetConfiguration, packs = [], level, layer = 'shared' } = values;
+  const prefix = target.project ? [] : ['sites', target.id, 'mirage'];
+  const edits = startupEdits(target, prefix, values);
+  if (layer === 'shared' && edits.some((edit) => target.personalStartup?.includes(edit.path.at(-1))))
+    throw new Error(
+      'Your personal settings override this startup choice. Select the personal file under All settings before saving.',
+    );
+  if (
+    edits.length &&
+    target.linkedStartup?.presetConfiguration === 'apply' &&
+    preset &&
+    presetConfiguration !== 'apply'
+  )
+    throw new Error('The linked project enables linked settings. Set presetConfiguration to data-only there first.');
   if (packs.length) edits.push(set([...prefix, 'dataPacks'], packs));
   if (level && level !== 'local-state' && level !== target.level) edits.push(set([...prefix, 'simulation'], { level }));
   return edits;

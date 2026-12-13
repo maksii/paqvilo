@@ -239,6 +239,16 @@ body[data-setup-view='quick'] #stage-rail {
 .quick-field + .field-hint {
   margin-top: -7px;
 }
+.startup-presets {
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.startup-presets .quick-field,
+.startup-presets select,
+.startup-presets input[type='text'] {
+  min-width: 0;
+  width: 100%;
+}
 .quick-field textarea {
   max-width: 100%;
 }

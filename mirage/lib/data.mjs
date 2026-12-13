@@ -1633,6 +1633,9 @@ export class DataStore {
     assertPluginExecutionActive(this);
     return withStoreOperationContext(this, fn, options);
   }
+  // A host that composes state in several stages can publish its first checkpoint with
+  // its startup preset. A failed switch must preserve a previous file or its absence.
+  #deferFirstCheckpoint;
   constructor({
     file = null,
     state = emptyState(),
@@ -1643,6 +1646,7 @@ export class DataStore {
     clock = systemClock,
     ids = systemIds,
     unpublished = false,
+    deferFirstCheckpoint = false,
     ownedState = false,
     // Receives a WRITER_LOCK_RECLAIMED diagnostic whenever the state file's lock, left by a writer that has ended, is
     // reclaimed; each is also kept in lockRecoveries.
@@ -1655,6 +1659,9 @@ export class DataStore {
     this.clock = clock;
     this.ids = ids;
     this.unpublished = unpublished;
+    if (deferFirstCheckpoint && !unpublished)
+      throw new Error('Only an unpublished store can defer its first checkpoint.');
+    this.#deferFirstCheckpoint = deferFirstCheckpoint;
     this.presetLibrary = presetLibrary;
     this.platformConfig = platformConfig(platform);
     // Hosts can adopt an already-detached composition result. Ordinary callers
@@ -2006,6 +2013,7 @@ export class DataStore {
   }
   async save() {
     assertPluginExecutionActive(this);
+    if (this.#deferFirstCheckpoint) return;
     const frame = transactionFrameOf(this);
     if (frame?.store === this && frame.initializing && !frame.closed && !frame.committing) return;
     try {
@@ -2520,13 +2528,15 @@ export class DataStore {
   /** Only a host-owned store with no published readers may initialize in place.
    * Nested saves are deferred; a failed stage discards this store and leaves its
    * durable checkpoint authoritative. Public transactions retain isolation. */
-  initialize(fn) {
+  initialize(fn, { publishFirstCheckpoint = false } = {}) {
     if (!this.unpublished || this.initializationFailed)
       throw new Error('Private initialization requires an unpublished, usable store.');
+    const firstCheckpoint = this.#deferFirstCheckpoint && publishFirstCheckpoint;
+    if (firstCheckpoint) this.#deferFirstCheckpoint = false;
     return this.transact(fn, {
       isolated: true,
       cloneResult: false,
-      skipSaveIfUnchanged: true,
+      skipSaveIfUnchanged: !firstCheckpoint || this.persistedDigest !== null,
       privateInitialization: !this.storageAdapter,
     });
   }
@@ -2535,6 +2545,7 @@ export class DataStore {
     return frame?.store === this && frame.initializing && !frame.closed;
   }
   completeInitialization() {
+    if (this.#deferFirstCheckpoint) throw new Error('The first checkpoint has not been published.');
     this.unpublished = false;
     this.initializationFingerprintCache = null;
   }
@@ -2646,12 +2657,12 @@ export class DataStore {
           let initializationDigest = null;
           try {
             if (privateInitialization && this.file) {
-              if (!this.storage?.journal) initializationDigest = stateDigest(this._state, { sortKeys: true });
-              else if (
+              if (
                 this.initializationFingerprintCache?.file === this.file &&
                 this.initializationFingerprintCache.digest === this.persistedDigest
               )
                 initializationDigest = this.initializationFingerprintCache.value;
+              else if (!this.storage?.journal) initializationDigest = stateDigest(this._state, { sortKeys: true });
               else initializationDigest = await initializationFingerprint(this._state);
             }
           } catch (error) {
@@ -2764,11 +2775,13 @@ export class DataStore {
               if (reusable) this.sectionSnapshot = { ...reusable, revision: this.revision };
             } else if (privateInitialization && this.file) await this.storage.assertUnchanged();
             if (isolated) this._state = frame.working;
-            if (journalInitialization)
+            // A deferred save has not advanced the durable baseline. The next stage must
+            // include every intervening change, including earlier journal deltas.
+            if (journalInitialization || (this.#deferFirstCheckpoint && initializationDigest))
               this.initializationFingerprintCache = {
                 file: this.file,
                 digest: this.persistedDigest,
-                value: frame.initializationFingerprint,
+                value: this.#deferFirstCheckpoint ? initializationDigest : frame.initializationFingerprint,
               };
             this.dispatchCommittedEvents(this.committedEventCandidates);
             this.afterStagedCommit(staged);

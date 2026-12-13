@@ -359,7 +359,7 @@ Press **/** to focus the current tab's search box. Each tab keeps its own search
 Large groups initially show up to 80 matches. Choose **Show all** to reveal the rest. Folding a group during a
 search leaves its original setting intact when you clear the filter.
 
-In **Tweaks**, the first line says who this browser is; its tooltip says how the portal signs in. A signed-in contact
+In **Tweaks**, **Browser session** says who is signed in. Its tooltip says how the portal signs in. A signed-in contact
 whose web role has the **Preview Unpublished Entities** website access permission also gets a **Publishing preview**
 On/Off switch, the classic Enable and Disable preview; switching it reloads the page
 ([publishing preview toggle](../mirage/docs/sim-administration.md#publishing-preview-toggle)). Each persona row
@@ -369,6 +369,25 @@ favorite, listed first under **Favorites** in this browser. The persona this bro
 focuses the persona search and **Esc** clears it. The filter button beside the persona search opens web role, tag,
 account and group chips, each facet with the same **any** chip (personas with any value of it); the next button opens
 the full picker in Mirage admin.
+
+**Switch local data in Tweaks.** In a local Mirage Power Pages preview, open **Tweaks → Data presets**. Search by
+task, description, ID or pack. Compare the source and ID when names match. An unavailable entry explains what to
+check. Choose a preset explicitly, then **Review preset**. Check the site, loopback address and where changes will
+be saved. **Cancel** or **Esc** leaves the data alone. **Apply now** replaces the sections the preset supplies and
+reloads the preview. Other tabs using the same runtime see the changed data too.
+
+For example, with the [example project](../examples/project/README.md), search for `accounts`. Choose
+`example-empty` to try the empty workspace, then `example-demo` to restore the **sample** 12 accounts. Switching back
+recreates the sample, so save any edits you need separately first. Even without **Also apply linked configuration**,
+a preset can supply permissions, roles, identity and settings. The checkbox additionally applies the named
+[configuration preset](../mirage/docs/configuration-experiments.md). To change who is signed in to this browser,
+use the persona picker. To repeat a whole scenario, select that scenario.
+
+**Last applied** records the last successful preset in this run. Later edits can change the data. **Startup** shows
+what this preview was launched with. **Apply now** leaves that setting alone. Use **Refresh** to read choices again
+after a change. If a switch cannot be confirmed, check the local records before trying again. In `simulation` and
+`deep`, applying can write project DATA files. See [preset persistence and startup](../mirage/docs/sim-administration.md#data-presets)
+for restart behavior and standalone hosts. This switch is unavailable on online sites.
 
 In **Overrides**, **Local files: all | changed vs Git** chooses which local files override the site (the same choice as
 `dev --scope`; switching reloads the page). A row says **differs from deployed** or **same as deployed** when Lense
