@@ -1652,6 +1652,9 @@ kbd {
   }
 }
 @media (max-width: 420px) {
+  .nav .cli-detail {
+    display: none;
+  }
   .legend {
     grid-template-columns: 1fr;
   }

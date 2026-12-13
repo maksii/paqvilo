@@ -175,6 +175,13 @@ test('all entry pages link to the CLI and direct demo arrivals can find the inst
   for (const name of ['index.html', 'coverage.html', 'guide.html']) {
     const nav = read(name).split('<nav aria-label="Main">')[1].split('</nav>')[0];
     assert.ok(nav.includes('href="https://github.com/maksii/paqvilo/blob/main/docs/cli.md"'), name);
+    // Derive the accessible name from the visible text. The external-link arrow is decorative.
+    const label = nav.match(/<a href="[^"]+\/docs\/cli\.md"\s*>(.*?)<\/a/s)?.[1];
+    assert.equal(
+      label,
+      'CLI<span class="cli-detail">&nbsp;reference</span><span aria-hidden="true">&nbsp;↗</span>',
+      name,
+    );
   }
   const demo = read('guide.html').split('<article class="task" id="demo">')[1].split('</article>')[0];
   assert.ok(demo.includes('href="#install"'));
