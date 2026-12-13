@@ -433,6 +433,25 @@ test('Guided drafts protect other settings when a file save changes a checkbox',
   await page.keyboard.press('Enter');
   assert.equal(await settings.locator('[name=panel]').isChecked(), panel);
   assert.equal(await folder.evaluate((node) => document.activeElement === node), true);
+  // Exercise wider-than-default text even on platforms where the default font just fits.
+  await folder.fill('workspace/' + 'project-folder'.repeat(8));
+  const chip = page.locator('.dm-hero.is-compact .dm-chips li').first();
+  await chip.evaluate((item) => {
+    item.querySelector('span').textContent = 'Changes to local preview records';
+    item.querySelector('strong').textContent = 'local-state-'.repeat(8);
+  });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  assert.equal(
+    await chip.evaluate((item) =>
+      [...item.children].every(
+        (node) =>
+          node.scrollWidth <= node.clientWidth &&
+          node.getBoundingClientRect().right <= item.getBoundingClientRect().right,
+      ),
+    ),
+    true,
+    'the label, value and help button stay inside the summary without clipping',
+  );
 });
 
 test('Guided drafts keep hyphen and underscore project targets distinct through an unrelated save', async (t) => {
