@@ -312,7 +312,7 @@
 .dm-hero.is-compact .dm-chips li {
   padding: 3px 8px;
   font-size: 12px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .dm-hero.is-compact .dm-hero-meta {
   flex-basis: 100%;

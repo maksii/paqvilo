@@ -166,12 +166,36 @@ export function modelDrivenActionsUi(data) {
       return { id: item.id, label: item.label.trim(), description: item.description ?? '', code: item.code };
     });
   };
-  let commands;
-  try {
-    commands = validateCommands(readStore(commandKey, { version: 1, commands: [] }));
-  } catch {
-    commands = [];
-  }
+  let commands = [],
+    commandRevision = 0,
+    panelOnly = false;
+  // Never turn a failed read into an empty list that a subsequent Save could persist. Once a write is
+  // panel-only, keep the entire list local until reload so later saves cannot lose the temporary changes.
+  const commandWarning = make('p', null, 'actions-reason');
+  commandWarning.setAttribute('role', 'status');
+  commandWarning.hidden = true;
+  const temporaryCommands = (reason = 'Browser storage is unavailable.') => {
+    panelOnly = true;
+    commandWarning.textContent = reason + ' Changes stay in this panel. Export a copy before reloading.';
+    commandWarning.hidden = false;
+  };
+  const readCommands = () => {
+    if (panelOnly) return commands;
+    let raw;
+    try {
+      raw = localStorage.getItem(commandKey);
+    } catch {
+      temporaryCommands();
+      return commands;
+    }
+    try {
+      return raw === null ? [] : validateCommands(JSON.parse(raw));
+    } catch {
+      temporaryCommands('The saved command data is invalid and has been left untouched.');
+      return commands;
+    }
+  };
+  commands = readCommands();
   const availability = (action) =>
     current.availability?.find((entry) => entry.id === action.id) ?? {
       available: false,
@@ -1008,14 +1032,103 @@ export function modelDrivenActionsUi(data) {
   const commandStatus = make('div', null, 'actions-command-status'),
     savedMessage = 'Command saved in this browser.';
   commandStatus.setAttribute('role', 'status');
-  function saveCommands(message) {
-    if (writeStore(commandKey, { version: 1, commands }, commandStatus)) commandStatus.textContent = message;
+  function replaceCommands(latest, change) {
+    if (change.imported) return change.imported;
+    if (!change.entry) return latest.filter((item) => item.id !== change.base.id);
+    const next = change.base
+      ? latest.map((item) => (item.id === change.entry.id ? change.entry : item))
+      : [...latest, change.entry];
+    return validateCommands({ version: 1, commands: next });
+  }
+  function redrawCommands(change, conflict) {
+    if (view !== 'Custom') return;
+    if (root.activeElement !== change.focused || !content.contains(change.focused)) {
+      rerender();
+      return;
+    }
+    renderView();
+    if (conflict && !change.imported) content.querySelector('[data-command-copy]')?.focus();
+    else content.querySelector(change.entry ? 'button[type=submit]' : 'select')?.focus();
+  }
+  // Compare the validated fields the user started from, including code and description. Import replaces
+  // the whole set. Other operations must carry forward independent edits, additions and deletions.
+  function commandConflict(change, latest) {
+    if (change.imported) {
+      if (JSON.stringify(commands) !== JSON.stringify(latest))
+        return 'Import stopped because saved commands changed. Review the list before importing again.';
+      return;
+    }
+    const id = change.base?.id ?? change.entry.id;
+    const saved = latest.find((item) => item.id === id);
+    if (JSON.stringify(change.base) !== JSON.stringify(saved))
+      return `This command was ${saved ? 'changed' : 'removed'} in another tab. Your edits are still here.`;
+  }
+  function refreshCommandDrafts() {
+    for (const [key, draft] of drafts) if (key !== selectedCommand && !draft.dirty) drafts.delete(key);
+    commandRevision++;
+  }
+  function commitCommands(change) {
+    if (disposed || location.origin !== current.origin) return;
+    if (change.revision !== commandRevision) {
+      commandStatus.textContent = 'The editor changed while waiting. Check your edits and try again.';
+      return;
+    }
+    const latest = readCommands();
+    const conflict = commandConflict(change, latest);
+    refreshCommandDrafts();
+    if (conflict) {
+      commands = latest;
+      commandStatus.textContent = conflict;
+      redrawCommands(change, true);
+      return;
+    }
+    const next = replaceCommands(latest, change);
+    if (!panelOnly && !writeStore(commandKey, { version: 1, commands: next }, commandStatus)) temporaryCommands();
+    commands = next;
+    if (change.imported) drafts.clear();
+    else drafts.delete(selectedCommand);
+    selectedCommand = change.entry?.id;
+    commandStatus.textContent = panelOnly ? 'Updated in this panel only.' : change.message;
+    redrawCommands(change, false);
+  }
+  // Web Locks serializes the synchronous read, comparison and write across same-origin tabs. Older or
+  // non-secure hosts without this API still compare against storage immediately before each write.
+  async function changeCommands(change) {
+    change.focused = root.activeElement;
+    commandStatus.textContent = 'Updating commands…';
+    try {
+      if (panelOnly || !navigator.locks) commitCommands(change);
+      else await navigator.locks.request(commandKey, { signal }, () => commitCommands(change));
+    } catch (error) {
+      if (!disposed) commandStatus.textContent = error.message || 'Could not update commands. Try again.';
+    }
+  }
+  function recoverCommand(saved) {
+    refreshCommandDrafts();
+    // Another tab can edit or remove the command again while the user considers the conflict.
+    if (saved) {
+      commands = readCommands();
+      if (panelOnly || !commands.some((entry) => entry.id === saved.id)) {
+        commandStatus.textContent = panelOnly
+          ? 'Could not load the saved version. Save a copy and export it to keep your edits.'
+          : 'This command was removed in another tab. Your edits are still here.';
+        renderView();
+        content.querySelector('[data-command-copy]')?.focus();
+        return;
+      }
+    }
+    drafts.delete(selectedCommand);
+    selectedCommand = saved?.id;
+    commandStatus.textContent = '';
+    renderView();
+    content.querySelector('select')?.focus();
   }
   function renderCommands() {
     content.append(
       make(
         'p',
-        'Save keeps commands in this browser for this environment. Run executes JavaScript in the app and can change data. Only run code you trust.',
+        (panelOnly ? '' : 'Save keeps commands in this browser for this environment. ') +
+          'Run executes JavaScript in the app and can change data. Only run code you trust.',
         'actions-muted',
       ),
     );
@@ -1024,10 +1137,14 @@ export function modelDrivenActionsUi(data) {
     chooser.setAttribute('aria-label', 'Saved custom commands');
     chooser.append(new Option('New command', ''));
     for (const command of commands) chooser.append(new Option(command.label, command.id));
+    const savedIds = new Set(commands.map((item) => item.id));
+    for (const [id, draft] of drafts)
+      if (id && !savedIds.has(id)) chooser.append(new Option('Draft: ' + draft.label, id));
     chooser.value = selectedCommand ?? '';
     chooser.addEventListener(
       'change',
       () => {
+        commandRevision++;
         selectedCommand = chooser.value || undefined;
         commandStatus.textContent = '';
         renderView();
@@ -1035,9 +1152,11 @@ export function modelDrivenActionsUi(data) {
       },
       { signal },
     );
-    const command = commands.find((item) => item.id === selectedCommand),
+    const saved = commands.find((item) => item.id === selectedCommand),
       draftKey = selectedCommand,
-      draft = drafts.get(draftKey) ?? { label: command?.label ?? '', code: command?.code ?? '' },
+      draft = drafts.get(draftKey) ?? { label: saved?.label ?? '', code: saved?.code ?? '', base: saved },
+      command = draft.base,
+      conflict = JSON.stringify(command) !== JSON.stringify(saved),
       form = make('form'),
       labelInput = make('input', null, 'actions-label');
     drafts.set(draftKey, draft);
@@ -1063,14 +1182,15 @@ export function modelDrivenActionsUi(data) {
       draft.label = labelInput.value;
       draft.code = code.value;
       code.setCustomValidity(draft.code && !draft.code.trim() ? 'Enter JavaScript to save or run this command.' : '');
-      const dirty = draft.label !== (command?.label ?? '') || draft.code !== savedCode;
-      const message = dirty ? 'Unsaved edits' : '';
+      draft.dirty = draft.label !== (command?.label ?? '') || draft.code !== savedCode;
+      const message = draft.dirty ? 'Unsaved edits' : '';
       if (draftStatus.textContent !== message) draftStatus.textContent = message;
     };
     updateDraft();
     form.addEventListener(
       'input',
       () => {
+        commandRevision++;
         updateDraft();
         if (commandStatus.textContent === savedMessage) commandStatus.textContent = '';
       },
@@ -1087,29 +1207,27 @@ export function modelDrivenActionsUi(data) {
       return node;
     };
     const save = compact('Save', 'Save command', 'Save this command in this browser', () => {});
+    save.disabled = conflict;
     save.type = 'submit';
+    const store = (base) => {
+      if (!form.reportValidity()) return;
+      void changeCommands({
+        revision: commandRevision,
+        base,
+        entry: {
+          id: base?.id ?? requestId(),
+          label: labelInput.value.trim(),
+          description: command?.description ?? '',
+          code: code.value,
+        },
+        message: savedMessage,
+      });
+    };
     form.addEventListener(
       'submit',
       (event) => {
         event.preventDefault();
-        if (!form.reportValidity()) return;
-        try {
-          const entry = {
-            id: command?.id ?? requestId(),
-            label: labelInput.value.trim(),
-            description: command?.description ?? '',
-            code: code.value,
-          };
-          const next = command ? commands.map((item) => (item.id === entry.id ? entry : item)) : [...commands, entry];
-          commands = validateCommands({ version: 1, commands: next });
-          saveCommands(savedMessage);
-          drafts.delete(draftKey);
-          selectedCommand = entry.id;
-          renderView();
-          content.querySelector('button[type=submit]')?.focus();
-        } catch (error) {
-          commandStatus.textContent = error.message;
-        }
+        if (!conflict) store(command);
       },
       { signal },
     );
@@ -1127,15 +1245,10 @@ export function modelDrivenActionsUi(data) {
         return;
       }
       // Disarmed first: the redraw removes this focused button, and its blur must not clear the status below.
-      delete remove.dataset.armed;
-      commands = commands.filter((item) => item.id !== command.id);
-      saveCommands(`${command.label} deleted.`);
-      drafts.delete(draftKey);
-      selectedCommand = undefined;
-      renderView();
-      content.querySelector('select')?.focus();
+      disarm();
+      void changeCommands({ revision: commandRevision, base: command, message: `${command.label} deleted.` });
     });
-    remove.disabled = !command;
+    remove.disabled = !command || conflict;
     const disarm = () => {
       if (!remove.dataset.armed) return;
       delete remove.dataset.armed;
@@ -1177,6 +1290,17 @@ export function modelDrivenActionsUi(data) {
     );
     run.disabled = busy();
     actions.append(run, save, remove);
+    if (conflict) {
+      const copy = button('Save a copy', () => store(undefined));
+      copy.dataset.commandCopy = '';
+      if (!commandStatus.textContent)
+        toolbar.append(
+          make('span', saved ? 'Command changed in another tab.' : 'Command removed in another tab.', 'actions-reason'),
+        );
+      const recover = button(saved ? 'Load saved version' : 'Discard draft', () => recoverCommand(saved));
+      recover.disabled = panelOnly && Boolean(saved);
+      toolbar.append(copy, recover);
+    }
     const file = make('input');
     file.type = 'file';
     file.accept = '.json,application/json';
@@ -1186,15 +1310,16 @@ export function modelDrivenActionsUi(data) {
       async () => {
         const selected = file.files?.[0];
         if (!selected) return;
+        const revision = commandRevision;
+        file.value = '';
         try {
           if (selected.size > 4 * 1024 * 1024) throw new Error('The import exceeds 4 MiB.');
           const imported = validateCommands(JSON.parse(await selected.text()));
-          commands = imported;
-          drafts.clear();
-          saveCommands(`Imported ${commands.length} commands. Nothing was executed.`);
-          selectedCommand = undefined;
-          renderView();
-          content.querySelector('select')?.focus();
+          await changeCommands({
+            revision,
+            imported,
+            message: `Imported ${imported.length} commands. Nothing was executed.`,
+          });
         } catch (error) {
           commandStatus.textContent = error.message || 'Invalid command JSON.';
         }
@@ -1205,7 +1330,7 @@ export function modelDrivenActionsUi(data) {
       compact('Import', 'Import JSON', 'Replace the saved commands with a JSON file; nothing runs', () => file.click()),
       compact('Export', 'Export JSON', 'Download the saved commands as JSON', () => {
         const url = URL.createObjectURL(
-            new Blob([JSON.stringify({ version: 1, commands }, null, 2)], { type: 'application/json' }),
+            new Blob([JSON.stringify({ version: 1, commands: readCommands() }, null, 2)], { type: 'application/json' }),
           ),
           link = make('a');
         link.href = url;
@@ -1221,6 +1346,7 @@ export function modelDrivenActionsUi(data) {
     };
     form.append(field('Command label', labelInput), field('Command JavaScript', code), actions, file);
     content.append(
+      commandWarning,
       toolbar,
       form,
       commandStatus,

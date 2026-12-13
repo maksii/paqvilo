@@ -9,12 +9,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { contactRoleIntersection } from '../lib/site-tables.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const ME = '00000000-0000-0000-0000-0000000000aa';
 const OTHER = '00000000-0000-0000-0000-0000000000bb';
 const PUBLISHER = '11111111-1111-1111-1111-111111111111';
 const READER = '22222222-2222-2222-2222-222222222222';
+const WITHDRAWN = '33333333-3333-3333-3333-333333333333';
 const xmlText = (value) =>
   String(value).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const component = (id, type, name, content) =>
@@ -138,6 +140,54 @@ test('standard and enhanced persisted role intersections authorize and revoke an
       assert.equal((await getContact()).status, 403, 'last revocation never reactivates the old role');
     });
   }
+});
+
+async function editRoles(app, before, roleIds) {
+  const response = await fetch(app.url + '/__sim/api/config', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'X-Sim-CSRF': app.csrf },
+    body: JSON.stringify({ contactRoleEdit: { contactId: ME, before, roleIds, makeDefault: true } }),
+  });
+  await response.arrayBuffer();
+  return response.status;
+}
+
+test('guarded role edits compare stored associations and leave other contacts and revoked grants alone', async (t) => {
+  for (const dataModel of ['standard', 'enhanced']) {
+    const { table, roleColumn } = contactRoleIntersection({ format: dataModel });
+    const files =
+      dataModel === 'enhanced' ? ENHANCED : { 'webrole.yml': `- adx_webroleid: ${READER}\n  adx_name: Readers` };
+    const { app } = await start(t, files, {
+      dataModel,
+      membershipTable: table,
+      contactRoles: [{ contactId: OTHER, roleId: READER }],
+      permissions: [],
+    });
+    const role = await app.store.create(table, { contactid: ME, [roleColumn]: READER }, { admin: true });
+    const hidden = await app.store.create(table, { contactid: ME, [roleColumn]: WITHDRAWN }, { admin: true });
+    assert.equal(await editRoles(app, [], []), 409, 'stored grant missing from config is a conflict');
+    assert.equal(await editRoles(app, [READER, READER], []), 400);
+    assert.equal(await editRoles(app, [READER], ['absent']), 409);
+    assert.equal(app.store.get(table, role[table + 'id'], { admin: true }).contactid, ME);
+    assert.equal(await editRoles(app, [READER], []), 200);
+    assert.deepEqual(app.store.rows(table, { admin: true }), [hidden], 'only the unresolved grant remains');
+    assert.deepEqual(app.state().config.contactRoles, [{ contactId: OTHER, roleId: READER }]);
+    assert.equal(app.state().config.identity.roleSource, 'memberships');
+    assert.equal(await editRoles(app, [], [READER]), 200);
+    const rows = app.store.rows(table, { admin: true });
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1].contactid, ME);
+    assert.equal(rows[1][roleColumn], READER);
+  }
+});
+
+test('an unresolved legacy grant survives a visible edit without blocking it', async (t) => {
+  const hidden = { contactId: ME, roleId: WITHDRAWN };
+  const { app } = await start(t, ENHANCED, { dataModel: 'enhanced', contactRoles: [hidden], permissions: [] });
+  assert.equal(await editRoles(app, [], [READER]), 200);
+  assert.deepEqual(app.state().config.contactRoles, [hidden, { contactId: ME, roleId: READER }]);
+  assert.equal(await editRoles(app, [READER], []), 200);
+  assert.deepEqual(app.state().config.contactRoles, [hidden]);
 });
 
 test('enhanced model: contacts expand their web roles through powerpagecomponent_mspp_webrole_contact', async (t) => {

@@ -339,6 +339,44 @@ function ask(question) {
 const draftForms = (root = $('#content')) => [...root.querySelectorAll('form.is-changed')];
 const hasDraft = () => Boolean($('#content form.is-changed'));
 const formKey = (form) => JSON.stringify([form.dataset.form, form.dataset.site, form.dataset.key, form.dataset.spec]);
+// The server revision protects a request, but another form can advance it while this one is dirty.
+// Compare the two *saved* versions, including rows the user has removed from the draft.
+const savedForms = new WeakMap();
+function rememberSavedForms(root) {
+  for (const form of root.querySelectorAll('form[data-form]:not([data-form=yaml])')) {
+    const target = specs.get(form.dataset.spec)?.target;
+    const environments =
+      form.dataset.form === 'environments'
+        ? state.sites.find((site) => site.id === form.dataset.site)?.environments
+        : undefined;
+    const fields = [...form.querySelectorAll('input[name], select[name], textarea[name]')].map((input) => [
+      input.name,
+      input.value,
+      input.checked,
+      input.readOnly,
+    ]);
+    savedForms.set(form, JSON.stringify([target?.layer ?? layer, target?.file, target?.path, environments, fields]));
+  }
+}
+const draftWarning =
+  'These settings changed while you were editing. Copy your edits, then load the saved values and reapply your changes. Other drafts will stay open.';
+function checkDraft(draft, replacement) {
+  const warning = draft.querySelector('[data-draft-warning]');
+  if (savedForms.get(draft) === savedForms.get(replacement)) return warning?.remove();
+  if (!warning)
+    draft.insertAdjacentHTML(
+      'beforeend',
+      `<div data-draft-warning role="status">${kit.notice(draftWarning, 'warn')}<button type="button" class="button" data-reload-draft>Load saved values</button></div>`,
+    );
+}
+function reloadDraft(form) {
+  const key = formKey(form);
+  form.classList.remove('is-changed');
+  renderPreservingContext();
+  const fresh = [...document.querySelectorAll('#content form')].find((node) => formKey(node) === key);
+  fresh?.querySelector('input:enabled:not([type=hidden]), select:enabled, textarea:enabled')?.focus();
+  notice('Loaded the saved values for this form.');
+}
 function allowDiscard(question) {
   if (hasDraft() && !ask(question)) return false;
   for (const form of draftForms()) form.classList.remove('is-changed');
@@ -370,18 +408,37 @@ function keepFilteredSettings(drafts) {
     host.querySelector('.ui-table-tools')?.after(note);
   }
 }
+// A runtime change can hide a whole section. Keep those inputs in the discard/restore lifecycle.
+function keepUnavailableDrafts(drafts) {
+  const forms = [...drafts.values()].map(({ form }) => form).filter((form) => !form.isConnected);
+  if (!forms.length) return;
+  const labels = forms.map(({ dataset }) => [dataset.key || dataset.form, dataset.site].filter(Boolean).join(' · '));
+  const note = document.createElement('div');
+  note.setAttribute('role', 'status');
+  note.innerHTML = kit.notice(
+    `Unsaved changes to ${labels.join(', ')} are still here. Restore the previous project settings or runtime type to review and save them.`,
+    'warn',
+  );
+  const holder = document.createElement('div');
+  holder.hidden = true;
+  holder.dataset.unavailableDrafts = '';
+  holder.append(...forms);
+  $('#content').prepend(note, holder);
+}
 function restoreDrafts(root, drafts) {
   if (!drafts.size) return;
   for (const replacement of root.querySelectorAll('form')) {
     const key = formKey(replacement);
     const draft = drafts.get(key)?.form;
     if (draft) {
+      checkDraft(draft, replacement);
       replacement.replaceWith(draft);
       drafts.delete(key);
       for (const policy of draft.querySelectorAll('[data-env-policy]')) policy.textContent = customerDataPolicy();
     }
   }
   keepFilteredSettings(drafts);
+  keepUnavailableDrafts(drafts);
 }
 function renderPreservingContext() {
   // Sections the user saw keep their open state; sections that appear for the first time take their default.
@@ -527,13 +584,17 @@ function rejectedSetting(form, message) {
 /** Saves through the validated configuration API; true when the save succeeded. */
 async function save(payload, form) {
   if (pending) return false;
+  const { revision, csrf } = state,
+    saveLayer = layer;
   const finish = beginOperation('Validating and saving configuration…');
   let rejected;
   try {
+    // Add project needs a port before it can build the edit. Keep that lookup inside the same submission.
+    const edit = typeof payload === 'function' ? await payload() : payload;
     state = await request('/_setup/api/config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Paqvilo-Setup-CSRF': state.csrf },
-      body: JSON.stringify({ layer, ...payload, revision: state.revision }),
+      headers: { 'Content-Type': 'application/json', 'X-Paqvilo-Setup-CSRF': csrf },
+      body: JSON.stringify({ layer: saveLayer, ...edit, revision }),
     });
     form?.classList.remove('is-changed');
     savedAt = Date.now();
@@ -1125,6 +1186,7 @@ function rerenderTable(key, search = false) {
       [...host.querySelectorAll('details[data-section-key][open]')].map((node) => node.dataset.sectionKey),
     );
     host.innerHTML = html();
+    rememberSavedForms(host);
     restoreDrafts(host, drafts);
     if (focused?.matches('[data-table-page]')) {
       const direction = focused.dataset.delta === '1' ? '1' : '-1';
@@ -1301,7 +1363,9 @@ function referenceSummary(item, value) {
   };
   return `<ul class="references">${entries.map(([name, entry]) => '<li><code>' + esc(name) + '</code>' + kindSummary(entry) + (entry?.provider ? ' · ' + esc(entry.provider) : '') + (Array.isArray(entry?.settings) && entry.settings.length ? ' · settings: ' + esc(entry.settings.join(', ')) : '') + '</li>').join('')}</ul>`;
 }
-const settingId = ({ item, target }) => `setting-${slug(target.site?.id ?? 'root')}-${slug(item.key)}`;
+// This ID also keys the save target. A display slug would alias valid names such as web-test and web_test.
+const settingId = ({ item, target }) =>
+  `setting-${item.scope}:${encodeURIComponent(target.site?.id ?? '')}:${encodeURIComponent(item.key)}`;
 function settingControlMarkup(item, id, value, inherited, described) {
   const options = (pairs) => optionList(pairs, value);
   if (['list', 'object'].includes(item.kind))
@@ -2974,22 +3038,22 @@ function renderViewSelection() {
 function protectInheritedName(input, mine, source) {
   input.readOnly = true;
   if (!mine) {
-    const row = input.closest('[data-service],.profile-editor');
-    row.querySelector('[data-remove-service],[data-remove-profile]').disabled = true;
+    const row = input.closest('.environment-editor,.profile-editor');
+    row.querySelector('[data-remove-service],[data-remove-profile],[data-remove-env]').disabled = true;
   }
   document.getElementById(input.id + '-help').textContent = mine
     ? `This name also appears in ${source}. Rename it in the Settings file editor.`
     : `This entry comes from ${source}. Rename or remove it there.`;
 }
-function protectFormRows(form, names) {
-  const services = form.dataset.form === 'services';
-  const key = services ? 'services' : 'profiles';
+function protectFormRows(form, names, key, selector, defaults = {}) {
   const other = layer === 'shared' ? 'personal' : 'shared';
   const owned = new Set(names[layer][key]);
   const foreign = new Set(names[other][key]);
-  // Deployment profiles include defaults from both documents. Service rows use the site's own mapping.
-  const defaults = services ? {} : (state.settings.defaults?.mirage?.deploymentProfiles?.profiles ?? {});
-  for (const input of form.querySelectorAll(services ? '[name=svc-id]' : '[name=profile-id]')) {
+  for (const input of form.querySelectorAll(selector)) {
+    if (key === 'environments' && names.overrides.includes(input.value)) {
+      protectInheritedName(input, false, 'an environment variable');
+      continue;
+    }
     const mine = owned.has(input.value);
     const theirs = foreign.has(input.value);
     if (mine && !theirs && !Object.hasOwn(defaults, input.value)) continue;
@@ -2997,9 +3061,15 @@ function protectFormRows(form, names) {
   }
 }
 function protectRowNames() {
-  for (const form of document.querySelectorAll('[data-form=files],[data-form=services]')) {
+  for (const form of document.querySelectorAll('[data-form=files],[data-form=services],[data-form=environments]')) {
     const names = state.sites.find((site) => site.id === form.dataset.site)?.rowNames;
-    if (names) protectFormRows(form, names);
+    if (!names) continue;
+    const defaults = state.settings.defaults;
+    if (form.dataset.form === 'files')
+      protectFormRows(form, names, 'profiles', '[name=profile-id]', defaults?.mirage?.deploymentProfiles?.profiles);
+    else if (form.dataset.form === 'environments')
+      protectFormRows(form, names, 'environments', '[name=env-id]', defaults?.environments);
+    else protectFormRows(form, names, 'services', '[name=svc-id]');
   }
 }
 function renderView(created, personal, opened) {
@@ -3142,6 +3212,7 @@ function renderView(created, personal, opened) {
       }),
     ].join('');
   protectRowNames();
+  rememberSavedForms($('#content'));
   applyUiOpen($('#content'));
   afterSystem();
   syncRequirementCheck();
@@ -3440,6 +3511,7 @@ function handleTableAndNodeClick(target) {
 }
 $('#content').addEventListener('click', (event) => {
   const target = event.target;
+  if (target.closest('[data-reload-draft]')) return reloadDraft(target.closest('form'));
   if (target.closest('[data-retry-setup]')) return void load();
   if (handleQuickEditClick(target)) return;
   if (handlePickAndProfileClick(target)) return;
@@ -3760,7 +3832,7 @@ const SUBMIT = {
     if (state.kind === 'project') projectPortalEdits(context, kind);
     return save({ operations: edits });
   },
-  async add({ data, value, set, edits, save }) {
+  add({ data, value, set, edits, save }) {
     if (!identifier(value('id')) || state.sites.some((site) => site.id === value('id')))
       throw new Error('Choose a new project name: letters, numbers and hyphens.');
     const parts = chosenParts(data),
@@ -3771,9 +3843,6 @@ const SUBMIT = {
     const found = (quick?.candidates?.portals ?? []).find(
       (item) => quickUi.normalPath(item.value) === quickUi.normalPath(source),
     );
-    const port = await request('/_setup/api/port')
-      .then((body) => body.port)
-      .catch(() => 0);
     const profiles = found?.profiles?.length
       ? {
           deploymentProfiles: {
@@ -3781,13 +3850,24 @@ const SUBMIT = {
           },
         }
       : {};
-    set(['sites', value('id')], {
-      ...(kind === 'power-pages'
-        ? { source, defaultEnv: 'local', environments: { local: `http://127.0.0.1:${port || 8787}` } }
-        : {}),
-      mirage: { port, runtime: { kind }, simulation: { level: 'dry-run' }, ...quickUi.switchesFor(parts), ...profiles },
+    return save(async () => {
+      const port = await request('/_setup/api/port')
+        .then((body) => body.port)
+        .catch(() => 0);
+      set(['sites', value('id')], {
+        ...(kind === 'power-pages'
+          ? { source, defaultEnv: 'local', environments: { local: `http://127.0.0.1:${port || 8787}` } }
+          : {}),
+        mirage: {
+          port,
+          runtime: { kind },
+          simulation: { level: 'dry-run' },
+          ...quickUi.switchesFor(parts),
+          ...profiles,
+        },
+      });
+      return { operations: edits };
     });
-    return save({ operations: edits });
   },
   settings({ data, value, edits, set, save }) {
     // Only fields the user changed are written, so untouched keys keep their authored form.
@@ -3912,15 +3992,22 @@ function environmentOrigin(input, name) {
   return origin;
 }
 function environmentFromRow(row, site, name) {
-  const origin = environmentOrigin(row.querySelector('[name=env-url]'), name),
-    optional = (selector) => row.querySelector(selector)?.value.trim() || undefined;
+  const original = site.environments[row.querySelector('[name=env-id]').defaultValue] ?? {},
+    address = row.querySelector('[name=env-url]'),
+    origin = environmentOrigin(address, name);
+  // Normalising an untouched inherited value (even just a trailing slash) would write it into this layer.
+  const optional = (selector, previous) => {
+    const raw = row.querySelector(selector).value;
+    return raw === previous ? previous : raw.trim() || undefined;
+  };
   return {
-    ...site.environments[row.querySelector('[name=env-id]').defaultValue],
-    url: origin.origin,
+    deploymentProfile: original.deploymentProfile,
+    sourceProfile: original.sourceProfile,
+    url: address.value === original.url ? original.url : origin.origin,
     caution: row.querySelector('[name=env-caution]').checked,
-    baseline: optional('[name=env-baseline]'),
-    startPath: optional('[name=env-start]'),
-    scope: optional('[name=env-scope]'),
+    baseline: optional('[name=env-baseline]', original.baseline),
+    startPath: optional('[name=env-start]', original.startPath),
+    scope: optional('[name=env-scope]', original.scope),
   };
 }
 function collectEnvironments(form, site) {
@@ -3938,7 +4025,7 @@ function writeEnvironments(prefix, environments, edits, set) {
   for (const [name, setting] of Object.entries(environments)) {
     set([...prefix, 'environments', name, 'url'], setting.url);
     set([...prefix, 'environments', name, 'caution'], setting.caution);
-    for (const key of ['baseline', 'startPath', 'scope', 'sourceProfile'])
+    for (const key of ['baseline', 'startPath', 'scope', 'deploymentProfile', 'sourceProfile'])
       setting[key] === undefined
         ? edits.push({ op: 'delete', path: [...prefix, 'environments', name, key] })
         : set([...prefix, 'environments', name, key], setting[key]);
@@ -4179,6 +4266,10 @@ $('#content').addEventListener('submit', async (event) => {
   try {
     if (state.canEdit === false && form.matches('[data-form]'))
       throw new Error('This configuration is read-only here. Open Setup from the project folder to save changes.');
+    if (form.closest('[data-unavailable-drafts]'))
+      throw new Error('Restore the previous project settings or runtime type before saving this draft.');
+    const reload = form.querySelector('[data-reload-draft]');
+    if (reload) invalidField(reload, draftWarning);
     await SUBMIT[form.dataset.form]?.(context);
   } catch (error) {
     notice(error.message, true);

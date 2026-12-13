@@ -55,7 +55,12 @@ export async function sourceProfileWorkspace(t) {
         defaultEnv: 'test',
         environments: {
           test: 'https://preview.invalid',
-          prod: { url: 'https://prod.invalid', caution: true, sourceProfile: 'release' },
+          prod: {
+            url: 'https://prod.invalid',
+            caution: true,
+            deploymentProfile: 'live-export',
+            sourceProfile: 'release',
+          },
         },
         sourceProfiles: {
           release: { portal: { branch: 'main' } },
