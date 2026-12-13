@@ -13,6 +13,7 @@ import { createOfflineSessions } from '../mirage/lib/model-driven/offline.mjs';
 import { LiquidContext } from '../mirage/lib/liquid-engine.mjs';
 import { redactEmbeddedQueryValues } from '../mirage/baseline-capture.mjs';
 import { stringifyExactJson } from '../mirage/lib/exact-numeric.mjs';
+import { sourcePath } from '../lense/setup/quick.mjs';
 
 // Execute the real private handlers with controlled dependencies rather than
 // introducing production exports or asserting an implementation's source text.
@@ -255,6 +256,13 @@ test('folder response becomes the picker data and website selection retains its 
   const picker = { kind: 'website', data: null };
   const PICK = { website: { noun: 'website export' } };
   const setupApp = 'lense/setup/app.mjs';
+  const matcher = await sourceNode(
+    setupApp,
+    (node) => node.type === 'VariableDeclarator' && node.id.name === 'matchesFolder',
+  );
+  const matchesFolder = vm.runInNewContext(`const ${matcher}; matchesFolder`, {}, { timeout: 120_000 });
+  assert.equal(matchesFolder(data.kind, 'solution'), false);
+  assert.equal(matchesFolder({ ...data.kind, solution: { type: 'solution' } }, 'solution'), true);
   const folderHint = await privateFunction(setupApp, 'folderHint', { kindText: () => 'Website export' });
   const open = await privateFunction(setupApp, 'openFolder', {
     $: element,
@@ -265,6 +273,7 @@ test('folder response becomes the picker data and website selection retains its 
     URLSearchParams,
     request: async () => data,
     folderHint,
+    matchesFolder,
     esc: String,
     // No control is pressed: the list is written at once.
     released: async () => {},
@@ -285,7 +294,8 @@ test('folder response becomes the picker data and website selection retains its 
     picker,
     PICK,
     document: {},
-    quickUi: { normalPath: (value) => value },
+    matchesFolder,
+    quickUi: { sourcePath },
     ask: () => assert.fail('matching website needs no confirmation'),
     esc: String,
   });
@@ -298,7 +308,7 @@ test('folder response becomes the picker data and website selection retains its 
 
 test('folder detection handles omitted entries, supplied entries and a read failure', async () => {
   let reads = 0;
-  const entries = [{ name: 'invented.deployment.yml', isFile: () => true }];
+  const entries = [{ name: 'invented.deployment.yml', isFile: () => true, isDirectory: () => false }];
   const folderKind = await privateFunction('lense/setup/preview.mjs', 'folderKind', {
     fs: { readdir: async () => (reads++, entries) },
     PROFILE_FILE: /^(.+)\.deployment\.ya?ml$/i,

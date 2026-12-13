@@ -1,9 +1,7 @@
 # Getting started
 
-Install Paqvilo into a project folder, try the demo, then connect your own Power Pages export. You do not need to clone
-the toolkit repository. For model-driven apps or the Dataverse Web API without a portal, follow the
-[standalone organization guide](../mirage/docs/standalone-organization.md) instead. To run Mirage and your tests with
-Docker alone, without installing Node, follow [Docker](docker.md).
+Install Paqvilo in your project folder. You can start with an empty local Dataverse API, try the demo, or use
+your own website and Solution exports. For a container-based installation, see [Docker](docker.md).
 
 ## 1. Install
 
@@ -32,6 +30,35 @@ as not checked and why. Commit
 portal exports. On macOS, Inspect finds VS Code in `/Applications` or `~/Applications` when its `code` shell command is
 not installed, and the panel shortcuts written **Alt+Shift+…** use the Option key.
 
+### Start from the files you have
+
+Run this in the folder where you want to keep your settings.
+
+```sh
+npx --no-install paqvilo setup --open
+```
+
+**Quick setup** suggests what to run. Review the checked items before choosing **Create project**.
+
+| What you have                     | What to try first                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| No exports                        | Keep **Dataverse Web API** selected. Start the preview and copy the local API address under **Run it**. |
+| A Solution with tables but no app | Start the API, open the simulator and inspect the imported tables.                                      |
+| A Solution with staff apps        | Select **Model-driven apps** or **Canvas apps**. Follow the links under **Run it**.                     |
+| One or more websites              | Choose the website exports. Review each project's Solution list before starting its preview.            |
+
+New projects start in [dry-run mode](../mirage/docs/simulation-levels.md). Record edits last until restart.
+To add your own tables, select a Solution under **Your exported files** and restart the preview.
+
+Use **Change** beside **Your exported files** to select folders from another checkout. A website can run
+without a Solution. If its forms or lists need extra metadata, add the unpacked Solution and restart.
+For API access, register a local application in the simulator and follow the
+[standalone organization guide](../mirage/docs/standalone-organization.md).
+
+**Stop** ends the preview. **Ctrl+C** in the setup terminal ends the settings workspace. Reopen it with
+the same command to edit the saved catalogue. If you also want a generated project with editor tasks
+and test scripts, see [Scaffold your project](#2-scaffold-your-project).
+
 ### Try the demo
 
 ```sh
@@ -46,8 +73,7 @@ starting). The [demo guide](demo.md) is the walkthrough.
 
 ## 2. Scaffold your project
 
-For your own site, generate an empty project (a new folder with its own `package.json`, outside the demo folder) and
-configure it in the browser:
+For a new website project with scripts, test scaffolding and editor tasks, use a separate folder outside the demo.
 
 ```sh
 npx --no-install paqvilo init ./my-portal-project

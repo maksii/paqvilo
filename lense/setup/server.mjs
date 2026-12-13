@@ -19,12 +19,16 @@ import { keepIdleConnections } from '../../mirage/lib/idle-connections.mjs';
 import { CONTENT_REQUEST_HEADER } from '../../mirage/lib/loopback-url.mjs';
 
 /** `count` local ports from 8787 upward that are free on this computer and not in `taken`, so addresses stay readable. */
-async function localPorts(count, taken = []) {
+async function localPorts(count, taken = [], first = 8787) {
   const ports = [],
     used = new Set(taken.filter(Number.isInteger));
-  for (let port = 8787; ports.length < count && port < 8887; port++)
+  for (let port = first; ports.length < count && port < first + 100; port++)
     if (!used.has(port) && (await freePort(port)) === port) ports.push(port);
-  while (ports.length < count) ports.push(await freePort(0));
+  while (ports.length < count) {
+    const port = await freePort(0);
+    if (!port) throw new Error('Could not find a free local preview port.');
+    if (!used.has(port) && !ports.includes(port)) ports.push(port);
+  }
   return ports;
 }
 // Browser files of this folder by allowlist (a new server-side module is never served), plus the shared, import-free admin modules.
@@ -428,7 +432,9 @@ export async function createSetupHandler(options = {}) {
         const ports = value.layers?.shared?.exists ? [] : await localPorts(Math.max(1, candidates.portals.length));
         respond(res, 200, {
           candidates,
-          ...(value.layers?.shared?.exists ? { port: null } : { port: ports[0], ports, apiPort: await freePort(8790) }),
+          ...(value.layers?.shared?.exists
+            ? { port: null }
+            : { port: ports[0], ports, apiPort: (await localPorts(1, ports, 8790))[0] }),
         });
       } else if (pathname === '/_setup/api/port' && req.method === 'GET') {
         // A local port for another project: free on this computer and not already given to a project of this configuration.
@@ -437,7 +443,7 @@ export async function createSetupHandler(options = {}) {
           port: (
             await localPorts(
               1,
-              (value.sites ?? []).map((site) => site.mirage?.port),
+              (value.sites ?? []).flatMap((site) => [site.mirage?.port, site.effectiveMirage?.dataverse?.port]),
             )
           )[0],
         });

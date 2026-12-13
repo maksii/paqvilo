@@ -37,6 +37,7 @@ const PLAIN = Object.freeze({
   'missing-source': 'files',
   'source-layout': 'files',
   'missing-solution': 'files',
+  'solution-layout': 'files',
   'missing-pack': 'data',
 });
 const LOCAL = 'http://127.0.0.1:';
@@ -45,14 +46,15 @@ export function stripTrailingCharacter(text, character) {
   while (end > 0 && text[end - 1] === character) end--;
   return text.slice(0, end);
 }
-export const normalPath = (value) =>
+export const sourcePath = (value) =>
   stripTrailingCharacter(
     String(value ?? '')
       .replaceAll('\\', '/')
       .replace(/^\.\//, ''),
     '/',
-  ).toLowerCase() || '.';
-const samePath = (a, b) => normalPath(a) === normalPath(b);
+  ) || '.';
+export const normalPath = (value) => sourcePath(value).toLowerCase();
+const samePath = (a, b) => sourcePath(a) === sourcePath(b);
 // A path inside the project folder, shown from that folder.
 const shortPath = (directory, file) => {
   const base = stripTrailingCharacter(String(directory ?? '').replaceAll('\\', '/'), '/'),
@@ -85,14 +87,14 @@ export const needsSolutions = (parts) => !parts.website && (parts.modelDriven ||
 const filesReady = (target) =>
   Boolean(target) &&
   (!target.parts.website || Boolean(target.sourceStatus?.format)) &&
-  target.solutions.every((item) => item.exists) &&
+  target.solutions.every((item) => item.exists && item.recognized !== false) &&
   (!needsSolutions(target.parts) || target.solutionRoots.length > 0);
 
 /** The values Quick setup shows for one target: a catalogue site, or the project file of a standalone project. */
 export function targetOf(state, siteId) {
   if (state.kind === 'project') {
     const settings = state.settings ?? {},
-      portal = state.sites?.[0],
+      portal = state.sites?.find((site) => site.id === settings.defaultSite) ?? state.sites?.[0],
       kind = settings.runtime?.kind ?? 'power-pages';
     const switches = {
       modelDriven: settings.modelDriven,
@@ -131,6 +133,7 @@ export function targetOf(state, siteId) {
     source: site.source,
     sourceStatus: site.sourceStatus,
     solutionRoots: mirage.solutionRoots ?? [],
+    defaultSolutions: state.settings?.solutionRoots ?? [],
     solutions: site.solutions ?? [],
     packs: site.packs ?? [],
     preset: mirage.preset ?? null,
@@ -308,8 +311,8 @@ export function partsFieldset(esc, parts, found = {}) {
     .join('');
   return `<fieldset class="quick-choices"><legend>What do you want to run? <span class="muted">Choose one or more.</span></legend>${partItems}</fieldset>`;
 }
-/** With several website exports found, each is a project of its own: the person ticks which ones to set up. */
-export function websitesFieldset(esc, portals = []) {
+/** A standalone project can hold multiple portals. A catalogue gives each site its own project. */
+export function websitesFieldset(esc, portals = [], project = false) {
   if (portals.length < 2) return '';
   const portalItems = portals
     .map((item) => {
@@ -317,7 +320,7 @@ export function websitesFieldset(esc, portals = []) {
       return `<label class="quick-choice compact"><input type="checkbox" name="website-pick" value="${esc(item.value)}" checked><span><strong>${esc(item.name ?? item.path)}</strong><span class="muted"><code>${esc(item.path)}</code>${profilesNote}</span></span></label>`;
     })
     .join('');
-  return `<fieldset class="quick-group"><legend>Websites to set up <span class="muted">Each one becomes a project of its own, with its own local address.</span></legend>${portalItems}</fieldset>`;
+  return `<fieldset class="quick-group"><legend>Websites to set up <span class="muted">${project ? 'These websites share the same project. The first selected website is the default.' : 'Each one becomes a project of its own, with its own local address.'}</span></legend>${portalItems}</fieldset>`;
 }
 /** The websites ticked in a create form, or null (all found) when the form offered no choice. */
 export const chosenWebsites = (data, candidates) =>
@@ -336,14 +339,18 @@ export const foundParts = (found) => {
     canvas: found.solutions.some((item) => item.apps?.canvas),
     api: false,
   };
-  if (!parts.website && !parts.modelDriven && !parts.canvas)
-    parts[found.solutions.length ? 'modelDriven' : 'website'] = true;
+  if (!parts.website && !parts.modelDriven && !parts.canvas) parts.api = true;
   return parts;
 };
+// A standalone website must have a path when its project is first saved.
+export function websitePath(id) {
+  return `<div class="quick-field" data-portal-source hidden><label for="${id}">Website export folder</label><input id="${id}" name="portal-path" placeholder="../website"><button type="button" class="button small" data-pick-folder="website" data-pick-into="${id}">Choose folder…</button></div>`;
+}
 function kindStep({ state, esc, target, quick }, created) {
   if (created)
     return (
       `<form data-form="quick-kind" class="quick-form">${partsFieldset(esc, target?.parts ?? {})}` +
+      (target?.project && !target.source ? websitePath('quick-kind-source') : '') +
       '<div class="toolbar"><button type="submit" class="button primary">Save</button><button type="button" class="button quiet" data-quick-edit="">Cancel</button></div></form>'
     );
   const found = quick?.candidates ?? { portals: [], solutions: [], packs: [] };
@@ -358,11 +365,12 @@ function kindStep({ state, esc, target, quick }, created) {
     .findLast(Boolean);
   const seenText = seen.length
     ? `In this project folder we found ${esc(seen.join(', '))}. Check or change the selected folders in the next step.`
-    : 'This folder has no detected exports. Choose what you want to run, then browse to your exports in the next step.';
+    : 'No exports found. Start with the Web API and simulator, or choose a website or app and point to your exports.';
   return (
     `<form data-form="quick-create" class="quick-form"><p>${seenText}</p>` +
     partsFieldset(esc, parts, foundText(found)) +
-    websitesFieldset(esc, found.portals) +
+    websitesFieldset(esc, found.portals, state.kind === 'project') +
+    (state.kind === 'project' && !found.portals.length ? websitePath('quick-create-source') : '') +
     packFieldset(esc, found.packs) +
     String.raw`<label class="quick-field">Project name<input name="name" value="${esc(slugName(folder))}" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" aria-describedby="quick-name-help"></label><p class="field-hint" id="quick-name-help">Start with a letter or number. Use letters, numbers, hyphens and underscores.</p>` +
     `<div class="toolbar"><button type="submit" class="button primary">Create project</button></div><p class="muted small">Creates the settings file <code>${esc(
@@ -379,8 +387,6 @@ const folderRow = (esc, name, value, label = value) =>
 export const folderRowHtml = folderRow;
 function filesStep({ esc, target, quick }) {
   const found = quick?.candidates ?? { portals: [], solutions: [], packs: [] };
-  if (target.project)
-    return '<p class="muted">Change the folders of a standalone project file in <a href="#runtime-configuration" data-quick-all>All settings → Runtime configuration</a>.</p>';
   const website = !target.parts.website
     ? ''
     : (() => {
@@ -399,22 +405,33 @@ function filesStep({ esc, target, quick }) {
           `<input type="hidden" name="website-other" value="${esc(other)}"><button type="button" class="button small" data-pick-folder="website">Choose folder…</button></fieldset>`
         );
       })();
-  const chosen = new Set(target.solutionRoots.map(normalPath));
+  const chosen = new Set(target.solutionRoots.map(sourcePath));
   const solutions = found.solutions
     .map(
       (item) =>
-        `<label class="quick-choice compact"><input type="checkbox" name="solution" value="${esc(item.value)}" ${chosen.has(normalPath(item.value)) ? 'checked' : ''}><span><strong>${esc(item.name ?? item.path)}</strong><span class="muted"><code>${esc(item.path)}</code></span></span></label>`,
+        `<label class="quick-choice compact"><input type="checkbox" name="solution" value="${esc(item.value)}" ${chosen.has(sourcePath(item.value)) ? 'checked' : ''}><span><strong>${esc(item.name ?? item.path)}</strong><span class="muted"><code>${esc(item.path)}</code></span></span></label>`,
     )
     .join('');
   const others = target.solutionRoots.filter((root) => !found.solutions.some((item) => samePath(item.value, root)));
   const why = needsSolutions(target.parts)
     ? 'Needed for your apps: your tables, forms, views and apps come from here.'
     : 'Optional: add one to include your own tables, forms and apps.';
+  const invalid = target.solutions
+    .filter((item) => !item.exists || item.recognized === false)
+    .map(
+      (item) =>
+        `<p class="quick-warn">${item.exists ? 'No Solution found in' : 'Missing folder'} <code>${esc(item.path)}</code>. Select its unpacked Solution or remove this folder.</p>`,
+    )
+    .join('');
   const solutionsNote =
     solutions ||
     `<p class="${needsSolutions(target.parts) ? 'quick-warn' : 'muted'}">No exported Solution was found in this project folder.</p>`;
+  const scope =
+    target.project && target.id
+      ? `<p>Website changes apply to <b>${esc(target.id)}</b>. The Solution list belongs to the whole project. A website with its own list of Solution IDs still uses only those IDs.</p>`
+      : '';
   return (
-    `<form data-form="quick-files" class="quick-form">${website}<fieldset class="quick-group"><legend>Solutions</legend><p class="muted small">${why} A Solution folder is a Solution exported from your environment and unpacked (with <code>pac solution unpack</code>).</p>` +
+    `<form data-form="quick-files" class="quick-form">${scope}${website}<fieldset class="quick-group"><legend>Solutions</legend><p class="muted small">${why} Select a folder containing <code>Other/Solution.xml</code> or <code>solutions/&lt;name&gt;/solution.yml</code>.</p>${invalid}` +
     `${solutionsNote}` +
     `<ul class="quick-folders" data-folder-list="solution">${others.map((root) => folderRow(esc, 'solution', root)).join('')}</ul><button type="button" class="button small" data-pick-folder="solution">Add a Solution folder…</button></fieldset>` +
     '<div class="toolbar"><button type="submit" class="button primary">Save</button><button type="button" class="button quiet" data-quick-edit="">Cancel</button></div></form>'
@@ -743,6 +760,14 @@ function websiteNames(name, portals) {
     return id;
   });
 }
+function selectedWebsites(found, websites, websitePath, project) {
+  const chosen = websites ? found.filter((item) => websites.includes(item.value)) : found;
+  if (found.length && !chosen.length)
+    throw new Error('Select at least one website export or clear Power Pages website.');
+  if (!chosen.length && websitePath) return [{ value: websitePath }];
+  if (project && !chosen.length) throw new Error('Choose the website export folder or start with the Web API only.');
+  return chosen;
+}
 /**
  * The configuration document Quick setup and All settings create: one project per chosen website export (each with its own
  * local address and the deployment profiles found in it), or one app or API project without a website; the found Solutions
@@ -757,14 +782,14 @@ export function createDocument({
   ports = [],
   apiPort = null,
   websites = null,
+  websitePath = '',
   packPaths = [],
 }) {
   const kind = kindFor(parts),
     found = candidates?.portals ?? [],
     solutions = (candidates?.solutions ?? []).map((item) => item.value),
     packs = (candidates?.packs ?? []).filter((item) => packPaths.includes(item.value));
-  let chosen = [];
-  if (kind === 'power-pages') chosen = websites ? found.filter((item) => websites.includes(item.value)) : found;
+  const chosen = kind === 'power-pages' ? selectedWebsites(found, websites, websitePath, project) : [];
   // A data module is registered by its path, so the runtime uses the id the module declares.
   const dataPacks = packs.map((item) => item.value),
     switches = switchesFor(parts);
@@ -856,14 +881,20 @@ export function filesEdits(target, { website, solutions }) {
     edits = [];
   if (target.parts.website && website && !samePath(website, target.source))
     edits.push(set([...prefix, 'source'], website));
-  const unique = [...new Map(solutions.filter(Boolean).map((item) => [normalPath(item), item])).values()];
-  if (unique.map(normalPath).join('\n') !== target.solutionRoots.map(normalPath).join('\n'))
+  const unique = selectedSolutions(target.solutionRoots, solutions);
+  if (unique.map(sourcePath).join('\n') !== target.solutionRoots.map(sourcePath).join('\n'))
     edits.push(
-      unique.length
+      unique.length || target.defaultSolutions?.length
         ? set([...prefix, 'mirage', 'solutionRoots'], unique)
         : remove([...prefix, 'mirage', 'solutionRoots']),
     );
   return edits;
+}
+// Checkboxes are submitted in discovery order. Retain the user's layer order and original path spellings.
+export function selectedSolutions(roots, solutions) {
+  const selected = new Map(solutions.filter(Boolean).map((item) => [sourcePath(item), item]));
+  const existing = roots.filter((item) => selected.delete(sourcePath(item)));
+  return [...existing, ...selected.values()];
 }
 /** Edits for the starting data, newly registered data modules and how record changes are kept. */
 export function dataEdits(target, { preset, packs = [], level }) {
