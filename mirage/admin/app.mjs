@@ -5853,7 +5853,7 @@ document.addEventListener('input', (event) => {
 function clearRecordConflict() {
   if (editContext) editContext.conflict = undefined;
   $('#record-conflict').hidden = true;
-  $('#record-conflict pre').textContent = '';
+  $('#record-saved').value = '';
 }
 
 function resolveRecordConflict(keepMine) {
@@ -5885,10 +5885,8 @@ async function saveRecord(path, context, draft) {
     const { keys, fields } = conflictingFields(context, latest, patch);
     if (!keys.length)
       throw new Error('The record or mapping changed. Copy your draft and reopen the record.', { cause: error });
-    context.conflict = { latest, patch, keys };
     const saved = fields.map((key) => [key, Object.hasOwn(latest, key) ? latest[key] : '(field absent)']);
-    $('#record-conflict pre').textContent = json(Object.fromEntries(saved));
-    $('#record-conflict').hidden = false;
+    context.conflict = { latest, patch, keys, saved: json(Object.fromEntries(saved)) };
     throw new Error('Changed elsewhere: ' + keys.join(', ') + '. Your draft has not been saved.', { cause: error });
   }
 }
@@ -5948,6 +5946,11 @@ async function saveRecord(path, context, draft) {
     else notify('Changes saved, but the workspace could not be read back. Select Refresh to try again.', true);
   } catch (error) {
     setButtonPending(button, false, true);
+    // Unlocking restores the controls' previous values, so populate the comparison afterwards.
+    if (editContext.conflict) {
+      $('#record-saved').value = editContext.conflict.saved;
+      $('#record-conflict').hidden = false;
+    }
     $('#editor-error').textContent = error.message;
     $('#editor-error').hidden = false;
     $('#editor-json').setAttribute('aria-invalid', 'true');

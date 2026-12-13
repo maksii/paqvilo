@@ -105,8 +105,8 @@
         ></textarea>
         <p id="editor-error" class="form-error" role="alert" hidden></p>
         <div id="record-conflict" hidden>
-          <p>Saved values for fields you also edited</p>
-          <pre class="json-view" tabindex="0" aria-label="Saved values"></pre>
+          <label for="record-saved">Saved values for fields you also edited</label>
+          <textarea id="record-saved" class="ui-mono" rows="5" readonly spellcheck="false"></textarea>
           <p>Choose which values to put in your draft. Other edits stay in place. Review before saving again.</p>
           <div class="toolbar">
             <button type="button" class="button" id="record-use-saved">Use saved values</button>

@@ -146,8 +146,27 @@ for (const runtime of ['Power Pages', 'Dataverse']) {
       assert.equal((await read()).notes, undefined);
       assert.equal(await page.locator('#editor-json').inputValue(), JSON.stringify(draft));
       assert.match(await page.locator('#editor-error').innerText(), /fullname/);
-      assert.match(await page.locator('#editor').innerText(), /Competing name/);
-      await page.getByRole('button', { name: 'Use saved values' }).press('Enter');
+      const values = page.getByRole('textbox', { name: 'Saved values for fields you also edited' });
+      assert.equal(await values.isVisible(), true);
+      assert.equal(await values.evaluate((node) => node.readOnly), true);
+      assert.match(await values.inputValue(), /Competing name/);
+      assert.deepEqual(JSON.parse(await values.inputValue()), { fullname: 'Competing name' });
+      await page.locator('#editor-json').focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await values.evaluate((node) => document.activeElement === node), true);
+      await page.keyboard.press('ControlOrMeta+a');
+      assert.equal(
+        await values.evaluate((node) => node.selectionEnd - node.selectionStart === node.value.length),
+        true,
+      );
+      await page.keyboard.press('Tab');
+      assert.equal(
+        await page
+          .getByRole('button', { name: 'Use saved values' })
+          .evaluate((node) => node === document.activeElement),
+        true,
+      );
+      await page.keyboard.press('Enter');
       await submit(page);
       await expectClosed(page);
       const row = await read();
@@ -225,7 +244,7 @@ test('lookup bindings and default status changes protect the stored fields they 
   const saved = await read();
   assert.equal(saved.ownerid, changed.ownerid);
   assert.equal(saved.statuscode, changed.statuscode);
-  const conflict = await page.locator('#record-conflict').innerText();
+  const conflict = await page.locator('#record-conflict textarea').inputValue();
   assert.match(conflict, /ownerid/);
   assert.match(conflict, /statuscode/);
   await page.locator('#record-use-saved').click();
@@ -242,11 +261,11 @@ test('elastic records edit, compare and delete the selected partition even with 
   assert.match(await page.locator('#editor-error').innerText(), /partitionid/);
   assert.equal((await mutate('PATCH', { partitionid: 'West', fullname: 'West saved' })).status(), 200);
   await submit(page, { ...a, fullname: 'West draft' });
-  assert.match(await page.locator('#record-conflict').innerText(), /West saved/);
+  assert.match(await page.locator('#record-conflict textarea').inputValue(), /West saved/);
   await page.locator('#record-keep-draft').click();
   assert.equal((await mutate('PATCH', { partitionid: 'West', fullname: 'Second change' })).status(), 200);
   await submit(page);
-  assert.match(await page.locator('#record-conflict').innerText(), /Second change/);
+  assert.match(await page.locator('#record-conflict textarea').inputValue(), /Second change/);
   await page.locator('#record-keep-draft').click();
   await submit(page);
   await expectClosed(page);
