@@ -99,10 +99,12 @@ are redacted in the guided view. The document editor edits every setting and can
   to enter a name and choose files. Choose a default or **No default profile**. Edit profiles that use a list of
   files in **Settings file**.
 - **Live environments.** Enter an HTTP(S) origin without credentials, a path or a query string.
+  Renaming an environment keeps its deployment profile. Rename an inherited environment in its source file.
 - **Saves.** Guided edits preserve unrelated fields and comments; replacing a whole document is an explicit action; JSON
   project files stay JSON; schema errors reject the save. Missing folders and placeholder origins are findings, not
   errors, so configuration can be completed step by step. When another process edited the file, reload before saving;
-  unsaved form edits stay visible.
+  unsaved form edits stay visible. If a save elsewhere in Setup changes a form you're editing, copy your edits,
+  choose **Load saved values** and reapply them. This reloads only that form and keeps other drafts open.
 - **A valid configuration is not proof** of navigation, browser application or a deployed commit.
 
 ### API

@@ -306,6 +306,212 @@ async function advancedPage(t, sites) {
 const opened = (page) =>
   page.waitForFunction(() => document.querySelector('#content')?.getAttribute('aria-busy') === null);
 
+async function catalogueDrafts(t, personal, processEnv = {}) {
+  const work = await temporary(t);
+  const file = path.join(work, 'paqvilo.config.yml'),
+    local = path.join(work, 'paqvilo.config.local.yml');
+  const dev = { url: 'http://127.0.0.1:8787', deploymentProfile: 'demo' };
+  const site = { source: '.', defaultEnv: 'dev', environments: { dev } };
+  await fs.writeFile(file, YAML.stringify({ sites: { portal: site } }));
+  if (personal) await fs.writeFile(local, YAML.stringify(personal));
+  const server = await startSetupServer({ directory: work, processEnv });
+  t.resources.push(() => server.close());
+  const page = await newPage(t, server.url);
+  await allSettings(page);
+  await page.goto(server.url + '#environments');
+  await opened(page);
+  const show = async (name, filter = '') => {
+    const form = page.locator('form[data-form=' + name + ']' + filter);
+    await form.evaluate((node) => {
+      for (let parent = node.parentElement; parent; parent = parent.parentElement)
+        if (parent.matches('details')) parent.open = true;
+    });
+    return form;
+  };
+  return {
+    page,
+    show,
+    site,
+    local,
+    read: async () => YAML.parse(await fs.readFile(file, 'utf8')),
+  };
+}
+
+test('Live environments keeps a conflicting draft separate from newer file edits and unrelated drafts', async (t) => {
+  const { page, show, site, read } = await catalogueDrafts(t);
+  const environments = await show('environments'),
+    settings = await show('settings'),
+    yaml = await show('yaml');
+  const start = environments.locator('[name=startPath]'),
+    folder = settings.locator('[name=sourceRoot]');
+  await start.fill('/workspace/');
+  await folder.fill('unsaved');
+  site.environments.dev.caution = true;
+  site.environments.test = 'http://127.0.0.1:8788';
+  await yaml.locator('textarea').fill(YAML.stringify({ sites: { portal: site } }));
+  await saveForm(page, yaml);
+  await environments.locator('button[type=submit]').click();
+  await opened(page);
+  assert.deepEqual((await read()).sites.portal, site);
+  assert.equal(await start.inputValue(), '/workspace/');
+  assert.match(await environments.innerText(), /changed.*copy/i);
+  await environments.getByRole('button', { name: 'Load saved values' }).click();
+  assert.equal(await start.inputValue(), '/');
+  assert.equal(await environments.locator('[name=env-caution]').first().isChecked(), true);
+  assert.equal(await environments.locator('[name=env-id]').count(), 2);
+  assert.equal(await folder.inputValue(), 'unsaved');
+  await start.fill('/workspace/');
+  await saveForm(page, environments);
+  assert.deepEqual((await read()).sites.portal, { ...site, startPath: '/workspace/' });
+  assert.equal(await folder.inputValue(), 'unsaved');
+  await saveForm(page, settings);
+  assert.equal((await read()).sourceRoot, 'unsaved');
+});
+
+test('Live environments renames keep the original deployment profile in its own settings file', async (t) => {
+  const personal = {
+    sites: { portal: { environments: { local: { url: 'http://127.0.0.1:8789', deploymentProfile: 'private' } } } },
+  };
+  const { page, show, site, read, local } = await catalogueDrafts(t, personal);
+  const environments = await show('environments');
+  await environments.locator('[name=defaultEnv]').fill('renamed');
+  await environments.locator('[name=env-id]').first().fill('renamed');
+  await saveForm(page, environments);
+  const saved = (await read()).sites.portal;
+  assert.equal(saved.environments.renamed.deploymentProfile, site.environments.dev.deploymentProfile);
+  assert.deepEqual(Object.keys(saved.environments), ['renamed']);
+  const inherited = environments.locator('.environment-editor').last();
+  assert.equal(await inherited.locator('[name=env-id]').isEditable(), false);
+  assert.equal(await inherited.locator('[data-remove-env]').isDisabled(), true);
+  assert.equal(await fs.readFile(local, 'utf8'), YAML.stringify(personal));
+  await page.locator('#layer').selectOption('personal');
+  assert.equal(await environments.locator('[name=env-id]').first().isEditable(), false);
+  await inherited.locator('[name=env-id]').fill('mine');
+  await saveForm(page, environments);
+  const privateSite = YAML.parse(await fs.readFile(local, 'utf8')).sites.portal;
+  assert.deepEqual(privateSite.environments, { mine: personal.sites.portal.environments.local });
+  assert.deepEqual((await read()).sites.portal, saved);
+});
+
+test('Live environments cannot rename a merged row or copy a variable override into the shared file', async (t) => {
+  const personal = { sites: { portal: { environments: { dev: { caution: true, baseline: ' local ' } } } } };
+  const { page, show, site, read } = await catalogueDrafts(t, personal, {
+    PAQVILO_PORTAL_ENV_PREVIEW: 'http://127.0.0.1:8901/',
+  });
+  const form = await show('environments'),
+    names = form.locator('[name=env-id]');
+  assert.equal(await names.count(), 2);
+  assert.equal(await names.first().isEditable(), false);
+  assert.equal(await names.last().isEditable(), false);
+  assert.equal(await form.locator('[data-remove-env]').last().isDisabled(), true);
+  await form.locator('[name=startPath]').fill('/workspace/');
+  await saveForm(page, form);
+  assert.deepEqual((await read()).sites.portal, { ...site, startPath: '/workspace/' });
+});
+
+test('Guided drafts protect other settings when a file save changes a checkbox', async (t) => {
+  const { page, show, site, read } = await catalogueDrafts(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const settings = await show('settings'),
+    yaml = await show('yaml');
+  const folder = settings.locator('[name=sourceRoot]');
+  await folder.fill('pending');
+  const panel = !(await settings.locator('[name=panel]').isChecked());
+  await yaml.locator('textarea').fill(YAML.stringify({ panel, sites: { portal: site } }));
+  await saveForm(page, yaml);
+  await settings.locator('button[type=submit]').click();
+  await opened(page);
+  assert.equal((await read()).panel, panel);
+  assert.equal(await folder.inputValue(), 'pending');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  assert.equal(
+    await settings
+      .getByRole('button', { name: 'Load saved values' })
+      .evaluate((node) => document.activeElement === node),
+    true,
+  );
+  await page.keyboard.press('Enter');
+  assert.equal(await settings.locator('[name=panel]').isChecked(), panel);
+  assert.equal(await folder.evaluate((node) => document.activeElement === node), true);
+});
+
+test('Guided drafts keep hyphen and underscore project targets distinct through an unrelated save', async (t) => {
+  const { page, show, site, read } = await catalogueDrafts(t);
+  const yaml = await show('yaml');
+  const project = () => ({ ...site, markup: { enabled: false } });
+  const sites = { 'web-test': project(), web_test: project() };
+  await yaml.locator('textarea').fill(YAML.stringify({ sites }));
+  await saveForm(page, yaml);
+  const first = await show('setting', '[data-site=web-test][data-key=markup]');
+  const second = await show('setting', '[data-site=web_test][data-key=markup]');
+  await first.locator('[name=value]').fill('enabled: true');
+  await yaml.locator('textarea').fill(YAML.stringify({ sites, panel: false }));
+  await saveForm(page, yaml);
+  await saveForm(page, first);
+  assert.deepEqual((await read()).sites, { ...sites, 'web-test': { ...sites['web-test'], markup: { enabled: true } } });
+  assert.notEqual(
+    await first.locator('[name=value]').getAttribute('id'),
+    await second.locator('[name=value]').getAttribute('id'),
+  );
+});
+
+test('Guided drafts survive a project type change that temporarily hides Live environments', async (t) => {
+  const { page, show, site, read } = await catalogueDrafts(t);
+  const environments = await show('environments'),
+    yaml = await show('yaml');
+  const start = environments.locator('[name=startPath]');
+  await start.fill('/do-not-lose/');
+  const changeType = async (kind) => {
+    const portal = { ...site, mirage: { runtime: { kind } } };
+    await yaml.locator('textarea').fill(YAML.stringify({ sites: { portal } }));
+    await saveForm(page, yaml);
+  };
+  await changeType('dataverse-api');
+  assert.equal(await environments.isVisible(), false);
+  const status = await page.locator('#content').innerText();
+  await environments.evaluate((node) => node.requestSubmit());
+  await setupNotice(page, /Restore the previous project settings/);
+  assert.equal((await read()).sites.portal.startPath, undefined);
+  await changeType('power-pages');
+  await show('environments');
+  assert.equal(await start.inputValue(), '/do-not-lose/');
+  assert.match(status, /unsaved.*environments.*portal.*restore/i);
+  await saveForm(page, environments);
+  assert.equal((await read()).sites.portal.startPath, '/do-not-lose/');
+});
+
+test('Add project guards the pending submission starting with the port lookup', async (t) => {
+  const { page, show, read } = await catalogueDrafts(t);
+  const form = await show('add'),
+    source = form.locator('[name=source]');
+  await form.locator('[name=id]').fill('second');
+  await source.fill('first-folder');
+  const held = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  let lookups = 0;
+  await page.route('**/_setup/api/port', async (route) => {
+    if (++lookups === 1) {
+      held.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  });
+  const submit = form.locator('button[type=submit]');
+  await submit.click();
+  await held.promise;
+  try {
+    // Editing the folder and submitting again here used to let the older save overwrite the correction.
+    assert.equal(await source.isDisabled(), true);
+    assert.equal(await submit.isDisabled(), true);
+    await form.evaluate((node) => node.requestSubmit());
+  } finally {
+    release.resolve();
+  }
+  await setupNotice(page, /^Saved\./);
+  assert.equal((await read()).sites.second.source, 'first-folder');
+  assert.equal(lookups, 1);
+});
+
 // @test-kind contract: paging and filtering settings preserve unsaved fields and their discard protection.
 test('All settings keeps filtered drafts through paging, an unrelated save and a cancelled refresh', async (t) => {
   const { page, server } = await advancedPage(t, ['example', 'other', 'third']);

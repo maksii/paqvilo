@@ -48,9 +48,10 @@ const packStatus = (pack) =>
   exists(pack.module).then((found) => ({ id: pack.id, module: pack.module, path: pack.module, exists: found }));
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 // Only the row names are needed to distinguish a rename from copying values between catalogue layers.
-const rowNames = (mirage) => ({
-  profiles: Object.keys(mirage?.deploymentProfiles?.profiles ?? {}),
-  services: Object.keys(mirage?.localServices ?? {}),
+const rowNames = (site) => ({
+  profiles: Object.keys(site?.mirage?.deploymentProfiles?.profiles ?? {}),
+  services: Object.keys(site?.mirage?.localServices ?? {}),
+  environments: Object.keys(site?.environments ?? {}),
 });
 // Structural keys of a project file (mirage/lib/project-config.mjs PROJECT_ONLY_KEYS) plus every registered setting.
 const PROJECT_KEYS = new Set([
@@ -928,8 +929,11 @@ export class SetupStore {
               mirage: redactSettings(site.mirage ?? {}),
               authoredMirage: redactSettings(authored),
               rowNames: {
-                shared: rowNames(shared.sites?.[id]?.mirage),
-                personal: rowNames(personal.sites?.[id]?.mirage),
+                shared: rowNames(shared.sites?.[id]),
+                personal: rowNames(personal.sites?.[id]),
+                overrides: Object.keys(site.environments).filter((name) =>
+                  Object.hasOwn(values, `PAQVILO_${id}_ENV_${name}`.toUpperCase().replaceAll('-', '_')),
+                ),
               },
               inherited,
               runtime: mirage.runtime ?? runtimeSettings(),
