@@ -94,6 +94,7 @@
           <button class="icon-button" id="editor-close" type="button" aria-label="Close editor">×</button>
         </div>
         <p id="editor-description" class="muted"></p>
+        <p id="editor-route" role="status" hidden>Finish this edit to open the linked item.</p>
         <label for="editor-json" id="editor-label">JSON definition</label
         ><textarea
           id="editor-json"
@@ -103,6 +104,15 @@
           required
         ></textarea>
         <p id="editor-error" class="form-error" role="alert" hidden></p>
+        <div id="record-conflict" hidden>
+          <label for="record-saved">Saved values for fields you also edited</label>
+          <textarea id="record-saved" class="ui-mono" rows="5" readonly spellcheck="false"></textarea>
+          <p>Choose which values to put in your draft. Other edits stay in place. Review before saving again.</p>
+          <div class="toolbar">
+            <button type="button" class="button" id="record-use-saved">Use saved values</button>
+            <button type="button" class="button" id="record-keep-draft">Keep my values</button>
+          </div>
+        </div>
         <div class="dialog-actions">
           <button class="button" id="editor-cancel" type="button">Cancel</button
           ><button class="button primary" type="submit">Save changes</button>

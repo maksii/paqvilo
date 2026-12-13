@@ -109,6 +109,11 @@ Sign-in renders groups/subgroups and submit buttons on the server and works with
 `/_sim/#access` uses the same picker for browser identity and a chooser dialog for **Contact personas**. Without one,
 the existing list/select UI remains.
 
+**Save contact roles** changes only the selected contact. Choosing another contact in the list discards the previous
+contact's unsaved role choices. If another tab changes the same contact's roles, select **Refresh** to review your
+draft. Note your intended changes, select **Use saved roles**, then reapply your edits and save. If the contact was
+deleted, choose another contact before editing roles.
+
 Search ignores accents/case and AND-matches terms across label, contact name, key, email, account, roles, group/subgroup
 labels, tags and full description. Facet values combine with OR within a facet and AND between facets. Counts exclude
 duplicated Default/Pinned/Recent cards. **Has web roles** hides entries without effective roles. Share filters as
