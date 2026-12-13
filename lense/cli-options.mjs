@@ -425,3 +425,16 @@ export const MODEL_DRIVEN_INSPECT_OPTIONS = new Set([
   'event-cursor',
   'include-event-parameters',
 ]);
+
+export const SETUP_DOCTOR_OPTIONS = {
+  setup: { type: 'boolean' },
+  json: { type: 'boolean' },
+  config: { type: 'string' },
+  browser: { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+};
+
+// The top-level analyze help accepts the same options as the Lense command it forwards to.
+export const ANALYZE_OPTIONS = Object.fromEntries(
+  [...LENSE_COMMAND_OPTIONS.analyze, 'help'].map((key) => [key, LENSE_OPTIONS[key]]),
+);

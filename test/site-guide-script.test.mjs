@@ -114,7 +114,9 @@ const element = (tag, options, ...children) => {
 };
 
 function page() {
-  const command = element('div', { classes: ['cmd'] }, element('code', { text: 'npx paqvilo mirage demo' }));
+  const pre = element('pre', {}, element('code', { text: 'npx paqvilo mirage demo' }));
+  pre.setAttribute('aria-label', 'Run the sample portal');
+  const command = element('div', { classes: ['cmd'] }, pre);
   const link = element('a');
   link.hash = '#lense-panel';
   const contents = element('nav', { classes: ['toc'] }, element('details', {}, element('summary'), link));
@@ -193,9 +195,11 @@ const main = await load({ clipboard, narrow: true, hash: '#lense-issues-2' });
 test('a command gets a copy button that copies its text and reports the result', async () => {
   const { command, body } = main;
   const button = command.querySelector('button');
+  assert.equal(button.getAttribute('aria-label'), 'Copy “Run the sample portal”');
   await button.fire('click');
   assert.deepEqual(copied, ['npx paqvilo mirage demo']);
   assert.equal(button.textContent, 'Copied');
+  assert.equal(button.getAttribute('aria-label'), 'Copied “Run the sample portal”');
   assert.equal(body.querySelector('.sr-only').textContent, 'Copied to clipboard');
 });
 
@@ -206,6 +210,7 @@ test('a refused copy tells the reader to select the text', async () => {
   await button.fire('click');
   refuseCopy = false;
   assert.equal(button.textContent, 'Select the text');
+  assert.equal(button.getAttribute('aria-label'), 'Select the text “Run the sample portal”');
   assert.equal(body.querySelector('.sr-only').textContent, 'Copy failed; select the text instead');
 });
 

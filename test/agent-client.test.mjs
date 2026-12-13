@@ -8,14 +8,15 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import agent, { agentRequest, listAgentSessions, readDiscovery } from '../lense/commands/agent.mjs';
+import agent, { AGENT_ACTIONS, agentRequest, listAgentSessions, readDiscovery } from '../lense/commands/agent.mjs';
 import { tempDir } from './fixture.mjs';
+import { boundedCommand } from './helpers/bounded-command.mjs';
 import { calledFrom } from '../mirage/test/support/timer-origin.mjs';
 
 // Lense's own code: a test records only the timers it arms, not those of a fetch connection an earlier test opened.
 const LENSE = new URL('../lense/', import.meta.url).href;
 
-async function fixture(t, handler) {
+async function fixture(t, handler, state = '') {
   const dir = await tempDir('pp-agent-client-');
   const server = http.createServer(handler);
   server.listen(0, '127.0.0.1');
@@ -34,8 +35,8 @@ async function fixture(t, handler) {
     environment: 'local',
     pid: process.pid,
   };
-  const file = path.join(dir, 'agents', 'fixture.json');
-  await fs.mkdir(path.dirname(file));
+  const file = path.join(dir, state, 'agents', 'fixture.json');
+  await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, JSON.stringify(discovery));
   return { dir, discovery, file };
 }
@@ -93,6 +94,112 @@ test('session discovery probes identity, labels invalid files, and never prints 
   assert.match(JSON.stringify(report.invalidFiles[0]), /bad\.json/);
   assert.ok(!JSON.stringify(report).includes(fx.discovery.token));
 });
+
+// Exercise the three distinct output shapes through the public binary. The remaining actions forward
+// one JSON response unchanged, so check their actual HTTP requests and handler output without more children.
+const publicActions = ['sessions', 'coverage', 'screenshot'];
+const page = { 'page-id': '7' };
+const timeoutMs = 12000;
+const forwarded = [
+  ['status', {}, '/v1/session'],
+  ['pages', {}, '/v1/pages'],
+  ['events', { after: '5', limit: '3' }, '/v1/events?after=5&limit=3'],
+  ['state', page, '/v1/pages/7/state'],
+  [
+    'snapshot',
+    { ...page, selector: 'main', styles: 'display, color' },
+    '/v1/pages/7/dom',
+    { selector: 'main', styles: ['display', 'color'], limit: 100, timeoutMs },
+  ],
+  [
+    'viewport',
+    { ...page, width: '900', height: '600' },
+    '/v1/pages/7/viewport',
+    { width: 900, height: 600, timeoutMs },
+  ],
+  ['navigate', { ...page, path: '/local' }, '/v1/pages/7/navigate', { url: '/local', timeoutMs }],
+  ['reload', page, '/v1/pages/7/reload', { timeoutMs }],
+  ['stop', {}, '/v1/stop', {}],
+];
+
+async function answeringAgent(t) {
+  const requests = [];
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+  const fx = await fixture(
+    t,
+    (req, res) => {
+      let body = '';
+      req.on('data', (part) => (body += part));
+      req.on('end', () => {
+        if (req.headers.authorization !== `Bearer ${fx.discovery.token}`) return res.writeHead(401).end();
+        requests.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : undefined });
+        if (req.url === '/v1/pages/7/screenshot') res.writeHead(200, { 'content-type': 'image/png' }).end(png);
+        else res.end(JSON.stringify({ id: 'fixture-session', request: requests.length }));
+      });
+    },
+    '.paqvilo',
+  );
+  return { ...fx, requests, png };
+}
+
+test('agent actions forward the requested page, options and response through authenticated loopback', async (t) => {
+  assert.deepEqual([...publicActions, ...forwarded.map(([action]) => action)].toSorted(), AGENT_ACTIONS.toSorted());
+  const fx = await answeringAgent(t);
+  const printed = [];
+  t.mock.method(console, 'log', (line) => printed.push(JSON.parse(line)));
+  for (const [index, [action, args, url, body]] of forwarded.entries()) {
+    const code = await agent(null, { session: fx.file, timeout: String(timeoutMs), ...args }, [action]);
+    assert.equal(code, 0, action);
+    assert.deepEqual(fx.requests[index], { method: body ? 'POST' : 'GET', url, body }, action);
+    assert.deepEqual(printed[index], { id: 'fixture-session', request: index + 1 }, action);
+  }
+  assert.equal(printed.length, forwarded.length);
+  assert.equal(fx.requests.length, forwarded.length);
+});
+
+for (const action of publicActions)
+  test(`agent ${action} prints one successful JSON document without exposing session credentials`, async (t) => {
+    const fx = await answeringAgent(t);
+    const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PAQVILO_')));
+    const args = action === 'sessions' ? [] : ['--session', fx.file, '--page-id', '7', '--timeout', String(timeoutMs)];
+    if (action === 'screenshot') args.push('--output', 'proof.png', '--full-page');
+    if (action === 'coverage') args.push('--samples', '0', '--limit', '8');
+    const result = await boundedCommand(t, process.execPath, [cli, 'lense', 'agent', action, ...args], {
+      cwd: fx.dir,
+      env,
+    });
+    assert.ok(!(result.stdout + result.stderr).includes(fx.discovery.token));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.schemaVersion, 1);
+    assert.equal(report.command, 'agent');
+    assert.equal(report.action, action);
+    assert.equal(report.ok, true);
+    assert.equal(report.offline, false);
+    assert.deepEqual(report.errors, []);
+    assert.deepEqual(report.writesFiles, action === 'screenshot' ? ['proof.png'] : []);
+    if (action === 'sessions') {
+      assert.deepEqual(fx.requests, [{ method: 'GET', url: '/v1/session', body: undefined }]);
+      assert.deepEqual(
+        report.sessions.map(({ id, reachable }) => [id, reachable]),
+        [['fixture-session', true]],
+      );
+    } else if (action === 'coverage') {
+      assert.deepEqual(fx.requests, [
+        { method: 'POST', url: '/v1/pages/7/coverage', body: { samples: 0, limit: 8, timeoutMs } },
+      ]);
+      assert.equal(report.request, 1);
+    } else {
+      assert.deepEqual(fx.requests, [
+        { method: 'POST', url: '/v1/pages/7/screenshot', body: { fullPage: true, includePanel: false, timeoutMs } },
+      ]);
+      assert.equal(report.path, 'proof.png');
+      assert.equal(report.bytes, fx.png.length);
+      assert.deepEqual(await fs.readFile(path.join(fx.dir, 'proof.png')), fx.png);
+    }
+  });
 
 test('client enforces operation-specific arguments and writes PNG evidence without overwriting existing files', async (t) => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);

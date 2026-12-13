@@ -90,6 +90,66 @@ test('release checks nested user guides and example documentation links', (t) =>
   assert.doesNotThrow(() => checkDocumentation(root));
 });
 
+test('documentation fragments follow the target guide and exclude headings inside code fences', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-doc-fragments-');
+  write('docs/other guide.md', '## Use `a.b` (now!)\r\n## Use a.b now\r\n~~~md\r\n## Old title\r\n~~~\r\n');
+  const source = 'docs/index.md';
+  const check = (link) => {
+    write(source, '# Home\n\n````sh\n# Hidden\n````\n\n' + link);
+    checkDocumentation(root);
+  };
+  check('[This page](#home) [Other](other%20guide.md#use-ab-now) [Again](other%20guide.md#use-ab-now%2D1)');
+  check('[Off-site](https://docs.example/test.md#missing) [Code](../.gitignore#L1)');
+  assert.throws(() => check('[Wrong file](other%20guide.md#home)'), /docs\/index\.md.*other%20guide\.md#home/);
+  assert.throws(() => check('[Missing](#old-heading)'), /docs\/index\.md.*#old-heading/);
+  assert.throws(() => check('[Fence](#hidden)'), /docs\/index\.md.*#hidden/);
+  assert.throws(() => check('[Fence](other%20guide.md#old-title)'), /docs\/index\.md.*#old-title/);
+  assert.throws(() => check('[Third](other%20guide.md#use-ab-now-2)'), /docs\/index\.md.*#use-ab-now-2/);
+  write('docs/next.md', '# One\n# One-1\n# [One](#one) ###\n');
+  check('[Second](next.md#one-2)');
+});
+
+test('documentation links inside fences stay examples and checks resume after the fence', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-doc-fences-');
+  const example = '~~~~md\n[Not a link](#missing)\n~~~\n[Still code](missing.md)\n~~~~\n';
+  write('README.md', '```md\n[Example](#example)\n```\n' + example);
+  checkDocumentation(root);
+  write('README.md', example + '[Broken](#missing)');
+  assert.throws(() => checkDocumentation(root), /Broken documentation fragment in README\.md: #missing/);
+});
+
+test('example guide sections resolve even when checking Pages without a package list', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-doc-example-');
+  write('examples/implicit-grant/README.md', '## Run on localhost');
+  write('README.md', '[Run](examples/implicit-grant/README.md#run-on-localhost)');
+  assert.doesNotThrow(() => checkDocumentation(root));
+  write('examples/implicit-grant/README.md', '## Renamed');
+  assert.throws(() => checkDocumentation(root), /Broken documentation fragment.*run-on-localhost/);
+});
+
+test('Pages checks repository guide files and both HTML quote styles offline', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-repo-guides-');
+  const guide = 'https://github.com/maksii/paqvilo/blob/main/docs/guide.md';
+  write('site/guide.html', `<a href="${guide}">Guide</a>`);
+  assert.throws(() => checkDocumentation(root), /Broken documentation link in site\/guide\.html: .*guide\.md/);
+  write('docs/guide.md', '# Guide');
+  write('site/guide.html', `<a href="${guide}?plain=1#L1">Source line</a>`);
+  checkDocumentation(root);
+  write('site/guide.html', `<a href = '${guide}#guide'>Guide</a><a href='https://example.org/missing.md'>Other</a>`);
+  checkDocumentation(root);
+  write('site/guide.html', `<a href='${guide}#missing'>Guide</a>`);
+  assert.throws(() => checkDocumentation(root), /site\/guide\.html.*guide\.md#missing/);
+});
+
+test('Pages links to sections of the repository guides resolve against the checkout', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-site-fragments-');
+  const link = 'https://github.com/maksii/paqvilo/blob/main/README.md#guide';
+  write('site/guide.html', `<a href="${link}">Guide</a>`);
+  checkDocumentation(root);
+  write('README.md', '# Renamed guide');
+  assert.throws(() => checkDocumentation(root), /site\/guide\.html.*README\.md#guide/);
+});
+
 test('release rejects shipped guides that link to repository-only files', (t) => {
   const { root, write } = documentationRoot(t, 'paqvilo-doc-shipped-');
   const shipped = [

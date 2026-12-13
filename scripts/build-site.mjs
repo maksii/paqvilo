@@ -58,19 +58,27 @@ const read = (name) => fs.readFileSync(path.join(output, name), 'utf8');
 const ids = new Map(
   pages.map((name) => [name, new Set([...read(name).matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]))]),
 );
+// Pages paths are case-sensitive even when the build runs on Windows. Compare with the published files
+// rather than resolving a link against the checkout, where ../ can accidentally find an unrelated file.
+const published = new Set(
+  fs
+    .readdirSync(output, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(output, path.join(entry.parentPath, entry.name)).replaceAll(path.sep, '/')),
+);
 for (const name of pages) {
-  const html = read(name);
-  for (const match of html.matchAll(/(?:href|src|poster)="([^"]+)"/g)) {
-    const target = match[1].split('#')[0];
-    if (!target || /^(?:https?:|mailto:)/.test(target)) continue;
-    if (target.startsWith('/') || !fs.existsSync(path.join(output, target)))
-      throw new Error(`Broken project-site link in ${name}: ${target}`);
-  }
-  // A fragment must name an existing id, on this page or on the site page it points to.
-  for (const [, page, id] of html.matchAll(/href="([^"#]*)#([^"]+)"/g)) {
-    if (!page && !ids.get(name).has(id)) throw new Error(`Broken in-page link in ${name}: #${id}`);
-    if (ids.has(page) && !ids.get(page).has(id))
-      throw new Error(`Broken ${page === name ? 'in-page' : 'cross-page'} link in ${name}: ${page}#${id}`);
+  const links = read(name).matchAll(/\s(?:href|src|poster)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi);
+  for (const [, doubleQuoted, singleQuoted] of links) {
+    const link = doubleQuoted ?? singleQuoted;
+    if (/^(?:https?:|mailto:)/.test(link)) continue;
+    const [target] = link.split(/[?#]/);
+    const normalized = path.posix.normalize(decodeURIComponent(target || name));
+    const page = normalized === '.' || normalized === './' ? 'index.html' : normalized;
+    if (!published.has(page)) throw new Error(`Broken project-site link in ${name}: ${link}`);
+    const hash = link.indexOf('#');
+    if (hash < 0 || hash === link.length - 1 || !ids.has(page)) continue;
+    if (!ids.get(page).has(decodeURIComponent(link.slice(hash + 1))))
+      throw new Error(`Broken ${page === name ? 'in-page' : 'cross-page'} link in ${name}: ${link}`);
   }
 }
 console.log(`GitHub Pages built and links checked: ${output}`);

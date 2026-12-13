@@ -128,7 +128,10 @@ accepts one to 32 --stylesheet paths.` before the runtime starts) records the na
   status with `Composition observation requires an HTTP 200 HTML page.` On success the report's `profile` names both
   snippets, their source hashes, the origin and the page, `observation.provider` is `native-page-html` (or
   `native-browser-dom` when the composition appeared only in the connected browser, see below) and
-  `applied: true` means the profile was saved to the site's state; page HTML is not stored. A pair whose child is not such a button fails with
+  `applied: true` means the profile was saved to the site's state. Page HTML is not stored.
+  The report and saved profile include the page path. Keep secrets and personal data out of its query string.
+  The CLI counts one snippet pair per request. In the capture response, `counts.captured` is 1 for a saved
+  profile and `counts.failures` is 1 for a rejected pair. A pair whose child is not such a button fails with
   `SNIPPET_COMPOSITION_INVALID`, for example `Observed action must be an existing exported button.` When the served HTML
   holds no match, capture opens the page in the connected browser (GET and HEAD only) and waits up to 10 seconds for
   the child under the parent root; without it, the capture fails with `SNIPPET_COMPOSITION_INVALID`

@@ -41,6 +41,7 @@
         "headline": "Paqvilo guide for Power Pages and Dataverse development",
         "description": "Run Power Pages locally, trace a failed save, debug Dataverse plug-ins and preview edits on a live portal. Start with the Paqvilo demo or your own exports.",
         "url": "https://paqvilo.dev/guide.html",
+        "image": "https://paqvilo.dev/assets/social-preview.png",
         "proficiencyLevel": "Intermediate",
         "dependencies": "Node.js 26.13.1 or later in the 26.x line, Microsoft Edge or Google Chrome for the local demo",
         "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "1.0.0" },
@@ -57,6 +58,8 @@
       >
       <nav aria-label="Main">
         <a href="guide.html" aria-current="page">Guide</a><a href="coverage.html">Capabilities</a
+        ><a href="https://github.com/maksii/paqvilo/blob/main/docs/cli.md"
+          >CLI<span class="cli-detail">&nbsp;reference</span><span aria-hidden="true">&nbsp;↗</span></a
         ><a href="https://github.com/maksii/paqvilo/blob/main/docs/index.md">Docs ↗</a
         ><a href="https://github.com/maksii/paqvilo">GitHub ↗</a>
       </nav>
@@ -177,7 +180,8 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
               <h3>Run the local demo</h3>
               <p class="what">
                 Explore a sample portal with forms, lists and a model-driven app. The demo uses local data and needs no
-                Power Pages account.
+                Power Pages account. <a href="#install">Install Paqvilo</a> in the project folder first, or
+                <a href="#docker">run the demo with Docker</a>.
               </p>
               <div class="cmd">
                 <pre
@@ -247,9 +251,8 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
             <article class="task" id="project">
               <h3>Set up a Paqvilo project</h3>
               <p class="what">
-                Keep the Paqvilo project beside your source repositories. Its catalogue
-                (<code>paqvilo.config.yml</code>) points to existing website and Solution exports. Setup reads the
-                folders you select. It does not download or deploy your site.
+                Keep the Paqvilo project beside your source repositories. Setup records your choices in
+                <code>paqvilo.config.yml</code>. It does not download or deploy your site.
               </p>
               <ol>
                 <li>
@@ -263,23 +266,21 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   </div>
                 </li>
                 <li>
-                  The page opens on <b>Quick setup</b>. Tick what you want to run (a Power Pages website, model-driven
-                  apps, canvas apps, the Dataverse Web API, or several), name the project and press
-                  <b>Create project</b>. This writes <code>paqvilo.config.yml</code> in the project folder.
+                  In <b>Quick setup</b>, choose what to run. For an API alone, select only <b>Dataverse Web API</b>. You
+                  can start with no exports or use a Solution with tables. You don’t need a website or an app.
                 </li>
                 <li>
-                  Under <b>Your exported files</b>, press <b>Choose folder…</b>. Paste the path of your website export
-                  into <b>Folder</b> and press <b>Open</b>, or browse with <b>Up one folder</b>. The dialog confirms
-                  what it sees (<i>This folder is a Website export</i>). Press <b>Use this folder</b>.
+                  Review the detected exports and name the project. Select only sample modules you trust. They run as
+                  code when the preview starts.
                 </li>
                 <li>
-                  Select <b>Add a Solution folder…</b> for each unpacked Solution and then <b>Save</b>. Under
-                  <b>Data</b>, select only sample modules you trust. They run as code when the preview starts.
+                  Choose <b>Create project</b>. Under <b>Your exported files</b>, check the folders and add any missing
+                  exports. For model-driven or canvas apps, include the unpacked Solution that contains them.
                 </li>
                 <li>
-                  Under <b>Run it</b>, press <b>Start preview</b>, then <b>Open website</b> for the local site or
-                  <b>Open simulator</b> for <a href="#sim"><code>/_sim/</code></a
-                  >. <b>Check</b> says what is ready and what is missing, with the step that fixes it.
+                  Under <b>Run it</b>, start the preview and open your site, app or <a href="#sim">simulator</a>. In a
+                  dry run you can edit records in existing tables. If you need tables, add a Solution and restart.
+                  <b>Check</b> shows what is ready and what is missing.
                 </li>
               </ol>
               <figure class="shot">
@@ -315,6 +316,7 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                 <code>.paqvilo/</code> and <code>node_modules/</code>.
               </p>
               <p class="more">
+                <a href="https://github.com/maksii/paqvilo/blob/main/docs/getting-started.md">Getting started ↗</a> ·
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/setup.md">Setup workspace ↗</a> ·
                 <a href="https://github.com/maksii/paqvilo/blob/main/docs/configuration.md">Configuration ↗</a>
               </p>
@@ -357,11 +359,17 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
                 <code>mirage preflight</code> to identify missing sources or unsupported requirements.
               </p>
               <p class="note">
-                <b>Another checkout</b> Pass <code>--repo &lt;folder&gt;</code> or set <code>PAQVILO_REPO</code>
+                <b>Another checkout</b> A source profile selects the folders Paqvilo reads. Use
+                <code>--source-profile NAME</code> for one launch. A Git baseline selects the revision Lense compares
+                those files against. Changing the baseline leaves the checkout in place. Pass
+                <code>--repo &lt;folder&gt;</code> or set <code>PAQVILO_REPO</code>
                 to override the source root for a run. Check that relative paths still point to the intended folders.
               </p>
               <p class="more">
-                <a href="https://github.com/maksii/paqvilo/blob/main/docs/configuration.md">Configuration ↗</a>
+                <a
+                  href="https://github.com/maksii/paqvilo/blob/main/docs/configuration.md#choose-an-existing-checkout-for-each-environment"
+                  >Configure source profiles ↗</a
+                >
               </p>
             </article>
 
@@ -575,6 +583,14 @@ npm run check:project</code></pre>
                   <code>/_sim/</code> of the demo. The top bar opens the apps, project setup and the portal.
                 </figcaption>
               </figure>
+              <p class="note">
+                <b>Local data</b> In a Mirage website preview, open <b>Tweaks</b> and find
+                <a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/sim-administration.md#data-presets"
+                  >data presets</a
+                >. Keep a separate copy of data you need. In simulation and deep modes, applying a preset can overwrite
+                project DATA files. Check the site and preset, then confirm only if you intend to replace the records,
+                roles and settings it supplies. Other tabs using this runtime see the change too.
+              </p>
               <p class="note">
                 <b>Configuration changes</b> Choose <b>Project setup</b> to edit the catalogue in <code>/_setup/</code>.
                 Restart the preview to load those changes.

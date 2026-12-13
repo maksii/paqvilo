@@ -6,7 +6,13 @@ document.body.append(announcer);
 
 for (const block of document.querySelectorAll('.cmd')) {
   if (!navigator.clipboard) break;
-  const button = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Copy' });
+  const button = Object.assign(document.createElement('button'), { type: 'button' });
+  const example = block.querySelector('pre').getAttribute('aria-label');
+  const label = (text) => {
+    button.textContent = text;
+    button.setAttribute('aria-label', `${text} “${example}”`);
+  };
+  label('Copy');
   button.addEventListener('click', async () => {
     let copied = true;
     try {
@@ -14,10 +20,10 @@ for (const block of document.querySelectorAll('.cmd')) {
     } catch {
       copied = false;
     }
-    button.textContent = copied ? 'Copied' : 'Select the text';
+    label(copied ? 'Copied' : 'Select the text');
     announcer.textContent = copied ? 'Copied to clipboard' : 'Copy failed; select the text instead';
     setTimeout(() => {
-      button.textContent = 'Copy';
+      label('Copy');
     }, 1600);
   });
   block.append(button);

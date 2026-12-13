@@ -99,8 +99,9 @@ Before publishing, inspect CI and security findings, install the packed package 
 
 ## Website
 
-`npm run site:build` builds the static site and checks its local links. The Pages workflow also runs the site and
-guide tests before building changes on PRs to `main`. Only a build from `main` deploys through the `github-pages`
-environment. When updating the guide, check the visible release labels, search metadata and example commands
-together. Test keyboard and touch navigation on narrow and desktop layouts, including direct links to panel
+`npm run site:build` builds the static site and checks local paths and fragments against the case-sensitive output.
+For site changes, the Pages workflow runs the site and guide tests on PRs to `main`. Release-branch PRs run them
+in CI's static checks unless the Lense unit suite already includes them. Only a build from `main` deploys through
+the `github-pages` environment. When updating the guide, check the visible release labels, search metadata and
+example commands together. Test keyboard and touch navigation on narrow and desktop layouts, including direct links to panel
 explanations. Discussion categories and npm access settings are maintained in their own UIs.

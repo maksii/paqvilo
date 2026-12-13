@@ -13,6 +13,13 @@ it.
 In a project, use `npx --no-install paqvilo`. In a toolkit checkout, use `node bin/paqvilo.mjs`.
 When parsing JSON, call the CLI directly because `npm run` adds a preamble to stdout.
 
+To check syntax without starting a session, request help for the exact action. For example,
+`paqvilo lense agent events --help` lists the event options. Lense command help also accepts
+`--json` when the command itself is interactive. For example, `paqvilo lense dev --help --json`
+returns a help document with `command`, `ok` and `usage`. It does not start a browser.
+Help checks option names and actions. A successful help request does not validate paths, credentials
+or the values required to run the command.
+
 ## Command groups
 
 | Command                                         | Purpose                                                                                                                                                                                                                                                                                                                                       | Guide                                                      |
@@ -93,7 +100,7 @@ npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.
 | Lense `agent`                                                                                       | Always JSON, including errors; failure 1.                                                                                                                                                      |
 | Lense `use`                                                                                         | Human report; writes the chosen site/environment to the catalogue folder's `.env`; without a catalogue it writes nothing; failure 1.                                                           |
 | Lense `dev`, `model-driven dev`; Mirage `demo`, `dev`                                               | Interactive sessions. For structured output use `lense agent` with a running session or `mirage start --json` for a local runtime.                                                             |
-| Mirage `init`, `start`, `status`, `stop`                                                            | `--json` supported; failure 1. `start` returns once the runtime is ready and prints its stop command.                                                                                          |
+| Mirage `init`, `start`, `status`, `whoami`, `stop`                                                  | `--json` supported. Failure 1. `start` returns once the runtime is ready and prints its stop command.                                                                                          |
 | Mirage `inspect`                                                                                    | JSON report, with or without `--json`; failure 1.                                                                                                                                              |
 | Mirage `preflight`                                                                                  | `--json` supported; 0 nothing blocking in scope, 1 blocking requirements, 2 invalid invocation or configuration.                                                                               |
 | Mirage `data`                                                                                       | JSON report; failure 1.                                                                                                                                                                        |

@@ -155,6 +155,13 @@ jobs:
       - name: Check module syntax and project boundary
         if: needs.changes.outputs.runtime == 'true'
         run: npm run check
+      # The Lense unit suite includes these files. Pages also runs the site tests on PRs to main.
+      - name: Check documented CLI commands
+        if: github.event_name == 'pull_request' && needs.changes.outputs.lense != 'true' && needs.changes.outputs.quality == 'true'
+        run: node --test test/cli-docs.test.mjs
+      - name: Check site metadata, links and guide controls
+        if: github.event_name == 'pull_request' && needs.changes.outputs.lense != 'true' && needs.changes.outputs.site == 'true' && (github.base_ref != 'main' || github.event.action == 'edited')
+        run: node --test test/site-build.test.mjs test/site-guide-script.test.mjs
       - name: Build the documentation site
         if: needs.changes.outputs.site == 'true'
         run: npm run site:build

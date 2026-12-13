@@ -99,7 +99,10 @@ test('manual tool parsers reject missing option values and invalid timeouts', co
     await fs.writeFile(suite, JSON.stringify({ tests: [] }));
     const result = run('mirage/liquid-conformance.mjs', '--suite', suite, '--json', '--timeout', '100');
     assert.equal(result.status, 0, result.stderr);
-    assert.doesNotThrow(() => JSON.parse(result.stdout));
+    assert.equal(result.stderr, '');
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.counts.total, 0);
+    assert.deepEqual(report.differences, []);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -360,9 +363,14 @@ test(
         const output = path.join(dir, `${tool}.json`);
         const good = run(`mirage/${tool}.mjs`, ...selector, outputFlag, output, '--json');
         assert.equal(good.status, 0, good.stderr || good.stdout);
-        assert.doesNotThrow(() => JSON.parse(good.stdout));
+        assert.equal(good.stderr, '');
+        const report = JSON.parse(good.stdout);
+        if (tool === 'bootstrap-report') {
+          assert.equal(report.inputs.format, 'standard');
+          assert.ok(report.summary.pages > 0);
+        }
         const written = await fs.readFile(output, 'utf8');
-        assert.doesNotThrow(() => JSON.parse(written));
+        assert.deepEqual(JSON.parse(written), report);
       }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

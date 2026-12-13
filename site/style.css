@@ -73,6 +73,11 @@ img {
   align-items: center;
   min-height: 44px;
 }
+.nav nav a[aria-current='page'],
+.small a {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
 .nav nav {
   display: flex;
   gap: 32px;
@@ -1627,6 +1632,7 @@ kbd {
     width: 100%;
     justify-content: space-between;
     flex-wrap: wrap;
+    column-gap: 6px;
   }
   .hero {
     padding-block: 36px 48px;
@@ -1646,6 +1652,9 @@ kbd {
   }
 }
 @media (max-width: 420px) {
+  .nav .cli-detail {
+    display: none;
+  }
   .legend {
     grid-template-columns: 1fr;
   }

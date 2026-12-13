@@ -1,5 +1,6 @@
 // @test-kind tooling: the site build script replaces stale output and retains only deliberate public files.
 import { makeTemporaryDirectorySync } from '../mirage/testing/owned-fixture.mjs';
+import { checkDocumentation } from '../scripts/release-check.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +12,10 @@ import test from 'node:test';
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('Pages links to the repository resolve in the current guides', () => {
+  assert.doesNotThrow(() => checkDocumentation(root));
+});
 
 function fixture(t) {
   const directory = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'paqvilo-site-build-'));
@@ -100,6 +105,23 @@ test('site build rejects a link to a missing section of another page', (t) => {
   assert.match(result.stderr, /Broken cross-page link in index\.html: guide\.html#no-such-section/);
 });
 
+test('site checks use the published path for relative links, fragments and case-sensitive asset names', (t) => {
+  const { checkout, run } = fixture(t);
+  const guide = path.join(checkout, 'site/guide.html');
+  const original = fs.readFileSync(guide, 'utf8');
+  const build = (target) => {
+    fs.writeFileSync(guide, original.replace('</main>', `<a href="${target}">link</a></main>`));
+    return run();
+  };
+  for (const target of ['./coverage.html#absent', './#absent', 'Guide.html', '../', 'assets']) {
+    const result = build(target);
+    assert.notEqual(result.status, 0, target);
+    assert.ok(result.stderr.includes(`link in guide.html: ${target}`), result.stderr);
+  }
+  const valid = build('./index.html?source=guide#st%61rt');
+  assert.equal(valid.status, 0, valid.stderr);
+});
+
 for (const redirected of ['dist', 'dist/pages']) {
   test(`site build refuses a redirected ${redirected} directory`, (t) => {
     const { directory, checkout, run } = fixture(t);
@@ -137,6 +159,10 @@ test('Pages identifies the release consistently in visible text, search metadata
     const ids = [...page.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
     assert.equal(new Set(ids).size, ids.length, name);
     const metadata = JSON.parse(page.split('<script type="application/ld+json">')[1].split('</script>')[0]);
+    assert.equal(metadata.url, url);
+    assert.ok(metadata.description, name);
+    assert.equal(metadata.image, 'https://paqvilo.dev/assets/social-preview.png');
+    assert.ok(page.includes('property="og:image" content="' + metadata.image + '"'), name);
     assert.equal((metadata.about ?? metadata).softwareVersion, version, name);
     assert.equal(page.match(/<p class="eyebrow">[^<]*PAQVILO (\d+\.\d+\.\d+)/)?.[1], version, name);
     assert.match(page, /<a class="skip" href="#main" tabindex="0">/);
@@ -144,15 +170,48 @@ test('Pages identifies the release consistently in visible text, search metadata
   }
 });
 
+test('all entry pages link to the CLI and direct demo arrivals can find the install step', () => {
+  const read = (name) => fs.readFileSync(path.join(root, 'site', name), 'utf8');
+  for (const name of ['index.html', 'coverage.html', 'guide.html']) {
+    const nav = read(name).split('<nav aria-label="Main">')[1].split('</nav>')[0];
+    assert.ok(nav.includes('href="https://github.com/maksii/paqvilo/blob/main/docs/cli.md"'), name);
+    // Derive the accessible name from the visible text. The external-link arrow is decorative.
+    const label = nav.match(/<a href="[^"]+\/docs\/cli\.md"\s*>(.*?)<\/a/s)?.[1];
+    assert.equal(
+      label,
+      'CLI<span class="cli-detail">&nbsp;reference</span><span aria-hidden="true">&nbsp;↗</span>',
+      name,
+    );
+  }
+  const demo = read('guide.html').split('<article class="task" id="demo">')[1].split('</article>')[0];
+  assert.ok(demo.includes('href="#install"'));
+  assert.ok(read('index.html').includes('href="https://github.com/maksii/paqvilo/blob/main/docs/getting-started.md"'));
+});
+
+test('the guide connects setup, checkout selection and local data changes to their instructions', () => {
+  const guide = fs.readFileSync(path.join(root, 'site', 'guide.html'), 'utf8');
+  for (const [task, target] of [
+    ['project', 'docs/getting-started.md'],
+    ['sources', 'docs/configuration.md#choose-an-existing-checkout-for-each-environment'],
+    ['sim', 'mirage/docs/sim-administration.md#data-presets'],
+  ]) {
+    const article = guide.split(`<article class="task" id="${task}">`)[1]?.split('</article>')[0];
+    assert.ok(article?.includes(`href="https://github.com/maksii/paqvilo/blob/main/${target}"`), task);
+  }
+});
+
 test('code and tables reflow without extra keyboard stops, even without JavaScript', () => {
   const guide = fs.readFileSync(path.join(root, 'site', 'guide.html'), 'utf8');
   const blocks = [...guide.matchAll(/<pre\b[^>]*>/g)];
   assert.ok(blocks.length > 0);
+  const labels = new Set();
   for (const [tag] of blocks) {
     assert.doesNotMatch(tag, /\btabindex=/);
     assert.match(tag, /role="group"/);
     assert.match(tag, /aria-label="[^"]+"/);
+    labels.add(tag.match(/aria-label="([^"]+)"/)[1]);
   }
+  assert.equal(labels.size, blocks.length, 'each copy button can name its own command or example');
   const coverage = fs.readFileSync(path.join(root, 'site', 'coverage.html'), 'utf8');
   const tables = [...coverage.matchAll(/<div class="table-wrap"[^>]*>/g)];
   assert.equal(tables.length, 2);

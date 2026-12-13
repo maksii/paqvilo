@@ -49,8 +49,9 @@ Firefox binary.
 - Every test you add or change declares its kind: see [test kinds](docs/test-kinds.md).
 - A runtime change needs relevant regressions and a passing `npm run validate`. Tests use invented schemas and
   identities; browser tests use synthetic loopback fixtures, never a live portal.
-- A documentation-only change needs only the hooks below; check that linked guides and copyable commands still match the
-  CLI.
+- For documentation-only changes, the hooks below suffice. Check that examples still match the CLI.
+  `npm run release:check` checks section links from guides and GitHub Pages against Markdown headings in your
+  checkout offline.
 - For a bug report, include the toolkit version, export format, command, expected behaviour and redacted diagnostics. A
   minimal invented fixture is more useful than a private portal export. Report a vulnerability privately as
   the [security policy](https://github.com/maksii/paqvilo/blob/main/SECURITY.md)
@@ -283,7 +284,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   Long suites are split into `--shard <index>/<total>` jobs; the gate requires every shard. Mirage and example lanes
   install the .NET SDK from `global.json`.
 - Documentation changes keep quality and applicable release checks. A guide that a test reads can also select its
-  runtime suite. Editing a PR's title, base or description reruns CI. The required `CI gate` name stays the same
+  runtime suite. For PRs that omit the Lense suite, the static job checks documented CLI commands and runs the
+  site and guide tests for release-branch site changes. On PRs to `main`, Pages covers those site tests.
+  Editing a PR's title, base or description reruns CI. The required `CI gate` name stays the same
   and accepts only successes or intended skips. Never use CI skip tokens to bypass required gates.
 - Security runs CodeQL (`security-extended`) for `actions`, `csharp` and `javascript-typescript` on every PR, including
   documentation-only ones, and dependency review (moderate or higher fails) when dependencies change.

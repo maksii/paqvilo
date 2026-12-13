@@ -29,6 +29,50 @@ const run = (t, args) => {
 };
 const commandBatch = (commands) => ({ timeout: operationBudget(commands, COMMAND_HANG_GUARD_MS) });
 
+const invalidHelp = [
+  ['dataverse --help --invented-bogus', /--invented-bogus/],
+  ['lense model-driven dev --event-cursor 0 --help', /--event-cursor.*model-driven dev/],
+  ['mirage render --rows 1 --help', /--rows.*mirage render/],
+  ['mirage data bad --help', /bad.*generate/],
+  ['mirage trace bad --help', /bad.*spans/],
+  ['mirage baseline-suite bad --help', /bad.*compare/],
+];
+test(
+  'selected help validates action and option names without running the operation',
+  commandBatch(invalidHelp.length + 4),
+  async (t) => {
+    for (const [command, message] of invalidHelp) {
+      const { status, stdout, stderr } = await run(t, command.split(' '));
+      assert.equal(status, 1, command);
+      assert.equal(stdout, '', command);
+      assert.match(stderr, message, command);
+    }
+    const agent = await run(t, ['lense', 'agent', 'bad', '--help']);
+    assert.equal(agent.status, 1);
+    assert.equal(agent.stderr, '');
+    assert.match(JSON.parse(agent.stdout).error.message, /bad.*sessions/);
+    const dev = await run(t, ['lense', 'dev', '--help', '--json']);
+    assert.equal(dev.status, 0, dev.stderr);
+    assert.equal(dev.stderr, '');
+    assert.match(JSON.parse(dev.stdout).usage, /Usage: paqvilo lense dev/);
+    const analyze = await run(t, [
+      'analyze',
+      '--analysis-limit',
+      'bytes=200',
+      '--analysis-limit',
+      'files=10',
+      '--help',
+    ]);
+    assert.equal(analyze.status, 0, analyze.stderr);
+    assert.equal(analyze.stderr, '');
+    assert.match(analyze.stdout, /--analysis-limit CEILING=N/);
+    const overview = await run(t, ['dataverse', '--help', '--json']);
+    assert.equal(overview.status, 0, overview.stderr);
+    assert.equal(overview.stderr, '');
+    assert.match(overview.stdout, /paqvilo dataverse/);
+  },
+);
+
 // Every command group with subcommands, and the word that names one of its valid subcommands in the message.
 const UNKNOWN_COMMANDS = [
   [[], 'lense'],

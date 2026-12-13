@@ -29,7 +29,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { selectedPluginSettings } from './lib/source-state.mjs';
 import http from 'node:http';
-import { assertToolPaths, parseToolCommand } from './tool-options.mjs';
+import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
 import { runMutatingHook, MUTATING_HOOK_FAILURE } from './baseline-hooks.mjs';
 import { randomBytes } from 'node:crypto';
 import {
@@ -899,7 +899,7 @@ async function main() {
     allowPositionals: true,
   });
   const action = positionals[0];
-  if (action !== undefined && !['capture', 'compare'].includes(action))
+  if (action !== undefined && !TOOL_ACTIONS['baseline-suite'].includes(action))
     throw new Error(
       `Unknown baseline-suite action "${action}"; use capture or compare. Run paqvilo mirage baseline-suite --help for options.`,
     );

@@ -403,18 +403,39 @@ export function parseToolCommand(name, args, { allowPositionals = false, help = 
 
 export const parseToolArgs = (name, args) => parseToolCommand(name, args).values;
 
+export function dataAction(subcommands, args) {
+  const help = 'Run paqvilo mirage data --help for options.';
+  if (!subcommands.length) throw new Error(`Missing data action; use generate or scaffold. ${help}`);
+  if (subcommands.length > 1)
+    throw new Error(`Unexpected argument "${subcommands[1]}"; data takes one action: generate or scaffold. ${help}`);
+  const [action] = subcommands;
+  if (action === 'scaffold')
+    for (const name of ['pack', 'pack-module', 'count', 'materialize-persona-memberships'])
+      if (args[name] !== undefined) throw new Error(`--${name} is supported only by data generate`);
+  if (action === 'generate' && args.rows !== undefined)
+    throw new Error('--rows is supported only by data scaffold; use --count NAME=N for pack-defined generation counts');
+  if (!TOOL_ACTIONS.data.includes(action))
+    throw new Error(`Unknown data action "${action}"; use generate or scaffold. ${help}`);
+  return action;
+}
+
+export const TOOL_ACTIONS = {
+  data: ['generate', 'scaffold'],
+  'baseline-suite': ['capture', 'compare'],
+  trace: ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'],
+};
+
 /** Syntax only: required operational inputs may be omitted, and no input is resolved. */
 export function parseToolHelp(name, args) {
-  const positional = name === 'baseline-suite' || name === 'trace';
+  const positional = Object.hasOwn(TOOL_ACTIONS, name);
   const parsed = parseToolCommand(name, args, { allowPositionals: positional, help: true });
   if (positional && parsed.positionals.length) {
     const [action, ...rest] = parsed.positionals;
-    const actions =
-      name === 'baseline-suite'
-        ? ['capture', 'compare']
-        : ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'];
+    const actions = TOOL_ACTIONS[name];
     if (!actions.includes(action) || rest.length > (name === 'trace' && action === 'show' ? 1 : 0))
-      throw new Error(`Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}`);
+      throw new Error(
+        `Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}. Choose ${actions.join(', ')}.`,
+      );
   }
   return parsed;
 }
