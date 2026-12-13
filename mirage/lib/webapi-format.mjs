@@ -84,42 +84,58 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     }
     return storedRows.get(mapping.logicalName).get(key) ?? null;
   };
+  // FetchXML columns and expanded rows can resolve the same table repeatedly. A resolution
+  // creates a new wrapper and can merge virtual relationships into a fresh object.
+  const mappings = new Map();
+  const mappingFor = (entity) => {
+    if (!mappings.has(entity)) mappings.set(entity, store.resolveMapping(entity));
+    return mappings.get(entity);
+  };
   const names = new Map();
   /**
    * Lookup FormattedValue is the lookup's own name column, so it is returned
    * even when the caller can't read the related table (the platform: anonymous
    * reference terms carry their list name although lists are denied).
    */
-  const targetName = (logical, id, fallback) => {
+  const targetName = (logical, id) => {
     const key = `${logical}\u0000${rowKey(id)}`;
     if (!names.has(key)) {
-      let name = fallback;
+      let name;
       try {
-        const mapping = store.resolveMapping(logical);
-        const target = storedRow(mapping, id);
-        if (target) name = primaryNameValue(mapping, target) ?? fallback;
+        const mapping = mappingFor(logical);
+        name = primaryNameValue(mapping, storedRow(mapping, id));
       } catch (error) {
         if (error.status !== 404) throw error;
       }
-      names.set(key, name ?? undefined);
+      names.set(key, name);
     }
     return names.get(key);
   };
-  const singleValued = (mapping, attribute) =>
-    attribute === mapping.idColumn
-      ? []
-      : Object.entries(mapping.relationships ?? {}).filter(([, rel]) => rel.many === false && rel.from === attribute);
+  // Store resolutions can share relationships even when their wrappers differ. Keep distinct
+  // mappings separate and preserve declaration order for polymorphic lookup selection.
+  const candidatesByRelationships = new WeakMap();
+  const singleValued = ({ idColumn, relationships }, attribute) => {
+    if (attribute === idColumn || !relationships) return [];
+    let index = candidatesByRelationships.get(relationships);
+    if (!index) {
+      index = Map.groupBy(
+        Object.keys(relationships).filter((key) => relationships[key].many === false),
+        (key) => relationships[key].from,
+      );
+      candidatesByRelationships.set(relationships, index);
+    }
+    return index.get(attribute) ?? [];
+  };
   /** Resolve the relationship behind a lookup column (polymorphic lookups by target). */
   const lookupOf = (mapping, attribute, value) => {
     const candidates = singleValued(mapping, attribute);
     const logical = isLookupObject(value) ? value.logical_name : null;
-    let chosen = logical
-      ? (candidates.find(([, rel]) => store.resolveMapping(rel.entity).logicalName === logical) ?? null)
-      : null;
-    if (!chosen && candidates.length > 1 && value != null)
-      chosen = candidates.find(([, rel]) => storedRow(store.resolveMapping(rel.entity), value)) ?? null;
-    chosen ??= candidates[0] ?? null;
-    if (chosen) return { navigation: chosen[0], entity: store.resolveMapping(chosen[1].entity).logicalName };
+    const target = (key) => mappingFor(mapping.relationships[key].entity);
+    let chosen = logical ? candidates.find((key) => target(key).logicalName === logical) : undefined;
+    if (chosen == null && candidates.length > 1 && value != null)
+      chosen = candidates.find((key) => storedRow(target(key), value));
+    chosen ??= candidates[0];
+    if (chosen != null) return { navigation: chosen, entity: target(chosen).logicalName };
     if (logical) return { navigation: null, entity: logical };
     const targets = definition(mapping.logicalName, attribute)?.targets;
     if (Array.isArray(targets) && targets.length === 1) return { navigation: null, entity: targets[0] };
@@ -175,7 +191,8 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     let name;
     if (lookup) {
       const fallbackName = isLookupObject(value) ? value.name : undefined;
-      name = targetName(lookup.entity, id, fallbackName);
+      // Only the target name is shared. Each referring row has its own saved fallback.
+      name = targetName(lookup.entity, id) ?? fallbackName;
     }
     if (name != null) out[`${key}${FORMATTED}`] = name;
     if (navigation && lookup?.navigation) out[`${key}${NAVIGATION}`] = lookup.navigation;
@@ -193,7 +210,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   const formatEntityProperty = (out, key, value, mapping, stored, expanded) => {
     const spec = expanded.get(key);
     if (spec && mapping.relationships?.[key]) {
-      const target = store.resolveMapping(mapping.relationships[key].entity);
+      const target = mappingFor(mapping.relationships[key].entity);
       writeExpanded(out, key, value, target, spec);
       return;
     }
@@ -246,7 +263,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       out[key] = value;
       return;
     }
-    const mapping = store.resolveMapping(entity);
+    const mapping = mappingFor(entity);
     if (isLookupColumn(mapping, attribute, value)) {
       writeLookup(out, mapping, attribute, value, rootColumn ? `_${attribute}_value` : key, {
         navigation: rootColumn,
@@ -294,7 +311,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    * AttributeName; only root lookups name their navigation property.
    */
   function formatFetchRow(row, info, { authoredPortalFetchXml = false } = {}) {
-    const rootMapping = store.resolveMapping(info.root);
+    const rootMapping = mappingFor(info.root);
     const out = {};
     if (!info.aggregate && row[info.idColumn] != null) {
       const stored = storedRow(rootMapping, row[info.idColumn]);
@@ -308,5 +325,5 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return out;
   }
 
-  return { formatEntity, formatFetchRow, storedRow };
+  return { formatEntity, formatFetchRow, storedRow, mappingFor };
 }
