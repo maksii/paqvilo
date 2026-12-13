@@ -1,5 +1,6 @@
 import { personaSessionPanel, personaManagementPanel, mountPersonaAdministration } from './persona-manager.mjs';
 import * as kit from './ui-kit.mjs';
+import { recordBaseline, recordChanges, conflictingFields } from './record-edit.mjs';
 import {
   KPIS,
   findingsTimeline,
@@ -668,10 +669,18 @@ function disclosure(key, label, renderer) {
 // view changes. Views re-render for lazy loads, refreshes and live updates; restore the
 // controls the user changed instead of silently replacing them with stored values.
 const drafts = new Map();
+const membershipDrafts = new Map();
 function rememberDraft(control) {
   const form = control?.closest?.('#content form[id], #content [data-draft-controls][id]');
   // File inputs cannot be restored programmatically; their contents are read immediately.
   if (!form || !control.id || !('value' in control) || control.type === 'file') return;
+  if (control.id === 'persona-contact') return;
+  if (control.dataset.contactRole) {
+    const { contactId } = form.dataset;
+    selectedPersona = contactId;
+    membershipDrafts.set(contactId, membershipEdit(form));
+    return;
+  }
   if (
     /* NOSONAR: hasAttribute ignores inherited dataset properties */ form.hasAttribute('data-draft-controls') &&
     !form.dataset.draftControls.split(/\s+/).includes(control.id)
@@ -766,8 +775,7 @@ let recordResult,
   recordLoading = false,
   recordError = '',
   recordRead,
-  recordTimer,
-  contactsLoading = false;
+  recordTimer;
 function stopRecordRead() {
   clearTimeout(recordTimer);
   recordRead?.abort();
@@ -829,28 +837,41 @@ const rememberContacts = (rows) => {
 const contactList = () => state?.data?.contact ?? contactDirectory.items;
 const contactsComplete = () => Boolean(state?.data?.contact) || contactDirectory.items.length >= contactDirectory.total;
 const findContact = (id) =>
-  contactList().find((record) => personaId(record.contactid) === personaId(id)) ?? contactCache.get(personaId(id));
-async function loadContacts() {
-  if (state?.data?.contact || contactsLoading) return;
-  contactsLoading = true;
+  contactList().find((record) => personaId(record.contactid) === personaId(id)) ??
+  (contactsComplete() ? undefined : contactCache.get(personaId(id)));
+function clearContactChoices() {
+  clearTimeout(lookupTimer);
+  lookupGeneration++;
+  lookupMatches.clear();
+  contactCache.clear();
+}
+async function loadContacts(left) {
+  if (state?.data?.contact) return;
   try {
     const result = await request(`/records/contact?page=1&pageSize=${CONTACT_PAGE}`);
+    if (left()) return;
+    clearContactChoices();
     contactDirectory = {
       items: rememberContacts(result.items ?? []),
       total: Number(result.total ?? result.items?.length ?? 0),
     };
-    const wanted = [selectedPersona, browserSession?.contactId, state?.status?.effectiveIdentity?.contactId].filter(
-      (id) => id && !findContact(id),
-    );
-    for (const id of new Set(wanted.map(personaId)))
-      rememberContacts(
-        (await request(`/records/contact?search=${encodeURIComponent(id)}&pageSize=${CONTACT_PAGE}`)).items ?? [],
-      );
+    if (contactsComplete()) return;
+    const wanted = [
+      selectedPersona,
+      sessionPick,
+      browserSession?.contactId,
+      state?.status?.effectiveIdentity?.contactId,
+    ].filter((id) => id && !findContact(id));
+    for (const id of new Set(wanted.map(personaId))) {
+      const page = await request(`/records/contact?search=${encodeURIComponent(id)}&pageSize=${CONTACT_PAGE}`);
+      if (left()) return;
+      rememberContacts(page.items ?? []);
+    }
   } catch (error) {
+    if (left()) return;
+    clearContactChoices();
+    contactDirectory = { items: [], total: 0 };
     notify(error.message, true);
-  } finally {
-    contactsLoading = false;
-    if (['access', 'scenarios'].includes(activeView)) render();
   }
 }
 // Lookup search: GET /records/contact?search=<q>&pageSize=20 fills the datalist; choosing an entry sets the hidden id.
@@ -961,9 +982,9 @@ function contactChosen(id, value) {
     if (button) button.textContent = `Sign in as ${contactLabel(findContact(value)) || value}`;
   }
   if (id === 'persona-contact') {
-    selectedPersona = value;
-    // Membership choices belong to the previously selected contact.
-    drafts.delete('persona-form');
+    // An explicit picker change discards this contact's edits. Browser history keeps drafts by ID.
+    membershipDrafts.delete($('#persona-form').dataset.contactId);
+    choosePersona(value);
     render();
   }
 }
@@ -1044,9 +1065,10 @@ function loadView() {
   }
   if (view === 'records') await loadRecords();
   if (['access', 'scenarios'].includes(view)) {
-    personaCatalogue = await request('/personas');
-    if (personaCatalogue.version !== 1) personaCatalogue = undefined;
-    await loadContacts();
+    const catalogue = await request('/personas');
+    if (left()) return;
+    personaCatalogue = catalogue.version === 1 ? catalogue : undefined;
+    await loadContacts(left);
     if (left()) return;
     render();
   }
@@ -1089,7 +1111,7 @@ function applyRoute(view, params, segments = []) {
       browserFor('records').page = 1;
     }
   }
-  if (view === 'access' && params.get('contact')) selectedPersona = params.get('contact');
+  if (view === 'access' && params.get('contact')) choosePersona(params.get('contact'));
   if (view === 'operations' && params.get('key')) {
     selectedOperation = params.get('key');
     openDisclosures.add('operation-edit');
@@ -1097,29 +1119,56 @@ function applyRoute(view, params, segments = []) {
   }
   moduleFor(view)?.route?.(ctx, params, segments);
   routeNotice = '';
+  $('#editor-route').hidden = true;
   pendingRoute = has ? { view, params } : null;
+}
+function recordMapping() {
+  const mapping = collection('mappings').find((item) => (item.logicalName || item.entity) === selectedEntity);
+  return { ...mapping, idColumn: mapping?.idColumn || selectedEntity + 'id' };
+}
+function recordRows() {
+  return state.summaryMode ? recordResult?.items || [] : state.data?.[selectedEntity] || [];
+}
+async function followRecord(route) {
+  const table = route.params.get('entity');
+  if (table && table !== selectedEntity) {
+    routeNotice = `Table ${table} is unavailable. No record was opened.`;
+    render();
+    return;
+  }
+  const id = route.params.get('id');
+  const mapping = recordMapping();
+  const { idColumn } = mapping;
+  const key = (value) =>
+    String(value ?? '')
+      .replace(/[{}]/g, '')
+      .toLowerCase();
+  const partition = route.params.get('partitionid');
+  const match = recordRows().find(
+    (row) =>
+      key(row[idColumn] ?? row.id) === key(id) &&
+      (mapping.tableType !== 'Elastic' || (row.partitionid ?? null) === partition),
+  );
+  if (match) await openEditor('records', String(match[idColumn] ?? match.id), match.partitionid);
+  else {
+    routeNotice = `No ${selectedEntity} record has ID ${id}; the list shows records whose values contain it.`;
+    render();
+  }
 }
 /** Actions a deep link asks for once its data is loaded: open a record or portal item. */
 async function followRoute() {
   const route = pendingRoute;
   if (route?.view !== activeView || !state) return;
-  pendingRoute = null;
-  if (route.view === 'records' && route.params.get('id')) {
-    const id = route.params.get('id');
-    const mapping = collection('mappings').find((item) => (item.logicalName || item.entity) === selectedEntity);
-    const idColumn = mapping?.idColumn || `${selectedEntity}id`;
-    const key = (value) =>
-      String(value ?? '')
-        .replace(/[{}]/g, '')
-        .toLowerCase();
-    const rows = state.summaryMode ? recordResult?.items || [] : state.data?.[selectedEntity] || [];
-    const match = rows.find((row) => key(row[idColumn] ?? row.id) === key(id));
-    if (match) await openEditor('records', String(match[idColumn] ?? match.id));
-    else {
-      routeNotice = `No ${selectedEntity} record has ID ${id}; the list shows records whose values contain it.`;
-      render();
-    }
+  const linked =
+    (route.view === 'records' && route.params.get('id')) || (route.view === 'portal' && route.params.get('name'));
+  if (linked && $('#editor').open) {
+    route.deferred = true;
+    $('#editor-route').hidden = false;
+    return;
   }
+  pendingRoute = null;
+  $('#editor-route').hidden = true;
+  if (route.view === 'records' && route.params.get('id')) return followRecord(route);
   if (route.view === 'portal') {
     const editorName = {
       settings: 'portal-settings',
@@ -1207,8 +1256,11 @@ const addButton = (name, label) =>
   `<button class="button primary" type="button" data-add="${name}" aria-label="${escape(label)}"${name === 'records' ? disabledRecordAction('create') : ''}>+ ${escape(label)}</button>`;
 const empty = (title, description, action = '') =>
   `<div class="empty"><div class="empty-icon" aria-hidden="true">◇</div><h2>${escape(title)}</h2><p>${escape(description)}</p>${action}</div>`;
-const rowActions = (name, id) =>
-  `<button class="button small" type="button" data-edit="${name}" data-id="${escape(id)}" data-row-open${name === 'records' ? disabledRecordAction('update') : ''}>Edit</button><button class="button small quiet" type="button" data-delete="${name}" data-id="${escape(id)}" aria-label="Delete ${escape(id)}"${name === 'records' ? disabledRecordAction('delete') : ''}>Delete</button>`;
+const partitionQuery = (partition) => (partition == null ? '' : '?partitionid=' + encodeURIComponent(partition));
+const rowActions = (name, id, partition) => {
+  const identity = `data-id="${escape(id)}"` + (partition == null ? '' : ` data-partition="${escape(partition)}"`);
+  return `<button class="button small" type="button" data-edit="${name}" ${identity} data-row-open${name === 'records' ? disabledRecordAction('update') : ''}>Edit</button><button class="button small quiet" type="button" data-delete="${name}" ${identity} aria-label="Delete ${escape(id)}"${name === 'records' ? disabledRecordAction('delete') : ''}>Delete</button>`;
+};
 const objectValue = (value) => {
   if (value === undefined || value === null) return '—';
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -1321,13 +1373,14 @@ function lockOperationScope(operation) {
   operation.current = controls.map((node, index) => {
     const key = controlIdentity(node, index),
       previous = { node, disabled: node.disabled, value: controlValue(node), text: node.textContent };
-    applyControlValue(node, operation.values.get(key));
+    const sameContact = operation.scope.dataset.contactId === scope.dataset.contactId;
+    if (sameContact) applyControlValue(node, operation.values.get(key));
     node.disabled = true;
     if (key === operation.buttonKey) {
       node.textContent = 'Working…';
       node.setAttribute('aria-busy', 'true');
     }
-    return { ...previous, key };
+    return { ...previous, key: sameContact ? key : undefined };
   });
   operation.currentScope = scope;
   operation.linkedScopes = linked;
@@ -1970,7 +2023,7 @@ function workspacePanel() {
   );
 }
 
-function recordsBodyFor(selectedEntity, rows, page, columns, idColumn) {
+function recordsBodyFor(selectedEntity, rows, page, columns, mapping) {
   if (!selectedEntity)
     return empty(
       'No tables are available',
@@ -1990,7 +2043,7 @@ function recordsBodyFor(selectedEntity, rows, page, columns, idColumn) {
     if (filter.trim()) return empty('No matching records', 'Try another search or clear the current filter.');
     return empty('This table is empty', 'Use Create record to add data to the simulator.');
   }
-  return recordsTable(rows, page, columns, idColumn);
+  return recordsTable(rows, page, columns, mapping);
 }
 
 function recordsAccessNote() {
@@ -2005,7 +2058,7 @@ function recordsAccessNote() {
 function records() {
   const names = entities();
   if (!names.includes(selectedEntity)) selectedEntity = preferredEntity(names);
-  const all = state.summaryMode ? recordResult?.items || [] : state.data?.[selectedEntity] || [];
+  const all = recordRows();
   const query = filter.trim().toLowerCase();
   const rows = state.summaryMode
     ? all
@@ -2017,9 +2070,10 @@ function records() {
         pages: recordResult?.pageCount || 1,
       }
     : sliceRows('records', rows);
-  const mapping = collection('mappings').find((item) => (item.logicalName || item.entity) === selectedEntity);
-  const idColumn = mapping?.idColumn || `${selectedEntity}id`;
-  const columns = [...new Set([idColumn, ...all.flatMap((item) => Object.keys(item))])].slice(0, 6);
+  const mapping = recordMapping();
+  const { idColumn } = mapping;
+  const identity = mapping.tableType === 'Elastic' ? [idColumn, 'partitionid'] : [idColumn];
+  const columns = [...new Set([...identity, ...all.flatMap((item) => Object.keys(item))])].slice(0, 6);
   const entityOptions = names
     .map((name) => `<option ${name === selectedEntity ? 'selected' : ''}>${escape(name)}</option>`)
     .join('');
@@ -2028,7 +2082,7 @@ function records() {
     : '';
   const routeNoticeText = routeNotice ? `<div class="notice warning">${escape(routeNotice)}</div>` : '';
   const isLoading = recordLoading || (Boolean(selectedEntity) && state.summaryMode && !recordResult && !recordError);
-  const recordsBody = isLoading && !rows.length ? '' : recordsBodyFor(selectedEntity, rows, page, columns, idColumn);
+  const recordsBody = isLoading && !rows.length ? '' : recordsBodyFor(selectedEntity, rows, page, columns, mapping);
   return (
     // one toolbar line with the table switcher, the record search (any column; summary-mode workspaces
     // search on the runtime), Create and, for more than ten tables, Filters with the table finder; the count and paging
@@ -2057,7 +2111,7 @@ function records() {
   );
 }
 /** The record list as the shared table: one sortable column per shown field, the row actions pinned right. */
-function recordsTable(rows, page, columns, idColumn) {
+function recordsTable(rows, page, columns, mapping) {
   const settings = browserFor('records');
   const spec = {
     caption: `${selectedEntity} records`,
@@ -2075,12 +2129,12 @@ function recordsTable(rows, page, columns, idColumn) {
         label: 'Actions',
         className: 'actions',
         render: (record) => {
-          const id = record[idColumn] ?? record.id;
-          if (id === undefined) return `<span class="muted">Missing ${escape(idColumn)}</span>`;
+          const id = record[mapping.idColumn] ?? record.id;
+          if (id === undefined) return `<span class="muted">Missing ${escape(mapping.idColumn)}</span>`;
           const activity = hasView('activity')
             ? `<a class="button small quiet" href="#activity?${escape(new URLSearchParams({ table: selectedEntity, recordId: String(id) }))}" aria-label="Activity of record ${escape(id)}">Activity →</a>`
             : '';
-          return `${rowActions('records', id)}${activity}`;
+          return `${rowActions('records', id, mapping.tableType === 'Elastic' ? record.partitionid : undefined)}${activity}`;
         },
       },
     ],
@@ -2604,38 +2658,78 @@ let selectedPersona = null;
   String(value ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
+function choosePersona(value) {
+  selectedPersona = personaId(value);
+  drafts.delete('persona-form');
+}
+const contactRoleId = (input) => input.dataset.contactRole;
+function membershipEdit(form) {
+  const { contactId } = form.dataset;
+  const roles = [...form.querySelectorAll('[data-contact-role]')];
+  return {
+    contactId,
+    before: membershipDrafts.get(contactId)?.before ?? roles.filter((input) => input.defaultChecked).map(contactRoleId),
+    roleIds: roles.filter((input) => input.checked).map(contactRoleId),
+  };
+}
+function contactMemberships(model, chosen, active) {
+  const assignments = model.memberships || config().contactRoles || [];
+  const saved = new Set(assignments.filter((row) => personaId(row.contactId) === chosen).map((row) => row.roleId));
+  const roles = (model.webRoles || state.status?.webRoles || []).filter((role) => role.id);
+  const draft = membershipDrafts.get(chosen);
+  const known = new Set(roles.map((role) => role.id));
+  const conflict =
+    draft &&
+    (saved.size !== draft.before.length ||
+      draft.before.some((id) => !saved.has(id)) ||
+      draft.roleIds.some((id) => !known.has(id)));
+  let notice = '';
+  if (!active)
+    notice = '<div class="notice" role="alert">This contact is unavailable or inactive. Choose another contact.</div>';
+  else if (conflict)
+    notice =
+      '<div class="notice" role="alert">Roles changed since you started editing. Note your draft choices, then use the saved roles and reapply your edits. <button class="button" type="button" data-action="use-saved-roles">Use saved roles</button></div>';
+  return {
+    roles,
+    notice,
+    disabled: !active || conflict ? 'disabled' : '',
+    assigned: draft ? new Set(draft.roleIds) : saved,
+  };
+}
 function personaPanel() {
   const model = state.status?.permissionModel || {};
   const contacts = contactList();
   const identity = state.status?.effectiveIdentity || config().identity || {};
   const desired = personaId(selectedPersona || identity.contactId || identity.id);
-  const chosen = findContact(desired) ? desired : personaId(contacts[0]?.contactid);
+  const chosen = selectedPersona || (findContact(desired) ? desired : personaId(contacts[0]?.contactid));
   const contact = findContact(chosen);
-  const assignments = model.memberships || config().contactRoles || [];
-  const assigned = new Set(assignments.filter((row) => row.contactId === chosen).map((row) => row.roleId));
-  const roles = model.webRoles || state.status?.webRoles || [];
+  const active = contact && Number(contact.statecode?.value ?? contact.statecode ?? 0) === 0;
+  const { roles, notice, disabled, assigned } = contactMemberships(model, chosen, active);
+  const selection = contact?.contactid ?? '';
   const contactField =
     contacts.length &&
     (personaCatalogue?.enabled
-      ? `<label>Local contact</label><input type="hidden" id="persona-contact" value="${escape(chosen)}"><strong>${escape(contactLabel(contact))}</strong> <button type="button" class="button" data-persona-contact-chooser data-contact-id="${escape(chosen)}">Choose persona</button>`
-      : contactChoice('persona-contact', 'Local contact', contact?.contactid ?? chosen));
+      ? `<label>Local contact</label><input type="hidden" id="persona-contact" value="${escape(selection)}"><strong>${escape(contactLabel(contact))}</strong> <button type="button" class="button" data-persona-contact-chooser data-contact-id="${escape(selection)}">Choose persona</button>`
+      : contactChoice('persona-contact', 'Local contact', selection, {
+          fixed: contact || !contactsComplete() ? [] : [['', 'Choose a contact']],
+        }));
   const activityLink =
-    chosen && hasView('activity')
+    contact && hasView('activity')
       ? `<a class="button small quiet" href="#activity?${escape(new URLSearchParams({ who: chosen }))}">Activity of ${escape(contactLabel(contact) || chosen)} →</a>`
       : '';
   return `<section class="panel section-gap" data-panel="personas"><div class="panel-heading"><h2>Contact personas</h2>${badge(identity.roleSource === 'memberships' ? 'Contact memberships' : 'Role override', identity.roleSource === 'memberships' ? 'green' : 'amber')}</div>${panelHelp('access.personas', 'contact personas')}${
     (contacts.length &&
-      `<form id="persona-form" class="form-grid"><div>${contactField}<p class="data-line"><span class="data-label">Account</span> ${escape(contact?.parentcustomerid?.name || contact?.parentcustomerid?.id || contact?.parentcustomerid || 'None')}</p>${activityLink}</div><fieldset class="role-picker" id="persona-roles"><legend>Contact web-role memberships</legend><p class="note field-help" id="persona-roles-help">Assignments use the imported role IDs. Authenticated and anonymous roles marked in the export apply automatically.</p>${filterBox('persona-roles', roles.length, 'Filter web roles')}${roles
-        .filter((role) => role.id)
-        .map((role, index) => {
+      `<form id="persona-form" class="form-grid" data-contact-id="${escape(chosen)}"><div>${contactField}<p class="data-line"><span class="data-label">Account</span> ${escape(contact?.parentcustomerid?.name || contact?.parentcustomerid?.id || contact?.parentcustomerid || 'None')}</p>${activityLink}${notice}</div><fieldset class="role-picker" id="persona-roles" ${disabled}><legend>Contact web-role memberships</legend><p class="note field-help" id="persona-roles-help">Assignments use the imported role IDs. Authenticated and anonymous roles marked in the export apply automatically.</p>${filterBox('persona-roles', roles.length, 'Filter web roles')}${roles
+        .map((role) => {
+          const id = 'contact-role-' + escape(encodeURIComponent(role.id));
           let note = '';
           if (role.authenticated) note = ' · authenticated default';
           else if (role.anonymous) note = ' · anonymous default';
-          return `<div class="checkbox-line"><input type="checkbox" id="contact-role-${index}" data-contact-role="${escape(role.id)}" aria-describedby="persona-roles-help" ${assigned.has(role.id) ? 'checked' : ''}><label for="contact-role-${index}">${escape(role.name)}${note}</label></div>`;
+          return `<div class="checkbox-line"><input type="checkbox" id="${id}" data-contact-role="${escape(role.id)}" aria-describedby="persona-roles-help" ${assigned.has(role.id) ? 'checked' : ''}><label for="${id}">${escape(role.name)}${note}</label></div>`;
         })
         .join(
           '',
-        )}</fieldset><div class="toolbar"><button class="button" type="submit" value="memberships">Save contact roles</button><button class="button primary" type="submit" value="select">Save roles and make default</button><button class="button" type="button" data-action="persona-sign-in">Make default on the sign-in page</button><button class="button quiet" type="button" data-action="persona-sign-out">No default persona</button></div></form>`) ||
+        )}</fieldset><div class="toolbar"><button class="button" type="submit" value="memberships" ${disabled}>Save contact roles</button><button class="button primary" type="submit" value="select" ${disabled}>Save roles and make default</button><button class="button" type="button" data-action="persona-sign-in" ${active ? '' : 'disabled'}>Make default on the sign-in page</button><button class="button quiet" type="button" data-action="persona-sign-out">No default persona</button></div></form>`) ||
     '<div class="notice">No local contacts are available. Add contact records under Data records or apply a persona preset.</div>'
   }${facts([
     ['Sign-in page default', escape(identity.name || 'No default persona')],
@@ -2702,10 +2796,10 @@ function createPersonaForm() {
   const roles = (state.status?.permissionModel?.webRoles || state.status?.webRoles || []).filter((role) => role.id);
   const roleCheckboxes =
     roles
-      .map(
-        (role, index) =>
-          `<div class="checkbox-line"><input type="checkbox" id="new-persona-role-${index}" data-new-persona-role="${escape(role.id)}"><label for="new-persona-role-${index}">${escape(role.name)}</label></div>`,
-      )
+      .map((role) => {
+        const id = 'new-persona-role-' + escape(encodeURIComponent(role.id));
+        return `<div class="checkbox-line"><input type="checkbox" id="${id}" data-new-persona-role="${escape(role.id)}"><label for="${id}">${escape(role.name)}</label></div>`;
+      })
       .join('') || '<p class="note field-help">The export defines no web roles.</p>';
   return `<section class="advanced-content">${panelHelp('access.create-persona')}<p class="note">Create a local contact with exported web-role memberships. Backend plugin rules apply to the contact record. The live browser identity is not affected.</p><form id="create-persona-form" class="form-grid"><div class="inline-fields"><div><label for="new-persona-first">First name</label><input id="new-persona-first" autocomplete="off"></div><div><label for="new-persona-last">Last name</label><input id="new-persona-last" required autocomplete="off"></div></div><div class="inline-fields"><div><label for="new-persona-email">Email</label><input id="new-persona-email" type="email" autocomplete="off"></div><div><label for="new-persona-account">Account ID</label><input id="new-persona-account" placeholder="Optional parent account ID" autocomplete="off"></div></div><fieldset class="role-picker" id="new-persona-roles"><legend>New persona web roles</legend>${filterBox('new-persona-roles', roles.length, 'Filter web roles')}${roleCheckboxes}</fieldset><div class="checkbox-line"><input type="checkbox" id="new-persona-select" checked><label for="new-persona-select">Sign this browser in as the new persona</label></div><div><button class="button primary" type="submit">Create persona</button></div></form></section>`;
 }
@@ -4746,8 +4840,9 @@ function renderShell() {
         selectedPersonaKey = key;
       },
       onContact: (persona) => {
-        selectedPersona = persona.contactId;
+        choosePersona(persona.contactId);
         render();
+        if (!findContact(selectedPersona)) void loadView().catch((error) => notify(error.message, true));
       },
     });
   placeChrome();
@@ -4797,7 +4892,11 @@ function renderShell() {
   land();
 }
 
-/* NOSONAR: single-pass routine, splitting it would change shared state */ async function openEditor(name, id) {
+/* NOSONAR: single-pass routine, splitting it would change shared state */ async function openEditor(
+  name,
+  id,
+  partition,
+) {
   if (name === 'records' && recordAccess()[id === undefined ? 'create' : 'update'] === false) {
     notify(recordAccess().reason ?? 'This table has no declared pack DATA owner and is read-only.', true);
     return;
@@ -4876,18 +4975,25 @@ function renderShell() {
       'Key each schema by the exported form or list name or ID. Example: {"Contact form":{"entity":"contact","title":"Contact","fields":[{"name":"firstname","label":"First name","type":"text","required":true}]}}. List schemas use the same entity and fields, with optional query parameters. Explicit schemas enable simulation; they do not prove the live layout matches.';
     context.configField = true;
   } else if (name === 'records') {
-    const mapping = collection('mappings').find((entry) => (entry.logicalName || entry.entity) === selectedEntity);
-    const idColumn = mapping?.idColumn || `${selectedEntity}id`;
+    const mapping = recordMapping();
+    const { idColumn } = mapping;
     item =
       id === undefined
         ? { [idColumn]: crypto.randomUUID() }
-        : (recordResult?.items || state.data?.[selectedEntity] || []).find(
-            (record) => String(record[idColumn] ?? record.id) === id,
+        : recordRows().find(
+            (record) =>
+              String(record[idColumn] ?? record.id) === id &&
+              (mapping.tableType !== 'Elastic' || (record.partitionid ?? null) === (partition ?? null)),
           );
     title = `${id === undefined ? 'Create' : 'Edit'} ${selectedEntity} record`;
     help =
       'Edit local field values as JSON, even when live routing is selected. Backend plugin rules apply. Admin edits bypass portal table permissions; test role access through the portal.';
     context.entity = selectedEntity;
+    if (id !== undefined && item) {
+      context.original = item;
+      context.mapping = mapping;
+      help += ' Only changed fields are saved. Keep the ID and all field names. Set a value to null to clear it.';
+    }
   } else {
     const def = definitions[name];
     item = id === undefined ? def.sample() : collection(name).find((entry) => String(entry.id) === id);
@@ -4908,6 +5014,7 @@ function renderShell() {
     return;
   }
   editContext = context;
+  clearRecordConflict();
   $('#editor-title').textContent = title;
   $('#editor-category').textContent = name === 'records' ? 'LOCAL DATA' : 'CONFIGURATION';
   $('#editor-description').textContent = help;
@@ -4938,6 +5045,7 @@ function askConfirmation(title, message, action, label = 'Delete') {
 async function saveConfig(patch, { form } = {}) {
   await request('/config', { method: 'PATCH', body: JSON.stringify(patch) });
   // After a successful save the values come from the simulator; a failed save keeps the draft.
+  if (patch.contactRoleEdit) membershipDrafts.delete(patch.contactRoleEdit.contactId);
   if (form) drafts.delete(form);
   await refresh();
   notify('Configuration saved.');
@@ -5175,6 +5283,12 @@ async function saveConfig(patch, { form } = {}) {
     }
     return;
   }
+  if (target.dataset.action === 'use-saved-roles') {
+    membershipDrafts.delete($('#persona-form').dataset.contactId);
+    render();
+    $('#persona-roles input')?.focus();
+    return;
+  }
   if (target.dataset.action === 'persona-sign-in' || target.dataset.action === 'persona-sign-out') {
     if (target.dataset.action === 'persona-sign-in' && $('#persona-contact-search')?.reportValidity() === false) return;
     const contactId =
@@ -5265,18 +5379,21 @@ async function saveConfig(patch, { form } = {}) {
   if (target.dataset.action === 'retry') await refresh();
   if (target.dataset.action === 'retry-records') await loadRecords();
   if (target.dataset.add) await openEditor(target.dataset.add);
-  if (target.dataset.edit) await openEditor(target.dataset.edit, target.dataset.id);
+  if (target.dataset.edit) await openEditor(target.dataset.edit, target.dataset.id, target.dataset.partition);
   if (target.dataset.delete) {
-    const { delete: name, id } = target.dataset;
+    const { delete: name, id, partition } = target.dataset;
+    const description = partition === undefined ? id : `${id} in partition "${partition}"`;
     const entity = selectedEntity;
     const reset = ['portal-settings', 'portal-snippets', 'portal-roles', 'portal-access-rules'].includes(name);
     const noun = name === 'records' ? 'record' : 'configuration item';
     askConfirmation(
       reset ? 'Reset local override?' : `Delete ${noun}?`,
-      reset ? `Reset ${id} to its exported source value?` : `Delete ${id}? This removes it from the local simulator.`,
+      reset
+        ? `Reset ${id} to its exported source value?`
+        : `Delete ${description}? This removes it from the local simulator.`,
       async () => {
         const base = name === 'records' ? `records/${encodeURIComponent(entity)}` : name;
-        await request(`/${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await request(`/${base}/${encodeURIComponent(id)}${partitionQuery(partition)}`, { method: 'DELETE' });
         await refresh();
         notify(reset ? 'Local override reset.' : 'Item deleted.');
       },
@@ -5733,12 +5850,57 @@ document.addEventListener('input', (event) => {
   }
 });
 
+function clearRecordConflict() {
+  if (editContext) editContext.conflict = undefined;
+  $('#record-conflict').hidden = true;
+  $('#record-conflict pre').textContent = '';
+}
+
+function resolveRecordConflict(keepMine) {
+  const { latest, patch, keys } = editContext.conflict;
+  if (!keepMine) for (const key of keys) delete patch[key];
+  editContext.original = latest;
+  $('#editor-json').value = json({ ...latest, ...patch });
+  clearRecordConflict();
+  $('#editor-error').hidden = true;
+  $('#editor-json').removeAttribute('aria-invalid');
+  $('#editor-json').focus();
+}
+
+$('#record-use-saved').addEventListener('click', () => resolveRecordConflict(false));
+$('#record-keep-draft').addEventListener('click', () => resolveRecordConflict(true));
+$('#editor-json').addEventListener('input', clearRecordConflict);
+
+async function saveRecord(path, context, draft) {
+  const patch = recordChanges(context, draft);
+  const baseline = await recordBaseline(context.mapping, context.original, patch);
+  const target = context.mapping.tableType === 'Elastic' ? path + partitionQuery(context.original.partitionid) : path;
+  try {
+    await request(target, { method: 'PATCH', body: JSON.stringify(patch), headers: { 'X-Sim-Record-Base': baseline } });
+  } catch (error) {
+    if (error.status !== 409 || error.details?.error?.code !== 'RecordConflict') throw error;
+    const latest = await request(target);
+    if (!latest)
+      throw new Error('This record no longer exists. Copy your draft before closing the editor.', { cause: error });
+    const { keys, fields } = conflictingFields(context, latest, patch);
+    if (!keys.length)
+      throw new Error('The record or mapping changed. Copy your draft and reopen the record.', { cause: error });
+    context.conflict = { latest, patch, keys };
+    const saved = fields.map((key) => [key, Object.hasOwn(latest, key) ? latest[key] : '(field absent)']);
+    $('#record-conflict pre').textContent = json(Object.fromEntries(saved));
+    $('#record-conflict').hidden = false;
+    throw new Error('Changed elsewhere: ' + keys.join(', ') + '. Your draft has not been saved.', { cause: error });
+  }
+}
+
 /* NOSONAR */ $('#editor-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = event.submitter;
   if (!setButtonPending(button, true)) return;
   try {
     const { name, id, entity, configField, secret } = editContext;
+    $('#editor-error').hidden = true;
+    clearRecordConflict();
     const raw = $('#editor-json').value;
     const body = name === 'environment-variable' ? { value: secret ? raw.trim() : raw } : JSON.parse(raw);
     if (!body || Array.isArray(body) || typeof body !== 'object')
@@ -5774,10 +5936,12 @@ document.addEventListener('input', (event) => {
     const base = name === 'records' ? `records/${encodeURIComponent(entity)}` : name;
     const suffix = id === undefined ? '' : `/${encodeURIComponent(id)}`;
     const path = `/${base}${suffix}`;
-    await request(path, {
-      method: id === undefined ? 'POST' : 'PATCH',
-      body: JSON.stringify(body),
-    });
+    if (name === 'records' && id !== undefined) await saveRecord(path, editContext, body);
+    else
+      await request(path, {
+        method: id === undefined ? 'POST' : 'PATCH',
+        body: JSON.stringify(body),
+      });
     const current = await refresh();
     $('#editor').close();
     if (current) notify('Changes saved.');
@@ -5815,8 +5979,10 @@ $('#confirm').addEventListener('close', () => {
 $('#editor').addEventListener('close', () => {
   if ($('#editor').open) return;
   editContext = undefined;
+  clearRecordConflict();
   $('#editor-json').value = '';
   $('#editor-error').textContent = '';
+  if (pendingRoute?.deferred) followRoute().catch((error) => notify(error.message, true));
 });
 for (const selector of ['#editor-close', '#editor-cancel'])
   $(selector).addEventListener('click', () => $('#editor').close());
@@ -5832,6 +5998,7 @@ const FRESH_VIEWS = new Set([
 ]);
 function leaveCurrentView() {
   moduleFor(activeView)?.leave?.(ctx);
+  membershipDrafts.clear();
   if (activeView === 'records') stopRecordRead();
   clearTimeout(lookupTimer);
   lookupGeneration++;
@@ -5844,6 +6011,7 @@ function showUnavailableView(view) {
     : 'This workspace link does not match a view.';
   activeView = 'home';
   pendingRoute = null;
+  $('#editor-route').hidden = true;
   landing = { view: activeView, top: true };
   history.replaceState(history.state, '', '#home');
 }
@@ -6013,22 +6181,14 @@ document.addEventListener(
         { form: 'identity-form' },
       );
     } else if (event.target.id === 'persona-form') {
-      const contactId = personaId($('#persona-contact').value);
-      const contactRoles = (state.status?.permissionModel?.memberships || config().contactRoles || []).filter(
-        (assignment) => personaId(assignment.contactId) !== contactId,
-      );
-      document
-        .querySelectorAll('[data-contact-role]:checked')
-        .forEach((input) => contactRoles.push({ contactId, roleId: input.dataset.contactRole }));
-      const patch = { contactRoles };
-      if (button.value === 'select')
-        patch.identity = {
-          id: contactId,
-          contactId,
-          roleSource: 'memberships',
-          roles: [],
-        };
-      await saveConfig(patch, { form: 'persona-form' });
+      const edit = membershipEdit(event.target);
+      if (
+        $('#persona-roles').disabled ||
+        edit.contactId !== personaId($('#persona-contact').value) ||
+        !findContact(edit.contactId)
+      )
+        throw new Error('Refresh and choose a contact before saving roles.');
+      await saveConfig({ contactRoleEdit: { ...edit, makeDefault: button.value === 'select' } });
     } else if (event.target.id === 'permission-source-form') {
       await saveConfig(
         {
@@ -6113,7 +6273,10 @@ document.addEventListener(
       });
       drafts.delete('create-persona-form');
       const contactId = created.contact?.contactid;
-      if (contactId) selectedPersona = sessionPick = contactId;
+      if (contactId) {
+        choosePersona(contactId);
+        sessionPick = contactId;
+      }
       await refresh();
       if (signIn && contactId) {
         notify(

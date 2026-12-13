@@ -154,6 +154,21 @@ export function configureContactRoles(portal, state, assignments) {
   simulator.contactRoles = assignments;
 }
 
+/** Only active exported roles are editable. Keep unresolved associations and other contacts intact. */
+export function editContactRoles(portal, state, { contactId, before, roleIds }, known) {
+  const belongs = (row) => normalizedId(row.contactId) === contactId && known.has(normalizedId(row.roleId));
+  const current = contactRoleAssignments(portal, state).filter(belongs);
+  const saved = new Set(current.map((row) => normalizedId(row.roleId)));
+  if (saved.size !== before.length || !before.every((id) => saved.has(id))) return false;
+  const retained = new Set(roleIds);
+  const removed = current.filter((row) => !retained.has(normalizedId(row.roleId)));
+  const assignments = roleIds.map((roleId) => ({ contactId, roleId }));
+  writeStoredContactRoles(portal, state, assignments, new Set(removed.map(assignmentKey)));
+  const simulator = (state.simulator ??= {});
+  simulator.contactRoles = [...(simulator.contactRoles ?? []).filter((row) => !belongs(row)), ...assignments];
+  return true;
+}
+
 /** Add only the named grants. This leaves previously revoked legacy assignments unchanged. */
 export function grantContactRoles(portal, state, assignments) {
   const simulator = (state.simulator ??= {});

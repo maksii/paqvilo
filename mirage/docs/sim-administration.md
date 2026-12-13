@@ -635,8 +635,14 @@ colour scheme; `/_setup/` stays light.
 | `#dataverse`                                                   | both        | Organization identity: staff users and roles, application registrations, secrets (shown once), certificates, federated credentials ([Dataverse API](dataverse-api.md#administration)) |
 | `#runtime`; `#connection`                                      | both; PP    | Surface, simulation level, persistence, workspace export and import, fingerprints; the live connection                                                                                |
 
-The `/_sim/` record editor is explicit local administration; model-driven requests use the selected staff principal with
-its row and field security. Backend operation rows link to
+The `/_sim/` record editor changes local data. Keep the record ID, partition and existing field names in the JSON.
+Set a value to `null` to clear it. The editor sends only changed fields. If another tab changed one of them, compare
+the saved values with your draft. **Use saved values** accepts the conflicting saved fields. **Keep my values**
+retains your edits. Both keep unrelated changes and let you review the draft before saving again. A link to another
+record waits for you to finish the open edit. For elastic tables, include `partitionid` in the record link or
+single-record API query to address a named partition.
+
+Model-driven requests use the selected staff principal with its row and field security. Backend operation rows link to
 `#activity?kind=plugin-step&actorKind=plugin&actorId=<step id>`,
 `#activity?kind=flow-run&actorKind=flow&actorId=<process id>`, `#activity?kind=server-logic&q=<name>` or
 `#activity?kind=workflow&q=<name>`.

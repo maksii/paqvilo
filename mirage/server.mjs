@@ -486,6 +486,7 @@ import {
   resolvePortalIdentity,
   resolveRequestIdentity,
   membershipsForRoles,
+  portalWebRoles,
   portalDocumentAccess,
 } from './lib/permissions.mjs';
 import { handleWebApi } from './lib/webapi-handler.mjs';
@@ -494,6 +495,7 @@ import { handlePortalFileDownload, isPortalFileDownload } from './lib/portal-fil
 import {
   buildSiteTables,
   configureContactRoles,
+  editContactRoles,
   contactRoleIntersection,
   grantContactRoles,
 } from './lib/site-tables.mjs';
@@ -622,6 +624,62 @@ const mime = (file) =>
 // parameter names a refused query parameter in the admin API's error envelope.
 const error = (message, status = 400, code = 'INVALID_REQUEST', parameter) =>
   Object.assign(new Error(message), { status, code, ...(parameter ? { parameter } : {}) });
+const personaKey = (value) =>
+  String(value ?? '')
+    .replace(/[{}]/g, '')
+    .toLowerCase();
+
+function activePersona(state, contactId) {
+  const idColumn = state.mappings?.contact?.idColumn ?? 'contactid';
+  const contact = (state.tables?.contact ?? []).find((row) => personaKey(row[idColumn]) === contactId);
+  const statecode =
+    contact?.statecode && typeof contact.statecode === 'object' ? contact.statecode.value : contact?.statecode;
+  return contact && Number(statecode ?? 0) === 0;
+}
+
+const validPersonaId = (value) => typeof value === 'string' && personaKey(value).trim() !== '';
+const validRoleIds = (values) =>
+  Array.isArray(values) && values.every(validPersonaId) && new Set(values.map(personaKey)).size === values.length;
+
+function contactRoleChange(patch) {
+  if (patch.contactRoleEdit === undefined) return;
+  const { contactId, before, roleIds, makeDefault } = patch.contactRoleEdit ?? {};
+  if (
+    Object.keys(patch).length !== 1 ||
+    !validPersonaId(contactId) ||
+    !validRoleIds(before) ||
+    !validRoleIds(roleIds) ||
+    typeof makeDefault !== 'boolean'
+  )
+    throw error(
+      'Send a single contact role edit with a contact ID, original and selected role IDs, and a default choice.',
+    );
+  delete patch.contactRoleEdit;
+  return {
+    contactId: personaKey(contactId),
+    before: before.map(personaKey),
+    roleIds: roleIds.map(personaKey),
+    makeDefault,
+  };
+}
+
+function applyContactRoleChange(portal, state, edit) {
+  const { contactId, roleIds, makeDefault } = edit;
+  if (!activePersona(state, contactId))
+    throw error(
+      'This contact is no longer active. Refresh and choose another contact.',
+      409,
+      'PERSONA_CONTACT_UNAVAILABLE',
+    );
+  const known = new Set(portalWebRoles(portal).map((role) => role.id));
+  if (roleIds.some((id) => !known.has(id)) || !editContactRoles(portal, state, edit, known))
+    throw error(
+      'Contact roles changed. Refresh to review your draft before saving.',
+      409,
+      'PERSONA_MEMBERSHIPS_CHANGED',
+    );
+  if (makeDefault) state.simulator.identity = { id: contactId, contactId, roleSource: 'memberships', roles: [] };
+}
 // A persona whose context is in the catalogue launches that context's runtime, so the picker links it to the administration.
 const personaNeedsAdministration = (persona, contexts = []) =>
   Boolean(persona.context) && contexts.some((context) => context.id === persona.context);
@@ -2242,10 +2300,6 @@ export async function createSimulator(options) {
     const { mode, pageMode } = store.state.simulator ?? {};
     return (mode ?? 'local') === 'local' && (pageMode ?? 'local') === 'local';
   };
-  const personaKey = (value) =>
-    String(value ?? '')
-      .replace(/[{}]/g, '')
-      .toLowerCase();
   // The current row of a contact. The store's primary-key index checks every hit against its row; only an id it does not
   // find scans the table, so an edit made outside the store's own writes is still seen.
   const contactRow = (contactId) => {
@@ -5671,14 +5725,8 @@ export async function createSimulator(options) {
           throw error('Select a local contact ID, or null for an anonymous visitor.');
         const contactId = body.contactId === null ? null : personaKey(body.contactId);
         const state = store.snapshot(undefined, { forkTables: true });
-        if (contactId) {
-          const idColumn = state.mappings?.contact?.idColumn ?? 'contactid';
-          const contact = (state.tables?.contact ?? []).find((row) => personaKey(row[idColumn]) === contactId);
-          const statecode =
-            contact?.statecode && typeof contact.statecode === 'object' ? contact.statecode.value : contact?.statecode;
-          if (!contact || Number(statecode ?? 0) !== 0)
-            throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
-        }
+        if (contactId && !activePersona(state, contactId))
+          throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
         state.simulator.identity = contactId
           ? { id: contactId, contactId, roleSource: 'memberships', roles: [] }
           : { id: null, roleSource: 'memberships', roles: [] };
@@ -6046,6 +6094,7 @@ export async function createSimulator(options) {
     if (relative === '/config' && method === 'PATCH')
       return change(async () => {
         const patch = await jsonObjectBody(req);
+        const roleEdit = contactRoleChange(patch);
         const state = store.snapshot(undefined, { forkTables: true });
         const allowed = new Set([
           'mode',
@@ -6078,6 +6127,7 @@ export async function createSimulator(options) {
         // The change as a function of a state: checked on this snapshot, applied again to the live state when it
         // commits (persistState rebase), so a job's commit in between is kept.
         const configure = (target) => {
+          if (roleEdit) applyContactRoleChange(portal, target, roleEdit);
           if (permissionMode) target.settings.permissionMode = permissionMode;
           if (patch.contactRoles !== undefined)
             configureContactRoles(portal, target, structuredClone(patch.contactRoles ?? []));
