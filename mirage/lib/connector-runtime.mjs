@@ -275,7 +275,7 @@ function dataverseConnectorRows(store) {
     row: (entity, value, expand = []) =>
       value == null || typeof value !== 'object'
         ? value
-        : owned(formatter.formatEntity(value, store.resolveMapping(entity), { etag: true, expand })),
+        : owned(formatter.formatEntity(value, formatter.mappingFor(entity), { etag: true, expand })),
     fetched: (answer) =>
       answer.columns
         ? answer.entities.map((row) => owned(formatter.formatFetchRow(row, answer.columns)))
