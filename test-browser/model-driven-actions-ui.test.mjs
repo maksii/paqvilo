@@ -27,7 +27,7 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function fixture(t, localSimulation = false, hasTouch = false) {
+async function fixture(t, localSimulation = false, hasTouch = false, commands) {
   const server = http.createServer((_request, response) =>
     response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Invented native app</title>'),
   );
@@ -44,6 +44,8 @@ async function fixture(t, localSimulation = false, hasTouch = false) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(origin);
+  if (commands)
+    await page.evaluate(([key, file]) => localStorage.setItem(key, file), [commandKey, commandFile(commands)]);
   const data = {
     origin,
     localSimulation,
@@ -143,8 +145,327 @@ async function fixture(t, localSimulation = false, hasTouch = false) {
     };
   });
   await page.evaluate(modelDrivenActionsUi, update);
-  return { page, update, errors };
+  return { page, data, update, errors };
 }
+
+const commandKey = 'paqvilo.modelActions.commands.v1';
+const commandFile = (commands) => JSON.stringify({ version: 1, commands });
+const savedCommands = (page) =>
+  page.evaluate((key) => JSON.parse(localStorage.getItem(key))?.commands ?? [], commandKey);
+async function showCustom(page) {
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  return page;
+}
+const freshCommands = async ({ page, data, update, errors }) => {
+  const other = await page.context().newPage();
+  other.on('pageerror', (error) => errors.push(error.message));
+  await other.goto(data.origin);
+  await installModelPanel(other, data);
+  await other.evaluate(installModelDrivenCommands, data);
+  await other.evaluate(modelDrivenActionsUi, update);
+  return showCustom(other);
+};
+const chooseCommand = (page, label) => page.getByLabel('Saved custom commands').selectOption({ label });
+const commandButton = (page, name) => page.getByRole('button', { name, exact: true });
+async function editCommand(page, label, code) {
+  await page.getByLabel('Command label').fill(label);
+  await page.getByLabel('Command JavaScript').fill(code);
+}
+const waitForCommandSave = (page) => page.getByText('Command saved in this browser.', { exact: true }).waitFor();
+async function saveCommand(page) {
+  await commandButton(page, 'Save command').click();
+  await waitForCommandSave(page);
+}
+async function twoEditors(t) {
+  const initial = await fixture(t, false, false, [
+    { id: 'one', label: 'Alpha', code: 'return 1', description: 'First' },
+    { id: 'two', label: 'Bravo', code: 'return 2' },
+  ]);
+  const a = await freshCommands(initial);
+  const b = await showCustom(initial.page);
+  t.after(() => assert.deepEqual(initial.errors, []));
+  return { a, b };
+}
+
+test('Custom commands added in two pre-opened tabs both survive in a fresh tab', async (t) => {
+  const initial = await fixture(t);
+  const a = await freshCommands(initial);
+  const b = await showCustom(initial.page);
+  await editCommand(a, 'Alpha', 'return 1');
+  await editCommand(b, 'Bravo', 'return 2');
+  await saveCommand(a);
+  await saveCommand(b);
+  const fresh = await freshCommands(initial);
+  assert.deepEqual(await fresh.locator('.actions-panel select option').allTextContents(), [
+    'New command',
+    'Alpha',
+    'Bravo',
+  ]);
+  assert.deepEqual(await savedCommands(a), await savedCommands(b));
+  assert.deepEqual(initial.errors, []);
+});
+
+async function holdCommandLock(page, submit) {
+  await page.evaluate((key) => {
+    const gate = Promise.withResolvers();
+    const acquired = Promise.withResolvers();
+    window.releaseCommands = gate.resolve;
+    void navigator.locks.request(key, () => {
+      acquired.resolve();
+      return gate.promise;
+    });
+    return acquired.promise;
+  }, commandKey);
+  try {
+    await submit();
+  } finally {
+    await page.evaluate(() => window.releaseCommands());
+  }
+}
+const pendingSaves = (page, count) =>
+  page.waitForFunction(
+    async ([key, expected]) =>
+      (await navigator.locks.query()).pending.filter((lock) => lock.name === key).length === expected,
+    [commandKey, count],
+  );
+
+test('Custom serializes simultaneous saves of the same command and keeps the second draft', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(a, 'First edit', 'return 11');
+  await editCommand(b, 'Second edit', 'return 12');
+  // Hold the shared lock until both tabs have submitted their stale copies.
+  await holdCommandLock(a, async () => {
+    await commandButton(a, 'Save command').click();
+    await pendingSaves(a, 1);
+    await commandButton(b, 'Save command').press('Enter');
+    await pendingSaves(b, 2);
+    assert.equal((await savedCommands(a))[0].code, 'return 1');
+  });
+  await waitForCommandSave(a);
+  await commandButton(b, 'Save a copy').waitFor();
+  assert.equal(await active(b), 'Save a copy');
+  assert.equal((await savedCommands(b))[0].code, 'return 11');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+});
+
+test('Custom keeps typing and focus when editing while a save waits on another tab', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'Draft', 'return 11');
+  await holdCommandLock(a, async () => {
+    await commandButton(b, 'Save command').click();
+    await pendingSaves(b, 1);
+    await b.getByLabel('Command JavaScript').fill('return 12');
+  });
+  await b.getByText(/editor changed while waiting/).waitFor();
+  assert.equal(await active(b), 'Command JavaScript');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+  assert.equal((await savedCommands(a))[0].code, 'return 1');
+  await saveCommand(b);
+  assert.equal((await savedCommands(a))[0].code, 'return 12');
+});
+
+test('Custom edits merge by ID and deleting in a stale tab cannot resurrect a removed command', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Bravo');
+  await editCommand(a, 'First', 'return 11');
+  await editCommand(b, 'Second', 'return 22');
+  await saveCommand(a);
+  await saveCommand(b);
+  assert.deepEqual(
+    (await savedCommands(a)).map(({ code }) => code),
+    ['return 11', 'return 22'],
+  );
+  await commandButton(a, 'Delete command').click();
+  await commandButton(a, 'Confirm delete').click();
+  await a.getByText('First deleted.', { exact: true }).waitFor();
+  await commandButton(b, 'Delete command').click();
+  await commandButton(b, 'Confirm delete').click();
+  await b.getByText('Second deleted.', { exact: true }).waitFor();
+  assert.deepEqual(await savedCommands(a), []);
+});
+
+test('Custom retains a conflicting draft across saving another command and offers a safe copy', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'My draft', 'return 12');
+  await editCommand(a, 'From A', 'return 11');
+  await saveCommand(a);
+  await chooseCommand(b, 'Bravo');
+  await editCommand(b, 'Second', 'return 22');
+  await saveCommand(b);
+  assert.equal((await savedCommands(a))[0].code, 'return 11');
+  await b.getByLabel('Saved custom commands').selectOption('one');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+  assert.match(await b.locator('.actions-panel').innerText(), /changed in another tab/);
+  await commandButton(b, 'Save a copy').click();
+  await waitForCommandSave(b);
+  const stored = await savedCommands(a);
+  assert.deepEqual(
+    stored.map(({ code }) => code),
+    ['return 11', 'return 22', 'return 12'],
+  );
+  assert.equal(stored[2].description, 'First');
+  assert.notEqual(stored[2].id, 'one');
+});
+
+test('Custom rejects a stale delete and save after deletion, leaving the draft in place', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'Still editing', 'return 44');
+  await commandButton(b, 'Delete command').click();
+  await editCommand(a, 'Changed', 'return 33');
+  await saveCommand(a);
+  await commandButton(b, 'Confirm delete').click();
+  await b
+    .locator('.actions-command-status')
+    .filter({ hasText: /changed|deleted/ })
+    .waitFor();
+  assert.equal((await savedCommands(a))[0].code, 'return 33');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 44');
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 33');
+  await editCommand(b, 'My draft', 'return 55');
+  await commandButton(a, 'Delete command').click();
+  await commandButton(a, 'Confirm delete').click();
+  await a.getByText('Changed deleted.').waitFor();
+  await commandButton(b, 'Save command').click();
+  await b
+    .locator('.actions-command-status')
+    .filter({ hasText: /removed|saved/ })
+    .waitFor();
+  assert.deepEqual(
+    (await savedCommands(a)).map(({ id }) => id),
+    ['two'],
+  );
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 55');
+  assert.match(await b.locator('.actions-panel').innerText(), /removed in another tab/);
+});
+
+test('Custom rejects an import when the saved set changed while the file was being read', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await editCommand(b, 'Still editing', 'return 5');
+  await b.evaluate(() => {
+    const read = File.prototype.text;
+    File.prototype.text = async function () {
+      await new Promise((resolve) => {
+        window.releaseCommandFile = resolve;
+      });
+      return read.call(this);
+    };
+  });
+  const imported = {
+    name: 'replace.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(commandFile([{ id: 'new', label: 'Replacement', code: 'throw 42' }])),
+  };
+  await b.locator('.actions-panel input[type=file]').setInputFiles(imported);
+  await b.waitForFunction(() => typeof window.releaseCommandFile === 'function');
+  await editCommand(a, 'Latest', 'return 77');
+  await saveCommand(a);
+  await b.evaluate(() => window.releaseCommandFile());
+  await b
+    .locator('.actions-command-status')
+    .filter({ hasText: /import/i })
+    .waitFor();
+  assert.equal((await savedCommands(a)).length, 3);
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 5');
+  assert.match(await b.locator('.actions-command-status').innerText(), /review/i);
+});
+
+test('Custom leaves unsupported saved command data intact even if replaced while editing', async (t) => {
+  const { a, b } = await twoEditors(t);
+  const invalid = '{"version":2,"commands":[]}';
+  await editCommand(b, 'Local', 'return 8');
+  await a.evaluate(([key, data]) => localStorage.setItem(key, data), [commandKey, invalid]);
+  await commandButton(b, 'Save command').click();
+  await b.getByText(/saved command data is invalid/).waitFor();
+  assert.equal(await a.evaluate((key) => localStorage.getItem(key), commandKey), invalid);
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 8');
+  assert.match(await b.locator('.actions-command-status').innerText(), /this panel only/);
+});
+
+function blockCommandReads(page) {
+  return page.evaluate((key) => {
+    const read = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (item) {
+      if (item === key) throw new Error('Blocked');
+      return read.call(this, item);
+    };
+  }, commandKey);
+}
+
+async function conflictBeforeLoad(t) {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(b, 'Bravo');
+  await editCommand(b, 'Other draft', 'return 22');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'My draft', 'return 10');
+  await chooseCommand(a, 'Alpha');
+  await editCommand(a, 'Saved one', 'return 11');
+  await saveCommand(a);
+  await commandButton(b, 'Save command').click();
+  await commandButton(b, 'Load saved version').waitFor();
+  return { a, b };
+}
+
+test('Custom reloads the latest saved command at recovery time without replacing other drafts', async (t) => {
+  const { a, b } = await conflictBeforeLoad(t);
+  await editCommand(a, 'Saved two', 'return 12');
+  await saveCommand(a);
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+  assert.equal(await b.getByLabel('Command label').inputValue(), 'Saved two');
+  assert.equal(await b.locator('.actions-panel select option:checked').innerText(), 'Saved two');
+  await chooseCommand(b, 'Bravo');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 22');
+});
+
+test('Custom keeps the draft when recovery finds a deletion', async (t) => {
+  const { a, b } = await conflictBeforeLoad(t);
+  await commandButton(a, 'Delete command').click();
+  await commandButton(a, 'Confirm delete').click();
+  await a.getByText('Saved one deleted.').waitFor();
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 10');
+  assert.match(await b.locator('.actions-panel').innerText(), /removed in another tab/);
+  assert.equal(await commandButton(b, 'Discard draft').isVisible(), true);
+  assert.equal(await commandButton(b, 'Save a copy').isVisible(), true);
+});
+
+test('Custom keeps the draft when recovery cannot read storage', async (t) => {
+  const { a, b } = await conflictBeforeLoad(t);
+  await blockCommandReads(b);
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 10');
+  assert.match(await b.locator('.actions-panel').innerText(), /Browser storage is unavailable/);
+  assert.equal(await commandButton(b, 'Save a copy').isVisible(), true);
+  assert.equal((await savedCommands(a))[0].code, 'return 11');
+});
+
+test('Custom refuses to overwrite unreadable storage and still exports a panel-only command', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await editCommand(b, 'Local', 'return 8');
+  await blockCommandReads(b);
+  await commandButton(b, 'Save command').click();
+  await b
+    .locator('.actions-panel')
+    .filter({ hasText: /unavailable|Command saved/ })
+    .waitFor();
+  assert.equal((await savedCommands(a)).length, 2);
+  await chooseCommand(b, 'Alpha');
+  assert.match(await b.locator('.actions-panel').innerText(), /Browser storage is unavailable/);
+  const download = b.waitForEvent('download');
+  await commandButton(b, 'Export JSON').click();
+  const exported = JSON.parse(await fs.readFile(await (await download).path(), 'utf8'));
+  assert.equal(exported.commands.at(-1).code, 'return 8');
+});
 
 test('Actions groups, reasons, label-only favorites, inert results, responsive layout and context cleanup', async (t) => {
   const { page, update, errors } = await fixture(t);
@@ -377,6 +698,7 @@ test('Custom commands retain drafts and caret, import without execution, run asy
     [5, 9, true],
   );
   await page.getByRole('button', { name: 'Save command', exact: true }).click();
+  await waitForCommandSave(page);
   assert.equal(await page.getByText('PRIVATE_NATIVE_VALUE', { exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Run command', exact: true }).click();
   await page.getByText('PRIVATE_NATIVE_VALUE', { exact: true }).waitFor();
@@ -1045,6 +1367,7 @@ test('Custom identifies a delayed result after changing commands without stealin
   const code = page.getByLabel('Command JavaScript');
   await code.fill('return new Promise(resolve => { window.finishRead = resolve; });');
   await page.getByRole('button', { name: 'Save command' }).click();
+  await waitForCommandSave(page);
   await page.getByRole('button', { name: 'Run command' }).press('Enter');
   await page.waitForFunction(() => typeof window.finishRead === 'function');
   await page.getByLabel('Saved custom commands').selectOption('');
@@ -1092,6 +1415,7 @@ test('Custom rejects whitespace JavaScript at the editor before Run or Save', as
   assert.equal(await page.evaluate(() => localStorage.getItem('paqvilo.modelActions.commands.v1')), null);
   await code.fill(' return 1; ');
   await page.getByRole('button', { name: 'Save command' }).click();
+  await waitForCommandSave(page);
   assert.equal(await page.getByText('Command saved in this browser.').isVisible(), true);
   assert.deepEqual(errors, []);
 });
@@ -1105,6 +1429,7 @@ test('Custom marks edits absent from exports and Escape disarms Delete in place 
   const code = page.getByLabel('Command JavaScript');
   await code.fill('return 1');
   await page.getByRole('button', { name: 'Save command' }).tap();
+  await waitForCommandSave(page);
   await code.fill('return 2');
   await page.evaluate(modelDrivenActionsUi, update);
   await capture(page, 'custom-draft');
@@ -1143,6 +1468,7 @@ test('Custom command storage failures are visible after a built-in result, with 
     };
   });
   await save.press('Enter');
+  await page.getByText(/Browser storage is unavailable/).waitFor();
   assert.equal(await page.getByText(/Browser storage is unavailable/).isVisible(), true);
   assert.equal(await active(page), 'Save command');
   await chooser.selectOption('');
@@ -1261,6 +1587,7 @@ test('views switch with the segmented control, groups fold, commands are kit but
   await page.getByRole('textbox', { name: 'Command label', exact: true }).fill('Invented command');
   await page.getByRole('textbox', { name: 'Command JavaScript', exact: true }).fill('return 1;');
   await page.getByRole('button', { name: 'Save command', exact: true }).click();
+  await waitForCommandSave(page);
   const stored = () =>
     page.evaluate(() => JSON.parse(localStorage.getItem('paqvilo.modelActions.commands.v1')).commands.length);
   assert.equal(await stored(), 1);
@@ -1273,8 +1600,8 @@ test('views switch with the segmented control, groups fold, commands are kit but
   assert.equal(await stored(), 1);
   await page.getByRole('button', { name: 'Delete command', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
-  assert.equal(await stored(), 0);
   await page.getByText('Invented command deleted.', { exact: true }).waitFor();
+  assert.equal(await stored(), 0);
   assert.equal(
     await page.getByRole('combobox', { name: 'Saved custom commands', exact: true }).inputValue(),
     '',

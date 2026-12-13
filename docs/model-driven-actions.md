@@ -184,12 +184,16 @@ or a Promise. The result keeps the label of the command you ran, even if you swi
 **Delete** asks you to **Confirm delete**. Press **Escape** to cancel the deletion and keep editing.
 **Export** includes saved commands. Save edits first to include them in the file.
 
+Saving in another tab keeps changes to other commands. If both tabs change the same command, your draft stays
+open. Choose **Save a copy** to keep both versions, or **Load saved version** to replace your draft. If the other
+tab deleted the command, you can save a copy or discard the draft.
+
 **Import replaces saved commands and discards drafts.** Save any drafts you want to keep and use **Export**
 before importing. Import validates the entire version 1 JSON document (up to 4 MiB and 50 commands) without
-executing the code.
+executing the code. If the saved list has changed in another tab, import stops so you can review the list first.
 
-If browser storage is unavailable, changes stay in the current panel. Use **Export** to keep a copy before
-you reload or leave the page.
+If browser storage is unavailable or contains invalid command data, changes stay in the current panel.
+Invalid data is left untouched. Use **Export** to keep a copy before you reload or leave the page.
 
 Commands are trusted JavaScript in the live app and can write data. The wait limit stops Lense waiting and signals
 abort; it cannot cancel page JavaScript or a request already sent. Reloading the document retires remaining page code,
