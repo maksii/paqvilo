@@ -1,3 +1,4 @@
+import { sourceBinding } from '../lib/source-state.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import path from 'node:path';
 import { createPortalSession } from './sessions.mjs';
@@ -124,6 +125,13 @@ async function projectRuntimeOrigin(project) {
   return urls[0];
 }
 
+async function runtimeBinding(cfg) {
+  if (!cfg.sourceSelection) return null;
+  const { resolveSolutionRoots } = await import('../lib/solution-roots.mjs');
+  const { roots } = await resolveSolutionRoots({ sourceDir: cfg.sourceDir, catalogue: cfg.mirageConfig });
+  return sourceBinding(cfg, roots);
+}
+
 /**
  * Connect to an existing local runtime. This never starts or stops it. timeoutMs is the client deadline of each admin
  * call and is inherited by createSession; 0 sets none. Starting a persona launches a runtime and is a long call, so
@@ -133,6 +141,9 @@ export async function connectRuntime({
   origin,
   config,
   site,
+  env,
+  repo,
+  sourceProfile,
   project,
   fetchImpl = globalThis.fetch,
   timeoutMs = 30000,
@@ -148,7 +159,9 @@ export async function connectRuntime({
     const { loadConfig } = await import('../../lense/config.mjs');
     const { DEFAULT_PORT, discoveries, miragePaths, samePath: sameLocation } = await discovery();
     samePath = sameLocation;
-    cfg = await loadConfig({ config, site }, process.env, { checkSource: false });
+    cfg = await loadConfig({ config, site, env, repo, 'source-profile': sourceProfile }, process.env, {
+      checkSource: false,
+    });
     if (cfg.mirageConfig.project) {
       const { loadProjectConfig } = await import('../lib/project-config.mjs');
       const project = await loadProjectConfig(cfg.mirageConfig.project);
@@ -157,12 +170,21 @@ export async function connectRuntime({
         project.portals.find((item) => item.id === project.defaultPortal).sourceDir;
     }
     const owned = await discoveries(miragePaths(cfg), { probe: false });
-    const matching = owned.filter((item) => item.processAlive && samePath(item.sourceDir, cfg.sourceDir));
+    const binding = await runtimeBinding(cfg);
+    const matching = owned.filter(
+      (item) =>
+        item.processAlive && samePath(item.sourceDir, cfg.sourceDir) && (item.sourceBinding ?? null) === binding,
+    );
     if (matching.length > 1) throw new Error('Multiple runtimes match this site; supply origin');
     origin = matching[0]?.url;
     if (!origin) {
       const port = cfg.mirageConfig.port ?? DEFAULT_PORT;
-      if (port === 0) throw new Error('No running runtime discovered for this site; supply origin');
+      if (
+        port === 0 ||
+        binding ||
+        owned.some((item) => item.sourceSelection && item.processAlive && samePath(item.sourceDir, cfg.sourceDir))
+      )
+        throw new Error('No running runtime discovered for this site; supply origin');
       origin = `http://127.0.0.1:${port}`;
     }
   }

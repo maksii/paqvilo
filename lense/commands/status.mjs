@@ -1,4 +1,5 @@
 // `paqvilo status`: how far the local web files and the environment have drifted apart.
+import { sourceSelectionText } from '../source-reports.mjs';
 import { OverlaySession } from '../session.mjs';
 import { compareWebFile, mapLimit } from '../online.mjs';
 
@@ -39,6 +40,7 @@ export default async function status(cfg, args) {
         {
           ok: exitCode === 0,
           offline: false,
+          ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
           results,
           errors: results
             .filter((row) => !['same', 'different', 'not online (local only)'].includes(row.state))
@@ -52,6 +54,7 @@ export default async function status(cfg, args) {
   }
   const groups = Map.groupBy(results, (r) => r.state);
   console.log(`${cfg.siteName} @ ${cfg.envName}  ${cfg.origin}\n`);
+  if (cfg.sourceSelection) console.log(sourceSelectionText(cfg.sourceSelection, 'at launch'));
   if (!results.length) console.log('No mapped web files are currently overridden in this scope.');
   for (const [state, rows] of groups) {
     if (state === 'same') continue;

@@ -3,6 +3,7 @@
 // assembly. Invented schema, assembly, identities and types only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
@@ -10,6 +11,10 @@ import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
 import { inspectAssembly } from '../lib/clr-assembly-reader.mjs';
 import { parseSetting, resolveCatalogueSettings, runtimeOptions } from '../lib/config-keys.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { sourceWorktreeFixture } from '../../test/helpers/source-worktree.mjs';
+import { boundedCommand } from '../../test/helpers/bounded-command.mjs';
+import { withoutToolkitEnvironment } from '../../test/fixture.mjs';
+import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { buildAssembly, fakePublicKey } from './clr-assembly-fixture.mjs';
 import { disableSteps, pluginFixture, pluginId } from './plugin-fixture.mjs';
@@ -142,6 +147,170 @@ test('an absent builds folder or build file leaves the exported behaviour unchan
   }
 });
 
+test('an explicit plug-in source cannot silently use a valid exported DLL for a missing or incompatible build', async (t) => {
+  const { fixture, buildFolder } = await sources(t, { exported: current() });
+  const roots = [fixture.solution];
+  const options = { pluginAssemblyBuilds: buildFolder, selectedPluginRoot: fixture.dir };
+  const file = path.join(buildFolder, `${NAME}.dll`);
+  const read = () => importSolutionMetadata(roots, options);
+  await assert.rejects(read(), /Invented\.WidgetRules\.dll.*missing/);
+  await fs.mkdir(buildFolder);
+  for (const [bytes, reason] of [
+    [Buffer.from('invalid'), /not a \.NET assembly/],
+    [current({ version: '2.0.0.0' }), /version 2\.0\.0\.0/],
+    [stale(), /Invented\.WidgetRules\.Validate/],
+    [current({ typeDefs: [{ full: `${NAME}.Validate`, base: 'System.Object' }] }), /Invented\.WidgetRules\.Validate/],
+    [
+      current({
+        typeRefs: ['System.Activities.CodeActivity'],
+        typeDefs: [{ full: `${NAME}.Validate`, base: 'System.Activities.CodeActivity' }],
+      }),
+      /Invented\.WidgetRules\.Validate.*IPlugin/,
+    ],
+  ]) {
+    await fs.writeFile(file, bytes);
+    await assert.rejects(read(), reason);
+  }
+  const build = current();
+  await fs.writeFile(file, build);
+  const { validateSelectedPluginBuilds } = await import('../lib/solution-metadata.mjs');
+  const provenance = await validateSelectedPluginBuilds(roots, buildFolder, { root: fixture.dir });
+  assert.deepEqual(provenance, [
+    {
+      assemblyId: pluginId(1),
+      name: NAME,
+      version: '1.0.0.0',
+      file,
+      sha256: createHash('sha256').update(build).digest('hex'),
+    },
+  ]);
+  const metadata = await read();
+  assert.equal(metadata.plugins.assemblies[0].content, build.toString('base64'));
+  assert.equal(
+    metadata.plugins.diagnostics.find((note) => note.code === 'PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD').sha256,
+    provenance[0].sha256,
+  );
+  await assert.rejects(
+    validateSelectedPluginBuilds([], buildFolder, { root: fixture.dir }),
+    /no registered plug-in assemblies/i,
+  );
+});
+
+// @test-kind security: a selected worktree cannot redirect its trusted build directory to a sibling.
+test('an explicit plug-in source rejects a linked build directory outside the selected root', async (t) => {
+  const { fixture, buildFolder } = await sources(t, { builds: { [`${NAME}.dll`]: current() } });
+  const selectedPluginRoot = path.join(fixture.dir, 'selected');
+  const pluginAssemblyBuilds = path.join(selectedPluginRoot, 'build');
+  await fs.mkdir(selectedPluginRoot);
+  await fs.symlink(buildFolder, pluginAssemblyBuilds, 'junction');
+  await assert.rejects(
+    importSolutionMetadata([fixture.solution], { selectedPluginRoot, pluginAssemblyBuilds }),
+    /outside the selected plug-in worktree/,
+  );
+});
+
+test('explicit plug-in selection fails in both preflight and startup if the checked build disappears', async (t) => {
+  const { fixture, buildFolder } = await sources(t, { exported: current(), builds: { [`${NAME}.dll`]: current() } });
+  const { preflight } = await import('../lib/capability-report.mjs');
+  const options = {
+    solutionRoots: [fixture.solution],
+    sourceDir: fixture.portal,
+    pluginAssemblyBuilds: buildFolder,
+    selectedPluginRoot: fixture.dir,
+    stateFile: path.join(fixture.dir, 'state.json'),
+    watch: false,
+  };
+  await preflight(options);
+  await fs.rename(buildFolder, path.join(fixture.dir, 'previous-build'));
+  await assert.rejects(preflight(options), /Invented\.WidgetRules\.dll.*missing/);
+  await assert.rejects(createSimulator(options), /Invented\.WidgetRules\.dll.*missing/);
+});
+
+// @test-kind security: report generation cannot overwrite a selected trusted DLL, even in a separate checkout.
+test('bootstrap report reads only the selected build checkout and keeps the original Solution registration', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { fixture } = await sources(t);
+  await fs.mkdir(path.join(fixture.portal, 'web-pages'));
+  const { configDir, repo, dev } = sourceWorktreeFixture(t);
+  const config = path.join(configDir, 'paqvilo.config.yml');
+  const site = {
+    source: fixture.portal,
+    environments: { local: 'https://portal.example.test' },
+    mirage: { solutionRoots: [fixture.solution], pluginAssemblyBuilds: path.join(repo, 'build') },
+    sourceProfiles: { preview: { plugins: { repo, branch: 'feature/dev' } } },
+  };
+  await fs.writeFile(config, JSON.stringify({ sites: { widget: site } }));
+  const selected = path.join(dev, 'build');
+  await fs.mkdir(selected);
+  const file = path.join(selected, `${NAME}.dll`);
+  const bytes = current();
+  await fs.writeFile(file, bytes);
+  const options = { config, site: 'widget', env: 'local' };
+  const inputs = await resolveReportInputs({ ...options, 'source-profile': 'preview' });
+  assert.notEqual(inputs.cacheFile, (await resolveReportInputs(options)).cacheFile);
+  const report = await bootstrapReport(inputs, { noCache: true });
+  assert.equal(report.inputs.sourceSelection.plugins.branch, 'feature/dev');
+  assert.deepEqual(report.inputs.solutionRoots, [fixture.solution]);
+  assert.equal(report.inputs.pluginBuilds[0].file, await fs.realpath(file));
+  assert.equal(report.inputs.pluginBuilds[0].sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.ok(formatReport(report).includes(report.inputs.pluginBuilds[0].sha256));
+  const result = await boundedCommand(t, process.execPath, [
+    path.join(import.meta.dirname, '../bootstrap-report.mjs'),
+    '--config',
+    config,
+    '--site',
+    'widget',
+    '--env',
+    'local',
+    '--source-profile',
+    'preview',
+    '--no-cache',
+    '--output',
+    file,
+  ]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Report output must be outside/);
+  assert.deepEqual(await fs.readFile(file), bytes);
+  await assert.rejects(resolveReportInputs({ config, source: fixture.portal, 'source-profile': 'preview' }), /--site/);
+  const project = path.join(configDir, 'mirage.project.yml');
+  await fs.writeFile(project, JSON.stringify({ version: 1, portals: [fixture.portal], solutions: [fixture.solution] }));
+  assert.equal((await resolveReportInputs({ project, 'source-profile': 'default' })).sourceDir, fixture.portal);
+  await assert.rejects(resolveReportInputs({ project, 'source-profile': 'preview' }), /--source-profile.*--project/);
+});
+
+test('portal and standalone report imported DLL bytes across edits, rejected reloads and successful reloads', async (t) => {
+  const build = current();
+  const changed = current({ publicKey: fakePublicKey });
+  const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  const { fixture, buildFolder } = await sources(t, { builds: { [`${NAME}.dll`]: build } });
+  const file = path.join(buildFolder, `${NAME}.dll`);
+  for (const runtime of [{ sourceDir: fixture.portal }, { runtime: { kind: 'model-driven' } }]) {
+    await fs.writeFile(file, build);
+    const app = await createSimulator({
+      ...runtime,
+      solutionRoots: [fixture.solution],
+      pluginAssemblyBuilds: buildFolder,
+      selectedPluginRoot: fixture.dir,
+      projectRoot: fixture.dir,
+      watch: false,
+    });
+    try {
+      const selected = () => app.selectedPluginBuilds()[0];
+      assert.equal(selected().file, file);
+      assert.equal(selected().sha256, digest(build));
+      await fs.writeFile(file, stale());
+      await assert.rejects(app.reload(), /Invented\.WidgetRules\.Validate/);
+      assert.equal(selected().sha256, digest(build));
+      await fs.writeFile(file, changed);
+      assert.equal(selected().sha256, digest(build));
+      await app.reload();
+      assert.equal(selected().sha256, digest(changed));
+    } finally {
+      await app.close();
+    }
+  }
+});
+
 test('the running host and offline preflight agree on a step the local build supports', async (t) => {
   const { fixture, buildFolder } = await sources(t, { builds: { [`${NAME}.dll`]: current() } });
   const { preflight } = await import('../lib/capability-report.mjs');
@@ -214,19 +383,23 @@ test('in clr mode a step whose type only the local build defines runs the build'
   };
   await compile('exported bytes ran', path.join(folder, `${NAME}.dll`));
   await compile('local build ran', path.join(builds, `${NAME}.dll`));
-  const app = await createSimulator({
-    sourceDir: fixture.portal,
-    solutionRoots: [fixture.solution],
-    initial,
-    watch: false,
-    pluginAssemblyBuilds: builds,
-  });
-  ownedFixture(t).add(() => app.close());
-  const response = await fetch(app.url + '/_api/fx_widgets', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
-    body: JSON.stringify({ fx_title: 'Built' }),
-  });
-  assert.equal(response.status, 204, await response.clone().text());
-  assert.equal(app.store.snapshot().tables.fx_widget.at(-1).fx_note, 'local build ran');
+  for (const selectedPluginRoot of [undefined, fixture.dir]) {
+    const app = await createSimulator({
+      sourceDir: fixture.portal,
+      solutionRoots: [fixture.solution],
+      initial: structuredClone(initial),
+      watch: false,
+      pluginAssemblyBuilds: builds,
+      selectedPluginRoot,
+    });
+    ownedFixture(t).add(() => app.close());
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: 'Built' }),
+    });
+    assert.equal(response.status, 204, await response.clone().text());
+    assert.equal(app.store.snapshot().tables.fx_widget.at(-1).fx_note, 'local build ran');
+    await app.close();
+  }
 });

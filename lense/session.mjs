@@ -173,10 +173,12 @@ export class OverlaySession extends EventEmitter {
     // Git runs while the metadata is read; each phase keeps at most two Git processes.
     const [model, { baseline, changedFiles }] = await Promise.all([
       PortalModel.create(cfg.sourceDir),
-      GitBaseline.create(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD').then(async (baseline) => ({
-        baseline,
-        changedFiles: await baseline.changedFilesAsync({ refreshRef: false }),
-      })),
+      GitBaseline.create(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD', Boolean(cfg.sourceSelection)).then(
+        async (baseline) => ({
+          baseline,
+          changedFiles: await baseline.changedFilesAsync({ refreshRef: false }),
+        }),
+      ),
     ]);
     const disabled = new Set();
     const [rewriter, head] = await Promise.all([
@@ -190,7 +192,7 @@ export class OverlaySession extends EventEmitter {
       }),
       // HEAD is shown, never used to serve sources: a Git that does not answer leaves it unknown (null) and the
       // source watcher's next HEAD check fills it in once Git answers. The baseline keeps its own state.
-      gitHead(cfg.sourceDir).catch(() => null),
+      gitHead(cfg.sourceDir, Boolean(cfg.sourceSelection)).catch(() => null),
     ]);
     const session = new OverlaySession(cfg, { model, baseline, changedFiles, disabled, rewriter });
     // Nothing can listen yet, so the first HEAD needs no 'head' event.
@@ -208,7 +210,9 @@ export class OverlaySession extends EventEmitter {
     this.cfg = cfg;
     this.fileBodies = new FileBodyCache();
     this.model = prepared.model ?? new PortalModel(cfg.sourceDir);
-    this.baseline = prepared.baseline ?? new GitBaseline(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD');
+    this.baseline =
+      prepared.baseline ??
+      new GitBaseline(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD', undefined, Boolean(cfg.sourceSelection));
     // Shared by the resolver, rewriter and panel, instead of independently scanning Git.
     this.changedFiles = prepared.changedFiles ?? this.baseline.changedFiles({ refreshRef: false });
     this.appliedBaselineCommit = this.baseline.available ? this.baseline.commit : null;
@@ -266,6 +270,7 @@ export class OverlaySession extends EventEmitter {
      */
     this.served = new ServedVersions({
       sourceDir: cfg.sourceDir,
+      profiled: Boolean(cfg.sourceSelection),
       rewriter: () => this.rewriter,
       baseline: () => ({
         spec: this.cfg.site.markup?.requestedBaseline ?? this.baseline.spec,
@@ -334,7 +339,7 @@ export class OverlaySession extends EventEmitter {
   #solutionChanges(root) {
     let pending = this.solutionChanges.get(root);
     if (!pending) {
-      pending = GitBaseline.create(root, 'HEAD')
+      pending = GitBaseline.create(root, 'HEAD', Boolean(this.cfg.sourceSelection))
         .then((baseline) => (baseline.available ? baseline.changedFilesAsync({ refreshRef: false }) : null))
         .catch(() => null)
         .then((changed) => {
@@ -645,7 +650,7 @@ export class OverlaySession extends EventEmitter {
   async refreshHead() {
     const before = gitHeadState(this.repository);
     if (before !== null && before === this.headState) return this.head;
-    const head = await gitHead(this.cfg.sourceDir);
+    const head = await gitHead(this.cfg.sourceDir, Boolean(this.cfg.sourceSelection));
     this.headState = before !== null && before === gitHeadState(this.repository) ? before : null;
     const previous = this.head;
     if (previous?.commit === head?.commit && previous?.branch === head?.branch) return head;
@@ -669,7 +674,7 @@ export class OverlaySession extends EventEmitter {
       throw new Error('Only a HEAD baseline can be pinned again; explicit baseline refs are preserved');
     const head = await this.refreshHead();
     if (!head?.commit) throw new Error('Git HEAD of the checkout is not available');
-    const baseline = new GitBaseline(this.cfg.sourceDir, head.commit);
+    const baseline = new GitBaseline(this.cfg.sourceDir, head.commit, undefined, Boolean(this.cfg.sourceSelection));
     if (!baseline.available) throw new Error(baseline.error ?? 'Cannot read the current HEAD commit');
     const changed = await baseline.changedFilesAsync({ refreshRef: false });
     if (this.repository) baseline.followRepository(this.repository);
@@ -693,7 +698,7 @@ export class OverlaySession extends EventEmitter {
   }
 
   async #useBaseline(ref) {
-    const baseline = await GitBaseline.create(this.cfg.sourceDir, ref);
+    const baseline = await GitBaseline.create(this.cfg.sourceDir, ref, Boolean(this.cfg.sourceSelection));
     if (!baseline.available) throw new Error(baseline.error ?? `Cannot read baseline ${ref}`);
     const changed = await baseline.changedFilesAsync({ refreshRef: false });
     if (this.repository) baseline.followRepository(this.repository);

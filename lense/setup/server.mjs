@@ -70,8 +70,20 @@ function runningRuntime(options, env = process.env) {
     (value) => typeof value === 'string' && SITE.test(value),
   );
   const command = [options.runtime.command, options.command, launched.command].find((value) => COMMANDS.has(value));
+  const selection = {};
+  for (const key of ['implicitSite', 'customOrigin'])
+    if ((options.runtime[key] ?? options[key] ?? launched[key]) === true) selection[key] = true;
+  for (const key of ['env', 'sourceProfile', 'explicitSourceProfile']) {
+    const value = options.runtime[key] ?? options[key] ?? launched[key];
+    if (typeof value === 'string' && SITE.test(value)) selection[key] = value;
+  }
+  for (const key of ['explicitRepo', 'explicitSource']) {
+    const value = options.runtime[key] ?? options[key] ?? launched[key];
+    if (typeof value === 'string' && path.isAbsolute(value)) selection[key] = value;
+  }
   return {
     ...options.runtime,
+    ...selection,
     site,
     command: command ?? defaultCommand(options),
   };
@@ -103,8 +115,24 @@ function commandHints(store) {
 }
 function restartCommand(prefix, runtime, store, value) {
   const { site } = commandArgs(runtime, store, value);
-  const siteArg = site ? ` ${site}` : '';
-  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}`;
+  if (runtime.customOrigin) return null;
+  const siteArg = site && !runtime.implicitSite ? ` ${site}` : '';
+  const target = value?.sites?.find(({ id }) => id === runtime.site);
+  if (runtime.env && runtime.env !== 'local' && !target?.environments?.[runtime.env]) return null;
+  const envArg = target?.environments?.[runtime.env] && SITE.test(runtime.env) ? ` --env ${runtime.env}` : '';
+  const profile = runtime.explicitSourceProfile;
+  const profileArg = profile && SITE.test(profile) ? ` --source-profile ${profile}` : '';
+  let paths = '';
+  for (const [option, file] of [
+    ['repo', runtime.explicitRepo],
+    ['source', runtime.explicitSource],
+  ]) {
+    if (!file) continue;
+    // Do not generate a partial command or copy shell metacharacters from a path into one.
+    if (!/^[\w./:\\ -]+$/.test(file)) return null;
+    paths += ` --${option} ${quote(file)}`;
+  }
+  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}${envArg}${profileArg}${paths}`;
 }
 // What the restart comparison covers, named in the banner.
 const RESTART_SCOPE = {
@@ -132,6 +160,7 @@ async function liveView(res, origin, name, query) {
     return respond(res, 404, { error: { message: 'No running Mirage preview serves this view.' } });
   try {
     query.delete('site');
+    query.delete('pid');
     const search = name === 'preflight' && query.size ? `?${query}` : '';
     const upstream = await fetch(`${origin}/_sim/api/${name}${search}`, {
       headers: { accept: 'application/json' },
@@ -215,7 +244,7 @@ export async function createSetupHandler(options = {}) {
   // Restart drift compares what the preview loaded (store.runtimeIdentity), not the file revision.
   // An identity that cannot be computed makes the comparison unknown (null with a reason), never a silent false.
   const identity = () =>
-    store.runtimeIdentity(runtime?.site, runtime?.product).then(
+    store.runtimeIdentity(runtime?.site, runtime?.product, runtime).then(
       (value) => ({ value }),
       (error) => ({ error: error.message }),
     );
@@ -245,21 +274,46 @@ export async function createSetupHandler(options = {}) {
   let sites = [],
     sourceRoot = null;
   const remember = (value) => {
-    sites = (value.sites ?? []).map((site) => ({ id: site.id, sourceDir: site.sourceStatus?.path ?? null }));
+    sites = (value.sites ?? []).map((site) => {
+      const rows = site.sourceChoices?.rows;
+      const attached = runtime?.product === 'Mirage' && runtime.site === site.id;
+      const choice =
+        rows?.find((row) => attached && runtime.env === row.environment) ?? rows?.find((row) => row.active);
+      return { id: site.id, sourceDir: site.sourceStatus?.path ?? null, choice };
+    });
     sourceRoot = value.settings?.resolvedSourceRoot ?? null;
     return value;
   };
-  const sessions = async () => {
+  const sessions = async (origin) => {
     if (!sites.length) remember(await store.snapshot().catch(() => ({})));
-    return previewSessions({ kind: store.kind, file: store.file, sites });
+    const serving = live ?? (runtime?.product === 'Mirage' ? origin : null);
+    return previewSessions({ kind: store.kind, file: store.file, sites, live: serving });
   };
   // The relay follows the preview this server was started for, else the discovered preview of the requested site.
-  const liveFor = async (site) =>
-    live ??
-    liveOrigin({
-      product: 'Mirage',
-      portalUrl: site ? (await sessions()).find((item) => item.site === site)?.url : undefined,
-    });
+  const liveFor = async (site, pid) => {
+    if (live) return live;
+    if (!site && store.kind !== 'project') return null;
+    const running = await sessions();
+    if (!site && running.length !== 1) return null;
+    const selected = running.find((item) => item.site === (site || null) && !item.profileMismatch);
+    if (pid && String(selected?.pid) !== pid) return null;
+    return liveOrigin({ product: 'Mirage', portalUrl: selected?.url });
+  };
+  const previewSelection = async (site, action, pid, origin) => {
+    if (store.kind === 'project') return null;
+    const choice = sites.find((item) => item.id === site)?.choice;
+    const selected = { env: choice?.environment, profile: choice?.current ?? 'default' };
+    if (action === 'start') return choice ? selected : null;
+    const running = (await sessions(origin)).filter((item) => item.site === site);
+    if (!choice && pid === undefined && !running.some((item) => item.sourceProfile)) return null;
+    const target = running.find((item) => item.owned && !item.profileMismatch);
+    if (!target || pid !== target.pid)
+      throw setupError('The selected preview changed or is ambiguous. Refresh before stopping it.', 409);
+    return {
+      ...selected,
+      stop: { pid: target.pid, env: target.env, profile: target.sourceProfile, port: new URL(target.url).port },
+    };
+  };
   const verified = (req, origin) => {
     const token = req.headers['x-paqvilo-setup-csrf'];
     if (
@@ -357,7 +411,12 @@ export async function createSetupHandler(options = {}) {
       if (pathname === '/_setup/api/status' && req.method === 'GET') respond(res, 200, await snapshot());
       else if (pathname.startsWith('/_setup/api/runtime/') && req.method === 'GET') {
         const query = new URLSearchParams(req.url.slice(pathname.length));
-        await liveView(res, await liveFor(query.get('site')), pathname.slice('/_setup/api/runtime/'.length), query);
+        await liveView(
+          res,
+          await liveFor(query.get('site'), query.get('pid')),
+          pathname.slice('/_setup/api/runtime/'.length),
+          query,
+        );
       } else if (pathname === '/_setup/api/quick' && req.method === 'GET') {
         // Quick setup: the exports found in the project folder, written as the configuration would write them.
         const value = remember(await store.snapshot());
@@ -396,11 +455,11 @@ export async function createSetupHandler(options = {}) {
           }),
         );
       } else if (pathname === '/_setup/api/preview' && req.method === 'GET')
-        respond(res, 200, { sessions: await sessions(), operation: await previewOperation(store.file) });
+        respond(res, 200, { sessions: await sessions(origin), operation: await previewOperation(store.file) });
       else if (pathname === '/_setup/api/preview' && req.method === 'POST') {
         verified(req, origin);
-        const { action, site = null } = await body(req);
-        if (!sites.length) remember(await store.snapshot());
+        const { action, site = null, pid } = await body(req);
+        remember(await store.snapshot());
         if (store.kind !== 'project' && !sites.some((item) => item.id === site))
           throw setupError('Choose a configured target to run.');
         respond(res, 202, {
@@ -408,6 +467,7 @@ export async function createSetupHandler(options = {}) {
             kind: store.kind,
             file: store.file,
             site: store.kind === 'project' ? null : site,
+            selection: await previewSelection(site, action, pid, origin),
             action,
           }),
         });

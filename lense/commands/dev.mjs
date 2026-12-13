@@ -1,4 +1,5 @@
 // `paqvilo dev`: the development loop.
+import { sourceSelectionText } from '../source-reports.mjs';
 import path from 'node:path';
 import { DEV_READY } from '../dev-messages.mjs';
 import { redactText, redactUrl } from '../agent-server.mjs';
@@ -349,6 +350,10 @@ export function printSummary(session, log = console.log) {
   log(
     `sources     ${cfg.sourceDir}${model.format === 'enhanced' ? '   (enhanced data model: page JS/CSS, templates and snippets are fields of the component XML)' : ''}`,
   );
+  if (cfg.sourceSelection) {
+    log(sourceSelectionText(cfg.sourceSelection, 'at launch'));
+    log('            Source profile changes take effect on the next launch.');
+  }
   if (cfg.mirage) {
     printMirageSummary(cfg, model, log);
     return;
@@ -566,7 +571,7 @@ export function watchSources(
     // Where a checkout keeps its repository does not change during a session: Git is asked once per session.
     let directories = session.repository ?? null;
     try {
-      directories ??= await gitDirectories(cfg.sourceDir);
+      directories ??= await gitDirectories(cfg.sourceDir, Boolean(cfg.sourceSelection));
     } catch (err) {
       gitNoAnswer(err);
       return;
@@ -658,6 +663,20 @@ export function watchSources(
   return watcher;
 }
 
+function setupSourceOptions(cfg, args) {
+  if (!cfg.sourceSelection && !cfg.site?.sourceProfiles && !args['source-profile']) return {};
+  const absolute = (file) => (file ? path.resolve(args.cwd ?? process.cwd(), file) : undefined);
+  return {
+    env: cfg.catalogueEnv ?? cfg.envName,
+    implicitSite: !args.site,
+    customOrigin: Boolean(args.url),
+    sourceProfile: cfg.sourceSelection?.name,
+    explicitSourceProfile: args['source-profile'],
+    explicitRepo: absolute(args.repo),
+    explicitSource: absolute(args.source),
+  };
+}
+
 export default async function dev(cfg, args) {
   const progress = args.startup ?? startupProgress();
   args = { ...args, startup: progress };
@@ -668,6 +687,7 @@ export default async function dev(cfg, args) {
     runtime: {
       product: cfg.mirage ? 'Mirage' : 'Lense',
       site: cfg.catalogueSite ?? (cfg.mirage ? String(cfg.siteName).replace(/ Mirage$/, '') : cfg.siteName),
+      ...setupSourceOptions(cfg, args),
       command: cfg.mirage ? 'mirage dev' : 'lense dev',
       sourceDir: cfg.sourceDir,
       portalUrl: cfg.origin,

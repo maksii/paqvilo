@@ -64,6 +64,8 @@ Review declared Power Platform sources locally, including standalone Dataverse p
   --project FILE   Review a Mirage project's declared sources without a portal.
   --config FILE    Select a catalogue and its declared source roots.
   --site NAME      Select a catalogue site, including a standalone runtime.
+  --source-profile NAME
+                   Use a catalogue site's checked-out sources, or default for its ordinary paths.
   --all            Review every catalogue site's declared sources separately.
   --repo DIR       Override the catalogue source checkout root; cannot be combined with --source or --project alone.
   --env NAME       Select the catalogue environment context; no request is made; cannot be combined with --source or --project alone.
@@ -214,6 +216,7 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
       args,
       options: {
         source: { type: 'string' },
+        'source-profile': { type: 'string' },
         project: { type: 'string' },
         config: { type: 'string' },
         site: { type: 'string' },

@@ -4,12 +4,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const string = (label, extra = {}) => ({ type: 'string', label, ...extra });
 const flag = () => ({ type: 'boolean' });
-const catalogue = { config: string('FILE'), site: string('ID'), env: string('ID'), repo: string('DIR') };
+const catalogue = {
+  'source-profile': string('NAME'),
+  config: string('FILE'),
+  site: string('ID'),
+  env: string('ID'),
+  repo: string('DIR'),
+};
 // These tools historically reject empty strings; the other operational parsers accept them.
 const NONEMPTY_VALUES = new Set(['liquid-inventory', 'webapi-inventory', 'render-sweep', 'portal-matrix', 'trace']);
 /** The public help and parsers share these option tables. */
 const TOOL_SCHEMAS = {
   'bootstrap-report': {
+    'source-profile': { type: 'string' },
     site: { type: 'string' },
     env: { type: 'string' },
     repo: { type: 'string' },
@@ -363,6 +370,12 @@ export function joinNegativeValues(args, options) {
   return joined;
 }
 
+export function assertSourceProfileFlags(args) {
+  const name = args['source-profile'];
+  if (name === '') throw new Error('--source-profile requires a nonempty value');
+  if (name && name !== 'default' && args.project) throw new Error('Use either --source-profile NAME or --project.');
+}
+
 /** The parsed { values, positionals } of a tool that takes positional arguments (allowPositionals). */
 export function parseToolCommand(name, args, { allowPositionals = false, help = false } = {}) {
   const options = Object.fromEntries(
@@ -376,6 +389,7 @@ export function parseToolCommand(name, args, { allowPositionals = false, help = 
       throw new Error(`--${key} requires a value`);
   }
   const parsed = parseRaw({ args, options, tokens: true, allowPositionals });
+  if (!help) assertSourceProfileFlags(parsed.values);
   for (const token of parsed.tokens)
     if (
       NONEMPTY_VALUES.has(name) &&
@@ -414,11 +428,18 @@ export function toolOptionsHelp(name) {
 
 /** Resolve inventory sources from an explicit export or the same catalogue as lifecycle commands. */
 export async function inventoryInputs(options) {
-  if (options.portal && (options.config || options.site))
+  if (options.portal && (options.config || options.site || options['source-profile']))
     throw new Error('Use --portal DIR or --config FILE --site ID.');
   if (options.portal) return { sourceDir: options.portal, solutionRoots: options['solution-root'] ?? [] };
   const { loadConfig } = await import('../lense/config.mjs');
-  const cfg = await loadConfig({ config: options.config, site: options.site, env: options.env, repo: options.repo });
+  const cfg = await loadConfig({
+    config: options.config,
+    site: options.site,
+    env: options.env,
+    repo: options.repo,
+    'source-profile': options['source-profile'],
+    'solution-root': options['solution-root'],
+  });
   const { resolveSolutionRoots } = await import('./lib/solution-roots.mjs');
   const roots = await resolveSolutionRoots({
     sourceDir: cfg.sourceDir,

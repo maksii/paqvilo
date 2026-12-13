@@ -9,6 +9,8 @@ const chooseLazily = (condition, yes, no) => {
 };
 const SITE_KEYS = [
   'source',
+  'sourceProfile',
+  'sourceProfiles',
   'defaultEnv',
   'environments',
   'startPath',
@@ -239,7 +241,8 @@ function validateBrowser(browser) {
 }
 
 function validateEnvironment(env, at) {
-  keys(env, ['url', 'baseline', 'scope', 'startPath', 'caution', 'deploymentProfile'], at);
+  keys(env, ['url', 'baseline', 'scope', 'startPath', 'caution', 'deploymentProfile', 'sourceProfile'], at);
+  if (env.sourceProfile !== undefined) identifier(env.sourceProfile, `${at}.sourceProfile`);
   httpUrl(env.url, `${at}.url`);
   if (env.caution !== undefined) boolean(env.caution, `${at}.caution`);
   if (env.deploymentProfile !== undefined) {
@@ -251,6 +254,23 @@ function validateEnvironment(env, at) {
   siteSettings({ scope: env.scope, startPath: env.startPath }, at);
 }
 
+function validateSourceProfiles(profiles, at) {
+  object(profiles, at);
+  for (const [id, profile] of Object.entries(profiles)) {
+    identifier(id, 'source profile name');
+    if (id.toLowerCase() === 'default') throw new Error(`${at}: default is reserved for the original paths`);
+    const label = `${at}.${id}`;
+    keys(profile, ['portal', 'solutions', 'plugins'], label);
+    if (!Object.keys(profile).length) throw new Error(`${label} requires a portal, solutions or plugins selection`);
+    for (const [component, spec] of Object.entries(profile)) {
+      const part = `${label}.${component}`;
+      keys(spec, ['repo', 'worktree', 'branch'], part);
+      if (!Object.keys(spec).length) throw new Error(`${part} requires repo, worktree or branch`);
+      for (const [field, value] of Object.entries(spec)) string(value, `${part}.${field}`);
+    }
+  }
+}
+
 function validateSites(sites) {
   object(sites ?? {}, 'sites');
   for (const [name, site] of Object.entries(sites ?? {})) {
@@ -258,6 +278,8 @@ function validateSites(sites) {
     keys(site, SITE_KEYS, `sites.${name}`);
     siteSettings(site, `sites.${name}`);
     if (site.source !== undefined) string(site.source, `sites.${name}.source`);
+    if (site.sourceProfile !== undefined) identifier(site.sourceProfile, `sites.${name}.sourceProfile`);
+    if (site.sourceProfiles !== undefined) validateSourceProfiles(site.sourceProfiles, `sites.${name}.sourceProfiles`);
     if (site.defaultEnv !== undefined) identifier(site.defaultEnv, `sites.${name}.defaultEnv`);
     object(site.environments ?? {}, `sites.${name}.environments`);
     for (const [envName, env] of Object.entries(site.environments ?? {})) {
@@ -298,7 +320,7 @@ export function validateCatalogue(root) {
   if (root.defaults !== undefined) {
     keys(
       root.defaults,
-      SITE_KEYS.filter((x) => !['source', 'defaultEnv', 'environments'].includes(x)),
+      SITE_KEYS.filter((x) => !['source', 'sourceProfile', 'sourceProfiles', 'defaultEnv', 'environments'].includes(x)),
       'defaults',
     );
     siteSettings(root.defaults, 'defaults');

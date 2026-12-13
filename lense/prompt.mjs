@@ -44,8 +44,26 @@ function environmentHint(environment) {
   return location + (environment.caution ? '   CAUTION: real data' : '');
 }
 
+/** Only an explicit --pick asks about profiles. Leave the normal no-profile flow alone. */
+export async function pickSourceProfile(catalogue, selection) {
+  if (selection.project || selection['source-profile'] !== undefined) return;
+  const site = catalogue.sites[selection.site];
+  const profiles = Object.entries(site.sourceProfiles ?? {});
+  if (!profiles.length) return;
+  const environment = selection.url ? null : site.environments[selection.env];
+  const current = environment?.sourceProfile ?? site.sourceProfile ?? 'default';
+  const items = profiles.map(([value, profile]) => ({
+    value,
+    hint: Object.entries(profile)
+      .map(([component, spec]) => `${component}: ${spec.branch ?? spec.worktree ?? spec.repo}`)
+      .join(', '),
+  }));
+  items.unshift({ value: 'default', hint: 'Use original paths' });
+  selection['source-profile'] = await choose('Which sources for this launch?', items, current, '--source-profile');
+}
+
 /** Asks for site and environment; values already given (command line) are not asked again. */
-export async function pickSiteAndEnv(catalogue, given = {}, current = {}) {
+export async function pickSiteAndEnv(catalogue, given = {}, current = {}, { allowStandalone = false } = {}) {
   const sites = Object.entries(catalogue.sites);
   const site =
     given.site ??
@@ -57,6 +75,7 @@ export async function pickSiteAndEnv(catalogue, given = {}, current = {}) {
     ));
   const chosen = catalogue.sites[site];
   if (!chosen) throw new Error(`Unknown site "${site}". Known sites: ${sites.map(([n]) => n).join(', ')}`);
+  if (allowStandalone && !given.env && (await import('./config.mjs')).mirageOnlySite(chosen)) return { site };
   const env =
     given.env ??
     (await choose(

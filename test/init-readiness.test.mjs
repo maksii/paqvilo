@@ -124,6 +124,43 @@ async function fixture(t) {
 }
 const check = (directory, ...args) => run(directory, '--ready', '--config', configFile, '--json', ...args);
 
+test('standalone sites in a mixed catalogue require their Solutions and packs but no portal export', async (t) => {
+  const { directory, config, save } = await fixture(t);
+  config.sites.enhanced = {
+    mirage: {
+      runtime: { kind: 'model-driven' },
+      dataPacks: [{ id: 'throwing', module: './pack.mjs' }],
+    },
+  };
+  await save();
+  const options = { config: configFile, processEnv: {} };
+  const ready = await readyProject(directory, options);
+  assert.equal(ready.ok, true, JSON.stringify(ready));
+  assert.deepEqual(
+    ready.paths.sites.map((site) => site.runtime ?? site.dialect),
+    ['standard-yaml', 'model-driven'],
+  );
+  assert.equal(ready.doctor.sites[1].sourcesReady, true);
+  config.sites.enhanced.mirage.solutionRoots = ['missing'];
+  config.sites.enhanced.mirage.dataPacks[0].module = './missing.mjs';
+  await save();
+  assert.deepEqual(
+    checkProject(directory, options).todo.map((item) => item.kind),
+    ['missing-source', 'missing-pack'],
+  );
+  const broken = await readyProject(directory, options);
+  assert.equal(broken.ok, false);
+  assert.deepEqual(
+    broken.paths.diagnostics.map((item) => [item.site, item.code]),
+    [
+      ['enhanced', 'SOLUTION_LAYOUT_MISSING'],
+      ['enhanced', 'PACK_MODULE_MISSING'],
+    ],
+  );
+  assert.equal(broken.doctor.sites[0].ready, true);
+  assert.equal(broken.doctor.sites[1].ready, false);
+});
+
 test('public init --ready composes all sites and classic/enhanced layouts without executing packs or disclosing profile values', async (t) => {
   const { directory } = await fixture(t);
   const result = await check(directory);

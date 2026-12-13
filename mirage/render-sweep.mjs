@@ -43,6 +43,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from './server.mjs';
+import { catalogueStateFile, selectedPluginSettings } from './lib/source-state.mjs';
 import { portalField } from './lib/importer.mjs';
 import { isHtmlDocument } from './lib/source-dependencies.mjs';
 import { retainedResponseBody } from './lib/render-sweep-body.mjs';
@@ -74,6 +75,7 @@ function parseArgs(argv) {
     throw new Error('--limit must be a positive integer');
   const sources = [options.site, options.source, options.project].filter(Boolean).length;
   if (sources > 1) throw new Error('Use one of --site, --source or --project.');
+  if (options.source && options['source-profile']) throw new Error('--source-profile requires catalogue sources.');
   if (options.solutionRoots.length && !options.source) throw new Error('--solution-root applies to --source only.');
   if (options.persona && !['both', 'all', 'configured', COVERAGE_PERSONA, ...PERSONAS].includes(options.persona))
     throw new Error('--persona must be anonymous, authenticated, all-roles, configured, both or all.');
@@ -310,26 +312,31 @@ export async function resolveTarget(options) {
   const cfg = await loadConfig({
     site: options.site,
     env: options.env,
+    'source-profile': options['source-profile'],
     ...(options.repo ? { repo: options.repo } : {}),
     ...(options.config ? { config: options.config } : {}),
   });
   const configuredRoots = cfg.mirageConfig?.solutionRoots ?? [];
+  const solutionRoots = configuredRoots.length
+    ? configuredRoots
+    : await (await import('./lib/solution-roots.mjs')).discoverSolutionRoots(cfg.sourceDir);
   return {
     id: cfg.siteName,
     env: cfg.envName,
     sourceDir: cfg.sourceDir,
-    solutionRoots: configuredRoots.length
-      ? configuredRoots
-      : await (await import('./lib/solution-roots.mjs')).discoverSolutionRoots(cfg.sourceDir),
+    solutionRoots,
     // A live origin only for an HTTPS environment, as mirage serve does: a local sweep needs none, and a loopback
     // environment URL (a local-only site) is the runtime itself, not a live portal.
     origin: /^https:\/\//i.test(cfg.origin ?? '') ? cfg.origin : null,
-    stateFile: options.state ?? path.join(cfg.stateDir, 'simulator', cfg.siteName, 'state.json'),
+    stateFile: options.state ?? catalogueStateFile(path.join(cfg.stateDir, 'simulator'), cfg, solutionRoots),
     preset: options.preset ?? cfg.mirageConfig?.preset ?? null,
     // The site's preset follows its presetMode as mirage dev does: bootstrap keeps an existing state; --preset always applies.
     presetMode: options.preset ? 'always' : (cfg.mirageConfig?.presetMode ?? 'always'),
     // Observed platform behaviour from the site's mirage settings (paqvilo.config.yml).
     simulatorOptions: {
+      ...(cfg.sourceSelection
+        ? { solutionOrder: cfg.mirageConfig.solutionOrder, ...selectedPluginSettings(cfg.mirageConfig) }
+        : {}),
       platform: cfg.mirageConfig?.platform,
       render: cfg.mirageConfig?.render,
       deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
@@ -525,7 +532,7 @@ async function assertSweepOutput(options, target) {
   await Promise.all(
     SWEEP_REPORT_FILES.map((file) =>
       assertReportOutput(path.join(options.out, file), {
-        sourceRoots: [target.sourceDir, ...target.solutionRoots],
+        sourceRoots: [target.sourceDir, ...target.solutionRoots, target.simulatorOptions?.selectedPluginRoot],
         inputFiles: [options.config, options.project],
       }),
     ),

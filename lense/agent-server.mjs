@@ -566,7 +566,11 @@ export async function startAgentServer({
       );
   const header = () => ({
     id,
-    session: { ...discovery, token: undefined },
+    session: {
+      ...discovery,
+      token: undefined,
+      ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection } : {}),
+    },
     readiness: { browser: true, watcher: Boolean(runtime.watching), stopping: stopped },
     // CDP lists no clients, and target `attached` flags include Paqvilo's own connection, so an external
     // debugger's presence cannot be reported truthfully: report only the port.

@@ -1403,6 +1403,7 @@ export async function createSimulator(options) {
   async function readSolutions({ reuseImported = false, source = portal } = {}) {
     if (
       !solutionRoots.length &&
+      settingOptionsRest.selectedPluginRoot == null &&
       !modelDrivenSettingsValue.clientSources?.length &&
       !settingOptionsRest.pcf?.sources?.length &&
       !settingOptionsRest.pcf?.platformLibraries?.length
@@ -1449,6 +1450,7 @@ export async function createSimulator(options) {
         observed,
         lcid,
         pluginAssemblyBuilds: settingOptionsRest.pluginAssemblyBuilds,
+        selectedPluginRoot: settingOptionsRest.selectedPluginRoot,
       }),
       reuse
         ? { ...importedSources.solutionData, schema, contentFingerprint: schema.contentFingerprint }
@@ -10834,6 +10836,9 @@ export async function createSimulator(options) {
     // This runtime's instance (id, name, start, host, container) and its identity document (GET /.well-known/paqvilo).
     instance: runtimeIdentity.instance(),
     identity: () => identityDocument('portal'),
+    ...(settingOptionsRest.selectedPluginRoot
+      ? { selectedPluginBuilds: () => structuredClone(solutionMetadata.plugins.selectedBuilds) }
+      : {}),
     adminOrigin,
     adminUrl: `${adminOrigin}/__sim/`,
     setupUrl: `${adminOrigin}/_setup/`,
