@@ -77,9 +77,9 @@ let quick = null,
 const quickTarget = () => (state ? quickUi.targetOf(state, quickSite ?? state.settings?.defaultSite) : null);
 const quickSession = () => {
   const target = quickTarget();
+  const sessions = (preview?.sessions ?? []).filter((item) => !item.profileMismatch);
   return (
-    (preview?.sessions ?? []).find((item) => !item.profileMismatch && (target?.project || item.site === target?.id)) ??
-    null
+    sessions.find((item) => item.site === target?.id) ?? (target?.project && sessions.length === 1 ? sessions[0] : null)
   );
 };
 const extraAttributes = (extra, hint) => {
@@ -591,7 +591,7 @@ function rejectedSetting(form, message) {
 /** Saves through the validated configuration API; true when the save succeeded. */
 async function save(payload, form) {
   if (pending) return false;
-  const { revision, csrf } = state,
+  const { revision, csrf, settings } = state,
     saveLayer = layer;
   const finish = beginOperation('Validating and saving configuration…');
   let rejected;
@@ -613,6 +613,8 @@ async function save(payload, form) {
       liveChanged();
       await loadRuntimeInfo();
     }
+    if ((state.settings?.resolvedSourceRoot ?? state.directory) !== (settings?.resolvedSourceRoot ?? state.directory))
+      await loadQuick();
     if (!state.runtime && quickSession()?.ready) restartHint = true;
     await released();
     renderPreservingContext();
@@ -1137,6 +1139,7 @@ const FINDING_STEPS = {
   'missing-source': 'select the portal export folder',
   'placeholder-origin': 'replace the example.test origin',
   'missing-solution': 'select the Solution folder',
+  'solution-layout': 'choose an unpacked Solution or metadata folder',
   'source-layout': 'select the export inside the checkout',
   'missing-pack': 'write or select the pack module',
 };
@@ -2002,7 +2005,7 @@ const PICK = {
   },
   solution: {
     title: 'Choose a Solution folder',
-    help: 'Open folders until you reach an unpacked Solution (it holds an Other/Solution.xml file). Folders that hold one are marked.',
+    help: 'Choose the folder containing Other/Solution.xml or solutions/<name>/solution.yml. You can also select the parent of several unpacked Solutions.',
     noun: 'Solution',
   },
   canvas: {
@@ -2044,6 +2047,7 @@ const KIND_NAMES = {
 };
 const kindText = (kind) => {
   if (!kind) return '';
+  if (kind.solution) return 'website and Solution';
   return (KIND_NAMES[kind.type] ?? kind.type) + (kind.name ? ': ' + String(kind.name) : '');
 };
 function folderHint(data, spec, match) {
@@ -2089,7 +2093,7 @@ async function openFolder(folder) {
   picker.data = data;
   button.disabled = false;
   list.removeAttribute('aria-busy');
-  const match = data.kind?.type === picker.kind;
+  const match = matchesFolder(data.kind, picker.kind);
   $('#folder-picker-input').value = data.path;
   here.className = `folder-picker-here${match ? ' is-match' : ''}`;
   here.textContent = folderHint(data, spec, match);
@@ -2129,12 +2133,13 @@ function openPicker(kind, trigger) {
   $('#folder-picker').showModal();
   void openFolder('');
 }
+const matchesFolder = (kind, choice) => kind?.type === choice || (choice === 'solution' && Boolean(kind?.solution));
 function useFolder() {
   const { data, kind, form } = picker;
   if (!data || !form?.isConnected) return $('#folder-picker').close();
   if (
     PICK[kind].noun &&
-    data.kind?.type !== kind &&
+    !matchesFolder(data.kind, kind) &&
     !ask(`This folder does not look like a ${PICK[kind].noun}. Use it anyway?`)
   )
     return;
@@ -2144,14 +2149,14 @@ function useFolder() {
     // A list field gets the folder as a new line; a single field takes it as its value.
     if (into.tagName === 'TEXTAREA') {
       const rows = lines(into.value);
-      if (!rows.some((row) => quickUi.normalPath(row) === quickUi.normalPath(value)))
+      if (!rows.some((row) => quickUi.sourcePath(row) === quickUi.sourcePath(value)))
         into.value = [...rows, value].join('\n');
     } else into.value = value;
     into.dispatchEvent(new Event('input', { bubbles: true }));
     return $('#folder-picker').close();
   }
   const found = [...form.querySelectorAll(`input[name="${kind}"]`)].find(
-    (input) => input.value && quickUi.normalPath(input.value) === quickUi.normalPath(data.value),
+    (input) => input.value && quickUi.sourcePath(input.value) === quickUi.sourcePath(data.value),
   );
   if (found) found.checked = true;
   else if (kind === 'website') {
@@ -2276,8 +2281,9 @@ function createFlow() {
   const seen = [count(found.portals, 'website export'), count(found.solutions, 'Solution')].filter(Boolean);
   return (
     `<p>Create <code>${esc(file)}</code> in the project folder. The setup stages will show what to do next.</p>` +
-    `<form class="form-grid" data-form="create">${quickUi.partsFieldset(esc, quickUi.foundParts(found))}${quickUi.websitesFieldset(esc, found.portals)}<div class="inline-fields">${field('Project name', 'id', quickUi.slugName(folder), 'The name of this setup in the settings file and in the simulator: letters, numbers and hyphens. Keep the suggestion if unsure. With several websites, each project is named after its website instead.', 'text', { id: 'create-name' })}</div>` +
+    `<form class="form-grid" data-form="create">${quickUi.partsFieldset(esc, quickUi.foundParts(found))}${quickUi.websitesFieldset(esc, found.portals, project)}<div class="inline-fields">${field('Project name', 'id', quickUi.slugName(folder), project ? 'Use letters, numbers and hyphens. For multiple websites the folder names identify each portal.' : 'The name of this setup in the settings file and in the simulator: letters, numbers and hyphens. Keep the suggestion if unsure. With several websites, each project is named after its website instead.', 'text', { id: 'create-name' })}</div>` +
     `${seen.length ? check('Use the exports found in this folder: ' + seen.join(', '), 'use-found', true, 'create-use-found', 'Clear this option to choose your website and Solution folders under Exported files.') : ''}` +
+    (project ? quickUi.websitePath('create-project-source') : '') +
     quickUi.packFieldset(esc, found.packs) +
     `<div class="toolbar"><button type="submit" class="button primary">Create ${project ? 'project file' : 'settings file'}</button></div></form>` +
     (templates.length
@@ -3334,7 +3340,7 @@ function handleFoundWebsiteChange(target) {
   form.querySelector('[name=source]').closest('.pick-field').hidden = Boolean(target.value);
 }
 function handleRuntimePartChange(target) {
-  if (target.name !== 'part') return;
+  if (!['part', 'use-found'].includes(target.name)) return;
   const form = target.closest('form'),
     ticked = (name) => Boolean(form.querySelector(`input[name="part"][value="${name}"]:checked`));
   const show = (selector, on) => {
@@ -3343,7 +3349,8 @@ function handleRuntimePartChange(target) {
   };
   show('[data-app-choice]', ticked('modelDriven'));
   show('[data-api-port]', ticked('api'));
-  show('[data-portal-source]', ticked('website'));
+  const usingFound = form.querySelector('[name="use-found"]:checked') && quick?.candidates?.portals?.length;
+  show('[data-portal-source]', ticked('website') && !usingFound);
   show('[data-add-website]', ticked('website'));
 }
 /* NOSONAR */ function handleLayerChange(target, yaml = false) {
@@ -3684,6 +3691,7 @@ const SUBMIT = {
       port: quick?.port ?? 8787,
       ports: quick?.ports ?? [],
       websites: quickUi.chosenWebsites(data, quick?.candidates),
+      websitePath: value('portal-path'),
       packPaths: data.getAll('pack').map(String),
       apiPort: quick?.apiPort ?? null,
     });
@@ -3692,15 +3700,30 @@ const SUBMIT = {
         `Created ${fileName(state.layers.shared.file)} in ${state.directory}. Check the folders it uses in step 2.`,
       );
   },
-  'quick-kind': ({ data, save }) =>
-    quickSave(quickUi.partsEdits(quickTarget(), chosenParts(data), quick?.candidates), save),
-  'quick-files'({ data, value, save }) {
+  'quick-kind'(context) {
+    const parts = chosenParts(context.data);
+    context.edits.push(...quickUi.partsEdits(quickTarget(), parts, quick?.candidates));
+    if (state.kind === 'project') projectPortalEdits(context, quickUi.kindFor(parts));
+    return quickSave(context.edits, context.save);
+  },
+  'quick-files'(context) {
+    const { data, value, save, edits, set } = context;
     const target = quickTarget(),
       website = value('website') || value('website-other'),
       solutions = data.getAll('solution').map(String);
     if (target.parts.website && !website) throw new Error('Choose the folder of your website export.');
     if (quickUi.needsSolutions(target.parts) && !solutions.length)
       throw new Error('Choose at least one Solution folder: your apps are built from it.');
+    if (target.project) {
+      if (target.parts.website)
+        setPortalSource(
+          state.sites.find((site) => site.id === target.id),
+          website,
+          set,
+        );
+      projectSolutionEdits(context, quickUi.selectedSolutions(target.solutionRoots, solutions));
+      return quickSave(edits, save);
+    }
     return quickSave(quickUi.filesEdits(target, { website, solutions }), save);
   },
   'quick-data': ({ data, value, save }) =>
@@ -3811,6 +3834,7 @@ const SUBMIT = {
       ports: quick?.ports ?? [],
       apiPort: quick?.apiPort ?? null,
       websites: quickUi.chosenWebsites(data, quick?.candidates),
+      websitePath: value('portal-path'),
       packPaths: data.getAll('pack').map(String),
     });
     layer = 'shared';
@@ -4063,19 +4087,28 @@ function deleteRemovedEnvironments(prefix, environments, site, edits) {
     if (!Object.hasOwn(environments, name)) edits.push({ op: 'delete', path: [...prefix, 'environments', name] });
 }
 const listFormValues = (value, name) => [...new Set(lines(value(name)))];
+function setPortalSource(site, source, set) {
+  const index = state.sites.indexOf(site);
+  if (index < 0 || source === site.source) return;
+  const original = state.settings.portals[index];
+  if (typeof original === 'string') return set(['portals', index], source);
+  const fieldName = ['path', 'source', 'sourceDir'].find((key) => Object.hasOwn(original, key));
+  set(['portals', index, fieldName], source);
+}
 function updateFileSource({ form, value, site, set }, project) {
   if (!form.querySelector('[name=source]')) return;
   if (!value('source')) throw new Error('Choose the folder of your website export.');
   if (project) {
-    const index = state.sites.indexOf(site);
-    if (index >= 0 && value('source') !== site.source) set(['portals', index, 'path'], value('source'));
+    setPortalSource(site, value('source'), set);
   } else if (value('source') !== site.source) set(['sites', site.id, 'source'], value('source'));
 }
 function updateSolutionRoots({ value, edits }, prefix, before) {
+  const selected = listFormValues(value, 'solutions');
+  if (!selected.length && !before.solutionRoots?.length) return;
   update(
     edits,
     [...prefix, 'solutionRoots'],
-    listFormValues(value, 'solutions').length ? listFormValues(value, 'solutions') : undefined,
+    selected.length || state.settings.solutionRoots?.length ? selected : undefined,
     before.solutionRoots?.length ? before.solutionRoots : undefined,
   );
 }
@@ -4208,20 +4241,23 @@ function profilesOf(form, before) {
   return { default: chosen, profiles };
 }
 // The website of a project file without one, added when What to run ticks the website.
-function projectPortalEdits({ value, set }, kind) {
+function projectPortalEdits({ data, value, set }, kind) {
   if (kind === 'power-pages' && !state.sites.length) {
-    if (!identifier(value('portal-id')) || !value('portal-path'))
+    const id = data.has('portal-id') ? value('portal-id') : 'portal';
+    if (!identifier(id) || !value('portal-path'))
       throw new Error('Choose a website name and the folder of its export.');
-    set(['portals'], [{ id: value('portal-id'), path: value('portal-path') }]);
-    set(['defaultPortal'], value('portal-id'));
+    set(['portals'], [{ id, path: value('portal-path') }]);
+    set(['defaultPortal'], id);
   }
 }
 // Project-file Solution folders (IDs kept for unchanged paths).
-function projectSolutionEdits({ value, set }) {
-  const paths = value('runtime-solutions')
-    .split(/\r?\n/)
-    .map((text) => text.trim())
-    .filter(Boolean);
+function projectSolutionEdits({ value, set }, selected) {
+  const paths =
+    selected ??
+    value('runtime-solutions')
+      .split(/\r?\n/)
+      .map((text) => text.trim())
+      .filter(Boolean);
   if (new Set(paths).size !== paths.length) throw new Error('Each Solution folder must be listed once.');
   const old = state.settings.solutions ?? [];
   if (JSON.stringify(paths) !== JSON.stringify(old.map((item) => item.path))) {

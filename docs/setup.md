@@ -31,9 +31,9 @@ synchronize, run PAC, read live references, execute data packs or authorize live
 
 ## Quick setup
 
-The page opens on **Quick setup**, five steps for someone who has an exported site or Solution and does not know the
-configuration format. **All settings** switches to the full [journey](#journey); the choice is remembered in the
-browser.
+The page opens on **Quick setup**. Start without exports by choosing **Dataverse Web API**. This gives you
+a local organization and simulator. Add your website or app later with **Change** beside **What you want to run**.
+Use **All settings** for the full [journey](#journey). The browser remembers your choice.
 
 | Step                 | What it does                                                                                                                                                                                                           |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -43,14 +43,25 @@ browser.
 | Run it               | Start, restart and stop the preview; open the website, apps, canvas apps and simulator. A failed start shows its reason and links the startup log.                                                                     |
 | Check                | Findings in plain words with the step that fixes them and, while the preview runs, what is ready, what runs as a local stand-in and what is missing.                                                                   |
 
-With no settings file, the first step is **Create your project**. Setup looks for exports, unpacked Solutions
-and `pack.mjs` modules up to four levels deep, checking at most 4,000 folders. It skips hidden dot folders,
-`node_modules` and common build outputs. Browse or enter a path if your export is missing.
+**Create project** starts in dry-run mode. A Solution without an app suggests the Web API. A folder containing
+both site components and a Solution can supply both the website and its tables. Setup recognizes unpacked XML
+Solutions (`Other/Solution.xml`) and YAML repositories (`solutions/<name>/solution.yml`).
 
-**Create project** starts in dry-run mode. In a catalogue, each selected website gets its own site and free
-local port. A standalone project file (`--project`) lists the selected portals together and uses the first
-as its default. For an app or API without a website, setup creates a single target. Select only data modules
-you trust. Setup registers their paths and the preview can execute them.
+Setup searches the settings folder and the configured `sourceRoot` for exports up to four levels deep,
+checking at most 4,000 folders. For separate checkouts, set **Folder that export paths start from** to their
+common parent or browse to the individual folders. The search skips dot folders, `node_modules` and common
+build outputs. Setup offers `pack.mjs` modules from the settings folder tree. Select only modules you trust.
+The preview can execute their code.
+
+- In a catalogue, each selected website gets a separate site and local port. Select a project before editing
+  its files. Clear inherited Solutions to override the defaults for that site. An empty list allows Mirage
+  to [discover sibling Solution repositories](../mirage/docs/bootstrap-and-sources.md).
+- A standalone project (`--project`) groups websites in one file. Quick setup edits the website named by
+  `defaultPortal`, initially the first website. The Solution list is shared. Use **All settings → Exported files**
+  to edit other websites or put the Solution folders in a particular order.
+- In both formats, Quick setup keeps the order of existing Solution folders and appends new choices.
+  [Layer order](../mirage/docs/bootstrap-and-sources.md) defaults to dependency order. Set
+  `solutionOrder: explicit` to use the listed order at runtime.
 
 To save record changes to project files, check that a data module provides a writable file for each table you
 intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).

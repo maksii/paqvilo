@@ -2,12 +2,12 @@
 // configuration, and start, stop or restart them through the paqvilo CLI. Only local Mirage previews are started or
 // stopped; Lense (live portals) is never launched from here. Nothing in this module runs pack code.
 import fs from 'node:fs/promises';
-import fsSync from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
+import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -58,13 +58,13 @@ async function folderKind(folder, entries = null) {
     return null;
   }
   const names = new Set(folderEntries.map((entry) => entry.name));
+  const dirs = new Map(folderEntries.filter((e) => e.isDirectory()).map((e) => [e.name.toLowerCase(), e.name]));
+  const solution = dirs.has('other') || dirs.has('solutions') ? await solutionKind(folder, dirs) : null;
   if (['website.yml', 'website.yaml', 'powerpagecomponents', '.powerpages-site'].some((name) => names.has(name))) {
     const website = await websiteKind(folder, names);
-    if (website) return website;
+    if (website) return solution ? { ...website, solution } : website;
   }
-  // A Solution names the apps it carries by folder: AppModules (model-driven) and CanvasApps.
-  if (names.has('Other') && fsSync.existsSync(path.join(folder, 'Other', 'Solution.xml')))
-    return solutionKind(folder, names);
+  if (solution) return solution;
   if (names.has('Src')) {
     const source = await fs.readdir(path.join(folder, 'Src')).catch(() => []);
     if (source.some((name) => /\.(?:pa|fx)\.yaml$/i.test(name))) return { type: 'canvas', name: path.basename(folder) };
@@ -92,58 +92,73 @@ async function websiteKind(folder, names) {
   };
 }
 
-async function solutionKind(folder, names) {
+async function hasAppModule(folder) {
+  const list = (dir) => fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const isModule = (entry) => entry.isFile() && /\.xml$/i.test(entry.name);
+  const entries = await list(folder);
+  if (entries.some(isModule)) return true;
+  for (const entry of entries)
+    if (entry.isDirectory() && (await list(path.join(folder, entry.name))).some(isModule)) return true;
+  return false;
+}
+
+async function solutionKind(folder, dirs) {
+  const tree = await solutionTreeAt(folder);
+  if (!tree) return null;
+  const canvas = dirs.get('canvasapps');
+  const modules = dirs.get('appmodules');
+  const entries = async (name) => (name ? fs.readdir(path.join(folder, name)).catch(() => []) : []);
+  const canvasFiles = await entries(canvas);
   return {
     type: 'solution',
-    name: await firstMatch(path.join(folder, 'Other', 'Solution.xml'), /<UniqueName>([^<]+)<\/UniqueName>/),
-    apps: { modelDriven: names.has('AppModules'), canvas: names.has('CanvasApps') },
-    canvasApps: names.has('CanvasApps')
-      ? (await fs.readdir(path.join(folder, 'CanvasApps')).catch(() => []))
-          .filter((name) => name.endsWith('.meta.xml'))
-          .map((name) => name.slice(0, -9))
-      : [],
+    name:
+      tree.solutions?.map((item) => item.name).join(', ') ??
+      (await firstMatch(tree.manifest, /<UniqueName>([^<]+)<\/UniqueName>/)),
+    apps: {
+      modelDriven: Boolean(modules) && (await hasAppModule(path.join(folder, modules))),
+      canvas: canvasFiles.some((name) => /\.(?:msapp|meta\.xml)$/i.test(name)),
+    },
+    canvasApps: canvasFiles.filter((name) => /\.meta\.xml$/i.test(name)).map((name) => name.slice(0, -9)),
   };
 }
 
 /**
  * Portal exports, unpacked Solutions and data pack modules (`pack.mjs`) below `root`, nearest first. Dot folders,
  * node_modules and build output are skipped; a found export is not searched inside.
- * ponytail: bounded breadth-first walk (depth 4, 4000 folders); a project with exports deeper than that types the path.
+ * The walk is breadth-first and bounded. A deeper export can be selected manually.
  */
-async function scanExports(root, { maxDepth = 4, maxFolders = 4000 } = {}) {
+async function scanExports(root, sourceRoot, { maxDepth = 4, maxFolders = 4000 } = {}) {
   const found = { portals: [], solutions: [], packs: [], canvas: [], codeApps: [] };
-  let queue = [[path.resolve(root), 0]],
-    visited = 0;
-  while (queue.length && visited < maxFolders) {
-    const next = [];
-    for (const [folder, depth] of queue) {
-      if (++visited > maxFolders) break;
-      let entries;
-      try {
-        entries = await fs.readdir(folder, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      const kind = await folderKind(folder, entries);
-      if (!recordExport(found, folder, kind)) {
-        recordPack(found, folder, entries);
-        queueChildFolders(next, folder, depth, entries, maxDepth);
-      }
-    }
-    queue = next;
+  const seen = new Set();
+  const queue = [
+    [path.resolve(root), 0],
+    [path.resolve(sourceRoot), 0],
+  ];
+  for (let i = 0; i < queue.length && seen.size < maxFolders; i++) {
+    const [folder, depth] = queue[i];
+    if (seen.has(folder)) continue;
+    seen.add(folder);
+    const entries = await fs.readdir(folder, { withFileTypes: true }).catch(() => null);
+    if (!entries) continue;
+    const kind = await folderKind(folder, entries);
+    const rel = path.relative(root, folder);
+    const local = !rel.split(path.sep).includes('..') && !path.isAbsolute(rel);
+    if (recordExport(found, folder, kind, local)) continue;
+    if (local) recordPack(found, folder, entries);
+    queueChildFolders(queue, folder, depth, entries, maxDepth);
   }
   return found;
 }
 
-function recordExport(found, folder, kind) {
+function recordExport(found, folder, kind, local) {
   if (kind?.type === 'website')
     found.portals.push({ dir: folder, kind: kind.label, name: kind.name, profiles: kind.profiles });
-  else if (kind?.type === 'solution')
-    found.solutions.push({ dir: folder, name: kind.name, apps: kind.apps, canvasApps: kind.canvasApps });
-  else if (kind?.type === 'canvas') found.canvas.push({ dir: folder, name: kind.name });
-  else if (kind?.type === 'codeApp') found.codeApps.push({ dir: folder, name: kind.name });
-  else return false;
-  return true;
+  const solution = kind?.type === 'solution' ? kind : kind?.solution;
+  if (solution)
+    found.solutions.push({ dir: folder, name: solution.name, apps: solution.apps, canvasApps: solution.canvasApps });
+  if (local && kind?.type === 'canvas') found.canvas.push({ dir: folder, name: kind.name });
+  if (local && kind?.type === 'codeApp') found.codeApps.push({ dir: folder, name: kind.name });
+  return ['website', 'solution', 'canvas', 'codeApp'].includes(kind?.type);
 }
 
 function recordPack(found, folder, entries) {
@@ -159,7 +174,7 @@ function queueChildFolders(next, folder, depth, entries, maxDepth) {
 
 /** The scan with each path as the configuration writes it: sources and Solutions from the source root, packs from the configuration folder. */
 export async function exportCandidates({ directory, sourceRoot = directory }) {
-  const found = await scanExports(directory);
+  const found = await scanExports(directory, sourceRoot);
   const shown = (dir) => relative(directory, dir, './');
   return {
     portals: found.portals.map((item) => ({ ...item, path: shown(item.dir), value: relative(sourceRoot, item.dir) })),

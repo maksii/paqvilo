@@ -24,6 +24,7 @@ import {
   projectOrigin,
 } from '../../mirage/lib/project-config.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
+import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
 import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
 import { projectKeys, runtimeIdentity, runtimeOptions } from '../../mirage/lib/config-keys.mjs';
@@ -133,6 +134,7 @@ const STAGES = [
       'source-profile',
       'source-layout',
       'missing-solution',
+      'solution-layout',
       'missing-project',
       'project-outside',
       'project-invalid',
@@ -220,17 +222,13 @@ function addSiteResourceFindings(site, add) {
     if (row.error) add('source-profile', `${row.environment ?? site.id} · ${row.current}: ${row.error}`);
   for (const solution of site.solutions)
     if (!solution.exists) add('missing-solution', `Solution folder does not exist: ${solution.path}`);
+    else if (solution.recognized === false)
+      add(
+        'solution-layout',
+        `No Solution found in ${solution.path}. Choose the folder containing Other/Solution.xml, solutions/<name>/solution.yml or exported metadata.`,
+      );
   for (const pack of site.packs ?? [])
     if (!pack.exists) add('missing-pack', `Pack module does not exist: ${pack.path}`);
-}
-
-function addStandaloneFindings(result) {
-  for (const solution of result.solutions)
-    if (!solution.exists)
-      result.findings.push({ code: 'missing-solution', message: `Solution folder does not exist: ${solution.path}` });
-  for (const pack of result.packs)
-    if (!pack.exists)
-      result.findings.push({ code: 'missing-pack', message: `Pack module does not exist: ${pack.path}` });
 }
 
 function addSiteFindings(store, result) {
@@ -244,7 +242,7 @@ function addSiteFindings(store, result) {
     if ((site.runtime?.kind ?? 'power-pages') === 'power-pages') addPortalSiteFindings(store, site, add);
     addSiteResourceFindings(site, add);
   }
-  if (standalone) addStandaloneFindings(result);
+  if (standalone) addSiteResourceFindings(result, (code, message) => result.findings.push({ code, message }));
 }
 
 function addDuplicateFindings(result) {
@@ -796,7 +794,16 @@ export class SetupStore {
   }
   /* NOSONAR: preserve snapshot inspection and callback timing */ async snapshot() {
     const gitQueues = new Map();
-    const inspectSource = (directory, options = {}) => sourceStatus(directory, { ...options, gitQueues });
+    // Portal and Solution status can carry different Git selections. Only the filesystem layout is shared.
+    const solutionChecks = new Map();
+    const inspectSource = async (directory, options = {}) => {
+      const status = await sourceStatus(directory, { ...options, gitQueues });
+      if (!options.portal && status.exists) {
+        if (!solutionChecks.has(directory)) solutionChecks.set(directory, hasSolutionMetadata(directory));
+        status.recognized = await solutionChecks.get(directory);
+      }
+      return status;
+    };
     const files = await this.files();
     const result = {
       schemaVersion: 1,
@@ -986,9 +993,8 @@ export class SetupStore {
           const project = await resolveProjectConfig(document(linked.text, 'Project configuration').raw, linked.file, {
             checkSources: false,
           });
-          for (const solution of project.solutions)
-            if (!(await exists(solution.root, 'isDirectory')))
-              add('missing-solution', `Solution folder does not exist: ${solution.root}`);
+          const solutions = await Promise.all(project.solutions.map((solution) => inspectSource(solution.root)));
+          addSiteResourceFindings({ solutions }, add);
           for (const pack of project.dataPacks)
             if (!(await exists(pack.module))) add('missing-pack', `Pack module does not exist: ${pack.module}`);
         } catch (error) {
