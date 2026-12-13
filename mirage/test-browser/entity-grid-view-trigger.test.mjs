@@ -314,6 +314,38 @@ async function openCreateFormGrid(t) {
   return { page, notice, modal, errors, foreignRequests };
 }
 
+// @test-kind contract: a closing grid form returns focus to its launcher unless another dialog has taken focus.
+test('a late hidden event cannot redirect typing from the next modal iframe', async (t) => {
+  const { page, modal, errors } = await openCreateFormGrid(t);
+  const launch = page.getByRole('button', { name: 'Create item' });
+  await launch.click();
+  const cancel = modal.getByRole('button', { name: 'Cancel' });
+  await cancel.click();
+  assert.ok(await launch.evaluate((link) => document.activeElement === link), 'normal close restores focus');
+  for (const shown of ['in', 'show']) {
+    await launch.click();
+    // Put the next dialog's focus handoff between hide and hidden, independently of transition speed.
+    await modal.evaluate((closing, shown) => {
+      window.jQuery(closing).one('hide.bs.modal', () => {
+        const dialog = document.createElement('section');
+        dialog.className = 'modal modal-form-edit ' + shown;
+        const frame = document.createElement('iframe');
+        dialog.append(frame);
+        document.body.append(dialog);
+        const field = frame.contentDocument.createElement('input');
+        frame.contentDocument.body.append(field);
+        field.focus();
+      });
+    }, shown);
+    await cancel.click();
+    await page.keyboard.insertText('Native reviewer');
+    const edit = page.locator('.modal-form-edit');
+    assert.equal(await edit.frameLocator('iframe').locator('input').inputValue(), 'Native reviewer', shown);
+    await edit.evaluate((dialog) => dialog.remove());
+  }
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind unproven: local model of the create-form loading announcement on an invented fixture; no capture is linked to it
 test('create-form loading announcements end on load, cancellation and failed navigation', async (t) => {
   const { page, notice, modal, errors, foreignRequests } = await openCreateFormGrid(t);

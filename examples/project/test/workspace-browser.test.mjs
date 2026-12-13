@@ -421,6 +421,8 @@ test('custom workspaces search and page lookups, retain selections and edit rela
     editFrame = page.frameLocator('.modal-form-edit iframe');
   await editFrame.locator('#jobtitle').waitFor();
   await editFrame.locator('#jobtitle').fill('Native reviewer');
+  assert.equal(await search.inputValue(), '', 'finishing the create dialog must not redirect typing into grid search');
+  assert.equal(await editFrame.locator('#jobtitle').inputValue(), 'Native reviewer');
   await editFrame.getByRole('button', { name: 'Save contact', exact: true }).click();
   await editModal.waitFor({ state: 'hidden' });
   await contact.getByText('Native reviewer', { exact: true }).waitFor();

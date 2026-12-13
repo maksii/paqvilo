@@ -294,8 +294,8 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   a verified version-only or documentation change with no analysis inputs affected. On analysis failures the last
   step prints the failed conditions, new-code issues and hotspots.
 - Before reporting a PR green, run `npm run check:pr -- --pr <number>` with the GitHub CLI signed in. It requires the PR
-  head to equal your checked-out `HEAD`, both gates successful, no pending or failed checks, and merge state `CLEAN`;
-  `BLOCKED` or `UNKNOWN` is not ready. A matrix job cancelled by an edit right after a push counts as replaced once a
+  head to equal your checked-out `HEAD`, both gates and all three Security CodeQL jobs to pass, no pending or failed
+  checks, and merge state `CLEAN`. A matrix job cancelled by an edit right after a push counts as replaced once a
   newer run of that workflow reports on the head.
 
 ### Docker image
