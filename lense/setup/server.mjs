@@ -1,7 +1,8 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { SetupStore, setupError, setupDocs, setupStages, setupVersion } from './store.mjs';
+import { presetPacks, presetStatus } from './quick.mjs';
 import { setupTemplates } from './templates.mjs';
 import { settingsCatalogue } from './settings-catalogue.mjs';
 import { plannedTopology } from './topology.mjs';
@@ -159,7 +160,14 @@ function liveOrigin(runtime) {
     return null;
   }
 }
-async function liveView(res, origin, name, query) {
+function projectPresetView(name, body) {
+  if (name === 'packs') return { packs: presetPacks(body) };
+  const summary = presetStatus(body);
+  if (typeof body?.presetRevision === 'string')
+    summary.presetRevision = createHash('sha256').update(body.presetRevision).digest('hex');
+  return summary;
+}
+async function liveView(res, origin, name, query, projectView) {
   if (!origin || !LIVE_VIEWS.has(name))
     return respond(res, 404, { error: { message: 'No running Mirage preview serves this view.' } });
   try {
@@ -171,7 +179,10 @@ async function liveView(res, origin, name, query) {
       redirect: 'error',
       signal: AbortSignal.timeout(name === 'preflight' ? 120_000 : 10_000),
     });
-    respond(res, upstream.status, await upstream.json());
+    if (upstream.status === 404)
+      return respond(res, 404, { error: { message: 'This preview does not serve the requested view.' } });
+    const body = await upstream.json();
+    respond(res, upstream.status, projectView ? projectPresetView(name, body) : body);
   } catch (error) {
     respond(res, 502, {
       error: {
@@ -294,14 +305,19 @@ export async function createSetupHandler(options = {}) {
     return previewSessions({ kind: store.kind, file: store.file, sites, live: serving });
   };
   // The relay follows the preview this server was started for, else the discovered preview of the requested site.
-  const liveFor = async (site, pid) => {
+  const useProjectRelay = (name) => !live && store.kind === 'project' && ['status', 'packs'].includes(name);
+  const liveFor = async (site, pid, name) => {
     if (live) return live;
+    // A folder can contain several catalogues and profiles. Never choose a target by process order.
     if (!site && store.kind !== 'project') return null;
     const running = await sessions();
     if (!site && running.length !== 1) return null;
-    const selected = running.find((item) => item.site === (site || null) && !item.profileMismatch);
-    if (pid && String(selected?.pid) !== pid) return null;
-    return liveOrigin({ product: 'Mirage', portalUrl: selected?.url });
+    const matches = running.filter((item) => item.site === (site || null) && !item.profileMismatch);
+    if (matches.length !== 1) return null;
+    const [selected] = matches;
+    if (pid && String(selected.pid) !== pid) return null;
+    if (useProjectRelay(name) && (runtime || !selected.owned || selected.probe !== 'answered')) return null;
+    return liveOrigin({ product: 'Mirage', portalUrl: selected.url });
   };
   const previewSelection = async (site, action, pid, origin) => {
     if (store.kind === 'project') return null;
@@ -415,11 +431,13 @@ export async function createSetupHandler(options = {}) {
       if (pathname === '/_setup/api/status' && req.method === 'GET') respond(res, 200, await snapshot());
       else if (pathname.startsWith('/_setup/api/runtime/') && req.method === 'GET') {
         const query = new URLSearchParams(req.url.slice(pathname.length));
+        const name = pathname.slice('/_setup/api/runtime/'.length);
         await liveView(
           res,
-          await liveFor(query.get('site'), query.get('pid')),
-          pathname.slice('/_setup/api/runtime/'.length),
+          await liveFor(query.get('site'), query.get('pid'), name),
+          name,
           query,
+          useProjectRelay(name),
         );
       } else if (pathname === '/_setup/api/quick' && req.method === 'GET') {
         // Quick setup: the exports found in the project folder, written as the configuration would write them.

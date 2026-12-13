@@ -78,9 +78,9 @@ const quickTarget = () => (state ? quickUi.targetOf(state, quickSite ?? state.se
 const quickSession = () => {
   const target = quickTarget();
   const sessions = (preview?.sessions ?? []).filter((item) => !item.profileMismatch);
-  return (
-    sessions.find((item) => item.site === target?.id) ?? (target?.project && sessions.length === 1 ? sessions[0] : null)
-  );
+  const matches = sessions.filter((item) => item.site === target?.id);
+  if (matches.length) return matches.length === 1 ? matches[0] : null;
+  return target?.project && !target.id && sessions.length === 1 ? sessions[0] : null;
 };
 const extraAttributes = (extra, hint) => {
   let attributes = '';
@@ -159,6 +159,13 @@ const liveQuery = (query = new URLSearchParams()) => {
   }
   return query.size ? `?${query}` : '';
 };
+// A different profile can be ready for the same site before the next status poll.
+function previewKey() {
+  const session = quickSession();
+  if (!session?.ready || state?.runtime) return null;
+  return JSON.stringify([session.pid, session.url, session.site, session.sourceProfile, session.env]);
+}
+const stillCurrent = (base, query, key) => base === liveBase() && query === liveQuery() && key === previewKey();
 // A data module registered by its path alone uses the id it declares; "id | path" names the id it must declare.
 const packText = (list) =>
   (list ?? [])
@@ -535,21 +542,24 @@ async function load() {
   }
   void pollDashboard();
 }
-// Runtime lists for datalists and pack badges: only from the runtime serving this page; any failure leaves free text.
-// ponytail: read once per status load (Refresh status rereads); poll them with the dashboard if presets or packs change while the page stays open.
+// Refresh status rereads the running preview. A failed read keeps its startup settings read-only.
+const readRuntime = (url) =>
+  fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) })
+    .then((response) => (response.ok ? response.json() : null))
+    .catch(() => null);
 async function loadRuntimeInfo() {
   const base = liveBase();
   if (!base) {
     runtimeInfo = {};
     return;
   }
-  const get = (url) =>
-    fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) })
-      .then((response) => (response.ok ? response.json() : null))
-      .catch(() => null);
   const query = liveQuery();
-  const [status, packs] = await Promise.all([get(`${base}/status${query}`), get(`${base}/packs${query}`)]);
-  if (base === liveBase() && query === liveQuery()) runtimeInfo = { status, packs };
+  const key = previewKey();
+  const [status, packs] = await Promise.all([
+    readRuntime(`${base}/status${query}`),
+    readRuntime(`${base}/packs${query}`),
+  ]);
+  if (stillCurrent(base, query, key)) runtimeInfo = { status, packs };
 }
 // The save notice follows the restart comparison: required, already matching, or unknown.
 function savedNotice(runtime) {
@@ -588,10 +598,27 @@ function rejectedSetting(form, message) {
   if (Object.hasOwn(fields, app[2]))
     return form.querySelectorAll('[data-code-app]')[Number(app[1])]?.querySelector(`[name=code-${fields[app[2]]}]`);
 }
+function previewSelection() {
+  if (state.runtime || !preview?.sessions?.length) return null;
+  const id = quickTarget()?.id;
+  const site = state.sites.find((item) => item.id === id);
+  const choice = site?.sourceChoices?.rows.find((row) => row.active);
+  return JSON.stringify([id, choice?.environment, choice?.current, choice?.error]);
+}
+async function refreshSavedPreview(previous, sourceChoice) {
+  if (state.runtime || (!sourceChoice && previous === previewSelection())) return;
+  previewActionVersion++;
+  preview = { ...preview, sessions: [] };
+  resetRuntimeReadings();
+  await pollPreview(true);
+  liveChanged();
+  await loadRuntimeInfo();
+}
 /** Saves through the validated configuration API; true when the save succeeded. */
 async function save(payload, form) {
   if (pending) return false;
   const { revision, csrf, settings } = state,
+    previous = previewSelection(),
     saveLayer = layer;
   const finish = beginOperation('Validating and saving configuration…');
   let rejected;
@@ -605,14 +632,7 @@ async function save(payload, form) {
     });
     form?.classList.remove('is-changed');
     savedAt = Date.now();
-    if (edit.sourceChoice && !state.runtime) {
-      previewActionVersion++;
-      preview = { ...preview, sessions: [] };
-      resetRuntimeReadings();
-      await pollPreview(true);
-      liveChanged();
-      await loadRuntimeInfo();
-    }
+    await refreshSavedPreview(previous, edit.sourceChoice);
     if ((state.settings?.resolvedSourceRoot ?? state.directory) !== (settings?.resolvedSourceRoot ?? state.directory))
       await loadQuick();
     if (!state.runtime && quickSession()?.ready) restartHint = true;
@@ -712,8 +732,6 @@ const PORT_HELP =
   'The preview opens at http://127.0.0.1:<port>. Everything you run shares this address: the website at /, model-driven apps at /main.aspx, canvas apps at /_apps/canvas/ and the simulator at /_sim/. Only the Web API has a port of its own. Keep a fixed number (8787 is usual) so the address stays the same; 0 picks a free port at every start.';
 const PACK_HELP =
   'Files of your project that fill tables with example records (pack.mjs): one file path per line. Only add files you trust: their code runs when the preview starts.';
-const PRESET_HELP =
-  'The example records your tables start with: a data set of your sample data module, or a built-in example.';
 // A Choose folder… button that writes the picked folder into a field, or adds it as a line of a list.
 const pickButton = (kind, into) =>
   `<button type="button" class="button small" data-pick-folder="${esc(kind)}" data-pick-into="${esc(into)}">${kind === 'solution' ? 'Add a Solution folder…' : 'Choose folder…'}</button>`;
@@ -982,8 +1000,8 @@ function dataEditor(site) {
   const project = state.kind === 'project',
     key = slug(site?.id ?? 'project'),
     mirage = (project ? state.settings : site.mirage) ?? {};
-  const presets = runtimePresets(),
-    preset = mirage.preset ?? '',
+  const target = quickUi.targetOf(state, site?.id),
+    active = runtimeFor(target),
     registered = project ? (state.packs ?? []) : (site.packs ?? []);
   const found = (quick?.candidates?.packs ?? []).filter(
     (item) =>
@@ -993,21 +1011,6 @@ function dataEditor(site) {
           quickUi.normalPath(pack.module).endsWith(`/${quickUi.normalPath(item.value)}`),
       ),
   );
-  const presetOption = () => {
-    if (preset && !presets.some(([id]) => id === preset))
-      return '<option value="' + esc(preset) + '" selected>' + esc(preset) + '</option>';
-    return '';
-  };
-  const presetField = presets.length
-    ? `<div><label for="data-${key}-preset">Starting data<select id="data-${key}-preset" name="preset" aria-describedby="data-${key}-preset-help"><option value="">No starting data</option>${quickUi.presetGroups(esc, presets, preset, false)}${presetOption()}</select></label>${fieldHint(PRESET_HELP, 'data-' + key + '-preset')}</div>`
-    : field(
-        'Starting data (optional)',
-        'preset',
-        preset,
-        `${PRESET_HELP} The data sets of your module are listed here once the preview runs; until then leave it empty (tables start empty).`,
-        'text',
-        { id: 'data-' + key + '-preset' },
-      );
   return (
     `<form class="form-grid" data-form="data" ${site ? 'data-site="' + esc(site.id) + '"' : ''} id="data-${key}">` +
     area('Sample data modules', 'packs', packText(mirage.dataPacks), PACK_HELP, `data-${key}-packs`) +
@@ -1017,31 +1020,7 @@ function dataEditor(site) {
     (found.length
       ? `<fieldset class="quick-group"><legend>Found in this folder</legend>${found.map((item) => '<label class="checkbox-line"><input type="checkbox" name="pack-found" value="' + esc(item.value) + '"><code>' + esc(item.path) + '</code></label>').join('')}</fieldset>`
       : '') +
-    (project
-      ? ''
-      : `<div class="inline-fields">${presetField}${choice(
-          'When to load the starting data',
-          'presetMode',
-          [
-            ['', 'Default (every start)'],
-            ['bootstrap', 'First start only: later changes are kept'],
-            ['always', 'Every start: back to the starting data'],
-          ],
-          mirage.presetMode,
-          `data-${key}-preset-mode`,
-          'Whether the starting data is loaded once, or again at every start.',
-        )}${choice(
-          'Settings saved with the data set',
-          'presetConfiguration',
-          [
-            ['', 'Default (the data only)'],
-            ['data-only', 'Load the data only'],
-            ['apply', 'Also apply its saved settings'],
-          ],
-          mirage.presetConfiguration,
-          `data-${key}-preset-configuration`,
-          'A data set saved in the simulator can carry settings (such as the signed-in person); choose whether they apply too.',
-        )}</div>`) +
+    quickUi.presetPickerHtml(esc, quickUi.presetChoices(active), target, active.status, `data-${key}-preset`) +
     `<div class="toolbar"><button type="submit" class="button primary">Save</button><span class="muted">Applies when the preview restarts.</span></div></form>`
   );
 }
@@ -1145,24 +1124,21 @@ const FINDING_STEPS = {
 };
 const lists = new Map();
 
-const runtimePresets = () => {
-  const found = new Map();
-  // [id, name, the name of the project pack that offers it, or null for a built-in set]
-  const packs = new Map((runtimeInfo.packs?.packs ?? []).map((pack) => [pack.id, pack.name ?? pack.id]));
-  for (const item of runtimeInfo.packs?.library ?? [])
-    if (item?.id && !found.has(item.id))
-      found.set(item.id, [item.name ?? item.id, item.pack ? (packs.get(item.pack) ?? item.pack) : null]);
-  for (const item of runtimeInfo.status?.presets ?? runtimeInfo.status?.availablePresets ?? [])
-    if (item?.id && !found.has(item.id)) found.set(item.id, [item.name ?? item.id, null]);
-  return [...found].map(([id, [name, pack]]) => [id, name, pack]);
-};
+function runtimeFor(target) {
+  const site = state.runtime
+    ? state.runtime.site || state.settings?.defaultSite || state.sites?.[0]?.id
+    : quickSession()?.site;
+  return target?.project || target?.id === site ? runtimeInfo : {};
+}
+const runtimePresets = () => quickUi.presetChoices(runtimeFor(quickTarget()));
 const runtimeApps = () =>
   (Array.isArray(runtimeInfo.status?.modelDrivenApps) ? runtimeInfo.status.modelDrivenApps : [])
     .map((app) => [app?.id ?? app?.appId ?? app?.appid, app?.name ?? app?.uniqueName ?? ''])
     .filter(([id]) => typeof id === 'string' && id);
 const datalists = () =>
   `<datalist id="preset-options">${runtimePresets()
-    .map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`)
+    .filter((item) => !item.reason)
+    .map(({ id, label }) => `<option value="${esc(id)}">${esc(label)}</option>`)
     .join('')}</datalist>` +
   `<datalist id="app-options">${runtimeApps()
     .map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`)
@@ -1265,7 +1241,7 @@ const SECTION_TITLES = {
 // Saved changes it has not restarted with make it the next step again.
 const needsStartingData = () => {
   const target = quickTarget();
-  return Boolean(target && !target.project && target.packs.length && !target.preset);
+  return Boolean(target?.packs.length && !target.preset);
 };
 const stagesNow = () =>
   (state.stages ?? []).map((item) => {
@@ -1579,6 +1555,7 @@ async function pollDashboard() {
   polling = true;
   const base = liveBase();
   const query = liveQuery();
+  const key = previewKey();
   try {
     const response = await fetch(`${base}/dashboard${query}`, {
       headers: { accept: 'application/json' },
@@ -1586,7 +1563,7 @@ async function pollDashboard() {
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const next = await response.json();
-    if (base !== liveBase() || query !== liveQuery()) return;
+    if (!stillCurrent(base, query, key)) return;
     previousActivity = dashboard?.activity;
     if (previousActivity) {
       activityHistory.push(previousActivity);
@@ -1595,7 +1572,7 @@ async function pollDashboard() {
     dashboard = next;
     dashboardError = '';
   } catch (error) {
-    if (base !== liveBase() || query !== liveQuery()) return;
+    if (!stillCurrent(base, query, key)) return;
     dashboardError = error.message;
   } finally {
     polling = false;
@@ -1636,13 +1613,6 @@ function handlePreviewTransition(before, now) {
   dashboard = null;
   return 'load-runtime';
 }
-function previewIdentity() {
-  const session = quickSession();
-  return session?.ready && session.sourceProfile ? session.pid : Boolean(session?.ready);
-}
-function shouldRefreshRuntimeInfo() {
-  return view === 'all' && !state.runtime && !pending && previewIdentity() !== lastLive;
-}
 function handlePreviewReadFailure() {
   if (preview?.operation?.state !== 'running') {
     previewError = 'Setup cannot read the preview status right now; it keeps trying.';
@@ -1653,12 +1623,6 @@ function schedulePreviewPoll(now) {
   if (now === 'running' || (quickSession() && !quickSession().ready))
     previewTimer = setTimeout(() => pollPreview(), 1500);
 }
-function refreshPreviewView(silent) {
-  if (silent) return false;
-  refreshQuick();
-  refreshRun();
-  return shouldRefreshRuntimeInfo();
-}
 function renderPreviewStatusChange() {
   // A pressed button is not replaced, so its click lands; a later poll repaints.
   if (!pending && !pressing && !$('#folder-picker').open && liveChanged()) renderPreservingContext();
@@ -1666,7 +1630,7 @@ function renderPreviewStatusChange() {
 async function pollPreview(silent = false) {
   if (previewPolling || previewWrite || !state || document.visibilityState !== 'visible') return;
   previewPolling = true;
-  const previous = previewIdentity();
+  const previous = previewKey();
   const before = preview?.operation?.state;
   const version = previewActionVersion;
   try {
@@ -1678,7 +1642,6 @@ async function pollPreview(silent = false) {
     const data = await response.json();
     if (version !== previewActionVersion) return;
     preview = data;
-    if (!state.runtime && typeof previous === 'number' && previous !== previewIdentity()) resetRuntimeReadings();
     previewError = '';
   } catch {
     // While the preview that serves this page restarts, nothing answers: keep the last state and try again.
@@ -1691,21 +1654,25 @@ async function pollPreview(silent = false) {
   clearTimeout(previewTimer);
   const transition = handlePreviewTransition(before, now);
   if (transition === 'reload') return location.reload();
-  if (transition === 'load-runtime') await loadRuntimeInfo();
   schedulePreviewPoll(now);
-  if (refreshPreviewView(silent)) {
+  if (silent) return;
+  const changed = previous !== previewKey();
+  if (changed) resetRuntimeReadings();
+  if (transition === 'load-runtime' || (!pending && lastLive !== previewKey())) {
     await loadRuntimeInfo();
     // Polls can finish after editing or saving starts. Keep the live change
     // pending until a later poll can repaint without discarding a draft.
     renderPreviewStatusChange();
   }
+  refreshQuick();
+  refreshRun();
   // The dashboard has its own timer. A newly detected preview needs an immediate first reading.
-  if (!silent && (transition || previous !== previewIdentity())) void pollDashboard();
+  if (transition || changed) void pollDashboard();
 }
 // All settings reads the found preview as Quick setup does; it repaints when the preview starts or stops.
 let lastLive = null;
 const liveChanged = () => {
-  const now = previewIdentity();
+  const now = previewKey();
   const changed = now !== lastLive;
   lastLive = now;
   if (changed && !now) {
@@ -1749,6 +1716,7 @@ function quickHtml() {
     operation,
     apps: runtimeApps(),
     presets: runtimePresets(),
+    presetStatus: runtimeFor(target).status,
     restartHint: restartHint || preview?.operation?.settingsChanged === true,
     previewError,
     checking: preview === null,
@@ -1800,12 +1768,21 @@ function refreshQuick(mode = 'poll') {
   syncShell();
 }
 // A setup page opened on its own (no preview serves it) links the sidebar and top bar to a preview it found running.
-// The chosen project's preview when it runs, else any running one.
+// Prefer the chosen project. An alternate profile must never supply this project's shortcuts.
+function previewLabel(session, target) {
+  if (session) return ['Preview running', session.site, session.sourceProfile].filter(Boolean).join(' · ');
+  const other = preview?.sessions?.find((item) => item.ready && item.profileMismatch && item.site === target?.id);
+  return other ? 'Other preview running · ' + (other.sourceProfile ?? 'default') : 'Local configuration';
+}
+function shellSession() {
+  const selected = quickSession();
+  if (selected?.ready) return selected;
+  const ready = (preview?.sessions ?? []).filter((item) => item.ready && !item.profileMismatch);
+  return ready.length === 1 ? ready[0] : null;
+}
 function syncShell() {
   if (!state || state.runtime) return;
-  const session = quickSession()?.ready
-      ? quickSession()
-      : ((preview?.sessions ?? []).find((item) => item.ready && !item.profileMismatch) ?? null),
+  const session = shellSession(),
     link = (key) => (session?.links?.[key] ? new URL(session.links[key], session.url).href : null);
   const target = session && session !== quickSession() ? quickUi.targetOf(state, session.site) : quickTarget();
   const admin = session ? (link('administration') ?? new URL('/_sim/', session.url).href) : null,
@@ -1823,11 +1800,7 @@ function syncShell() {
   if (admin) $('#open-simulator').href = admin;
   $('#open-portal').hidden = !portal;
   if (portal) $('#open-portal').href = portal;
-  if (session) {
-    let setupState = 'Preview running';
-    if (session.site) setupState += ' · ' + String(session.site);
-    $('#setup-state').textContent = setupState;
-  } else $('#setup-state').textContent = 'Local configuration';
+  $('#setup-state').textContent = previewLabel(session, target);
 }
 /** The parts ticked in a Quick setup form; at least one. */
 function chosenParts(data) {
@@ -1840,6 +1813,51 @@ function finishQuickEdit(step) {
   refreshQuick('edit');
   if (step && document.activeElement === document.body)
     document.getElementById(step)?.querySelector('[data-quick-edit], input:not([type=hidden]), select')?.focus();
+}
+function startupFields({ data, value, form }) {
+  const fields = {
+    layer,
+    preset: data.has('preset') ? value('preset') : undefined,
+    presetMode: value('presetMode'),
+    discardLink: data.has('discardPresetConfiguration'),
+  };
+  if (form.elements.presetConfiguration)
+    fields.presetConfiguration = data.has('presetConfiguration') ? 'apply' : 'data-only';
+  return fields;
+}
+async function verifyStartupChoice(form, id) {
+  const active = runtimeFor(quickUi.targetOf(state, form.dataset.site ?? quickTarget()?.id));
+  const expected = quickUi.presetChoices(active).find((item) => item.id === id);
+  const base = liveBase();
+  const query = liveQuery();
+  const key = previewKey();
+  const latest = base && (await readRuntime(`${base}/status${query}`));
+  const actual = quickUi.presetChoices({ status: latest, packs: active.packs }).find((item) => item.id === id);
+  const revision = form.querySelector('[data-preset-details]').dataset.revision;
+  if (
+    !actual ||
+    actual.reason ||
+    JSON.stringify(actual) !== JSON.stringify(expected) ||
+    (revision && revision !== latest.presetRevision) ||
+    !stillCurrent(base, query, key)
+  )
+    throw new Error(
+      'The preview changed or could not confirm this preset. Copy your edits, then use Refresh status to review the current list.',
+    );
+}
+function saveData({ form, save }, operations) {
+  return save(async () => {
+    const selector = form.querySelector('select[name=preset]');
+    const changesStartup = operations.some((edit) =>
+      ['preset', 'presetMode', 'presetConfiguration'].includes(edit.path.at(-1)),
+    );
+    if (changesStartup && selector?.value) {
+      if (form.elements.discardPresetConfiguration && !form.elements.discardPresetConfiguration.checked)
+        throw new Error('Linked settings are unavailable. Confirm data only or choose a different preset.');
+      await verifyStartupChoice(form, selector.value);
+    }
+    return { operations };
+  });
 }
 async function quickSave(edits, saveForm) {
   const step = $('#quick form')?.closest('.quick-step')?.id;
@@ -2498,7 +2516,7 @@ function sourcePicker(site, runtime, sessions = []) {
   return `<details class="disclosure" data-section-key="sources-${esc(site.id)}" open><summary>Source profiles</summary>
     <p>Saved on this computer for the next launch. Restart a running preview to apply changes. Git branches and files stay in place.</p>
     ${atLaunch}
-    ${others.map((item) => `<p>Another preview is running · ${esc(item.env ?? site.id)} · ${esc(profileLabel(item.sourceProfile))}. Select its environment and profile to manage it, or use its original stop command.</p>`).join('')}
+    ${others.map((item) => `<p>Another preview is running · ${esc(item.env ?? site.id)} · ${esc(profileLabel(item.sourceProfile))} · ${esc(item.url)}. Select its environment and profile to manage it, or use its original stop command.</p>`).join('')}
     <p class="muted small">Start &amp; check selects <code>--site ${esc(site.id)}</code>. Without <code>--site</code>, terminal launches can also use PAQVILO_ENV and PAQVILO_SOURCE.</p>
     ${reminder ? `<p>The running command uses ${reminder}. Command options take priority over saved choices. Omit them on restart to use only your settings.</p>` : ''}
     ${site.sourceChoices.rows.map((row) => profileForm(site, row)).join('')}
@@ -2547,10 +2565,10 @@ function packsBody() {
   let choose = '';
   if (needsStartingData()) {
     if (quickSession()?.ready)
-      choose = `<p class="quick-hint">No starting data is chosen, so your tables start empty. <a class="button small" href="#data-${esc(slug(target.id))}-preset">Choose starting data</a></p>`;
+      choose = `<p class="quick-hint">No startup preset is set here. <a class="button small" href="#data-${esc(slug(target.project ? 'project' : target.id))}-preset">Choose starting data</a></p>`;
     else
       choose =
-        '<p class="quick-hint">No starting data is chosen, so your tables start empty. Start the preview (under Start & check), then come back here: its data sets are listed once it runs.</p>';
+        '<p class="quick-hint">No startup preset is set here. Start the preview (under Start & check), then come back here: its data sets are listed once it runs.</p>';
   }
   const forms =
     state.kind === 'project'
@@ -3299,6 +3317,8 @@ $('#content').addEventListener('input', (event) => {
     if (choiceInput) choiceInput.value = target.value.trim();
     refreshProfileHint(target.form);
   }
+  if (target.matches('input[name=preset]') && target.form.elements.presetConfiguration)
+    target.form.elements.presetConfiguration.checked = false;
   if (!['layer', 'yaml-layer', 'run-site', 'quick-site'].includes(target.id))
     target.closest('form[data-form]')?.classList.add('is-changed');
   if (target.id === 'setup-requires') requirementCheck.query = target.value;
@@ -3315,6 +3335,7 @@ function handleQuickSiteChange(target) {
   resetRuntimeReadings();
   refreshQuick('edit');
   void pollDashboard();
+  void loadRuntimeInfo().then(() => refreshQuick());
   return true;
 }
 function handleRunSiteChange(target) {
@@ -3403,6 +3424,12 @@ function handleContentChange(event) {
   }
   if (!['layer', 'yaml-layer', 'run-site', 'quick-site'].includes(target.id))
     target.closest('form[data-form]')?.classList.add('is-changed');
+  if (target.matches('select[name=preset]')) {
+    const active = runtimeFor(quickUi.targetOf(state, target.form.dataset.site ?? quickTarget()?.id));
+    const selected = quickUi.presetChoices(active).find((item) => item.id === target.value);
+    target.form.querySelector('[data-preset-details]').innerHTML = quickUi.presetDetails(esc, selected);
+    if (target.value && !target.form.elements.presetMode.value) target.form.elements.presetMode.value = 'bootstrap';
+  }
   if (handleQuickSiteChange(target)) return;
   // The chosen project drives the stage marks and every simulator link on the page, so it all repaints.
   if (handleRunSiteChange(target)) return;
@@ -3726,15 +3753,15 @@ const SUBMIT = {
     }
     return quickSave(quickUi.filesEdits(target, { website, solutions }), save);
   },
-  'quick-data': ({ data, value, save }) =>
-    quickSave(
-      quickUi.dataEdits(quickTarget(), {
-        preset: data.has('preset') ? value('preset') : undefined,
-        packs: data.getAll('pack').map(String),
-        level: value('level'),
-      }),
-      save,
-    ),
+  'quick-data': (context) => {
+    const { data, value } = context;
+    const edits = quickUi.dataEdits(quickTarget(), {
+      ...startupFields(context),
+      packs: data.getAll('pack').map(String),
+      level: value('level'),
+    });
+    return quickSave(edits, () => saveData(context, edits));
+  },
   yaml({ data, form, save }) {
     const current = state.layers[yamlLayer] ? yamlLayer : layer;
     if (form.elements.yaml.defaultValue !== (state.layers[current]?.text || '{}\n').replace(/\r\n?/g, '\n'))
@@ -3984,7 +4011,8 @@ const SUBMIT = {
     return save({ operations });
   },
   // Sample data: modules (a found one ticked in), the starting data and when it loads.
-  data({ data, value, site, edits, save }) {
+  data(context) {
+    const { data, value, site, edits } = context;
     const project = state.kind === 'project',
       prefix = project ? [] : ['sites', site.id, 'mirage'],
       before = (project ? state.settings : site.mirage) ?? {};
@@ -4006,11 +4034,9 @@ const SUBMIT = {
         before.dataPacks,
       );
     }
-    if (!project)
-      for (const name of ['preset', 'presetMode', 'presetConfiguration'])
-        update(edits, [...prefix, name], value(name) || undefined, before[name] ?? undefined);
+    edits.push(...quickUi.dataEdits(quickUi.targetOf(state, site?.id), startupFields(context)));
     if (!edits.length) return notice('Nothing to save: sample data unchanged.');
-    return save({ operations: edits });
+    return saveData(context, edits);
   },
 };
 function focusField(input) {

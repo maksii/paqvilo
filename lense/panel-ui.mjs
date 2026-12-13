@@ -125,6 +125,8 @@ function panelBrowserImpl(data) {
       .target-confirm, .panel .banner { overflow-wrap: anywhere; }
       .panel .banner { flex-wrap: wrap; }
       .panel .banner .grow { flex: 1 1 140px; }
+      .panel .pp-preset-confirm > .grow { flex-basis: 100%; }
+      .panel .pp-preset-confirm label.tw { flex-wrap: nowrap; }
       .panel .banner .btn { max-width: 100%; white-space: normal; }
       .tw select { flex: 1 1 260px; }
       .gitline { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
@@ -311,6 +313,7 @@ function panelBrowserImpl(data) {
       completedInspectionLoadingId: 0,
       tweaks: null,
       tweaksLoading: null,
+      presetQuery: '',
       defaults: {},
       more: {},
       pick: {},
@@ -2930,11 +2933,132 @@ function panelBrowserImpl(data) {
       const sentence = reason.charAt(0).toLowerCase() + withoutFullStop(reason.slice(1)) + '.';
       return `Signs in on the local sign-in page; ${sentence}`;
     };
-    // A refresh may retire the user's choice. The description and Apply must follow the visible option.
+    // Fold the searchable fields once per refresh, including for large saved libraries.
+    const indexPreset = (item) => {
+      let group = item.source === 'builtin' ? 'Built-in' : 'Local preset';
+      if (item.pack) group = 'Pack · ' + item.pack;
+      if (item.source === 'stored') group = 'Stored in Mirage';
+      const label = item.name && item.name !== item.id ? item.name + ' · ' + item.id : item.id;
+      const search = personaFold(
+        [
+          label,
+          group,
+          item.description,
+          item.configurationPreset,
+          item.reason,
+          item.unavailable ? 'unavailable' : '',
+        ].join(' '),
+      );
+      return { ...item, group, label, search };
+    };
+    // Applying can empty tables. Never turn the first item or a retired choice into a selection.
+    const presetChoices = (items) => {
+      if (!Array.isArray(items)) return [];
+      const choices = new Map();
+      for (const item of items) {
+        if (typeof item?.id !== 'string' || !item.id.trim()) continue;
+        const existing = choices.get(item.id);
+        if (existing) {
+          existing.unavailable = true;
+          existing.reason = 'Duplicate ID. Give each preset a unique ID, then refresh.';
+        } else choices.set(item.id, { ...item });
+      }
+      return [...choices.values()].map(indexPreset);
+    };
+    const presetTerms = () => personaFold(S.presetQuery).split(/\s+/).filter(Boolean);
+    const presetMatches = (item, terms = presetTerms()) => terms.every((term) => item.search.includes(term));
     const selectedTweak = (kind) => {
-      const list = (kind === 'preset' ? S.tweaks?.presets : S.tweaks?.scenarios) ?? [];
-      const id = S.pick[kind] ?? (kind === 'scenario' ? S.tweaks?.activeScenario?.id : null);
+      if (kind === 'preset') {
+        const item = S.tweaks?.presets.find((entry) => entry.id === S.pick.preset);
+        return item && presetMatches(item) ? item : undefined;
+      }
+      const list = S.tweaks?.scenarios ?? [];
+      const id = S.pick.scenario ?? S.tweaks?.activeScenario?.id;
       return list.find((item) => item.id === id) ?? list[0];
+    };
+    const presetOptions = (presets, chosen) => {
+      const terms = presetTerms();
+      const groups = new Map();
+      let matches = 0;
+      for (const item of presets) {
+        if (!presetMatches(item, terms)) continue;
+        const group = item.group;
+        const label = item.label + (item.unavailable ? ' (unavailable)' : '');
+        if (!groups.has(group)) groups.set(group, []);
+        groups
+          .get(group)
+          .push(`<option value="${esc(item.id)}"${item === chosen ? ' selected' : ''}>${esc(label)}</option>`);
+        matches++;
+      }
+      const options = [...groups]
+        .map(([group, rows]) => `<optgroup label="${esc(group)}">${rows.join('')}</optgroup>`)
+        .join('');
+      return { options, matches };
+    };
+    const presetStartup = (startup) => {
+      if (!startup?.name) return startup === null ? 'no preset configured' : 'not reported';
+      const mode = startup.mode === 'always' ? 'always, on every start' : 'bootstrap, only without saved state';
+      return `${esc(startup.name)} · ${mode} (${startup.applied ? 'applied at launch' : 'existing state kept'})`;
+    };
+    const presetHistory = ({ startupPreset, lastAppliedPreset: last }) => {
+      let history = last === null ? 'No preset applied in this runtime' : 'Last applied · not reported';
+      if (last?.id)
+        history = `Last applied · ${esc(last.id)} (${esc(last.via)}${last.applyConfiguration ? ', with linked configuration' : ''})`;
+      return `<div class="dim pp-choice-note">${history}<br>Startup · ${presetStartup(startupPreset)}</div>`;
+    };
+    const presetResults = () => {
+      const chosen = selectedTweak('preset');
+      const { options, matches } = presetOptions(S.tweaks.presets, chosen);
+      const countText = matches ? count(matches, 'preset') : 'No matching presets. Try another search.';
+      const unavailable = chosen?.unavailable
+        ? `<div>Unavailable · ${esc(chosen.reason || 'Check the local pack and refresh.')}</div>`
+        : '';
+      const note = chosen
+        ? `<div class="dim pp-choice-note" data-preset-details>ID · ${esc(chosen.id)} · ${esc(chosen.group)}<div id="pp-preset-note">${esc(chosen.description)}${unavailable}</div></div>`
+        : '';
+      const disabled = !chosen || chosen.unavailable || S.tweaksLoading !== null;
+      return `<div class="tw"><select data-pick="preset" aria-label="Preset"${note ? ' aria-describedby="pp-preset-note"' : ''}><option value="">Choose a preset</option>${options}</select><button class="btn" data-act="ask" data-kind="preset"${disabled ? ' disabled' : ''}>Review preset</button></div><div role="status" class="dim${matches ? ' sr' : ''}">${countText}</div>${note}`;
+    };
+    const presetCard = (t) => {
+      if (!t.presets.length && !t.presetContext) return '';
+      const history = t.presetContext ? presetHistory(t.presetContext) : '';
+      const picker = t.presets.length
+        ? `<div class="tw"><label class="search">${icon('search')}<input type="search" data-preset-query value="${esc(S.presetQuery)}" aria-label="Find a preset" placeholder="Find by task, name, ID or pack"></label></div><div data-preset-results>${presetResults()}</div>`
+        : '<div class="dim">No presets reported. Check the local packs and refresh.</div>';
+      const busy = S.tweaksLoading !== null;
+      return `<div class="card"><div class="tw"><div class="path grow">Data presets</div><button class="btn sec" data-act="preset-refresh" aria-label="Refresh presets" aria-disabled="${busy}" aria-busy="${busy}">${busy ? 'Refreshing…' : 'Refresh'}</button></div>${history}${picker}</div>`;
+    };
+    const presetLink = (item) => {
+      if (!item.configurationPreset) return '';
+      const unavailable = item.configurationUnavailable;
+      const reason = unavailable ? `<br>${esc(item.configurationReason || 'Linked configuration unavailable.')}` : '';
+      return `<label class="tw"><input type="checkbox" data-preset-configuration${unavailable ? ' disabled' : ''}><span class="grow">Also apply linked configuration · ${esc(item.configurationPreset)}${reason}</span></label>`;
+    };
+    const currentChoice = (pending) =>
+      JSON.stringify(pending.item) === JSON.stringify(selectedTweak(pending.kind)) &&
+      (pending.kind !== 'preset' ||
+        (pending.version === S.tweaks.version &&
+          JSON.stringify(pending.context) === JSON.stringify(S.tweaks.presetContext)));
+    const cancelPreset = () => {
+      if (S.confirm?.kind === 'preset') S.confirm = null;
+    };
+    const findPreset = (input) => {
+      S.presetQuery = input.value;
+      S.pick.preset = undefined;
+      input.defaultValue = input.value;
+      // Remove the review in place. Replacing the native editor here resets the caret during typing.
+      cancelPreset();
+      el.body.querySelector('.pp-preset-confirm')?.remove();
+      el.body.querySelector('[data-preset-results]').innerHTML = presetResults();
+      delete S.html.body;
+    };
+    const confirmation = (pending) => {
+      const preset = pending.kind === 'preset';
+      const stale = preset && !currentChoice(pending);
+      const text = stale ? 'This choice changed. Review the current options and try again.' : pending.text;
+      const link = preset && !stale && S.tweaksLoading === null ? presetLink(pending.item) : '';
+      const disabled = preset && S.tweaksLoading !== null ? ' disabled' : '';
+      return `<div class="banner${preset ? ' pp-preset-confirm' : ''}" role="alertdialog" aria-label="Confirm local setup" aria-describedby="pp-confirm-text"><div class="grow"><span id="pp-confirm-text">${esc(text)}</span>${link}</div><button class="btn" data-act="confirm-yes"${disabled}>${stale ? 'Review changes' : esc(pending.label)}</button><button class="btn sec" data-act="confirm-no">Cancel</button></div>`;
     };
     /* NOSONAR: single-pass routine, splitting it would change shared state */ const tweaksHtml = () => {
       const runtime = S.d.mirage;
@@ -2955,9 +3079,7 @@ function panelBrowserImpl(data) {
           emptyState('Tweaks unavailable', esc(t.error ?? '')) +
           '<button class="btn" data-act="tweaks-retry">Retry</button>'
         );
-      let out = '';
-      if (S.confirm)
-        out += `<div class="banner" role="alertdialog" aria-label="Confirm local setup" aria-describedby="pp-confirm-text"><span class="grow" id="pp-confirm-text">${esc(S.confirm.text)}</span><button class="btn" data-act="confirm-yes">${esc(S.confirm.label)}</button><button class="btn sec" data-act="confirm-no">Cancel</button></div>`;
+      let out = (S.confirm ? confirmation(S.confirm) : '') + presetCard(t);
       const choiceLabel = (item) => {
         const name = item.name ?? item.id;
         if (!item.catalogue) return name;
@@ -2967,9 +3089,12 @@ function panelBrowserImpl(data) {
       const choiceCard = (kind, label, items, title) => {
         if (!items.length) return '';
         const chosen = selectedTweak(kind);
+        const manual = t.presetContext?.lastAppliedPreset?.via === 'manual';
+        const heading = manual && t.activeScenario ? 'Last scenario' : label;
+        const prefix = manual ? '·' : 'active:';
         const current =
           kind === 'scenario' && t.activeScenario
-            ? ` <span class="dim">active: ${esc(t.activeScenario.name ?? t.activeScenario.id)}</span>`
+            ? ` <span class="dim">${prefix} ${esc(t.activeScenario.name ?? t.activeScenario.id)}</span>`
             : '';
         const options = items
           .map(
@@ -2981,7 +3106,7 @@ function panelBrowserImpl(data) {
           ? `<div class="dim pp-choice-note" id="pp-${kind}-note">${esc(chosen.description)}</div>`
           : '';
         const described = note ? ` aria-describedby="pp-${kind}-note"` : '';
-        return `<div class="card"><div class="path">${label}${current}</div><div class="tw"><select data-pick="${kind}" aria-label="${label}"${described}>${options}</select><button class="btn" data-act="ask" data-kind="${kind}" title="${title}">Apply ${kind}</button></div>${note}</div>`;
+        return `<div class="card"><div class="path">${heading}${current}</div><div class="tw"><select data-pick="${kind}" aria-label="${label}"${described}>${options}</select><button class="btn" data-act="ask" data-kind="${kind}" title="${title}">Apply ${kind}</button></div>${note}</div>`;
       };
       const session = t.session?.supported ? t.session : null;
       const noPersonas =
@@ -3056,7 +3181,6 @@ function panelBrowserImpl(data) {
           '',
         )}</span>${permissionSource}</div><div class="dim" id="pp-permissions-note">Permissive lets every visitor read and write all local tables. Changing modes reloads the page.</div></div>`;
       out += choiceCard('scenario', 'Scenario', t.scenarios, 'Review the scenario before applying it');
-      out += choiceCard('preset', 'Preset', t.presets, 'Review the preset before replacing local data');
       return out;
     };
 
@@ -3477,6 +3601,7 @@ function panelBrowserImpl(data) {
       // The elements that load files are looked up again for each draw: the page may have changed them.
       loaders = null;
       const ui = S.ui;
+      if (!ui.open || ui.hidden || ui.tab !== 'tweaks' || !d.mirage?.active) cancelPreset();
       if (S.searchTab !== ui.tab) {
         if (S.searchTab) S.queries.set(S.searchTab, el.input.value);
         S.searchTab = ui.tab;
@@ -3942,15 +4067,20 @@ function panelBrowserImpl(data) {
     };
     // A failed read is requested again by the next draws, up to this many reads per runtime version.
     const TWEAKS_ATTEMPTS = 3;
-    const ensureTweaks = () => {
+    const ensureTweaks = (force = false) => {
       const c = S.d?.mirage;
       if (!c?.active || !c.version || S.tweaksLoading === c.version) return;
       const current = S.tweaks;
       const retry = current?.version === c.version && !current.ok && current.failures < TWEAKS_ATTEMPTS;
-      if (current && current.version >= c.version && !retry) return;
+      if (!force && current && current.version >= c.version && !retry) return;
       const version = c.version;
       const failures = current?.version === version && !current.ok ? current.failures : 0;
       S.tweaksLoading = version;
+      // Apply and its opt-in stop being usable on refresh. Keep focus in the review if it was there.
+      root.activeElement
+        ?.closest('.pp-preset-confirm')
+        ?.querySelector('[data-act=confirm-no]')
+        ?.focus({ preventScroll: true });
       void api('tweaks').then((r) => {
         if (lifetime.signal.aborted || S.tweaksLoading !== version) return;
         S.tweaksLoading = null;
@@ -3959,10 +4089,13 @@ function panelBrowserImpl(data) {
           version,
           failures: r.ok ? 0 : failures + 1,
           personas: r.personas ?? [],
-          presets: r.presets ?? [],
           scenarios: r.scenarios ?? [],
           tables: r.tables ?? [],
         };
+        // Index with this response's transliterations, including on the first read.
+        S.tweaks.presets = presetChoices(r.presets);
+        if (!r.ok) cancelPreset();
+        if (!r.ok || !selectedTweak('preset')) S.pick.preset = undefined;
         render();
       });
     };
@@ -4177,6 +4310,13 @@ function panelBrowserImpl(data) {
           void loadCatalog();
           render();
           break;
+        case 'preset-refresh':
+          if (S.tweaksLoading !== null) break;
+          cancelPreset();
+          S.pick.preset = undefined;
+          ensureTweaks(true);
+          render();
+          break;
         case 'tweaks-retry':
           S.tweaks = null;
           ensureTweaks();
@@ -4347,50 +4487,74 @@ function panelBrowserImpl(data) {
         case 'ask': {
           const kind = t.dataset.kind;
           const item = selectedTweak(kind);
-          if (!item) break;
+          if (!item || S.pendingActions.has('confirm-yes')) break;
           const id = item.id;
+          const context = S.tweaks.presetContext;
           let text = `Apply scenario "${item.name ?? id}"? Its preset, persona and permission mode change in one step; pages reload.`;
-          if (kind === 'preset')
-            text = `Apply preset "${item.name ?? id}"? It replaces the local records, roles and settings it defines; pages reload.`;
-          else if (item.catalogue) {
+          if (kind === 'preset') {
+            if (item.unavailable || S.tweaksLoading !== null) break;
+            const persistence =
+              context?.persistence || 'This runtime does not report persistence. Changes may be saved to disk.';
+            text = `Apply "${item.label}" (${item.group}) to ${context?.target || location.origin}? This can replace local records, roles, identity and settings. ${persistence} Pages reload. Startup settings stay unchanged.`;
+          } else if (item.catalogue) {
             const setup =
               item.context || item.preset
                 ? 'Its setup opens in an isolated local runtime.'
                 : 'This browser signs in through the portal.';
             text = `Open "${item.name}" as ${item.persona} at ${item.startPath ?? '/'}? ${setup}`;
           }
-          S.confirm = { kind, item, label: kind === 'preset' ? 'Apply preset' : 'Apply scenario', text };
+          S.confirm = {
+            kind,
+            item,
+            label: kind === 'preset' ? 'Apply now' : 'Apply scenario',
+            text,
+            context,
+            version: S.tweaks.version,
+          };
+          dismissToast();
           render();
           // The action can be below the fold. Reveal its confirmation and put keyboard focus
           // on the safe action, without applying anything until the user confirms.
           const cancel = el.body.querySelector('[data-act="confirm-no"]');
           cancel?.closest('[role="alertdialog"]')?.scrollIntoView({ block: 'start' });
           cancel?.focus({ preventScroll: true });
+          cancel?.scrollIntoView({ block: 'nearest' });
           break;
         }
         case 'confirm-no':
         case 'confirm-yes': {
           const pending = S.confirm;
+          const applyConfiguration = Boolean(
+            pending?.item.configurationPreset &&
+            !pending.item.configurationUnavailable &&
+            el.body.querySelector('[data-preset-configuration]:checked:enabled'),
+          );
           S.confirm = null;
           render();
           if (!pending) break;
-          el.body.querySelector(`[data-act="ask"][data-kind="${pending.kind}"]`)?.focus();
+          const review = el.body.querySelector(`[data-act="ask"][data-kind="${pending.kind}"]:enabled`);
+          (review ?? el.body.querySelector(`[data-pick="${pending.kind}"]`))?.focus();
           if (name === 'confirm-no') break;
           const chosen = selectedTweak(pending.kind);
-          if (!chosen || JSON.stringify(chosen) !== JSON.stringify(pending.item)) {
+          if (
+            !chosen ||
+            !currentChoice(pending) ||
+            (pending.kind === 'preset' && (chosen.unavailable || S.tweaksLoading !== null))
+          ) {
             toast('This choice changed. Review the current options and try again.', true);
             break;
           }
           const r = await api(pending.kind, {
             id: pending.kind === 'scenario' && chosen.catalogueId ? chosen.catalogueId : chosen.id,
             ...(pending.kind === 'scenario' && chosen.catalogue === true ? { catalogue: true } : {}),
+            ...(pending.kind === 'preset' ? { version: pending.context?.version, applyConfiguration } : {}),
           });
           // A scenario persona signs this browser in (or out) through the portal after the reload.
           if (r.ok && r.navigating)
             toast(
               `${pending.label.replace('Apply ', '')} applied; ${r.contactId ? 'signing in as its persona' : 'signing out'} after the reload ...`,
             );
-          else if (r.ok) reloadAfterTweak(`${pending.label.replace('Apply ', '')} applied; reloading ...`);
+          else if (r.ok) reloadAfterTweak(`${pending.kind} applied; reloading ...`);
           else toast(r.error ?? `Could not apply the ${pending.kind}`, true);
           break;
         }
@@ -4571,6 +4735,10 @@ function panelBrowserImpl(data) {
       if (t) void act(t.dataset.act, t);
     });
     el.panel.addEventListener('input', (event) => {
+      if (event.target.matches('[data-preset-query]')) {
+        findPreset(event.target);
+        return;
+      }
       if (!event.target.matches('[data-panel-persona-query]')) return;
       S.personaFilters ??= { q: '', roles: [], tags: [], groups: [], subgroups: [] };
       S.personaFilters.q = event.target.value;
@@ -4700,7 +4868,8 @@ function panelBrowserImpl(data) {
     // Route the shortcut to the active tab's own search field.
     const searchBox = () => {
       if (S.diff) return null;
-      if (S.ui.tab === 'tweaks') return el.panel.querySelector('[data-panel-persona-query]');
+      if (S.ui.tab === 'tweaks')
+        return el.panel.querySelector('[data-panel-persona-query]') ?? el.panel.querySelector('[data-preset-query]');
       if (S.ui.tab === 'actions') return el.panel.querySelector('[data-actions-find]');
       return MIRAGE_TABS.has(S.ui.tab) ? null : el.input;
     };
@@ -4736,6 +4905,12 @@ function panelBrowserImpl(data) {
         if (e.key === 'Escape' && S.confirm && S.ui.tab === 'tweaks') {
           e.preventDefault();
           void act('confirm-no', e.target);
+          return;
+        }
+        if (e.key === 'Escape' && e.target.matches('[data-preset-query]') && e.target.value) {
+          e.preventDefault();
+          e.target.value = '';
+          findPreset(e.target);
           return;
         }
         // Esc in a filled persona search clears it first, as in the main search; the panel stays open.

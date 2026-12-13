@@ -878,7 +878,7 @@ function answeredRuntime(data, fallbackSite) {
     links: status.links ?? null,
     simulation: status.simulation ?? null,
     // The runtime's instance (mirage/lib/runtime-identity.mjs): its id, name and container; null from older runtimes.
-    instance: status.instance ?? null,
+    instance: data?.instance ?? status.instance ?? null,
   };
 }
 
@@ -1314,7 +1314,9 @@ export async function mirageStatus(
   const sessions = [];
   const outsideCatalogue = (owner) => {
     const file = owner?.identity?.scope?.configFile;
-    return catalogueFile && file && !samePath(file, catalogueFile);
+    if (!catalogueFile) return false;
+    if (owner?.project && owner.identity?.scope === null) return true;
+    return file && !samePath(file, catalogueFile);
   };
   for (const session of found) {
     const owner = owned.find((item) => item.pid === session.pid && item.discovery === session.discovery);
@@ -1322,7 +1324,7 @@ export async function mirageStatus(
     const isOwned = Boolean(owner && session.processAlive && owner.processIdentity && (await ours(owner)));
     sessions.push({
       ...session,
-      ...(isOwned ? recordedSources(owner.identity) : {}),
+      ...recordedSources(isOwned ? owner.identity : undefined, catalogueFile),
       // A runtime this toolkit recorded as ready, whose process still has the recorded identity, stays ready when a
       // probe got no answer in time: a busy runtime answers late. Only an answer (or the process ending, which
       // removes the session) changes what is known about it.
@@ -1348,7 +1350,7 @@ export async function mirageStatus(
       adminUrl: entry.adminUrl ?? (entry.url ? adminUrlOf(entry.url) : null),
       appsUrl: entry.appsUrl,
       sourceDir: entry.sourceDir ?? null,
-      ...recordedSources(entry.identity),
+      ...recordedSources(entry.identity, catalogueFile),
       stateFile: entry.stateFile ?? null,
       project: entry.project ?? null,
       portal: entry.portal ?? null,
@@ -1364,10 +1366,12 @@ export async function mirageStatus(
   return sessions.sort((a, b) => a.pid - b.pid);
 }
 
-function recordedSources(identity) {
+function recordedSources(identity, catalogueFile) {
+  const scope = catalogueFile ? { catalogueScope: identity?.scope } : {};
   if (!identity?.sourceSelection)
-    return identity?.env ? { site: identity.scope?.catalogueSite, env: identity.env } : {};
+    return identity?.env ? { ...scope, site: identity.scope?.catalogueSite, env: identity.env } : scope;
   return {
+    ...scope,
     site: identity.scope?.catalogueSite,
     env: identity.env,
     sourceSelection: identity.sourceSelection,
@@ -3693,6 +3697,7 @@ export function mirageTarget(siteCfg, session) {
       stateFile,
       project: session.launch?.project ?? null,
       portal: session.launch?.portal ?? null,
+      instanceId: session.runtime?.instance?.id,
       pid: session.pid,
       started: session.started,
     },
@@ -4747,6 +4752,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       stateFile,
       project: launch.project,
       portal: launch.portal,
+      instanceId: session.runtime?.instance?.id,
       pid: session.pid,
       started: session.started,
     };
