@@ -26,8 +26,8 @@ Serve the local /_setup/ configuration workspace, including incomplete projects.
 Ctrl+C stops only this setup server. Saves apply on the next preview start.
 `;
 
-export async function runSetup(args) {
-  const { values } = parseOptions({
+export function parseSetupOptions(args) {
+  return parseOptions({
     args,
     options: {
       config: { type: 'string' },
@@ -38,6 +38,10 @@ export async function runSetup(args) {
       help: { type: 'boolean', short: 'h' },
     },
   });
+}
+
+export async function runSetup(args) {
+  const { values } = parseSetupOptions(args);
   if (values.help) {
     console.log(SETUP_HELP);
     return 0;

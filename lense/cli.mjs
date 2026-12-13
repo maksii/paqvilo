@@ -6,11 +6,8 @@ import {
   parseOptions,
   LENSE_OPTIONS as options,
   LENSE_COMMAND_OPTIONS as allowed,
-  MIRAGE_ACTION_OPTIONS,
-  MODEL_DRIVEN_INSPECT_OPTIONS,
-  agentActionOptions,
 } from './cli-options.mjs';
-import { lenseCommandHelp } from './cli-help.mjs';
+import { invocationOptions, lenseActions, lenseCommandHelp } from './cli-help.mjs';
 import { failureDocument, jsonEnvelope } from './cli-envelope.mjs';
 
 // Loaded by the commands that read the catalogue: its settings contracts load the Mirage library, which help, a
@@ -237,19 +234,26 @@ if (!Object.hasOwn(commands, command)) {
  * An option the command, or its named action, does not take is refused beside --help as without it (docs/cli.md,
  * argument errors): only whether each option belongs is checked here, not its value.
  */
+function checkHelpPositionals(action) {
+  const actions = lenseActions(command);
+  if (actions.length && action !== undefined && !actions.includes(action))
+    throw new Error(`Unknown ${command} action "${action}". Choose ${actions.join(', ')}.`);
+  const limit = command === 'use' ? 3 : 1 + Number(actions.length > 0);
+  if (positionals.length > limit) throw new Error(`Unexpected argument "${positionals[limit]}" for ${command}`);
+}
+
 function refuseOptionsOfOtherActions(action) {
-  const given = Object.keys(values).filter((option) => option !== 'help');
+  checkHelpPositionals(action);
+  // Every selected Lense help screen supports JSON, including commands with text-only operation.
+  const given = Object.keys(values).filter((option) => option !== 'help' && option !== 'json');
   const refuse = (option, owner) => {
     throw Object.assign(new Error(`--${option} is not supported by ${owner}`), { code: 'unsupported_option' });
   };
   for (const option of given) if (!allowed[command].includes(option)) refuse(option, command);
-  let actionOptions = null;
-  if (command === 'mirage' && Object.hasOwn(MIRAGE_ACTION_OPTIONS, action ?? 'status'))
-    actionOptions = new Set(MIRAGE_ACTION_OPTIONS[action ?? 'status']);
-  else if (command === 'agent') actionOptions = agentActionOptions(action ?? 'sessions');
-  else if (command === 'model-driven' && action === 'inspect') actionOptions = MODEL_DRIVEN_INSPECT_OPTIONS;
-  const owner = `${command} ${action ?? (command === 'agent' ? 'sessions' : 'status')}`;
-  if (actionOptions) for (const option of given) if (!actionOptions.has(option)) refuse(option, owner);
+  const actionOptions = invocationOptions(command, action);
+  const defaults = { agent: 'sessions', mirage: 'status', 'model-driven': 'dev' };
+  for (const option of given)
+    if (!actionOptions.includes(option)) refuse(option, `${command} ${action ?? defaults[command]}`);
 }
 
 if (values.help) {

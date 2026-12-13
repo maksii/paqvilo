@@ -152,6 +152,7 @@ const installed = (...args) =>
 const json = async (...args) => {
   const outcome = await cli(...args, '--json');
   assert.equal(outcome.status, 0, outcome.stderr || outcome.stdout);
+  assert.equal(outcome.stderr, '', args[0]);
   const value = JSON.parse(outcome.stdout);
   assert.deepEqual(Object.keys(value), ['schemaVersion', 'ok', 'command', 'result']);
   assert.deepEqual([value.schemaVersion, value.ok, value.command], [1, true, args[0]]);
@@ -495,6 +496,8 @@ test('settings change the level at run time and clear drops every trace', async 
   const cleared = await json('clear', '--origin', origin);
   assert.equal(cleared.retained, 0);
   assert.equal(traces.status().retained, 0);
+  const empty = await cli('clear', '--origin', origin);
+  assert.deepEqual(empty, { status: 0, stdout: 'Cleared every trace; 0 retained.\n', stderr: '' });
 });
 
 test('watch prints ended spans or traces that match its filters and stops after --count', async (t) => {

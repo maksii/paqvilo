@@ -174,8 +174,8 @@ async function generateInitProject(directory, values) {
   }
 }
 
-export async function runInit(args = process.argv.slice(2)) {
-  const { values, positionals } = parseOptions({
+export function parseInitOptions(args) {
+  return parseOptions({
     args,
     allowPositionals: true,
     options: {
@@ -199,6 +199,10 @@ export async function runInit(args = process.argv.slice(2)) {
       help: { type: 'boolean', short: 'h' },
     },
   });
+}
+
+export async function runInit(args = process.argv.slice(2)) {
+  const { values, positionals } = parseInitOptions(args);
   if (values.help) {
     console.log(INIT_HELP);
     return 0;

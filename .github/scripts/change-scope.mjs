@@ -195,7 +195,7 @@ function setInitialChangeFlags(files, scope) {
     /^(?:site\/|docs\/assets\/|scripts\/build-site\.mjs$|\.github\/workflows\/pages\.yml$)/.test(file),
   );
   scope.smoke = files.some((file) =>
-    /^(?:bin\/|lense\/(?:api|cli|project-scaffold|project-editor)\.mjs$|mirage\/(?:api|cli|acceptance-api|testing|fixtures|packs)\.mjs$)/.test(
+    /^(?:bin\/|test\/public-api-contract\.mjs$|lense\/(?:api|cli|project-scaffold|project-editor)\.mjs$|mirage\/(?:api|cli|acceptance-api|testing|fixtures|packs)\.mjs$)/.test(
       file,
     ),
   );

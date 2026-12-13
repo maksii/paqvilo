@@ -3,6 +3,7 @@ import {
   DATAVERSE_COMMAND_OPTIONS,
   LENSE_COMMAND_OPTIONS,
   MIRAGE_ACTION_OPTIONS,
+  MODEL_DRIVEN_INSPECT_OPTIONS,
 } from './cli-options.mjs';
 
 // Help stays independent of command implementations, configuration and runtime modules.
@@ -179,6 +180,10 @@ const agentActionHelp = {
   coverage: { limit: '  --limit <n>       1..50000 elements (default 20000)' },
 };
 
+export function lenseActions(command) {
+  return commands[command]?.actions ?? [];
+}
+
 function commandOptions(command, selected) {
   const options = LENSE_COMMAND_OPTIONS[command];
   if (selected && command === 'mirage') return MIRAGE_ACTION_OPTIONS[selected];
@@ -187,6 +192,18 @@ function commandOptions(command, selected) {
     return options.filter((name) => allowed.has(name));
   }
   return options;
+}
+
+// An overview can describe multiple actions. Supplied flags must belong to the one that would run.
+export function invocationOptions(command, action) {
+  const selected = action ?? (command === 'mirage' ? 'status' : commands[command].defaultAction);
+  if (command === 'model-driven') {
+    if (selected === 'inspect') return [...MODEL_DRIVEN_INSPECT_OPTIONS];
+    return LENSE_COMMAND_OPTIONS[command].filter(
+      (key) => !['json', 'event-cursor', 'include-event-parameters'].includes(key),
+    );
+  }
+  return commandOptions(command, selected);
 }
 
 function optionDocumentation(overview) {
@@ -212,7 +229,7 @@ function withoutCommandQualifier(text, command) {
 /** The selected command's existing option contract, without loading or executing it. */
 export function lenseCommandHelp(command, action, overview) {
   const definition = commands[command];
-  const selected = definition.actions?.includes(action) ? action : undefined;
+  const selected = lenseActions(command).includes(action) ? action : undefined;
   const executable = command === 'mirage' ? 'paqvilo mirage' : `paqvilo lense ${command}`;
   let syntax = definition.syntax ?? '';
   if (definition.actions) syntax = ` ${selected ?? definition.actions.join('|')}`;

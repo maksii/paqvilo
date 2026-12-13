@@ -27,7 +27,8 @@ stays open. Press **Esc** to clear the filter.
   for the optional identity setting for offline tools.
 - **Mirage** shows the runtime's revision, source and content policy. Select **Diagnostics** to open findings in
   [Activity](sim-administration.md#activity) or **Requests for this page** to see the request audit filtered by the
-  current path. **Settings & snippets** opens the [portal configuration](sim-administration.md#portal-values).
+  current path. **Settings & snippets** opens the
+  [portal configuration](sim-administration.md#compare-a-local-override-with-the-export).
 
 Mirage watches its sources and reloads local rendering when they change. When a source is missing, a Solution cannot
 resolve a relationship, a pack does not match or a managed dependency needs enrichment, read the bootstrap and runtime

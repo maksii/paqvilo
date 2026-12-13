@@ -1336,6 +1336,7 @@ test('public entrypoints and project scaffolding retain installed-package smoke 
     'mirage/api.mjs',
     'mirage/cli.mjs',
     'bin/paqvilo.mjs',
+    'test/public-api-contract.mjs',
   ])
     assert.equal(classifyCheckout([file]).smoke, true, file);
   assert.equal(classifyCheckout(['lense/panel-ui.mjs']).smoke, false);

@@ -215,6 +215,37 @@ test('PAC runner preserves Unicode and metacharacters as arguments and hides sta
   await assert.rejects(runProcess(path.join(folder, 'missing-executable'), []), /could not start.*permissions/);
 });
 
+test('offline metadata plan reports ordered creates without contacting PAC', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-metadata-plan-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const manifest = path.join(root, 'manifest.json');
+  const report = path.join(root, 'plan.json');
+  await fs.writeFile(
+    manifest,
+    JSON.stringify({
+      schemaVersion: 1,
+      publisher: { uniqueName: 'invented', friendlyName: 'Invented', prefix: 'inv', optionValuePrefix: 12345 },
+      solutions: [{ uniqueName: 'Sample', friendlyName: 'Sample', version: '1.0.0.0' }],
+    }),
+  );
+  const result = sentinel.run('plan', '--manifest', manifest, '--out', report, '--json');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const plan = JSON.parse(result.stdout);
+  assert.deepEqual(plan, JSON.parse(await fs.readFile(report, 'utf8')));
+  assert.equal(plan.mode, 'offline');
+  assert.equal(plan.environmentUrl, null);
+  assert.equal(plan.summary.create, 2);
+  assert.deepEqual(
+    plan.actions.map(({ key, status }) => [key, status]),
+    [
+      ['publisher:invented', 'create'],
+      ['solution:Sample', 'create'],
+    ],
+  );
+  await pacNotInvoked();
+});
+
 // @test-kind contract: offline data plan writes its complete report and --json prints that report
 test('offline data plan writes its complete report and --json prints that report', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-data-plan-'));
