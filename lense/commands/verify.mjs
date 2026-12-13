@@ -529,6 +529,7 @@ export default async function verify(cfg, args, options) {
     // client-side redirect) starts a new one, and the overlay routes it through this process before it can commit.
     let displayed = null;
     const documents = new WeakMap();
+    let nextMainRequest = Promise.withResolvers();
     // The browser's request notification is not ordered before the commit of the document it reports: the overlay
     // answers documents on a DevTools session of its own (lense/intercept.mjs), and the notification can trail that
     // answer. The overlay announces each main-frame document before answering it (session 'document'), so the wait
@@ -577,6 +578,10 @@ export default async function verify(cfg, args, options) {
     page.on('request', (r) => {
       try {
         if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
+        // A response body can stay pending until its replacement commits. Let the
+        // display loop follow that request immediately, even during a body read.
+        nextMainRequest.resolve();
+        nextMainRequest = Promise.withResolvers();
         displayed = r;
         // Observe this navigation before its paused document can commit. A response's bytes may no longer be
         // readable after the page replaces it, so cache them as soon as they arrive, independently of DOM readiness.
@@ -592,13 +597,12 @@ export default async function verify(cfg, args, options) {
           response,
           html: response ? await response.text().catch(() => null) : null,
         }));
-        documents.set(
-          r,
-          Promise.all([loaded, content]).then(
-            ([, document]) => document,
-            (error) => ({ request: r, response: null, html: null, error }),
-          ),
+        const reading = Promise.all([loaded, content]).then(
+          ([, document]) => document,
+          (error) => ({ request: r, response: null, html: null, error }),
         );
+        const superseded = nextMainRequest.promise.then(() => ({ request: r, response: null, html: null }));
+        documents.set(r, Promise.race([reading, superseded]));
       } catch {
         /* a service worker request has no frame */
       }
