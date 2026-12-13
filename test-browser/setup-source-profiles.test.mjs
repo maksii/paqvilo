@@ -19,10 +19,13 @@ test('the per-environment picker validates a personal switch and shows the next 
   const server = await startSetupServer({ directory, processEnv: {} });
   owner.add(() => server.close());
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  // The fixture closes in registration order, including on a failed assertion.
+  let stopCoverage, page;
+  owner.add(() => stopCoverage?.());
+  owner.add(() => page?.close());
   owner.add(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  owner.add(() => page.close());
-  owner.add(await captureBrowserUiCoverage(page, server.url));
+  page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  stopCoverage = await captureBrowserUiCoverage(page, server.url);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(server.url + '#portals');
