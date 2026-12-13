@@ -878,6 +878,13 @@ test('literal and package imports expand suites while isolated overlays remain L
   assert.deepEqual(suitesForScope(completeScope(['unclassified/file.mjs'], { root })), ['lense', 'mirage', 'examples']);
 });
 
+test('the shared browser bootstrap and its dependencies select every browser suite', () => {
+  const suites = (file) => suitesForScope(classifyCheckout([file]));
+  const all = ['lense', 'mirage', 'examples'];
+  assert.deepEqual(['test/browser-bootstrap.mjs', 'test/browser-backport.mjs'].map(suites), [all, all]);
+  assert.deepEqual(suites('test/run-lense-rendering.mjs'), ['lense'], 'a launcher that uses the bootstrap stays local');
+});
+
 test('quoted file, directory and template references select the suites that read or spawn them', (t) => {
   const { root, write } = fixture(t);
   write('package.json', JSON.stringify({ name: 'paqvilo' }));

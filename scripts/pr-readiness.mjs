@@ -11,6 +11,14 @@ function checkKey(check) {
 }
 
 const TERMINAL_STATUS_STATES = new Set(['SUCCESS', 'FAILURE', 'ERROR']);
+// Verify the expected matrix independently of the workflow's own scope and aggregate result.
+const REQUIRED_RUNS = [
+  ['CI', 'CI gate'],
+  ['Security', 'Security gate'],
+  ['Security', 'CodeQL (actions)'],
+  ['Security', 'CodeQL (csharp)'],
+  ['Security', 'CodeQL (javascript-typescript)'],
+];
 // GitHub reports queued runs with a 0001-01-01 start time; no real run starts before this instant.
 const EARLIEST_REPORTED_TIME = Date.parse('2000-01-01T00:00:00Z');
 
@@ -62,16 +70,17 @@ function isReplacedPlaceholder(check, checks) {
 export function qualifyPullRequest(pr, expectedHead) {
   const rollup = pr.statusCheckRollup ?? [];
   const checks = newestChecks(rollup).filter((check) => !isReplacedPlaceholder(check, rollup));
-  const gates = ['CI gate', 'Security gate'];
   const reasons = [];
   if (!expectedHead || pr.headRefOid !== expectedHead) reasons.push('The PR head differs from the checked-out commit.');
   if (pr.isDraft) reasons.push('The PR is a draft.');
   if (pr.mergeable !== 'MERGEABLE') reasons.push(`Mergeability is ${pr.mergeable ?? 'UNKNOWN'}.`);
   if (pr.mergeStateStatus !== 'CLEAN') reasons.push(`GitHub merge state is ${pr.mergeStateStatus ?? 'UNKNOWN'}.`);
-  for (const gate of gates) {
-    const results = checks.filter((check) => check.name === gate);
+  for (const [workflow, name] of REQUIRED_RUNS) {
+    const results = checks.filter(
+      (check) => check.__typename === 'CheckRun' && check.workflowName === workflow && check.name === name,
+    );
     if (!results.length || results.some((check) => check.status !== 'COMPLETED' || check.conclusion !== 'SUCCESS'))
-      reasons.push(`${gate} has no unambiguous successful result for this PR head.`);
+      reasons.push(`${workflow} / ${name} has no unambiguous successful result for this PR head.`);
   }
   const pending = checks.filter((check) => !isSettled(check));
   if (pending.length) reasons.push(`${pending.length} checks have not completed.`);
@@ -105,8 +114,9 @@ if (isEntryPoint(import.meta.url)) {
     name: 'pr-readiness',
     options: ['--pr', '--repo'],
     usage: `Usage: npm run check:pr -- [--pr <number>] [--repo <owner/name>]
-Checks that a pull request is ready to merge: its head matches the local HEAD, the required gates passed, no check is
-pending and GitHub's merge state is CLEAN. Reads git and the PR through gh (contacts GitHub); writes nothing.
+Checks that a pull request is ready to merge. Its head must match the local HEAD, both gates and all three Security
+CodeQL jobs must pass, no check may be pending or failed and GitHub's merge state must be CLEAN.
+Reads git and the PR through gh (contacts GitHub). Writes nothing.
   --pr <number>         the pull request (default: the PR of the current branch)
   --repo <owner/name>   the repository (default: gh's repository)
 Prints a JSON report; exits 1 when the PR is not ready.`,

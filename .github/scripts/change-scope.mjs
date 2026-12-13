@@ -182,6 +182,8 @@ function expandChange(file, scope, reverse) {
     if (/^(?:lense|test|test-browser)\//.test(current)) scope.lense = true;
     if (current.startsWith('mirage/')) scope.mirage = true;
     if (current.startsWith('examples/')) scope.examples = true;
+    // Mirage and both example browser scripts load this bootstrap via npm commands outside the import graph.
+    if (current === 'test/browser-bootstrap.mjs') scope.mirage = scope.examples = true;
     for (const consumer of reverse.get(current) ?? []) pending.push(consumer);
   }
 }
