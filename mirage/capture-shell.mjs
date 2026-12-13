@@ -12,7 +12,8 @@ import { loadCatalogue, loadConfig } from '../lense/config.mjs';
 import { miragePaths, discoveries, samePath } from '../lense/commands/mirage.mjs';
 import { createSimulator } from './server.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
-import { resolveCatalogue } from '../lense/resolved-catalogue.mjs';
+import { selectedPluginSettings } from './lib/source-state.mjs';
+import { catalogueReport } from '../lense/resolved-catalogue.mjs';
 import { assertOfflineState } from './lib/offline-state.mjs';
 import { validateLivePath } from './lib/live.mjs';
 
@@ -135,11 +136,9 @@ function captureFailure(error) {
   const skipped = [],
     targets = [];
   // Validate every target before opening any browser or changing local state.
-  const resolved = await resolveCatalogue({ config });
   let targetNames = [site];
   if (all) targetNames = selectedSite ? [selectedSite] : Object.keys(catalogue.sites);
   for (const name of targetNames) {
-    const target = resolved.sites.find((item) => item.name === name);
     if (all && !Number.isInteger(catalogue.sites[name].mirage?.port)) {
       skipped.push({ site: name, reason: 'No Mirage port configured' });
       continue;
@@ -163,6 +162,9 @@ function captureFailure(error) {
             reason: 'One capture per site state file; using ' + cfg.envName,
           });
     } else if (cfg.caution) throw new Error('Shell capture refuses caution environments');
+    // Resolve state for the environment actually chosen, including any non-caution
+    // fallback, rather than the site's configured default.
+    const [target] = (await catalogueReport(catalogue, { site: name }, new Map([[name, cfg]]))).sites;
     const shared = targets.find((entry) => samePath(entry.target.mirage.stateFile, target.mirage.stateFile));
     if (shared) {
       skipped.push({
@@ -239,6 +241,8 @@ function captureFailure(error) {
           });
           const index = skipped.findIndex((item) => item.site === active.siteName && item.env === active.envName);
           if (index >= 0) skipped.splice(index, 1);
+          if (cfg.sourceSelection || active.sourceSelection)
+            throw new Error('Running runtime source profile does not match the capture target');
           cfg = active;
         }
         if (
@@ -258,6 +262,9 @@ function captureFailure(error) {
           port: 0,
           watch: false,
           solutionRoots: target.solutionRoots,
+          ...(cfg.sourceSelection
+            ? { solutionOrder: cfg.mirageConfig.solutionOrder, ...selectedPluginSettings(cfg.mirageConfig) }
+            : {}),
           dataPacks: cfg.mirageConfig.dataPacks,
           observed: cfg.mirageConfig.observed,
           localOverrides: cfg.mirageConfig.localOverrides,

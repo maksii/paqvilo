@@ -287,7 +287,7 @@ const samePath = (a, b) => Boolean(a && b) && path.resolve(a).toLowerCase() === 
 // entries of the processes it found alive, no others.
 const seenReady = new Map();
 
-/** Running local previews of this configuration, each matched to its site by source folder, else by state folder name. */
+/** A running profile can outlive its original checkout. Match its recorded site before falling back to folders. */
 export async function previewSessions({ kind, file, sites = [] }) {
   const { mirageStatus, miragePaths } = await import('../commands/mirage.mjs');
   const paths = miragePaths(null, kind === 'project' ? { project: file } : { config: file });
@@ -297,6 +297,7 @@ export async function previewSessions({ kind, file, sites = [] }) {
   seenReady.set(paths.discoveryRoot, now);
   return sessions.map((session) => {
     const site =
+      (session.sourceSelection && sites.find((item) => item.id === session.site)) ??
       sites.find((item) => samePath(item.sourceDir, session.sourceDir)) ??
       sites.find((item) => session.stateFile && path.basename(path.dirname(session.stateFile)) === item.id);
     const key = `${session.pid} ${session.url}`;
@@ -313,6 +314,7 @@ export async function previewSessions({ kind, file, sites = [] }) {
     if (answered) now.set(key, answered);
     return {
       site: site?.id ?? null,
+      ...(session.sourceSelection ? { sourceProfile: session.sourceSelection.name, env: session.env } : {}),
       url: session.url,
       adminUrl: session.adminUrl ?? null,
       ready: Boolean(answered),

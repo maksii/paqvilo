@@ -27,6 +27,7 @@ import fs from 'node:fs/promises';
 import { loopbackFetch } from './lib/dataverse-webhooks.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { selectedPluginSettings } from './lib/source-state.mjs';
 import http from 'node:http';
 import { assertToolPaths, parseToolCommand } from './tool-options.mjs';
 import { runMutatingHook, MUTATING_HOOK_FAILURE } from './baseline-hooks.mjs';
@@ -561,7 +562,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
   let catalogue = null;
   if (site) {
     const { loadConfig } = await import('../lense/config.mjs');
-    catalogue = await loadConfig({ site, env, config });
+    catalogue = await loadConfig({ site, env, config, source });
   }
   const sourceDir = path.resolve(source ?? catalogue?.sourceDir);
   const siteMirage = catalogue?.mirageConfig ?? null;
@@ -580,6 +581,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     dataPacks: siteMirage?.dataPacks ?? [],
     baselineState: state ? path.resolve(state) : undefined,
     ...(roots ? { solutionRoots: roots.roots, solutionOrder: roots.order } : {}),
+    ...selectedPluginSettings(siteMirage),
     ...(siteMirage?.observed ? { observed: siteMirage.observed } : {}),
     preset,
     origin: matrix.origin ?? 'https://baseline.invalid',

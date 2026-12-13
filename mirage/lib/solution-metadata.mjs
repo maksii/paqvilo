@@ -6,7 +6,7 @@ import {
   solutionSideFileHashes,
 } from './solution-content-fingerprint.mjs';
 import { InvalidAssembly, inspectAssembly } from './clr-assembly-reader.mjs';
-import { readLocalFileSync } from '../../lense/local-file.mjs';
+import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { portalField as field } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
 import {
@@ -536,6 +536,7 @@ function selectFormTabs(tree, definition, lcid) {
     order = 'explicit',
     observed,
     pluginAssemblyBuilds = null,
+    selectedPluginRoot = null,
   } = {},
 ) {
   if (portal && !entities) entities = portalMetadataEntities(portal);
@@ -703,6 +704,7 @@ function selectFormTabs(tree, definition, lcid) {
       }),
       scan.layers,
       pluginAssemblyBuilds,
+      selectedPluginRoot,
     ),
     observed?.pluginSources,
     portal?.sourceDir,
@@ -1100,8 +1102,18 @@ const ASSEMBLY_LIMIT = 16 * 1024 * 1024;
 const registeredToken = (assembly) =>
   /(?:^|,)\s*PublicKeyToken\s*=\s*([^,\s]+)/i.exec(assembly.fullName ?? '')?.[1]?.toLowerCase();
 
+// Pin the DLL itself to the selected worktree. A link replacing the entire builds
+// directory would pass the usual confinement check against the folder.
+function selectedBuildPath(root, file) {
+  const real = realLocalPath(file);
+  const relative = path.relative(root, real);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    throw new Error('The DLL is outside the selected plug-in worktree.');
+  return real;
+}
+
 /** A local build of a registered assembly: null when absent, { file, invalid } when unusable, else { file, bytes, facts }. */
-function readAssemblyBuild(folder, assembly) {
+function readAssemblyBuild(folder, assembly, selectedPluginRoot) {
   const simple = String(assembly.name ?? '').trim();
   if (!folder || !simple) return null;
   if (/[\\/:]/.test(simple) || simple === '.' || simple === '..')
@@ -1109,7 +1121,8 @@ function readAssemblyBuild(folder, assembly) {
   const file = path.join(folder, `${simple}.dll`);
   let bytes, facts;
   try {
-    bytes = readLocalFileSync(file, { root: folder, maxBytes: ASSEMBLY_LIMIT });
+    const expectedRealPath = selectedPluginRoot == null ? undefined : selectedBuildPath(selectedPluginRoot, file);
+    bytes = readLocalFileSync(file, { root: folder, maxBytes: ASSEMBLY_LIMIT, expectedRealPath });
   } catch (error) {
     if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
     return { file, invalid: `cannot be read (${error.message})` };
@@ -1199,6 +1212,16 @@ function reportInvalidAssemblyBuild(plugins, assembly, build, name) {
   });
 }
 
+function buildProvenance({ assembly, build }) {
+  return {
+    assemblyId: assembly.id,
+    name: build.facts.name,
+    version: build.facts.version,
+    file: build.file,
+    sha256: createHash('sha256').update(build.bytes).digest('hex'),
+  };
+}
+
 function reportLocalAssemblyBuild(plugins, assembly, { local, exported, name }) {
   // The registered types the build defines and the exported file (when readable) does not.
   const registered = new Set([
@@ -1210,12 +1233,14 @@ function reportLocalAssemblyBuild(plugins, assembly, { local, exported, name }) 
   const inBuild = new Set(local.facts.types.map((type) => type.fullName));
   const typesAdded = [...registered].filter((type) => inBuild.has(type) && !inExport.has(type)).length;
   const replaced = name ? `the exported assembly file ${name}` : 'exported content';
+  const provenance = buildProvenance({ assembly, build: local });
+  plugins.selectedBuilds?.push(provenance);
   plugins.diagnostics.push({
     code: 'PLUGIN_ASSEMBLY_CONTENT_LOCAL_BUILD',
     severity: 'info',
     assemblyId: assembly.id,
     file: local.file,
-    sha256: createHash('sha256').update(local.bytes).digest('hex'),
+    sha256: provenance.sha256,
     exportedFile: name || null,
     exportedProblem: exported?.problem?.[0] ?? null,
     typesAdded,
@@ -1243,11 +1268,10 @@ function markStepsMissingFromAssembly(plugins, assembly, { facts, local, name })
   }
 }
 
-function attachAssemblyContent(assembly, { plugins, layers, buildsFolder, layerFiles, digest }) {
+function attachAssemblyContent(assembly, build, { plugins, layers, layerFiles, digest }) {
   const name = String(assembly.binaryPath ?? '')
     .replaceAll('\\', '/')
     .replace(/^\/+/, '');
-  const build = readAssemblyBuild(buildsFolder, assembly);
   if (!name && !build) return;
   const exported = name ? readExportedAssembly(layers, layerFiles, assembly, name) : null;
   if (build?.invalid) reportInvalidAssemblyBuild(plugins, assembly, build, name);
@@ -1266,12 +1290,69 @@ function attachAssemblyContent(assembly, { plugins, layers, buildsFolder, layerF
   markStepsMissingFromAssembly(plugins, assembly, { facts, local, name });
 }
 
-function attachSolutionAssemblyContent(plugins, layers, buildsFolder = null) {
+function assertSelectedBuild(plugins, assembly, folder, build) {
+  if (!build)
+    throw new Error(
+      `Selected plug-in build ${path.join(folder, assembly.name + '.dll')} is missing. Supply the registered DLL or switch source profiles.`,
+    );
+  if (build.invalid) throw new Error(`Selected plug-in build ${build.file} ${build.invalid}.`);
+  const types = new Map(build.facts.types.map((type) => [type.fullName, type]));
+  for (const registration of plugins.types ?? []) {
+    if (registration.assemblyId !== assembly.id || !registration.name) continue;
+    const name = registration.name.split(',')[0].trim();
+    const type = types.get(name);
+    if (!type?.isPlugin && !type?.isWorkflowActivity)
+      throw new Error(
+        `Selected plug-in build ${build.file} does not define registered plug-in or workflow type ${name}.`,
+      );
+  }
+  for (const step of plugins.steps ?? []) {
+    if (step.assemblyId !== assembly.id) continue;
+    const name = stepTypeName(step);
+    if (name && !types.get(name)?.isPlugin)
+      throw new Error(`Selected plug-in build ${build.file} must define step type ${name} implementing IPlugin.`);
+  }
+}
+
+// Read one DLL at a time. Explicit selection must never turn into normal export fallback.
+function* assemblyBuilds(plugins, buildsFolder, selectedPluginRoot) {
   if (buildsFolder != null && (typeof buildsFolder !== 'string' || !buildsFolder.trim()))
     throw new TypeError('pluginAssemblyBuilds must be a folder path');
+  if (selectedPluginRoot != null) {
+    if (!path.isAbsolute(selectedPluginRoot) || !buildsFolder)
+      throw new Error('Select a plug-in worktree and configure its trusted pluginAssemblyBuilds folder.');
+    if (!plugins.assemblies?.length)
+      throw new Error('The selected Solutions have no registered plug-in assemblies for the selected build.');
+  }
+  for (const assembly of plugins.assemblies ?? []) {
+    const build = readAssemblyBuild(buildsFolder, assembly, selectedPluginRoot);
+    if (selectedPluginRoot != null) assertSelectedBuild(plugins, assembly, buildsFolder, build);
+    yield { assembly, build };
+  }
+}
+
+/** Check the selected Solution registrations against built files without running their code. */
+export async function validateSelectedPluginBuilds(
+  solutionRoots,
+  pluginAssemblyBuilds,
+  { order = 'explicit', root } = {},
+) {
+  if (!root) throw new Error('A selected plug-in build needs its worktree root.');
+  const scan = await scanSolutionSources(solutionRoots, { order });
+  try {
+    const plugins = importSolutionPlugins(scan.layers);
+    return Array.from(assemblyBuilds(plugins, pluginAssemblyBuilds, root), buildProvenance);
+  } finally {
+    scan.cache?.release();
+  }
+}
+
+function attachSolutionAssemblyContent(plugins, layers, buildsFolder, selectedPluginRoot) {
   const digest = createHash('sha256').update(plugins.fingerprint ?? '');
-  const context = { plugins, layers, buildsFolder, layerFiles: exportedAssemblyFiles(), digest };
-  for (const assembly of plugins.assemblies ?? []) attachAssemblyContent(assembly, context);
+  if (selectedPluginRoot != null) plugins.selectedBuilds = [];
+  const context = { plugins, layers, layerFiles: exportedAssemblyFiles(), digest };
+  for (const { assembly, build } of assemblyBuilds(plugins, buildsFolder, selectedPluginRoot))
+    attachAssemblyContent(assembly, build, context);
   plugins.fingerprint = digest.digest('hex');
   return plugins;
 }

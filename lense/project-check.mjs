@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadCatalogue, mirageOnlySite, resolveMirageConfig, loadConfig } from './config.mjs';
+import { loadCatalogue, mirageOnlySite, resolveMirageConfig, resolveConfig, resolveSiteSources } from './config.mjs';
+import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
 import YAML from 'yaml';
 import { readLocalFileSync } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
@@ -114,13 +115,26 @@ function checkCatalogueSite(name, site, catalogue, folder, origin, add) {
     add('selection', `sites.${name}: configure at least one environment`, `sites.${name}.environments`);
   if (site.defaultEnv && !Object.hasOwn(site.environments, site.defaultEnv))
     add('selection', `sites.${name}.defaultEnv does not name a configured environment`, `sites.${name}.defaultEnv`);
-  if (site.sourceDir) folder(site.sourceDir, `sites.${name}.source`);
-  else if (!mirageOnly)
-    add('missing-source', `sites.${name}.source: select a portal export folder`, `sites.${name}.source`, 'warning');
   for (const [env, settings] of Object.entries(site.environments))
     origin(settings.url, `sites.${name}.environments.${env}`);
+  for (const env of reportEnvironments(site)) {
+    try {
+      const effective = resolveSiteSources(catalogue, name, env, { site: name });
+      checkCatalogueSources(name, effective.site, { ...catalogue, sourceRoot: effective.sourceRoot }, folder, add);
+    } catch (error) {
+      const field = env ? `sites.${name}.environments.${env}` : `sites.${name}`;
+      add('source-selection', `${field}: ${error.message}`, field);
+    }
+  }
+}
+
+function checkCatalogueSources(name, site, catalogue, folder, add) {
+  if (site.sourceDir) folder(site.sourceDir, `sites.${name}.source`);
+  else if (!mirageOnlySite(site))
+    add('missing-source', `sites.${name}.source: select a portal export folder`, `sites.${name}.source`, 'warning');
   const mirage = resolveMirageConfig(site.mirage, { ...catalogue, sourceDir: site.sourceDir });
   for (const root of mirage.solutionRoots) folder(root, `sites.${name}.mirage.solutionRoots`);
+  if (mirage.selectedPluginRoot) folder(mirage.pluginAssemblyBuilds, `sites.${name}.mirage.pluginAssemblyBuilds`);
   for (const pack of mirage.dataPacks) {
     try {
       if (fs.statSync(pack.module).isFile()) continue;
@@ -495,38 +509,59 @@ function checkProfileFiles(name, profileGroups, diagnostics) {
         checkMappedFiles(name, profile, section, files, seen, diagnostics);
 }
 
-async function inspectSitePaths(name, configFile, catalogue, processEnv, sites, diagnostics, add) {
-  try {
-    const cfg = await loadConfig(
-      {
-        config: configFile,
-        site: name,
-        env: catalogue.sites[name].defaultEnv ?? Object.keys(catalogue.sites[name].environments)[0],
-      },
-      processEnv,
-      { checkSource: false },
+function checkPortalPath(cfg, name, sites, add) {
+  const layout = detectSourceDialect(cfg.sourceDir);
+  sites.push({
+    site: name,
+    source: cfg.sourceDir,
+    dialect: layout.dialect,
+    imported: layout.imported,
+    ...(cfg.sourceSelection && { environment: cfg.envName, sourceSelection: cfg.sourceSelection }),
+  });
+  if (!pathExists(cfg.sourceDir, 'isDirectory'))
+    add(
+      name,
+      'PORTAL_SOURCE_MISSING',
+      cfg.sourceDir,
+      `The portal source folder does not exist: create or clone the portal export there, or point sites.${name}.source (or sourceRoot) at an existing export.`,
     );
-    const layout = detectSourceDialect(cfg.sourceDir);
-    sites.push({ site: name, source: cfg.sourceDir, dialect: layout.dialect, imported: layout.imported });
-    if (!pathExists(cfg.sourceDir, 'isDirectory'))
-      add(
-        name,
-        'PORTAL_SOURCE_MISSING',
-        cfg.sourceDir,
-        `The portal source folder does not exist: create or clone the portal export there, or point sites.${name}.source (or sourceRoot) at an existing export.`,
-      );
-    else if (!layout.imported)
-      add(
-        name,
-        'PORTAL_LAYOUT_UNSUPPORTED',
-        cfg.sourceDir,
-        'Select a supported portal export containing pages; an existing empty directory is insufficient.',
-      );
+  else if (!layout.imported)
+    add(
+      name,
+      'PORTAL_LAYOUT_UNSUPPORTED',
+      cfg.sourceDir,
+      'Select a supported portal export containing pages; an existing empty directory is insufficient.',
+    );
+}
+
+async function inspectSitePaths(name, env, catalogue, sites, diagnostics, add) {
+  const { configFile } = catalogue;
+  try {
+    const site = catalogue.sites[name];
+    const standalone = mirageOnlySite(site);
+    const cfg = standalone
+      ? (await import('./standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name)
+      : resolveConfig(catalogue, { site: name, env }, { checkSource: false });
+    if (standalone)
+      sites.push({
+        site: name,
+        runtime: cfg.runtime.kind,
+        solutionRoots: cfg.mirageConfig.solutionRoots,
+        sourceSelection: cfg.sourceSelection,
+      });
+    else checkPortalPath(cfg, name, sites, add);
     const configured = cfg.mirageConfig;
     const project = await configuredProject(name, configured, add);
     await checkSolutionRoots(name, project?.solutionRoots ?? configured.solutionRoots, add);
     checkProjectPortals(name, project, diagnostics);
     checkPackModules(name, [...configured.dataPacks, ...(project?.dataPacks ?? [])], add);
+    if (configured.selectedPluginRoot && !pathExists(configured.pluginAssemblyBuilds, 'isDirectory'))
+      add(
+        name,
+        'PLUGIN_BUILD_MISSING',
+        configured.pluginAssemblyBuilds,
+        'Select a checkout with the configured plug-in build folder.',
+      );
     const profileGroups = [
       configured.deploymentProfiles,
       ...(project?.portals.map((portal) => portal.deploymentProfiles) ?? []),
@@ -566,10 +601,19 @@ export async function inspectProjectPaths(directory, { config, processEnv = proc
     };
   }
   for (const name of Object.keys(catalogue.sites)) {
-    await inspectSitePaths(name, configFile, catalogue, processEnv, sites, diagnostics, add);
+    const site = catalogue.sites[name];
+    const profiled = hasSourceProfiles(site);
+    for (const env of reportEnvironments(site)) {
+      const before = diagnostics.length;
+      await inspectSitePaths(name, env, catalogue, sites, diagnostics, add);
+      if (profiled && env) for (const item of diagnostics.slice(before)) item.environment = env;
+    }
   }
   return { ok: sites.length > 0 && diagnostics.length === 0, sites, diagnostics };
 }
+
+// Only standalone Mirage reports have a runtime kind instead of portal counts.
+const hasRequiredPages = (item) => Boolean(item.runtime) || (item.counts?.pages ?? 0) > 0;
 
 /** Offline configured-project gate. Adoption/path inspection never imports registered packs.
  * Doctor may create its normal ignored state/cache probes, but launches no browser or portal request.
@@ -603,9 +647,10 @@ export async function readyProject(directory, { config, processEnv = process.env
       ok: report.ready,
       sites: report.reports.map((item) => ({
         site: item.site,
-        ready: item.ready && (item.counts?.pages ?? 0) > 0,
+        ...(item.sourceSelection && { environment: item.environment }),
+        ready: item.ready && hasRequiredPages(item),
         lenseReady: item.lenseReady ?? false,
-        sourcesReady: (item.sourcesReady ?? false) && (item.counts?.pages ?? 0) > 0,
+        sourcesReady: (item.sourcesReady ?? false) && hasRequiredPages(item),
         mirageReady: item.mirage?.ready ?? false,
         source: item.source,
         diagnostics: [

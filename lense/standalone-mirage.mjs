@@ -1,6 +1,14 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { browserSettings, readEnvSettings, resolveMirageConfig, loadCatalogue } from './config.mjs';
+import {
+  browserSettings,
+  readEnvSettings,
+  resolveMirageConfig,
+  loadCatalogue,
+  resolveSiteSources,
+  sourceEnvironment,
+} from './config.mjs';
+import { assertSourceProfileFlags } from '../mirage/tool-options.mjs';
 import { runtimeSettings } from '../mirage/lib/runtime-config.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from './startup-progress.mjs';
 import { guardShutdownSignals } from './signal-forwarding.mjs';
@@ -8,10 +16,12 @@ import { logBrowserProfile } from './commands/dev.mjs';
 
 const standaloneBase = Object.freeze({ sourceDir: null, envName: 'local', portals: 'selected', origin: null });
 
-export function standaloneMirageConfiguration(project, args = {}) {
+export function standaloneMirageConfiguration(project, args = {}, options = {}) {
+  assertSourceProfileFlags({ ...args, project: project ?? args.project });
   const configDir = project ? path.dirname(project.configFile) : process.cwd();
   const catalogueFile = args.config ?? path.join(configDir, 'paqvilo.config.yml');
-  const catalogue = args.config || existsSync(catalogueFile) ? loadCatalogue({ config: catalogueFile }) : null;
+  const catalogue =
+    args.config || existsSync(catalogueFile) ? loadCatalogue({ config: catalogueFile, repo: args.repo }) : null;
   const settings = catalogue?.settings.values ?? readEnvSettings(configDir).values;
   const selectedSite =
     args.site ?? settings.PAQVILO_SITE ?? catalogue?.root.defaultSite ?? Object.keys(catalogue?.sites ?? {})[0];
@@ -22,8 +32,21 @@ export function standaloneMirageConfiguration(project, args = {}) {
     throw new Error(`Unknown Mirage configuration '${selectedSite}'.`);
   // A catalogue site selected without a project is the runtime's site, whatever its own runtime kind: the runtime takes
   // the site's Mirage settings (Solution roots, data packs, port) and is recorded for that site.
-  if (!project && !args.project && (args.config || args.site) && catalogue?.sites[selectedSite])
-    return standaloneCatalogueConfiguration(catalogue, selectedSite, args);
+  if (
+    !project &&
+    !args.project &&
+    (args.config || args.site || args['source-profile']) &&
+    catalogue?.sites[selectedSite]
+  )
+    return standaloneCatalogueConfiguration(catalogue, selectedSite, args, options);
+  if (
+    !project &&
+    !args.project &&
+    options.resolveSources !== false &&
+    args['source-profile'] &&
+    args['source-profile'] !== 'default'
+  )
+    throw new Error('--source-profile requires a catalogue site.');
   return {
     configDir,
     configFile: null,
@@ -48,15 +71,31 @@ export function standaloneMirageConfiguration(project, args = {}) {
   };
 }
 
-export function standaloneCatalogueConfiguration(catalogue, name, args = {}) {
-  const site = catalogue.sites[name];
-  if (!site) throw new Error(`Unknown Mirage configuration '${name}'.`);
+export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { resolveSources = true } = {}) {
+  const selected = catalogue.sites[name];
+  if (!selected) throw new Error(`Unknown Mirage configuration '${name}'.`);
+  const env = sourceEnvironment(name, selected, catalogue.settings, { site: args.site, ...args });
+  const url = args.url ?? (!args.site && !args.env ? catalogue.settings.values.PAQVILO_URL : undefined);
+  if (
+    resolveSources &&
+    selected.sourceProfiles &&
+    !url &&
+    (env || args.env) &&
+    !Object.hasOwn(selected.environments ?? {}, env)
+  )
+    throw new Error(`Unknown environment "${env ?? args.env}" for site "${name}".`);
+  const envName = env ?? 'local';
+  const { site, sourceSelection } = resolveSources
+    ? resolveSiteSources(catalogue, name, envName, { ...args, url })
+    : { site: selected };
   const mirageConfig = resolveMirageConfig(site.mirage, {
     configDir: catalogue.configDir,
     sourceRoot: catalogue.sourceRoot,
   });
   return {
     ...standaloneBase,
+    ...(selected.sourceProfiles ? { site, envName } : {}),
+    ...(sourceSelection ? { sourceSelection } : {}),
     catalogueScope: { configFile: catalogue.configFile, siteName: name },
     configDir: catalogue.configDir,
     configFile: catalogue.configFile,

@@ -70,8 +70,20 @@ function runningRuntime(options, env = process.env) {
     (value) => typeof value === 'string' && SITE.test(value),
   );
   const command = [options.runtime.command, options.command, launched.command].find((value) => COMMANDS.has(value));
+  const selection = {};
+  for (const key of ['implicitSite', 'customOrigin'])
+    if ((options.runtime[key] ?? options[key] ?? launched[key]) === true) selection[key] = true;
+  for (const key of ['env', 'sourceProfile', 'explicitSourceProfile']) {
+    const value = options.runtime[key] ?? options[key] ?? launched[key];
+    if (typeof value === 'string' && SITE.test(value)) selection[key] = value;
+  }
+  for (const key of ['explicitRepo', 'explicitSource']) {
+    const value = options.runtime[key] ?? options[key] ?? launched[key];
+    if (typeof value === 'string' && path.isAbsolute(value)) selection[key] = value;
+  }
   return {
     ...options.runtime,
+    ...selection,
     site,
     command: command ?? defaultCommand(options),
   };
@@ -103,8 +115,24 @@ function commandHints(store) {
 }
 function restartCommand(prefix, runtime, store, value) {
   const { site } = commandArgs(runtime, store, value);
-  const siteArg = site ? ` ${site}` : '';
-  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}`;
+  if (runtime.customOrigin) return null;
+  const siteArg = site && !runtime.implicitSite ? ` ${site}` : '';
+  const target = value?.sites?.find(({ id }) => id === runtime.site);
+  if (runtime.env && runtime.env !== 'local' && !target?.environments?.[runtime.env]) return null;
+  const envArg = target?.environments?.[runtime.env] && SITE.test(runtime.env) ? ` --env ${runtime.env}` : '';
+  const profile = runtime.explicitSourceProfile;
+  const profileArg = profile && SITE.test(profile) ? ` --source-profile ${profile}` : '';
+  let paths = '';
+  for (const [option, file] of [
+    ['repo', runtime.explicitRepo],
+    ['source', runtime.explicitSource],
+  ]) {
+    if (!file) continue;
+    // Do not generate a partial command or copy shell metacharacters from a path into one.
+    if (!/^[\w./:\\ -]+$/.test(file)) return null;
+    paths += ` --${option} ${quote(file)}`;
+  }
+  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}${envArg}${profileArg}${paths}`;
 }
 // What the restart comparison covers, named in the banner.
 const RESTART_SCOPE = {
@@ -215,7 +243,7 @@ export async function createSetupHandler(options = {}) {
   // Restart drift compares what the preview loaded (store.runtimeIdentity), not the file revision.
   // An identity that cannot be computed makes the comparison unknown (null with a reason), never a silent false.
   const identity = () =>
-    store.runtimeIdentity(runtime?.site, runtime?.product).then(
+    store.runtimeIdentity(runtime?.site, runtime?.product, runtime).then(
       (value) => ({ value }),
       (error) => ({ error: error.message }),
     );

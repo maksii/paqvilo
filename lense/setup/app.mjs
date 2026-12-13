@@ -492,6 +492,7 @@ function savedNotice(runtime) {
   // A preview this page found running (started here or from a terminal) needs a restart to use the save.
   if (!runtime && quickSession()?.ready) return 'Saved. Restart the preview under Start & check to use it.';
   if (!runtime) return 'Saved. Your next preview will use these settings.';
+  if (!runtime.restartCommand) return 'Saved. Restart with your original command to keep its launch options.';
   if (runtime.restartRequired === true)
     return `Saved. Restart the preview to apply configuration changes: ${runtime.restartCommand}`;
   if (runtime.restartRequired === false) return 'Saved. The running preview already matches this configuration.';
@@ -2339,6 +2340,74 @@ function addWebsiteMarkup(unused) {
   const name = unused.length ? quickUi.slugName(unused[0].name ?? unused[0].value.split('/').pop()) : '';
   return `<details class="disclosure" data-section-key="add-target"${unused.length ? ' open' : ''}><summary>Add a project</summary><form class="form-grid" data-form="add">${quickUi.partsFieldset(esc, { website: true })}<div data-add-website>${available}${withPick(field('Website export folder', 'source', '', 'For a folder that is not listed above. Paths are relative to the export root.', 'text', { id: 'add-target-source' }), 'website', 'add-target-source')}</div><div class="inline-fields">${field('Project name', 'id', name, 'Start with a letter or number. Use letters, numbers, hyphens and underscores.', 'text', { id: 'add-target-name' })}</div><div class="toolbar"><button type="submit" class="button primary">Add project</button><span class="muted">Each project has its own local port. Run it under Start &amp; check.</span></div></form></details>`;
 }
+// Optional next-launch choices. No editable paths or branch names: the catalogue supplies the profiles.
+function profileWorktree(selection) {
+  if (!selection) return '';
+  const state = selection.dirty ? 'uncommitted changes' : 'clean';
+  return ` · branch <code>${esc(selection.branch)}</code> · ${esc(selection.commit.slice(0, 12))} · ${state}`;
+}
+
+function profileFolders(row) {
+  if (row.error)
+    return `<p role="alert">${esc(row.error)} Choose another source profile or fix its worktree, then refresh.</p>`;
+  const lines = [];
+  const path = (label, file, selection) => {
+    lines.push(
+      `<li><div><strong>${esc(label)}</strong>${profileWorktree(selection)}<div class="code-text source-path">${esc(file)}</div></div></li>`,
+    );
+  };
+  if (row.sourceDir) path('Website', row.sourceDir, row.sourceSelection?.portal);
+  for (const [index, root] of row.solutions.entries())
+    path(`Solution ${index + 1}`, root, row.sourceSelection?.solutions);
+  for (const build of row.builds ?? [])
+    path(`Local plug-in · ${build.name} ${build.version}`, build.file, row.sourceSelection?.plugins);
+  return lines.length ? `<ul class="quick-list">${lines.join('')}</ul>` : '';
+}
+
+const profileLabel = (name) => (name === 'default' ? 'Configured folders' : name);
+
+function profileForm(site, row) {
+  const target = row.environment ?? site.id;
+  const options = [
+    ['', `Use inherited setting (${profileLabel(row.inherited)})`],
+    ['default', 'Configured folders without a profile'],
+    ...site.sourceChoices.names.map((name) => [name, name]),
+  ];
+  if (row.override && !options.some(([name]) => name === row.override))
+    options.push([row.override, `${row.override} (unavailable)`]);
+  const caution = site.environments[row.environment]?.caution ? ' · REAL DATA' : '';
+  return `<section class="panel source-choice"><div class="panel-heading"><h4>${esc(target)}${caution}</h4>
+  <span>Next launch · <strong>${esc(profileLabel(row.current))}</strong>${row.active ? ' · Start &amp; check' : ''}</span></div>
+  ${profileFolders(row)}
+  <form class="form-grid" data-form="source-profile" data-site="${esc(site.id)}" data-key="${esc(row.environment ?? '')}">
+    <div class="inline-fields">${choice(`Personal source profile for ${target}`, 'profile', options, row.override)}
+    <div class="toolbar"><button type="submit" class="button primary">Save personal choice</button></div>
+    </div></form></section>`;
+}
+
+function sourcePicker(site, runtime, sessions = []) {
+  if (!site.sourceChoices) return '';
+  const running = runtime?.site === site.id ? runtime : sessions.find((item) => item.site === site.id);
+  const atLaunch = running?.sourceProfile
+    ? `<p>Running preview · ${esc(running.env || site.id)} · ${esc(profileLabel(running.sourceProfile))}</p>`
+    : '';
+  const reminder = [
+    ['--source-profile', running?.explicitSourceProfile],
+    ['--repo', running?.explicitRepo],
+    ['--source', running?.explicitSource],
+  ]
+    .filter(([, path]) => path)
+    .map(([flag, path]) => `<code>${flag} ${esc(path)}</code>`)
+    .join(' ');
+  return `<details class="disclosure" data-section-key="sources-${esc(site.id)}" open><summary>Source profiles</summary>
+    <p>Saved on this computer for the next launch. Restart a running preview to apply changes. Git branches and files stay in place.</p>
+    ${atLaunch}
+    <p class="muted small">Start &amp; check selects <code>--site ${esc(site.id)}</code>. Without <code>--site</code>, terminal launches can also use PAQVILO_ENV and PAQVILO_SOURCE.</p>
+    ${reminder ? `<p>The running command uses ${reminder}. Command options take priority over saved choices. Omit them on restart to use only your settings.</p>` : ''}
+    ${site.sourceChoices.rows.map((row) => profileForm(site, row)).join('')}
+  </details>`;
+}
+
 function portalsBody() {
   let sites;
   if (state.kind === 'project') {
@@ -2349,6 +2418,7 @@ function portalsBody() {
     .map(
       (site) =>
         `<section class="panel target-card" id="portal-${esc(site.id)}"><div class="panel-heading"><h3>${esc(site.id)}</h3>${kit.badge(partsName(site.id), 'neutral')}</div>` +
+        sourcePicker(site, state.runtime, preview?.sessions) +
         `${(!site.runtime?.kind || site.runtime.kind === 'power-pages') && site.sourceStatus ? source(site) : ''}` +
         `${solutionSummary(site)}` +
         `<details class="disclosure" data-section-key="files-${esc(site.id)}"${sites.length === 1 ? ' open' : ''}><summary>Folders and files of ${esc(site.id)}</summary>${siteEditor(site)}</details></section>`,
@@ -3495,6 +3565,13 @@ function nothingChanged(form, reason) {
   notice(`Nothing to save: ${reason}.`);
 }
 const SUBMIT = {
+  async 'source-profile'({ form, id, site, value, save }) {
+    const environment = form.dataset.key || null;
+    const profile = value('profile');
+    const row = site.sourceChoices.rows.find((item) => item.environment === environment);
+    if (row.override === profile) return nothingChanged(form, 'that personal source choice is already saved');
+    await save({ layer: 'personal', sourceChoice: { site: id, environment, profile } });
+  },
   async 'quick-create'({ data, value, save }) {
     const name = value('name');
     if (!identifier(name)) throw new Error('Use a project name made of letters, numbers, underscores or hyphens.');
@@ -3838,7 +3915,7 @@ function environmentFromRow(row, site, name) {
   const origin = environmentOrigin(row.querySelector('[name=env-url]'), name),
     optional = (selector) => row.querySelector(selector)?.value.trim() || undefined;
   return {
-    ...site.environments[name],
+    ...site.environments[row.querySelector('[name=env-id]').defaultValue],
     url: origin.origin,
     caution: row.querySelector('[name=env-caution]').checked,
     baseline: optional('[name=env-baseline]'),
@@ -3861,7 +3938,7 @@ function writeEnvironments(prefix, environments, edits, set) {
   for (const [name, setting] of Object.entries(environments)) {
     set([...prefix, 'environments', name, 'url'], setting.url);
     set([...prefix, 'environments', name, 'caution'], setting.caution);
-    for (const key of ['baseline', 'startPath', 'scope'])
+    for (const key of ['baseline', 'startPath', 'scope', 'sourceProfile'])
       setting[key] === undefined
         ? edits.push({ op: 'delete', path: [...prefix, 'environments', name, key] })
         : set([...prefix, 'environments', name, key], setting[key]);

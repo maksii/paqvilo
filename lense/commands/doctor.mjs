@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { loadCatalogue, loadConfig, mirageOnlySite, TOOL_ROOT } from '../config.mjs';
+import { loadCatalogue, resolveConfig, mirageOnlySite, TOOL_ROOT } from '../config.mjs';
 import { OverlaySession } from '../session.mjs';
 import { mirageReadiness, observedText } from './mirage.mjs';
 import { duplicateYamlDiagnostics } from '../yaml-diagnostics.mjs';
@@ -12,6 +12,8 @@ import { jsonErrorLocation } from '../../mirage/lib/json-diagnostics.mjs';
 import { validateAnalysisPolicy } from '../analysis/index.mjs';
 import { analysisBudget, analyzeConfigured, printAnalysis, analysisFailure, withLabelRoots } from './analyze.mjs';
 import { parseAnalysisLimitOptions } from '../analysis/limits.mjs';
+import { reportEnvironments, sourceSelectionText } from '../source-reports.mjs';
+import { printable } from '../mirage-identity.mjs';
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
@@ -133,12 +135,15 @@ function addDuplicatePortWarnings(reports) {
   const sitesByPort = new Map();
   for (const item of reports) {
     const port = item.mirage?.port?.port;
-    if (port) sitesByPort.set(port, [...(sitesByPort.get(port) ?? []), item.site]);
+    if (!port) continue;
+    if (!sitesByPort.has(port)) sitesByPort.set(port, new Set());
+    sitesByPort.get(port).add(item.site);
   }
   for (const item of reports) {
     const port = item.mirage?.port?.port;
-    const others = (sitesByPort.get(port) ?? []).filter((site) => site !== item.site);
-    if (port && others.length)
+    if (!port) continue;
+    const others = [...sitesByPort.get(port)].filter((site) => site !== item.site);
+    if (others.length)
       item.mirage.warnings.push(
         `Mirage port ${port} is also configured for ${others.join(', ')}; mirage dev with portals=all needs a distinct port per site (sites.<id>.mirage.port, or 0 for any free port).`,
       );
@@ -161,20 +166,11 @@ function assembleDoctorReport(args, reports, catalogue) {
   return { report, catalogue };
 }
 
-function doctorSiteConfigArgs(args, catalogue, site) {
-  return {
-    ...args,
-    site,
-    ...(args.all
-      ? { env: catalogue.sites[site].defaultEnv ?? Object.keys(catalogue.sites[site].environments)[0] }
-      : {}),
-  };
-}
-
 function standaloneSiteReport(name, cfg, mirage, args) {
   return {
     site: name,
     environment: null,
+    ...(cfg.sourceSelection && { sourceSelection: cfg.sourceSelection }),
     runtime: cfg.runtime.kind,
     errors: [],
     warnings: [],
@@ -209,6 +205,7 @@ export function inspectCheckout(cfg, { started = performance.now(), session = ne
     site: cfg.siteName,
     environment: cfg.envName,
     source: cfg.sourceDir,
+    ...(cfg.sourceSelection && { sourceSelection: cfg.sourceSelection }),
     format: session.model.format,
     scope: cfg.site.scope,
     baseline: {
@@ -231,7 +228,7 @@ export function inspectCheckout(cfg, { started = performance.now(), session = ne
 }
 
 async function standaloneDoctorReport(catalogue, name, args, dependencies, failOn) {
-  const cfg = (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name, {});
+  const cfg = (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name, args);
   const mirage = await mirageReadiness(cfg, { dependencies });
   const report = standaloneSiteReport(name, cfg, mirage, args);
   addProjectAnalysis(report, cfg, failOn, analysisBudget(args, { name, analysis: catalogue.sites[name]?.analysis }));
@@ -271,17 +268,19 @@ function addProjectAnalysis(report, cfg, failOn, budget) {
   }
 }
 
-async function doctorSiteReport(catalogue, site, args, processEnv, dependencies, failOn) {
+async function doctorSiteReport(catalogue, site, args, dependencies, failOn) {
+  const name =
+    site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0];
   try {
-    const name = site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite;
     // Standalone runtimes have no portal export; only their Mirage checks apply.
     if (mirageOnlySite(catalogue.sites[name]))
       return await standaloneDoctorReport(catalogue, name, args, dependencies, failOn);
-    const cfg = await loadConfig(doctorSiteConfigArgs(args, catalogue, site), processEnv);
+    const cfg = resolveConfig(catalogue, { ...args, site });
     return await portalDoctorReport(cfg, args, dependencies, failOn);
   } catch (err) {
     return {
-      site: site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
+      site: name,
+      environment: args.env,
       ready: false,
       errors: [{ code: err.code ?? 'check_failed', message: err.message }],
       warnings: [],
@@ -304,8 +303,11 @@ export async function collectDoctor(args, { processEnv = process.env } = {}) {
   // Opt in to gating on Mirage while preserving the Lense-only default verdict.
   const { dependencyReadiness } = await import('../../scripts/ensure-dependencies.mjs');
   const dependencies = dependencyReadiness(TOOL_ROOT);
-  for (const site of names)
-    reports.push(await doctorSiteReport(catalogue, site, args, processEnv, dependencies, failOn));
+  for (const site of names) {
+    const environments = args.all ? reportEnvironments(catalogue.sites[site]) : [args.env];
+    for (const env of environments)
+      reports.push(await doctorSiteReport(catalogue, site, { ...args, env }, dependencies, failOn));
+  }
   addDuplicatePortWarnings(reports);
   return assembleDoctorReport(args, reports, catalogue);
 }
@@ -354,8 +356,17 @@ function printMirageStatus(mirage) {
 function printMirageDetails(mirage, catalogue) {
   printDeploymentProfiles(mirage, catalogue);
   printMirageStatus(mirage);
-  for (const error of mirage.errors) console.log(`  MIRAGE ERROR: ${error}`);
+  for (const error of mirage.errors) console.log(`  MIRAGE ERROR: ${printable(error)}`);
   for (const warning of mirage.warnings) console.log(`  MIRAGE WARNING: ${warning}`);
+}
+
+function printDoctorSelection(item) {
+  if (!item.sourceSelection) return;
+  console.log(`  ${sourceSelectionText(item.sourceSelection)}`);
+  if (item.source) console.log(`  portal source: ${printable(item.source)}`);
+  for (const root of item.mirage?.solutionRoots.roots ?? []) console.log(`  Solution: ${printable(root.path)}`);
+  for (const build of item.mirage?.pluginBuilds ?? [])
+    console.log(printable(`  plug-in: ${build.name} ${build.version} ${build.file} (SHA-256 ${build.sha256})`));
 }
 
 function printDoctorItem(item, args, catalogue) {
@@ -370,11 +381,12 @@ function printDoctorItem(item, args, catalogue) {
     ? ` · Lense ${lenseState} · Sources ${sourcesState} · Mirage ${mirageState}${mirageGate}`
     : '';
   console.log(`\n${item.ready ? 'READY' : 'ERROR'}  ${item.site}${environmentLabel}${mirageSummary}`);
+  printDoctorSelection(item);
   if (item.counts)
     console.log(
       `  ${item.format}: ${plural(item.counts.pages, 'page')}, ${item.counts.mappedWebFiles}/${plural(item.counts.webFiles, 'mapped web file')}, ${plural(item.counts.inlineSources, 'inline source')} (${item.elapsedMs} ms)`,
     );
-  for (const error of item.errors) console.log(`  ERROR: ${error.message ?? error}`);
+  for (const error of item.errors) console.log(`  ERROR: ${printable(error.message ?? error)}`);
   for (const warning of item.warnings) console.log(`  WARNING: ${warning}`);
   for (const change of item.needsDeploy ?? []) console.log(`  NEEDS DEPLOY: ${change.rel}: ${change.reason}`);
   if (item.analysis) printAnalysis(item.analysis, item.labelRoots);

@@ -299,6 +299,7 @@ function profileDefaultLocation({ setup, project }) {
       diagnostic: (entry) => sourceDiagnostic(entry),
       uninstalled,
       pluginAssemblyBuilds: options.pluginAssemblyBuilds,
+      selectedPluginRoot: options.selectedPluginRoot,
     });
   let sources = await readSources();
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
@@ -1394,6 +1395,9 @@ function profileDefaultLocation({ setup, project }) {
       // This runtime's instance and its identity document (GET /.well-known/paqvilo).
       instance: runtimeIdentity.instance(),
       identity: () => identityDocument('apps'),
+      ...(options.selectedPluginRoot
+        ? { selectedPluginBuilds: () => structuredClone(sources.metadata.plugins.selectedBuilds) }
+        : {}),
       adminUrl: `${adminOrigin}/_sim/`,
       setupUrl: `${adminOrigin}/_setup/`,
       adminOrigin,

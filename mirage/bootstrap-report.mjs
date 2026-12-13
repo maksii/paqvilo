@@ -9,7 +9,7 @@ import { assertReportOutput } from './lib/report-output.mjs';
  * It reads local sources only and writes nothing except an optional parse cache
  * under .paqvilo and an optional --output file.
  *
- *   node mirage/bootstrap-report.mjs --site SITE [--env ENV] [--json] [--output FILE]
+ *   node mirage/bootstrap-report.mjs --site SITE [--env ENV] [--source-profile NAME] [--json] [--output FILE]
  *   node mirage/bootstrap-report.mjs --source PATH [--solution-root PATH ...]
  *   node mirage/bootstrap-report.mjs --project mirage.project.yml [--portal ID]
  *   Options: --deployment-profile NAME, --data-model standard|enhanced, --no-cache, --all-fields, --lcid N
@@ -17,7 +17,7 @@ import { assertReportOutput } from './lib/report-output.mjs';
 import fs from 'node:fs/promises';
 import { platformSettingEntries } from './lib/platform-settings.mjs';
 import path from 'node:path';
-import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { assertSourceProfileFlags, assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { mirageToolHelp } from './tool-registry.mjs';
 import { importPortal, portalField as field } from './lib/importer.mjs';
 import { initialState } from './lib/bootstrap.mjs';
@@ -28,6 +28,7 @@ import { importSolutionMetadata } from './lib/solution-metadata.mjs';
 import { importSolutionData, applySolutionData } from './lib/solution-data.mjs';
 import { buildPermissionModel, portalWebRoles } from './lib/permissions.mjs';
 import { resolveSolutionRoots } from './lib/solution-roots.mjs';
+import { catalogueStateFile } from './lib/source-state.mjs';
 import { loadProjectConfig, projectOrigin, observedConfig } from './lib/project-config.mjs';
 import {
   resolveDeploymentProfiles,
@@ -239,6 +240,7 @@ function reportWebApiSettings(portal, state) {
 }
 
 export async function resolveReportInputs(args) {
+  assertSourceProfileFlags(args);
   if (args.project) {
     const project = await loadProjectConfig(args.project);
     const portal = project.portals.find((item) => item.id === (args.portal ?? project.defaultPortal));
@@ -267,45 +269,30 @@ export async function resolveReportInputs(args) {
       ),
     };
   }
-  let sourceDir = args.source,
-    origin = null,
-    configFile = args.config,
-    label = args.source ? path.basename(args.source) : null,
-    siteMirage = null,
-    stateDir = path.join(process.cwd(), '.paqvilo'),
-    siteName = args.site ?? 'default';
-  if (!sourceDir) {
-    const { loadConfig } = await import('../lense/config.mjs');
-    const cfg = await loadConfig({
-      site: args.site,
-      env: args.env,
-      ...(args.repo ? { repo: args.repo } : {}),
-      ...(args.config ? { config: args.config } : {}),
-    });
-    sourceDir = cfg.sourceDir;
-    origin = cfg.origin ?? null;
-    label = `${args.site ?? 'default'}/${args.env ?? 'default'}`;
-    siteMirage = cfg.mirageConfig ?? null;
-    stateDir = cfg.stateDir;
-    siteName = cfg.siteName;
-    configFile = cfg.configFile;
-  } else if (args.site) {
+  if (args.source && !args.site && args['source-profile'] && args['source-profile'] !== 'default')
+    throw new Error('Include --site when using --source-profile with --source.');
+  let cfg;
+  if (!args.source || args.site) {
     // --source with a catalogued --site: the site's mirage settings still apply; --source replaces only its source.
     const { loadConfig } = await import('../lense/config.mjs');
-    const cfg = await loadConfig({
+    cfg = await loadConfig({
       site: args.site,
       env: args.env,
+      'source-profile': args['source-profile'],
+      'solution-root': args['solution-root'],
       source: args.source,
       ...(args.repo ? { repo: args.repo } : {}),
       ...(args.config ? { config: args.config } : {}),
     });
-    siteMirage = cfg.mirageConfig ?? null;
-    stateDir = cfg.stateDir;
-    siteName = cfg.siteName;
-    configFile = cfg.configFile;
   }
+  const sourceDir = args.source || cfg.sourceDir;
+  const siteMirage = cfg?.mirageConfig;
   // The same cache as `cli.mjs serve` for this site (next to its state; "default" without --site).
-  const cacheFile = path.join(stateDir, 'simulator', siteName, 'cache', 'solution-sources.json');
+  const stateRoot = path.join(cfg?.stateDir ?? path.join(process.cwd(), '.paqvilo'), 'simulator');
+  const cacheFor = (roots) => {
+    const file = catalogueStateFile(stateRoot, cfg ?? { siteName: 'default' }, roots);
+    return path.join(path.dirname(file), 'cache', 'solution-sources.json');
+  };
   // The same resolution as `cli.mjs serve`: --solution-root, else the catalogue site's
   // mirage solutionRoots, else discovery; derived order unless explicitly requested.
   const resolved = await resolveSolutionRoots({
@@ -313,11 +300,12 @@ export async function resolveReportInputs(args) {
     explicitRoots: args['solution-root'],
     explicitOrder: args['solution-order'],
     catalogue: siteMirage,
-    cacheFile: args['no-cache'] ? undefined : cacheFile,
+    cacheFile: args['no-cache'] || cfg?.sourceSelection ? undefined : cacheFor(),
   });
   return {
-    label,
-    configFile,
+    label: args.source ? path.basename(args.source) : `${args.site ?? 'default'}/${args.env ?? 'default'}`,
+    configFile: cfg?.configFile ?? args.config,
+    ...(cfg?.sourceSelection ? { sourceSelection: cfg.sourceSelection } : {}),
     sourceDir,
     solutionRoots: resolved.roots,
     order: resolved.order,
@@ -325,15 +313,16 @@ export async function resolveReportInputs(args) {
     observed: siteMirage?.observed ?? null,
     platform: siteMirage?.platform,
     pluginAssemblyBuilds: siteMirage?.pluginAssemblyBuilds ?? null,
+    ...(siteMirage?.selectedPluginRoot ? { selectedPluginRoot: siteMirage.selectedPluginRoot } : {}),
     discovered: resolved.source === 'discovered',
     deploymentProfile: args['deployment-profile'],
     deploymentProfiles: siteMirage?.deploymentProfiles,
     // The data model of a YAML source: --data-model, else the catalogue site's (lib/importer.mjs).
     dataModel: args['data-model'] ?? siteMirage?.dataModel ?? undefined,
-    origin,
+    origin: args.source ? null : (cfg.origin ?? null),
     environmentVariables: {},
     lcid: Number(args.lcid ?? 1033),
-    cacheFile,
+    cacheFile: cacheFor(resolved.roots),
   };
 }
 
@@ -379,6 +368,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     sideHashes,
     lcid: inputs.lcid,
     pluginAssemblyBuilds: inputs.pluginAssemblyBuilds ?? null,
+    selectedPluginRoot: inputs.selectedPluginRoot,
   });
   const data = await importSolutionData(inputs.solutionRoots, { scan, schema, sideHashes, lcid: inputs.lcid });
   await cache.save();
@@ -464,6 +454,8 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
       profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
       origin: inputs.origin ?? null,
       solutionRoots: inputs.solutionRoots,
+      ...(inputs.sourceSelection ? { sourceSelection: inputs.sourceSelection } : {}),
+      ...(metadata.plugins.selectedBuilds ? { pluginBuilds: metadata.plugins.selectedBuilds } : {}),
       rootOrder: inputs.order ?? 'derived',
       rootSource: inputs.rootSource ?? (inputs.discovered ? 'discovered' : 'project'),
       layers: schema.layers,
@@ -549,6 +541,8 @@ export function formatReport(report) {
       .map(([k, v]) => `${k} ${v}`)
       .join(', ');
   add(`Bootstrap report: ${report.inputs.label} (${report.inputs.format}) ${report.inputs.sourceDir}`);
+  for (const build of report.inputs.pluginBuilds ?? [])
+    add(`Local plug-in build ${build.name} ${build.version} from ${build.file} (SHA-256 ${build.sha256})`);
   add(
     `Solution layers (${report.inputs.layers.length}, ${report.inputs.rootOrder}): `,
     report.inputs.layers.map((l) => l.solution).join(' > ') || 'none',
@@ -620,7 +614,7 @@ if (isMain) {
     const inputs = await resolveReportInputs(args);
     if (args.output)
       await assertReportOutput(args.output, {
-        sourceRoots: [inputs.sourceDir, ...inputs.solutionRoots],
+        sourceRoots: [inputs.sourceDir, ...inputs.solutionRoots, inputs.selectedPluginRoot],
         inputFiles: [inputs.configFile, args.config, args.project],
       });
     const report = await bootstrapReport(inputs, { noCache: args['no-cache'], allFields: args['all-fields'] });

@@ -54,6 +54,7 @@ Which site and environment (default: .env, then paqvilo.config.yml)
   --source <dir>    use this extract folder instead of the configured one; with analyze --config,
                     it overrides the selected site's portal source; analyze without --config reads it as a standalone folder
   --repo <dir>      portal checkout/worktree root for all shared relative site sources
+  --source-profile <name> select existing component worktrees for this launch; use "default" for original paths
   --config <file>   another catalogue file
   --portals <selected|all> dev/list: one origin or the catalogue; mirage init/start/dev/stop:
                     one Mirage or one per catalogue site (default from config)
@@ -318,6 +319,10 @@ try {
       throw new Error('--path must be an origin-relative path');
   }
 
+  if (values.project && values['source-profile'] && values['source-profile'] !== 'default')
+    throw new Error(
+      'Choose --project for project-file paths or --source-profile for a catalogue site. They cannot be combined.',
+    );
   if (values.pick && values.json)
     throw new Error('--pick cannot be combined with --json; provide --site and --env explicitly');
   if (values.path !== undefined && values['verify-path'] !== undefined)
@@ -351,13 +356,15 @@ try {
   }
   let cfg = null;
   const pick = async (selection) => {
-    const { pickSiteAndEnv } = await import('./prompt.mjs');
+    const { pickSiteAndEnv, pickSourceProfile } = await import('./prompt.mjs');
     const catalogue = (await configuration()).loadCatalogue(selection);
     const current = {
       site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
       env: catalogue.settings.values.PAQVILO_ENV,
     };
-    Object.assign(selection, await pickSiteAndEnv(catalogue, { site: selection.site, env: selection.env }, current));
+    const target = await pickSiteAndEnv(catalogue, selection, current, { allowStandalone: command === 'mirage' });
+    Object.assign(selection, target);
+    await pickSourceProfile(catalogue, selection);
   };
   // A Mirage command resolves a standalone runtime's configuration or the catalogue site's (commands/mirage.mjs).
   if (command === 'mirage')
@@ -366,7 +373,10 @@ try {
     ).mirageCommandConfiguration(values, positionals[1] ?? 'status', { pick });
   else if (needsSite) {
     if (values.pick) await pick(values);
-    cfg = await (await configuration()).loadConfig(values, process.env, { checkSource: true });
+    if (command === 'dev') {
+      values.devSelection = await (await configuration()).loadDevTargets(values);
+      cfg = values.devSelection.initial;
+    } else cfg = await (await configuration()).loadConfig(values, process.env, { checkSource: true });
   }
   const { default: run } = await load();
   phase = 'execution';

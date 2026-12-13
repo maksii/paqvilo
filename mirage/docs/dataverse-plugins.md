@@ -110,6 +110,17 @@ the registration replaces the exported bytes for type checks, preflight and `clr
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used; a missing build is not
 reported. Builds are read at source import: restart or reload after rebuilding.
 
+Selecting `plugins` in a [source profile](../../docs/configuration.md) makes the local build mandatory. Mirage uses the
+same trusted `pluginAssemblyBuilds` location in the chosen worktree. Supply a compatible DLL for **each** assembly
+registered by the selected Solution layers. Mirage checks the identity and looks for each registered type as a plug-in
+or workflow activity in the DLL metadata. It cannot verify a base class defined only in another assembly. An absent,
+incompatible or out-of-worktree build stops startup. A failed reload keeps the last accepted build.
+
+The bootstrap report lists the imported files, versions and SHA-256 hashes. Rebuild separately and restart or reload
+to pick up new bytes. A branch change applies on the next launch. Paqvilo does not compile C# or replace code on a
+live server. The `observed.pluginSources` mapping only opens source files for debugging. Runtime mode still determines
+whether a step executes.
+
 **Message catalogue.** Standard SDK messages keep their native `sdkmessageid`, availability, private, auto-transaction
 and workflow flags and `none` filter: the request messages of the official SDK assemblies plus the data, bulk, retention
 and archive messages. Platform messages whose native id is not recorded (AddMembers, RemoveMembers, Route, Handle, Send,

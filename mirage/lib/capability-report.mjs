@@ -390,6 +390,7 @@ async function composePreflight({
   connectorScripts,
   uploadedAssemblies,
   pluginAssemblyBuilds = null,
+  selectedPluginRoot = null,
   pluginSandboxAssemblies = null,
   projectRoot = process.cwd(),
   scenario = null,
@@ -422,6 +423,7 @@ async function composePreflight({
     lcid,
     projectRoot,
     pluginAssemblyBuilds,
+    selectedPluginRoot,
   });
   let portal = null;
   if (sourceDir) {

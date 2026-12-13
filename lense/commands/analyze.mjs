@@ -149,7 +149,7 @@ async function analyzeSiteReport(catalogue, site, args, failOn) {
   const name = site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite;
   try {
     const cfg = mirageOnlySite(catalogue.sites[name])
-      ? standaloneCatalogueConfiguration(catalogue, name, {})
+      ? standaloneCatalogueConfiguration(catalogue, name, args)
       : await loadConfig(analysisSiteArgs(catalogue, site, args));
     if (args.project) cfg.mirageConfig.project = path.resolve(args.project);
     const siteName = cfg.siteName ?? name;
@@ -233,6 +233,7 @@ async function catalogueAnalysisReports(args, failOn) {
 // The standalone path (--source or --project without a catalogue selector) never reads --env or --repo, so each would
 // be silently ignored: the combination is refused before any work, naming the standalone selector in use.
 const STANDALONE_SELECTOR_REFUSALS = [
+  ['source-profile', (mode) => `--source-profile selects catalogue sources and cannot be combined with ${mode} alone.`],
   ['env', (mode) => `--env selects a catalogue environment and cannot be combined with ${mode}.`],
   ['repo', (mode) => `--repo selects catalogue sources and cannot be combined with ${mode}.`],
 ];

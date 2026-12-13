@@ -1,4 +1,6 @@
 // `paqvilo map`: the full mapping between online resources and local sources.
+import { sourceSelectionText } from '../source-reports.mjs';
+import { sourceBinding } from '../../mirage/lib/source-state.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { OverlaySession } from '../session.mjs';
@@ -30,6 +32,7 @@ export function buildMapping(session) {
     environment: cfg.envName,
     origin: cfg.origin,
     source: cfg.sourceDir,
+    ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection } : {}),
     scope: cfg.site.scope,
     routes: cfg.site.routes,
     webFiles: model.webFiles.map((w) => ({
@@ -64,6 +67,7 @@ export function toMarkdown(m) {
     '',
     `- online: ${markdownText(m.origin)}`,
     `- local: ${markdownText(m.source)}`,
+    ...(m.sourceSelection ? [`- ${markdownText(sourceSelectionText(m.sourceSelection, 'at launch'))}`] : []),
     `- scope: ${markdownText(m.scope)}`,
     '',
     `## Web files (${m.webFiles.length})`,
@@ -180,6 +184,7 @@ function printMappingSummary(mapping, base, writesFiles, exitCode) {
 function printMapping(cfg, mapping, base, writesFiles, exitCode) {
   const width = Math.min(60, Math.max(...mapping.webFiles.map((w) => (w.url ?? '').length)));
   console.log(`${cfg.siteName} @ ${cfg.envName}  ${cfg.origin}\n`);
+  if (cfg.sourceSelection) console.log(sourceSelectionText(cfg.sourceSelection, 'at launch'));
   console.log(`WEB FILES  online URL -> local file (under ${cfg.sourceDir})`);
   printWebFiles(mapping, width);
   printMappingSummary(mapping, base, writesFiles, exitCode);
@@ -201,7 +206,8 @@ export default async function map(cfg, args) {
   const session = await OverlaySession.create(cfg);
   const mapping = buildMapping(session);
   if (args.check) await checkMapping(cfg, mapping);
-  const base = path.join(cfg.stateDir, `mapping-${cfg.siteName}-${cfg.envName}`);
+  const binding = sourceBinding(cfg);
+  const base = path.join(cfg.stateDir, `mapping-${cfg.siteName}-${cfg.envName}${binding ? '.' + binding : ''}`);
   const writesFiles = args['no-write'] ? [] : [`${base}.json`, `${base}.md`];
   if (writesFiles.length) {
     fs.mkdirSync(cfg.stateDir, { recursive: true });

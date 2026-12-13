@@ -749,6 +749,25 @@ code {
 .target-card .panel-heading {
   margin-bottom: 10px;
 }
+.source-choice {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.source-choice h4,
+.source-choice .form-grid {
+  margin: 0;
+}
+.source-choice .panel-heading {
+  flex-wrap: wrap;
+}
+.source-choice .inline-fields {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+@media (max-width: 720px) {
+  .source-choice .form-grid .inline-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 /* Forms: up to four fields per row with aligned labels; guidance sits in the label's (i). */
 .stage .form-grid {

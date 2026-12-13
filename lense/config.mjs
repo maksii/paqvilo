@@ -19,6 +19,8 @@ import { resolveLocalOverrides } from '../mirage/lib/local-overrides.mjs';
 import { detectFormat, portalSourceDir, unsupportedSourceLayout } from './portal-model.mjs';
 import { validateDebuggerMode } from './browser-profile.mjs';
 import { paqviloCommand } from './command-hint.mjs';
+import { selectProfile, sourceProfileName } from './source-profiles.mjs';
+export { sourceProfileName } from './source-profiles.mjs';
 import {
   validateCatalogue,
   normalizeCatalogue,
@@ -465,6 +467,7 @@ export function resolveMirageConfig(
   // Every key resolves through its row in mirage/lib/config-keys.mjs; compat and head become localOverrides.
   return {
     ...resolveCatalogueSettings(value, { configDir, sourceRoot, sourceDir }),
+    ...(value.selectedPluginRoot ? { selectedPluginRoot: value.selectedPluginRoot } : {}),
     ...(value.compat !== undefined || value.head !== undefined
       ? { localOverrides: resolveLocalOverrides(value, configDir) }
       : {}),
@@ -476,8 +479,25 @@ export function resolveMirageConfig(
  * @param {{config?: string, site?: string, env?: string, url?: string, source?: string, scope?: string,
  *          baseline?: string, path?: string, headless?: boolean, 'debug-port'?: string}} opts command line options
  */
-export async function loadConfig(opts = {}, processEnv = process.env, { checkSource = true } = {}) {
-  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource });
+export async function loadConfig(
+  opts = {},
+  processEnv = process.env,
+  { checkSource = true, resolveSources = true } = {},
+) {
+  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource, resolveSources });
+}
+
+/** Resolve only the selected site. Missing worktrees elsewhere must not block startup. */
+export function resolveSiteSources(catalogue, siteName, envName, opts = {}) {
+  const site = catalogue.sites[siteName];
+  const settings = catalogue.settings.values;
+  const personal = settings[`PAQVILO_${envSegment(siteName)}_SOURCE`] ?? (!opts.site && settings.PAQVILO_SOURCE);
+  try {
+    const name = sourceProfileName(site, envName, opts);
+    return selectProfile(catalogue, site, name, opts, personal);
+  } catch (error) {
+    throw configurationError(`Site "${siteName}"${envName ? ' @ ' + envName : ''}: ${error.message}`);
+  }
 }
 
 function selectedConfigSite(catalogue, opts, initial) {
@@ -542,6 +562,12 @@ function chooseConfigEnvironment(siteName, site, opts, settings, configFile, roo
   return { envNames, url, envName, envFrom, notes };
 }
 
+/** The environment a catalogue view would open for a site without an explicit choice. */
+export function sourceEnvironment(siteName, site, settings, opts = {}) {
+  if (!Object.keys(site.environments ?? {}).length) return null;
+  return chooseConfigEnvironment(siteName, site, { site: siteName, ...opts }, settings, '', {}).envName;
+}
+
 function selectedConfigEnvironment(siteName, site, opts, settings, configFile, root, initial) {
   const { envNames, url, envName, envFrom, notes } = chooseConfigEnvironment(
     siteName,
@@ -562,7 +588,7 @@ function selectedConfigEnvironment(siteName, site, opts, settings, configFile, r
       ),
       { code: initial && opts.env !== undefined ? 'invalid_argument' : 'configuration_error' },
     );
-  return { envName, env, envFrom, notes };
+  return { envName, env, envFrom, notes, url };
 }
 
 function selectedConfigSource(siteName, site, opts, settings, configDir, { validSources, checkSource, notes }) {
@@ -624,20 +650,28 @@ function resolvedConfigSite(site, opts, settings, env, initial) {
   return resolvedSite;
 }
 
-function resolveConfig(catalogue, opts, { initial = true, validSources = new Set(), checkSource = true } = {}) {
+export function resolveConfig(
+  catalogue,
+  opts,
+  { initial = true, validSources = new Set(), checkSource = true, resolveSources = true, devTargets = false } = {},
+) {
   const { configFile, configDir, root, settings } = catalogue;
   const s = settings.values;
-  const { portals, siteName, site, siteFrom } = selectedConfigSite(catalogue, opts, initial);
-  const { envName, env, envFrom, notes } = selectedConfigEnvironment(
+  const { portals, siteName, site: declared, siteFrom } = selectedConfigSite(catalogue, opts, initial);
+  const { envName, env, envFrom, notes, url } = selectedConfigEnvironment(
     siteName,
-    site,
+    declared,
     opts,
     settings,
     configFile,
     root,
     initial,
   );
+  if (devTargets && portals === 'all' && env.caution && !root.includeCaution && !opts.env) return null;
   const origin = httpUrl(env.url, `URL for site "${siteName}", environment "${envName}"`).origin;
+  const { site, sourceSelection } = resolveSources
+    ? resolveSiteSources(catalogue, siteName, envName, { ...opts, url })
+    : { site: declared };
   const sourceDir = selectedConfigSource(siteName, site, opts, settings, configDir, {
     validSources,
     checkSource,
@@ -651,6 +685,8 @@ function resolveConfig(catalogue, opts, { initial = true, validSources = new Set
     configFile,
     configDir,
     sourceRoot: catalogue.sourceRoot,
+    ...(url && site.sourceProfiles ? { customOrigin: true } : {}),
+    ...(sourceSelection ? { sourceSelection } : {}),
     siteName,
     envName,
     origin,
@@ -691,9 +727,9 @@ function validatePortalsAllOptions(opts, catalogue) {
     );
 }
 
-function resolveInitialDevTarget(catalogue, opts, validSources) {
+function resolveInitialDevTarget(catalogue, opts, options) {
   try {
-    return resolveConfig(catalogue, opts, { validSources });
+    return resolveConfig(catalogue, opts, options);
   } catch (error) {
     // portals=all covers the portal sites; a Mirage-only default site does not select a Lense target.
     if (
@@ -706,12 +742,23 @@ function resolveInitialDevTarget(catalogue, opts, validSources) {
   }
 }
 
-function addEnvironmentTarget(catalogue, opts, initial, validSources, targets, byOrigin, { site, env }) {
+function addEnvironmentTarget(catalogue, opts, initial, options, targets, byOrigin, { site, env }) {
+  // Excluded REAL DATA targets must not require a checkout. A one-off override
+  // applies only to the selected environment, not to every other origin.
+  if (
+    catalogue.sites[site].environments[env].caution &&
+    !catalogue.root.includeCaution &&
+    !(site === initial?.siteName && opts.env === env)
+  )
+    return;
   const target =
     site === initial?.siteName && env === initial?.envName
       ? initial
-      : resolveConfig(catalogue, { ...opts, site, env }, { initial: false, validSources, checkSource: false });
-  if (target.caution && !catalogue.root.includeCaution && !(site === initial?.siteName && opts.env === env)) return;
+      : resolveConfig(
+          catalogue,
+          { ...opts, site, env, 'source-profile': undefined },
+          { ...options, initial: false, checkSource: false },
+        );
   if (target !== initial) target.chosen = { site: 'configured portal coverage', env: 'configured portal coverage' };
   const previous = byOrigin.get(target.origin);
   if (previous)
@@ -722,7 +769,7 @@ function addEnvironmentTarget(catalogue, opts, initial, validSources, targets, b
   targets.push(target);
 }
 
-function collectAllDevTargets(catalogue, opts, initial, validSources) {
+function collectAllDevTargets(catalogue, opts, initial, options) {
   const targets = [],
     byOrigin = new Map();
   for (const [site, entry] of Object.entries(catalogue.sites)) {
@@ -730,7 +777,7 @@ function collectAllDevTargets(catalogue, opts, initial, validSources) {
     const environments = Object.keys(entry.environments);
     if (!environments.length) throw configurationError(`Site "${site}" has no environments configured for portals=all`);
     for (const env of environments)
-      addEnvironmentTarget(catalogue, opts, initial, validSources, targets, byOrigin, { site, env });
+      addEnvironmentTarget(catalogue, opts, initial, options, targets, byOrigin, { site, env });
   }
   return targets;
 }
@@ -756,13 +803,21 @@ function chooseAllDevInitial(catalogue, initial, targets) {
 }
 
 /** Resolve all dev origins once, before any browser or source model is created. */
-export async function loadDevTargets(opts = {}, processEnv = process.env) {
-  const catalogue = loadCatalogue(opts, processEnv);
+export async function loadDevTargets(opts = {}, processEnv = process.env, options = {}) {
+  return resolveDevTargets(loadCatalogue(opts, processEnv), opts, options);
+}
+
+export function resolveDevTargets(input, opts, { resolveSources = true, checkSource = true } = {}) {
+  const catalogue = { worktrees: new Map(), ...input };
   validatePortalsAllOptions(opts, catalogue);
-  const validSources = new Set();
-  let initial = resolveInitialDevTarget(catalogue, opts, validSources);
+  const options = { validSources: new Set(), resolveSources, checkSource, devTargets: true };
+  let initial = resolveInitialDevTarget(catalogue, opts, options);
+  if (!initial && opts['source-profile'] !== undefined)
+    throw configurationError(
+      'Select a portal with --site and --env before overriding its --source-profile in portals=all.',
+    );
   if (initial?.portals === 'selected') return { mode: 'selected', initial, targets: [initial] };
-  const targets = collectAllDevTargets(catalogue, opts, initial, validSources);
+  const targets = collectAllDevTargets(catalogue, opts, initial, options);
   initial = chooseAllDevInitial(catalogue, initial, targets);
   return { mode: 'all', initial, targets };
 }

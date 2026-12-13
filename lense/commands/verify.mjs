@@ -3,6 +3,7 @@
 // The sources are copied to a temporary git repository, a real browser is opened on the online site
 // through the overlay, the copies are edited the way a developer would, and the page is checked for
 // each edit. Source changes stay in the copy and browser overlay; normal portal page code still runs.
+import { sourceSelectionText } from '../source-reports.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -368,6 +369,7 @@ export default async function verify(cfg, args, options) {
         schemaVersion: 1,
         site: cfg.siteName,
         environment: cfg.envName,
+        ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
         passed,
         paths: paths.map((path) => redactedPageUrl(cfg.origin + path)),
         reports,
@@ -433,6 +435,7 @@ export default async function verify(cfg, args, options) {
 
   try {
     log(`verifying ${cfg.siteName} @ ${cfg.envName}  ${redactedPageUrl(cfg.origin + startPath)}`);
+    if (cfg.sourceSelection) log(sourceSelectionText(cfg.sourceSelection, 'at launch'));
     log(`copying sources to ${tempSource} ...`);
     // The selected extract itself may be reached through a junction. Resolve that root once,
     // while still excluding nested links so verification never copies another directory's data.
@@ -443,7 +446,12 @@ export default async function verify(cfg, args, options) {
     // A current local block may already differ from the served page. Preserve the caller's
     // comparison baseline in the temporary Git repository, then test its working text below.
     // Otherwise committing nonempty new CSS here would erase its empty-baseline injection case.
-    const parentBaseline = new GitBaseline(cfg.sourceDir, cfg.site.markup.baseline);
+    const parentBaseline = new GitBaseline(
+      cfg.sourceDir,
+      cfg.site.markup.baseline,
+      undefined,
+      Boolean(cfg.sourceSelection),
+    );
     const parentChanged = await scope.until(parentBaseline.changedFilesAsync({ refreshRef: false }));
     inlineBaseline = {
       requested: parentBaseline.spec,
@@ -1185,6 +1193,7 @@ export default async function verify(cfg, args, options) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
+      ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
       url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,
@@ -1223,6 +1232,7 @@ export default async function verify(cfg, args, options) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
+      ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
       url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,
