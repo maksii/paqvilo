@@ -122,6 +122,8 @@ export function createOutbox({
   };
   const write = (fn, nested) => store.transact(() => fn(seed()), { incremental: true, nested });
   const view = ({ [ID]: id, ...rest }) => structuredClone({ id, ...rest });
+  const listRow = ({ [ID]: id, to, channel, subject, createdOn, state, correlationId }) =>
+    structuredClone({ id, to, channel, subject, createdOn, state, correlationId });
   const dropBytes = async (keys) => {
     for (const key of keys) await storage?.delete(key).catch(() => {});
   };
@@ -234,7 +236,7 @@ export function createOutbox({
         for (const key of flight) inFlight.delete(key);
       }
     },
-    list({ correlationId, channel, since } = {}) {
+    list({ correlationId, channel, since, summary = false } = {}) {
       const after = sinceMs(since);
       return rowsOf()
         .filter(
@@ -243,7 +245,7 @@ export function createOutbox({
             (channel == null || row.channel === channel) &&
             (after == null || Date.parse(row.createdOn) >= after),
         )
-        .map(view);
+        .map(summary ? listRow : view);
     },
     get(entryId) {
       const row = rowsOf().find((candidate) => candidate[ID] === entryId);

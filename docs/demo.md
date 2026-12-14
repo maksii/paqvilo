@@ -18,7 +18,7 @@ In an empty folder opened in VS Code (**File > Open Folder**), run once in **Ter
 
 ```sh
 npm init -y
-npm install --save-dev paqvilo
+npm install --save-dev paqvilo@^1.0.0
 npx --no-install paqvilo mirage demo --scaffold
 ```
 
@@ -75,14 +75,14 @@ These are sample scenarios, not every Power Pages feature; [coverage](coverage.m
 - **Reader access.** In **Tweaks**, switch to **Alex Demo 01** (reader). Readers see accounts, related contacts and
   notes; Web API and PCF hide write actions and write requests are denied. Account access is global; contact access is
   scoped through the parent account. Inspect shows the exported role grants.
-- **Backend operations.** Under **Manage data and personas > Backend operations**, set a local JSON response mock, call
+- **Backend operations.** In `/_sim/`, open **Platform > Backend operations**, set a local JSON response mock, call
   the operation from **Extended** and compare; **Use source default** restores it. See
   [operation modes](../mirage/docs/operations.md) before enabling exported code.
 - **Plug-ins.** The same catalogue lists the plug-in steps. The sample pack supplies their local handlers, which is
   why the compiled assembly does not run until you choose **Execute trusted original CLR assembly** for a step
   (.NET Framework on Windows, the .NET 10 SDK or later on macOS and Linux). See the
   [plug-in guide](../mirage/docs/dataverse-plugins.md).
-- **Empty state.** Under **Manage data and personas > Plugins & presets**, apply **Empty account workspace**, refresh,
+- **Empty state.** In `/_sim/`, open **Data > Plugins & presets**, apply **Empty account workspace**, refresh,
   then apply **Populated account workspace** to restore.
 
 ## Edit and deploy

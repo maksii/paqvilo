@@ -61,7 +61,7 @@ import { nativeRichTextReady } from './lib/richtext-readiness.mjs';
 import { renderSettings } from './lib/render-settings.mjs';
 import { createSetupHandler } from '../lense/setup/server.mjs';
 import { parseExactJson, stringifyExactJson, isExactNumeric } from './lib/exact-numeric.mjs';
-import { jsonChunks } from './lib/state-stream.mjs';
+import { jsonChunks, stateDigest } from './lib/state-stream.mjs';
 import {
   attachODataReaderDetails,
   attachODataJsonSource,
@@ -132,7 +132,7 @@ import {
   withPlatformTags,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
-import { listPresets } from './lib/presets.mjs';
+import { listPresets, listRuntimePresets } from './lib/presets.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
@@ -140,7 +140,7 @@ import {
   validatePortalOverrides,
 } from './lib/portal-overrides.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './lib/platform-settings.mjs';
-import { configurationPresetDiagnostics, discoverPacks, OWNED_PRESET, packModules } from './lib/preset-registry.mjs';
+import { configurationPresetDiagnostics, discoverPacks, packModules } from './lib/preset-registry.mjs';
 import {
   experimentPresets,
   experimentId,
@@ -476,12 +476,17 @@ import {
 } from './lib/portal-data-summary.mjs';
 import { keepIdleConnections } from './lib/idle-connections.mjs';
 import { invokePackMutation } from './lib/pack-endpoint-writes.mjs';
-import { externalFrameOrigins, portalContentSecurityPolicy } from './lib/content-policy.mjs';
+import {
+  externalFrameOrigins,
+  localServiceConnectOrigins,
+  portalContentSecurityPolicy,
+} from './lib/content-policy.mjs';
 import {
   buildPermissionModel,
   resolvePortalIdentity,
   resolveRequestIdentity,
   membershipsForRoles,
+  portalWebRoles,
   portalDocumentAccess,
 } from './lib/permissions.mjs';
 import { handleWebApi } from './lib/webapi-handler.mjs';
@@ -490,6 +495,7 @@ import { handlePortalFileDownload, isPortalFileDownload } from './lib/portal-fil
 import {
   buildSiteTables,
   configureContactRoles,
+  editContactRoles,
   contactRoleIntersection,
   grantContactRoles,
 } from './lib/site-tables.mjs';
@@ -618,6 +624,62 @@ const mime = (file) =>
 // parameter names a refused query parameter in the admin API's error envelope.
 const error = (message, status = 400, code = 'INVALID_REQUEST', parameter) =>
   Object.assign(new Error(message), { status, code, ...(parameter ? { parameter } : {}) });
+const personaKey = (value) =>
+  String(value ?? '')
+    .replace(/[{}]/g, '')
+    .toLowerCase();
+
+function activePersona(state, contactId) {
+  const idColumn = state.mappings?.contact?.idColumn ?? 'contactid';
+  const contact = (state.tables?.contact ?? []).find((row) => personaKey(row[idColumn]) === contactId);
+  const statecode =
+    contact?.statecode && typeof contact.statecode === 'object' ? contact.statecode.value : contact?.statecode;
+  return contact && Number(statecode ?? 0) === 0;
+}
+
+const validPersonaId = (value) => typeof value === 'string' && personaKey(value).trim() !== '';
+const validRoleIds = (values) =>
+  Array.isArray(values) && values.every(validPersonaId) && new Set(values.map(personaKey)).size === values.length;
+
+function contactRoleChange(patch) {
+  if (patch.contactRoleEdit === undefined) return;
+  const { contactId, before, roleIds, makeDefault } = patch.contactRoleEdit ?? {};
+  if (
+    Object.keys(patch).length !== 1 ||
+    !validPersonaId(contactId) ||
+    !validRoleIds(before) ||
+    !validRoleIds(roleIds) ||
+    typeof makeDefault !== 'boolean'
+  )
+    throw error(
+      'Send a single contact role edit with a contact ID, original and selected role IDs, and a default choice.',
+    );
+  delete patch.contactRoleEdit;
+  return {
+    contactId: personaKey(contactId),
+    before: before.map(personaKey),
+    roleIds: roleIds.map(personaKey),
+    makeDefault,
+  };
+}
+
+function applyContactRoleChange(portal, state, edit) {
+  const { contactId, roleIds, makeDefault } = edit;
+  if (!activePersona(state, contactId))
+    throw error(
+      'This contact is no longer active. Refresh and choose another contact.',
+      409,
+      'PERSONA_CONTACT_UNAVAILABLE',
+    );
+  const known = new Set(portalWebRoles(portal).map((role) => role.id));
+  if (roleIds.some((id) => !known.has(id)) || !editContactRoles(portal, state, edit, known))
+    throw error(
+      'Contact roles changed. Refresh to review your draft before saving.',
+      409,
+      'PERSONA_MEMBERSHIPS_CHANGED',
+    );
+  if (makeDefault) state.simulator.identity = { id: contactId, contactId, roleSource: 'memberships', roles: [] };
+}
 // A persona whose context is in the catalogue launches that context's runtime, so the picker links it to the administration.
 const personaNeedsAdministration = (persona, contexts = []) =>
   Boolean(persona.context) && contexts.some((context) => context.id === persona.context);
@@ -721,6 +783,53 @@ function assertPermissionEditable(target, item, key, portal) {
       409,
       'SOURCE_PERMISSION_READ_ONLY',
     );
+}
+function assertConfigurationIdentifier(key) {
+  if (typeof key !== 'string' || !key.trim() || ['__proto__', 'prototype', 'constructor'].includes(key))
+    throw error('Invalid configuration identifier.');
+}
+function ruleBatchTargets(state, rules, undo) {
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules) || !Object.keys(rules).length)
+    throw error('Expected a nonempty rules object.');
+  const byId = new Map(state.plugins.map((rule) => [rule.id, rule]));
+  return Object.entries(rules).map(([id, value]) => {
+    assertConfigurationIdentifier(id);
+    if (!undo && typeof value !== 'boolean') throw error('Rule flags must be boolean.');
+    if (undo && (!value || typeof value !== 'object' || Array.isArray(value))) throw error('Invalid undo record.', 409);
+    if (!byId.has(id)) throw error('Configuration item not found.', undo ? 409 : 404);
+    return byId.get(id);
+  });
+}
+function restoreRuleFlags(targets, originals) {
+  for (const rule of targets) {
+    const original = originals[rule.id];
+    if (Object.hasOwn(original, 'enabled')) rule.enabled = original.enabled;
+    else delete rule.enabled;
+  }
+}
+// Keep one inverse in the same transaction so a restart can restore omitted flags too.
+// A later edit of a targeted rule invalidates that inverse.
+function editRuleBatch(state, patch) {
+  if (Object.keys(patch).length !== 1) throw error('Send only rules or a batch ID to undo.');
+  const undo = Object.hasOwn(patch, 'undo');
+  if (undo && (typeof patch.undo !== 'string' || !patch.undo.trim())) throw error('Expected a batch ID to undo.');
+  if (undo && patch.undo !== state.pluginBatchUndo?.id) throw error('Rule batch is no longer available.', 409);
+  const rules = undo ? state.pluginBatchUndo.rules : patch.rules;
+  const targets = ruleBatchTargets(state, rules, undo);
+  const digest = () => stateDigest(targets, { sortKeys: true });
+  if (undo) {
+    if (digest() !== state.pluginBatchUndo.digest) throw error('A rule in this batch has changed.', 409);
+    restoreRuleFlags(targets, rules);
+    delete state.pluginBatchUndo;
+    return { undone: patch.undo };
+  }
+  const previous = Object.fromEntries(
+    targets.map((rule) => [rule.id, Object.hasOwn(rule, 'enabled') ? { enabled: rule.enabled } : {}]),
+  );
+  for (const rule of targets) rule.enabled = rules[rule.id];
+  const batchId = randomUUID();
+  state.pluginBatchUndo = { id: batchId, rules: previous, digest: digest() };
+  return { batchId };
 }
 // Plug-in rules, permissions and endpoints are lists of items with an id; endpoints belong to the simulator section.
 function editListedConfiguration(target, { kind, key, method, body }, portal) {
@@ -939,7 +1048,7 @@ function renderedSources(spans, index, fallback) {
     components = [];
   for (const span of spans) {
     const refId = span.attributes?.sourceRefId;
-    const source = refId ? (index.sources.get(refId) ?? fallback.sources.get(refId)) : null;
+    const source = refId ? (index.renderSources.get(refId) ?? fallback.renderSources.get(refId)) : null;
     if (source) sources.push(source);
     else if (span.kind === 'render-template')
       slots.push({ name: span.name, origin: span.attributes?.sourceOrigin ?? 'built-in' });
@@ -1341,6 +1450,7 @@ export async function createSimulator(options) {
   async function readSolutions({ reuseImported = false, source = portal } = {}) {
     if (
       !solutionRoots.length &&
+      settingOptionsRest.selectedPluginRoot == null &&
       !modelDrivenSettingsValue.clientSources?.length &&
       !settingOptionsRest.pcf?.sources?.length &&
       !settingOptionsRest.pcf?.platformLibraries?.length
@@ -1387,6 +1497,7 @@ export async function createSimulator(options) {
         observed,
         lcid,
         pluginAssemblyBuilds: settingOptionsRest.pluginAssemblyBuilds,
+        selectedPluginRoot: settingOptionsRest.selectedPluginRoot,
       }),
       reuse
         ? { ...importedSources.solutionData, schema, contentFingerprint: schema.contentFingerprint }
@@ -1539,6 +1650,9 @@ export async function createSimulator(options) {
     mode: presetMode,
     applied: Boolean(preset && (presetMode === 'always' || !stateExisted)),
   };
+  // This is a receipt for the last completed switch in this process, not a claim about
+  // the current contents of the tables or the preset that will run at the next start.
+  let lastAppliedPreset = null;
   // Display labels from older runtimes may have leaked into persisted state.
   const policyOrigin = (value) =>
     value === 'runtime state (project default differs)' || value?.startsWith('project defaults')
@@ -1576,6 +1690,7 @@ export async function createSimulator(options) {
   let bootstrapStageAt = performance.now();
   const store = new DataStore({
     unpublished: true,
+    deferFirstCheckpoint: Boolean(stateFile && startupPreset.applied),
     ownedState: true,
     file: stateFile,
     persistence,
@@ -1611,6 +1726,7 @@ export async function createSimulator(options) {
     projectRoot,
     config: {
       uploadedAssemblies: settingOptionsRest.uploadedAssemblies ?? 'clr',
+      pluginOutbound: settingOptionsRest.pluginOutbound,
       pluginSandboxAssemblies: settingOptionsRest.pluginSandboxAssemblies ?? null,
       connections: settingOptionsRest.connections,
       secrets: settingOptionsRest.secrets,
@@ -1649,33 +1765,11 @@ export async function createSimulator(options) {
   } = organizationHost;
   const workflowsView = organizationHost.workflows;
   const codeApps = codeAppSettings(settingOptionsRest.codeApps);
-  let startupPresetBody;
   const presetNotFound = (name) =>
     error(
       `Preset '${name}' not found; GET /_sim/api/presets lists this runtime's presets and paqvilo mirage --help the registry presets.`,
       404,
     );
-  const validateStartupConfiguration = () => {
-    if (!startupPreset.applied || presetConfiguration !== 'apply') return;
-    const state = store.snapshot({ sections: ['presets', 'mappings', 'simulator'] });
-    const selected = resolvePreset(state, preset, generatedPresets, store.recordContext());
-    if (!selected) throw presetNotFound(preset);
-    if (
-      selected.configurationPreset &&
-      !experimentPresets(state, sourcePortal, packConfigurations.presets).some(
-        (entry) => entry.id === selected.configurationPreset,
-      )
-    )
-      throw error('Configuration preset not found: ' + selected.configurationPreset, 404);
-    if (
-      Object.getOwnPropertyDescriptor(generatedPresets, preset)?.get?.[OWNED_PRESET] &&
-      state.presets?.[preset]?.builtin === true &&
-      state.presets[preset].userConfigured !== true
-    )
-      startupPresetBody = selected;
-  };
-  // Validate new state before init writes it, and loaded state before any enrichment saves.
-  if (!stateExisted) validateStartupConfiguration();
   startupPhase('state-restore');
   bootstrapStageAt = performance.now();
   await store.init({ restoredState, restoredStorage });
@@ -1701,7 +1795,6 @@ export async function createSimulator(options) {
   // A state file without the simulator block (hand-written or older) starts with the block a new state gets.
   store.state.simulator ??= seededInitialState().simulator;
   store.state.simulator.contentPolicySource = policyOrigin(store.state.simulator.contentPolicySource);
-  if (stateExisted) validateStartupConfiguration();
   if (personaInstance)
     Object.assign(store.state.simulator, { mode: 'local', pageMode: 'local', live: { enabled: false } });
   store.setSiteTables(siteTables); // read-only site tables (see siteTables)
@@ -1806,10 +1899,11 @@ export async function createSimulator(options) {
           dataPacks: [],
         };
   // Loopback confinement of portal pages: an explicit opt-in (config.confinePortalPages)
-  // that adds the loopback policy (externalAssets and externalFrameOrigins are its
-  // exceptions) as a separate Content-Security-Policy header; off, portal pages carry
+  // that adds the loopback policy as a separate Content-Security-Policy header; off, portal pages carry
   // only the headers derived from HTTP/* site settings, as the platform sends them.
-  const confinementPolicy = () => (config().confinePortalPages === true ? portalContentSecurityPolicy(config()) : null);
+  const serviceConnectOrigins = localServiceConnectOrigins(settingOptionsRest.localServices);
+  const confinementPolicy = () =>
+    config().confinePortalPages === true ? portalContentSecurityPolicy(config(), serviceConnectOrigins) : null;
   const confinementStatus = () => ({
     portalPages: config().confinePortalPages === true,
     policy: confinementPolicy(),
@@ -2089,6 +2183,8 @@ export async function createSimulator(options) {
             failures.push(cause);
           }
         };
+      // A held flow response is itself an active request. Leave committed work and durable runs to the normal drain.
+      await attempt(() => organization?.api?.flowRuns?.closeResponses());
       await attempt(() => personaRuntimes.close());
       await attempt(() => watcher?.close());
       await reloadPromise?.catch(() => {});
@@ -2235,10 +2331,6 @@ export async function createSimulator(options) {
     const { mode, pageMode } = store.state.simulator ?? {};
     return (mode ?? 'local') === 'local' && (pageMode ?? 'local') === 'local';
   };
-  const personaKey = (value) =>
-    String(value ?? '')
-      .replace(/[{}]/g, '')
-      .toLowerCase();
   // The current row of a contact. The store's primary-key index checks every hit against its row; only an id it does not
   // find scans the table, so an edit made outside the store's own writes is still seen.
   const contactRow = (contactId) => {
@@ -2620,6 +2712,7 @@ export async function createSimulator(options) {
             fetchCache: fetchOptions.fetchCache,
             diagnostic: fetchOptions.diagnostic,
             liquidTag: fetchOptions.liquidTag,
+            nativeGridIntersection: fetchOptions.nativeGridIntersection,
           }),
         ),
         xml,
@@ -2983,6 +3076,11 @@ export async function createSimulator(options) {
       });
       return powerPagesFlowAnswer({ answer, runId, responds });
     } catch (cause) {
+      if (closing && cause?.code === 'FlowResponseHostClosed')
+        return {
+          status: 503,
+          error: { ErrorCode: 'SIMULATOR_CLOSING', Message: 'The local runtime is shutting down.' },
+        };
       return powerPagesFlowAnswer({ error: cause, runId, responds });
     }
   };
@@ -3539,6 +3637,23 @@ export async function createSimulator(options) {
   let adminOrigin;
   let appsOrigin;
   const recordCapabilitiesSummary = createRecordCapabilitiesSummary(store);
+  const presetRevision = () => `${runtimeIdentity.id}:${revision}:${store.dataRevision()}`;
+  const presetReceipt = () => ({
+    presetRevision: presetRevision(),
+    lastAppliedPreset: lastAppliedPreset && { ...lastAppliedPreset },
+  });
+  const presetStatus = () => ({
+    ...presetReceipt(),
+    hasStateFile: Boolean(stateFile),
+    manualPresetApplication: true,
+    linkedPresetConfiguration: true,
+  });
+  const runtimePresets = (configurations) =>
+    listRuntimePresets({
+      state: store.state,
+      library: generatedPresets,
+      configurations,
+    });
   const runtimeState = ({ reuseCapabilities = false } = {}) => ({
     runtime: runtimeOption,
     instance: runtimeIdentity.instance(),
@@ -3553,6 +3668,7 @@ export async function createSimulator(options) {
       modelDriven: modelDrivenSettingsValue.enabled === false ? null : `${appsOrigin}/main.aspx`,
       canvas:
         organizationHost.canvas.enabled && organizationHost.canvasApps().length ? `${appsOrigin}/_apps/canvas/` : null,
+      codeApps: `${appsOrigin}/_apps/code/`,
       powerPages: '/',
       dataverseApi: dataverse?.origin ?? null,
       // The token authority that mirage/docs/dataverse-api.md tells clients to read (mirage status prints it).
@@ -3616,6 +3732,8 @@ export async function createSimulator(options) {
         visibleCounts[entity] = `Unavailable: ${err.code ?? err.message}`;
       }
     }
+    const configurations = experimentPresets(state, sourcePortal, packConfigurations.presets);
+    const availablePresets = runtimePresets(configurations);
     return {
       csrf: adminToken,
       ...runtimeState(),
@@ -3633,14 +3751,14 @@ export async function createSimulator(options) {
         })),
         plugins: state.plugins ?? [],
         permissions: state.permissions ?? [],
-        presets: listPresets({ state, library: generatedPresets }),
+        presets: availablePresets,
         endpoints: cfg.endpoints ?? [],
         operations: operations(),
         portalSettings: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'settings'),
         portalSnippets: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'snippets'),
         portalRoles: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'roles'),
         platformSettings: platformSettingEntries(state),
-        experimentPresets: experimentPresets(state, sourcePortal, packConfigurations.presets),
+        experimentPresets: configurations,
       },
       ...(!summary ? { data: state.tables } : {}),
       status: {
@@ -3676,6 +3794,7 @@ export async function createSimulator(options) {
         platformStyles: platformStylesStatus(config().shellProfile),
         localOverrides,
         startupPreset,
+        ...presetStatus(),
         activeConfigurationPreset: config().activeExperiment ?? null,
         profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
         ...implementationEvidence(implementationFingerprint, implementationFingerprint),
@@ -3694,7 +3813,7 @@ export async function createSimulator(options) {
           .map((record) => ({ id: record.id, name: record.name }))
           .sort((a, b) => a.name.localeCompare(b.name)),
         // Body-free registry listing: lazy pack presets are not generated here.
-        availablePresets: listPresets({ state, library: generatedPresets }),
+        availablePresets,
         assetCount: portal.webFiles.length,
         templateCount: new Set(Object.values(portal.templates)).size,
         revision,
@@ -3733,11 +3852,16 @@ export async function createSimulator(options) {
     mutation = next.catch(() => {});
     return next;
   };
+  const notifyConfigurationReload = () => {
+    revision++;
+    publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
+    events.send(`event: reload\ndata: ${revision}\n\n`);
+  };
   // `rebase` (a configuration change) applies the change again to the live state at commit time: the configured state
   // is taken, compiled and replaced in one store transaction, which asynchronous jobs queue with, so a job that commits
   // while the change prepares keeps its rows and neither side conflicts. Without it the replacement expects the
   // snapshot's revision and refuses (409) a state that changed meanwhile.
-  const persistStateCore = async (state, { reload = true, rebase = null } = {}) => {
+  const persistStateCore = async (state, { reload = true, rebase = null, stampSeededRows } = {}) => {
     // Keep the snapshot's original revision across source/profile I/O. SDK
     // transactions can commit outside the host mutation queue during that work.
     const expectedRevision = store.snapshotRevision(state) ?? store.revision;
@@ -3796,6 +3920,16 @@ export async function createSimulator(options) {
           },
           { cloneResult: false, lazyReadSnapshot: true },
         );
+      else if (stampSeededRows)
+        // Both operations join this isolated transaction. Neither the replacement nor its
+        // Dataverse ownership stamps may reach readers or project DATA on their own.
+        await store.transact(
+          async () => {
+            await replaceCompiledState(state, { expectedRevision });
+            await stampSeededRows();
+          },
+          { isolated: true, cloneResult: false },
+        );
       else await replaceCompiledState(state, { expectedRevision });
     } catch (cause) {
       ({
@@ -3821,9 +3955,7 @@ export async function createSimulator(options) {
     if (cache) cache.origin = live.origin;
     if (reload) {
       renderer = warmRenderer(buildRenderer());
-      revision++;
-      publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
-      events.send(`event: reload\ndata: ${revision}\n\n`);
+      notifyConfigurationReload();
     }
     appliedManagementRecords = structuredClone(store.state.simulator?.modelDriven?.records ?? {});
   };
@@ -3912,13 +4044,9 @@ export async function createSimulator(options) {
   const applySelectedPreset = async (
     name,
     adjust,
-    { applyConfiguration = false, returnState = true, startup = false } = {},
+    { applyConfiguration = false, returnState = true, via = 'manual' } = {},
   ) => {
-    const preset =
-      name === startupPreset.name && startupPresetBody
-        ? startupPresetBody
-        : resolvePreset(store.state, name, generatedPresets, store.recordContext());
-    if (preset === startupPresetBody) startupPresetBody = undefined;
+    const preset = resolvePreset(store.state, name, generatedPresets, store.recordContext());
     if (!preset) throw presetNotFound(name);
     const replaced = ['mappings', 'tables', 'permissions', 'plugins', 'settings'].filter(
       (key) => preset[key] !== undefined,
@@ -3942,20 +4070,34 @@ export async function createSimulator(options) {
     preserveOrganizationPresetSections(organizationSections, preset, state);
     // At startup the tables a pack DATA file owns keep the file's rows: the file is authoritative, and its first write
     // must not publish the preset's rows over it. An explicit /_sim/ apply replaces them and writes them to the file.
-    if (startup && storageAdapter) preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
+    if (via === 'startup' && storageAdapter)
+      preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
     applyPresetSections(state, preset, name);
     // Scenarios adjust persona/permissions in the same state replacement as their preset.
     if (adjust) await adjust(state);
-    if (applyConfiguration && preset.configurationPreset) applyConfigurationPreset(state, preset.configurationPreset);
+    const linked = applyConfiguration && preset.configurationPreset;
+    if (linked) applyConfigurationPreset(state, linked);
     // A preset's table mappings are declared schema, accepted at every simulation level (lib/simulation-persistence.mjs).
     // On a running organization the preset's rows get the creator and owner a create records, in the same preset
     // application (at startup, the organization's security seeding does this once it exists).
-    const commit = async () => {
-      await saveState(state);
-      await organization?.stampSeededRows?.();
-    };
+    const commit = () => saveState(state, { stampSeededRows: organization?.stampSeededRows });
     await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
+    lastAppliedPreset = { id: name, via, ...(linked ? { configurationPreset: linked } : {}) };
     return returnState ? exposedState() : undefined;
+  };
+  const applyPresetRequest = async (req, res, url, id) => {
+    const { applyConfiguration, presetRevision: expected } = await jsonObjectBody(req);
+    if (applyConfiguration !== undefined && typeof applyConfiguration !== 'boolean')
+      throw error('applyConfiguration must be true or false.', 400, 'INVALID_REQUEST', 'applyConfiguration');
+    const receipt = queryFlag(url.searchParams, 'receipt');
+    const summary = queryFlag(url.searchParams, 'summary');
+    // The host change queue serializes these checks with source and configuration changes.
+    // saveState checks the snapshot revision again at commit, including intervening SDK writes.
+    if (expected !== undefined && expected !== presetRevision())
+      throw error('The local runtime or its data changed. Refresh and review the preset again.', 409, 'PresetChanged');
+    await applySelectedPreset(id, undefined, { applyConfiguration, returnState: false });
+    if (receipt && summary) return json(res, 200, presetReceipt());
+    return stateResponse(req, res);
   };
   const validateContactRoles = (roles) => {
     if (
@@ -4685,6 +4827,7 @@ export async function createSimulator(options) {
       platformStyles: platformStylesStatus(cfg.shellProfile),
       localOverrides,
       startupPreset,
+      ...presetStatus(),
       activeConfigurationPreset: cfg.activeExperiment ?? null,
       deploymentProfile: portal.deploymentProfile ?? null,
       profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
@@ -4723,7 +4866,7 @@ export async function createSimulator(options) {
       externalFrameOrigins: Array.isArray(state.simulator?.externalFrameOrigins)
         ? state.simulator.externalFrameOrigins.length
         : 0,
-      presets: structuredClone(listPresets({ state: { presets: store.state.presets }, library: generatedPresets })),
+      presets: runtimePresets(experimentPresets(state, sourcePortal, packConfigurations.presets)),
       scenarios: Array.isArray(state.simulator?.scenarios) ? state.simulator.scenarios : [],
       activeScenario: state.simulator?.activeScenario ?? null,
       live: live.status(),
@@ -5602,9 +5745,7 @@ export async function createSimulator(options) {
           apply: (next, commit) =>
             organizationHost.applyOperationOverrides(next, async () => {
               await commit();
-              revision++;
-              publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
-              events.send(`event: reload\ndata: ${revision}\n\n`);
+              notifyConfigurationReload();
             }),
         });
         return json(res, 200, items);
@@ -5657,14 +5798,8 @@ export async function createSimulator(options) {
           throw error('Select a local contact ID, or null for an anonymous visitor.');
         const contactId = body.contactId === null ? null : personaKey(body.contactId);
         const state = store.snapshot(undefined, { forkTables: true });
-        if (contactId) {
-          const idColumn = state.mappings?.contact?.idColumn ?? 'contactid';
-          const contact = (state.tables?.contact ?? []).find((row) => personaKey(row[idColumn]) === contactId);
-          const statecode =
-            contact?.statecode && typeof contact.statecode === 'object' ? contact.statecode.value : contact?.statecode;
-          if (!contact || Number(statecode ?? 0) !== 0)
-            throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
-        }
+        if (contactId && !activePersona(state, contactId))
+          throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
         state.simulator.identity = contactId
           ? { id: contactId, contactId, roleSource: 'memberships', roles: [] }
           : { id: null, roleSource: 'memberships', roles: [] };
@@ -5730,7 +5865,11 @@ export async function createSimulator(options) {
         if (scenarioRoute[2] === 'apply' && method === 'POST') {
           const scenario = scenarios.find((item) => item.id === id);
           if (!scenario) throw error('Scenario not found.', 404);
-          if (scenario.preset) await applySelectedPreset(scenario.preset, scenarioAdjustment(scenario));
+          if (scenario.preset)
+            await applySelectedPreset(scenario.preset, scenarioAdjustment(scenario), {
+              via: 'scenario',
+              returnState: false,
+            });
           else {
             const state = store.snapshot(undefined, { forkTables: true });
             scenarioAdjustment(scenario)(state);
@@ -6032,6 +6171,7 @@ export async function createSimulator(options) {
     if (relative === '/config' && method === 'PATCH')
       return change(async () => {
         const patch = await jsonObjectBody(req);
+        const roleEdit = contactRoleChange(patch);
         const state = store.snapshot(undefined, { forkTables: true });
         const allowed = new Set([
           'mode',
@@ -6064,6 +6204,7 @@ export async function createSimulator(options) {
         // The change as a function of a state: checked on this snapshot, applied again to the live state when it
         // commits (persistState rebase), so a job's commit in between is kept.
         const configure = (target) => {
+          if (roleEdit) applyContactRoleChange(portal, target, roleEdit);
           if (permissionMode) target.settings.permissionMode = permissionMode;
           if (patch.contactRoles !== undefined)
             configureContactRoles(portal, target, structuredClone(patch.contactRoles ?? []));
@@ -6221,6 +6362,7 @@ export async function createSimulator(options) {
                 nativeReady: richText.nativeReady === true,
                 capturedAt: new Date().toISOString(),
                 origin: live.origin,
+                ...(richText.nativeMissingCrmIconFont ? { nativeMissingCrmIconFont: true } : {}),
               };
             report.complete = report.complete && richText.complete;
             report.shellProfile = mergeShellProfile(config().shellProfile, report.shellProfile, {
@@ -6295,19 +6437,21 @@ export async function createSimulator(options) {
         return json(res, 200, item);
       }
       /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
+        if (action === 'apply' && kind === 'presets' && method === 'POST') return applyPresetRequest(req, res, url, id);
+        const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? await jsonObjectBody(req) : null;
+        if (pluginPatch && (Object.hasOwn(pluginPatch, 'rules') || Object.hasOwn(pluginPatch, 'undo'))) {
+          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch), {
+            incremental: true,
+            isolated: true,
+          });
+          notifyConfigurationReload();
+          return json(res, 200, result);
+        }
         const state = store.snapshot(undefined, { forkTables: true });
         state.simulator ??= config();
-        if (action === 'apply' && kind === 'presets' && method === 'POST') {
-          const options = await jsonObjectBody(req);
-          if (options.applyConfiguration !== undefined && typeof options.applyConfiguration !== 'boolean')
-            throw error('applyConfiguration must be true or false.', 400, 'INVALID_REQUEST', 'applyConfiguration');
-          await applySelectedPreset(id, undefined, { ...options, returnState: false });
-          return stateResponse(req, res);
-        }
-        const body = method === 'DELETE' ? null : await jsonObjectBody(req);
+        const body = method === 'DELETE' ? null : (pluginPatch ?? (await jsonObjectBody(req)));
         const key = id ?? body?.id ?? body?.logicalName ?? randomUUID();
-        if (typeof key !== 'string' || !key.trim() || ['__proto__', 'prototype', 'constructor'].includes(key))
-          throw error('Invalid configuration identifier.');
+        assertConfigurationIdentifier(key);
         if (!['POST', 'PATCH', 'DELETE'].includes(method)) throw error('Unsupported configuration operation.', 405);
         // The edit as a function of a state: checked on this snapshot, applied again to the live state when it commits
         // (persistState rebase), so a record committed while the body arrived (an asynchronous job) is kept.
@@ -6741,7 +6885,7 @@ export async function createSimulator(options) {
       contentPlatform: signInPartTags({ portal, index, providers: externalSignIn?.signInProviders() ?? [] }),
       resourcePlatform: shellTags(portal, index, null),
       copySourceRefId,
-      copySource: copySourceRefId ? (index.sources.get(copySourceRefId) ?? null) : null,
+      copySource: copySourceRefId ? (index.renderSources.get(copySourceRefId) ?? null) : null,
     });
     return { html: applyMarkupEdits(html, edits), edits };
   };
@@ -8221,6 +8365,8 @@ export async function createSimulator(options) {
         change,
         origin: localOrigin,
         cache,
+        nativeManagedRichText: () =>
+          config().mode === 'local' && config().pageMode !== 'live' && !richTextCompatibility(),
         recordDiagnostic,
         implicitGrant: settingOptionsRest.implicitGrant,
         decorateDocument: (html) =>
@@ -8982,6 +9128,7 @@ export async function createSimulator(options) {
         built(`${styles}${headScripts}`),
         proving ? layout.headFragment : layout.head,
         built(modalPlatform.headEnd),
+        built(/MultiSelectPicklist\.UpdMSPicklistControl/.test(html) ? modalPlatform.controlsStyle : ''),
         `</head>${layout.body}`,
         built(modalPlatform.bodyOpen),
         layout.chromeFragment ?? layout.chrome,
@@ -9330,9 +9477,8 @@ export async function createSimulator(options) {
       const responseHeaders = scriptDebugging ? { vary: 'Accept-Encoding, Service-Worker' } : {};
       if (req.method === 'GET' && kind === 'script' && !jsonPayload) {
         const index = renderer.sourceIndex();
-        const source = [...index.sources.values()].find(
-          (source) => source.rawBytes && source.recordId === String(asset.id).replace(/[{}]/g, '').toLowerCase(),
-        );
+        const recordId = String(asset.id).replace(/[{}]/g, '').toLowerCase();
+        const source = index.renderSources.values().find((item) => item.rawBytes && item.recordId === recordId);
         if (source && source.contentRevision === createHash('sha256').update(originalBody).digest('hex')) {
           const proofId = randomUUID();
           const { text: _text, file: _file, sourceDir: _root, ...sourceRef } = source; // NOSONAR: binding is excluded from the rest object or is a placeholder
@@ -9390,6 +9536,21 @@ export async function createSimulator(options) {
       captchaResource(req, res, url, portal)
     )
       return;
+    if (
+      url.pathname === '/uclient/resources/styles/CRMMDL2.woff' &&
+      !url.search &&
+      ['GET', 'HEAD'].includes(req.method)
+    ) {
+      const readiness = config().shellProfile?.richTextReadiness;
+      if (
+        readiness?.nativeReady === true &&
+        readiness.origin === live.origin &&
+        readiness.nativeMissingCrmIconFont === true
+      ) {
+        res.writeHead(404, { 'content-length': 0 });
+        return res.end();
+      }
+    }
     if (cache && !deniedRoute) {
       const cached = await cache.get(url.pathname + url.search, {
         origin: live.origin,
@@ -9744,6 +9905,13 @@ export async function createSimulator(options) {
           },
         )
       : html;
+    if (isDocument && !renderedSource.isSpaSite && !route)
+      responseBody = frameReadiness.decorate(responseBody, {
+        path: url.pathname,
+        head: req.method === 'HEAD',
+        jqueryOnly: true,
+        ...injected,
+      });
     // The toolkit's scripts added above get the nonce too (render-provenance.mjs nonceInjectedScripts).
     if (scriptPolicy) responseBody = nonceInjectedScripts(responseBody, scriptNonce);
     if (rendered.provenance) {
@@ -10338,12 +10506,14 @@ export async function createSimulator(options) {
   bootstrapStageAt = performance.now();
   startupPhase('preset');
   if (startupPreset.applied)
-    await store.initialize(() =>
-      applySelectedPreset(preset, undefined, {
-        applyConfiguration: presetConfiguration === 'apply',
-        returnState: false,
-        startup: true,
-      }),
+    await store.initialize(
+      () =>
+        applySelectedPreset(preset, undefined, {
+          applyConfiguration: presetConfiguration === 'apply',
+          returnState: false,
+          via: 'startup',
+        }),
+      { publishFirstCheckpoint: true },
     );
   bootstrapTimings.presetMs = Math.round(performance.now() - bootstrapStageAt);
   if (personaInstance) {
@@ -10745,6 +10915,9 @@ export async function createSimulator(options) {
     // This runtime's instance (id, name, start, host, container) and its identity document (GET /.well-known/paqvilo).
     instance: runtimeIdentity.instance(),
     identity: () => identityDocument('portal'),
+    ...(settingOptionsRest.selectedPluginRoot
+      ? { selectedPluginBuilds: () => structuredClone(solutionMetadata.plugins.selectedBuilds) }
+      : {}),
     adminOrigin,
     adminUrl: `${adminOrigin}/__sim/`,
     setupUrl: `${adminOrigin}/_setup/`,

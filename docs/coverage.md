@@ -15,7 +15,8 @@ data and supported platform adapters. Use this matrix to choose the workflow for
 | Web roles and table permissions   | Inspect exported rules; live effective access remains unknown                                                                         | Evaluate configured roles and supported permission scopes for the local identity                                                                                                                                              |
 | Server logic and cloud flows      | Execute online; server-side edits need deployment                                                                                     | Supported exported request/row-trigger flows and basic actions, JSON mocks, explicitly enabled server code and trusted project providers                                                                                      |
 | Dataverse plug-ins                | Execute online; Inspect links exported steps, types, assemblies and mapped C# sources                                                 | Supported read/write stages, mocks, trusted handlers and original CLR execution (.NET Framework on Windows, .NET 10+ elsewhere) for assemblies with content or a trusted descriptor; unsupported contracts retain diagnostics |
-| Identity and data                 | Portal sign-in and live Dataverse                                                                                                     | Separate local personas, generated rows or registered project data packs                                                                                                                                                      |
+| Identity and data                 | Portal sign-in and live Dataverse                                                                                                     | Local personas, generated rows, registered data packs and [implicit grant tokens](../mirage/docs/sim-administration.md#implicit-grant-tokens)                                                                                 |
+| Model-driven apps                 | Overlay mapped Solution scripts, styles and PCF bundles. Inspect the active form with [Actions](model-driven-actions.md).             | Open [exported apps](../mirage/docs/model-driven-apps.md) locally. Form scripts, ribbon commands and PCF require `modelDriven.trustedExtensions`.                                                                             |
 | Deployment                        | Separate PAC/site deployment process                                                                                                  | Separate PAC/site deployment process; demo includes deployable sources and archives                                                                                                                                           |
 
 ## What determines coverage?
@@ -40,7 +41,7 @@ business-specific behaviour through [project extensions](project-extensions.md).
 ## How to validate a change
 
 In Lense, check the rendered page, applied resources, unmatched patches and failed requests after refresh.
-`lense audit --all --strict` measures source classification; it does not prove a browser applied every change.
+`paqvilo lense audit --all --strict` measures source classification; it does not prove a browser applied every change.
 
 In Mirage, verify your persona, permission scope, saved records and operation results. Use your project's acceptance
 tests for repeatable business scenarios, then validate the deployed result in an authorized live environment.

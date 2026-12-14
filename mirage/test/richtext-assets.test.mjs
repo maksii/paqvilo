@@ -1,3 +1,4 @@
+// @test-kind contract: managed-editor capture preserves static provenance and qualifies optional fonts from a settled native editor only
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -7,6 +8,7 @@ import { extractManagedRichTextControls } from '../acceptance-api.mjs';
 import { officeFontPath } from '../lib/asset-cache.mjs';
 import { captureRichTextAssets, observeManagedResources } from '../lib/richtext-assets.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { managedRichTextPreviewPath } from '../lib/managed-preview-resource.mjs';
 
 const base = '/webresources/msdyn_/RichTextEditorControl/',
   editor = base + 'libs/ckeditor_latest/',
@@ -140,6 +142,58 @@ test('capture derives bounded plugins and exact timestamp sprite URLs without ex
   assert.ok(result.diagnostics.some((d) => d.code === 'RICHTEXT_MANAGED_MANIFEST_MISSING'));
 });
 
+test('configured toolbar dialogs capture their deferred frame resources without promoting them to bootstrap scripts', async () => {
+  const config = {
+    defaultSupportedProps: {
+      skin: 'superowa',
+      toolbar: 'Native',
+      toolbar_Native: [
+        ['Link', 'Image', 'SpecialChar'],
+        { name: 'formatting', items: ['BGColor', 'TextColor', 'Table'] },
+      ],
+    },
+  };
+  const cache = cacheFixture({ config });
+  const result = await captureRichTextAssets(cache, live, {
+    schemas: { fields: [{ richText: { name: control } }] },
+    html: `<span data-pcf-control='${JSON.stringify({ Name: control, Properties: [], Resources: [] })}'></span>`,
+  });
+  assert.equal(result.assetsComplete, true);
+  for (const resource of [
+    'skins/superowa/dialog.css',
+    'skins/superowa/images/lock.png',
+    'skins/superowa/images/refresh.png',
+    'plugins/link/dialogs/link.js',
+    'plugins/superimage/dialogs/superimage.js',
+    'plugins/superimage/icons/lock.png',
+    'plugins/superimage/icons/reset.png',
+    'plugins/specialchar/dialogs/specialchar.js',
+    'plugins/specialchar/dialogs/lang/en.js',
+    'plugins/table/dialogs/table.js',
+    'plugins/colordialog/dialogs/colordialog.js',
+    'plugins/colordialog/dialogs/colordialog.css',
+  ])
+    assert.equal(cache.calls.filter((path) => path === editor + resource).length, 1);
+  assert.deepEqual(result.managedControls[control].scripts, []);
+  assert.deepEqual(result.managedControls[control].stylesheets, []);
+});
+
+test('a vendor that references the native preview captures its exact HTML without adding a parent script', async () => {
+  const resource = '11111111-1111-1111-1111-111111111111';
+  const cache = cacheFixture();
+  const get = cache.get.bind(cache);
+  cache.get = async (path) =>
+    path === '/_pcfwebresource/' + resource
+      ? { body: Buffer.from('preview.src = base + "/Preview/browserPreviewFrame.html";') }
+      : get(path);
+  const result = await captureRichTextAssets(cache, live, {
+    schemas: { fields: [{ richText: { name: control } }] },
+    html: `<span data-pcf-control='${JSON.stringify({ Name: control, Properties: [], Resources: [{ Type: 0, Path: resource }] })}'></span>`,
+  });
+  assert.ok(cache.calls.includes(managedRichTextPreviewPath));
+  assert.deepEqual(result.managedControls[control].scripts, ['/_pcfwebresource/' + resource]);
+});
+
 test('required rich text failures remain explicit and unconfigured or hostile paths are excluded', async () => {
   const cache = cacheFixture({ failure: editor + 'contents.css' }),
     result = await captureRichTextAssets(cache, live, {
@@ -214,7 +268,9 @@ test('observed approved public PCF bundles normalize locally while loader and un
 test('existing same-origin performance observation captures Office fonts and orders telemetry without business reads or navigation', async () => {
   const font =
       'https://res-1.cdn.office.net/files/fabric-cdn-prod_20230815.002/assets/fonts/segoeui-west-european/segoeui-regular.woff2',
-    icon = 'https://res-1.cdn.office.net/files/fabric-cdn-prod_20230815.002/assets/icons/fabric-icons.woff';
+    icon = 'https://res-1.cdn.office.net/files/fabric-cdn-prod_20230815.002/assets/icons/fabric-icons.woff',
+    frameScript = editor + 'plugins/dialog/plugin.js?t=editor-version',
+    frameStyle = editor + 'skins/superowa/editor.css?t=editor-version';
   let foreignReads = 0,
     reads = 0;
   const connected = {
@@ -237,6 +293,8 @@ test('existing same-origin performance observation captures Office fonts and ord
                 name: live.origin + '/_pcfwebresource/11111111-1111-1111-1111-111111111111',
                 type: 'script',
               },
+              { name: live.origin + frameScript, type: 'script' },
+              { name: live.origin + frameStyle, type: 'link' },
               'https://evil.example/private.woff2',
             ];
           },
@@ -249,6 +307,10 @@ test('existing same-origin performance observation captures Office fonts and ord
   assert.equal(reads, 1);
   assert.equal(foreignReads, 0);
   assert.deepEqual(observed.fonts, [font, icon]);
+  assert.ok(observed.resources.includes(frameScript));
+  assert.ok(observed.resources.includes(frameStyle));
+  assert.ok(!observed.scripts.includes(frameScript));
+  assert.ok(!observed.stylesheets.includes(frameStyle));
   const cache = cacheFixture();
   cache.captureOfficeFonts = async (urls) => ({
     captured: urls.map((url) => ({ path: officeFontPath(url), bytes: 1 })),
@@ -269,6 +331,10 @@ test('existing same-origin performance observation captures Office fonts and ord
   assert.equal(result.assetsComplete, true);
   assert.equal(result.nativeReady, true);
   assert.equal(result.complete, true);
+  assert.ok(cache.calls.includes(frameScript));
+  assert.ok(cache.calls.includes(frameStyle));
+  assert.ok(!result.managedControls[control].scripts.includes(frameScript));
+  assert.ok(!result.managedControls[control].stylesheets.includes(frameStyle));
   assert.equal(
     result.managedControls[control].scripts[0],
     '/resource/powerappsportal/dist/client-telemetry.bundle-abc.js',
@@ -453,4 +519,56 @@ test('native stylesheet CRM icon font uses an explicit Microsoft CDN fallback on
   });
   assert.deepEqual(ignored.cssDependencies, []);
   assert.ok(!unrelated.calls.includes(font));
+});
+
+test('a settled native editor can qualify with its observed missing CRM font and unused Office font families', async () => {
+  const font = '/uclient/resources/styles/CRMMDL2.woff';
+  const cache = cacheFixture({ failure: font });
+  const get = cache.get.bind(cache);
+  cache.get = async (path) =>
+    path === editor + 'skins/superowa/editor.css'
+      ? { body: Buffer.from(`@font-face{font-family:'CRMMDL2';src:url(${font})}`) }
+      : get(path);
+  const manifest = {
+    Name: control,
+    Properties: [],
+    Resources: [
+      { Type: 0, Path: '11111111-1111-1111-1111-111111111111' },
+      { Type: 1, Path: '22222222-2222-2222-2222-222222222222' },
+    ],
+  };
+  const frameworks = ['client-telemetry', 'client-telemetry-wrapper', 'pcf-dependency', 'pcf', 'pcf-extended'];
+  const observed = {
+    origin: live.origin,
+    resources: frameworks.map((name) => `/resource/powerappsportal/dist/${name}.bundle-abc.js`),
+    mountedNativeEditors: 2,
+  };
+  const connected = {
+    ...live,
+    context: { pages: () => [{ url: () => live.origin, evaluate: async () => observed }] },
+  };
+  const options = {
+    schemas: { fields: [{ richText: true }] },
+    html: `<span data-pcf-control='${JSON.stringify(manifest)}'></span>`,
+  };
+  let result = await captureRichTextAssets(cache, connected, options);
+  assert.equal(result.nativeReady, true);
+  assert.equal(result.complete, true);
+  assert.equal(result.nativeMissingCrmIconFont, true);
+  assert.equal(result.assetFallbacks.length, 0);
+  assert.ok(result.diagnostics.some((item) => item.code === 'RICHTEXT_NATIVE_FONT_OBSERVED_MISSING'));
+  assert.ok(result.nativeAssetFailures.some((item) => item.path === font && item.code === 'ASSET_HTTP'));
+
+  const officeFont = 'https://res-1.cdn.office.net/files/fabric-cdn-prod_20230815.002/assets/fonts/example.woff2';
+  observed.resources.push(officeFont);
+  cache.captureOfficeFonts = async () => ({ captured: [], failures: [{ code: 'ASSET_HTTP' }] });
+  result = await captureRichTextAssets(cache, connected, options);
+  assert.equal(result.nativeReady, false, 'An observed Office font cannot be skipped');
+
+  observed.resources.pop();
+  observed.mountedNativeEditors = 0;
+  result = await captureRichTextAssets(cache, connected, options);
+  assert.equal(result.nativeReady, false);
+  assert.equal(result.nativeMissingCrmIconFont, false, 'An unobserved editor cannot qualify from an asset error');
+  assert.equal(result.assetFallbacks.length, 1);
 });

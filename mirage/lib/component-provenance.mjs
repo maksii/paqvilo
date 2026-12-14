@@ -108,7 +108,8 @@ function sourceResolver(index) {
       if (!keys.has(key))
         keys.set(
           key,
-          (index?.metadataIndex?.sourceRefsFor?.([key]) ?? []).map((ref) => ref.id).filter((id) => usable(id)),
+          index?.componentSourceIds?.(key) ??
+            (index?.metadataIndex?.sourceRefsFor?.([key]) ?? []).map((ref) => ref.id).filter((id) => usable(id)),
         );
       return keys.get(key);
     },

@@ -62,7 +62,8 @@ key, one session, link credit. It has `send`, `receive`, `complete`, `abandon` a
   Each protocol step waits at most 5 seconds.
 - `nested` cannot join a store transaction: a send happens when called, and a rollback does not withdraw it.
 - Not supported: `peek`, `stats`, sessions, deferral, lock renewal, AMQP WebSockets, JMS, CBS and partitioned entities.
-  `GET /_sim/api/messages` shows the local bus only.
+  `GET /_sim/api/messages` reports counts and supports peeking for the local bus. Mapped external queues have
+  `management: "external"` and no local counts. Use the provider's tools to inspect them.
 
 The connection string is read from its `env:NAME` variable when a connection opens; the key goes only into the SASL
 exchange and is never kept or reported. `preflight()` opens a fresh connection and attaches a sender link to every
@@ -189,6 +190,8 @@ Both hosts serve these routes; they inspect and purge the default bus only.
 | `GET /_sim/api/messages?entity=<name>[&max=]`         | `{ entity, messages }` from `peek` (`max` default 100, at most 1000); `<name>/$deadletterqueue` reads the dead-letter queue.    |
 | `DELETE /_sim/api/messages/<entity>`                  | `{ entity, purged }`. Needs the administration token in `x-sim-csrf` (fails closed with 403); 404 without a messaging provider. |
 | `GET /_sim/api/outbox?correlationId=&channel=&since=` | `{ configured, entries }`                                                                                                       |
+| `GET /_sim/api/outbox?summary=1`                      | List with headers only (ID, recipients, subject, channel, time, state and correlation ID). Same filters as the full list.       |
+| `GET /_sim/api/outbox/<id>`                           | One complete retained entry; 404 if it expired or was never retained.                                                           |
 
 Every answer, and every flow-run answer, passes through `redactSecrets`: a key that, lower-cased and without
 separators, ends in `authvalue`, `connectionstring`, `password`, `pwd`, `secret`, `token`, `apikey`, `authorization`,

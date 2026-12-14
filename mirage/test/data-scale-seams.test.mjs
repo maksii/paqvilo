@@ -338,6 +338,80 @@ test('key-set paging resumes after the named row and does not repeat a row inser
   );
 });
 
+test('paged reads resolve each order path once per page and match full ordering across ties', () => {
+  const s = store(
+    Array.from({ length: 257 }, (_, i) => ({
+      x_itemid: gid(256 - i),
+      x_name: i % 5 === 0 ? null : 'n' + (i % 3),
+      x_rank: i % 7,
+    })),
+  );
+  const query = { $orderby: 'x_rank desc,x_name', $top: 21 };
+  const sorted = s.query('x_item', query, ADMIN, { offset: 0, pageSize: 257 }).value;
+  const resolve = s.pathDefinition.bind(s);
+  let resolutions = 0;
+  s.pathDefinition = (...args) => {
+    resolutions++;
+    return resolve(...args);
+  };
+  const first = s.query('x_item', query, ADMIN, { offset: 0, pageSize: 13 });
+  const next = s.query('x_item', query, ADMIN, {
+    offset: 13,
+    pageSize: 13,
+    after: first.value.at(-1).x_itemid,
+  });
+  assert.deepEqual([...first.value, ...next.value], sorted);
+  assert.equal(next.paging.moreRecords, false);
+  assert.equal(next.paging.totalCount, 257);
+  assert.ok(resolutions > 0 && resolutions <= 4, `two columns over two requests took ${resolutions} resolutions`);
+});
+
+test('ordered pages in either direction need only a linear pass, even when a page covers nearly half the table', (t) => {
+  const rows = Array.from({ length: 1001 }, (_, i) => ({
+    x_itemid: gid(i),
+    x_name: 'Account ' + String(i).padStart(6, '0'),
+  }));
+  const data = store(rows);
+  const original = Object.getOwnPropertyDescriptor(Intl.Collator.prototype, 'compare').get;
+  let comparisons = 0;
+  t.mock.getter(Intl.Collator.prototype, 'compare', function () {
+    const compare = original.call(this);
+    return (a, b) => {
+      comparisons++;
+      return compare(a, b);
+    };
+  });
+  for (const direction of ['desc', 'asc']) {
+    const ordered = direction === 'asc' ? rows : rows.toReversed();
+    for (const pageSize of [50, 500]) {
+      comparisons = 0;
+      const page = data.query('x_item', { $orderby: 'x_name ' + direction }, ADMIN, { offset: 0, pageSize });
+      assert.deepEqual(
+        page.value.map((row) => row.x_itemid),
+        ordered.slice(0, pageSize).map((row) => row.x_itemid),
+      );
+      assert.ok(comparisons > 0 && comparisons <= rows.length, direction + ' incurred ' + comparisons + ' comparisons');
+    }
+  }
+});
+
+test('a page stays in full sort order after a long reversed run, ties, and several batches of unsorted input', () => {
+  const data = store(
+    Array.from({ length: 307 }, (_, i) => ({
+      x_itemid: gid(i),
+      x_name: String(i < 162 ? i : (i * 137) % 47).padStart(3, '0'),
+    })),
+  );
+  for (const direction of ['desc', 'asc']) {
+    const query = { $orderby: 'x_name ' + direction };
+    const all = data.query('x_item', query, ADMIN, { offset: 0, pageSize: 307 }).value;
+    const page = data.query('x_item', query, ADMIN, { offset: 0, pageSize: 13 });
+    assert.deepEqual(page.value, all.slice(0, 13));
+    const next = data.query('x_item', query, ADMIN, { offset: 13, after: page.value.at(-1).x_itemid, pageSize: 13 });
+    assert.deepEqual(next.value, all.slice(13, 26));
+  }
+});
+
 test('keysetPage selects the smallest rows after the cursor in sortRows order', () => {
   const rows = [5, 3, 9, 1, 7, 3].map((rank, i) => ({ id: gid(i), rank }));
   const options = {
@@ -354,7 +428,9 @@ test('keysetPage selects the smallest rows after the cursor in sortRows order', 
     page.rows.map((row) => row.id),
     [gid(5), gid(0)],
   );
-  assert.equal(keysetPage(rows, specs, options, gid(77), 2), null);
+  const work = { rowsVisited: 0 };
+  assert.equal(keysetPage(rows, specs, { ...options, work }, gid(77), 2), null);
+  assert.equal(work.rowsVisited, rows.length, 'a missing cursor still scans the row IDs');
 });
 
 test('a failed SDK call inside a pipeline undoes its rows through a savepoint and keeps held references', async () => {
@@ -508,6 +584,92 @@ test('single-record formatting finds its stored row through the primary-key inde
   const request = createWebApiFormatter({ store: s, metadata: () => undefined });
   assert.equal(request.storedRow(item, gid(9999)), null);
   assert.equal(request.storedRow(item, `{${gid(42).toUpperCase()}}`), rows[41]);
+});
+
+test('one formatter indexes each mapping once across scalar fields, OData rows and FetchXML aliases', () => {
+  const s = store([{ x_itemid: gid(1), x_name: 'Item' }]);
+  const scans = { x_item: 0, x_child: 0 };
+  for (const logical of Object.keys(scans)) {
+    const mapping = s.state.mappings[logical];
+    mapping.relationships = new Proxy(mapping.relationships, {
+      ownKeys(target) {
+        scans[logical]++;
+        return Reflect.ownKeys(target);
+      },
+    });
+  }
+  const formatter = createWebApiFormatter({ store: s });
+  const info = { root: 'x_item', idColumn: 'x_itemid', aliases: { child: 'x_child' }, columns: [] };
+  for (let i = 0; i < 10; i++) {
+    const name = 'Child ' + i;
+    const child = formatter.formatEntity({ x_name: name, x_parentid: gid(1) }, s.resolveMapping('x_children'));
+    assert.equal(child.x_name, name);
+    assert.equal(child['_x_parentid_value@Microsoft.Dynamics.CRM.associatednavigationproperty'], 'x_parent');
+    const fetched = formatter.formatFetchRow(
+      { x_code: 'a', x_rank: i, 'child.x_name': name, 'child.x_parentid': gid(1) },
+      info,
+    );
+    assert.equal(fetched.x_rank, i);
+    assert.equal(fetched['child.x_name'], name);
+    assert.equal(fetched['child.x_parentid@OData.Community.Display.V1.FormattedValue'], 'Item');
+  }
+  assert.deepEqual(scans, { x_item: 1, x_child: 1 });
+});
+
+test('the formatter remembers a missing target without caching a saved label or swallowing invalid names', () => {
+  const s = store([{ x_itemid: gid(1), x_name: '' }, { x_itemid: gid(2) }]);
+  const mapping = s.resolveMapping('x_child');
+  const reads = [];
+  const subset = s.primaryKeySubset.bind(s);
+  s.primaryKeySubset = (target, ids) => {
+    if (target.logicalName === 'x_item') reads.push(...ids);
+    return subset(target, ids);
+  };
+  const formatter = createWebApiFormatter({
+    store: s,
+    metadata: () => ({ x_ref: { dataverseType: 'lookup', targets: ['x_item'] } }),
+  });
+  const format = (value) => formatter.formatEntity({ x_ref: value }, mapping);
+  const label = (value) => format(value)['_x_ref_value@OData.Community.Display.V1.FormattedValue'];
+  assert.equal(label(gid(1)), '');
+  for (const name of ['First', 'Second', undefined]) {
+    assert.equal(label({ id: gid(1), logical_name: 'x_missing', name }), name);
+    assert.equal(label({ id: gid(2), logical_name: 'x_item', name }), name);
+    assert.equal(label({ id: gid(3), logical_name: 'x_item', name }), name);
+  }
+  assert.deepEqual(reads, [gid(1), gid(2), gid(3)]);
+  assert.throws(() => format({ id: gid(1), logical_name: 'bad name', name: 'Fallback' }), { status: 400 });
+});
+
+test('polymorphic relationships retain declaration order, target selection and lazy errors', () => {
+  const s = store([{ x_itemid: gid(1), x_name: 'Item' }]);
+  s.state.tables.x_child = [
+    { x_childid: gid(1), x_name: 'Child' },
+    { x_childid: gid(2), x_name: 'Second' },
+  ];
+  const mapping = s.resolveMapping('x_item');
+  const item = { entity: 'x_item', many: false, from: 'x_ref', to: 'x_itemid' };
+  const child = { ...item, entity: 'x_child', to: 'x_childid' };
+  mapping.relationships = {
+    collection: { ...child, many: true },
+    first: item,
+    second: child,
+    broken: { ...item, entity: 'unknown', from: 'x_broken' },
+  };
+  const formatter = createWebApiFormatter({ store: s });
+  const read = (value, source = mapping) => {
+    const row = formatter.formatEntity({ x_ref: value }, source);
+    return [
+      row['_x_ref_value@Microsoft.Dynamics.CRM.associatednavigationproperty'],
+      row['_x_ref_value@OData.Community.Display.V1.FormattedValue'],
+    ];
+  };
+  assert.deepEqual(read(gid(1)), ['first', 'Item']);
+  assert.deepEqual(read(gid(2)), ['second', 'Second']);
+  assert.deepEqual(read(gid(3)), ['first', undefined]);
+  assert.deepEqual(read({ logical_name: 'x_child', id: gid(1) }), ['second', 'Child']);
+  assert.deepEqual(read(gid(1), { ...mapping, relationships: { second: child, first: item } }), ['second', 'Child']);
+  assert.throws(() => formatter.formatEntity({ x_broken: gid(1) }, mapping), { status: 404 });
 });
 
 test('composite key lookup uses unambiguous buckets without rebuilding an unchanged index for delimiter-bearing values', async () => {

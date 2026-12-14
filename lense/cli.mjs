@@ -6,18 +6,15 @@ import {
   parseOptions,
   LENSE_OPTIONS as options,
   LENSE_COMMAND_OPTIONS as allowed,
-  MIRAGE_ACTION_OPTIONS,
-  MODEL_DRIVEN_INSPECT_OPTIONS,
-  agentActionOptions,
 } from './cli-options.mjs';
-import { lenseCommandHelp } from './cli-help.mjs';
+import { invocationOptions, lenseActions, lenseCommandHelp } from './cli-help.mjs';
 import { failureDocument, jsonEnvelope } from './cli-envelope.mjs';
 
 // Loaded by the commands that read the catalogue: its settings contracts load the Mirage library, which help, a
 // refused command line and the commands that need no catalogue must not wait for.
 const configuration = () => import('./config.mjs');
 
-const HELP = `paqvilo lense - work on Power Pages portal sources locally, laid over an online environment
+const HELP = `paqvilo lense - work on Power Pages and model-driven apps with local sources
 
 Usage: paqvilo lense <command> [options]
        (in a project: npx --no-install paqvilo lense <command> [options])
@@ -35,7 +32,7 @@ Commands
   audit    independently inventory export code and expose mapping gaps (offline)
   resources discover editable files, XML fields, pages and metadata relationships offline
   agent    inspect/control a running local session: sessions, status, pages, events, state,
-           snapshot, screenshot, navigate, reload, viewport, stop (always JSON)
+           snapshot, screenshot, navigate, reload, viewport, coverage, stop (always JSON)
   model-driven inspect|dev --project FILE [--env REFERENCE | --url ORIGIN]
            inspect or overlay exported Solution webresources and mapped PCF bundles;
            dev provides X-ray, agent/debugger access and reloads its own app tab on save
@@ -54,6 +51,7 @@ Which site and environment (default: .env, then paqvilo.config.yml)
   --source <dir>    use this extract folder instead of the configured one; with analyze --config,
                     it overrides the selected site's portal source; analyze without --config reads it as a standalone folder
   --repo <dir>      portal checkout/worktree root for all shared relative site sources
+  --source-profile <name> select existing component worktrees for this launch; use "default" for original paths
   --config <file>   another catalogue file
   --portals <selected|all> dev/list: one origin or the catalogue; mirage init/start/dev/stop:
                     one Mirage or one per catalogue site (default from config)
@@ -110,15 +108,19 @@ Agent session access
   --selector <css>  agent: DOM selector for snapshot
   --after <n>       agent: event sequence cursor
   --output <path>   agent screenshot: PNG destination
-  --timeout <ms>   agent: operation deadline (sessions: per-session probe budget)
+  --timeout <ms>    agent: operation deadline (sessions: per-session probe budget)
   --full-page       agent screenshot: capture the full page
   --include-panel   agent screenshot: keep the dev panel in the image
   --width <n>       agent viewport: viewport width
   --height <n>      agent viewport: viewport height
-  --styles <list>  agent snapshot: comma-separated computed CSS properties
+  --styles <list>   agent snapshot: comma-separated computed CSS properties
   --pierce          agent snapshot: also read closed shadow roots and cross-origin frames
-  --samples <n>    agent coverage: how many unidentified elements to list (0-200, default 40)
+  --samples <n>     agent coverage: how many unidentified elements to list (0-200, default 40)
+
+Signed-in verification
   --sign-in-timeout <ms> verify: sign-in deadline
+
+Mirage and model-driven projects
   --project <file>  mirage: Mirage multi-source project configuration
                     (default: the site's catalogued mirage.project, when configured)
   --portal <id>     mirage: portal ID within --project (defaults to its primary portal)
@@ -232,19 +234,26 @@ if (!Object.hasOwn(commands, command)) {
  * An option the command, or its named action, does not take is refused beside --help as without it (docs/cli.md,
  * argument errors): only whether each option belongs is checked here, not its value.
  */
+function checkHelpPositionals(action) {
+  const actions = lenseActions(command);
+  if (actions.length && action !== undefined && !actions.includes(action))
+    throw new Error(`Unknown ${command} action "${action}". Choose ${actions.join(', ')}.`);
+  const limit = command === 'use' ? 3 : 1 + Number(actions.length > 0);
+  if (positionals.length > limit) throw new Error(`Unexpected argument "${positionals[limit]}" for ${command}`);
+}
+
 function refuseOptionsOfOtherActions(action) {
-  const given = Object.keys(values).filter((option) => option !== 'help');
+  checkHelpPositionals(action);
+  // Every selected Lense help screen supports JSON, including commands with text-only operation.
+  const given = Object.keys(values).filter((option) => option !== 'help' && option !== 'json');
   const refuse = (option, owner) => {
     throw Object.assign(new Error(`--${option} is not supported by ${owner}`), { code: 'unsupported_option' });
   };
   for (const option of given) if (!allowed[command].includes(option)) refuse(option, command);
-  let actionOptions = null;
-  if (command === 'mirage' && Object.hasOwn(MIRAGE_ACTION_OPTIONS, action ?? 'status'))
-    actionOptions = new Set(MIRAGE_ACTION_OPTIONS[action ?? 'status']);
-  else if (command === 'agent') actionOptions = agentActionOptions(action ?? 'sessions');
-  else if (command === 'model-driven' && action === 'inspect') actionOptions = MODEL_DRIVEN_INSPECT_OPTIONS;
-  const owner = `${command} ${action ?? (command === 'agent' ? 'sessions' : 'status')}`;
-  if (actionOptions) for (const option of given) if (!actionOptions.has(option)) refuse(option, owner);
+  const actionOptions = invocationOptions(command, action);
+  const defaults = { agent: 'sessions', mirage: 'status', 'model-driven': 'dev' };
+  for (const option of given)
+    if (!actionOptions.includes(option)) refuse(option, `${command} ${action ?? defaults[command]}`);
 }
 
 if (values.help) {
@@ -314,6 +323,10 @@ try {
       throw new Error('--path must be an origin-relative path');
   }
 
+  if (values.project && values['source-profile'] && values['source-profile'] !== 'default')
+    throw new Error(
+      'Choose --project for project-file paths or --source-profile for a catalogue site. They cannot be combined.',
+    );
   if (values.pick && values.json)
     throw new Error('--pick cannot be combined with --json; provide --site and --env explicitly');
   if (values.path !== undefined && values['verify-path'] !== undefined)
@@ -347,13 +360,15 @@ try {
   }
   let cfg = null;
   const pick = async (selection) => {
-    const { pickSiteAndEnv } = await import('./prompt.mjs');
+    const { pickSiteAndEnv, pickSourceProfile } = await import('./prompt.mjs');
     const catalogue = (await configuration()).loadCatalogue(selection);
     const current = {
       site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
       env: catalogue.settings.values.PAQVILO_ENV,
     };
-    Object.assign(selection, await pickSiteAndEnv(catalogue, { site: selection.site, env: selection.env }, current));
+    const target = await pickSiteAndEnv(catalogue, selection, current, { allowStandalone: command === 'mirage' });
+    Object.assign(selection, target);
+    await pickSourceProfile(catalogue, selection);
   };
   // A Mirage command resolves a standalone runtime's configuration or the catalogue site's (commands/mirage.mjs).
   if (command === 'mirage')
@@ -362,7 +377,10 @@ try {
     ).mirageCommandConfiguration(values, positionals[1] ?? 'status', { pick });
   else if (needsSite) {
     if (values.pick) await pick(values);
-    cfg = await (await configuration()).loadConfig(values, process.env, { checkSource: true });
+    if (command === 'dev') {
+      values.devSelection = await (await configuration()).loadDevTargets(values);
+      cfg = values.devSelection.initial;
+    } else cfg = await (await configuration()).loadConfig(values, process.env, { checkSource: true });
   }
   const { default: run } = await load();
   phase = 'execution';

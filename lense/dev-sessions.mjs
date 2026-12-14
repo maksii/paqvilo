@@ -28,7 +28,7 @@ function developmentTargetConfig(configs, origin, devTargets) {
   // Default HEAD means the state at session start. Committing during the working day
   // must not erase active template/snippet patches. Explicit branch refs remain dynamic.
   if (cfg.site.markup?.baseline === 'HEAD') {
-    const baseline = new GitBaseline(cfg.sourceDir, 'HEAD');
+    const baseline = new GitBaseline(cfg.sourceDir, 'HEAD', undefined, Boolean(cfg.sourceSelection));
     if (baseline.available && baseline.commit)
       cfg.site = {
         ...cfg.site,

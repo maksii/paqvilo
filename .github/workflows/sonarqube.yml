@@ -5,10 +5,12 @@ on:
       - main
       # Release line: analysed so pull requests into it have a base to compare with.
       - 0.9.9
+      - 1.0.0
   pull_request:
     branches:
       - main
       - 0.9.9
+      - 1.0.0
     types:
       - opened
       - synchronize
@@ -22,8 +24,29 @@ concurrency:
   group: sonarqube-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: false
 jobs:
-  coverage:
+  changes:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    name: Sonar analysis scope
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      sonar: ${{ steps.scope.outputs.sonar }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Classify changes
+        id: scope
+        run: node .github/scripts/change-scope.mjs
+  coverage:
+    needs: changes
+    if: needs.changes.outputs.sonar == 'true'
     name: Coverage (${{ matrix.suite }}, ${{ matrix.lane }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -103,8 +126,8 @@ jobs:
           retention-days: 1
   analysis:
     # Fork and Dependabot pull requests receive no repository secrets.
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
-    needs: coverage
+    if: needs.changes.outputs.sonar == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    needs: [changes, coverage]
     name: SonarQube analysis and quality gate
     runs-on: ubuntu-26.04
     # Two sequential analyses use the same checked-out head and coverage.
@@ -212,3 +235,20 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
         run: node scripts/sonar-gate-report.mjs
+  gate:
+    if: always() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    needs: [changes, coverage, analysis]
+    name: Sonar gate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the applicable Sonar checks
+        env:
+          SCOPE_RESULT: ${{ needs.changes.result }}
+          SONAR: ${{ needs.changes.outputs.sonar }}
+          COVERAGE: ${{ needs.coverage.result }}
+          ANALYSIS: ${{ needs.analysis.result }}
+        run: >-
+          node -e "const e = process.env; const expected = { true: 'success', false: 'skipped' }[e.SONAR];
+          if (e.SCOPE_RESULT !== 'success' || !expected || e.COVERAGE !== expected || e.ANALYSIS !== expected) {
+          console.error('Sonar scope, coverage, or analysis did not produce the required result.'); process.exitCode = 1; }"

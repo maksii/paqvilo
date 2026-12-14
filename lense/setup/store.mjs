@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import YAML from 'yaml';
-import { catalogueRoot, loadCatalogue, readEnvSettings, resolveMirageConfig } from '../config.mjs';
+import { catalogueRoot, loadCatalogue, readEnvSettings } from '../config.mjs';
 import { assertScaffoldPath } from '../scaffold.mjs';
 import {
   breakStaleLock,
@@ -24,11 +24,13 @@ import {
   projectOrigin,
 } from '../../mirage/lib/project-config.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
+import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
 import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
-import { projectKeys, runtimeIdentity, runtimeOptions } from '../../mirage/lib/config-keys.mjs';
+import { projectKeys, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../../mirage/lib/config-keys.mjs';
 import { docsLinks } from '../../mirage/lib/docs-links.mjs';
 import { renderTemplate } from './templates.mjs';
+import { runtimeSources, setupSources, sourceChoiceEdit } from './source-profiles.mjs';
 
 const run = promisify(execFile);
 const LIMIT = 256 * 1024;
@@ -47,6 +49,12 @@ const exists = (file, kind = 'isFile') =>
 const packStatus = (pack) =>
   exists(pack.module).then((found) => ({ id: pack.id, module: pack.module, path: pack.module, exists: found }));
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Only the row names are needed to distinguish a rename from copying values between catalogue layers.
+const rowNames = (site) => ({
+  profiles: Object.keys(site?.mirage?.deploymentProfiles?.profiles ?? {}),
+  services: Object.keys(site?.mirage?.localServices ?? {}),
+  environments: Object.keys(site?.environments ?? {}),
+});
 // Structural keys of a project file (mirage/lib/project-config.mjs PROJECT_ONLY_KEYS) plus every registered setting.
 const PROJECT_KEYS = new Set([
   'version',
@@ -123,8 +131,10 @@ const STAGES = [
       'no-sites',
       'default-site',
       'missing-source',
+      'source-profile',
       'source-layout',
       'missing-solution',
+      'solution-layout',
       'missing-project',
       'project-outside',
       'project-invalid',
@@ -187,9 +197,11 @@ function stageStatus(stage, { findings, snapshot, runtime, mirages, portal, crea
 }
 
 function addPortalSiteFindings(store, site, add) {
-  if (!site.sourceStatus.exists) add('missing-source', 'Select an existing local export folder.');
-  else if (!site.sourceStatus.format)
-    add('source-layout', 'This folder is not a recognized portal export. Select the export inside the checkout.');
+  if (!site.sourceChoices?.rows.some((row) => row.active && row.error)) {
+    if (!site.sourceStatus.exists) add('missing-source', 'Select an existing local export folder.');
+    else if (!site.sourceStatus.format)
+      add('source-layout', 'This folder is not a recognized portal export. Select the export inside the checkout.');
+  }
   if (store.kind === 'catalogue' && !Object.keys(site.environments).length)
     add(
       'no-environments',
@@ -206,19 +218,17 @@ function addPortalSiteFindings(store, site, add) {
 }
 
 function addSiteResourceFindings(site, add) {
+  for (const row of site.sourceChoices?.rows ?? [])
+    if (row.error) add('source-profile', `${row.environment ?? site.id} · ${row.current}: ${row.error}`);
   for (const solution of site.solutions)
     if (!solution.exists) add('missing-solution', `Solution folder does not exist: ${solution.path}`);
+    else if (solution.recognized === false)
+      add(
+        'solution-layout',
+        `No Solution found in ${solution.path}. Choose the folder containing Other/Solution.xml, solutions/<name>/solution.yml or exported metadata.`,
+      );
   for (const pack of site.packs ?? [])
     if (!pack.exists) add('missing-pack', `Pack module does not exist: ${pack.path}`);
-}
-
-function addStandaloneFindings(result) {
-  for (const solution of result.solutions)
-    if (!solution.exists)
-      result.findings.push({ code: 'missing-solution', message: `Solution folder does not exist: ${solution.path}` });
-  for (const pack of result.packs)
-    if (!pack.exists)
-      result.findings.push({ code: 'missing-pack', message: `Pack module does not exist: ${pack.path}` });
 }
 
 function addSiteFindings(store, result) {
@@ -232,7 +242,7 @@ function addSiteFindings(store, result) {
     if ((site.runtime?.kind ?? 'power-pages') === 'power-pages') addPortalSiteFindings(store, site, add);
     addSiteResourceFindings(site, add);
   }
-  if (standalone) addStandaloneFindings(result);
+  if (standalone) addSiteResourceFindings(result, (code, message) => result.findings.push({ code, message }));
 }
 
 function addDuplicateFindings(result) {
@@ -522,7 +532,13 @@ function document(text, label) {
 const SOURCE_STATUS_GIT_DEADLINE_MS = 3000;
 export async function sourceStatus(
   directory,
-  { portal = false, runGit = run, gitQueues = new Map(), gitDeadlineMs = SOURCE_STATUS_GIT_DEADLINE_MS } = {},
+  {
+    portal = false,
+    selection,
+    runGit = run,
+    gitQueues = new Map(),
+    gitDeadlineMs = SOURCE_STATUS_GIT_DEADLINE_MS,
+  } = {},
 ) {
   const status = { path: directory, exists: false, format: null, git: null };
   if (!directory) return status;
@@ -537,6 +553,15 @@ export async function sourceStatus(
     status.layout = detectSourceDialect(directory);
     status.format = status.layout.imported ? detectFormat(status.exportPath) : null;
   }
+  if (selection) {
+    status.git = { branch: selection.branch, commit: selection.commit.slice(0, 12), changed: selection.dirty };
+    status.gitState = 'ready';
+    return status;
+  }
+  return inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues });
+}
+
+async function inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues }) {
   const opts = {
     cwd: directory,
     windowsHide: true,
@@ -690,7 +715,7 @@ export class SetupStore {
    * startup preset. Edits elsewhere (.gitignore, comments, other sites) leave it unchanged. A Lense runtime also
    * loaded the site's environments, start page, scope and routes and the catalogue browser.
    */
-  async runtimeIdentity(siteId = null, product = 'Mirage') {
+  async runtimeIdentity(siteId = null, product = 'Mirage', runtime = {}) {
     const files = await this.files();
     if (files.shared === null) return null;
     let value;
@@ -699,6 +724,7 @@ export class SetupStore {
       const portal = project.portals.find((item) => item.id === project.defaultPortal) ?? null;
       value = {
         settings: runtimeIdentity(runtimeOptions({ project, portal })),
+        startup: startupPresetChoice({}, { project }),
         sourceDir: portal?.sourceDir ?? null,
         solutionRoots: portal?.solutionRoots ?? project.solutionRoots,
         solutionOrder: project.solutionOrder,
@@ -706,14 +732,13 @@ export class SetupStore {
         environmentVariables: project.environmentVariables,
       };
     } else {
-      const catalogue = loadCatalogue({ config: this.file }, this.processEnv);
+      const catalogue = loadCatalogue({ config: this.file, repo: runtime?.explicitRepo }, this.processEnv);
       let id = Object.keys(catalogue.sites)[0];
       if (siteId && catalogue.sites[siteId]) id = siteId;
       else if (catalogue.root.defaultSite && catalogue.sites[catalogue.root.defaultSite])
         id = catalogue.root.defaultSite;
-      const site = catalogue.sites[id];
-      if (!site) return null;
-      const mirage = resolveMirageConfig(site.mirage, catalogue);
+      if (!catalogue.sites[id]) return null;
+      const { site, mirage, sourceSelection } = runtimeSources(catalogue, id, runtime);
       const linked = files.projects[id]?.text
         ? await resolveProjectConfig(
             document(files.projects[id].text, 'Project configuration').raw,
@@ -726,6 +751,7 @@ export class SetupStore {
         mirage;
       value = {
         site: id,
+        sourceProfile: sourceSelection?.name,
         settings: runtimeIdentity(runtimeOptions({ project: linked, portal, catalogue: mirage })),
         sourceDir: site.sourceDir,
         solutionRoots,
@@ -737,6 +763,7 @@ export class SetupStore {
         presetConfiguration,
         project,
         linked: linked && {
+          startup: startupPresetChoice({}, { project: linked }),
           solutionRoots: linked.solutionRoots,
           dataPacks: linked.dataPacks,
           environmentVariables: linked.environmentVariables,
@@ -769,7 +796,16 @@ export class SetupStore {
   }
   /* NOSONAR: preserve snapshot inspection and callback timing */ async snapshot() {
     const gitQueues = new Map();
-    const inspectSource = (directory, options = {}) => sourceStatus(directory, { ...options, gitQueues });
+    // Portal and Solution status can carry different Git selections. Only the filesystem layout is shared.
+    const solutionChecks = new Map();
+    const inspectSource = async (directory, options = {}) => {
+      const status = await sourceStatus(directory, { ...options, gitQueues });
+      if (!options.portal && status.exists) {
+        if (!solutionChecks.has(directory)) solutionChecks.set(directory, hasSolutionMetadata(directory));
+        status.recognized = await solutionChecks.get(directory);
+      }
+      return status;
+    };
     const files = await this.files();
     const result = {
       schemaVersion: 1,
@@ -869,6 +905,8 @@ export class SetupStore {
         );
       } else {
         const catalogue = loadCatalogue({ config: this.file }, this.processEnv);
+        const shared = files.personal === null ? catalogue.root : document(files.shared, 'Shared configuration').raw;
+        const personal = files.personal === null ? {} : document(files.personal, 'Personal configuration').raw;
         const { values, origin } = readEnvSettings(this.directory, this.processEnv);
         result.settings = {
           sourceRoot: catalogue.root.sourceRoot ?? '.',
@@ -897,7 +935,12 @@ export class SetupStore {
         };
         result.sites = await Promise.all(
           Object.entries(catalogue.sites).map(async ([id, site]) => {
-            const mirage = resolveMirageConfig(site.mirage, catalogue);
+            const { mirage, sourceDir, sourceSelection, sourceChoices } = await setupSources(
+              catalogue,
+              id,
+              personal.sites?.[id],
+              shared.sites?.[id],
+            );
             // `mirage` stays the site mapping merged over defaults.mirage (the current form values); `authoredMirage`
             // is the site's own mapping and `inherited` marks keys that only defaults.mirage sets (form placeholders).
             const authored = catalogue.root.sites?.[id]?.mirage ?? {};
@@ -920,11 +963,24 @@ export class SetupStore {
               markup: own.markup,
               mirage: redactSettings(site.mirage ?? {}),
               authoredMirage: redactSettings(authored),
+              rowNames: {
+                shared: rowNames(shared.sites?.[id]),
+                personal: rowNames(personal.sites?.[id]),
+                overrides: Object.keys(site.environments).filter((name) =>
+                  Object.hasOwn(values, `PAQVILO_${id}_ENV_${name}`.toUpperCase().replaceAll('-', '_')),
+                ),
+              },
+              personalStartup: ['preset', 'presetMode', 'presetConfiguration'].filter((key) =>
+                Object.hasOwn(personal.sites?.[id]?.mirage ?? {}, key),
+              ),
               inherited,
               runtime: mirage.runtime ?? runtimeSettings(),
               effectiveMirage: redactSettings(mirage),
-              sourceStatus: await inspectSource(site.sourceDir, { portal: true }),
-              solutions: await Promise.all(mirage.solutionRoots.map((folder) => inspectSource(folder))),
+              ...(sourceChoices ? { sourceChoices } : {}),
+              sourceStatus: await inspectSource(sourceDir, { portal: true, selection: sourceSelection?.portal }),
+              solutions: await Promise.all(
+                mirage.solutionRoots.map((folder) => inspectSource(folder, { selection: sourceSelection?.solutions })),
+              ),
               packs: await Promise.all(mirage.dataPacks.map(packStatus)),
             };
           }),
@@ -942,9 +998,8 @@ export class SetupStore {
           const project = await resolveProjectConfig(document(linked.text, 'Project configuration').raw, linked.file, {
             checkSources: false,
           });
-          for (const solution of project.solutions)
-            if (!(await exists(solution.root, 'isDirectory')))
-              add('missing-solution', `Solution folder does not exist: ${solution.root}`);
+          const solutions = await Promise.all(project.solutions.map((solution) => inspectSource(solution.root)));
+          addSiteResourceFindings({ solutions }, add);
           for (const pack of project.dataPacks)
             if (!(await exists(pack.module))) add('missing-pack', `Pack module does not exist: ${pack.module}`);
         } catch (error) {
@@ -983,6 +1038,11 @@ export class SetupStore {
     await assertScaffoldPath(file);
     const ignoreFile = path.join(this.directory, '.gitignore');
     await assertScaffoldPath(ignoreFile);
+    if (input.sourceChoice !== undefined) {
+      if ((await this.files()).revision !== input.revision)
+        throw setupError('Configuration changed outside this page. Reload before saving.', 409);
+      input = { ...input, operations: [await sourceChoiceEdit(this, input)] };
+    }
     await fs.mkdir(this.directory, { recursive: true });
     if (linkedSite) await fs.mkdir(path.dirname(file), { recursive: true });
     // Whether Git tracks the file depends on the index, not on the configuration the lock guards, so it is asked

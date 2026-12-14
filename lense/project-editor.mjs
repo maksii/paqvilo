@@ -32,6 +32,7 @@ export function editorFiles({
   sites,
   browser,
   sourceRoot,
+  siteRoots = new Map(),
   scripts,
   folders = ['.'],
   config = '${workspaceFolder}/paqvilo.config.yml',
@@ -69,7 +70,7 @@ export function editorFiles({
         type: browser === 'msedge' ? 'msedge' : 'chrome',
         request: 'attach',
         port: product === 'dev' ? 9222 : 9223,
-        webRoot: sourceRoot,
+        webRoot: siteRoots.get(site) ?? sourceRoot,
         timeout: 60000,
         preLaunchTask: label(script),
         skipFiles: [
@@ -164,7 +165,7 @@ async function deploymentFolders(catalogue, resolved) {
   const candidates = [
     target,
     resolved.sourceRoot,
-    ...resolved.sites.flatMap((site) => [site.sourceDir, ...site.solutionRoots]),
+    ...resolved.sites.flatMap((site) => [site.sourceSelection?.portal?.root, site.sourceDir, ...site.solutionRoots]),
     ...(await deploymentFolders(catalogue, resolved)),
   ];
   const folders = [],
@@ -189,14 +190,26 @@ async function deploymentFolders(catalogue, resolved) {
       if (error.code !== 'ENOENT') throw error;
     }
   }
-  const webRoot = editorPath(target, resolved.sourceRoot),
+  const siteRoots = new Map(
+    resolved.sites.map((site) => [
+      site.name,
+      editorPath(target, site.sourceSelection?.portal?.root ?? resolved.sourceRoot),
+    ]),
+  );
+  const defaultSite = catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? resolved.sites[0]?.name;
+  const webRoot = siteRoots.get(defaultSite) ?? editorPath(target, resolved.sourceRoot),
     editorConfig = editorPath(target, configFile);
-  const pathWarnings = editorPathWarnings(workspaceOnly, webRoot, editorConfig);
+  const pathWarnings = editorPathWarnings(
+    workspaceOnly,
+    [...siteRoots.values()].find((root) => path.isAbsolute(root)) ?? webRoot,
+    editorConfig,
+  );
   const files = editorFiles({
     name: manifest.name,
     sites: resolved.sites.map((site) => site.name),
     browser: catalogue.settings.values.PAQVILO_BROWSER ?? catalogue.root.browser.channel,
     sourceRoot: webRoot,
+    siteRoots,
     scripts: manifest.scripts ?? {},
     folders,
     config: editorConfig,

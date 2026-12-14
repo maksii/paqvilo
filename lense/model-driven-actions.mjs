@@ -397,7 +397,7 @@ export function modelDrivenDiagnosticUrl(value, action) {
       ([key, item]) =>
         !(key === 'flags' && flags.has(item)) && !(['monitor', 'ribbondebug', 'perf'].includes(key) && item === 'true'),
     );
-    url.search = new URLSearchParams(retained).toString();
+    if (retained.length !== url.searchParams.size) url.search = new URLSearchParams(retained).toString();
   } else {
     const change = changes[action];
     if (!change) throw new Error('Unknown diagnostic action.');

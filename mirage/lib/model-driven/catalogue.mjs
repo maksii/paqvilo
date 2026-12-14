@@ -604,7 +604,9 @@ function prepareLazyCatalogue({
     cached = new Map(),
     recent = new Map();
   const compilationContext = {
-    clientExtensions,
+    // Table provenance can name a PCF control. App navigation and web resources belong to the
+    // root catalogue, so do not transfer them to the worker or re-index them for every table.
+    clientExtensions: { pcf: clientExtensions?.pcf },
     settings: {
       timeZoneOffsetMinutes: settings.timeZoneOffsetMinutes,
       formattedValueTimeZone: settings.formattedValueTimeZone,

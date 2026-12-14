@@ -9,6 +9,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { createSourceInspector } from '../lense/source-inspection.mjs';
 import { elementSourceHintCacheStats } from '../lense/element-provenance.mjs';
+import { SolutionFileCache } from '../mirage/lib/solution-cache.mjs';
 import { inspectionFixture } from './source-inspection-fixture.mjs';
 import { settleFileTimes } from '../mirage/test/support/file-times.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
@@ -93,6 +94,116 @@ test('X-ray report size follows page candidates, revisits reuse reports, and ref
       unusedSnippets: 600,
     }),
   );
+});
+
+// @test-kind contract: a refreshed inspector retains parses only for files in the current export
+test('moving a Solution form drops its old parse while reusing unchanged entity metadata', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const inspector = createSourceInspector({ sourceDir: fx.portal, mirageConfig: { solutionRoots: [fx.solution] } });
+  const original = path.join(fx.solution, 'Entities/fx_widget/FormXml/main/widget-form.xml');
+  const moved = path.join(path.dirname(original), 'moved.xml');
+  const formFile = async () =>
+    (await inspector.sourceIndexFor('/')).metadata.forms.find((form) => form.id === 'widget-form').file;
+  assert.equal(await formFile(), original);
+  for (const [from, to] of [
+    [original, moved],
+    [moved, original],
+  ]) {
+    const before = inspector.stats().sourceFiles;
+    fs.renameSync(from, to);
+    inspector.invalidate();
+    assert.equal(await formFile(), to);
+    const after = inspector.stats().sourceFiles;
+    assert.ok(after.hits > before.hits, 'unchanged entity is reused');
+    assert.ok(after.misses > before.misses, 'even a returning file has no retained parse');
+  }
+});
+
+// @test-kind contract: queued saves share a scan while an edit during that scan schedules another
+test('inspection coalesces invalidations without losing changes during a refresh', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const inspector = createSourceInspector({ sourceDir: fx.portal });
+  await inspector.sourceIndexFor('/');
+  const target = path.join(fx.portal, 'web-templates/Partial.webtemplate.source.html');
+  const refresh = () => {
+    for (let i = 0; i < 4; i++) inspector.invalidate();
+    return inspector.sourceIndexFor('/');
+  };
+  const read = fs.promises.readFile;
+  let next;
+  t.mock.method(fs.promises, 'readFile', async function (file, ...options) {
+    const value = await read.call(this, file, ...options);
+    if (!next && path.resolve(String(file)) === target) {
+      fs.appendFileSync(target, '<b>second edit</b>');
+      next = refresh();
+    }
+    return value;
+  });
+  fs.appendFileSync(target, '<b>first edit</b>');
+  const first = await refresh();
+  const second = await next;
+  assert.match(first.portal.templates.Partial.source, /first edit<\/b>$/);
+  assert.match(second.portal.templates.Partial.source, /second edit<\/b>$/);
+  const { reloads, unchangedRefreshes } = inspector.stats();
+  assert.equal(reloads + unchangedRefreshes, 3, 'one initial scan and one per burst');
+});
+
+// @test-kind contract: a delayed language import cannot publish stale reports into a refreshed export
+test('an inspection finishing after a refresh leaves the new language report current', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  fs.writeFileSync(
+    path.join(fx.portal, 'websitelanguage.yml'),
+    '- adx_websitelanguageid: lang-fr\n  adx_name: French\n  adx_languagecode: fr-FR\n  adx_lcid: 1036',
+  );
+  const inspector = createSourceInspector({ sourceDir: fx.portal, mirageConfig: { solutionRoots: [fx.solution] } });
+  await inspector.sourceIndexFor('/');
+  const entity = path.join(fx.solution, 'Entities/fx_widget/Entity.xml');
+  const parse = SolutionFileCache.prototype.parse;
+  let edited = false;
+  t.mock.method(SolutionFileCache.prototype, 'parse', async function (file, ...args) {
+    // After the French portal import, let a refresh finish before its Solution data arrives.
+    if (!edited && file === entity) {
+      edited = true;
+      fs.appendFileSync(
+        path.join(fx.portal, 'web-templates/Partial.webtemplate.source.html'),
+        '<b id="new-markup"></b>',
+      );
+      inspector.invalidate();
+      await inspector.sourceIndexFor('/');
+    }
+    return parse.call(this, file, ...args);
+  });
+  const hasEdit = async () =>
+    (await inspector.inspect('/fr-FR/')).report.elementSources.some((row) => row.selector === '#new-markup');
+  assert.equal(await hasEdit(), false);
+  assert.equal(await hasEdit(), true);
+});
+
+// @test-kind contract: a failed scan rejects its reader without losing a newer queued save
+test('inspection recovers from a failed refresh while another save is queued', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const inspector = createSourceInspector({ sourceDir: fx.portal });
+  await inspector.sourceIndexFor('/');
+  const target = path.join(fx.portal, 'web-templates/Partial.webtemplate.source.html');
+  const realpath = fs.promises.realpath;
+  let queued;
+  t.mock.method(fs.promises, 'realpath', async function (file, ...options) {
+    if (file === fx.portal && !queued) {
+      fs.appendFileSync(target, '<b>recovered</b>');
+      inspector.invalidate();
+      queued = inspector.sourceIndexFor('/');
+      throw new Error('export temporarily unavailable');
+    }
+    return realpath.call(this, file, ...options);
+  });
+  inspector.invalidate();
+  await assert.rejects(inspector.sourceIndexFor('/'), /export temporarily unavailable/);
+  assert.match((await queued).portal.templates.Partial.source, /recovered/);
+  assert.equal(inspector.stats().reloads, 2);
 });
 
 // @test-kind contract: one inspection reads each exported source once for its shared source index

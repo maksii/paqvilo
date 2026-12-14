@@ -1,7 +1,8 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { SetupStore, setupError, setupDocs, setupStages, setupVersion } from './store.mjs';
+import { presetPacks, presetStatus } from './quick.mjs';
 import { setupTemplates } from './templates.mjs';
 import { settingsCatalogue } from './settings-catalogue.mjs';
 import { plannedTopology } from './topology.mjs';
@@ -19,18 +20,23 @@ import { keepIdleConnections } from '../../mirage/lib/idle-connections.mjs';
 import { CONTENT_REQUEST_HEADER } from '../../mirage/lib/loopback-url.mjs';
 
 /** `count` local ports from 8787 upward that are free on this computer and not in `taken`, so addresses stay readable. */
-async function localPorts(count, taken = []) {
+async function localPorts(count, taken = [], first = 8787) {
   const ports = [],
     used = new Set(taken.filter(Number.isInteger));
-  for (let port = 8787; ports.length < count && port < 8887; port++)
+  for (let port = first; ports.length < count && port < first + 100; port++)
     if (!used.has(port) && (await freePort(port)) === port) ports.push(port);
-  while (ports.length < count) ports.push(await freePort(0));
+  while (ports.length < count) {
+    const port = await freePort(0);
+    if (!port) throw new Error('Could not find a free local preview port.');
+    if (!used.has(port) && !ports.includes(port)) ports.push(port);
+  }
   return ports;
 }
 // Browser files of this folder by allowlist (a new server-side module is never served), plus the shared, import-free admin modules.
 const BROWSER_FILES = {
   '/_setup/': 'index.html',
   '/_setup/index.html': 'index.html',
+  '/_setup/favicon.svg': 'favicon.svg',
   '/_setup/app.mjs': 'app.mjs',
   '/_setup/quick.mjs': 'quick.mjs',
   '/_setup/style.css': 'style.css',
@@ -42,7 +48,7 @@ const BROWSER_FILES = {
   '/_setup/dashboard-icons.mjs': '../../mirage/admin/dashboard-icons.mjs',
   '/_setup/dashboard.css': '../../mirage/admin/dashboard.css',
 };
-const TYPES = { mjs: 'text/javascript', css: 'text/css', html: 'text/html' };
+const TYPES = { mjs: 'text/javascript', css: 'text/css', html: 'text/html', svg: 'image/svg+xml' };
 const asset = (pathname) => (Object.hasOwn(BROWSER_FILES, pathname) ? BROWSER_FILES[pathname] : null);
 const quote = (value) => (/^[\w./:\\-]+$/.test(value) ? value : `"${String(value).replaceAll('"', '')}"`);
 // Commands that start a preview this page can be mounted in (the restart command repeats the one that ran).
@@ -69,8 +75,20 @@ function runningRuntime(options, env = process.env) {
     (value) => typeof value === 'string' && SITE.test(value),
   );
   const command = [options.runtime.command, options.command, launched.command].find((value) => COMMANDS.has(value));
+  const selection = {};
+  for (const key of ['implicitSite', 'customOrigin'])
+    if ((options.runtime[key] ?? options[key] ?? launched[key]) === true) selection[key] = true;
+  for (const key of ['env', 'sourceProfile', 'explicitSourceProfile']) {
+    const value = options.runtime[key] ?? options[key] ?? launched[key];
+    if (typeof value === 'string' && SITE.test(value)) selection[key] = value;
+  }
+  for (const key of ['explicitRepo', 'explicitSource']) {
+    const value = options.runtime[key] ?? options[key] ?? launched[key];
+    if (typeof value === 'string' && path.isAbsolute(value)) selection[key] = value;
+  }
   return {
     ...options.runtime,
+    ...selection,
     site,
     command: command ?? defaultCommand(options),
   };
@@ -102,8 +120,24 @@ function commandHints(store) {
 }
 function restartCommand(prefix, runtime, store, value) {
   const { site } = commandArgs(runtime, store, value);
-  const siteArg = site ? ` ${site}` : '';
-  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}`;
+  if (runtime.customOrigin) return null;
+  const siteArg = site && !runtime.implicitSite ? ` ${site}` : '';
+  const target = value?.sites?.find(({ id }) => id === runtime.site);
+  if (runtime.env && runtime.env !== 'local' && !target?.environments?.[runtime.env]) return null;
+  const envArg = target?.environments?.[runtime.env] && SITE.test(runtime.env) ? ` --env ${runtime.env}` : '';
+  const profile = runtime.explicitSourceProfile;
+  const profileArg = profile && SITE.test(profile) ? ` --source-profile ${profile}` : '';
+  let paths = '';
+  for (const [option, file] of [
+    ['repo', runtime.explicitRepo],
+    ['source', runtime.explicitSource],
+  ]) {
+    if (!file) continue;
+    // Do not generate a partial command or copy shell metacharacters from a path into one.
+    if (!/^[\w./:\\ -]+$/.test(file)) return null;
+    paths += ` --${option} ${quote(file)}`;
+  }
+  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}${envArg}${profileArg}${paths}`;
 }
 // What the restart comparison covers, named in the banner.
 const RESTART_SCOPE = {
@@ -126,18 +160,29 @@ function liveOrigin(runtime) {
     return null;
   }
 }
-async function liveView(res, origin, name, query) {
+function projectPresetView(name, body) {
+  if (name === 'packs') return { packs: presetPacks(body) };
+  const summary = presetStatus(body);
+  if (typeof body?.presetRevision === 'string')
+    summary.presetRevision = createHash('sha256').update(body.presetRevision).digest('hex');
+  return summary;
+}
+async function liveView(res, origin, name, query, projectView) {
   if (!origin || !LIVE_VIEWS.has(name))
     return respond(res, 404, { error: { message: 'No running Mirage preview serves this view.' } });
   try {
     query.delete('site');
+    query.delete('pid');
     const search = name === 'preflight' && query.size ? `?${query}` : '';
     const upstream = await fetch(`${origin}/_sim/api/${name}${search}`, {
       headers: { accept: 'application/json' },
       redirect: 'error',
       signal: AbortSignal.timeout(name === 'preflight' ? 120_000 : 10_000),
     });
-    respond(res, upstream.status, await upstream.json());
+    if (upstream.status === 404)
+      return respond(res, 404, { error: { message: 'This preview does not serve the requested view.' } });
+    const body = await upstream.json();
+    respond(res, upstream.status, projectView ? projectPresetView(name, body) : body);
   } catch (error) {
     respond(res, 502, {
       error: {
@@ -214,7 +259,7 @@ export async function createSetupHandler(options = {}) {
   // Restart drift compares what the preview loaded (store.runtimeIdentity), not the file revision.
   // An identity that cannot be computed makes the comparison unknown (null with a reason), never a silent false.
   const identity = () =>
-    store.runtimeIdentity(runtime?.site, runtime?.product).then(
+    store.runtimeIdentity(runtime?.site, runtime?.product, runtime).then(
       (value) => ({ value }),
       (error) => ({ error: error.message }),
     );
@@ -244,21 +289,51 @@ export async function createSetupHandler(options = {}) {
   let sites = [],
     sourceRoot = null;
   const remember = (value) => {
-    sites = (value.sites ?? []).map((site) => ({ id: site.id, sourceDir: site.sourceStatus?.path ?? null }));
+    sites = (value.sites ?? []).map((site) => {
+      const rows = site.sourceChoices?.rows;
+      const attached = runtime?.product === 'Mirage' && runtime.site === site.id;
+      const choice =
+        rows?.find((row) => attached && runtime.env === row.environment) ?? rows?.find((row) => row.active);
+      return { id: site.id, sourceDir: site.sourceStatus?.path ?? null, choice };
+    });
     sourceRoot = value.settings?.resolvedSourceRoot ?? null;
     return value;
   };
-  const sessions = async () => {
+  const sessions = async (origin) => {
     if (!sites.length) remember(await store.snapshot().catch(() => ({})));
-    return previewSessions({ kind: store.kind, file: store.file, sites });
+    const serving = live ?? (runtime?.product === 'Mirage' ? origin : null);
+    return previewSessions({ kind: store.kind, file: store.file, sites, live: serving });
   };
   // The relay follows the preview this server was started for, else the discovered preview of the requested site.
-  const liveFor = async (site) =>
-    live ??
-    liveOrigin({
-      product: 'Mirage',
-      portalUrl: site ? (await sessions()).find((item) => item.site === site)?.url : undefined,
-    });
+  const useProjectRelay = (name) => !live && store.kind === 'project' && ['status', 'packs'].includes(name);
+  const liveFor = async (site, pid, name) => {
+    if (live) return live;
+    // A folder can contain several catalogues and profiles. Never choose a target by process order.
+    if (!site && store.kind !== 'project') return null;
+    const running = await sessions();
+    if (!site && running.length !== 1) return null;
+    const matches = running.filter((item) => item.site === (site || null) && !item.profileMismatch);
+    if (matches.length !== 1) return null;
+    const [selected] = matches;
+    if (pid && String(selected.pid) !== pid) return null;
+    if (useProjectRelay(name) && (runtime || !selected.owned || selected.probe !== 'answered')) return null;
+    return liveOrigin({ product: 'Mirage', portalUrl: selected.url });
+  };
+  const previewSelection = async (site, action, pid, origin) => {
+    if (store.kind === 'project') return null;
+    const choice = sites.find((item) => item.id === site)?.choice;
+    const selected = { env: choice?.environment, profile: choice?.current ?? 'default' };
+    if (action === 'start') return choice ? selected : null;
+    const running = (await sessions(origin)).filter((item) => item.site === site);
+    if (!choice && pid === undefined && !running.some((item) => item.sourceProfile)) return null;
+    const target = running.find((item) => item.owned && !item.profileMismatch);
+    if (!target || pid !== target.pid)
+      throw setupError('The selected preview changed or is ambiguous. Refresh before stopping it.', 409);
+    return {
+      ...selected,
+      stop: { pid: target.pid, env: target.env, profile: target.sourceProfile, port: new URL(target.url).port },
+    };
+  };
   const verified = (req, origin) => {
     const token = req.headers['x-paqvilo-setup-csrf'];
     if (
@@ -356,7 +431,14 @@ export async function createSetupHandler(options = {}) {
       if (pathname === '/_setup/api/status' && req.method === 'GET') respond(res, 200, await snapshot());
       else if (pathname.startsWith('/_setup/api/runtime/') && req.method === 'GET') {
         const query = new URLSearchParams(req.url.slice(pathname.length));
-        await liveView(res, await liveFor(query.get('site')), pathname.slice('/_setup/api/runtime/'.length), query);
+        const name = pathname.slice('/_setup/api/runtime/'.length);
+        await liveView(
+          res,
+          await liveFor(query.get('site'), query.get('pid'), name),
+          name,
+          query,
+          useProjectRelay(name),
+        );
       } else if (pathname === '/_setup/api/quick' && req.method === 'GET') {
         // Quick setup: the exports found in the project folder, written as the configuration would write them.
         const value = remember(await store.snapshot());
@@ -368,7 +450,9 @@ export async function createSetupHandler(options = {}) {
         const ports = value.layers?.shared?.exists ? [] : await localPorts(Math.max(1, candidates.portals.length));
         respond(res, 200, {
           candidates,
-          ...(value.layers?.shared?.exists ? { port: null } : { port: ports[0], ports, apiPort: await freePort(8790) }),
+          ...(value.layers?.shared?.exists
+            ? { port: null }
+            : { port: ports[0], ports, apiPort: (await localPorts(1, ports, 8790))[0] }),
         });
       } else if (pathname === '/_setup/api/port' && req.method === 'GET') {
         // A local port for another project: free on this computer and not already given to a project of this configuration.
@@ -377,7 +461,7 @@ export async function createSetupHandler(options = {}) {
           port: (
             await localPorts(
               1,
-              (value.sites ?? []).map((site) => site.mirage?.port),
+              (value.sites ?? []).flatMap((site) => [site.mirage?.port, site.effectiveMirage?.dataverse?.port]),
             )
           )[0],
         });
@@ -395,11 +479,11 @@ export async function createSetupHandler(options = {}) {
           }),
         );
       } else if (pathname === '/_setup/api/preview' && req.method === 'GET')
-        respond(res, 200, { sessions: await sessions(), operation: await previewOperation(store.file) });
+        respond(res, 200, { sessions: await sessions(origin), operation: await previewOperation(store.file) });
       else if (pathname === '/_setup/api/preview' && req.method === 'POST') {
         verified(req, origin);
-        const { action, site = null } = await body(req);
-        if (!sites.length) remember(await store.snapshot());
+        const { action, site = null, pid } = await body(req);
+        remember(await store.snapshot());
         if (store.kind !== 'project' && !sites.some((item) => item.id === site))
           throw setupError('Choose a configured target to run.');
         respond(res, 202, {
@@ -407,6 +491,7 @@ export async function createSetupHandler(options = {}) {
             kind: store.kind,
             file: store.file,
             site: store.kind === 'project' ? null : site,
+            selection: await previewSelection(site, action, pid, origin),
             action,
           }),
         });

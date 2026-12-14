@@ -69,6 +69,38 @@ const withoutEtag = ({ '@odata.etag': etag, ...row }) => {
   return row;
 };
 
+test('ListRecords indexes merged site relationships once per answer and refreshes them for the next action', async () => {
+  const data = store([1, 2, 3].map((n) => ({ x_childid: CHILD.slice(0, -1) + n, x_siteid: PARENT })));
+  let navigation = 'related';
+  let scans = 0;
+  const relationship = {
+    entity: 'x_parent',
+    from: 'x_siteid',
+    to: 'x_parentid',
+    get many() {
+      scans++;
+      return false;
+    },
+  };
+  data.setSiteTables(() => ({ tables: {}, relationships: { x_child: { [navigation]: relationship } } }));
+  const connectors = createConnectorRuntime({ store: data });
+  const list = async () => {
+    const result = await connectors.invoke({
+      connectorId: 'shared_commondataserviceforapps',
+      operationId: 'ListRecords',
+      parameters: { entityName: 'x_children' },
+      context: { principal: profile },
+    });
+    assert.equal(result.statusCode, 200);
+    return result.body.value.map((row) => row[`_x_siteid_value${NAVIGATION}`]);
+  };
+  assert.deepEqual(await list(), ['related', 'related', 'related']);
+  assert.equal(scans, 1);
+  navigation = 'renamed';
+  assert.deepEqual(await list(), ['renamed', 'renamed', 'renamed']);
+  assert.equal(scans, 2);
+});
+
 test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateOnlyRecord rows as Web API rows; $select accepts _<lookup>_value', async () => {
   const data = store([{ x_childid: CHILD, x_name: 'Invented child', x_parentid: PARENT, statuscode: 1 }]);
   const connectors = createConnectorRuntime({ store: data });

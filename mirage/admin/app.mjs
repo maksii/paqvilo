@@ -1,5 +1,6 @@
 import { personaSessionPanel, personaManagementPanel, mountPersonaAdministration } from './persona-manager.mjs';
 import * as kit from './ui-kit.mjs';
+import { recordBaseline, recordChanges, conflictingFields } from './record-edit.mjs';
 import {
   KPIS,
   findingsTimeline,
@@ -145,7 +146,7 @@ const probeViews = () =>
   );
 const availableViews = () => views.filter(viewAvailable);
 const moduleFor = (id) => views.find((view) => view.id === id)?.module;
-const runtimeLinks = () => state?.links ?? state?.status?.links ?? {};
+const runtimeLinks = () => state?.links ?? state?.status?.links ?? statusExtra?.links ?? {};
 const docs = () => state?.docs ?? state?.status?.docs ?? statusExtra?.docs ?? {};
 const docOf = (path) => (path ? kit.docLink(path, docs()) : undefined);
 const helpKey = (key) => `help-${String(key).replace(/[^a-z0-9-]+/gi, '-')}`;
@@ -209,6 +210,7 @@ const ctx = {
   setButtonPending: (...args) => setButtonPending(...args),
   askConfirmation: (...args) => askConfirmation(...args),
   render: () => render(),
+  reloadView: () => loadView(),
   state: () => state,
   session: () => browserSession,
   data: {},
@@ -242,20 +244,66 @@ const ctx = {
   /** The /_sim/events channels this host streams, or null when it does not publish them. */
   eventChannels: () => eventChannels(),
 };
-// An (i) tooltip inside a scrolling table would be clipped by the table frame: while it shows, it is placed in the
-// viewport under its button instead.
+// Help can live inside a scrolling table, a wrapped toolbar or a section heading. Fit the open popover to
+// the visible viewport so zoom and narrow screens cannot clip the explanation or its documentation links.
+let inspectedHelp = null;
+function fitInfoPopover(info) {
+  if (!info?.isConnected) {
+    if (inspectedHelp === info) inspectedHelp = null;
+    return;
+  }
+  const button = info?.querySelector('.ui-info-button');
+  const pop = info?.querySelector('.ui-info-pop');
+  if (!button || !pop?.getClientRects().length || getComputedStyle(pop).visibility === 'hidden') return;
+  const margin = 12;
+  const trigger = button.getBoundingClientRect();
+  Object.assign(pop.style, {
+    position: 'fixed',
+    left: '0px',
+    right: 'auto',
+    top: '0px',
+    bottom: 'auto',
+    maxWidth: Math.min(380, innerWidth - margin * 2) + 'px',
+    maxHeight: Math.min(420, innerHeight - margin * 2) + 'px',
+  });
+  const rect = pop.getBoundingClientRect();
+  const clamp = (value, size, viewport) => Math.max(margin, Math.min(value, viewport - size - margin));
+  const below = trigger.bottom + 6;
+  const above = below + rect.height > innerHeight - margin && trigger.top > innerHeight - trigger.bottom;
+  const left = info.classList.contains('is-end') ? trigger.right - rect.width : trigger.left - 8;
+  pop.style.left = clamp(left, rect.width, innerWidth) - rect.x + 'px';
+  pop.style.top = clamp(above ? trigger.top - rect.height - 6 : below, rect.height, innerHeight) - rect.y + 'px';
+  pop.classList.toggle('is-above', above);
+  pop.classList.toggle('is-scrollable', pop.scrollHeight > pop.clientHeight);
+  if (pop.classList.contains('is-scrollable')) pop.tabIndex = 0;
+  else pop.removeAttribute('tabindex');
+}
+// Browsers can leave a partly visible sort or help button clipped at the edge of a scrolling table.
+document.addEventListener('focusin', (event) => {
+  if (event.target.matches('table[data-table^="portal-"] th button:focus-visible'))
+    event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+});
 for (const type of ['mouseover', 'focusin'])
   document.addEventListener(type, (event) => {
     const info = event.target.closest?.('.ui-info');
-    const pop = info?.closest('.table-wrap, .ui-table-wrap') && info.querySelector('.ui-info-pop');
-    if (!pop) return;
-    const box = info.getBoundingClientRect();
-    Object.assign(pop.style, {
-      position: 'fixed',
-      top: `${box.bottom + 8}px`,
-      left: `${Math.max(8, Math.min(box.left - 12, innerWidth - 400))}px`,
-    });
+    if (!info) return;
+    if (!info.contains(event.relatedTarget)) info.classList.remove('is-dismissed');
+    inspectedHelp = info;
+    fitInfoPopover(info);
   });
+globalThis.addEventListener('resize', () => fitInfoPopover(inspectedHelp));
+globalThis.addEventListener('scroll', () => fitInfoPopover(inspectedHelp), { capture: true, passive: true });
+document.addEventListener('click', (event) => {
+  event.target.closest?.('.ui-info-button')?.focus({ preventScroll: true });
+});
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.key !== 'Escape') return;
+  const info = event.target.closest?.('.ui-info') ?? inspectedHelp;
+  if (!info?.querySelector('.ui-info-pop')?.getClientRects().length) return;
+  event.preventDefault();
+  if (info.contains(document.activeElement)) info.querySelector('.ui-info-button')?.focus({ preventScroll: true });
+  info.classList.add('is-dismissed');
+});
 // Delegated events reach the active view module first; `handle` returns true when it consumed the event.
 for (const type of ['click', 'submit', 'change', 'input', 'keydown'])
   document.addEventListener(type, (event) => {
@@ -515,9 +563,10 @@ const parseHash = () => {
     params: new URLSearchParams(query),
   };
 };
-let activeView = views.some(({ id }) => id === parseHash().view) ? parseHash().view : 'home';
+let activeView = parseHash().view;
 let pendingRoute = null,
-  routeNotice = '';
+  routeNotice = '',
+  routeRevision = 0;
 // Where a navigation lands: entering a view scrolls to its top and focuses its heading; `#view?panel=<key>` opens,
 // scrolls to and highlights that panel once the view's data has loaded (so later content cannot push it away);
 // ctx.reveal does the same for an element an action just rendered.
@@ -574,6 +623,7 @@ function land() {
 let selectedEntity = '';
 let filter = '';
 let editContext;
+let editorVersion = 0;
 let confirmAction;
 let toastTimer;
 let shellCaptureResult;
@@ -619,10 +669,18 @@ function disclosure(key, label, renderer) {
 // view changes. Views re-render for lazy loads, refreshes and live updates; restore the
 // controls the user changed instead of silently replacing them with stored values.
 const drafts = new Map();
+const membershipDrafts = new Map();
 function rememberDraft(control) {
   const form = control?.closest?.('#content form[id], #content [data-draft-controls][id]');
   // File inputs cannot be restored programmatically; their contents are read immediately.
   if (!form || !control.id || !('value' in control) || control.type === 'file') return;
+  if (control.id === 'persona-contact') return;
+  if (control.dataset.contactRole) {
+    const { contactId } = form.dataset;
+    selectedPersona = contactId;
+    membershipDrafts.set(contactId, membershipEdit(form));
+    return;
+  }
   if (
     /* NOSONAR: hasAttribute ignores inherited dataset properties */ form.hasAttribute('data-draft-controls') &&
     !form.dataset.draftControls.split(/\s+/).includes(control.id)
@@ -647,6 +705,7 @@ function restoreDrafts() {
       else control.value = saved.value;
     }
   }
+  for (const input of $('#content').querySelectorAll('[data-contact-lookup]')) validateContactChoice(input);
 }
 const lazyValues = new Map();
 function lazyJson(label, value) {
@@ -659,7 +718,8 @@ function sliceRows(key, items, options) {
   const settings = browserFor(key),
     result = kit.pageItems(items, settings, options);
   settings.page = result.page;
-  return { ...result, settings };
+  // Keep spaces between words when the search input is redrawn after each key.
+  return { ...result, search: settings.search ?? result.search, settings };
 }
 /** The search box above a hand-built table: shown once the table has more than one page or a search. */
 function tableBar(key, total, pages, { search = true } = {}) {
@@ -714,15 +774,23 @@ function applyListFilter(input) {
 let recordResult,
   recordLoading = false,
   recordError = '',
-  recordGeneration = 0,
-  contactsLoading = false;
+  recordRead,
+  recordTimer;
+function stopRecordRead() {
+  clearTimeout(recordTimer);
+  recordRead?.abort();
+  recordRead = undefined;
+  recordLoading = false;
+}
 async function loadRecords() {
+  stopRecordRead();
   if (state?.data && !state.summaryMode) return;
   const names = entities();
   if (!names.includes(selectedEntity)) selectedEntity = preferredEntity(names);
   if (!selectedEntity) return;
-  const generation = ++recordGeneration,
-    settings = browserFor('records');
+  const controller = new AbortController();
+  recordRead = controller;
+  const settings = browserFor('records');
   recordLoading = true;
   recordError = '';
   render();
@@ -736,15 +804,17 @@ async function loadRecords() {
           // The runtime sorts the whole table before paging (sortable headers).
           ...(settings.sort ? { sort: settings.sort.key, order: settings.sort.order } : {}),
         }),
+      { signal: controller.signal },
     );
-    if (generation === recordGeneration) {
+    if (recordRead === controller) {
       recordResult = result;
       settings.page = result.page;
     }
   } catch (error) {
-    if (generation === recordGeneration) recordError = error.message;
+    if (recordRead === controller) recordError = error.message;
   } finally {
-    if (generation === recordGeneration) {
+    if (recordRead === controller) {
+      recordRead = undefined;
       recordLoading = false;
       if (activeView === 'records') render();
     }
@@ -756,34 +826,52 @@ const CONTACT_PAGE = 20;
 let contactDirectory = { items: [], total: 0 };
 const contactCache = new Map();
 const rememberContacts = (rows) => {
-  for (const row of rows) contactCache.set(personaId(row.contactid), row);
+  for (const row of rows) {
+    const key = personaId(row.contactid);
+    contactCache.delete(key);
+    contactCache.set(key, row);
+  }
+  while (contactCache.size > 200) contactCache.delete(contactCache.keys().next().value);
   return rows;
 };
 const contactList = () => state?.data?.contact ?? contactDirectory.items;
 const contactsComplete = () => Boolean(state?.data?.contact) || contactDirectory.items.length >= contactDirectory.total;
 const findContact = (id) =>
-  contactList().find((record) => personaId(record.contactid) === personaId(id)) ?? contactCache.get(personaId(id));
-async function loadContacts() {
-  if (state?.data?.contact || contactsLoading) return;
-  contactsLoading = true;
+  contactList().find((record) => personaId(record.contactid) === personaId(id)) ??
+  (contactsComplete() ? undefined : contactCache.get(personaId(id)));
+function clearContactChoices() {
+  clearTimeout(lookupTimer);
+  lookupGeneration++;
+  lookupMatches.clear();
+  contactCache.clear();
+}
+async function loadContacts(left) {
+  if (state?.data?.contact) return;
   try {
     const result = await request(`/records/contact?page=1&pageSize=${CONTACT_PAGE}`);
+    if (left()) return;
+    clearContactChoices();
     contactDirectory = {
       items: rememberContacts(result.items ?? []),
       total: Number(result.total ?? result.items?.length ?? 0),
     };
-    const wanted = [selectedPersona, browserSession?.contactId, state?.status?.effectiveIdentity?.contactId].filter(
-      (id) => id && !findContact(id),
-    );
-    for (const id of new Set(wanted.map(personaId)))
-      rememberContacts(
-        (await request(`/records/contact?search=${encodeURIComponent(id)}&pageSize=${CONTACT_PAGE}`)).items ?? [],
-      );
+    if (contactsComplete()) return;
+    const wanted = [
+      selectedPersona,
+      sessionPick,
+      browserSession?.contactId,
+      state?.status?.effectiveIdentity?.contactId,
+    ].filter((id) => id && !findContact(id));
+    for (const id of new Set(wanted.map(personaId))) {
+      const page = await request(`/records/contact?search=${encodeURIComponent(id)}&pageSize=${CONTACT_PAGE}`);
+      if (left()) return;
+      rememberContacts(page.items ?? []);
+    }
   } catch (error) {
+    if (left()) return;
+    clearContactChoices();
+    contactDirectory = { items: [], total: 0 };
     notify(error.message, true);
-  } finally {
-    contactsLoading = false;
-    if (['access', 'scenarios'].includes(activeView)) render();
   }
 }
 // Lookup search: GET /records/contact?search=<q>&pageSize=20 fills the datalist; choosing an entry sets the hidden id.
@@ -836,20 +924,31 @@ function contactChoice(id, label, selectedId, { fixed = [], help = '' } = {}) {
     )
   );
 }
+function lookupOption(input) {
+  return [...(input.list?.options ?? [])].find((option) => option.value === input.value);
+}
+function validateContactChoice(input) {
+  const hidden = document.getElementById(input.dataset.contactLookup);
+  const chosen = findContact(hidden.value);
+  const valid =
+    lookupOption(input)?.dataset.contactValue === hidden.value || (chosen && lookupText(chosen) === input.value);
+  input.setCustomValidity(valid ? '' : 'Choose a contact or one of the listed options.');
+}
 function contactLookupInput(input) {
-  const id = input.dataset.contactLookup,
-    hidden = document.getElementById(id),
-    list = document.getElementById(`${id}-options`);
-  const exact = [...(list?.options ?? [])].find((option) => option.value === input.value);
+  rememberDraft(input);
+  const id = input.dataset.contactLookup;
+  const hidden = document.getElementById(id);
+  clearTimeout(lookupTimer);
+  const generation = ++lookupGeneration;
+  const exact = lookupOption(input);
+  if (exact) hidden.value = exact.dataset.contactValue;
+  validateContactChoice(input);
   if (exact) {
-    hidden.value = exact.dataset.contactValue;
     rememberDraft(hidden);
     contactChosen(id, hidden.value);
     return;
   }
-  clearTimeout(lookupTimer);
-  const generation = ++lookupGeneration,
-    query = input.value.trim();
+  const query = input.value.trim();
   lookupTimer = setTimeout(async () => {
     try {
       const result = await request(`/records/contact?search=${encodeURIComponent(query)}&pageSize=${CONTACT_PAGE}`);
@@ -870,21 +969,22 @@ function contactLookupInput(input) {
             )
             .join('');
     } catch (error) {
-      notify(error.message, true);
+      if (generation === lookupGeneration) notify(error.message, true);
     }
   }, 250);
 }
 /** The effect of choosing a contact, for selects and lookups alike. */
 function contactChosen(id, value) {
   if (id === 'session-contact') {
+    drafts.delete('session-picker');
     sessionPick = value;
     const button = document.querySelector('[data-action="session-sign-in"]');
     if (button) button.textContent = `Sign in as ${contactLabel(findContact(value)) || value}`;
   }
   if (id === 'persona-contact') {
-    selectedPersona = value;
-    // Membership choices belong to the previously selected contact.
-    drafts.delete('persona-form');
+    // An explicit picker change discards this contact's edits. Browser history keeps drafts by ID.
+    membershipDrafts.delete($('#persona-form').dataset.contactId);
+    choosePersona(value);
     render();
   }
 }
@@ -942,9 +1042,9 @@ function loadView() {
 /* NOSONAR: single-pass routine, splitting it would change shared state */ async function loadViewOnce(view) {
   // The user left this view (while its turn was waiting, or while one of its reads was unanswered): the view that is
   // open now has a load of its own, and this one neither renders it nor moves its focus.
-  const left = () => activeView !== view;
+  const revision = routeRevision;
+  const left = () => activeView !== view || routeRevision !== revision;
   if (left()) return;
-  for (const module of modules) if (module.id !== activeView) module.leave?.(ctx);
   const module = moduleFor(activeView),
     loading = activeView;
   if (module?.load) {
@@ -965,9 +1065,10 @@ function loadView() {
   }
   if (view === 'records') await loadRecords();
   if (['access', 'scenarios'].includes(view)) {
-    personaCatalogue = await request('/personas');
-    if (personaCatalogue.version !== 1) personaCatalogue = undefined;
-    await loadContacts();
+    const catalogue = await request('/personas');
+    if (left()) return;
+    personaCatalogue = catalogue.version === 1 ? catalogue : undefined;
+    await loadContacts(left);
     if (left()) return;
     render();
   }
@@ -979,9 +1080,12 @@ function loadView() {
   if (view === 'portal') await loadAccessRules();
   if (view === 'environment') await loadEnvironment();
   if (view === 'dataverse') {
-    await loadAppSurfaceNodes();
-    if (usesStaffSession()) await loadStaffSession();
-    await loadDataverse();
+    const staff = async () => {
+      if (capabilities().modelDriven === false) await loadAppSurfaceNodes();
+      if (usesStaffSession()) await loadStaffSession();
+    };
+    await Promise.all([staff(), loadDataverse()]);
+    if (!left()) render();
   }
   if (left()) return;
   await followRoute();
@@ -992,8 +1096,11 @@ function loadView() {
 }
 /** Filters and selections a deep link sets before its view loads. */
 function applyRoute(view, params, segments = []) {
+  routeRevision++;
   const has = [...params.keys()].length > 0;
   if (view === 'records') {
+    stopRecordRead();
+    recordError = '';
     if (params.get('entity')) {
       selectedEntity = params.get('entity');
       recordResult = undefined;
@@ -1004,7 +1111,7 @@ function applyRoute(view, params, segments = []) {
       browserFor('records').page = 1;
     }
   }
-  if (view === 'access' && params.get('contact')) selectedPersona = params.get('contact');
+  if (view === 'access' && params.get('contact')) choosePersona(params.get('contact'));
   if (view === 'operations' && params.get('key')) {
     selectedOperation = params.get('key');
     openDisclosures.add('operation-edit');
@@ -1012,29 +1119,56 @@ function applyRoute(view, params, segments = []) {
   }
   moduleFor(view)?.route?.(ctx, params, segments);
   routeNotice = '';
+  $('#editor-route').hidden = true;
   pendingRoute = has ? { view, params } : null;
+}
+function recordMapping() {
+  const mapping = collection('mappings').find((item) => (item.logicalName || item.entity) === selectedEntity);
+  return { ...mapping, idColumn: mapping?.idColumn || selectedEntity + 'id' };
+}
+function recordRows() {
+  return state.summaryMode ? recordResult?.items || [] : state.data?.[selectedEntity] || [];
+}
+async function followRecord(route) {
+  const table = route.params.get('entity');
+  if (table && table !== selectedEntity) {
+    routeNotice = `Table ${table} is unavailable. No record was opened.`;
+    render();
+    return;
+  }
+  const id = route.params.get('id');
+  const mapping = recordMapping();
+  const { idColumn } = mapping;
+  const key = (value) =>
+    String(value ?? '')
+      .replace(/[{}]/g, '')
+      .toLowerCase();
+  const partition = route.params.get('partitionid');
+  const match = recordRows().find(
+    (row) =>
+      key(row[idColumn] ?? row.id) === key(id) &&
+      (mapping.tableType !== 'Elastic' || (row.partitionid ?? null) === partition),
+  );
+  if (match) await openEditor('records', String(match[idColumn] ?? match.id), match.partitionid);
+  else {
+    routeNotice = `No ${selectedEntity} record has ID ${id}; the list shows records whose values contain it.`;
+    render();
+  }
 }
 /** Actions a deep link asks for once its data is loaded: open a record or portal item. */
 async function followRoute() {
   const route = pendingRoute;
   if (route?.view !== activeView || !state) return;
-  pendingRoute = null;
-  if (route.view === 'records' && route.params.get('id')) {
-    const id = route.params.get('id');
-    const mapping = collection('mappings').find((item) => (item.logicalName || item.entity) === selectedEntity);
-    const idColumn = mapping?.idColumn || `${selectedEntity}id`;
-    const key = (value) =>
-      String(value ?? '')
-        .replace(/[{}]/g, '')
-        .toLowerCase();
-    const rows = state.summaryMode ? recordResult?.items || [] : state.data?.[selectedEntity] || [];
-    const match = rows.find((row) => key(row[idColumn] ?? row.id) === key(id));
-    if (match) await openEditor('records', String(match[idColumn] ?? match.id));
-    else {
-      routeNotice = `No ${selectedEntity} record has ID ${id}; the list shows records whose values contain it.`;
-      render();
-    }
+  const linked =
+    (route.view === 'records' && route.params.get('id')) || (route.view === 'portal' && route.params.get('name'));
+  if (linked && $('#editor').open) {
+    route.deferred = true;
+    $('#editor-route').hidden = false;
+    return;
   }
+  pendingRoute = null;
+  $('#editor-route').hidden = true;
+  if (route.view === 'records' && route.params.get('id')) return followRecord(route);
   if (route.view === 'portal') {
     const editorName = {
       settings: 'portal-settings',
@@ -1122,8 +1256,11 @@ const addButton = (name, label) =>
   `<button class="button primary" type="button" data-add="${name}" aria-label="${escape(label)}"${name === 'records' ? disabledRecordAction('create') : ''}>+ ${escape(label)}</button>`;
 const empty = (title, description, action = '') =>
   `<div class="empty"><div class="empty-icon" aria-hidden="true">◇</div><h2>${escape(title)}</h2><p>${escape(description)}</p>${action}</div>`;
-const rowActions = (name, id) =>
-  `<button class="button small" type="button" data-edit="${name}" data-id="${escape(id)}" data-row-open${name === 'records' ? disabledRecordAction('update') : ''}>Edit</button><button class="button small quiet" type="button" data-delete="${name}" data-id="${escape(id)}" aria-label="Delete ${escape(id)}"${name === 'records' ? disabledRecordAction('delete') : ''}>Delete</button>`;
+const partitionQuery = (partition) => (partition == null ? '' : '?partitionid=' + encodeURIComponent(partition));
+const rowActions = (name, id, partition) => {
+  const identity = `data-id="${escape(id)}"` + (partition == null ? '' : ` data-partition="${escape(partition)}"`);
+  return `<button class="button small" type="button" data-edit="${name}" ${identity} data-row-open${name === 'records' ? disabledRecordAction('update') : ''}>Edit</button><button class="button small quiet" type="button" data-delete="${name}" ${identity} aria-label="Delete ${escape(id)}"${name === 'records' ? disabledRecordAction('delete') : ''}>Delete</button>`;
+};
 const objectValue = (value) => {
   if (value === undefined || value === null) return '—';
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -1236,13 +1373,14 @@ function lockOperationScope(operation) {
   operation.current = controls.map((node, index) => {
     const key = controlIdentity(node, index),
       previous = { node, disabled: node.disabled, value: controlValue(node), text: node.textContent };
-    applyControlValue(node, operation.values.get(key));
+    const sameContact = operation.scope.dataset.contactId === scope.dataset.contactId;
+    if (sameContact) applyControlValue(node, operation.values.get(key));
     node.disabled = true;
     if (key === operation.buttonKey) {
       node.textContent = 'Working…';
       node.setAttribute('aria-busy', 'true');
     }
-    return { ...previous, key };
+    return { ...previous, key: sameContact ? key : undefined };
   });
   operation.currentScope = scope;
   operation.linkedScopes = linked;
@@ -1339,7 +1477,23 @@ document.addEventListener(
   true,
 );
 
-async function request(path, options = {}) {
+async function readSimResponse(response) {
+  const text = await response.text();
+  let result;
+  try {
+    result = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`Simulator returned invalid JSON (${response.status}).`);
+  }
+  if (response.ok) return result;
+  const message = typeof result.error === 'string' ? result.error : result.error?.message;
+  throw Object.assign(new Error(message || result.message || `Request failed (${response.status}).`), {
+    details: result,
+    status: response.status,
+  });
+}
+
+async function request(path, options = {}, { download = false } = {}) {
   const finish = beginRequest(options);
   const deadline = AbortSignal.timeout(120_000);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
@@ -1354,24 +1508,8 @@ async function request(path, options = {}) {
       },
       cache: 'no-store',
     });
-    const text = await response.text();
-    let result;
-    try {
-      result = text ? JSON.parse(text) : {};
-    } catch {
-      throw new Error(`Simulator returned invalid JSON (${response.status}).`);
-    }
-    if (!response.ok) {
-      const error = new Error(
-        typeof result.error === 'string'
-          ? result.error
-          : result.error?.message || result.message || `Request failed (${response.status}).`,
-      );
-      error.details = result;
-      error.status = response.status;
-      throw error;
-    }
-    return result;
+    if (download && response.ok) return await response.blob();
+    return await readSimResponse(response);
   } catch (error) {
     if (deadline.aborted)
       throw new Error(
@@ -1553,7 +1691,7 @@ function sessionPanel() {
     )
     .join('')}</div>${session.error ? `<div class="notice warning section-gap">${escape(session.error)}</div>` : ''}${
     contacts.length
-      ? `<div class="form-grid section-gap"><div>${contactChoice('session-contact', 'Persona for this browser', chosen?.contactid)}</div></div><div class="toolbar"><button class="button primary" type="button" data-action="session-sign-in">Sign in as ${escape(contactLabel(chosen))}</button>${signOut}</div>`
+      ? `<div class="form-grid section-gap" id="session-picker" data-draft-controls="session-contact session-contact-search"><div>${contactChoice('session-contact', 'Persona for this browser', chosen?.contactid)}</div></div><div class="toolbar"><button class="button primary" type="button" data-action="session-sign-in">Sign in as ${escape(contactLabel(chosen))}</button>${signOut}</div>`
       : `<div class="notice section-gap">No local contacts to sign in as yet: create a persona below.</div>${signOutToolbar}`
   }</section>`;
 }
@@ -1566,14 +1704,22 @@ async function refreshOnce() {
     if (!state.docs && !state.status?.docs && statusExtra === undefined)
       statusExtra = await request('/status').catch(() => null);
     await probeViews();
-    if (!availableViews().some(({ id }) => id === activeView)) activeView = 'home';
+    if (!availableViews().some(({ id }) => id === activeView)) {
+      leaveCurrentView();
+      showUnavailableView(activeView);
+    }
     personaCatalogue = undefined;
     recordResult = undefined;
     $('#connection-dot').className = 'status-dot ready';
     $('#connection-label').textContent = 'Simulator connected';
     render();
-    await loadView();
-    return true;
+    return await loadView().then(
+      () => true,
+      (error) => {
+        notify(error.message, true);
+        return false;
+      },
+    );
   } catch (error) {
     $('#connection-dot').className = 'status-dot error';
     $('#connection-label').textContent = 'Connection interrupted';
@@ -1877,29 +2023,46 @@ function workspacePanel() {
   );
 }
 
-function recordsBodyFor(selectedEntity, all, rows, page, columns, idColumn) {
+function recordsBodyFor(selectedEntity, rows, page, columns, mapping) {
   if (!selectedEntity)
     return empty(
-      'Map your first entity',
-      'Entity mappings connect Dataverse logical names, entity sets, and primary ID fields.',
-      '<button class="button primary" data-view="mappings">Configure entities</button>',
+      'No tables are available',
+      'Import a Solution or configure the data sources, then restart the simulator.',
+      hasView('mappings')
+        ? '<a class="button primary" href="#mappings">Configure entity mappings</a>'
+        : '<a class="button primary" href="/_setup/#sources">Open project sources</a>',
     );
-  if (!rows.length)
+  if (recordError)
     return empty(
-      all.length ? 'No matching records' : 'This entity is ready for data',
-      all.length
-        ? 'Try a different search.'
-        : `Create a ${selectedEntity} record or apply a preset to populate this entity.`,
-      all.length ? '' : addButton('records', 'Create record'),
+      'Could not load records',
+      recordError,
+      '<button class="button" data-action="retry-records">Retry records</button>',
     );
-  return recordsTable(rows, page, columns, idColumn);
+  if (!rows.length) {
+    if (recordLoading) return '';
+    if (filter.trim()) return empty('No matching records', 'Try another search or clear the current filter.');
+    return empty('This table is empty', 'Use Create record to add data to the simulator.');
+  }
+  return recordsTable(rows, page, columns, mapping);
+}
+
+function recordsAccessNote() {
+  const access = recordAccess();
+  if (selectedEntity && access.create === false && access.update === false) {
+    const reason = access.reason ?? 'no pack DATA file is declared for this table.';
+    return `<div class="notice section-gap">${escape(selectedEntity)} is read-only here: ${escape(reason)} Create, Edit and Delete are switched off.</div>`;
+  }
+  return '';
 }
 
 function records() {
   const names = entities();
   if (!names.includes(selectedEntity)) selectedEntity = preferredEntity(names);
-  const all = state.summaryMode ? recordResult?.items || [] : state.data?.[selectedEntity] || [];
-  const rows = all.filter((item) => JSON.stringify(item).toLowerCase().includes(filter.toLowerCase()));
+  const all = recordRows();
+  const query = filter.trim().toLowerCase();
+  const rows = state.summaryMode
+    ? all
+    : all.filter((item) => !query || JSON.stringify(item).toLowerCase().includes(query));
   const page = state.summaryMode
     ? {
         items: all,
@@ -1907,18 +2070,19 @@ function records() {
         pages: recordResult?.pageCount || 1,
       }
     : sliceRows('records', rows);
-  const mapping = collection('mappings').find((item) => (item.logicalName || item.entity) === selectedEntity);
-  const idColumn = mapping?.idColumn || `${selectedEntity}id`;
-  const columns = [...new Set([idColumn, ...all.flatMap((item) => Object.keys(item))])].slice(0, 6);
+  const mapping = recordMapping();
+  const { idColumn } = mapping;
+  const identity = mapping.tableType === 'Elastic' ? [idColumn, 'partitionid'] : [idColumn];
+  const columns = [...new Set([...identity, ...all.flatMap((item) => Object.keys(item))])].slice(0, 6);
   const entityOptions = names
     .map((name) => `<option ${name === selectedEntity ? 'selected' : ''}>${escape(name)}</option>`)
     .join('');
   const searchBox = selectedEntity
     ? `<input id="record-search" class="ui-chrome-search" type="search" placeholder="Search records…" aria-label="Search record values" aria-describedby="record-search-help" value="${escape(filter)}">${controlHelp('record-search', 'records.table', 'search')}`
     : '';
-  const recordErrorNotice = recordError ? `<div class="notice warning">${escape(recordError)}</div>` : '';
   const routeNoticeText = routeNotice ? `<div class="notice warning">${escape(routeNotice)}</div>` : '';
-  const recordsBody = recordsBodyFor(selectedEntity, all, rows, page, columns, idColumn);
+  const isLoading = recordLoading || (Boolean(selectedEntity) && state.summaryMode && !recordResult && !recordError);
+  const recordsBody = isLoading && !rows.length ? '' : recordsBodyFor(selectedEntity, rows, page, columns, mapping);
   return (
     // one toolbar line with the table switcher, the record search (any column; summary-mode workspaces
     // search on the runtime), Create and, for more than ten tables, Filters with the table finder; the count and paging
@@ -1941,15 +2105,13 @@ function records() {
     (config().mode === 'live'
       ? '<div class="notice section-gap">This editor changes local records. Selecting live data does not turn record administration into live environment administration.</div>'
       : '') +
-    (selectedEntity && recordAccess().create === false && recordAccess().update === false
-      ? `<div class="notice section-gap">${escape(selectedEntity)} is read-only here: ${escape(recordAccess().reason ?? 'no pack DATA file is declared for this table.')} Create, Edit and Delete are switched off.</div>`
-      : '') +
-    `${recordLoading ? '<p role="status" class="muted">Loading records…</p>' : ''}${recordErrorNotice}${routeNoticeText}` +
-    recordsBody
+    recordsAccessNote() +
+    `${isLoading ? '<p role="status" class="muted">Loading records…</p>' : ''}${routeNoticeText}` +
+    `<div id="record-results" aria-busy="${isLoading}">${recordsBody}</div>`
   );
 }
 /** The record list as the shared table: one sortable column per shown field, the row actions pinned right. */
-function recordsTable(rows, page, columns, idColumn) {
+function recordsTable(rows, page, columns, mapping) {
   const settings = browserFor('records');
   const spec = {
     caption: `${selectedEntity} records`,
@@ -1967,12 +2129,12 @@ function recordsTable(rows, page, columns, idColumn) {
         label: 'Actions',
         className: 'actions',
         render: (record) => {
-          const id = record[idColumn] ?? record.id;
-          if (id === undefined) return `<span class="muted">Missing ${escape(idColumn)}</span>`;
+          const id = record[mapping.idColumn] ?? record.id;
+          if (id === undefined) return `<span class="muted">Missing ${escape(mapping.idColumn)}</span>`;
           const activity = hasView('activity')
             ? `<a class="button small quiet" href="#activity?${escape(new URLSearchParams({ table: selectedEntity, recordId: String(id) }))}" aria-label="Activity of record ${escape(id)}">Activity →</a>`
             : '';
-          return `${rowActions('records', id)}${activity}`;
+          return `${rowActions('records', id, mapping.tableType === 'Elastic' ? record.partitionid : undefined)}${activity}`;
         },
       },
     ],
@@ -2496,38 +2658,78 @@ let selectedPersona = null;
   String(value ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
+function choosePersona(value) {
+  selectedPersona = personaId(value);
+  drafts.delete('persona-form');
+}
+const contactRoleId = (input) => input.dataset.contactRole;
+function membershipEdit(form) {
+  const { contactId } = form.dataset;
+  const roles = [...form.querySelectorAll('[data-contact-role]')];
+  return {
+    contactId,
+    before: membershipDrafts.get(contactId)?.before ?? roles.filter((input) => input.defaultChecked).map(contactRoleId),
+    roleIds: roles.filter((input) => input.checked).map(contactRoleId),
+  };
+}
+function contactMemberships(model, chosen, active) {
+  const assignments = model.memberships || config().contactRoles || [];
+  const saved = new Set(assignments.filter((row) => personaId(row.contactId) === chosen).map((row) => row.roleId));
+  const roles = (model.webRoles || state.status?.webRoles || []).filter((role) => role.id);
+  const draft = membershipDrafts.get(chosen);
+  const known = new Set(roles.map((role) => role.id));
+  const conflict =
+    draft &&
+    (saved.size !== draft.before.length ||
+      draft.before.some((id) => !saved.has(id)) ||
+      draft.roleIds.some((id) => !known.has(id)));
+  let notice = '';
+  if (!active)
+    notice = '<div class="notice" role="alert">This contact is unavailable or inactive. Choose another contact.</div>';
+  else if (conflict)
+    notice =
+      '<div class="notice" role="alert">Roles changed since you started editing. Note your draft choices, then use the saved roles and reapply your edits. <button class="button" type="button" data-action="use-saved-roles">Use saved roles</button></div>';
+  return {
+    roles,
+    notice,
+    disabled: !active || conflict ? 'disabled' : '',
+    assigned: draft ? new Set(draft.roleIds) : saved,
+  };
+}
 function personaPanel() {
   const model = state.status?.permissionModel || {};
   const contacts = contactList();
   const identity = state.status?.effectiveIdentity || config().identity || {};
   const desired = personaId(selectedPersona || identity.contactId || identity.id);
-  const chosen = findContact(desired) ? desired : personaId(contacts[0]?.contactid);
+  const chosen = selectedPersona || (findContact(desired) ? desired : personaId(contacts[0]?.contactid));
   const contact = findContact(chosen);
-  const assignments = model.memberships || config().contactRoles || [];
-  const assigned = new Set(assignments.filter((row) => row.contactId === chosen).map((row) => row.roleId));
-  const roles = model.webRoles || state.status?.webRoles || [];
+  const active = contact && Number(contact.statecode?.value ?? contact.statecode ?? 0) === 0;
+  const { roles, notice, disabled, assigned } = contactMemberships(model, chosen, active);
+  const selection = contact?.contactid ?? '';
   const contactField =
     contacts.length &&
     (personaCatalogue?.enabled
-      ? `<label>Local contact</label><input type="hidden" id="persona-contact" value="${escape(chosen)}"><strong>${escape(contactLabel(contact))}</strong> <button type="button" class="button" data-persona-contact-chooser data-contact-id="${escape(chosen)}">Choose persona</button>`
-      : contactChoice('persona-contact', 'Local contact', contact?.contactid ?? chosen));
+      ? `<label>Local contact</label><input type="hidden" id="persona-contact" value="${escape(selection)}"><strong>${escape(contactLabel(contact))}</strong> <button type="button" class="button" data-persona-contact-chooser data-contact-id="${escape(selection)}">Choose persona</button>`
+      : contactChoice('persona-contact', 'Local contact', selection, {
+          fixed: contact || !contactsComplete() ? [] : [['', 'Choose a contact']],
+        }));
   const activityLink =
-    chosen && hasView('activity')
+    contact && hasView('activity')
       ? `<a class="button small quiet" href="#activity?${escape(new URLSearchParams({ who: chosen }))}">Activity of ${escape(contactLabel(contact) || chosen)} →</a>`
       : '';
   return `<section class="panel section-gap" data-panel="personas"><div class="panel-heading"><h2>Contact personas</h2>${badge(identity.roleSource === 'memberships' ? 'Contact memberships' : 'Role override', identity.roleSource === 'memberships' ? 'green' : 'amber')}</div>${panelHelp('access.personas', 'contact personas')}${
     (contacts.length &&
-      `<form id="persona-form" class="form-grid"><div>${contactField}<p class="data-line"><span class="data-label">Account</span> ${escape(contact?.parentcustomerid?.name || contact?.parentcustomerid?.id || contact?.parentcustomerid || 'None')}</p>${activityLink}</div><fieldset class="role-picker" id="persona-roles"><legend>Contact web-role memberships</legend><p class="note field-help" id="persona-roles-help">Assignments use the imported role IDs. Authenticated and anonymous roles marked in the export apply automatically.</p>${filterBox('persona-roles', roles.length, 'Filter web roles')}${roles
-        .filter((role) => role.id)
-        .map((role, index) => {
+      `<form id="persona-form" class="form-grid" data-contact-id="${escape(chosen)}"><div>${contactField}<p class="data-line"><span class="data-label">Account</span> ${escape(contact?.parentcustomerid?.name || contact?.parentcustomerid?.id || contact?.parentcustomerid || 'None')}</p>${activityLink}${notice}</div><fieldset class="role-picker" id="persona-roles" ${disabled}><legend>Contact web-role memberships</legend><p class="note field-help" id="persona-roles-help">Assignments use the imported role IDs. Authenticated and anonymous roles marked in the export apply automatically.</p>${filterBox('persona-roles', roles.length, 'Filter web roles')}${roles
+        .map((role) => {
+          const id = 'contact-role-' + escape(encodeURIComponent(role.id));
           let note = '';
           if (role.authenticated) note = ' · authenticated default';
           else if (role.anonymous) note = ' · anonymous default';
-          return `<div class="checkbox-line"><input type="checkbox" id="contact-role-${index}" data-contact-role="${escape(role.id)}" aria-describedby="persona-roles-help" ${assigned.has(role.id) ? 'checked' : ''}><label for="contact-role-${index}">${escape(role.name)}${note}</label></div>`;
+          return `<div class="checkbox-line"><input type="checkbox" id="${id}" data-contact-role="${escape(role.id)}" aria-describedby="persona-roles-help" ${assigned.has(role.id) ? 'checked' : ''}><label for="${id}">${escape(role.name)}${note}</label></div>`;
         })
         .join(
           '',
-        )}</fieldset><div class="toolbar"><button class="button" type="submit" value="memberships">Save contact roles</button><button class="button primary" type="submit" value="select">Save roles and make default</button><button class="button" type="button" data-action="persona-sign-in">Make default on the sign-in page</button><button class="button quiet" type="button" data-action="persona-sign-out">No default persona</button></div></form>`) ||
+        )}</fieldset><div class="toolbar"><button class="button" type="submit" value="memberships" ${disabled}>Save contact roles</button><button class="button primary" type="submit" value="select" ${disabled}>Save roles and make default</button><button class="button" type="button" data-action="persona-sign-in" ${active ? '' : 'disabled'}>Make default on the sign-in page</button><button class="button quiet" type="button" data-action="persona-sign-out">No default persona</button></div></form>`) ||
     '<div class="notice">No local contacts are available. Add contact records under Data records or apply a persona preset.</div>'
   }${facts([
     ['Sign-in page default', escape(identity.name || 'No default persona')],
@@ -2594,10 +2796,10 @@ function createPersonaForm() {
   const roles = (state.status?.permissionModel?.webRoles || state.status?.webRoles || []).filter((role) => role.id);
   const roleCheckboxes =
     roles
-      .map(
-        (role, index) =>
-          `<div class="checkbox-line"><input type="checkbox" id="new-persona-role-${index}" data-new-persona-role="${escape(role.id)}"><label for="new-persona-role-${index}">${escape(role.name)}</label></div>`,
-      )
+      .map((role) => {
+        const id = 'new-persona-role-' + escape(encodeURIComponent(role.id));
+        return `<div class="checkbox-line"><input type="checkbox" id="${id}" data-new-persona-role="${escape(role.id)}"><label for="${id}">${escape(role.name)}</label></div>`;
+      })
       .join('') || '<p class="note field-help">The export defines no web roles.</p>';
   return `<section class="advanced-content">${panelHelp('access.create-persona')}<p class="note">Create a local contact with exported web-role memberships. Backend plugin rules apply to the contact record. The live browser identity is not affected.</p><form id="create-persona-form" class="form-grid"><div class="inline-fields"><div><label for="new-persona-first">First name</label><input id="new-persona-first" autocomplete="off"></div><div><label for="new-persona-last">Last name</label><input id="new-persona-last" required autocomplete="off"></div></div><div class="inline-fields"><div><label for="new-persona-email">Email</label><input id="new-persona-email" type="email" autocomplete="off"></div><div><label for="new-persona-account">Account ID</label><input id="new-persona-account" placeholder="Optional parent account ID" autocomplete="off"></div></div><fieldset class="role-picker" id="new-persona-roles"><legend>New persona web roles</legend>${filterBox('new-persona-roles', roles.length, 'Filter web roles')}${roleCheckboxes}</fieldset><div class="checkbox-line"><input type="checkbox" id="new-persona-select" checked><label for="new-persona-select">Sign this browser in as the new persona</label></div><div><button class="button primary" type="submit">Create persona</button></div></form></section>`;
 }
@@ -2862,7 +3064,7 @@ function snippetCompositionControls() {
     'snippet-compositions',
     `Observed snippet compositions (${rows.length})`,
     () =>
-      `<section>${panelHelp('mappings.snippet-compositions', 'observed snippet compositions')}<form id="snippet-composition-form" class="form-grid"><div><label for="composition-page">Observed page path</label><input id="composition-page" placeholder="/owned-products/" required></div><div><label for="composition-parent">Parent snippet name</label><input id="composition-parent" required></div><div><label for="composition-child">Existing action snippet name</label><input id="composition-child" required></div><div><button class="button" type="submit">Observe static composition</button></div></form>${lazyJson('Inspect source-bound compositions', rows)}</section>`,
+      `<section>${panelHelp('mappings.snippet-compositions', 'observed snippet compositions')}<form id="snippet-composition-form" class="form-grid"><div><label for="composition-page">Observed page path</label><input id="composition-page" placeholder="/catalogue/" required></div><div><label for="composition-parent">Parent snippet name</label><input id="composition-parent" required></div><div><label for="composition-child">Existing action snippet name</label><input id="composition-child" required></div><div><button class="button" type="submit">Observe static composition</button></div></form>${lazyJson('Inspect source-bound compositions', rows)}</section>`,
   );
 }
 
@@ -2928,6 +3130,78 @@ function portal(overridesOnly = false) {
     accessRulesPanel()
   );
 }
+function portalValueText(value) {
+  return typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
+}
+
+function portalSourceValue(row) {
+  if (row.sourceValue == null) return 'Not in source';
+  return portalValueText(row.sourceValue);
+}
+
+function portalBlank(text) {
+  if (text.trim()) return '';
+  return text ? 'Whitespace only' : 'Empty string';
+}
+
+function portalValueNote(text, absent) {
+  const status = absent || portalBlank(text);
+  return status ? '<span class="ui-sr-only">Value status </span>' + badge(status) : '';
+}
+
+// Limit only the list preview. Cutting escaped markup can split an entity, and UTF-16 can split an emoji.
+function portalPreview(text, limit, absent) {
+  const note = portalValueNote(text, absent);
+  if (note) return note;
+  if (text.length <= limit) return escape(text);
+  const end = /[\uD800-\uDBFF]/.test(text[limit - 1]) ? limit - 1 : limit;
+  return escape(text.slice(0, end)) + '…';
+}
+
+function portalActionSelector(button) {
+  if (!button?.closest('.portal-actions')) return null;
+  return ['[data-portal-read]', '[data-edit]', '[data-portal-toggle]', '[data-delete]'].find((selector) =>
+    button.matches(selector),
+  );
+}
+
+function showPortalValue(element, value, absent) {
+  const text = absent ? '' : portalValueText(value);
+  const note = portalValueNote(text, absent);
+  if (note) element.insertAdjacentHTML('beforebegin', note);
+  if (text) element.textContent = text;
+  else element.remove();
+}
+
+function viewPortalValues(row, opener) {
+  const revision = routeRevision;
+  const rowId = opener.closest('tr').id;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'portal-values';
+  dialog.setAttribute('aria-labelledby', 'portal-value-title');
+  dialog.innerHTML = `<form method="dialog" class="dialog-heading"><h2 id="portal-value-title"></h2><button class="button">Close</button></form>
+    <h3 id="effective-value">Effective value</h3><pre class="json-view" tabindex="0" role="region" aria-labelledby="effective-value"></pre>
+    <h3 id="source-value">Source value</h3><pre class="json-view" tabindex="0" role="region" aria-labelledby="source-value"></pre>`;
+  dialog.querySelector('h2').textContent = row.name;
+  const [effective, source] = dialog.querySelectorAll('pre');
+  showPortalValue(effective, row.value, row.deleted && 'Removed locally');
+  showPortalValue(source, row.sourceValue, row.sourceValue == null && 'Not in source');
+  // Loading access rules redraws #content. Keep the dialog and restore focus to the new copy of its opener.
+  dialog.addEventListener(
+    'close',
+    () => {
+      dialog.remove();
+      if (!opener.isConnected && routeRevision === revision)
+        document.getElementById(rowId)?.querySelector('[data-portal-read]')?.focus();
+    },
+    { once: true },
+  );
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+const portalOrigin = (row) => (row.overridden ? 'Local override' : 'Exported source');
+
 function portalValuePanels(overridesOnly) {
   return [
     ['portal-settings', 'Site settings', 'portalSettings'],
@@ -2938,7 +3212,7 @@ function portalValuePanels(overridesOnly) {
       const rows = config()[key] ?? [];
       const displayValue = (row) => {
         if (row.deleted) return 'Removed locally';
-        if (kind !== 'portal-roles') return String(row.value ?? '').slice(0, 160);
+        if (kind !== 'portal-roles') return String(row.value ?? '');
         return (
           [
             row.value?.authenticatedUsersRole && 'Signed-in contacts',
@@ -2957,10 +3231,23 @@ function portalValuePanels(overridesOnly) {
         rows,
         {
           caption: title,
+          searchLabel: title.toLowerCase(),
+          text: (row) => {
+            const value = displayValue(row);
+            const source = portalSourceValue(row);
+            return [
+              JSON.stringify(row),
+              portalOrigin(row),
+              portalBlank(value) || value,
+              portalBlank(source) || source,
+            ].join(' ');
+          },
           rowAttrs: (row) => ({ id: `portal-value-${kind}-${row.id}`, 'data-operation-scope': true }),
           columns: [
-            { label: 'Name', sortKey: 'name', render: (row) => escape(row.name) },
+            { label: 'Name', sortKey: 'name', className: 'portal-name', render: (row) => escape(row.name) },
             {
+              className: 'portal-preview',
+              compactLabel: true,
               label: kind === 'portal-roles' ? 'Membership' : 'Effective value',
               info:
                 kind === 'portal-roles'
@@ -2968,31 +3255,28 @@ function portalValuePanels(overridesOnly) {
                   : 'The value portal pages and Liquid read now: your local override when there is one, otherwise the exported value.',
               sortKey: 'value',
               sortValue: displayValue,
-              render: (row) => escape(displayValue(row)),
+              render: (row) => portalPreview(displayValue(row), 160, row.deleted && 'Removed locally'),
             },
             {
               label: 'Source value',
+              compactLabel: true,
+              className: 'portal-preview',
               info: 'The value in your exported portal source files. Local changes never edit these files.',
               sortKey: 'sourceValue',
-              sortValue: (row) =>
-                typeof row.sourceValue === 'object' ? JSON.stringify(row.sourceValue) : row.sourceValue,
-              render: (row) =>
-                escape(
-                  typeof row.sourceValue === 'object'
-                    ? JSON.stringify(row.sourceValue)
-                    : String(row.sourceValue ?? 'Not in source'),
-                ).slice(0, 300),
+              sortValue: portalSourceValue,
+              render: (row) => portalPreview(portalSourceValue(row), 300, row.sourceValue == null && 'Not in source'),
             },
             {
               label: 'Origin',
+              className: 'portal-origin',
               info: 'Exported source: the value comes from your files. Local override: changed here; Reset restores the exported value.',
               sortKey: 'overridden',
-              sortValue: (row) => (row.overridden ? 'Local override' : 'Exported source'),
-              render: (row) => badge(row.overridden ? 'Local override' : 'Exported source'),
+              sortValue: portalOrigin,
+              render: (row) => badge(portalOrigin(row)),
             },
             {
               label: 'Actions',
-              className: 'actions',
+              className: 'actions portal-controls',
               render: (row) => {
                 let toggleButton = '';
                 if (kind !== 'portal-roles' && !row.deleted && /^(true|false)$/i.test(String(row.value))) {
@@ -3002,7 +3286,8 @@ function portalValuePanels(overridesOnly) {
                 const resetButton = row.overridden
                   ? `<button class="button small" data-delete="${kind}" data-id="${escape(row.id)}">Reset</button>`
                   : '';
-                return `${toggleButton}<button class="button small" data-edit="${kind}" data-id="${escape(row.id)}" data-row-open>Edit</button>${resetButton}`;
+                const view = `<button class="button small" type="button" data-portal-read="${key}" data-id="${escape(row.id)}" aria-haspopup="dialog" aria-label="View values for ${escape(row.name)}">View</button>`;
+                return `<div class="portal-actions">${view}${toggleButton}<button class="button small" data-edit="${kind}" data-id="${escape(row.id)}" data-row-open>Edit</button>${resetButton}</div>`;
               },
             },
           ],
@@ -3205,7 +3490,7 @@ function scenarioForm() {
 function scenarios() {
   const active = config().activeScenario;
   const health = availableViews().some(({ id }) => id === 'health');
-  const healthLink = health ? `<a class="button" href="#health?panel=dashboard-blocking">Health: Blocking →</a>` : '';
+  const healthLink = health ? `<a class="button" href="#health?panel=dashboard-blocking">Health: Preflight →</a>` : '';
   const savedBadge = badge(`${collection('scenarios').length} saved`);
   return (
     heading(
@@ -3249,12 +3534,14 @@ function scenarios() {
     (personaCatalogue
       ? personaManagementPanel(personaCatalogue)
       : `<section class="panel section-gap" id="persona-scenarios-panel"><h2>Catalogue scenarios</h2>${panelHelp('scenarios.catalogue', 'catalogue scenarios')}<p class="note">No persona catalogue is loaded in this runtime, so there are no catalogue scenarios. A data pack or local state supplies the catalogue.</p></section>`) +
-    `<section class="panel section-gap" data-panel="preflight"><h2>Preflight scenario files</h2>${panelHelp('scenarios.preflight', 'preflight scenario files')}<p class="note">They stay in your project; this runtime does not load or list them.${health ? ' The same check runs on demand under Blocking in Health.' : ''}</p>${healthLink}</section>` +
+    `<section class="panel section-gap" data-panel="preflight"><h2>Preflight scenario files</h2>${panelHelp('scenarios.preflight', 'preflight scenario files')}<p class="note">They stay in your project; this runtime does not load or list them.${health ? ' You can run the same check from Health.' : ''}</p>${healthLink}</section>` +
     `<section class="panel section-gap" data-panel="reset"><div class="panel-heading"><h2>Reset the workspace</h2>${badge('Changes local data', 'amber')}</div>${panelHelp('scenarios.reset', 'reset')}<button class="button danger" data-action="reset-workspace">Reset to imported defaults</button></section>`
   );
 }
 
 function deploymentProfileControls(selection) {
+  if (!powerPages())
+    return `<p>${selection?.profiles?.length ? 'To change the active profile, set the default in your project configuration and restart.' : 'This project has no configured deployment profiles.'} <a href="/_setup/#settings">Open project settings</a></p>`;
   if (!selection?.profiles?.length)
     return '<p class="note">Configure <code>mirage.deploymentProfiles</code> to select and pin mapped profiles here. Legacy exported profiles use <code>--deployment-profile NAME</code>.</p>';
   const labels = {
@@ -3276,13 +3563,8 @@ function deploymentProfileControls(selection) {
     )}</div><div class="toolbar"><button class="button primary" type="submit">Apply and pin locally</button><button class="button" type="submit" value="reset">Use configured defaults</button></div><p class="muted">${selection.pinned ? 'Pinned for this workspace.' : 'Following configured defaults.'} Default: ${escape(selection.default ?? 'None')}. Manual site and variable overrides take precedence. Connection references are local simulated records.</p></form>`;
 }
 
-function environment() {
-  const env = environmentResult;
-  const project = state.status?.project;
+function referenceEnvironmentsPanel(project, live) {
   const references = Array.isArray(project?.references) ? project.references : [];
-  const live = env?.live || state.status?.live || {};
-  const variables = env?.environmentVariables;
-  const valueCell = (value) => (value === null || value === undefined ? '—' : String(value));
   const referenceTable = () =>
     pagedTable('references', references, {
       caption: 'Reference environments',
@@ -3302,64 +3584,92 @@ function environment() {
         },
       ],
     });
-  const variablesBadge = badge(
-    variables?.available ? `${variables.definitions.length} definitions` : 'Not imported',
-    variables?.available ? 'green' : '',
-  );
   let liveWritesText = 'Blocked';
   if ((live.liveWrites ?? state.status?.liveWrites) === 'disabled')
     liveWritesText = 'Disabled for this runtime (start the Mirage with --allow-live-writes)';
   else if (live.allowWrites) liveWritesText = 'Allowed';
+  const referenceRows = references.length
+    ? referenceTable()
+    : '<p class="note">Configure reference environments in the Mirage project file under <code>references</code>.</p>';
+  return `<section class="panel" data-panel="references"><div class="panel-heading"><h2>Reference environments</h2>${badge(live.connected ? 'Browser connected' : 'Not connected', live.connected ? 'green' : '')}</div>${panelHelp('environment.references')}<p class="note">Selecting a reference sets the origin used for live routing and enrichment. It never connects by itself: connect the intended signed-in browser under Live connection.</p>${referenceRows}<div class="detail-list section-gap"><div class="row"><span class="row-title">Live origin</span><span class="row-detail">${escape(live.origin || 'Not set')}</span></div><div class="row"><span class="row-title">Live writes</span><span class="row-detail">${escape(liveWritesText)}</span></div></div><a class="button small section-gap" href="#connection?panel=browser">Connect a reference browser →</a></section>`;
+}
+
+function environmentVariablesPanel(variables) {
+  const noDefinitions = '<div class="notice">Import Solution environment variables to edit their values here.</div>';
+  const readOnly =
+    variables?.available && !variables.valuesMapped
+      ? '<p class="notice">Values are read-only. Import the environment variable values table to enable editing.</p>'
+      : '';
+  const variablesBadge = badge(
+    variables?.available ? `${variables.definitions.length} definitions` : 'Not imported',
+    variables?.available ? 'green' : '',
+  );
+  const valueCell = (value) => {
+    if (value == null) return '—';
+    return value === '' ? 'Empty text' : String(value);
+  };
+  const table = variables?.available
+    ? pagedTable('environment-variables', variables.definitions, {
+        caption: 'Environment variables',
+        emptyText: 'No environment variable definitions are stored.',
+        columns: [
+          {
+            label: 'Schema name',
+            className: 'item-title',
+            render: (item) => `<code>${escape(item.schemaName)}</code>`,
+          },
+          { label: 'Display name', render: (item) => escape(item.displayName || '') },
+          { label: 'Default', render: (item) => escape(item.secret ? '—' : valueCell(item.defaultValue)) },
+          {
+            label: 'Current value',
+            render: (item) => {
+              const secret = item.reference ? 'Key Vault reference' : 'Secret';
+              const current = escape(item.secret ? secret : valueCell(item.value));
+              const override = item.overridden ? ` ${badge('Local override', 'amber')}` : '';
+              return `${current}${override}`;
+            },
+          },
+          { label: 'Effective', render: (item) => escape(item.secret ? '—' : valueCell(item.effectiveValue)) },
+          {
+            label: 'Actions',
+            className: 'actions',
+            render: (item) => {
+              const resetLabel = item.overridden ? 'Reset local value' : 'Remove current value';
+              const removeAttr = item.overridden ? '' : ' data-remove-imported-value';
+              const resetButton =
+                item.overridden || item.valueId
+                  ? `<button class="button small quiet" data-reset-variable="${escape(item.schemaName)}"${removeAttr}>${resetLabel}</button>`
+                  : '';
+              if (!variables.valuesMapped || !item.schemaName) return '';
+              const label = item.secret ? 'Edit reference' : 'Edit value';
+              return `<button class="button small" data-edit="environment-variable" data-id="${escape(item.schemaName)}">${label}</button>${resetButton}`;
+            },
+          },
+        ],
+      })
+    : noDefinitions;
+  return `<section class="panel section-gap" data-panel="variables"><div class="panel-heading"><h2>Environment variables</h2>${variablesBadge}</div>${panelHelp('environment.variables')}${legend('environment.variables', 'Secret variables')}<p class="note">Edit local overrides here. Resetting an override restores the Solution value or the definition default.</p>${readOnly}${table}</section>`;
+}
+
+function environment() {
+  const env = environmentResult;
+  const project = state.status?.project;
+  const portal = powerPages();
+  const live = env?.live || state.status?.live || {};
+  const profileNames = env?.profileSelection?.profiles?.map(({ id }) => id) ?? env?.deploymentProfiles ?? [];
   return (
     heading(
       'Reference environments, environment variables, deployment profile and reference enrichment for this workspace.',
       '<button class="button" data-action="reload-environment">Refresh environment</button>',
     ) +
-    (environmentError ? `<div class="notice warning">${escape(environmentError)}</div>` : '') +
-    `<div class="grid-two"><section class="panel" data-panel="references"><div class="panel-heading"><h2>Reference environments</h2>${badge(live.connected ? 'Browser connected' : 'Not connected', live.connected ? 'green' : '')}</div>${panelHelp('environment.references')}<p class="note">Selecting a reference sets the origin used for live routing and enrichment. It never connects by itself: connect the intended signed-in browser under Live connection.</p>${
-      references.length
-        ? referenceTable()
-        : '<p class="note">No reference environments are configured for this runtime. A Mirage project file lists them under <code>references</code>; the toolkit can write one with <code>mirage init</code>.</p>'
-    }<div class="detail-list section-gap"><div class="row"><span class="row-title">Live origin</span><span class="row-detail">${escape(live.origin || 'Not set')}</span></div><div class="row"><span class="row-title">Live writes</span><span class="row-detail">${escape(liveWritesText)}</span></div></div><a class="button small section-gap" href="#connection?panel=browser">Live connection: connect a browser →</a></section>` +
-    `<section class="panel" data-panel="profile"><div class="panel-heading"><h2>Deployment profile</h2>${badge(env?.profileSelection?.profile || env?.deploymentProfile || 'None applied')}</div>${panelHelp('environment.profile')}<div class="detail-list"><div class="row"><span class="row-title">Profile field changes</span><span class="row-detail">${escape(env?.profileChanges ?? 0)}</span></div><div class="row"><span class="row-title">Exported profiles</span><span class="row-detail">${escape((env?.deploymentProfiles || []).join(', ') || 'None')}</span></div></div>${deploymentProfileControls(env?.profileSelection)}<p class="note">Profiles apply locally and do not identify the deployed commit.</p></section></div>` +
-    `<section class="panel section-gap" data-panel="variables"><div class="panel-heading"><h2>Environment variables</h2>${variablesBadge}</div>${panelHelp('environment.variables')}${legend('environment.variables', 'Secret variables')}<p class="note">Definitions and values are local Dataverse tables seeded from the Solution sources. A local value is kept as an override until it is reset; then the Solution value or the definition default applies.</p>${
-      variables?.available
-        ? pagedTable('environment-variables', variables.definitions, {
-            caption: 'Environment variables',
-            emptyText: 'No environment variable definitions are stored.',
-            columns: [
-              {
-                label: 'Schema name',
-                className: 'item-title',
-                render: (item) => `<code>${escape(item.schemaName)}</code>`,
-              },
-              { label: 'Display name', render: (item) => escape(item.displayName || '') },
-              { label: 'Default', render: (item) => escape(item.secret ? 'secret' : valueCell(item.defaultValue)) },
-              {
-                label: 'Current value',
-                render: (item) => {
-                  const current = escape(item.secret ? 'secret' : valueCell(item.value));
-                  const override = item.overridden ? ` ${badge('Local override', 'amber')}` : '';
-                  return `${current}${override}`;
-                },
-              },
-              { label: 'Effective', render: (item) => escape(item.secret ? 'secret' : valueCell(item.effectiveValue)) },
-              {
-                label: 'Actions',
-                className: 'actions',
-                render: (item) => {
-                  const resetButton = item.overridden
-                    ? `<button class="button small quiet" data-reset-variable="${escape(item.schemaName)}">Reset local value</button>`
-                    : '';
-                  return `<button class="button small" data-edit="environment-variable" data-id="${escape(item.schemaName)}" ${variables.valuesMapped ? '' : 'disabled'}>Edit value</button>${resetButton}`;
-                },
-              },
-            ],
-          })
-        : '<div class="notice">This workspace has no environmentvariabledefinition table. Import Solution environment variables during bootstrap to edit them here.</div>'
-    }</section>` +
+    (environmentError ? kit.notice(environmentError, 'bad') : '') +
+    (!env && !environmentError ? '<p role="status" class="muted">Loading environment…</p>' : '') +
+    `<div class="${portal ? 'grid-two' : 'section-gap'}">` +
+    (portal ? referenceEnvironmentsPanel(project, live) : '') +
+    `<section class="panel" data-panel="profile"><div class="panel-heading"><h2>Deployment profile</h2>${badge(env?.profileSelection?.profile || env?.deploymentProfile || 'None applied')}</div>${panelHelp('environment.profile')}<div class="detail-list"><div class="row"><span class="row-title">Profile field changes</span><span class="row-detail">${escape(env?.profileChanges ?? 0)}</span></div><div class="row"><span class="row-title">Available profiles</span><span class="row-detail">${escape(profileNames.join(', ') || 'None')}</span></div></div>${deploymentProfileControls(env?.profileSelection)}<p class="note">Profiles apply locally and do not identify the deployed commit.</p></section></div>` +
+    environmentVariablesPanel(env?.environmentVariables) +
     // Reference reads and enrichment exist on the Power Pages host only.
-    (!powerPages()
+    (!portal
       ? ''
       : disclosure('reference-enrichment', 'Reference enrichment (reads the selected reference)', () => {
           const enrichmentPanel = enrichmentReport
@@ -3475,7 +3785,7 @@ function runtimeState() {
           'read',
         ],
         [
-          '<label class="button" for="state-import-file">Import state JSON</label><input id="state-import-file" type="file" accept="application/json,.json" hidden>',
+          '<button class="button" type="button" data-action="pick-state-file">Import state JSON</button><input id="state-import-file" type="file" accept="application/json,.json" hidden>',
           'Replaces the whole local state with the file (saved scenarios are kept) and reloads open portal pages.',
           'data',
         ],
@@ -3499,22 +3809,22 @@ let dataverseResult,
   dataverseEditing = null;
 async function loadDataverse() {
   try {
-    dataverseResult = await request('/dataverse');
+    const result = await request('/dataverse?summary=1');
+    if (!result.requestCounts) {
+      const recent = (await request('/dataverse/requests').catch(() => result)).requests ?? [];
+      result.requestCounts = { retained: recent.length, failed: recent.filter((entry) => entry.status >= 400).length };
+    }
+    dataverseResult = result;
     dataverseError = '';
     dataverseDisabled = false;
-    // The full request ring; the summary above carries only the last 50.
-    dataverseRequests =
-      (await request('/dataverse/requests').catch(() => ({ requests: dataverseResult.requests ?? [] }))).requests ?? [];
   } catch (error) {
     dataverseResult = undefined;
     dataverseDisabled = error.details?.error?.code === 'DATAVERSE_DISABLED';
     dataverseError = dataverseDisabled ? '' : error.message;
   }
-  if (activeView === 'dataverse') render();
 }
 // The user and workflow whose single edit form is open.
-let dataverseRequests = [],
-  dataverseUserEditing = null,
+let dataverseUserEditing = null,
   dataverseWorkflowEditing = null;
 const ACCESS_MODES = {
   0: 'Read-Write',
@@ -3883,19 +4193,17 @@ const ACCESS_MODES = {
       )}<form id="dv-identity-form" class="form-grid section-gap"><div><label for="dv-identity-name">Identity name</label><input id="dv-identity-name" required>${kit.fieldHelp('dv-identity-name', 'The display name of the identity and its application user.')}</div><div><label for="dv-identity-client">Client id (optional GUID)</label><input id="dv-identity-client" placeholder="Generated when empty">${kit.fieldHelp('dv-identity-client', 'The client_id a workload sends to the endpoint; generated when empty.')}</div><div><label for="dv-identity-principal">Principal id (optional GUID)</label><input id="dv-identity-principal" placeholder="Generated when empty">${kit.fieldHelp('dv-identity-principal', 'The oid claim of the issued tokens; generated when empty.')}</div><div><label>Roles</label>${roleChoices('dv-identity-role', ['Basic User'])}</div><div><button class="button" type="submit">Add managed identity</button></div></form></section>`,
   );
   // The request ring stays (newest 500); the requests themselves are read in Activity, one activity per request.
-  const failedRequests = dataverseRequests.filter((entry) => Number(entry.status) >= 400).length;
-  const keptBadge = badge(`${dataverseRequests.length} kept`);
+  const { retained, failed: failedRequests } = result.requestCounts;
+  const keptBadge = badge(`${retained} retained`);
   const failedBadge = failedRequests ? badge(`${failedRequests} failed`, 'red') : '';
-  const keptText = dataverseRequests.length
-    ? `${dataverseRequests.length} requests on the Dataverse origin (newest 500)`
-    : 'No request has reached the Dataverse origin yet';
   const failedLink = failedRequests
     ? '<a class="button" href="#activity?host=dataverse-api&amp;result=error,denied">Failed requests →</a>'
     : '';
   const activityLinks = hasView('activity')
     ? `<div class="toolbar"><a class="button" href="#activity?host=dataverse-api">Activity of the Dataverse API →</a>${failedLink}</div>`
     : '';
-  const requests = `<section class="panel section-gap" data-panel="dv-requests"><div class="panel-heading"><h2>Recent requests</h2>${keptBadge}${failedBadge}</div>${panelHelp('dataverse.requests')}${facts([['Kept', keptText]])}${activityLinks}</section>`;
+  const requestSummary = retained ? '' : '<p>No requests have reached the Dataverse API yet.</p>';
+  const requests = `<section class="panel section-gap" data-panel="dv-requests"><div class="panel-heading"><h2>Recent requests</h2>${keptBadge}${failedBadge}</div>${panelHelp('dataverse.requests')}${requestSummary}${activityLinks}</section>`;
   const reset = powerPages()
     ? `<section class="panel section-gap"><div class="panel-heading"><h2>Reset</h2>${badge('Local state change', 'amber')}</div>${panelHelp('dataverse.reset')}<p class="note">Reset the workspace to its imported defaults. Application registrations and user passwords are kept; the security tables are seeded again, so runtime-created users are removed.</p><button class="button danger" data-action="reset-workspace">Reset to imported defaults</button></section>`
     : '';
@@ -4362,14 +4670,14 @@ function renderView(view) {
         'bad',
       );
     }
-    // The dashboard renders its own loading and error states from its poll.
-    if (module.load && view !== 'health' && !load?.loaded)
+    // Health and Activity place loading details inside their own view chrome.
+    if (module.load && !['health', 'activity'].includes(view) && !load?.loaded)
       return heading('') + (failure || `<p role="status" class="muted">Loading ${escape(label)}…</p>`);
     return failure + module.render(ctx);
   }
   switch (view) {
     case 'home':
-      return home();
+      return (unavailableView ? kit.notice(unavailableView, 'info') : '') + home();
     case 'records':
       return records();
     case 'portal':
@@ -4422,16 +4730,87 @@ function rememberOpenSections() {
     }
   }
 }
+const scrollRegions = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    const frame = target.closest('[data-scroll-table]');
+    if (!frame?.isConnected) {
+      scrollRegions.unobserve(target);
+      continue;
+    }
+    if (frame.scrollWidth - frame.clientWidth > 2 && frame.clientWidth) {
+      frame.tabIndex = 0;
+      frame.setAttribute('role', 'region');
+      frame.setAttribute('aria-label', `Scrollable table: ${frame.dataset.scrollLabel}`);
+    } else {
+      frame.removeAttribute('tabindex');
+      frame.removeAttribute('role');
+      frame.removeAttribute('aria-label');
+    }
+  }
+});
+let navigationSignature;
+function renderShell() {
+  const links = runtimeLinks();
+  for (const [id, key, fallback] of [
+    ['open-portal', 'powerPages', powerPages() ? '/' : null],
+    ['open-model-driven', 'modelDriven', capabilities().modelDriven === false ? null : '/main.aspx'],
+    ['open-canvas', 'canvas', null],
+    ['open-code', 'codeApps', '/_apps/code/'],
+  ]) {
+    const anchor = document.getElementById(id);
+    if (!anchor) continue;
+    const address = Object.hasOwn(links, key) ? links[key] : fallback;
+    anchor.hidden = !address;
+    if (address && anchor.getAttribute('href') !== address) anchor.href = address;
+  }
+  const available = availableViews();
+  const signature = [activeView, ...available.map(({ id }) => id)].join(' ');
+  if (signature === navigationSignature) return;
+  navigationSignature = signature;
+  const kind = $('#workspace-kind');
+  if (kind) kind.textContent = powerPages() ? 'PORTAL SIMULATOR' : 'MIRAGE SIMULATOR';
+  $('#navigation').innerHTML = NAV_GROUPS.map(([group, ids]) => {
+    const items = ids.map((id) => available.find((view) => view.id === id)).filter(Boolean);
+    if (!items.length) return '';
+    const open = !collapsedGroups.has(group) || ids.includes(activeView);
+    const navItem = ({ id, label, icon }) => {
+      const current = activeView === id;
+      return `<a class="nav-item ${current ? 'active' : ''}" href="#${escape(id)}" ${current ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${escape(icon)}</span>${escape(label)}</a>`;
+    };
+    return `<details class="nav-group" data-nav-group="${escape(group)}"${open ? ' open' : ''}><summary>${escape(group)}</summary>${items.map(navItem).join('')}</details>`;
+  }).join('');
+  $('#refresh').hidden = activeView === 'health';
+  $('#breadcrumb').textContent = viewLabel(activeView);
+  const crumbGroup = $('#breadcrumb-group');
+  if (crumbGroup) crumbGroup.textContent = groupOf(activeView);
+  document.title = `${viewLabel(activeView)} · Paqvilo simulator workspace`;
+}
+
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function render() {
   rememberOpenSections();
   const focused = document.activeElement;
   // A landed panel keeps the focus across the renders that follow its landing (a second read of the same view).
   const landedFocused = landed?.view === activeView && Boolean(focused) && landingFocus(landed.find()) === focused;
+  const tableFrame = focused?.closest('[data-scroll-table]');
+  const tableOffset = tableFrame?.scrollLeft ?? 0;
+  const rowAction = portalActionSelector(focused);
   let focusKey = null;
-  if (focused?.id && $('#content').contains(focused)) focusKey = `#${CSS.escape(focused.id)}`;
+  if (rowAction) focusKey = `#${CSS.escape(focused.closest('tr').id)} ${rowAction}`;
+  else if (focused === tableFrame && tableFrame)
+    focusKey = `[data-scroll-table="${CSS.escape(tableFrame.dataset.scrollTable)}"]`;
+  else if (focused?.id && $('#content').contains(focused)) focusKey = `#${CSS.escape(focused.id)}`;
   else if (focused?.dataset?.tableSearch) focusKey = `[data-table-search="${CSS.escape(focused.dataset.tableSearch)}"]`;
+  else if (focused?.dataset?.tableSize) focusKey = `[data-table-size="${CSS.escape(focused.dataset.tableSize)}"]`;
   else if (focused?.dataset?.tablePage && $('#content').contains(focused))
     focusKey = `[data-table-page="${CSS.escape(focused.dataset.tablePage)}"][data-delta="${CSS.escape(focused.dataset.delta ?? '')}"]`;
+  else if (focused?.dataset?.tableSort)
+    focusKey = `[data-table-sort="${CSS.escape(focused.dataset.tableSort)}"][data-sort-key="${CSS.escape(focused.dataset.sortKey)}"]`;
+  else if (focused?.matches('summary') && $('#content').contains(focused)) {
+    const { disclosure, uiSection } = focused.parentElement.dataset;
+    const section = disclosure ?? uiSection;
+    const key = disclosure === undefined ? 'data-ui-section' : 'data-disclosure';
+    if (section !== undefined) focusKey = `details[${key}="${CSS.escape(section)}"] > summary`;
+  }
   const selection = {
     start: focused?.selectionStart,
     end: focused?.selectionEnd,
@@ -4439,50 +4818,9 @@ function rememberOpenSections() {
   };
   const scroll = { top: focused?.scrollTop, left: focused?.scrollLeft };
   lazyValues.clear();
-  const links = runtimeLinks();
-  for (const [selector, key] of [
-    ['#open-portal', 'powerPages'],
-    ['#open-model-driven', 'modelDriven'],
-    ['#open-canvas', 'canvas'],
-  ]) {
-    const anchor = $(selector);
-    if (anchor) {
-      const hidden = {
-        powerPages: !powerPages(),
-        modelDriven: capabilities().modelDriven === false,
-        canvas: !links.canvas,
-      };
-      anchor.hidden = hidden[key];
-      if (links[key]) anchor.href = links[key];
-    }
-  }
-  // One product, two areas: the wordmark stays Paqvilo; the small line names the area and the host flavour.
-  const kind = $('#workspace-kind');
-  if (kind) kind.textContent = `SIMULATOR WORKSPACE · ${powerPages() ? 'PORTAL' : 'MIRAGE'} STUDIO`;
-  // Sidebar groups: collapsible, the active view's group always open.
-  const available = availableViews();
-  $('#navigation').innerHTML = [...NAV_GROUPS.map(([group]) => group)]
-    .map((group) => {
-      const items = available
-        .filter(({ id }) => groupOf(id) === group)
-        .sort(
-          (a, b) =>
-            (NAV_GROUPS.find(([name]) => name === group)[1].indexOf(a.id) + 1 || 99) -
-            (NAV_GROUPS.find(([name]) => name === group)[1].indexOf(b.id) + 1 || 99),
-        );
-      if (!items.length) return '';
-      const open = !collapsedGroups.has(group) || items.some(({ id }) => id === activeView);
-      const navItem = ({ id, label, icon }) => {
-        const current = activeView === id;
-        return `<a class="nav-item ${current ? 'active' : ''}" href="#${escape(id)}" ${current ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${escape(icon)}</span>${escape(label)}</a>`;
-      };
-      return `<details class="nav-group" data-nav-group="${escape(group)}"${open ? ' open' : ''}><summary>${escape(group)}</summary>${items.map(navItem).join('')}</details>`;
-    })
-    .join('');
-  $('#breadcrumb').textContent = viewLabel(activeView);
-  const crumbGroup = $('#breadcrumb-group');
-  if (crumbGroup) crumbGroup.textContent = groupOf(activeView);
-  document.title = `${viewLabel(activeView)} · Paqvilo simulator workspace`;
+  inspectedHelp = null;
+  scrollRegions.disconnect();
+  renderShell();
   $('#content').innerHTML = renderView(activeView);
   if (activeView === 'connection' || activeView === 'mappings')
     $('#content').insertAdjacentHTML(
@@ -4495,14 +4833,16 @@ function rememberOpenSections() {
       refresh,
       notify,
       setButtonPending,
+      askConfirmation,
       session: browserSession,
       selectedKey: selectedPersonaKey,
       onSelected: (key) => {
         selectedPersonaKey = key;
       },
       onContact: (persona) => {
-        selectedPersona = persona.contactId;
+        choosePersona(persona.contactId);
         render();
+        if (!findContact(selectedPersona)) void loadView().catch((error) => notify(error.message, true));
       },
     });
   placeChrome();
@@ -4521,10 +4861,19 @@ function rememberOpenSections() {
       target.setAttribute('tabindex', '-1');
     landingFocus(target)?.focus({ preventScroll: true });
   } else if (focusKey) {
-    const replacement = $('#content').querySelector(focusKey);
+    let replacement = $('#content').querySelector(focusKey);
+    // At either boundary the button just used is disabled. Keep focus in this table's pager.
+    const pager = focused.dataset.tablePage;
+    if (pager && replacement?.disabled) {
+      const key = CSS.escape(pager);
+      replacement = $(`[data-table-page="${key}"]:enabled`) ?? $(`[data-table-size="${key}"]`);
+    }
     // Lazy data can arrive between focus and the next keystroke, before an input event saves a
     // draft. Keep editing in the replacement control without moving the operator's viewport.
-    replacement?.focus({ preventScroll: true });
+    if (replacement?.matches('[data-scroll-table]')) replacement.tabIndex = 0;
+    replacement?.focus({ preventScroll: !pager && !focused.dataset.tableSize });
+    const frame = replacement?.closest('[data-scroll-table]');
+    if (frame) frame.scrollLeft = tableOffset;
     if (
       typeof replacement?.setSelectionRange === 'function' &&
       typeof replacement.selectionStart === 'number' &&
@@ -4543,11 +4892,19 @@ function rememberOpenSections() {
   land();
 }
 
-/* NOSONAR: single-pass routine, splitting it would change shared state */ async function openEditor(name, id) {
+/* NOSONAR: single-pass routine, splitting it would change shared state */ async function openEditor(
+  name,
+  id,
+  partition,
+) {
   if (name === 'records' && recordAccess()[id === undefined ? 'create' : 'update'] === false) {
     notify(recordAccess().reason ?? 'This table has no declared pack DATA owner and is read-only.', true);
     return;
   }
+  const version = ++editorVersion;
+  const revision = routeRevision;
+  const current = () => editorVersion === version && routeRevision === revision;
+  const context = { name, id };
   let item;
   let help;
   let title;
@@ -4573,18 +4930,18 @@ function rememberOpenSections() {
     title = `${id === undefined ? 'Add' : 'Edit'} page access rule`;
     const webRoleList = (state.status?.webRoles || []).map((role) => `${role.name}=${role.id}`).join(', ') || 'none';
     help = `right 1 grants change (and read) to the roles on that page branch; right 2 restricts reading the branch to the roles. scope 1 covers all content, scope 2 excludes direct child web files. webPageId and roleIds are exported IDs (roles: ${webRoleList}). A null value removes the rule locally; Reset restores the export.`;
-    editContext = { name, id };
   } else if (name === 'environment-variable') {
     const variable = environmentResult?.environmentVariables?.definitions?.find((entry) => entry.schemaName === id);
     if (!variable) {
       notify('This environment variable is not available. Refresh the environment.', true);
       return;
     }
-    item = { value: variable.value ?? variable.defaultValue ?? '' };
-    title = `Set ${id}`;
-    help =
-      'Set the local current value as text. A null value removes the local value so the definition default applies.';
-    editContext = { name, id };
+    item = variable.secret ? (variable.reference ?? '') : (variable.value ?? variable.defaultValue ?? '');
+    title = `Edit ${variable.displayName || id}`;
+    help = variable.secret
+      ? `${id} accepts a Key Vault secret reference. Enter the reference only. The secret itself stays in Key Vault.`
+      : `${id} stores a text value for this local runtime. Leave the field empty to save an empty string. Use Reset local value on the table to remove an override.`;
+    context.secret = variable.secret;
   } else if (['portal-settings', 'portal-snippets', 'portal-roles'].includes(name)) {
     let key = 'portalSnippets';
     if (name === 'portal-settings') key = 'portalSettings';
@@ -4605,63 +4962,80 @@ function rememberOpenSections() {
       name === 'portal-roles'
         ? 'Edit the role name and automatic membership flags inside value. Null removes the role locally. Imported permission/page rules and contact memberships resolve these roles by ID; reset restores the source.'
         : 'Enter name and string value. A null value removes this value locally. Reset restores the exported source. Snippets support Liquid. Local overrides persist across source reloads.';
-    editContext = { name, id };
   } else if (name === 'shellProfile') {
     item = config().shellProfile || {};
     title = 'Edit portal shell profile';
     help =
       'Set stylesheets, headScripts, and bodyScripts arrays in the observed live resource order. Use portal-relative paths or HTTP(S) URLs. Script entries can be objects with src and defer. An empty object keeps the default shell resource selection. Example: {"stylesheets":["/bootstrap.min.css","/theme.css"],"headScripts":["/jquery.min.js"],"bodyScripts":[]}.';
-    editContext = { name, configField: true };
+    context.configField = true;
   } else if (name === 'componentSchemas') {
     item = config().componentSchemas || {};
     title = 'Edit form & view schemas';
     help =
       'Key each schema by the exported form or list name or ID. Example: {"Contact form":{"entity":"contact","title":"Contact","fields":[{"name":"firstname","label":"First name","type":"text","required":true}]}}. List schemas use the same entity and fields, with optional query parameters. Explicit schemas enable simulation; they do not prove the live layout matches.';
-    editContext = { name, configField: true };
+    context.configField = true;
   } else if (name === 'records') {
-    const mapping = collection('mappings').find((entry) => (entry.logicalName || entry.entity) === selectedEntity);
-    const idColumn = mapping?.idColumn || `${selectedEntity}id`;
+    const mapping = recordMapping();
+    const { idColumn } = mapping;
     item =
       id === undefined
         ? { [idColumn]: crypto.randomUUID() }
-        : (recordResult?.items || state.data?.[selectedEntity] || []).find(
-            (record) => String(record[idColumn] ?? record.id) === id,
+        : recordRows().find(
+            (record) =>
+              String(record[idColumn] ?? record.id) === id &&
+              (mapping.tableType !== 'Elastic' || (record.partitionid ?? null) === (partition ?? null)),
           );
     title = `${id === undefined ? 'Create' : 'Edit'} ${selectedEntity} record`;
     help =
       'Edit local field values as JSON, even when live routing is selected. Backend plugin rules apply. Admin edits bypass portal table permissions; test role access through the portal.';
-    editContext = { name, id, entity: selectedEntity };
+    context.entity = selectedEntity;
+    if (id !== undefined && item) {
+      context.original = item;
+      context.mapping = mapping;
+      help += ' Only changed fields are saved. Keep the ID and all field names. Set a value to null to clear it.';
+    }
   } else {
     const def = definitions[name];
     item = id === undefined ? def.sample() : collection(name).find((entry) => String(entry.id) === id);
     title = `${id === undefined ? 'Add' : 'Edit'} ${name === 'presets' ? 'preset' : name.slice(0, -1)}`;
     help = def.help;
-    editContext = { name, id };
   }
   if (name === 'presets' && id !== undefined) {
     try {
       item = await request(`/presets/${encodeURIComponent(id)}`);
     } catch (error) {
-      notify(error.message, true);
+      if (current()) notify(error.message, true);
       return;
     }
   }
-  if (!item) {
+  if (!current()) return;
+  if (item == null) {
     notify('This item is no longer available. Refresh the workspace.', true);
     return;
   }
+  editContext = context;
+  clearRecordConflict();
   $('#editor-title').textContent = title;
   $('#editor-category').textContent = name === 'records' ? 'LOCAL DATA' : 'CONFIGURATION';
   $('#editor-description').textContent = help;
-  $('#editor-json').value = json(item);
+  const plain = name === 'environment-variable';
+  const valueLabel = context.secret ? 'Key Vault reference' : 'Local value';
+  $('#editor-label').textContent = plain ? valueLabel : 'JSON definition';
+  const field = $('#editor-json');
+  field.required = !plain || editContext.secret;
+  field.classList.toggle('code-editor', !plain);
+  field.rows = plain ? 4 : 12;
+  field.value = plain ? String(item) : json(item);
+  field.removeAttribute('aria-invalid');
   $('#editor-error').hidden = true;
   $('#editor').showModal();
-  $('#editor-json').focus();
+  field.focus();
 }
 
 function askConfirmation(title, message, action, label = 'Delete') {
   $('#confirm-title').textContent = title;
   $('#confirm-message').textContent = message;
+  $('#confirm-error').hidden = true;
   $('#confirm-submit').textContent = label;
   confirmAction = action;
   $('#confirm').showModal();
@@ -4671,6 +5045,7 @@ function askConfirmation(title, message, action, label = 'Delete') {
 async function saveConfig(patch, { form } = {}) {
   await request('/config', { method: 'PATCH', body: JSON.stringify(patch) });
   // After a successful save the values come from the simulator; a failed save keeps the draft.
+  if (patch.contactRoleEdit) membershipDrafts.delete(patch.contactRoleEdit.contactId);
   if (form) drafts.delete(form);
   await refresh();
   notify('Configuration saved.');
@@ -4750,6 +5125,11 @@ async function saveConfig(patch, { form } = {}) {
   }
   const target = event.target.closest('button');
   if (!target) return;
+  if (target.dataset.portalRead) {
+    const row = config()[target.dataset.portalRead]?.find((item) => item.id === target.dataset.id);
+    if (row) viewPortalValues(row, target);
+    return;
+  }
   if (target.dataset.operationReset) {
     if (!setButtonPending(target, true)) return;
     try {
@@ -4827,15 +5207,31 @@ async function saveConfig(patch, { form } = {}) {
     return;
   }
   if (target.dataset.resetVariable) {
-    try {
-      await request(`/environment/variables/${encodeURIComponent(target.dataset.resetVariable)}`, {
+    const schemaName = target.dataset.resetVariable;
+    const remove = async () => {
+      await request(`/environment/variables/${encodeURIComponent(schemaName)}`, {
         method: 'PUT',
         body: JSON.stringify({ value: null }),
       });
       await loadView();
       notify('Local value removed; the Solution value or definition default applies.');
+    };
+    if (Object.hasOwn(target.dataset, 'removeImportedValue')) {
+      askConfirmation(
+        'Remove the current value?',
+        `Remove the current local value of ${schemaName}? The definition default or the value supplied by the Solution can then apply.`,
+        remove,
+        'Remove current value',
+      );
+      return;
+    }
+    if (!setButtonPending(target, true)) return;
+    try {
+      await remove();
     } catch (error) {
       notify(error.message, true);
+    } finally {
+      setButtonPending(target, false);
     }
     return;
   }
@@ -4866,10 +5262,15 @@ async function saveConfig(patch, { form } = {}) {
     await loadView();
     return;
   }
+  if (target.dataset.action === 'pick-state-file') {
+    $('#state-import-file').click();
+    return;
+  }
   if (target.dataset.action === 'export-state') {
+    if (!setButtonPending(target, true)) return;
     try {
-      const exported = await request('/state/export');
-      const url = URL.createObjectURL(new Blob([json(exported)], { type: 'application/json' })),
+      const exported = await request('/state/export', {}, { download: true });
+      const url = URL.createObjectURL(exported),
         link = document.createElement('a');
       link.href = url;
       link.download = 'simulator-state.json';
@@ -4877,10 +5278,19 @@ async function saveConfig(patch, { form } = {}) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       notify(error.message, true);
+    } finally {
+      setButtonPending(target, false);
     }
     return;
   }
+  if (target.dataset.action === 'use-saved-roles') {
+    membershipDrafts.delete($('#persona-form').dataset.contactId);
+    render();
+    $('#persona-roles input')?.focus();
+    return;
+  }
   if (target.dataset.action === 'persona-sign-in' || target.dataset.action === 'persona-sign-out') {
+    if (target.dataset.action === 'persona-sign-in' && $('#persona-contact-search')?.reportValidity() === false) return;
     const contactId =
       target.dataset.action === 'persona-sign-in' ? personaId($('#persona-contact')?.value) || null : null;
     if (target.dataset.action === 'persona-sign-in' && !contactId) return;
@@ -4902,6 +5312,7 @@ async function saveConfig(patch, { form } = {}) {
   }
   if (target.dataset.action === 'session-sign-in' || target.dataset.action === 'session-sign-out') {
     const signIn = target.dataset.action === 'session-sign-in';
+    if (signIn && $('#session-contact-search')?.reportValidity() === false) return;
     const contactId = signIn ? personaId($('#session-contact')?.value) || null : null;
     if (signIn && !contactId) return;
     try {
@@ -4966,21 +5377,25 @@ async function saveConfig(patch, { form } = {}) {
   }
   if (target.dataset.view) location.hash = target.dataset.view;
   if (target.dataset.action === 'retry') await refresh();
+  if (target.dataset.action === 'retry-records') await loadRecords();
   if (target.dataset.add) await openEditor(target.dataset.add);
-  if (target.dataset.edit) await openEditor(target.dataset.edit, target.dataset.id);
+  if (target.dataset.edit) await openEditor(target.dataset.edit, target.dataset.id, target.dataset.partition);
   if (target.dataset.delete) {
-    const { delete: name, id } = target.dataset;
+    const { delete: name, id, partition } = target.dataset;
+    const description = partition === undefined ? id : `${id} in partition "${partition}"`;
     const entity = selectedEntity;
     const reset = ['portal-settings', 'portal-snippets', 'portal-roles', 'portal-access-rules'].includes(name);
     const noun = name === 'records' ? 'record' : 'configuration item';
     askConfirmation(
       reset ? 'Reset local override?' : `Delete ${noun}?`,
-      reset ? `Reset ${id} to its exported source value?` : `Delete ${id}? This removes it from the local simulator.`,
+      reset
+        ? `Reset ${id} to its exported source value?`
+        : `Delete ${description}? This removes it from the local simulator.`,
       async () => {
         const base = name === 'records' ? `records/${encodeURIComponent(entity)}` : name;
-        await request(`/${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await request(`/${base}/${encodeURIComponent(id)}${partitionQuery(partition)}`, { method: 'DELETE' });
         await refresh();
-        notify('Item deleted.');
+        notify(reset ? 'Local override reset.' : 'Item deleted.');
       },
     );
   }
@@ -5140,6 +5555,11 @@ function placeChrome() {
 }
 /** A table's column-filter drawer sits beside the page like the page's own, open as it was. */
 function placeTableDrawers(root) {
+  for (const frame of root.querySelectorAll('[data-scroll-table]')) {
+    scrollRegions.observe(frame);
+    const table = frame.querySelector('table');
+    if (table) scrollRegions.observe(table);
+  }
   for (const drawer of root.querySelectorAll('.ui-data-table > .ui-filter-drawer')) {
     $('#content').append(drawer);
     setDrawer(drawer.id, openDrawers.has(drawer.id));
@@ -5188,11 +5608,13 @@ function handleTableUnfilterClick(event) {
   // A table's filter chip removes its column filter; Clear all removes every one.
   const unfilter = event.target.closest?.('[data-table-unfilter]');
   if (!unfilter) return false;
-  const settings = browserFor(unfilter.dataset.tableUnfilter);
+  const key = unfilter.dataset.tableUnfilter;
+  const settings = browserFor(key);
   if (unfilter.dataset.filterKey) delete settings.filters?.[unfilter.dataset.filterKey];
   else settings.filters = {};
   settings.page = 1;
   render();
+  setDrawer(kit.filtersId(key), false, { focus: true });
   return true;
 }
 
@@ -5232,7 +5654,10 @@ document.addEventListener('keydown', (event) => {
   if (!next) return;
   const controls = (tr) => [...tr.querySelectorAll('a[href], button:not([disabled])')];
   const index = Math.max(0, controls(row).indexOf(event.target));
-  const target = controls(next)[index] ?? controls(next)[0] ?? (next.hasAttribute('tabindex') ? next : null);
+  // Optional toggle and reset actions change the button order. Never move Edit onto a write action.
+  const portalAction = portalActionSelector(event.target);
+  const sameAction = portalAction ? next.querySelector(portalAction + ':enabled') : controls(next)[index];
+  const target = sameAction ?? controls(next)[0] ?? (next.hasAttribute('tabindex') ? next : null);
   if (!target) return;
   event.preventDefault();
   target.focus();
@@ -5250,6 +5675,7 @@ document.addEventListener('submit', (event) => {
   );
   settings.page = 1;
   render();
+  setDrawer(kit.filtersId(form.dataset.tableFilters), false, { focus: true });
 });
 // Applying the filters closes the drawer, after the view handled its form (capture runs first; the close waits).
 document.addEventListener(
@@ -5267,6 +5693,24 @@ function syncConfinement() {
   if (!toggle || !options) return;
   options.disabled = !toggle.checked;
   options.classList.toggle('is-off', !toggle.checked);
+}
+const fileReads = new Map();
+async function readSelectedFile(input, apply) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const version = Symbol();
+  const revision = routeRevision;
+  fileReads.set(input.id, version);
+  const current = () => fileReads.get(input.id) === version && routeRevision === revision;
+  try {
+    const text = await file.text();
+    if (current()) apply(text, file);
+  } catch (error) {
+    if (current()) notify(`Could not open ${file.name}: ${error.message}`, true);
+  } finally {
+    if (fileReads.get(input.id) === version) fileReads.delete(input.id);
+  }
 }
 /* NOSONAR */ document.addEventListener('change', (event) => {
   if (event.target.id === 'deployment-profile-id') {
@@ -5288,30 +5732,28 @@ function syncConfinement() {
   }
   if (event.target.dataset.contactLookup) return;
   if (event.target.id === 'state-import-file') {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    file.text().then((text) =>
+    void readSelectedFile(event.target, (body, file) => {
+      if ($('#confirm').open) return;
       askConfirmation(
         'Import this state?',
-        `Replace the whole local workspace state with ${file.name}? Saved scenarios are kept; open portal pages reload.`,
+        `Replace the current workspace state with ${file.name}? This keeps saved scenarios and reloads open portal pages.`,
         async () => {
-          await request('/state/import', { method: 'POST', body: text });
-          await refresh();
-          notify('State imported.');
+          await request('/state/import', { method: 'POST', body });
+          const updated = await refresh();
+          if (updated) notify('State imported.');
         },
         'Import state',
-      ),
-    );
+      );
+    });
     return;
   }
   if (event.target.id === 'enrichment-file') {
-    const file = event.target.files?.[0];
-    if (file)
-      file.text().then((text) => {
-        $('#enrichment-plan').value = text;
-        rememberDraft($('#enrichment-plan'));
-      });
+    void readSelectedFile(event.target, (text) => {
+      const plan = $('#enrichment-plan');
+      if (!plan) return;
+      plan.value = text;
+      rememberDraft(plan);
+    });
     return;
   }
   if (event.target.dataset.tableSize) {
@@ -5340,13 +5782,16 @@ function syncConfinement() {
   if (event.target.id === 'entity-select') {
     selectedEntity = event.target.value;
     filter = '';
-    browserFor('records').page = 1;
+    const settings = browserFor('records');
+    settings.page = 1;
+    delete settings.sort;
     recordResult = undefined;
     render();
     void loadRecords();
   }
 });
 document.addEventListener('input', (event) => {
+  if (event.target.id === 'enrichment-plan') fileReads.delete('enrichment-file');
   if (event.target.dataset.filterTarget) {
     applyListFilter(event.target);
     return;
@@ -5385,7 +5830,14 @@ document.addEventListener('input', (event) => {
     filter = input.value;
     browserFor('records').page = 1;
     if (state.summaryMode) {
-      void loadRecords();
+      stopRecordRead();
+      recordResult = undefined;
+      recordError = '';
+      recordLoading = true;
+      const results = $('#record-results');
+      results.setAttribute('aria-busy', 'true');
+      results.inert = true;
+      recordTimer = setTimeout(() => void loadRecords(), 180);
       return;
     }
     render();
@@ -5398,15 +5850,59 @@ document.addEventListener('input', (event) => {
   }
 });
 
+function clearRecordConflict() {
+  if (editContext) editContext.conflict = undefined;
+  $('#record-conflict').hidden = true;
+  $('#record-saved').value = '';
+}
+
+function resolveRecordConflict(keepMine) {
+  const { latest, patch, keys } = editContext.conflict;
+  if (!keepMine) for (const key of keys) delete patch[key];
+  editContext.original = latest;
+  $('#editor-json').value = json({ ...latest, ...patch });
+  clearRecordConflict();
+  $('#editor-error').hidden = true;
+  $('#editor-json').removeAttribute('aria-invalid');
+  $('#editor-json').focus();
+}
+
+$('#record-use-saved').addEventListener('click', () => resolveRecordConflict(false));
+$('#record-keep-draft').addEventListener('click', () => resolveRecordConflict(true));
+$('#editor-json').addEventListener('input', clearRecordConflict);
+
+async function saveRecord(path, context, draft) {
+  const patch = recordChanges(context, draft);
+  const baseline = await recordBaseline(context.mapping, context.original, patch);
+  const target = context.mapping.tableType === 'Elastic' ? path + partitionQuery(context.original.partitionid) : path;
+  try {
+    await request(target, { method: 'PATCH', body: JSON.stringify(patch), headers: { 'X-Sim-Record-Base': baseline } });
+  } catch (error) {
+    if (error.status !== 409 || error.details?.error?.code !== 'RecordConflict') throw error;
+    const latest = await request(target);
+    if (!latest)
+      throw new Error('This record no longer exists. Copy your draft before closing the editor.', { cause: error });
+    const { keys, fields } = conflictingFields(context, latest, patch);
+    if (!keys.length)
+      throw new Error('The record or mapping changed. Copy your draft and reopen the record.', { cause: error });
+    const saved = fields.map((key) => [key, Object.hasOwn(latest, key) ? latest[key] : '(field absent)']);
+    context.conflict = { latest, patch, keys, saved: json(Object.fromEntries(saved)) };
+    throw new Error('Changed elsewhere: ' + keys.join(', ') + '. Your draft has not been saved.', { cause: error });
+  }
+}
+
 /* NOSONAR */ $('#editor-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = event.submitter;
   if (!setButtonPending(button, true)) return;
   try {
-    const body = JSON.parse($('#editor-json').value);
+    const { name, id, entity, configField, secret } = editContext;
+    $('#editor-error').hidden = true;
+    clearRecordConflict();
+    const raw = $('#editor-json').value;
+    const body = name === 'environment-variable' ? { value: secret ? raw.trim() : raw } : JSON.parse(raw);
     if (!body || Array.isArray(body) || typeof body !== 'object')
       throw new Error('Enter a JSON object with named fields.');
-    const { name, id, entity, configField } = editContext;
     // The editor closes after the view behind it shows the saved values, so stale rows are never open to use.
     if (name === 'mappings') {
       if (!body.logicalName) throw new Error('Mappings require a logicalName.');
@@ -5415,8 +5911,6 @@ document.addEventListener('input', (event) => {
       body.id = body.logicalName;
     }
     if (name === 'environment-variable') {
-      if (body.value !== null && typeof body.value !== 'string')
-        throw new Error('Enter a text value, or null to use the definition default.');
       await request(`/environment/variables/${encodeURIComponent(id)}`, {
         method: 'PUT',
         body: JSON.stringify({ value: body.value }),
@@ -5440,18 +5934,26 @@ document.addEventListener('input', (event) => {
     const base = name === 'records' ? `records/${encodeURIComponent(entity)}` : name;
     const suffix = id === undefined ? '' : `/${encodeURIComponent(id)}`;
     const path = `/${base}${suffix}`;
-    await request(path, {
-      method: id === undefined ? 'POST' : 'PATCH',
-      body: JSON.stringify(body),
-    });
+    if (name === 'records' && id !== undefined) await saveRecord(path, editContext, body);
+    else
+      await request(path, {
+        method: id === undefined ? 'POST' : 'PATCH',
+        body: JSON.stringify(body),
+      });
     const current = await refresh();
     $('#editor').close();
     if (current) notify('Changes saved.');
     else notify('Changes saved, but the workspace could not be read back. Select Refresh to try again.', true);
   } catch (error) {
     setButtonPending(button, false, true);
+    // Unlocking restores the controls' previous values, so populate the comparison afterwards.
+    if (editContext.conflict) {
+      $('#record-saved').value = editContext.conflict.saved;
+      $('#record-conflict').hidden = false;
+    }
     $('#editor-error').textContent = error.message;
     $('#editor-error').hidden = false;
+    $('#editor-json').setAttribute('aria-invalid', 'true');
   } finally {
     setButtonPending(button, false);
   }
@@ -5466,10 +5968,24 @@ $('#confirm-form').addEventListener('submit', async (event) => {
     $('#confirm').close();
   } catch (error) {
     setButtonPending(button, false, true);
-    notify(error.message, true);
+    $('#confirm-error').textContent = error.message;
+    $('#confirm-error').hidden = false;
   } finally {
     setButtonPending(button, false);
   }
+});
+$('#confirm').addEventListener('close', () => {
+  if ($('#confirm').open) return;
+  confirmAction = undefined;
+  $('#confirm-error').textContent = '';
+});
+$('#editor').addEventListener('close', () => {
+  if ($('#editor').open) return;
+  editContext = undefined;
+  clearRecordConflict();
+  $('#editor-json').value = '';
+  $('#editor-error').textContent = '';
+  if (pendingRoute?.deferred) followRoute().catch((error) => notify(error.message, true));
 });
 for (const selector of ['#editor-close', '#editor-cancel'])
   $(selector).addEventListener('click', () => $('#editor').close());
@@ -5483,18 +5999,51 @@ const FRESH_VIEWS = new Set([
   'runtime',
   ...modules.filter((module) => module.fresh).map((module) => module.id),
 ]);
+function leaveCurrentView() {
+  moduleFor(activeView)?.leave?.(ctx);
+  membershipDrafts.clear();
+  if (activeView === 'records') stopRecordRead();
+  clearTimeout(lookupTimer);
+  lookupGeneration++;
+}
+let unavailableView = '';
+function showUnavailableView(view) {
+  routeRevision++;
+  unavailableView = views.some(({ id }) => id === view)
+    ? `${viewLabel(view)} is unavailable on this runtime.`
+    : 'This workspace link does not match a view.';
+  activeView = 'home';
+  pendingRoute = null;
+  $('#editor-route').hidden = true;
+  landing = { view: activeView, top: true };
+  history.replaceState(history.state, '', '#home');
+}
+
 globalThis.addEventListener('hashchange', () => {
+  if (location.hash === '#main') return;
+  $('#portal-values')?.close();
   const { view, params, segments } = parseHash();
+  if (!state) {
+    activeView = view;
+    applyRoute(view, params, segments);
+    landing = { view, top: true, panel: params.get('panel') };
+    return;
+  }
+  unavailableView = '';
   if (!availableViews().some(({ id }) => id === view)) {
-    if (!powerPages() || view === 'health') {
-      activeView = 'home';
-      render();
-      loadView().catch((error) => notify(error.message, true));
+    if (activeView !== 'home') {
+      leaveCurrentView();
+      drafts.clear();
+      dataverseSecret = null;
     }
+    showUnavailableView(view);
+    render();
+    loadView().catch((error) => notify(error.message, true));
     return;
   }
   const entered = view !== activeView;
   if (entered) {
+    leaveCurrentView();
     drafts.clear();
     dataverseSecret = null;
   }
@@ -5535,6 +6084,7 @@ function toggleDisclosure(detail) {
       for (const help of body.querySelectorAll('[data-panel-help]')) attachSectionHelp(help);
       convertNotes(body);
       linkFieldHelp(body);
+      placeTableDrawers(body);
       restoreDrafts();
     }
   } else openDisclosures.delete(key);
@@ -5590,10 +6140,8 @@ document.addEventListener(
             };
       await request('/environment/profiles', { method: 'PUT', body: JSON.stringify(pin) });
       drafts.delete('deployment-profile-form');
-      await refresh();
-      environmentResult = await request('/environment');
-      render();
-      notify(pin ? 'Deployment profile pinned locally.' : 'Configured profile defaults restored.');
+      const updated = await refresh();
+      if (updated) notify(pin ? 'Deployment profile pinned locally.' : 'Configured profile defaults restored.');
     } else if (event.target.matches('form[data-operation-key]')) {
       const form = event.target;
       await saveOperation(form.dataset.operationKey, {
@@ -5636,22 +6184,14 @@ document.addEventListener(
         { form: 'identity-form' },
       );
     } else if (event.target.id === 'persona-form') {
-      const contactId = personaId($('#persona-contact').value);
-      const contactRoles = (state.status?.permissionModel?.memberships || config().contactRoles || []).filter(
-        (assignment) => personaId(assignment.contactId) !== contactId,
-      );
-      document
-        .querySelectorAll('[data-contact-role]:checked')
-        .forEach((input) => contactRoles.push({ contactId, roleId: input.dataset.contactRole }));
-      const patch = { contactRoles };
-      if (button.value === 'select')
-        patch.identity = {
-          id: contactId,
-          contactId,
-          roleSource: 'memberships',
-          roles: [],
-        };
-      await saveConfig(patch, { form: 'persona-form' });
+      const edit = membershipEdit(event.target);
+      if (
+        $('#persona-roles').disabled ||
+        edit.contactId !== personaId($('#persona-contact').value) ||
+        !findContact(edit.contactId)
+      )
+        throw new Error('Refresh and choose a contact before saving roles.');
+      await saveConfig({ contactRoleEdit: { ...edit, makeDefault: button.value === 'select' } });
     } else if (event.target.id === 'permission-source-form') {
       await saveConfig(
         {
@@ -5736,7 +6276,10 @@ document.addEventListener(
       });
       drafts.delete('create-persona-form');
       const contactId = created.contact?.contactid;
-      if (contactId) selectedPersona = sessionPick = contactId;
+      if (contactId) {
+        choosePersona(contactId);
+        sessionPick = contactId;
+      }
       await refresh();
       if (signIn && contactId) {
         notify(
@@ -5867,7 +6410,8 @@ document.addEventListener(
 
 // ---- Health (the infrastructure dashboard): GET /__sim/api/dashboard, polled every 5 s while visible and active;
 // Power Pages hosts also refetch on the SSE `reload` event. A 404 (older host) hides the view.
-const REFRESH_NOW = '<button class="ui-button ui-small" type="button" data-dashboard-refresh>Refresh now</button>';
+const REFRESH_NOW =
+  '<button class="ui-button ui-small" type="button" id="dashboard-refresh" data-dashboard-refresh>Refresh now</button>';
 function dashboardModule() {
   let payload = null,
     previousActivity = null,
@@ -5877,12 +6421,14 @@ function dashboardModule() {
     selected = null,
     preflight = null,
     preflightError = '',
-    generation = 0,
+    lastSnapshot = null,
+    roundController = null,
     // The trace stats of the banner's errors and p95 (hosts that serve /trace), and whether the tiles show graphs.
     stats = null,
     expanded = false,
     // The tile graphs while expanded: stats-route timelines per tile and findings over time.
-    timelines = null;
+    timelines = null,
+    timelineRevision = 0;
   const history = []; // ring of earlier activity snapshots, oldest first (sparklines)
   // The open drawer's nodes and the node payload they show: a poll re-render re-attaches them unchanged, so
   // focus (restored by id in render()) and the drawer's scroll position survive while the node's facts did not change.
@@ -5897,9 +6443,9 @@ function dashboardModule() {
     if (response.ok) return false;
     problem = {
       error:
-        typeof body.error === 'string'
+        typeof body?.error === 'string'
           ? body.error
-          : (body.error?.message ?? `The dashboard answered HTTP ${response.status}.`),
+          : (body?.error?.message ?? `The dashboard answered HTTP ${response.status}.`),
     };
     return true;
   }
@@ -5926,32 +6472,74 @@ function dashboardModule() {
     });
     return pendingRound;
   }
+  function snapshotOf(body) {
+    const minutes = Math.floor((Date.now() - Date.parse(body.runtime.startedAt)) / 60_000);
+    return JSON.stringify([
+      { ...body, generatedAt: undefined, runtime: { ...body.runtime, uptimeMs: undefined } },
+      previousActivity,
+      stats?.roots?.failed,
+      stats?.roots?.p95,
+      minutes,
+    ]);
+  }
   async function fetchRound() {
-    const mine = ++generation;
+    const controller = new AbortController();
+    roundController = controller;
+    const deadline = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.any([controller.signal, deadline]);
     try {
-      const response = await fetch(`${API}/dashboard`, { cache: 'no-store', headers: { accept: 'application/json' } });
+      const response = await fetch(API + '/dashboard', {
+        signal,
+        cache: 'no-store',
+        headers: { accept: 'application/json' },
+      });
       const body = await response.json().catch(() => ({}));
-      if (mine !== generation) return;
+      if (controller.signal.aborted) return;
       if (response.status === 404) {
         probes.set(probeUrl(route), false);
         stop();
         if (active()) location.hash = 'home';
         return;
       }
-      if (!dashboardResponseProblem(response, body)) {
-        rememberDashboardActivity();
-        payload = body;
-        stats = hasRoute('/_sim/api/trace') ? await request('/trace/stats').catch(() => null) : null;
-        if (expanded) timelines = await fetchTimelines();
-        problem = null;
+      if (dashboardResponseProblem(response, body)) {
+        if (active()) render();
+        return;
       }
+      await showSnapshot(body, signal, controller.signal);
     } catch (error) {
-      if (mine === generation) problem = { error: error.message };
+      if (controller.signal.aborted) return;
+      problem = { error: deadline.aborted ? 'The Health request timed out.' : error.message };
+      if (active()) render();
+    } finally {
+      if (roundController === controller) roundController = null;
     }
-    if (active()) render();
+  }
+  async function showSnapshot(body, signal, stopSignal) {
+    if (!body.runtime || !Array.isArray(body.nodes) || !Array.isArray(body.edges) || !body.activity)
+      throw new Error('The runtime returned an incomplete Health snapshot.');
+    const nextStats = hasRoute('/_sim/api/trace') ? await request('/trace/stats', { signal }).catch(() => null) : null;
+    if (stopSignal.aborted) return;
+    rememberDashboardActivity();
+    payload = { ...body, generatedAt: new Date().toISOString() };
+    stats = nextStats;
+    const signature = snapshotOf(body);
+    const redraw = Boolean(problem) || lastSnapshot !== signature;
+    lastSnapshot = signature;
+    problem = null;
+    const revision = timelineRevision;
+    if (expanded && redraw) {
+      const answer = await fetchTimelines(signal);
+      if (stopSignal.aborted) return;
+      if (revision === timelineRevision) timelines = answer;
+    }
+    if (active() && redraw) render();
+    else if (active()) {
+      const freshness = document.querySelector('[data-dashboard-freshness]');
+      if (freshness) freshness.textContent = 'Updated at ' + new Date(payload.generatedAt).toLocaleTimeString();
+    }
   }
   /** Each tile's activity counts per bucket since the runtime started, and the findings per bucket. */
-  async function fetchTimelines() {
+  async function fetchTimelines(signal) {
     const range = timelineRange(payload?.runtime?.startedAt);
     if (!range) return { reason: 'the runtime reports no start time' };
     const span = `&from=${range.from}&to=${range.to}&bucketMs=${range.bucketMs}`;
@@ -5961,7 +6549,7 @@ function dashboardModule() {
         KPIS.filter((kpi) => kpi.timeline).map(async (kpi) => [
           kpi.key,
           traced
-            ? await request(`/trace/stats?${kpi.timeline}${span}`)
+            ? await request(`/trace/stats?${kpi.timeline}${span}`, { signal })
                 .then((answer) => answer.timeline.map((bucket) => bucket.count))
                 .catch(() => null)
             : null,
@@ -5969,7 +6557,7 @@ function dashboardModule() {
       ),
     );
     const findings = hasRoute('/_sim/api/diagnostics')
-      ? await request('/diagnostics')
+      ? await request('/diagnostics', { signal })
           .then((answer) => findingsTimeline(answer.diagnostics, range))
           .catch(() => null)
       : null;
@@ -5980,13 +6568,18 @@ function dashboardModule() {
     timer = 0;
     events?.close();
     events = null;
+    roundController?.abort();
+    selected = null;
+    drawer = null;
   }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && active() && timer) void fetchPayload();
   });
   function preflightResult() {
-    if (preflightError) return kit.notice(preflightError, 'bad');
-    if (!preflight) return '';
+    const previousResult = preflight ? ' Showing the previous result.' : '';
+    const errorNotice = preflightError ? kit.notice(`Preflight failed: ${preflightError}${previousResult}`, 'bad') : '';
+    const heading = `<div id="dashboard-preflight-summary" tabindex="-1">${errorNotice}`;
+    if (!preflight) return errorNotice ? heading + '</div>' : '';
     const summary = preflight.summary ?? {};
     const statusCell = (item) => {
       let tone = 'warn';
@@ -5995,11 +6588,15 @@ function dashboardModule() {
       const badge = kit.badge(item.status, tone);
       return item.blocking ? `${badge} ${kit.badge('blocking', 'bad')}` : badge;
     };
+    const filters = preflight.scope?.requires ?? [];
+    const scope = filters.length ? filters.join(', ') : 'All requirements';
     return (
+      heading +
       kit.notice(
         `${summary.total ?? 0} requirements · ${summary.blocking ?? 0} blocking${preflight.scope?.strict ? ' (strict)' : ''}.`,
         summary.blocking ? 'bad' : 'ok',
       ) +
+      `<p class="muted source-path">Scope: ${escape(scope)}</p></div>` +
       pagedTable('dashboard-preflight', preflight.requirements ?? [], {
         search: true,
         text: (item) => `${item.id} ${item.kind} ${item.status} ${item.message ?? ''}`,
@@ -6031,10 +6628,13 @@ function dashboardModule() {
   function runPreflight(event) {
     event.preventDefault();
     const form = event.target,
-      button = event.submitter;
+      button = event.submitter ?? document.getElementById('dashboard-preflight-submit');
     if (!setButtonPending(button, true)) return;
     const query = new URLSearchParams();
-    for (const requirement of form.elements.requires.value.trim().split(/\s+/).filter(Boolean))
+    for (const requirement of form.elements.requires.value
+      .trim()
+      .split(/[\s,]+/)
+      .filter(Boolean))
       query.append('requires', requirement);
     if (form.elements.strict.checked) query.set('strict', 'true');
     browserFor('dashboard-preflight').page = 1;
@@ -6045,24 +6645,47 @@ function dashboardModule() {
         setButtonPending(button, false);
       })
       .catch((error) => {
-        preflight = null;
         preflightError = error.message;
         setButtonPending(button, false, true);
         setButtonPending(button, false);
       })
-      .finally(() => render());
+      .finally(() => {
+        if (!active()) return;
+        render();
+        if (!selected) document.getElementById('dashboard-preflight-summary')?.focus();
+      });
   }
   function expandDashboard() {
     expanded = !expanded;
+    const revision = ++timelineRevision;
     timelines = null;
     render();
     document.querySelector('[data-dashboard-expand]')?.focus();
     if (expanded)
-      void fetchTimelines().then((answer) => {
-        if (!expanded) return;
+      void fetchTimelines(AbortSignal.timeout(20_000)).then((answer) => {
+        if (revision !== timelineRevision) return;
         timelines = answer;
         if (active()) render();
       });
+  }
+  function buildDashboardModal(node, docs) {
+    const modal = document.createElement('dialog');
+    modal.className = 'dm-node-modal';
+    modal.setAttribute('aria-labelledby', 'dashboard-node-detail-title');
+    modal.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      close();
+    });
+    modal.innerHTML = renderNodeDetail(node, docs, { kit, icons, payload }) + panelHelp('health.drawer', 'these facts');
+    // Resolve old view addresses before displaying the link's destination in the drawer.
+    for (const link of modal.querySelectorAll('.ui-drawer-actions a[href^="#"]')) {
+      const target = redirectHash(link.getAttribute('href'));
+      if (target !== null) link.setAttribute('href', `#${target}`);
+      link.textContent = `Open ${viewLabel(link.getAttribute('href').slice(1).split(/[/?]/)[0])} →`;
+    }
+    modal.querySelector('#dashboard-drawer h3').id = 'dashboard-node-detail-title';
+    modal.querySelector('[data-drawer-close]').id = 'dashboard-drawer-close';
+    return modal;
   }
   return {
     id: 'health',
@@ -6077,7 +6700,9 @@ function dashboardModule() {
         }, 5000);
       if (powerPages() && hasRoute('/_sim/events') && !events && typeof EventSource === 'function') {
         events = new EventSource('/__sim/events');
-        events.addEventListener('reload', () => fetchPayload());
+        events.addEventListener('reload', () => {
+          if (document.visibilityState === 'visible') void fetchPayload();
+        });
       }
       await fetchPayload();
     },
@@ -6086,7 +6711,6 @@ function dashboardModule() {
       const head = kit.pageChrome({
         breadcrumb: { section: groupOf('health'), page: 'Health' },
         help: aboutOf('health'),
-        summary: 'Refreshes every 5 s',
         // While there is no payload (starting, an error) Refresh now sits in the toolbar row; then the hero carries it.
         actions: payload ? '' : REFRESH_NOW,
       });
@@ -6096,7 +6720,8 @@ function dashboardModule() {
           'The runtime is still starting. This view keeps polling and fills in once the organization is ready.',
           'info',
         );
-      else if (problem?.error) notices = kit.notice(problem.error, 'bad');
+      else if (problem?.error)
+        notices = kit.notice(`Could not refresh Health. ${problem.error} Use Refresh now to try again.`, 'bad');
       if (!payload)
         return head + notices + (problem ? '' : '<p role="status" class="muted">Loading the system map…</p>');
       return (
@@ -6114,6 +6739,7 @@ function dashboardModule() {
           arrangement: 'health',
           // The hero carries the page's action.
           actions: REFRESH_NOW,
+          stale: Boolean(problem),
           stats,
           expanded,
           timelines: expanded ? (timelines ?? { loading: true }) : null,
@@ -6125,23 +6751,16 @@ function dashboardModule() {
     mounted(context) {
       const node = payload?.nodes?.find((item) => item.id === selected);
       const slot = document.getElementById('dashboard-node-detail');
-      const key = node ? JSON.stringify([node, nodeActivity(node, payload)]) : null;
+      const key = node ? JSON.stringify([node, nodeActivity(node, payload), payload.edges]) : null;
       if (slot && node) {
-        if (drawer?.key === key) slot.replaceChildren(...drawer.nodes);
-        else {
-          slot.innerHTML =
-            renderNodeDetail(node, context.docs(), { kit, icons, payload }) + panelHelp('health.drawer', 'these facts');
-          // The drawer names the owning view by its sidebar label, so the link reads as the place it opens; a node that
-          // still names an old address (#trace, #overview) opens the view that replaced it.
-          for (const link of slot.querySelectorAll('.ui-drawer-actions a[href^="#"]')) {
-            const target = redirectHash(link.getAttribute('href'));
-            if (target !== null) link.setAttribute('href', `#${target}`);
-            link.textContent = `Open ${viewLabel(link.getAttribute('href').slice(1).split(/[/?]/)[0])} →`;
-          }
-          drawer = { key, nodes: [...slot.childNodes] };
-        }
+        if (drawer?.key !== key) drawer = { key, modal: buildDashboardModal(node, context.docs()) };
+        const { modal } = drawer;
+        if (modal.open) modal.close();
+        slot.replaceChildren(modal);
+        modal.showModal();
       }
       if (!node) {
+        if (selected) slot?.closest('details')?.querySelector('summary')?.focus();
         selected = null;
         drawer = null;
       }
@@ -6155,15 +6774,6 @@ function dashboardModule() {
       const node = event.target.closest?.('[data-node]');
       if (event.type === 'click' && node) {
         select(node.dataset.node, true);
-        return true;
-      }
-      if (event.type === 'keydown' && node && (event.key === 'Enter' || event.key === ' ')) {
-        event.preventDefault();
-        select(node.dataset.node, true);
-        return true;
-      }
-      if (event.type === 'keydown' && event.key === 'Escape' && selected) {
-        close();
         return true;
       }
       if (event.type === 'click' && event.target.closest('[data-drawer-close]')) {

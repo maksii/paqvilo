@@ -1,5 +1,5 @@
 {
-  "major": 0,
+  "major": 1,
   "introduced": "0.9.4",
   "surfaces": {
     "paqvilo/dataverse": [

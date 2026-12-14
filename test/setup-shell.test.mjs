@@ -1,3 +1,4 @@
+// @test-kind contract: Setup and Simulator shell landmarks, styles and area links
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -41,7 +42,7 @@ test('both areas serve the shared shell markup and cascade the shared sheets bef
     const sidebar = one(nodes, (node) => node.tagName === 'aside' && hasClass(node, 'sidebar'), `${name}: sidebar`);
     one(nodes, (node) => node.tagName === 'header' && hasClass(node, 'topbar'), `${name}: topbar`);
     one(descendants(sidebar), (node) => hasClass(node, 'sidebar-bottom'), `${name}: sidebar status`);
-    one(nodes, (node) => node.tagName === 'footer', `${name}: footer`);
+    if (name === 'setup') one(nodes, (node) => node.tagName === 'footer', `${name}: local configuration note`);
     const skip = one(nodes, (node) => node.tagName === 'a' && hasClass(node, 'skip-link'), `${name}: skip link`);
     assert.equal(attr(skip, 'href'), '#main');
     assert.equal(

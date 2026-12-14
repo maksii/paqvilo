@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { selectedPluginSettings } from './source-state.mjs';
 import { createSimulator } from '../server.mjs';
 import { DataStore } from './data.mjs';
 import { initialState } from './bootstrap.mjs';
@@ -61,6 +62,7 @@ function createBoundSimulator(context, settings) {
       : {}),
     ...(project ? { project: projectSummary(project, selected.id) } : {}),
     ...settings,
+    ...selectedPluginSettings(cfg?.mirageConfig),
     packs: loaded,
     ...(settings?.sourceDir === undefined && settings?.solutionRoots === undefined && portal
       ? {
@@ -94,6 +96,7 @@ function assertProfileConfiguration(selected, profileConfig) {
   site,
   env,
   repo,
+  sourceProfile,
   portal,
   metadata,
   ...options
@@ -109,6 +112,8 @@ function assertProfileConfiguration(selected, profileConfig) {
     }
   };
   phase('context-configuration');
+  if (sourceProfile && (!config || site === undefined))
+    throw new Error('Selecting a source profile requires config and site.');
   if (config instanceof URL) config = fileURLToPath(config);
   // A catalogue without a selected site is a pack binding for project tests. Do not
   // import an arbitrary default portal or require its checkout to exist.
@@ -127,7 +132,13 @@ function assertProfileConfiguration(selected, profileConfig) {
   const cfg =
     config && site !== undefined
       ? await loadConfig(
-          { config, site, ...(env !== undefined ? { env } : {}), ...(repo ? { repo } : {}) },
+          {
+            config,
+            site,
+            'source-profile': sourceProfile,
+            ...(env !== undefined ? { env } : {}),
+            ...(repo ? { repo } : {}),
+          },
           process.env,
         )
       : null;
@@ -188,6 +199,7 @@ function assertProfileConfiguration(selected, profileConfig) {
   }
   phase('context-ready');
   return Object.freeze({
+    ...(cfg?.sourceSelection ? { sourceSelection: cfg.sourceSelection } : {}),
     packs: Object.freeze([...loaded]),
     presetLibrary: library,
     DataStore: BoundDataStore,

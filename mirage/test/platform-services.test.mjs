@@ -82,7 +82,7 @@ test('the implicit grant token endpoint issues a signed ID token for the signed-
   assert.equal(response.headers.get('expires_in'), '60', '30 seconds is clamped to the 1 minute minimum');
   const token = await response.text();
   const [header, payload, signature] = token.split('.');
-  assert.deepEqual(decode(header), { typ: 'JWT', alg: 'RS256' });
+  assert.deepEqual(decode(header), { typ: 'JWT', alg: 'RS256', nonce: 'n-1' });
   assert.equal(createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(key, signature, 'base64url'), true);
   const claims = decode(payload);
   assert.deepEqual(
@@ -91,14 +91,14 @@ test('the implicit grant token endpoint issues a signed ID token for the signed-
       claims.given_name,
       claims.family_name,
       claims.email,
-      claims.nonce,
       claims.aud,
       claims.appid,
       claims.exp - claims.iat,
       claims.iss,
     ],
-    [CONTACT, 'Ada', 'Lovelace', 'ada@example.test', 'n-1', 'local-api', 'local-api', 60, new URL(app.url).host],
+    [CONTACT, 'Ada', 'Lovelace', 'ada@example.test', 'local-api', 'local-api', 60, new URL(app.url).host],
   );
+  assert.equal(claims.nonce, undefined, 'Power Pages signs the nonce in the protected header');
   // Unregistered client ids are refused with the documented error document.
   const refused = await fetch(`${app.url}/_services/auth/token?client_id=unknown`, {
     method: 'POST',

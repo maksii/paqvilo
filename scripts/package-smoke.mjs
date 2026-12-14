@@ -1,5 +1,7 @@
 // Install the actual distributable into an independent project, without portal traffic.
 import { isEntryPoint } from '../lense/entry-point.mjs';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -69,17 +71,22 @@ function packAndInstallBootstrap(work, run) {
   return { packed, archive, bootstrap, dependencyEvidenceFile };
 }
 
-async function assertInstalledPublicApi(bootstrap) {
+export async function assertInstalledPublicApi(bootstrap) {
   // Resolve every supported entry point from the independent installed consumer.
   // Checkout imports alone cannot detect missing packaged dependencies or exports.
   const consumerRequire = createRequire(path.join(bootstrap, 'package.json'));
   const publicContract = JSON.parse(fs.readFileSync(path.join(root, 'test/fixtures/public-api.json'), 'utf8'));
+  const consumer = path.join(bootstrap, 'public-api-contract.mjs');
+  fs.copyFileSync(path.join(root, 'test/public-api-contract.mjs'), consumer);
+  const { loadPublicApi, assertPublicExports } = await import(pathToFileURL(consumer));
+  const modules = await loadPublicApi(publicContract.surfaces);
   for (const [entry, names] of Object.entries(publicContract.surfaces)) {
     const installedModule = await import(pathToFileURL(consumerRequire.resolve(entry)));
     for (const name of names)
-      if (!Object.hasOwn(installedModule, name))
+      if (!Object.hasOwn(installedModule, name) || !Object.hasOwn(modules[entry], name))
         throw new Error(`Installed public export is missing: ${entry}: ${name}`);
   }
+  assertPublicExports(modules, publicContract.surfaces);
   console.log(`Installed public API contract passed: ${Object.keys(publicContract.surfaces).length} entry points.`);
   // Load the shipped inspector graph: a file-list check alone misses broken runtime imports.
   const modelInspector = await import(
@@ -87,6 +94,7 @@ async function assertInstalledPublicApi(bootstrap) {
   );
   if (typeof modelInspector.startModelDrivenInspector !== 'function')
     throw new Error('Installed model-driven inspector is unavailable.');
+  return modules;
 }
 
 function bootstrapConsumer(consumer, npm, npmLogs) {
@@ -178,7 +186,9 @@ function projectCli(installed, project) {
   };
 }
 
-function assertInstalledProject({ installed, project, cli }) {
+function assertInstalledProject({ installed, project, cli, modules }) {
+  const catalogue = modules['paqvilo/lense/config.mjs'].loadCatalogue({ cwd: project }, {});
+  assert.ok(catalogue.sites.example, 'Installed Lense must resolve the scaffolded example site.');
   const readiness = cli('doctor', '--setup', '--json');
   if (!readiness.ready) throw new Error('Plain packed npm installation must be ready before any package-local setup.');
   if (fs.existsSync(path.join(project, 'node_modules/paqvilo/mirage/node_modules')))
@@ -273,7 +283,7 @@ function standaloneSolutionFiles(appId) {
   };
 }
 
-function writeSolutionSources(standalone, solutionFiles) {
+export function writeSolutionSources(standalone, solutionFiles = standaloneSolutionFiles(STANDALONE_APP_ID)) {
   for (const [relative, contents] of Object.entries(solutionFiles)) {
     const file = path.join(standalone, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -410,7 +420,66 @@ async function smokeStandaloneKind({ kind, standalone, installed, appId }) {
     throw new Error('Installed lifecycle changed the standalone project configuration.');
 }
 
-async function smokeStandalone({ work, installed }) {
+// Use the SDK and model-driven app against one temporary Solution. Each CLI-only mode above still runs in isolation.
+export async function assertCombinedApi(modules, standalone) {
+  const appId = randomUUID();
+  const secretEnvironmentVariable = `PAQVILO_SMOKE_${randomUUID().replaceAll('-', '').toUpperCase()}`;
+  const stateFile = path.join(standalone, 'must-not-be-written.json');
+  process.env[secretEnvironmentVariable] = randomUUID();
+  let sim;
+  try {
+    sim = await modules['paqvilo/mirage/server.mjs'].createSimulator({
+      projectRoot: standalone,
+      solutionRoots: [path.join(standalone, 'solution')],
+      runtime: { kind: 'model-driven', defaultApp: STANDALONE_APP_ID },
+      simulation: { level: 'dry-run' },
+      stateFile,
+      watch: false,
+      port: 0,
+      dataverse: {
+        enabled: true,
+        port: 0,
+        tls: false,
+        tds: { enabled: false },
+        applications: [
+          { appId, displayName: 'Installed client', secretEnvironmentVariable, roles: ['System Administrator'] },
+        ],
+      },
+    });
+    const { origin, tenantId, organizationId } = sim.dataverse;
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.match(sim.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const connection = {
+      schemaVersion: 1,
+      environmentUrl: origin,
+      authorityHost: origin,
+      tenantId,
+      clientId: appId,
+      credentialSource: 'environment',
+      secretEnvironmentVariable,
+    };
+    const client = modules['paqvilo/dataverse'].connectedClient(connection, { allowLoopback: true });
+    await assert.rejects(client.verify(randomUUID()), /Connected organisation differs/);
+    assert.equal((await client.verify(organizationId)).organisationId, organizationId);
+    const { status, data } = await client.request('x_items', {
+      method: 'POST',
+      body: { x_name: 'Installed client row' },
+      prefer: 'return=representation',
+    });
+    assert.equal(status, 201);
+    const response = await fetch(sim.url + '/_apps/api/tables/x_item/' + data.x_itemid);
+    assert.equal(response.status, 200);
+    const { row } = await response.json();
+    assert.equal(row.x_itemid, data.x_itemid);
+    assert.equal(row.x_name, 'Installed client row');
+  } finally {
+    delete process.env[secretEnvironmentVariable];
+    await sim?.close();
+  }
+  assert.ok(!fs.existsSync(stateFile), 'Installed API dry run wrote a runtime checkpoint.');
+}
+
+async function smokeStandalone({ work, installed, modules }) {
   // A separate consumer folder deliberately has no portal export or catalogue.
   // Exercise installed entry points and dynamically imported platform/UI modules,
   // rather than relying on package file presence or checkout-only host tests.
@@ -420,11 +489,12 @@ async function smokeStandalone({ work, installed }) {
   writeSolutionSources(standalone, solutionFiles);
   for (const kind of ['dataverse-api', 'model-driven'])
     await smokeStandaloneKind({ kind, standalone, installed, appId });
+  await assertCombinedApi(modules, standalone);
   for (const [relative, contents] of Object.entries(solutionFiles))
     if (fs.readFileSync(path.join(standalone, relative), 'utf8') !== contents)
       throw new Error('Installed standalone runtime changed Solution sources.');
   console.log(
-    'Installed standalone smoke passed: API-only and source-only model-driven CLI, capabilities, assets and local records.',
+    'Installed standalone smoke passed: API-only and model-driven CLI, assets, capabilities, shared SDK and app records.',
   );
 }
 
@@ -463,13 +533,13 @@ async function smokePackage(work) {
   const run = (args, cwd, timeout) => runSmokeNpm(npm, args, cwd, timeout);
 
   const { packed, archive, bootstrap, dependencyEvidenceFile } = packAndInstallBootstrap(work, run);
-  await assertInstalledPublicApi(bootstrap);
+  const modules = await assertInstalledPublicApi(bootstrap);
   smokeConsumerTemplates({ work, bootstrap, archive, npm, run });
   const { project, installed } = installProject({ work, bootstrap, archive, run });
   const cli = projectCli(installed, project);
-  assertInstalledProject({ installed, project, cli });
+  assertInstalledProject({ installed, project, cli, modules });
   await smokeProjectLifecycle({ cli, project });
-  await smokeStandalone({ work, installed });
+  await smokeStandalone({ work, installed, modules });
   runProjectChecks({ run, project, installed });
   preserveEvidence({ work, packed, dependencyEvidenceFile });
 }

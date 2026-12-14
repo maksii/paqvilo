@@ -31,9 +31,11 @@ export class ServedVersions {
    * @param {() => object} options.rewriter the session's current HtmlRewriter (`servedFits`, `versionText`)
    * @param {() => {spec: string, commit?: string, available?: boolean}} options.baseline
    * @param {(snapshot: object) => void} [options.onChange] called when the set of differing files or the search changes
+   * @param {boolean} [options.profiled] apply read-only worktree guards to history searches
    * @param {object} [options.git] `fileVersions`, `blobText`, `refVersions` (replaced in tests)
    */
-  constructor({ sourceDir, rewriter, baseline, onChange = null, git = null }) {
+  constructor({ sourceDir, rewriter, baseline, onChange = null, git = null, profiled = false }) {
+    this.profiled = profiled;
     this.sourceDir = sourceDir;
     this.rewriter = rewriter;
     this.baseline = baseline;
@@ -225,14 +227,17 @@ export class ServedVersions {
 
   async #versionsOf(file) {
     if (!this.versionCache.has(file))
-      this.versionCache.set(file, await this.git.fileVersions(this.sourceDir, file, { limit: SEARCH_VERSIONS }));
+      this.versionCache.set(
+        file,
+        await this.git.fileVersions(this.sourceDir, file, { limit: SEARCH_VERSIONS, profiled: this.profiled }),
+      );
     return this.versionCache.get(file);
   }
 
   async #blob(id) {
     if (!this.blobCache.has(id)) {
       if (this.blobCache.size >= 256) this.blobCache.delete(this.blobCache.keys().next().value);
-      this.blobCache.set(id, await this.git.blobText(this.sourceDir, id));
+      this.blobCache.set(id, await this.git.blobText(this.sourceDir, id, this.profiled));
     }
     return this.blobCache.get(id);
   }
@@ -292,6 +297,7 @@ export class ServedVersions {
     const tips = await this.git.refVersions(
       this.sourceDir,
       compared.map((file) => file.file),
+      { profiled: this.profiled },
     );
     if (!current()) return null;
     return { refs: refsHolding(tips, compared, fitting), limited: Boolean(tips.limited) };

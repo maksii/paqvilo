@@ -8,6 +8,7 @@
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { selectedPluginSettings } from './lib/source-state.mjs';
 import { observeDocumentCommits } from './lib/document-commits.mjs';
 import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
 import { readLocalFile } from '../lense/local-file.mjs';
@@ -1253,7 +1254,7 @@ export function projectJson(
       .sort(/* NOSONAR: preserve default entry sorting */)
       .map(([key, types]) => [key, [...types].sort(/* NOSONAR: preserve default string coercion */)]),
   );
-  // Liquid JSON endpoints return objects with row arrays (for example changeRequests); record lengths only.
+  // Liquid JSON endpoints return objects with row arrays (for example catalogueItems); record lengths only.
   if (!rows) {
     const arrays = Object.fromEntries(
       Object.entries(top)
@@ -3337,6 +3338,8 @@ export async function startIsolatedMirage({
   baselineState,
   solutionRoots,
   solutionOrder,
+  selectedPluginRoot,
+  pluginAssemblyBuilds,
   observed,
   dataPacks = [],
   preset = null,
@@ -3368,6 +3371,7 @@ export async function startIsolatedMirage({
       sourceDir,
       stateFile,
       solutionRoots,
+      ...selectedPluginSettings({ selectedPluginRoot, pluginAssemblyBuilds }),
       dataPacks,
       ...(solutionOrder ? { solutionOrder } : {}),
       ...(observed ? { observed } : {}),
@@ -5444,6 +5448,7 @@ async function prepareMainOptions(values) {
     site = await loadConfig({
       site: values.site,
       env: values.env,
+      source: values.source,
       ...(values.repo ? { repo: values.repo } : {}),
       ...(values.config ? { config: values.config } : {}),
     });
@@ -5634,6 +5639,7 @@ async function startMainOwnedRuntime({ values, site, explicit, origin, sourceDir
     dataPacks: explicit,
     baselineState: values.state ? path.resolve(values.state) : undefined,
     ...(roots ? { solutionRoots: roots.roots, solutionOrder: roots.order } : {}),
+    ...selectedPluginSettings(siteMirage),
     ...(siteMirage?.observed ? { observed: siteMirage.observed } : {}),
     preset: preset === 'none' ? null : preset,
     origin,

@@ -1,6 +1,14 @@
 import { personaHtml as h, renderPersonaPicker } from './persona-picker-view.mjs';
-import { mountPersonaPicker, rememberPersona } from './persona-picker.mjs';
-import { personaFilters, personaRowKey } from './persona-search.mjs';
+import { mountPersonaPicker, rememberPersona, setPersonaFilterParams } from './persona-picker.mjs';
+import { foldPersonaText, personaFilters, personaRowKey } from './persona-search.mjs';
+
+const hashParams = () => new URLSearchParams(location.hash.split('?')[1] ?? '');
+function updatePickerRoute(update) {
+  const path = location.hash.split('?')[0];
+  const params = hashParams();
+  update(params);
+  history.replaceState(history.state, '', path + (params.size ? '?' + params : ''));
+}
 
 const chooseLazily = (condition, yes, no) => {
   if (condition()) return yes();
@@ -8,20 +16,33 @@ const chooseLazily = (condition, yes, no) => {
 };
 
 export function personaSessionPanel(report, session, selectedKey) {
+  const params = hashParams();
+  const legacyKey = params.get('contact');
+  const linkedKey = params.get('persona') ?? (report.personas.some((p) => p.key === legacyKey) ? legacyKey : null);
+  const entries = [...report.personas, ...report.other];
   const selected =
-    [...report.personas, ...report.other].find((p) => personaRowKey(p) === selectedKey) ??
-    report.personas.find((p) => p.contactId === session?.contactId) ??
-    report.personas.find((p) => p.default) ??
-    report.personas[0] ??
-    report.other[0];
-  return `<section id="persona-session-panel" class="panel"><h2>This browser's session</h2><p>${h(session?.signedIn ? (session.name ?? session.contactId) : 'Anonymous')} · ${h((session?.roles ?? []).join(', ') || 'No web roles')}</p><p class="muted">Choose a test person (persona) for this browser; web roles and account come from that contact's memberships. A persona with its own setup (a context) opens in an isolated local copy of this runtime with its own data and sign-in.</p><div class="toolbar persona-launchbar"><span data-persona-launch-summary>Selected: ${h(selected?.label ?? selected?.name ?? 'None')}</span><button type="button" class="button primary" data-persona-launch="${h(personaRowKey(selected ?? {}))}"${selected ? '' : ' disabled'}>${selected?.context ? 'Open ' + h(report.contexts.find((c) => c.id === selected.context)?.label ?? selected.context) : 'Sign in as ' + h(selected?.label ?? selected?.name ?? 'persona')}</button>${session?.signedIn ? '<button class="button" data-action="session-sign-out">Sign out</button>' : ''}</div>${renderPersonaPicker(report, { id: 'browser-persona-picker', enhanced: true, collapsed: true, selectedKey: selectedKey ?? personaRowKey(selected ?? {}) })}<p data-persona-launch-result role="status"></p></section>`;
+    linkedKey === null
+      ? (entries.find((p) => personaRowKey(p) === selectedKey) ??
+        entries.find((p) => p.contactId === session?.contactId) ??
+        entries.find((p) => p.default) ??
+        entries[0])
+      : entries.find((p) => personaRowKey(p) === linkedKey);
+  const key = selected ? personaRowKey(selected) : '';
+  const signedIn = session?.signedIn ? 'Signed in as ' + h(session.name ?? session.contactId) : 'Signed out';
+  return `<section id="persona-session-panel" class="panel"><h2>This browser’s portal session</h2><p>${signedIn} · ${h((session?.roles ?? []).join(', ') || 'No web roles')}</p><p class="muted">Choose a persona to sign in as its contact. A persona with a context opens in a separate local runtime with its own data and session.</p>${linkedKey && !selected ? '<p class="notice">The linked persona is unavailable. Choose a persona below.</p>' : ''}<div class="toolbar persona-launchbar"><span data-persona-launch-summary>Selected: ${h(selected?.label ?? selected?.name ?? 'None')}</span><button id="persona-launch" type="button" class="button primary" data-persona-launch="${h(key)}"${selected ? '' : ' disabled'}>${h(launchLabel(report, selected))}</button>${session?.signedIn ? '<button class="button" data-action="session-sign-out">Sign out</button>' : ''}</div>${renderPersonaPicker(report, { id: 'browser-persona-picker', enhanced: true, collapsed: true, selectedKey: key })}</section>`;
+}
+
+function launchLabel(report, persona) {
+  if (persona?.context)
+    return 'Open ' + (report.contexts.find((c) => c.id === persona.context)?.label ?? persona.context);
+  return 'Sign in as ' + (persona?.label ?? persona?.name ?? 'persona');
 }
 
 export function personaManagementPanel(report) {
   const owner = report.contextRuntime
     ? `<section class="panel section-gap"><h2>Isolated setup: ${h(report.contextRuntime.label)}</h2><p>Changes here belong to this copy. <a href="${h(report.contextRuntime.ownerOrigin)}/_sim/#identity">Return to the parent runtime to launch another setup or stop this copy.</a></p></section>`
     : '';
-  return `${owner}<details id="persona-management-panel" class="panel section-gap" data-persona-management><summary>Persona catalogue &amp; local runtimes</summary><div data-persona-management-body></div></details><section id="persona-scenarios-panel" class="panel section-gap"><h2>Catalogue scenarios</h2><p class="note">Each scenario signs in a persona and opens its start page in one step. A scenario that brings its own preset or setup (context) runs in an isolated copy of this runtime, so this workspace's data is not changed.</p>${chooseLazily(
+  return `${owner}<details id="persona-management-panel" class="panel section-gap" data-persona-management data-ui-section="persona-management-panel"><summary>Persona catalogue &amp; local runtimes</summary><div data-persona-management-body></div></details><section id="persona-scenarios-panel" class="panel section-gap"><h2>Catalogue scenarios</h2><p class="note">Launch to sign in as the scenario’s persona and open its start page. Scenarios with a data preset or context run in a separate local runtime.</p>${chooseLazily(
     () => report.scenarios.length,
     () =>
       report.groups
@@ -42,15 +63,16 @@ export function personaManagementPanel(report) {
 function chooser(report, selectedContactId, choose) {
   const dialog = document.createElement('dialog');
   dialog.className = 'persona-dialog persona-picker-dialog';
-  dialog.setAttribute('aria-label', 'Choose a contact persona');
-  dialog.innerHTML = `<div class="persona-dialog-heading"><h2>Choose a contact persona</h2><button type="button" class="button" data-close>Close</button></div>${renderPersonaPicker(report, { id: 'contact-persona-picker', enhanced: true, collapsed: true, selectedContactId })}`;
+  dialog.setAttribute('aria-labelledby', 'contact-persona-title');
+  dialog.innerHTML = `<div class="persona-dialog-heading"><h2 id="contact-persona-title">Choose a contact persona</h2><button type="button" class="button" data-close>Close</button></div>${renderPersonaPicker(report, { id: 'contact-persona-picker', enhanced: true, collapsed: true, selectedContactId, autofocus: true })}`;
   document.body.append(dialog);
   dialog.querySelector('[data-close]').onclick = () => dialog.close();
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   mountPersonaPicker(dialog.querySelector('[data-persona-picker]'), report, {
     onSelect: (persona) => {
-      choose(persona);
       dialog.close();
+      choose(persona);
+      document.querySelector('[data-persona-contact-chooser]')?.focus({ preventScroll: true });
     },
   });
   dialog.showModal();
@@ -58,6 +80,8 @@ function chooser(report, selectedContactId, choose) {
 
 const emptyCatalog = () => ({ version: 1, groups: [], personas: [] });
 const administrations = new WeakMap();
+const managementViews = new Map();
+const kindLabels = { personas: 'persona', groups: 'group', contexts: 'context', scenarios: 'scenario' };
 const fields = {
   personas: [
     ['key', 'Key', 'text', true],
@@ -127,7 +151,7 @@ function maps(value = {}) {
   return Object.entries(value)
     .map(
       ([name, value]) =>
-        `<div class="persona-map-row"><input data-map-name aria-label="Name" placeholder="Name" value="${h(name)}"><textarea data-map-value aria-label="JSON value" rows="2">${h(JSON.stringify(value))}</textarea><button type="button" class="button" data-remove-row aria-label="Remove value">Remove</button></div>`,
+        `<div class="persona-map-row"><label>Name<input data-map-name value="${h(name)}" required></label><label>JSON value<textarea data-map-value rows="2" spellcheck="false" required>${h(JSON.stringify(value))}</textarea></label><button type="button" class="button" data-remove-row aria-label="Remove value">Remove</button></div>`,
     )
     .join('');
 }
@@ -138,8 +162,14 @@ function readMapField(form, name, row) {
     const key = node.querySelector('[data-map-name]').value.trim();
     if (!key) throw new Error('Override names cannot be empty.');
     if (Object.hasOwn(map, key)) throw new Error('Duplicate override: ' + key);
+    let value;
+    try {
+      value = JSON.parse(node.querySelector('[data-map-value]').value);
+    } catch {
+      throw new Error(`Enter valid JSON for the override “${key}”.`);
+    }
     Object.defineProperty(map, key, {
-      value: JSON.parse(node.querySelector('[data-map-value]').value),
+      value,
       enumerable: true,
       configurable: true,
       writable: true,
@@ -159,7 +189,8 @@ function readSubgroups(form, row) {
 }
 
 function readEditorField(form, data, row, name, kind) {
-  const value = String(data.get(name) ?? '');
+  const entered = String(data.get(name) ?? '');
+  const value = kind === 'textarea' ? entered : entered.trim();
   if (kind === 'map') readMapField(form, name, row);
   else if (kind === 'subgroups') readSubgroups(form, row);
   else if (value)
@@ -169,8 +200,14 @@ function readEditorField(form, data, row, name, kind) {
       () =>
         chooseLazily(
           () => kind === 'json',
-          () => JSON.parse(value),
-          () => (name === 'tags' ? value.trim().split(/\s+/) : value),
+          () => {
+            try {
+              return JSON.parse(value);
+            } catch {
+              throw new Error('Enter valid JSON for namespaced extensions.');
+            }
+          },
+          () => (name === 'tags' ? value.split(/\s+/) : value),
         ),
     );
 }
@@ -203,16 +240,19 @@ function readEditorField(form, data, row, name, kind) {
     if (row[name]) browser[name] = row[name];
     delete row[name];
   }
-  if (row.width || row.height) browser.viewport = { width: row.width, height: row.height };
+  if (row.width !== undefined || row.height !== undefined) {
+    if (row.width === undefined || row.height === undefined) throw new Error('Enter both viewport width and height.');
+    browser.viewport = { width: row.width, height: row.height };
+  }
   delete row.width;
   delete row.height;
   if (Object.keys(browser).length) row.browser = browser;
 }
 
 function choiceControlMarkup(name, label, required, value, options) {
-  return `<label>${h(label)}<select name="${name}"${required ? ' required' : ''}>${[
-    ...options(),
-    ...(value !== undefined && value !== '' && !options().some(([id]) => id === String(value))
+  return `<label>${h(label)}${required ? ' (required)' : ''}<select name="${name}"${required ? ' required' : ''}>${[
+    ...options,
+    ...(value !== undefined && value !== '' && !options.some(([id]) => id === String(value))
       ? [[String(value), 'Unavailable: ' + value]]
       : []),
   ]
@@ -223,7 +263,7 @@ function choiceControlMarkup(name, label, required, value, options) {
         '"' +
         (String(value ?? '') === id ? ' selected' : '') +
         '>' +
-        h(label) +
+        h(!id && required ? `Select a ${name}` : label) +
         '</option>',
     )
     .join('')}</select></label>`;
@@ -239,8 +279,24 @@ function textControlMarkup(name, label, kind, value) {
   )}</textarea></label>`;
 }
 
+const fieldHints = {
+  key: 'Use lowercase letters, numbers, dots, underscores or hyphens. Start with a letter or number.',
+  id: 'Use lowercase letters, numbers, dots, underscores or hyphens. Start with a letter or number.',
+  contactId: 'Find a contact by name or enter the contact’s GUID.',
+  startPath: 'Enter a local path beginning with /, such as /account.',
+  locale: 'Use a language tag such as en-GB.',
+  timezoneId: 'Use an IANA time zone such as Europe/London.',
+  order: 'Lower numbers appear first. The default is 1000.',
+  width: 'Enter width and height in pixels (1–16384 each).',
+};
+const identifierPattern = String.raw` pattern="[a-z0-9][a-z0-9._\-]*"`;
 function inputControlMarkup(name, label, kind, required, value, original) {
-  return `<label>${h(label)}<input name="${name}" type="${kind === 'number' ? 'number' : 'text'}"${kind === 'contact' ? ' list="persona-contact-options"' : ''} value="${h(Array.isArray(value) ? value.join(' ') : (value ?? ''))}"${required ? ' required' : ''}${original[name] && ['key', 'id'].includes(name) ? ' readonly' : ''}></label>`;
+  const identity = ['key', 'id'].includes(name);
+  const range = ['width', 'height'].includes(name) ? ' min="1" max="16384"' : '';
+  const hint = identity && original[name] ? 'This identifier cannot be changed.' : fieldHints[name];
+  const description = hint ? ` aria-describedby="persona-field-${name}"` : '';
+  const hintMarkup = hint ? `<small id="persona-field-${name}">${h(hint)}</small>` : '';
+  return `<div class="persona-editor-field"><label for="persona-edit-${name}">${h(label)}${required ? ' (required)' : ''}</label><input id="persona-edit-${name}" name="${name}" type="${kind === 'number' ? 'number' : 'text'}"${kind === 'contact' ? ' list="persona-contact-options"' : ''}${range}${identity ? identifierPattern : ''} value="${h(Array.isArray(value) ? value.join(' ') : (value ?? ''))}"${description}${required ? ' required' : ''}${original[name] && identity ? ' readonly' : ''}>${hintMarkup}</div>`;
 }
 
 export function mountPersonaAdministration(
@@ -250,14 +306,13 @@ export function mountPersonaAdministration(
     request,
     refresh,
     notify,
-    setButtonPending = (button, pending) => {
-      button.disabled = pending;
-    },
+    askConfirmation,
+    setButtonPending,
     session: _session,
     selectedKey: _selectedKey,
     onSelected,
     onContact,
-  } = {},
+  },
 ) {
   administrations.get(root)?.abort();
   const controller = new AbortController();
@@ -265,29 +320,19 @@ export function mountPersonaAdministration(
   const picker = root.querySelector('#browser-persona-picker');
   if (picker)
     mountPersonaPicker(picker, report, {
-      filters: personaFilters(location.hash.split('?')[1] ?? ''),
+      filters: personaFilters(hashParams()),
       onSelect: (persona, key) => {
         onSelected?.(key);
-        root.querySelector('[data-persona-launch-summary]').textContent = 'Selected: ' + persona.label;
+        updatePickerRoute((params) => params.set('persona', key));
+        root.querySelector('[data-persona-launch-summary]').textContent =
+          'Selected: ' + (persona.label ?? persona.name);
         const button = root.querySelector('[data-persona-launch]');
         button.dataset.personaLaunch = key;
-        button.textContent = persona.context
-          ? 'Open ' + (report.contexts.find((c) => c.id === persona.context)?.label ?? persona.context)
-          : 'Sign in as ' + persona.label;
+        button.textContent = launchLabel(report, persona);
+        button.disabled = false;
+        button.focus();
       },
-      onFilterChange: (filters) => {
-        const params = new URLSearchParams();
-        if (filters.q) params.set('q', filters.q);
-        for (const [field, name] of [
-          ['roles', 'role'],
-          ['accounts', 'account'],
-          ['groups', 'group'],
-          ['tags', 'tag'],
-        ])
-          for (const value of filters[field] ?? []) params.append(name, value);
-        if (filters.hideNoRoles) params.set('rolesOnly', '1');
-        history.replaceState(null, '', '#identity' + (params.size ? '?' + params : ''));
-      },
+      onFilterChange: (filters) => updatePickerRoute((params) => setPersonaFilterParams(params, filters)),
     });
   const launch = async (body) => {
     const result = await request('/personas/launch', { method: 'POST', body: JSON.stringify(body) });
@@ -311,7 +356,7 @@ export function mountPersonaAdministration(
         )
       )
         return;
-      setButtonPending(button, true);
+      if (setButtonPending(button, true) === false) return;
       try {
         if (button.dataset.personaLaunch) {
           const key = button.dataset.personaLaunch;
@@ -319,7 +364,10 @@ export function mountPersonaAdministration(
             await request('/session/sign-in', { method: 'POST', body: JSON.stringify({ contactId: key.slice(9) }) });
             rememberPersona(report, key);
             location.assign('/');
-          } else await launch({ personaKey: key });
+          } else {
+            const returnUrl = hashParams().get('returnUrl');
+            await launch({ personaKey: key, ...(returnUrl ? { returnUrl } : {}) });
+          }
         }
         if (button.dataset.personaScenario) await launch({ scenario: button.dataset.personaScenario });
         if (
@@ -339,49 +387,90 @@ export function mountPersonaAdministration(
   );
   const panel = root.querySelector('[data-persona-management]');
   if (!panel) return;
-  panel.addEventListener('toggle', () => {
+  const loadManagement = () => {
     if (panel.open && !panel.dataset.loaded) {
       panel.dataset.loaded = 'true';
       management(panel.querySelector('[data-persona-management-body]'));
     }
-  });
+  };
+  panel.addEventListener('toggle', loadManagement, { signal: controller.signal });
+  loadManagement();
 
   function management(container) {
-    let type = 'personas',
-      page = 0,
-      search = '';
-    container.innerHTML = `<p>Catalogue metadata describes contacts; it never grants roles. Pack entries stay pack-owned until customized. Save changes only to this local state.</p><div class="toolbar"><select data-kind aria-label="Catalogue section">${Object.keys(
+    const view = location.hash.split(/[/?]/, 1)[0];
+    const selection = managementViews.get(view) ?? { type: 'personas', page: 0, search: '', importDraft: '' };
+    managementViews.set(view, selection);
+    container.innerHTML = `<p>Organize personas, their groups, contexts and scenarios here. Customize a data pack entry to save a local override. Manage web roles in Contact web-role memberships.</p><div class="toolbar"><label for="persona-catalogue-section">Catalogue section</label><select id="persona-catalogue-section" data-kind>${Object.keys(
       fields,
     )
-      .map((type) => `<option value="${type}">${h(type[0].toUpperCase() + type.slice(1))}</option>`)
+      .map(
+        (type) =>
+          `<option value="${type}"${type === selection.type ? ' selected' : ''}>${h(type[0].toUpperCase() + type.slice(1))}</option>`,
+      )
       .join(
         '',
-      )}</select><input type="search" data-management-search aria-label="Find catalogue entry" placeholder="Find an entry"><button class="button" data-add-entry>Add entry</button><button class="button" data-export>Export catalogue</button></div><div data-management-list></div><details><summary>Import / replace state catalogue</summary><p>Import version 1 JSON. Validation runs before saving; a stale edit is rejected.</p><textarea data-import rows="8" aria-label="Catalogue JSON"></textarea><button class="button" data-import-save>Validate and replace</button></details><details><summary>Reset state catalogue</summary><p>This removes local metadata overrides. Matching pack catalogues remain available. Contact records and role memberships stay unchanged.</p><button class="button danger" data-reset-catalog>Reset local catalogue</button></details><h3>Isolated local runtimes (${report.runtimes.items.length}/${report.runtimes.maxInstances})</h3><p>Each setup keeps its own data and cookies. Reusing a setup keeps its edits; stop it to discard that copy. All copies stop with this runtime.</p><ul>${report.runtimes.items.map((item) => '<li>' + (item.status === 'stopping' ? h(item.label) : '<a href="' + h(item.origin) + '" target="_blank" rel="noopener">' + h(item.label) + '</a>') + ' · ' + h(item.instanceKey) + ' · ' + (item.status === 'stopping' ? 'Cleanup incomplete' : 'Running') + ' <button class="button" data-stop-runtime="' + h(item.id) + '">' + (item.status === 'stopping' ? 'Retry stop and discard' : 'Stop and discard') + '</button></li>').join('') || '<li>No isolated runtimes running.</li>'}</ul>`;
-    const save = async (catalog) => {
+      )}</select><input type="search" id="persona-management-search" data-management-search aria-label="Find catalogue entry" placeholder="Find a catalogue entry" value="${h(selection.search)}"><button class="button" data-add-entry></button><button class="button" data-export>Export catalogue</button></div><p role="status" data-management-count></p><div data-management-list></div><details data-ui-section="persona-catalogue-import"><summary>Replace local catalogue</summary><p>Paste a version 1 catalogue. Replacing it removes local entries absent from the import.</p><label for="persona-catalogue-json">Catalogue JSON</label><textarea id="persona-catalogue-json" data-import rows="8" spellcheck="false">${h(selection.importDraft)}</textarea><p class="form-error" role="alert" data-import-error></p><button class="button" data-import-save>Validate and replace</button></details><details data-ui-section="persona-catalogue-reset"><summary>Reset local catalogue</summary><p>Remove the local overrides and return to the catalogue from your data packs.</p><button class="button danger" data-reset-catalog>Reset local catalogue</button></details><h3>Isolated local runtimes (${report.runtimes.items.length}/${report.runtimes.maxInstances})</h3><p>Each runtime keeps its edits until discarded or until this runtime stops.</p><ul class="persona-management-list">${report.runtimes.items.map((item) => '<li><span>' + (item.status === 'stopping' ? h(item.label) : '<a href="' + h(item.origin) + '" target="_blank" rel="noopener">' + h(item.label) + '</a>') + ' · ' + h(item.instanceKey) + ' · ' + (item.status === 'stopping' ? 'Cleanup incomplete' : 'Running') + '</span><button class="button" data-stop-runtime="' + h(item.id) + '">' + (item.status === 'stopping' ? 'Retry stop and discard' : 'Stop and discard') + '</button></li>').join('') || '<li>No isolated runtimes running.</li>'}</ul>`;
+    const updateAfterWrite = async (message) => {
+      const current = await refresh();
+      notify(current === false ? message + ' Select Refresh to reload the catalogue.' : message, current === false);
+    };
+    const save = async (catalog, onSaved) => {
       await request('/persona-catalog', {
         method: 'PUT',
         body: JSON.stringify({ catalog, expectedDigest: report.catalogDigest }),
       });
-      await refresh();
-      notify('Local catalogue saved.');
+      onSaved?.();
+      await updateAfterWrite('Local catalogue saved.');
     };
+    const searchable = Object.fromEntries(
+      Object.keys(fields).map((type) => [
+        type,
+        (report.catalog[type] ?? []).map((row) => ({ row, text: foldPersonaText(JSON.stringify(row)) })),
+      ]),
+    );
     const renderList = () => {
-      const rows = (report.catalog[type] ?? []).filter((row) =>
-        JSON.stringify(row).toLowerCase().includes(search.toLowerCase()),
-      );
+      const { type, search } = selection;
+      const query = foldPersonaText(search.trim());
+      const rows = searchable[type].filter(({ text }) => text.includes(query));
       const pages = Math.max(1, Math.ceil(rows.length / 25));
-      page = Math.min(page, pages - 1);
-      container.querySelector('[data-management-list]').innerHTML =
-        `<p>${rows.length} entries · Page ${page + 1} of ${pages}</p><ul class="persona-management-list">${rows
-          .slice(page * 25, page * 25 + 25)
-          .map((row) => {
-            const id = rowId(type, row),
-              local = (report.stateCatalog?.[type] ?? []).some((item) => rowId(type, item) === id);
-            return `<li><span><strong>${h(row.label ?? id)}</strong> <code>${h(id)}</code><small>${local ? 'State override' : 'Pack metadata'}</small></span><button class="button" data-edit-entry="${h(id)}">${local ? 'Edit' : 'Customize'}</button>${local ? '<button class="button" data-delete-entry="' + h(id) + '">Remove override</button>' : ''}</li>`;
-          })
-          .join(
-            '',
-          )}</ul><div class="toolbar"><button class="button" data-prev${page ? '' : ' disabled'}>Previous</button><button class="button" data-next${page + 1 < pages ? '' : ' disabled'}>Next</button></div>`;
+      const page = (selection.page = Math.max(0, Math.min(selection.page, pages - 1)));
+      const kind = kindLabels[type];
+      container.querySelector('[data-add-entry]').textContent = `Add ${kind}`;
+      const unit = rows.length === 1 ? 'entry' : 'entries';
+      container.querySelector('[data-management-count]').textContent = rows.length
+        ? `${rows.length} ${unit} · Page ${page + 1} of ${pages}`
+        : '';
+      const list = container.querySelector('[data-management-list]');
+      if (!rows.length) {
+        const empty = document.createElement('p');
+        empty.className = 'ui-empty';
+        empty.textContent = query
+          ? 'No entries match your search.'
+          : `No ${type} in the catalogue. Use Add ${kind} to create one.`;
+        list.replaceChildren(empty);
+        return;
+      }
+      const localIds = new Set((report.stateCatalog?.[type] ?? []).map((row) => rowId(type, row)));
+      const previousDisabled = page ? '' : ' disabled';
+      const nextDisabled = page + 1 < pages ? '' : ' disabled';
+      const pagination =
+        pages > 1
+          ? `<div class="toolbar"><button class="button" data-prev${previousDisabled}>Previous</button><button class="button" data-next${nextDisabled}>Next</button></div>`
+          : '';
+      list.innerHTML = `<ul class="persona-management-list">${rows
+        .slice(page * 25, page * 25 + 25)
+        .map(({ row }) => {
+          const id = rowId(type, row),
+            local = localIds.has(id);
+          const title = h(row.label ?? id);
+          const action = local ? 'Edit' : 'Customize';
+          const key = row.label && row.label !== id ? ` <code>${h(id)}</code>` : '';
+          const remove = local
+            ? `<button class="button" data-delete-entry="${h(id)}" aria-label="Remove override for ${title}">Remove override</button>`
+            : '';
+          return `<li><span><strong>${title}</strong>${key}<small>${local ? 'Local override' : 'Data pack'}</small></span><button class="button" data-edit-entry="${h(id)}" aria-label="${action} ${title}">${action}</button>${remove}</li>`;
+        })
+        .join('')}</ul>${pagination}`;
     };
     const withDependencies = (base, type, row) => {
       const put = (kind, item) => {
@@ -411,43 +500,55 @@ export function mountPersonaAdministration(
     };
     container.addEventListener('change', (event) => {
       if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ event.target.hasAttribute('data-kind')) {
-        type = event.target.value;
-        page = 0;
+        selection.type = event.target.value;
+        selection.page = 0;
         renderList();
       }
     });
     container.querySelector('[data-management-search]').oninput = (event) => {
-      search = event.target.value;
-      page = 0;
+      selection.search = event.target.value;
+      selection.page = 0;
       renderList();
     };
-    container.addEventListener('click', async (event) => {
+    container.querySelector('[data-import]').oninput = (event) => {
+      selection.importDraft = event.target.value;
+      container.querySelector('[data-import-error]').textContent = '';
+    };
+    container.addEventListener('click', (event) => {
       const button = event.target.closest('button');
       if (!button) return;
-      setButtonPending(button, true);
+      const { type } = selection;
+      const editorSave = (row) =>
+        save(withDependencies(structuredClone(report.stateCatalog ?? emptyCatalog()), type, row));
       try {
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-prev')) {
-          page--;
+          selection.page--;
           renderList();
+          (container.querySelector('[data-prev]:enabled') ?? container.querySelector('[data-next]'))?.focus();
         }
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-next')) {
-          page++;
+          selection.page++;
           renderList();
+          (container.querySelector('[data-next]:enabled') ?? container.querySelector('[data-prev]'))?.focus();
         }
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-add-entry'))
-          edit(type, {}, (row) =>
-            save(withDependencies(structuredClone(report.stateCatalog ?? emptyCatalog()), type, row)),
-          );
+          edit(type, {}, editorSave, button);
         if (button.dataset.editEntry) {
           const row = report.catalog[type].find((row) => rowId(type, row) === button.dataset.editEntry);
-          edit(type, row, (next) =>
-            save(withDependencies(structuredClone(report.stateCatalog ?? emptyCatalog()), type, next)),
-          );
+          edit(type, row, editorSave, button);
         }
         if (button.dataset.deleteEntry) {
-          const base = structuredClone(report.stateCatalog);
-          base[type] = base[type].filter((row) => rowId(type, row) !== button.dataset.deleteEntry);
-          await save(base);
+          const id = button.dataset.deleteEntry;
+          askConfirmation(
+            `Remove the override for ${id}?`,
+            'The data pack version will be used if there is one. Otherwise, this entry will be removed.',
+            async () => {
+              const base = structuredClone(report.stateCatalog);
+              base[type] = base[type].filter((row) => rowId(type, row) !== id);
+              await save(base);
+            },
+            'Remove override',
+          );
         }
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-export')) {
           const blob = new Blob([JSON.stringify(report.catalog, null, 2) + '\n'], { type: 'application/json' }),
@@ -458,40 +559,72 @@ export function mountPersonaAdministration(
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
-        if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-import-save'))
-          await save(JSON.parse(container.querySelector('[data-import]').value));
+        if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-import-save')) {
+          const input = container.querySelector('[data-import]');
+          let catalog;
+          try {
+            catalog = JSON.parse(input.value);
+          } catch {
+            container.querySelector('[data-import-error]').textContent =
+              'Enter a valid JSON catalogue before replacing it.';
+            input.focus();
+            return;
+          }
+          askConfirmation(
+            'Replace the local catalogue?',
+            'Local entries absent from the import will be removed. Data pack entries and contacts are kept.',
+            () =>
+              save(catalog, () => {
+                selection.importDraft = '';
+              }),
+            'Replace catalogue',
+          );
+        }
         if (
           /* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-reset-catalog')
         ) {
-          await request('/persona-catalog', {
-            method: 'DELETE',
-            body: JSON.stringify({ expectedDigest: report.catalogDigest }),
-          });
-          await refresh();
-          notify('State catalogue reset.');
+          askConfirmation(
+            'Reset the local catalogue?',
+            'This removes every local metadata override.',
+            async () => {
+              await request('/persona-catalog', {
+                method: 'DELETE',
+                body: JSON.stringify({ expectedDigest: report.catalogDigest }),
+              });
+              await updateAfterWrite('Local catalogue reset.');
+            },
+            'Reset catalogue',
+          );
         }
         if (button.dataset.stopRuntime) {
-          try {
-            await request('/persona-runtimes/' + encodeURIComponent(button.dataset.stopRuntime), { method: 'DELETE' });
-          } finally {
-            await refresh();
-          }
-          notify('Isolated runtime stopped and discarded.');
+          const runtime = report.runtimes.items.find((item) => item.id === button.dataset.stopRuntime);
+          askConfirmation(
+            `Discard ${runtime.label}?`,
+            'This stops the isolated runtime and deletes its local edits.',
+            async () => {
+              try {
+                await request('/persona-runtimes/' + encodeURIComponent(runtime.id), { method: 'DELETE' });
+              } catch (error) {
+                await refresh();
+                throw error;
+              }
+              await updateAfterWrite('Isolated runtime stopped and discarded.');
+            },
+            'Stop and discard',
+          );
         }
       } catch (error) {
-        setButtonPending(button, false, true);
         notify(error.message, true);
-      } finally {
-        setButtonPending(button, false);
       }
     });
     renderList();
   }
 
-  function edit(type, original, save) {
+  function edit(type, original, save, trigger) {
     const dialog = document.createElement('dialog');
     dialog.className = 'persona-dialog';
-    dialog.setAttribute('aria-label', `Edit ${type}`);
+    dialog.setAttribute('aria-labelledby', 'persona-editor-title');
+    const existing = rowId(type, original);
     const values = {
       ...original,
       profile: original.deploymentProfile?.profile ?? (original.deploymentProfile ? '__none' : ''),
@@ -533,28 +666,55 @@ export function mountPersonaAdministration(
     const control = (name, label, kind = 'text', required = false) => {
       const value = values[name];
       if (kind === 'map')
-        return `<fieldset data-map="${name}"><legend>${h(label)}</legend><p class="field-help">Values use JSON: quote strings, use true/false or numbers; null removes a setting or snippet.</p><div data-map-rows>${maps(value)}</div><button class="button" type="button" data-add-map>Add value</button></fieldset>`;
+        return `<fieldset data-map="${name}"><legend>${h(label)}</legend><p class="field-help">Enter JSON values. Put text in double quotes. Use null to remove a value in the isolated runtime.</p><div data-map-rows>${maps(value)}</div><button class="button" type="button" data-add-map>Add value</button></fieldset>`;
       if (kind === 'subgroups')
         return `<fieldset><legend>Subgroups</legend><div data-subgroups>${(value ?? []).map((s) => subgroup(s)).join('')}</div><button class="button" type="button" data-add-subgroup>Add subgroup</button></fieldset>`;
-      if (CHOICE_FIELDS.has(kind)) return choiceControlMarkup(name, label, required, value, () => options(kind));
+      if (CHOICE_FIELDS.has(kind)) return choiceControlMarkup(name, label, required, value, options(kind));
       if (kind === 'textarea' || kind === 'json') return textControlMarkup(name, label, kind, value);
       return inputControlMarkup(name, label, kind, required, value, original);
     };
     const subgroup = (s) =>
-      `<div class="persona-map-row"><input data-subgroup-id aria-label="Subgroup ID" placeholder="ID" value="${h(s.id ?? '')}"><input data-subgroup-label aria-label="Subgroup label" placeholder="Label" value="${h(s.label ?? '')}"><input type="number" data-subgroup-order aria-label="Subgroup order" placeholder="Order" value="${h(s.order ?? '')}"><button type="button" class="button" data-remove-row>Remove</button></div>`;
-    dialog.innerHTML = `<form id="persona-metadata-editor"><div class="persona-dialog-heading"><h2>${rowId(type, original) ? 'Edit' : 'Add'} ${h(type)}</h2><button type="button" class="button" data-close>Cancel</button></div><p>Local metadata only. Identity and permissions are read from contacts. Context overrides apply to isolated local copies.</p><div class="persona-editor-fields">${fields[type].map((field) => control(...field)).join('')}</div><datalist id="persona-contact-options">${report.contacts.map((c) => '<option value="' + h(c.contactId) + '">' + h(c.name) + '</option>').join('')}</datalist><p class="form-error" role="alert" data-editor-error></p><div class="dialog-actions"><button type="submit" class="button primary">Save local metadata</button></div></form>`;
+      `<div class="persona-map-row"><label>Subgroup ID<input data-subgroup-id value="${h(s.id ?? '')}"${identifierPattern} required></label><label>Subgroup label<input data-subgroup-label value="${h(s.label ?? '')}" maxlength="60" required></label><label>Order<input type="number" data-subgroup-order value="${h(s.order ?? '')}"></label><button type="button" class="button" data-remove-row aria-label="Remove subgroup">Remove</button></div>`;
+    const contactOptions =
+      type === 'personas'
+        ? `<datalist id="persona-contact-options">${report.contacts.map((c) => '<option value="' + h(c.contactId) + '">' + h(c.name) + '</option>').join('')}</datalist>`
+        : '';
+    const title = `${existing ? 'Edit' : 'Add'} ${kindLabels[type]}`;
+    dialog.innerHTML = `<form id="persona-metadata-editor"><div class="persona-dialog-heading"><h2 id="persona-editor-title">${h(title)}</h2><button type="button" class="button" data-close>Cancel</button></div><p>${type === 'contexts' ? 'These settings apply when Mirage launches an isolated runtime for this context.' : 'Changes are saved to the local catalogue.'}</p><div class="persona-editor-fields">${fields[type].map((field) => control(...field)).join('')}</div>${contactOptions}<p class="form-error" role="alert" tabindex="-1" data-editor-error></p><div class="dialog-actions"><button type="submit" class="button primary">Save local metadata</button></div></form>`;
     document.body.append(dialog);
     dialog.querySelector('[data-close]').onclick = () => dialog.close();
-    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.addEventListener(
+      'close',
+      () => {
+        dialog.remove();
+        if (trigger.isConnected) trigger.focus();
+        else {
+          const action = existing ? `[data-edit-entry="${CSS.escape(existing)}"]` : '[data-add-entry]';
+          (root.querySelector(action) ?? root.querySelector('[data-persona-management] > summary'))?.focus();
+        }
+      },
+      { once: true },
+    );
     dialog.addEventListener('click', (event) => {
       const button = event.target.closest('button');
       if (!button) return;
-      if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-remove-row'))
-        button.parentElement.remove();
-      if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-add-map'))
-        button.previousElementSibling.insertAdjacentHTML('beforeend', maps({ '': '' }));
-      if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-add-subgroup'))
-        button.previousElementSibling.insertAdjacentHTML('beforeend', subgroup({}));
+      if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-remove-row')) {
+        const row = button.parentElement;
+        const sibling = row.nextElementSibling ?? row.previousElementSibling;
+        (sibling?.querySelector('[data-remove-row]') ?? row.parentElement.nextElementSibling)?.focus();
+        row.remove();
+      }
+      const rowMarkup = /* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute(
+        'data-add-map',
+      )
+        ? maps({ '': '' })
+        : /* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-add-subgroup')
+          ? subgroup({})
+          : '';
+      if (rowMarkup) {
+        button.previousElementSibling.insertAdjacentHTML('beforeend', rowMarkup);
+        button.previousElementSibling.lastElementChild.querySelector('input')?.focus();
+      }
     });
     dialog.querySelector('form').addEventListener('change', (event) => {
       if (event.target.name !== 'group') return;
@@ -574,19 +734,28 @@ export function mountPersonaAdministration(
         data = new FormData(form),
         row = {};
       const button = event.submitter ?? form.querySelector('button[type=submit]');
-      setButtonPending(button, true);
+      if (setButtonPending(button, true) === false) return;
+      const errorMessage = form.querySelector('[data-editor-error]');
+      errorMessage.textContent = '';
       try {
         for (const [name, , kind] of fields[type]) readEditorField(form, data, row, name, kind);
         if (type === 'contexts') finalizeContextRow(row);
+        if (!existing && (report.catalog[type] ?? []).some((item) => rowId(type, item) === rowId(type, row))) {
+          throw new Error(
+            `The ${kindLabels[type]} identifier “${rowId(type, row)}” is already in use. Choose a new identifier or edit the existing entry.`,
+          );
+        }
         await save(row);
         dialog.close();
       } catch (error) {
         setButtonPending(button, false, true);
-        form.querySelector('[data-editor-error]').textContent = error.message;
+        errorMessage.textContent = error.message;
+        errorMessage.focus();
       } finally {
         setButtonPending(button, false);
       }
     };
     dialog.showModal();
+    dialog.querySelector('.persona-editor-fields :is(input:not([readonly]), textarea, select)')?.focus();
   }
 }

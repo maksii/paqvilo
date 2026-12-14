@@ -20,14 +20,14 @@ the portal source. Configuration selects inputs without importing packs or provi
 ## Findings and gates
 
 `--fail-on` is `none`, `error`, `warning` or `hint`; `analyze` defaults to `error` and `doctor` to `none`,
-so doctor's operational verdict stays independent of source advice. A threshold fails on findings at that
-level or above, and on incomplete inspection of supported sources.
+so doctor's operational verdict stays independent of source advice. With `error`, `warning` or `hint`, either a finding at or above the selected
+level or incomplete inspection of supported sources fails the check.
 
 Each result has a `verdict`: `ready` (complete, no finding at the threshold), `incomplete` (inspection did
 not finish, whatever the threshold) or `error` (a finding reached the threshold). Text output uses it as
 the report heading; a report that fails before analysis, such as a configuration error, is headed ERROR.
-The separate `ready` field is the gate result, so `--fail-on none` gives `ready: true` even when the
-verdict is `incomplete`; it certifies nothing.
+With `--fail-on none`, the gate reports `ready: true` even when the verdict is `incomplete`. Check `complete`
+and `coverage.exhaustedLimits` before relying on a report.
 
 - **Error:** a proven invalid local source contract.
 - **Warning:** a concrete risk or inconsistency to review; intended configurations may be valid.

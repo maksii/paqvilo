@@ -572,10 +572,16 @@ export function createHostFlowRuns({
   });
   // Requests held for a waiting run's Response (exported-operations.mjs awaitPortalFlowResponse): runId -> settle callbacks.
   const responseWaiters = new Map();
+  let closed = false;
   const settleWaiters = (runId, value) => {
     const waiters = responseWaiters.get(runId);
     responseWaiters.delete(runId);
     for (const settle of waiters ?? []) settle(value);
+  };
+  // Release HTTP requests before a host drains its handlers. Durable run timers belong to the later store close.
+  const closeResponses = () => {
+    closed = true;
+    for (const runId of responseWaiters.keys()) settleWaiters(runId);
   };
   // The open runs whose Power Pages caller no longer waits for their Response (its request timed out, or it never waited):
   // their Response action fails (flow-runtime.mjs context.responseClosed). The mark is in process memory at once and in the
@@ -601,26 +607,32 @@ export function createHostFlowRuns({
    */
   function awaitResponse(runId, timeoutMs) {
     return new Promise((resolve, reject) => {
+      const scheduler = runs.scheduler();
       const waiters = responseWaiters.get(runId) ?? new Set();
-      responseWaiters.set(runId, waiters);
       let handle = null;
       const settle = (value) => {
-        if (handle !== null) runs.scheduler().cancel(handle);
+        if (handle !== null) scheduler.cancel(handle);
         handle = null;
-        resolve(value);
+        // Shutdown releases the request without cancelling or timing out the durable flow run.
+        if (value === undefined)
+          reject(new DataError('The flow response host has closed.', 503, 'FlowResponseHostClosed'));
+        else resolve(value);
       };
-      waiters.add(settle);
-      handle = runs.scheduler().schedule(
+      if (closed) return settle();
+      handle = scheduler.schedule(
         () => {
+          if (responseWaiters.get(runId) !== waiters || !waiters.delete(settle)) return;
           handle = null;
-          waiters.delete(settle);
-          if (!waiters.size && responseWaiters.get(runId) === waiters) responseWaiters.delete(runId);
+          if (!waiters.size) responseWaiters.delete(runId);
           // closeResponse reports a failed write itself; a failure of that report rejects the wait, so it surfaces.
           closeResponse(runId).then(() => resolve({ status: 'TimedOut' }), reject);
         },
         timeoutMs,
         { name: 'flow-response-timeout' },
       );
+      if (handle === null) return settle();
+      waiters.add(settle);
+      responseWaiters.set(runId, waiters);
     });
   }
   async function resumeRun(runId, outcome) {
@@ -683,6 +695,7 @@ export function createHostFlowRuns({
     flowOf,
     resumeRun,
     awaitResponse,
+    closeResponses,
     closeResponse,
     responseClosed,
     async complete(runId, outcome) {
@@ -696,6 +709,7 @@ export function createHostFlowRuns({
       return cancelled;
     },
     attach(api) {
+      closed = false;
       // The resumed run owns the change slot (runOwned), so a custom API it calls joins its transaction (no self-wait).
       if (typeof api?.change === 'function') change = (fn) => api.change(() => runOwned(fn));
       api.flowRuns = runs;
@@ -706,6 +720,7 @@ export function createHostFlowRuns({
     },
     close() {
       if (attached.get(store) === runs) attached.delete(store);
+      closeResponses();
       closeTimers();
     },
   });

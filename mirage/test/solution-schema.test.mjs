@@ -156,8 +156,8 @@ test('an exported Two Options column imports as a boolean option set and reports
 
 test('entity sets come from Entity.xml, then the documented catalogue, then pluralization', async (t) => {
   const root = await tree(t, {
-    'Entities/sample_epiversions/Entity.xml': entityXml('sample_epiversions', {
-      set: 'sample_epiversionses',
+    'Entities/sample_itemversions/Entity.xml': entityXml('sample_itemversions', {
+      set: 'sample_itemversionses',
       full: true,
     }),
     'Entities/sample_box/Entity.xml': entityXml('sample_box', {
@@ -171,8 +171,8 @@ test('entity sets come from Entity.xml, then the documented catalogue, then plur
   const schema = buildSolutionSchema(await scanSolutionSources([root]));
   const table = (name) => schema.tables[name];
   assert.deepEqual(
-    [table('sample_epiversions').entitySet, table('sample_epiversions').entitySetSource],
-    ['sample_epiversionses', 'solution'],
+    [table('sample_itemversions').entitySet, table('sample_itemversions').entitySetSource],
+    ['sample_itemversionses', 'solution'],
   );
   assert.deepEqual(
     [table('sample_box').entitySet, table('sample_box').entitySetSource],
@@ -195,11 +195,17 @@ test('entity sets come from Entity.xml, then the documented catalogue, then plur
     [table('sample_activity').primaryIdAttribute, table('sample_activity').primaryIdSource],
     ['activityid', 'solution-activity'],
   );
-  // Intersect tables use the documented plural rule as well.
-  assert.equal(table('sample_category_box').entitySet, 'sample_category_boxes');
+  assert.equal(table('sample_category_box').entitySet, 'sample_category_boxset');
+  assert.equal(table('sample_category_box').entitySetSource, 'intersect');
   assert.equal(table('sample_category_box').isIntersect, true);
+  const metadata = createMetadataService({
+    organizationId: '7014a3e5-497a-439e-b4a1-3f2b79879001',
+    schema,
+    mappings: {},
+  });
+  assert.equal(metadata.entity('sample_category_box').EntitySetName, 'sample_category_boxset');
   for (const [name, plural] of [
-    ['sample_epifhirpayloads', 'sample_epifhirpayloadses'],
+    ['sample_itempayloads', 'sample_itempayloadses'],
     ['sample_box', 'sample_boxes'],
     ['sample_batch', 'sample_batches'],
     ['sample_category', 'sample_categories'],

@@ -15,6 +15,7 @@ import { runtimeSettings, runtimeCapabilities } from './runtime-config.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
 import { createSimulationPersistence } from './simulation-persistence.mjs';
 import { discoverPacks } from './preset-registry.mjs';
+import { listRuntimePresets } from './presets.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
@@ -237,7 +238,7 @@ function profileDefaultLocation({ setup, project }) {
   };
   startupPhase('configuration');
   const runtime = runtimeSettings(options.runtime),
-    simulation = simulationSettings(options.simulation);
+    simulation = simulationSettings(options.simulation ?? options.project?.simulation);
   const modelDriven = modelDrivenSettings(options.modelDriven);
   validateStandaloneRuntimeOptions(options, runtime);
   const host = options.host ?? '127.0.0.1',
@@ -256,7 +257,8 @@ function profileDefaultLocation({ setup, project }) {
   const watchedRoots = [...new Set([...solutionRoots, ...(modelDriven.clientSources ?? [])])];
   // The configured canvas.sources folders are watched too: their edits reload the Canvas apps (organization-host.mjs loadCanvas).
   const canvasWatch = canvasSourceWatch(options.canvas?.sources, projectRoot);
-  const stateFile = options.stateFile,
+  // A dry run starts in memory. A previous run's checkpoint cannot suppress its bootstrap preset.
+  const stateFile = simulation?.level === 'dry-run' ? null : options.stateFile,
     diagnostics = [],
     // The apps token: the apps pages, Canvas and Code Apps send it. The admin token is the administration's own.
     csrf = randomBytes(32).toString('hex'),
@@ -299,6 +301,7 @@ function profileDefaultLocation({ setup, project }) {
       diagnostic: (entry) => sourceDiagnostic(entry),
       uninstalled,
       pluginAssemblyBuilds: options.pluginAssemblyBuilds,
+      selectedPluginRoot: options.selectedPluginRoot,
     });
   let sources = await readSources();
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
@@ -414,6 +417,7 @@ function profileDefaultLocation({ setup, project }) {
     projectRoot,
     config: {
       uploadedAssemblies: options.uploadedAssemblies,
+      pluginOutbound: options.pluginOutbound,
       pluginSandboxAssemblies: options.pluginSandboxAssemblies ?? null,
       connections: options.connections,
       secrets: options.secrets,
@@ -454,6 +458,7 @@ function profileDefaultLocation({ setup, project }) {
     setup: '/_setup/',
     modelDriven: caps.modelDriven ? '/main.aspx' : null,
     canvas: organizationHost.canvas.enabled && organizationHost.canvasApps().length ? '/_apps/canvas/' : null,
+    codeApps: '/_apps/code/',
     powerPages: null,
     dataverseApi: dataverse?.origin ?? null,
     // The token authority that mirage/docs/dataverse-api.md tells clients to read (mirage status prints it).
@@ -519,10 +524,15 @@ function profileDefaultLocation({ setup, project }) {
     inventory: inventorySummary(sources.inventory),
     providers: providerDescriptors(organizationHost.providers),
     services: organizationHost.providers.serviceFixtures?.describe() ?? [],
-    startupPreset,
+    startupPreset: { ...startupPreset },
+    lastAppliedPreset: startupPreset.applied ? { id: startupPreset.name, via: 'startup' } : null,
+    presets: listRuntimePresets({ state: store.state, library: boot.presetLibrary }),
+    manualPresetApplication: false,
+    linkedPresetConfiguration: false,
+    hasStateFile: Boolean(stateFile),
     bootstrap: { timings: { ...bootstrapTimings } },
     recordCapabilities: recordCapabilities({ reuse: reuseCapabilities }),
-    stateFile: simulation?.level === 'dry-run' ? null : (stateFile ?? null),
+    stateFile: stateFile ?? null,
     revision: store.revision,
     mode: 'local',
     reloading: false,
@@ -551,31 +561,35 @@ function profileDefaultLocation({ setup, project }) {
     // The origin hosts the trace `host` filter accepts (trace-store.mjs TRACE_HOSTS); the Activity filter lists them.
     traceHosts: TRACE_HOSTS,
   });
-  const exposed = () => ({
-    csrf: adminToken,
-    config: config(),
-    status: {
-      ...status(),
-      tableCounts: Object.fromEntries(Object.entries(store.state.tables).map(([name, rows]) => [name, rows.length])),
-    },
-    runtime,
-    capabilities: organizationHost.capabilityStatus().capabilities,
-    links: links(),
-    simulation: policy(),
-    dataverse: dvSummary(),
-    recordCapabilities: recordCapabilities(),
-    summaryMode: true,
-    mappings: Object.entries(store.snapshot({ sections: ['mappings'] }).mappings).map(([logicalName, mapping]) => ({
-      logicalName,
-      ...mapping,
-    })),
-    diagnostics: [
-      ...sources.metadata.diagnostics,
-      ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
-      ...diagnostics,
-    ],
-    presets: [],
-  });
+  const exposed = () => {
+    const { presets, ...summary } = status();
+    return {
+      csrf: adminToken,
+      config: config(),
+      status: {
+        ...summary,
+        availablePresets: presets,
+        tableCounts: Object.fromEntries(Object.entries(store.state.tables).map(([name, rows]) => [name, rows.length])),
+      },
+      runtime,
+      capabilities: organizationHost.capabilityStatus().capabilities,
+      links: links(),
+      simulation: policy(),
+      dataverse: dvSummary(),
+      recordCapabilities: recordCapabilities(),
+      summaryMode: true,
+      mappings: Object.entries(store.snapshot({ sections: ['mappings'] }).mappings).map(([logicalName, mapping]) => ({
+        logicalName,
+        ...mapping,
+      })),
+      diagnostics: [
+        ...sources.metadata.diagnostics,
+        ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
+        ...diagnostics,
+      ],
+      presets,
+    };
+  };
   const preflight = ({ scenario = null, strict = false } = {}) =>
     organizationHost.preflight({
       simulation,
@@ -643,7 +657,7 @@ function profileDefaultLocation({ setup, project }) {
       await cleanup(() => options[STATE_CLAIM]?.release());
       if (errors.length) throw new AggregateError(errors, 'Standalone runtime cleanup failed.');
     })());
-  try {
+  const restoreAndCompose = async () => {
     let stageAt = performance.now();
     startupPhase('state-restore');
     await store.init();
@@ -659,8 +673,9 @@ function profileDefaultLocation({ setup, project }) {
     startupPhase('state-composition');
     profile = await loadProfile();
     await organizationHost.loadCanvas();
-    await store.initialize(() =>
-      store.replaceState(
+    // Keep the existing checkpoint intact if the selected pack disappeared or fails to load.
+    await store.initialize(async () => {
+      await store.replaceState(
         applySolutionData(store.state, sources.solutionData, {
           ...solutionDataOptions(sources),
           owned: store.isInitializing(),
@@ -670,14 +685,21 @@ function profileDefaultLocation({ setup, project }) {
           cloneInput: false,
           skipSaveIfUnchanged: true,
         },
-      ),
-    );
-    bootstrapTimings.stateCompositionMs = Math.round(performance.now() - stageAt);
-    stageAt = performance.now();
-    startupPhase('preset');
-    if (startupPreset.applied) await store.applyPreset(options.preset, { returnSnapshot: false, startup: true });
-    bootstrapTimings.presetMs = Math.round(performance.now() - stageAt);
-    stageAt = performance.now();
+      );
+      const presetAt = performance.now();
+      startupPhase('preset');
+      if (startupPreset.applied) await store.applyPreset(options.preset, { returnSnapshot: false, startup: true });
+      bootstrapTimings.presetMs = Math.round(performance.now() - presetAt);
+    });
+    bootstrapTimings.stateCompositionMs = Math.round(performance.now() - stageAt) - bootstrapTimings.presetMs;
+  };
+  try {
+    // A new local state file is itself the bootstrap marker. Publish the first checkpoint only
+    // after a successful preset load, so a missing or failed pack can be fixed and retried.
+    if (stateFile && !stateExisted && !storageAdapter && startupPreset.applied)
+      await store.transact(restoreAndCompose, { isolated: true, privateInitialization: true, cloneResult: false });
+    else await restoreAndCompose();
+    const stageAt = performance.now();
     startupPhase('organization');
     organization = await organizationHost.createOrganization({
       initializing: true,
@@ -932,10 +954,7 @@ function profileDefaultLocation({ setup, project }) {
           revision: null,
           reloading: false,
           localOrigin,
-          stateFile:
-            simulation?.level === 'dry-run' || !stateFile
-              ? null
-              : path.relative(projectRoot, stateFile).split(path.sep).join('/'),
+          stateFile: stateFile ? path.relative(projectRoot, stateFile).split(path.sep).join('/') : null,
           projectRoot: '.',
         },
         nodes: [
@@ -1393,6 +1412,9 @@ function profileDefaultLocation({ setup, project }) {
       // This runtime's instance and its identity document (GET /.well-known/paqvilo).
       instance: runtimeIdentity.instance(),
       identity: () => identityDocument('apps'),
+      ...(options.selectedPluginRoot
+        ? { selectedPluginBuilds: () => structuredClone(sources.metadata.plugins.selectedBuilds) }
+        : {}),
       adminUrl: `${adminOrigin}/_sim/`,
       setupUrl: `${adminOrigin}/_setup/`,
       adminOrigin,

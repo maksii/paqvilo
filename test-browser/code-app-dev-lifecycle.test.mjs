@@ -155,12 +155,17 @@ async function devFixture(t) {
       label: 'Code Apps development administration address',
     });
     const adminOrigin = new URL(admin[1]).origin;
-    const expectedOrigin = startPath ? adminOrigin : match[1];
-    await page.waitForURL(
-      (url) =>
-        url.origin === expectedOrigin &&
-        (startPath ? url.pathname + url.search + url.hash === startPath : url.pathname === '/_apps/code/'),
-    );
+    if (startPath) {
+      // The deliberately unknown fragment is replaced with #home on the first refresh.
+      // Navigation timing retains the actual launch URL even when CDP attaches after that refresh.
+      const requested = new URL(startPath, adminOrigin);
+      await page.getByText('This workspace link does not match a view.', { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].name), requested.href);
+      const fallback = new URL('#home', requested);
+      assert.equal(page.url(), fallback.href);
+    } else {
+      await page.waitForURL((url) => url.origin === match[1] && url.pathname === '/_apps/code/');
+    }
     assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/env-check`)).json(), {
       app: 'owned',
       origin: match[1],

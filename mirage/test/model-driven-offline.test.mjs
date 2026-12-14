@@ -221,7 +221,7 @@ test('the /_sim/ Capabilities view lists the offline sessions on request', async
     docs: () => ({}),
     pager: () => ({ page: 1, size: 10, search: '' }),
     open: () => false,
-    refresh: async () => refreshed.resolve(),
+    render: () => refreshed.resolve(),
     notify() {},
     setButtonPending: () => true,
     request: async (path) => {
@@ -253,7 +253,7 @@ test('the /_sim/ Capabilities view lists the offline sessions on request', async
     }),
     true,
   );
-  // The click loads the sessions and then refreshes the view.
+  // The click loads the sessions and renders this view without a workspace refresh.
   await refreshed.promise;
   const html = view.render(ctx);
   assert.deepEqual(requested, ['/model-driven/offline']);

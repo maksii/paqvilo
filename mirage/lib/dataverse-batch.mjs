@@ -22,8 +22,8 @@ const REFERENCE = /("[^"\n]*@odata\.(bind|id)"\s*:\s*)"\$([^"/\s]+)"/g;
 
 export const reasonPhrase = (status) => STATUS_CODES[status] ?? 'Unknown';
 
-function invalid(message) {
-  return Object.assign(new Error(message), { status: 400, code: 'InvalidBatch', details: { innerCode: FRAME_CODE } });
+function invalid(message, innerCode = FRAME_CODE) {
+  return Object.assign(new Error(message), { status: 400, code: 'InvalidBatch', details: { innerCode } });
 }
 
 function boundaryOf(contentType) {
@@ -36,22 +36,23 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$
 // A line that reads as the delimiter of another multipart body (RFC 2046 bchars, optional close). Its text is never executed.
 const FOREIGN_DELIMITER = /(^|\r?\n)--[0-9A-Za-z'()+_,\-./:=? ]+(?:\t[ \t]*)?(?=\r?\n|$)/;
 
-// Splits on delimiter lines that match this boundary exactly (CRLF, the boundary, optional "--", padding, CRLF).
+// Match delimiter lines with LF or CRLF independently at each end. Preserve line breaks inside the payload.
 // A longer boundary that starts with this one is content, not a delimiter. Returns the text after each delimiter line.
 // Only payload items that use the batch identifier are executed; a batch with none succeeds with nothing run.
 function sections(text, boundary) {
-  const framed = `\r\n${text}`;
-  const delimiter = new RegExp(String.raw`\r\n--${escapeRegExp(boundary)}(--)?[ \t]*(?=\r\n|$)`, 'g');
+  const framed = `\n${text}`;
+  const delimiter = new RegExp(String.raw`\r?\n--${escapeRegExp(boundary)}(--)?[ \t]*(?=\r?\n|$)`, 'g');
   const found = [...framed.matchAll(delimiter)];
   if (found.length === 0) {
-    if (framed.includes(`\r\n--${boundary}`)) throw invalid(FRAME_ERROR); // declared delimiter without valid CRLF framing
-    if (framed.includes('\r\n--')) return []; // parts for another boundary only: skipped, batch answers 200
-    throw invalid(FRAME_ERROR); // no CRLF framing at all
+    if (framed.includes(`\n--${boundary}`)) throw invalid(FRAME_ERROR);
+    if (framed.includes('\n--')) return []; // parts for another boundary only: skipped, batch answers 200
+    throw invalid(FRAME_ERROR);
   }
   const out = [];
   for (let i = 0; i < found.length - 1; i++) {
     if (found[i][1]) return out; // closing delimiter; epilogue ignored
-    out.push(framed.slice(found[i].index + found[i][0].length + 2, found[i + 1].index));
+    const end = found[i].index + found[i][0].length;
+    out.push(framed.slice(end + (framed[end] === '\r' ? 2 : 1), found[i + 1].index));
   }
   if (found.at(-1)[1]) return out;
   throw invalid(FRAME_ERROR); // no closing delimiter
@@ -84,10 +85,21 @@ function readHeaders(text) {
 function httpRequest(text) {
   const end = text.indexOf('\n');
   const start = (end < 0 ? text : text.slice(0, end)).replace(/\r$/, '').trim();
-  const match = /^([A-Za-z]+)\s+(\S+)(?:\s+HTTP\/\d(?:\.\d)?)?$/.exec(start);
-  if (!match) throw invalid(FRAME_ERROR);
+  // A raw OData expression can contain spaces. Only the final version token ends the request target.
+  const match = /^([A-Za-z]+)[ \t]+(\S[^\r\n\t]*)[ \t]HTTP\/1\.\d$/.exec(start);
+  if (!match)
+    throw invalid(
+      "The request line '[REDACTED]' is invalid. The request line at the start of each operation must be of the format 'HttpMethod RequestUrl HttpVersion'.",
+      URL_CODE,
+    );
+  const method = match[1].toUpperCase();
+  if (!['GET', 'DELETE', 'PUT', 'POST', 'PATCH'].includes(method))
+    throw invalid(
+      `The string '${match[1]}' cannot be converted into a supported HTTP method. The only supported HTTP methods are GET, DELETE, PUT, POST and PATCH.`,
+      URL_CODE,
+    );
   const { headers, rest } = readHeaders(end < 0 ? '' : text.slice(end + 1));
-  return { method: match[1].toUpperCase(), url: match[2], headers, body: rest === '' ? undefined : rest };
+  return { method, url: match[2].trimEnd().replaceAll(' ', '%20'), headers, body: rest === '' ? undefined : rest };
 }
 
 // A section is either a changeset (multipart/mixed) or a request, optionally preceded by MIME headers.

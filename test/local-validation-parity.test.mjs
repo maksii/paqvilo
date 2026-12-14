@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import YAML from 'yaml';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
-import { classifyChanges } from '../.github/scripts/change-scope.mjs';
+import { classifyChanges, createChangeClassifier } from '../.github/scripts/change-scope.mjs';
 import { acquireCiWorkspaceLease } from '../scripts/ci-workspace-lease.mjs';
 import {
   changedTests,
@@ -27,10 +27,54 @@ import {
   undismissedResults,
 } from '../scripts/codeql.mjs';
 
+const classifyCheckout = createChangeClassifier();
 const local = {};
 const steps = (scope, suites, options = {}, platform = 'win32') =>
   validationSteps(scope, suites, { env: local, ...options }, platform);
 const labels = (list) => list.map((step) => step.label);
+
+test('local fixture budgets account for the actual file concurrency without multiplying the CPU pool', async () => {
+  const { fixtureSlots } = await import('../scripts/ci.mjs');
+  const plan = steps(classifyChanges([], { full: true }), ['mirage', 'lense']);
+  const GiB = 2 ** 30;
+  for (const suite of ['mirage', 'lense']) {
+    const manifest = new URL(suite === 'mirage' ? '../mirage/package.json' : '../package.json', import.meta.url);
+    const { scripts } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    assert.match(scripts.test, / --test-concurrency=4 /);
+    assert.match(scripts['test:browser'], / --test-concurrency=2 /);
+    const unit = plan.find((step) => step.label === `${suite} unit`);
+    assert.equal(fixtureSlots(unit, 5, 20, 96 * GiB), 1);
+    for (const lane of plan.filter((step) => step.label.startsWith(`${suite} browser`))) {
+      assert.equal(fixtureSlots(lane, 5, 20, 96 * GiB), 2);
+      assert.equal(fixtureSlots(lane, 5, 20, 16 * GiB), 1, 'memory constrained');
+      assert.equal(fixtureSlots(lane, 5, 12, 96 * GiB), 1, 'CPU constrained');
+      assert.equal(fixtureSlots(lane, 5, 20, 96 * GiB, '1'), 1, 'inherited cap');
+      assert.equal(fixtureSlots(lane, 1, 16, 96 * GiB), 4, 'preserve existing serial budget');
+    }
+  }
+});
+
+test('hosted Mirage browser shards budget their two files without changing test flags or inherited limits', async () => {
+  const { shardEnvironment } = await import('../scripts/ci.mjs');
+  const { scripts } = JSON.parse(fs.readFileSync(new URL('../mirage/package.json', import.meta.url), 'utf8'));
+  const flags = scripts['test:browser'].split(' ').slice(2, -1);
+  const env = Object.freeze({ GITHUB_ACTIONS: 'true', NODE_V8_COVERAGE: 'raw', PAQ_CI_BROWSER: 'chromium' });
+  const slots = (cpus, freeGiB) =>
+    shardEnvironment('mirage', 'test:browser', flags, env, cpus, freeGiB * 2 ** 30).PAQ_TEST_PROCESS_SLOTS;
+  assert.deepEqual(shardEnvironment('mirage', 'test:browser', flags, env, 4, 8 * 2 ** 30), {
+    ...env,
+    PAQ_TEST_PROCESS_SLOTS: '2',
+  });
+  assert.equal(slots(3, 16), '1');
+  assert.equal(slots(4, 7), '1');
+  assert.equal(slots(16, 16), '4');
+  for (const other of [{}, { ...env, PAQ_TEST_PROCESS_SLOTS: '1' }, { ...env, PAQ_TEST_PROCESS_SLOTS: 'bad' }])
+    assert.equal(shardEnvironment('mirage', 'test:browser', flags, other), other);
+  assert.equal(shardEnvironment('', 'test:browser', flags, env), env);
+  assert.equal(shardEnvironment('mirage', 'test', flags, env), env);
+  assert.equal(shardEnvironment('mirage', 'test:browser', ['--test-concurrency=4'], env), env);
+  assert.equal(shardEnvironment('mirage', 'test:browser', [...flags, '--test-concurrency=4'], env), env);
+});
 
 test('local Windows validation runs every hosted browser channel of each lane, Linux only Chromium', () => {
   assert.deepEqual(localBrowserChannels('win32'), ['chromium', 'msedge']);
@@ -183,15 +227,18 @@ test('a coverage directory that cannot be removed is left to the next run and do
   }
 });
 
-test('local validation runs the Security workflow CodeQL analysis first, except on hosted runners', () => {
-  const scope = classifyChanges(['docs/faq.md']);
+test('explicit local source validation runs CodeQL first and hosted Security still scans documentation PRs', () => {
+  const scope = classifyCheckout(['mirage/lib/dataverse-soap.mjs']);
   assert.equal(labels(steps(scope, []))[0], 'codeql');
   assert.deepEqual(steps(scope, [])[0].commands, [['scripts/codeql.mjs']]);
   assert.equal(labels(steps(scope, [], { env: { GITHUB_ACTIONS: 'true' } })).includes('codeql'), false);
+  const docs = classifyCheckout(['docs/faq.md']);
+  assert.equal(docs.codeql, true);
+  assert.equal(labels(steps(docs, [])).includes('codeql'), false);
 });
 
 test('local validation checks test kinds against the default branch, as the hosted change scope does', () => {
-  const scope = classifyChanges(['docs/faq.md']);
+  const scope = classifyCheckout(['docs/faq.md']);
   const kinds = (options) => steps(scope, [], options).find((step) => step.label === 'test kinds');
   assert.deepEqual(kinds({}).commands, [['scripts/check-test-tags.mjs', '--base', 'origin/main']]);
   assert.deepEqual(kinds({ base: 'origin/0.9.8' }).commands, [
@@ -203,11 +250,12 @@ test('local validation checks test kinds against the default branch, as the host
 });
 
 test('local validation approximates the SonarQube rules on changes from the default branch, hosted CI does not', () => {
-  const scope = classifyChanges(['docs/faq.md']);
+  const scope = classifyCheckout(['lense/panel-ui.mjs']);
   const sonar = (options) => steps(scope, [], options).find((step) => step.label === 'sonar rules');
   assert.deepEqual(sonar({}).commands, [['scripts/sonar-rules.mjs', '--base', 'origin/main']]);
   assert.deepEqual(sonar({ base: 'origin/0.9.8' }).commands, [['scripts/sonar-rules.mjs', '--base', 'origin/0.9.8']]);
   assert.equal(labels(steps(scope, [], { env: { GITHUB_ACTIONS: 'true' } })).includes('sonar rules'), false);
+  assert.equal(labels(steps(classifyCheckout(['docs/faq.md']), [])).includes('sonar rules'), false);
   // Hosted runs reach the SonarQube server itself, so no workflow runs the approximation.
   for (const name of ['ci', 'security', 'sonarqube']) {
     const workflow = fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
@@ -223,7 +271,7 @@ test('local validation approximates the SonarQube rules on changes from the defa
 });
 
 test('the package smoke starts from an empty npm cache, as a hosted runner would', () => {
-  const smoke = steps(classifyChanges(['bin/paqvilo.mjs']), []).find((step) => step.label === 'package smoke');
+  const smoke = steps(classifyCheckout(['bin/paqvilo.mjs']), []).find((step) => step.label === 'package smoke');
   assert.match(smoke.env.npm_config_cache, /[\\/]\.paqvilo[\\/]ci[\\/]npm-cache-smoke$/);
   assert.equal(smoke.commands[0][0], '-e');
   assert.match(smoke.commands[0][1], /rmSync\(process\.env\.npm_config_cache/);
@@ -245,12 +293,12 @@ test('changed test files rerun after their own lane with the package flags, and 
   assert.equal(mirage[0].cwd, path.join(lense[0].cwd, 'mirage'));
   assert.equal(mirage[0].args.at(-1).replaceAll('\\', '/'), 'test/temp-directory.test.mjs');
   assert.deepEqual(changedTests(changed, 2, 'mirage', true), [], 'no changed Mirage browser test');
-  const lane = steps(classifyChanges(changed), ['mirage', 'lense'], { changed, repeat: 2 }).find(
+  const lane = steps(classifyCheckout(changed), ['mirage', 'lense'], { changed, repeat: 2 }).find(
     (step) => step.label === 'lense unit',
   );
   assert.equal(lane.commands.length, 3, 'the lane, then two repeated runs');
   assert.ok(
-    steps(classifyChanges(changed), ['mirage', 'lense'], { changed, repeat: 2 })
+    steps(classifyCheckout(changed), ['mirage', 'lense'], { changed, repeat: 2 })
       .filter((step) => step.label.endsWith('msedge'))
       .every((step) => step.commands.length === 1),
   );

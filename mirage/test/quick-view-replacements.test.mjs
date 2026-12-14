@@ -1,7 +1,7 @@
 // @test-kind contract: delayed quick-view reconciliation requires the browser's consecutive child-document lifecycle.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reconcileQuickViewReplacement } from '../lib/quick-view-replacements.mjs';
+import { reconcileQuickViewAssetReplacement, reconcileQuickViewReplacement } from '../lib/quick-view-replacements.mjs';
 
 function observedReplacement() {
   const origin = 'http://127.0.0.1:3000';
@@ -86,4 +86,69 @@ test('an intervening event in the same child frame invalidates a delayed replace
   events.splice(2, 1);
   rows.push({ ...successor, requestId: 'request-3', startedTimestamp: 1.3, observedTicks: 300 });
   assert.equal(reconcile(), null, 'another dispatched document request');
+});
+
+test('a configured head asset cancelled in the first completed quick view requires an exact successful reload', () => {
+  const { before, successor, rows, events } = observedReplacement();
+  before.finishedTimestamp = 1.15;
+  const path = '/_sim-local/head/1.js';
+  const abort = {
+    frameId: before.frameId,
+    loaderId: before.loaderId,
+    requestId: 'old-asset',
+    path,
+    type: 'Script',
+    method: 'GET',
+    startedTimestamp: 1.16,
+    observedTicks: 165,
+    failure: 'net::ERR_ABORTED',
+    failedTimestamp: 1.1998,
+    failedObservedTicks: 199,
+  };
+  const reloaded = {
+    frameId: successor.frameId,
+    loaderId: successor.loaderId,
+    requestId: 'new-asset',
+    path,
+    type: 'Script',
+    method: 'GET',
+    status: 200,
+    startedTimestamp: 2,
+    finishedTimestamp: 2.1,
+  };
+  const failure = { method: 'GET', errorText: 'net::ERR_ABORTED', requestKey: '2' };
+  const request = {
+    cdpFrameId: before.frameId,
+    path,
+    type: 'script',
+    finished: false,
+    startedTicks: 164,
+    endedTicks: 197,
+  };
+  const reconcile = () =>
+    reconcileQuickViewAssetReplacement(failure, {
+      origin: 'http://127.0.0.1:3000',
+      request,
+      rows: [...rows, abort, reloaded],
+      events,
+    });
+  assert.equal(reconcile()?.classification, 'bound-quick-view-asset-reloaded');
+  assert.equal(reconcile()?.replacement.requestId, 'new-asset');
+  for (const [object, field, value] of [
+    [request, 'path', '/unexpected.js'],
+    [abort, 'failedTimestamp', 1.17],
+    [abort, 'status', 503],
+    [before, 'finishedTimestamp', undefined],
+    [successor, 'quickViewRefresh', undefined],
+    [successor, 'path', successor.path.replace('fixture', 'other-record')],
+    [reloaded, 'frameId', 'sibling'],
+    [reloaded, 'status', 404],
+    [reloaded, 'finishedTimestamp', undefined],
+  ]) {
+    const previous = object[field];
+    object[field] = value;
+    assert.equal(reconcile(), null, field);
+    object[field] = previous;
+  }
+  assert.equal(reconcile()?.requestId, 'old-asset');
 });

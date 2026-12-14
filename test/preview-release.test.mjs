@@ -1,4 +1,4 @@
-// @test-kind tooling: release stamping preserves synchronized manifest and distributable lock metadata.
+// @test-kind tooling: releases preserve package metadata and reuse the archive qualified by their gates.
 import { makeTemporaryDirectorySync } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { branchToken, previewRelease, releasePlan, stampVersion, verifyArchive } from '../scripts/release-version.mjs';
+import { qualifyMainRelease } from '../scripts/release-gates.mjs';
 import { requestPreview } from '../scripts/preview-release.mjs';
 
 const sha = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -205,27 +206,173 @@ test('old branches are rejected before creating tags and dispatch failures provi
   assert.equal(failed.calls.length, 5, 'a failed dispatch must not overwrite or delete its tag');
 });
 
-test('release workflows gate the preview metadata and publish only the tested archive', () => {
+function mainGateFixture() {
+  const subject = { repository: 'example/paqvilo', repositoryId: 11, sha };
+  const repository = { id: subject.repositoryId };
+  const successfulJob = (name) => ({ name, head_sha: sha, status: 'completed', conclusion: 'success' });
+  const entries = {
+    ci: { id: 31, jobs: [successfulJob('CI gate'), successfulJob('Package smoke test')] },
+    security: { id: 32, jobs: [successfulJob('Security gate')] },
+    sonarqube: { id: 33, jobs: [successfulJob('Sonar gate')] },
+  };
+  for (const [name, entry] of Object.entries(entries)) {
+    entry.runs = [
+      {
+        id: entry.id,
+        run_number: 5,
+        path: `.github/workflows/${name}.yml`,
+        repository,
+        head_repository: repository,
+        head_branch: 'main',
+        head_sha: sha,
+        event: 'push',
+        status: 'completed',
+        conclusion: 'success',
+      },
+    ];
+  }
+  const artifacts = [
+    {
+      id: 42,
+      name: 'package',
+      expired: false,
+      workflow_run: {
+        id: entries.ci.id,
+        head_sha: sha,
+        head_branch: 'main',
+        repository_id: repository.id,
+        head_repository_id: repository.id,
+      },
+    },
+  ];
+  const calls = [];
+  const readApi = (endpoint) => {
+    calls.push(endpoint);
+    const prefix = `repos/${subject.repository}/actions`;
+    for (const [name, entry] of Object.entries(entries)) {
+      if (endpoint === `${prefix}/workflows/${name}.yml/runs?branch=main&event=push&head_sha=${sha}&per_page=100`)
+        return { workflow_runs: entry.runs };
+      if (endpoint === `${prefix}/runs/${entry.id}/jobs?per_page=100`) return { jobs: entry.jobs };
+    }
+    assert.equal(endpoint, `${prefix}/runs/${entries.ci.id}/artifacts?name=package&per_page=100`);
+    return { artifacts };
+  };
+  return { entries, artifacts, calls, qualify: () => qualifyMainRelease(readApi, subject) };
+}
+
+// @test-kind security: stable tags require authoritative validation for the same commit on the protected branch.
+test('stable releases only reuse successful workflows from the exact main push', () => {
+  assert.deepEqual(mainGateFixture().qualify(), { runId: 31, artifactId: 42 });
+  const priorSonar = mainGateFixture();
+  priorSonar.entries.sonarqube.jobs[0].name = 'SonarQube analysis and quality gate';
+  assert.deepEqual(priorSonar.qualify(), { runId: 31, artifactId: 42 });
+
+  for (const changes of [
+    { path: '.github/workflows/another.yml' },
+    { head_sha: 'a'.repeat(40) },
+    { head_branch: 'feature' },
+    { event: 'pull_request' },
+    { repository: { id: 12 } },
+    { head_repository: { id: 12 } },
+    { status: 'queued' },
+    { conclusion: 'failure' },
+  ]) {
+    const fixture = mainGateFixture();
+    Object.assign(fixture.entries.ci.runs[0], changes);
+    assert.throws(fixture.qualify, /latest ci\.yml push run/);
+  }
+  const rerun = mainGateFixture();
+  const { runs } = rerun.entries.ci;
+  runs.push({ ...runs[0], id: 99, run_number: 6, status: 'in_progress', conclusion: null });
+  assert.throws(rerun.qualify, /latest ci\.yml push run/);
+
+  for (const { workflow, gate } of [
+    { workflow: 'ci', gate: 'CI gate' },
+    { workflow: 'security', gate: 'Security gate' },
+    { workflow: 'sonarqube', gate: 'Sonar gate' },
+  ]) {
+    const fixture = mainGateFixture();
+    fixture.entries[workflow].jobs[0].conclusion = 'skipped';
+    assert.throws(fixture.qualify, new RegExp(`successful ${gate}`));
+    assert.ok(!fixture.calls.some((call) => call.includes('/artifacts?')));
+  }
+});
+
+// @test-kind security: archive reuse is confined to the successful package smoke in the qualified workflow run.
+test('an unavailable tested archive selects packaging while untrusted artifact metadata fails closed', () => {
+  const skipped = mainGateFixture();
+  skipped.entries.ci.jobs[1].conclusion = 'skipped';
+  assert.deepEqual(skipped.qualify(), { runId: 31, artifactId: '' });
+  assert.ok(!skipped.calls.some((call) => call.includes('/artifacts?')));
+
+  const expired = mainGateFixture();
+  expired.artifacts[0].expired = true;
+  assert.deepEqual(expired.qualify(), { runId: 31, artifactId: '' });
+
+  const wrongRun = mainGateFixture();
+  wrongRun.artifacts[0].workflow_run.id = 99;
+  assert.throws(wrongRun.qualify, /Cannot verify the package artifact/);
+
+  const ambiguous = mainGateFixture();
+  ambiguous.artifacts.push({ ...ambiguous.artifacts[0], id: 43 });
+  assert.throws(ambiguous.qualify, /Cannot verify the package artifact/);
+});
+
+test('release workflows gate preview metadata and publish only the tested archive', () => {
   const release = parse(fs.readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
   const ci = parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   assert.ok(release.on.push.tags.includes('!v*-preview.*'));
   assert.equal(release.on.workflow_dispatch.inputs.dry_run.default, true);
   assert.deepEqual(release.jobs.publish.needs, ['plan', 'ci']);
+  assert.deepEqual(release.jobs.image.needs, ['plan', 'publish']);
   assert.equal(release.jobs.publish.environment.name, 'npm');
-  assert.ok(release.jobs.publish.steps.some((step) => step.uses?.startsWith('actions/download-artifact@')));
+  const downloads = release.jobs.publish.steps.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.deepEqual(
+    downloads.map((step) => [step.if, step.with]),
+    [
+      [
+        "needs.plan.outputs.artifact_id != ''",
+        {
+          'artifact-ids': '${{ needs.plan.outputs.artifact_id }}',
+          'run-id': '${{ needs.plan.outputs.run_id }}',
+          repository: '${{ github.repository }}',
+          'github-token': '${{ github.token }}',
+          path: 'dist',
+        },
+      ],
+      ["needs.plan.outputs.artifact_id == ''", { name: 'package', path: 'dist' }],
+    ],
+  );
   assert.ok(
     !release.jobs.publish.steps.some((step) => step.run?.includes('npm pack')),
     'publishing must reuse the CI archive',
   );
   const githubRelease = release.jobs.publish.steps.find((step) => step.name === 'Create stable GitHub release');
   assert.ok(githubRelease.if.includes("env.PREVIEW != 'true'"));
+  const gates = release.jobs.plan.steps.find((step) => step.id === 'gates');
+  assert.equal(gates.if, "steps.plan.outputs.preview != 'true'");
+  assert.equal(gates.env.SOURCE_SHA, '${{ steps.plan.outputs.sha }}');
   assert.equal(release.jobs.ci.uses, './.github/workflows/ci.yml');
-  assert.equal(release.jobs.ci.with.full, true, 'releases must require every suite');
+  assert.equal(release.jobs.ci.if, "needs.plan.outputs.preview == 'true' || needs.plan.outputs.artifact_id == ''");
+  assert.equal(
+    release.jobs.ci.with.full,
+    "${{ needs.plan.outputs.preview == 'true' }}",
+    'previews require every suite',
+  );
+  assert.equal(release.jobs.ci.with.package_only, "${{ needs.plan.outputs.preview != 'true' }}");
   assert.equal(release.jobs.ci.with.ref, '${{ needs.plan.outputs.sha }}');
   assert.equal(
     release.jobs.ci.with.package_version,
     "${{ needs.plan.outputs.preview == 'true' && needs.plan.outputs.version || '' }}",
   );
+  assert.equal(
+    release.jobs.publish.if,
+    "!cancelled() && needs.plan.result == 'success' && (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.plan.outputs.artifact_id != ''))",
+  );
+  const upload = ci.jobs.package.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(upload.with.path, '.paqvilo/distribution/last/*.tgz');
+  assert.equal(upload.with['include-hidden-files'], true);
+  assert.ok(!ci.jobs.package.steps.some((step) => step.run?.includes('npm pack')), 'archive is packed by smoke');
   for (const name of ['checks', 'test', 'browser', 'windows', 'package']) {
     const steps = ci.jobs[name].steps;
     const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));

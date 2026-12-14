@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { requiredArgument } from './required-argument.mjs';
 
 const unloadViolation = 'Permissions policy violation: unload is not allowed in this document.';
 const protocolSource = 'violation';
@@ -262,7 +263,11 @@ function diagnosticWithReceivedPolicy({ policyDocument, ...proof }, documentResp
  * Observe a caller-owned Chromium or Edge page before navigation. Only page/asset paths and
  * verified diagnostic evidence are returned. The observer never navigates, intercepts or writes.
  */
-export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAssets = [] }) {
+export async function observeBrowserPolicyDiagnostics(page, options) {
+  const call = 'observeBrowserPolicyDiagnostics(page, options)';
+  if (typeof page?.context !== 'function') requiredArgument(call, 'a Playwright page');
+  const { origin, capturedAssets = [] } = options ?? {};
+  if (origin === undefined) requiredArgument(call, 'options.origin');
   if (!allowedOrigin(origin))
     throw new Error('Browser policy diagnostics need a credential-free HTTPS or loopback origin.');
   const captures = captureMappings(capturedAssets, origin);

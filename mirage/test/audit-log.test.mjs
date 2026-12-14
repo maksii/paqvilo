@@ -6,6 +6,27 @@ import { execFileSync } from 'node:child_process';
 import { redactSecrets } from '../lib/sim-messaging-routes.mjs';
 import { workerAnswer } from './support/worker-answer.mjs';
 
+test('multiple outcomes and time bounds filter the complete audit before paging and export', () => {
+  const audit = new AuditLog();
+  const statuses = [404, 403, 200, 500, 200, 200];
+  for (const [index, status] of statuses.entries()) {
+    const request = audit.begin({ kind: 'api', path: '/_api/test_rows' });
+    audit.byId(request.id).startedAt = new Date(Date.UTC(2026, 0, index + 1)).toISOString();
+    request.finish({ status });
+  }
+  const filters = new URLSearchParams({ outcome: 'error,denied', from: '2026-01-02T00:00:00Z', pageSize: '1' });
+  const latest = audit.list(filters);
+  assert.deepEqual([latest.total, latest.pageCount, latest.items[0].status], [2, 2, 500]);
+  filters.set('page', '2');
+  assert.equal(audit.list(filters).items[0].status, 403);
+  filters.set('to', '2026-01-03T00:00:00Z');
+  assert.deepEqual(
+    audit.export(filters).items.map((entry) => entry.status),
+    [403],
+  );
+  assert.throws(() => audit.list({ from: 'invalid' }), { code: 'InvalidAuditFilter', parameter: 'from' });
+});
+
 test('audit correlates nested calls, records outcomes, bounds retention and paginates detached entries', () => {
   const audit = new AuditLog({ limit: 3 });
   const request = audit.begin({
@@ -422,6 +443,65 @@ test('auditText keeps the output of ordinary inputs unchanged', () => {
   assert.equal(auditText('password="' + 'x y '.repeat(10) + '"', 30), 'password=[redacted]');
   assert.equal(auditText('a'.repeat(20), 5), 'aaaaa');
   assert.equal(auditText('x'.repeat(13000)), 'x'.repeat(12000));
+});
+
+// @test-kind security: redaction precedes truncation, including at a UTF-16 boundary.
+test('bounded audit text preserves code units and redacts assignments across the cutoff', () => {
+  const prefix = 'a'.repeat(80);
+  for (const suffix of ['😀', '\udfffZ', '\ud800Z', 'єЖ']) {
+    assert.equal(auditText(prefix + suffix, 81), prefix + suffix[0]);
+  }
+  assert.equal(auditText('password="' + prefix + '"', 13), 'password=[red');
+  assert.equal(auditText('token=' + prefix + '&ok=1', 22), 'token=[redacted]&ok=1');
+});
+
+// @test-kind contract: bounded audit fields release oversized inputs while their entries are still retained.
+test('audit entries retain only the bounded text and pathname, including when the query is large', () => {
+  // Isolate the heap from other tests. Each field alone would keep 4 MiB if its slices pinned their sources.
+  const { growth, count, path, entity, message, query } = JSON.parse(
+    execFileSync(process.execPath, [
+      '--expose-gc',
+      '--input-type=module',
+      '-e',
+      `
+        import { AuditLog } from ${JSON.stringify(new URL('../lib/audit-log.mjs', import.meta.url).href)};
+        const log = new AuditLog();
+        function fill() {
+          // The HTTP host also passes a parsed URL. Short non-secret values and entity names
+          // can be slices of the same string as the discarded query.
+          for (let i = 0; i < 256; i++) {
+            const url = new URL('http://localhost/_api/long_entity_set?token=' + 'x'.repeat(14000) + i + '&ok=long_ordinary_value' + i);
+            const entity = url.pathname.split('/')[2];
+            log.begin({ path: url.pathname, entity, query: url.searchParams }).finish({});
+          }
+          for (let i = 0; i < 32; i++) {
+            const entry = log.begin({
+              entity: 'entity' + i + 'a'.repeat(131072),
+              path: '/api/long-path-name?q=' + i + 'b'.repeat(131072),
+            });
+            entry.finish({ status: 500, error: { message: 'message' + i + 'c'.repeat(131072) } });
+          }
+        }
+        function heap() {
+          global.gc();
+          return process.memoryUsage().heapUsed;
+        }
+        fill();
+        const { items, total: count } = log.list({ pageSize: 1 });
+        const { path, entity, error: { message } } = items[0];
+        const { query } = log.list({ entity: 'long_entity_set', pageSize: 1 }).items[0];
+        const retained = heap();
+        log.clear();
+        process.stdout.write(JSON.stringify({ growth: retained - heap(), count, path, entity, message, query }));
+      `,
+    ]).toString(),
+  );
+  assert.equal(count, 288);
+  assert.deepEqual(query, { token: '[redacted]', ok: 'long_ordinary_value255' });
+  assert.equal(path, '/api/long-path-name');
+  assert.equal(entity, 'entity31'.padEnd(160, 'a'));
+  assert.equal(message, 'message31'.padEnd(2000, 'c'));
+  assert.ok(growth < 2 * 1024 * 1024, `retained ${growth} bytes`);
 });
 
 // The check runs in a worker thread: a synchronous check on this thread could not be ended by the test timeout.

@@ -6,7 +6,7 @@ import { HELP } from './help-content.mjs';
 import { viewCommon } from './view-common.mjs';
 
 const ID = 'capabilities';
-const { e, value, list, fieldHelp, heading, panel, pending, failure, failed } = viewCommon({
+const { e, value, list, fieldHelp, heading, panel, pending, failure, failed, reveal, renderCurrent } = viewCommon({
   id: ID,
   label: 'Capabilities & preflight',
   kit,
@@ -40,39 +40,25 @@ function runPreflight(ctx, button, { requires = [], strict = false, scenario = n
     if (strict) query.set('strict', 'true');
     if (scenario) query.set('scenario', scenario);
     const search = query.size ? `?${query}` : '';
-    d.result = await ctx.request(`/preflight${search}`);
-    d.ran = { requires, strict, scenario };
-    await ctx.refresh();
+    try {
+      d.result = await ctx.request(`/preflight${search}`);
+      d.ran = { requires, strict, scenario };
+      d.preflightError = null;
+      d.showOutside = false;
+      for (const status of STATUSES)
+        Object.assign(ctx.pager(`cap-result-${status}`), { page: 1, search: '', filters: {} });
+    } catch (error) {
+      d.preflightError = failure(error);
+    }
+    reveal(ctx, '#cap-preflight-result');
+    renderCurrent(ctx);
   });
 }
 
-function results(ctx, d) {
-  const report = d.result;
-  if (!report) return '<p class="ui-help">No preflight has run in this session.</p>';
-  const summary = report.summary ?? {},
-    rows = report.requirements ?? [];
-  let scope;
-  if (d.ran?.scenario)
-    scope = kit.notice(
-      `Scenario ${d.ran.scenario}: saved scenarios carry no requirement list, so the report covers ${d.ran.requires.length ? d.ran.requires.join(', ') : 'every requirement'} with strict blocking.`,
-      'info',
-    );
-  else
-    scope = kit.notice(
-      `Scope: ${d.ran?.requires?.length ? d.ran.requires.join(', ') : 'every requirement'}${d.ran?.strict ? ' · strict' : ''}.`,
-      'info',
-    );
-  const tiles = kit.tiles([
-    { label: 'Requirements', value: summary.total ?? rows.length },
-    { label: 'Blocking', value: summary.blocking ?? 0, tone: summary.blocking ? 'bad' : 'ok' },
-    ...STATUSES.map((status) => ({
-      label: status,
-      value: summary[status] ?? 0,
-      tone: summary[status] ? STATUS_TONE[status] : 'neutral',
-    })),
-  ]);
-  const groups = STATUSES.map((status) => {
-    const items = rows.filter((row) => row.status === status);
+function requirementGroups(ctx, rows) {
+  const byStatus = Map.groupBy(rows, (row) => row.status);
+  return STATUSES.map((status) => {
+    const items = byStatus.get(status) ?? [];
     if (!items.length) return '';
     const blocking = items.filter((row) => row.blocking).length;
     return kit.section({
@@ -99,22 +85,63 @@ function results(ctx, d) {
       ),
     });
   }).join('');
-  return `<h3>Result</h3>${scope}${tiles}${groups || '<p class="ui-help">The report lists no requirement.</p>'}`;
+}
+
+function preflightErrorNotice(d) {
+  if (!d.preflightError) return '';
+  const previous = d.result ? ' The previous result is shown below.' : '';
+  const notice = kit.notice(`Preflight could not run. ${failed(d.preflightError)}${previous}`, 'bad');
+  return `<div role="alert">${notice}</div>`;
+}
+
+function preflightScope(ran) {
+  const names = ran?.requires?.join(', ') || 'all requirements';
+  if (ran?.scenario) return kit.notice(`Scenario ${ran.scenario} · strict check of ${names}.`, 'info');
+  const label = ran?.strict ? 'Strict check' : 'Check';
+  return kit.notice(`${label} of ${names}.`, 'info');
+}
+
+function results(ctx, d) {
+  const error = preflightErrorNotice(d);
+  if (!d.result)
+    return error
+      ? `<div id="cap-preflight-result">${error}</div>`
+      : '<p class="ui-help">Run preflight to see which requirements are met and what blocks them.</p>';
+  const summary = d.result.summary ?? {},
+    rows = d.result.requirements ?? [];
+  const relevant = rows.filter((row) => row.inScope !== false || row.blocking);
+  const outside = rows.length - relevant.length;
+  const tiles = kit.tiles([
+    { label: 'Reported requirements', value: summary.total ?? rows.length },
+    { label: 'Blocking', value: summary.blocking ?? 0, tone: summary.blocking ? 'bad' : 'ok' },
+    ...STATUSES.filter((status) => summary[status]).map((status) => ({
+      label: status,
+      value: summary[status],
+      tone: STATUS_TONE[status],
+    })),
+  ]);
+  const noun = outside === 1 ? 'requirement' : 'requirements';
+  const coverage = outside
+    ? `<p><button type="button" class="ui-button ui-small" id="cap-preflight-outside" data-cap-outside aria-pressed="${Boolean(d.showOutside)}">Show ${outside} additional ${noun}</button></p>`
+    : '';
+  const empty = rows.length ? 'No requirement matched the requested scope.' : 'No requirements were reported.';
+  const groups = requirementGroups(ctx, d.showOutside ? rows : relevant) || `<p class="ui-help">${empty}</p>`;
+  return `<h3 id="cap-preflight-result">Preflight result</h3>${error}${preflightScope(d.ran)}${tiles}${coverage}${groups}`;
 }
 
 function preflightPanel(ctx, d, state) {
-  const ran = d.ran ?? {};
+  const options = d.options ?? {};
   const form =
     `<form id="cap-preflight-form" class="ui-form" data-cap-preflight-form><div><label for="cap-requires">Requirements</label>` +
-    `<input id="cap-requires" name="requires" type="text" value="${e((ran.requires ?? []).join(', '))}" aria-describedby="cap-requires-help">` +
-    `${kit.fieldHelp('cap-requires', 'Requirement ids or globs separated by commas or spaces, for example cloud-flow:*, table:x_item. Empty checks every requirement.')}</div>` +
-    `<div class="ui-check"><input id="cap-strict" name="strict" type="checkbox"${ran.strict ? ' checked' : ''} aria-describedby="cap-strict-help"><label for="cap-strict">Strict</label></div>` +
-    `${kit.fieldHelp('cap-strict', 'Strict makes every unsatisfied requirement in scope blocking.')}` +
+    `<input id="cap-requires" name="requires" type="text" value="${e(options.requires ?? '')}" spellcheck="false" aria-describedby="cap-requires-help">` +
+    '<p class="ui-help" id="cap-requires-help">Enter IDs or patterns separated by commas or spaces, such as <code>cloud-flow:*</code>. Leave blank to check all requirements.</p></div>' +
+    `<div><div class="ui-check"><input id="cap-strict" name="strict" type="checkbox"${options.strict ? ' checked' : ''} aria-describedby="cap-strict-help"><label for="cap-strict">Strict</label></div>` +
+    '<p class="ui-help" id="cap-strict-help">Treat all unmet requirements as blocking when the list above is blank. Required services and unmet matches already block.</p></div>' +
     '<p><button type="submit" class="ui-button ui-primary ui-small">Run preflight</button></p></form>';
   const powerPages = value(ctx.capabilities)?.powerPages !== false;
   const scenarios = powerPages ? (state?.status?.scenarios ?? state?.scenarios ?? []) : [];
   const buttons = scenarios.length
-    ? `<h3>Saved scenarios</h3><p class="ui-help">Runs preflight labelled with the scenario id, strict, with the requirements above.</p>${list(
+    ? `<h3>Saved scenarios</h3><p class="ui-help">Scenarios have no separate requirement list. These actions run a strict check using the requirements above and label the result with the selected scenario.</p>${list(
         ctx,
         'cap-scenarios',
         scenarios,
@@ -131,7 +158,50 @@ function preflightPanel(ctx, d, state) {
         'Saved scenarios',
       )}`
     : '';
-  return form + buttons + results(ctx, d);
+  return `<div id="cap-preflight-controls" data-operation-scope="cap-preflight-controls">${form}${buttons}</div>${results(ctx, d)}`;
+}
+
+// Mobile offline session counts load only on demand.
+function offlinePanel(ctx, offline) {
+  if (value(ctx.capabilities)?.modelDriven === false) return '';
+  const offlineButton = `<p><button type="button" class="ui-button ui-small" data-cap-offline>${offline ? 'Reload sessions' : 'Show sessions'}</button></p>`;
+  let offlineContent;
+  if (!offline) offlineContent = '<p class="ui-help">Sessions load on request.</p>';
+  else if (!Array.isArray(offline)) offlineContent = kit.notice(failed(offline), 'warn');
+  else
+    offlineContent = list(
+      ctx,
+      'cap-offline',
+      offline,
+      [
+        {
+          label: 'Staff user',
+          render: (item) => `<code>${e(item.kind === 'local-admin' ? 'local administrator' : item.principalId)}</code>`,
+        },
+        { label: 'App', render: (item) => `<code>${e(item.app)}</code>` },
+        { label: 'Profile', render: (item) => e(item.profile ?? '—') },
+        { label: 'Mode', render: (item) => kit.badge(item.mode, item.mode === 'offline' ? 'warn' : 'ok') },
+        { label: 'Last sync', render: (item) => e(item.lastSync ?? 'never') },
+        { label: 'Tables', render: (item) => e(item.tables) },
+        { label: 'Pending', render: (item) => e(item.queue) },
+        {
+          label: 'Conflicts',
+          render: (item) => (item.conflicts ? kit.badge(String(item.conflicts), 'bad') : '0'),
+        },
+        { label: 'Errors', render: (item) => (item.errors ? kit.badge(String(item.errors), 'bad') : '0') },
+      ],
+      'No staff session has used mobile offline.',
+      'Mobile offline sessions',
+    );
+  let status = 'not loaded';
+  if (Array.isArray(offline)) status = `${offline.filter((item) => item.mode === 'offline').length} offline`;
+  else if (offline) status = 'unavailable';
+  return panel(ctx, 'offline', 'Mobile offline sessions', status, offlineButton + offlineContent, Boolean(offline));
+}
+
+function preflightStatus(d) {
+  if (d.preflightError) return 'check failed';
+  return d.result ? `${d.result.summary?.blocking ?? 0} blocking` : 'not run';
 }
 
 export const view = {
@@ -181,33 +251,37 @@ export const view = {
           'Capability records',
         )
       : kit.notice('This host sent no capability report in its state.', 'warn');
-    const missing = list(
-      ctx,
-      'cap-missing',
-      report?.missing ?? [],
-      [
-        { label: 'Capability', render: (item) => `<code>${e(item.module)}</code>` },
-        {
-          label: 'Requires',
-          info: 'The prerequisite no registered record provides, so this capability cannot reach behaviour level.',
-          render: (item) => `<code>${e(item.requires)}</code>`,
-        },
-      ],
-      'Every plain prerequisite is provided by a registered record.',
-      'Missing prerequisites',
-    );
-    const unsupported = list(
-      ctx,
-      'cap-unsupported',
-      report?.unsupported ?? [],
-      [
-        { label: 'Capability', render: (item) => `<code>${e(item.id)}</code>` },
-        { label: 'Level', info: LEVEL_TIP, render: (item) => kit.levelBadge(item.level) },
-        { label: 'Reason', render: (item) => e(item.reason || 'No reason recorded') },
-      ],
-      'No capability is below behaviour.',
-      'Unsupported capabilities',
-    );
+    const missing = report
+      ? list(
+          ctx,
+          'cap-missing',
+          report?.missing ?? [],
+          [
+            { label: 'Capability', render: (item) => `<code>${e(item.module)}</code>` },
+            {
+              label: 'Requires',
+              info: 'The prerequisite no registered record provides, so this capability cannot reach behaviour level.',
+              render: (item) => `<code>${e(item.requires)}</code>`,
+            },
+          ],
+          'Every plain prerequisite is provided by a registered record.',
+          'Missing prerequisites',
+        )
+      : kit.notice('This runtime did not report prerequisites.', 'warn');
+    const unsupported = report
+      ? list(
+          ctx,
+          'cap-unsupported',
+          report?.unsupported ?? [],
+          [
+            { label: 'Capability', render: (item) => `<code>${e(item.id)}</code>` },
+            { label: 'Level', info: LEVEL_TIP, render: (item) => kit.levelBadge(item.level) },
+            { label: 'Reason', render: (item) => e(item.reason || 'No reason recorded') },
+          ],
+          'No capability is below behaviour.',
+          'Unsupported capabilities',
+        )
+      : kit.notice('This runtime did not report capability levels.', 'warn');
     const components = Object.entries(inventory?.components ?? {}).map(([component, entry]) => ({
       component,
       ...entry,
@@ -235,56 +309,45 @@ export const view = {
           'Source inventory',
         )
       : kit.notice('This host sent no source inventory in its state.', 'info');
-    // GET /__sim/api/model-driven/offline on request: each staff session's mobile offline summary (counts only).
-    const offlineButton = `<p><button type="button" class="ui-button ui-small" data-cap-offline>${d.offline ? 'Reload sessions' : 'Show sessions'}</button></p>`;
-    let offlineContent;
-    if (!d.offline) offlineContent = '<p class="ui-help">Sessions load on request.</p>';
-    else if (!Array.isArray(d.offline)) offlineContent = kit.notice(failed(d.offline), 'warn');
-    else
-      offlineContent = list(
-        ctx,
-        'cap-offline',
-        d.offline,
-        [
-          {
-            label: 'Staff user',
-            render: (item) =>
-              `<code>${e(item.kind === 'local-admin' ? 'local administrator' : item.principalId)}</code>`,
-          },
-          { label: 'App', render: (item) => `<code>${e(item.app)}</code>` },
-          { label: 'Profile', render: (item) => e(item.profile ?? '—') },
-          { label: 'Mode', render: (item) => kit.badge(item.mode, item.mode === 'offline' ? 'warn' : 'ok') },
-          { label: 'Last sync', render: (item) => e(item.lastSync ?? 'never') },
-          { label: 'Tables', render: (item) => e(item.tables) },
-          { label: 'Pending', render: (item) => e(item.queue) },
-          {
-            label: 'Conflicts',
-            render: (item) => (item.conflicts ? kit.badge(String(item.conflicts), 'bad') : '0'),
-          },
-          { label: 'Errors', render: (item) => (item.errors ? kit.badge(String(item.errors), 'bad') : '0') },
-        ],
-        'No staff session has used mobile offline.',
-        'Mobile offline sessions',
-      );
-    const offlineBody = offlineButton + offlineContent;
-    let offlineStatus = 'not loaded';
-    if (Array.isArray(d.offline))
-      offlineStatus = `${d.offline.filter((item) => item.mode === 'offline').length} offline`;
-    else if (d.offline) offlineStatus = 'unavailable';
     return (
       heading(ctx) +
-      panel(ctx, 'report', 'Capability report', `${report?.modules?.length ?? 0} records`, reportBody, true) +
-      panel(ctx, 'missing', 'Missing prerequisites', `${report?.missing?.length ?? 0}`, missing) +
-      panel(ctx, 'unsupported', 'Below behaviour level', `${report?.unsupported?.length ?? 0}`, unsupported) +
-      panel(ctx, 'offline', 'Mobile offline sessions', offlineStatus, offlineBody, Boolean(d.offline)) +
-      panel(ctx, 'inventory', 'Source inventory', `${inventory?.total ?? 0} components`, inventoryBody) +
+      panel(
+        ctx,
+        'report',
+        'Capability report',
+        report ? `${report.modules?.length ?? 0} records` : 'unavailable',
+        reportBody,
+        true,
+      ) +
+      panel(
+        ctx,
+        'missing',
+        'Missing prerequisites',
+        report ? `${report.missing?.length ?? 0}` : 'unavailable',
+        missing,
+      ) +
+      panel(
+        ctx,
+        'unsupported',
+        'Below behaviour level',
+        report ? `${report.unsupported?.length ?? 0}` : 'unavailable',
+        unsupported,
+      ) +
+      offlinePanel(ctx, d.offline) +
+      panel(
+        ctx,
+        'inventory',
+        'Source inventory',
+        inventory ? `${inventory.total ?? 0} components` : 'unavailable',
+        inventoryBody,
+      ) +
       panel(
         ctx,
         'preflight',
         'Preflight',
-        d.result ? `${d.result.summary?.blocking ?? 0} blocking` : 'not run',
+        preflightStatus(d),
         preflightPanel(ctx, d, state),
-        Boolean(d.result),
+        Boolean(d.result || d.preflightError),
       )
     );
   },
@@ -292,18 +355,25 @@ export const view = {
   handle(ctx, event) {
     const d = (ctx.data[ID] ??= {});
     const target = (selector) => event.target?.closest?.(selector);
+    if (event.type === 'click' && target('[data-cap-outside]')) {
+      d.showOutside = !d.showOutside;
+      renderCurrent(ctx);
+      return true;
+    }
     if (event.type === 'change' && target('[data-cap-level]')) {
       d.level = target('[data-cap-level]').value;
-      ctx.refresh();
+      renderCurrent(ctx);
       return true;
     }
     const form = event.type === 'submit' ? target('[data-cap-preflight-form]') : null;
     if (form) {
       event.preventDefault();
       const fields = new FormData(form);
+      const requires = fields.get('requires');
+      d.options = { requires: typeof requires === 'string' ? requires : '', strict: fields.get('strict') === 'on' };
       return runPreflight(ctx, event.submitter ?? form.querySelector('[type=submit]'), {
-        requires: tokens(fields.get('requires')),
-        strict: fields.get('strict') === 'on',
+        requires: tokens(d.options.requires),
+        strict: d.options.strict,
       });
     }
     const sessions = event.type === 'click' ? target('[data-cap-offline]') : null;
@@ -314,13 +384,17 @@ export const view = {
         } catch (error) {
           d.offline = failure(error);
         }
-        await ctx.refresh();
+        renderCurrent(ctx);
       });
     const scenario = event.type === 'click' ? target('[data-cap-scenario]') : null;
     if (scenario) {
-      const input = event.target.ownerDocument?.getElementById('cap-requires');
+      const document = event.target.ownerDocument;
+      d.options = {
+        requires: document?.getElementById('cap-requires')?.value ?? d.options?.requires ?? '',
+        strict: document?.getElementById('cap-strict')?.checked ?? d.options?.strict ?? false,
+      };
       return runPreflight(ctx, scenario, {
-        requires: tokens(input?.value ?? (d.ran?.requires ?? []).join(',')),
+        requires: tokens(d.options.requires),
         strict: true,
         scenario: scenario.dataset.capScenario,
       });

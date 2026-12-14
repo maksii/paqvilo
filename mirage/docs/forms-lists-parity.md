@@ -319,6 +319,8 @@ takes its marks from the locale data (uncaptured).
   lists only other columns.
 - A lookup dialog restores the current selection only when both record ID and table match a row of the authorized grid
   query. Selecting a row updates the control; the record changes only after a successful save.
+  **New** is available when the selected view has an enabled insert action for a configured insert form on its table
+  and the visitor has Create permission. Switching views updates the action.
 - A view cell with `disableSorting="1"` cannot sort: its grid header is not a sort link and the grid services ignore an
   order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (two hosted
   basic-form subgrids did) sets `observed.gridDisableSorting: ignored` with evidence; those headers then sort through
@@ -348,6 +350,9 @@ takes its marks from the locale data (uncaptured).
   scripts carry) is not held; after 60 s `FRAME_READY_TIMEOUT` with ordering
   `never-requested` reports it. Set
   `observed.modalLoadOrdering: immediate` (with evidence) to opt out. This stabilizes local timing only.
+- Ordinary portal pages use the same blocker when jQuery has asynchronous ready handlers. The browser requests no
+  blocker on pages without them. The hold covers synchronous ready handlers. Asynchronous work they start, such as a
+  Web API read, can still be in progress when `load` fires.
 - A form subgrid on Document Locations renders the local document control
   ([SharePoint](sharepoint.md#adapter-a-dataverse-document-integration)).
 

@@ -771,6 +771,25 @@ test('platform bundles follow the live order per Bootstrap build; a captured she
   assert.equal(platformBundleFor('/distribution/app.bundle-1e948af604.js'), null);
 });
 
+test('a qualified editor profile leaves parent PCF bundle order to its managed loader', () => {
+  const asset = (name) => `/resource/powerappsportal/dist/${name}.js`;
+  const unrelated = asset('pcf-dependency.bundle-222');
+  const scripts = [asset('pcf-dependency.bundle-111'), asset('pcf.bundle-111'), asset('pcf-extended.bundle-111')];
+  const profile = {
+    richTextReadiness: { nativeReady: true, origin: 'https://example.test' },
+    managedControls: { example: { scripts } },
+    bodyScripts: ['/custom.js', unrelated],
+  };
+  const shell = platformShell({ profile });
+  assert.doesNotMatch(shell.bodyStart, /\/pcf\.bundle-|\/pcf-extended\.bundle-/);
+  assert.ok(shell.bodyStart.includes(unrelated));
+  assert.deepEqual(shell.remaining.bodyScripts, ['/custom.js']);
+  assert.match(shell.bodyOpen, /pcf-style\.bundle-/);
+
+  const ordinary = platformShell({ profile: { ...profile, richTextReadiness: { nativeReady: false } } });
+  assert.match(ordinary.bodyStart, /\/pcf\.bundle-[^>]+>.*\/pcf-extended\.bundle-/);
+});
+
 test('pages load the platform bundles in live order per Bootstrap build; bundle paths serve local equivalents or placeholders', async (t) => {
   const markers = {
     preform: [/jQuery v3/, /moment/, /datetimepicker/, /dialog/],

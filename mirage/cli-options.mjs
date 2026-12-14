@@ -1,0 +1,174 @@
+// Direct command syntax, independent of runtime setup or input discovery.
+import { dataAction, joinNegativeValues, parseRaw } from './tool-options.mjs';
+
+// The options each direct Mirage command accepts: the parser refuses any other, and its help lists exactly these.
+const sourceOptions = [
+  'source',
+  'config',
+  'site',
+  'env',
+  'repo',
+  'source-profile',
+  'project',
+  'portal',
+  'solution-root',
+  'solution-order',
+  'data-model',
+];
+const runtimeOptionNames = ['runtime', 'simulation'];
+export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
+  inspect: [
+    ...sourceOptions,
+    ...runtimeOptionNames,
+    'deployment-profile',
+    'preset',
+    'preset-mode',
+    'apply-configuration',
+    'json',
+  ],
+  preflight: [...sourceOptions, ...runtimeOptionNames, 'preset', 'pack-module', 'scenario', 'strict', 'json'],
+  serve: [
+    ...sourceOptions,
+    ...runtimeOptionNames,
+    'port',
+    'state',
+    'state-dir',
+    'origin',
+    'cdp',
+    'preset',
+    'preset-mode',
+    'apply-configuration',
+    'deployment-profile',
+    'pack-module',
+    'no-watch',
+    'allow-live-writes',
+    'start-token',
+    'json',
+  ],
+  render: [
+    ...sourceOptions,
+    ...runtimeOptionNames,
+    'state',
+    'state-dir',
+    'origin',
+    'cdp',
+    'preset',
+    'preset-mode',
+    'apply-configuration',
+    'deployment-profile',
+    'pack-module',
+    'path',
+    'output',
+  ],
+  'capture-stylesheets': [
+    ...sourceOptions,
+    ...runtimeOptionNames,
+    'state',
+    'state-dir',
+    'origin',
+    'cdp',
+    'deployment-profile',
+    'pack-module',
+    'stylesheet',
+  ],
+  'capture-snippet-composition': [
+    ...sourceOptions,
+    ...runtimeOptionNames,
+    'state',
+    'state-dir',
+    'origin',
+    'cdp',
+    'deployment-profile',
+    'pack-module',
+    'path',
+    'parent-snippet',
+    'child-snippet',
+  ],
+  data: [
+    ...sourceOptions.filter((option) => option !== 'solution-order'),
+    'pack',
+    'pack-module',
+    'profile',
+    'seed',
+    'rows',
+    'state',
+    'out',
+    'count',
+    'materialize-persona-memberships',
+    'json',
+  ],
+});
+
+export function parseMirageOptions(argv) {
+  const options = {
+    source: { type: 'string' },
+    runtime: { type: 'string' },
+    simulation: { type: 'string' },
+    repo: { type: 'string' },
+    'source-profile': { type: 'string' },
+    // The toolkit catalogue file (lense/config.mjs), as the toolkit's own --config.
+    config: { type: 'string' },
+    site: { type: 'string' },
+    // Without --env the catalogue site's defaultEnv applies (lense/config.mjs).
+    env: { type: 'string' },
+    port: { type: 'string', default: '8787' },
+    state: { type: 'string' },
+    'state-dir': { type: 'string' },
+    origin: { type: 'string' },
+    cdp: { type: 'string' },
+    preset: { type: 'string' },
+    'preset-mode': { type: 'string' },
+    'apply-configuration': { type: 'boolean' },
+    path: { type: 'string', default: '/' },
+    stylesheet: { type: 'string', multiple: true },
+    'parent-snippet': { type: 'string' },
+    'child-snippet': { type: 'string' },
+    output: { type: 'string' },
+    local: { type: 'string' },
+    'solution-root': { type: 'string', multiple: true },
+    'solution-order': { type: 'string' },
+    project: { type: 'string' },
+    portal: { type: 'string' },
+    'deployment-profile': { type: 'string' },
+    pack: { type: 'string' },
+    'pack-module': { type: 'string', multiple: true },
+    profile: { type: 'string' },
+    seed: { type: 'string' },
+    rows: { type: 'string' },
+    out: { type: 'string' },
+    count: { type: 'string', multiple: true },
+    'materialize-persona-memberships': { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' },
+    json: { type: 'boolean' },
+    // preflight: a scenario JSON file { id, requires: [...] } scopes blocking; --strict blocks on every unsatisfied requirement.
+    scenario: { type: 'string' },
+    strict: { type: 'boolean' },
+    'no-watch': { type: 'boolean' },
+    // Live create, update and delete requests are impossible without this runtime flag.
+    'allow-live-writes': { type: 'boolean' },
+    // standard or enhanced: the data model of a YAML source (a .powerpages-site export
+    // defaults to enhanced); a project portal and a catalogue site set dataModel instead.
+    'data-model': { type: 'string' },
+    // Given by the toolkit command that starts and records this runtime (lense/process-identity.mjs).
+    'start-token': { type: 'string' },
+  };
+  return parseRaw({ args: joinNegativeValues(argv, options), allowPositionals: true, tokens: true, options });
+}
+
+export function checkMirageSyntax({ positionals, tokens, values }) {
+  const [command = 'serve', ...rest] = positionals;
+  if (command !== 'data' && positionals.length > 1)
+    throw new Error(`Unexpected positional argument: ${positionals[1]}`);
+  // Defaults are not evidence that an option was supplied: inspect only parser tokens.
+  const matrix = MIRAGE_COMMAND_OPTIONS;
+  const isCapture = ['capture-stylesheets', 'capture-snippet-composition'].includes(command);
+  const allowed = new Set([...matrix[command], 'help', ...(isCapture ? ['preset'] : [])]);
+  for (const token of tokens) {
+    if (token.kind === 'option' && !allowed.has(token.name))
+      throw Object.assign(new Error(`--${token.name} is not supported by mirage ${command}`), {
+        code: 'unsupported_option',
+      });
+  }
+  if (command === 'data' && rest.length) dataAction(rest, values);
+  return isCapture;
+}

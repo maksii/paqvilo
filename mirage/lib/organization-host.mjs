@@ -72,6 +72,7 @@ import { MODEL_DRIVEN_CAPABILITY_RECORDS } from './model-driven/catalogue.mjs';
 import { customConnectorsOf } from './custom-connector.mjs';
 import { describe as flowTriggersDescribe } from './flow-triggers.mjs';
 import { DataStore, emptyState } from './data.mjs';
+import { pluginOutboundSettings } from './config-keys.mjs';
 import { createTraceStore } from './trace-store.mjs';
 import { buildSourceGraph, canvasRequirementRows } from './source-graph.mjs';
 import { describeCanvasRuntime } from './canvas-runtime.mjs';
@@ -1196,6 +1197,7 @@ function assembleOrganizationHost(c, options) {
       entityNames: (name) => options.store.entityNames?.(name) ?? [name],
       ...traceClockOptions(options.store.clock ?? systemClock),
     });
+  options.store.pluginOutbound = pluginOutboundSettings(c.config.pluginOutbound);
   options.store.traces = c.traces;
   hostCatalogues(c);
   installPluginStepExecutes(c, options.store);

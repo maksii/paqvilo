@@ -2,6 +2,20 @@ import { indexPersonaCatalog, filterPersonaIndex, personaFilters, foldPersonaTex
 import { personaCard, personaDetailsView, personaHtml } from './persona-picker-view.mjs';
 
 const mounted = new WeakMap();
+const reportIndexes = new WeakMap();
+function pickerIndex(report) {
+  let cached = reportIndexes.get(report);
+  if (!cached) {
+    const index = indexPersonaCatalog(report);
+    cached = {
+      index,
+      byKey: new Map(index.map((entry) => [entry.key, entry.persona])),
+      contexts: new Map((report.contexts ?? []).map((context) => [context.id, context])),
+    };
+    reportIndexes.set(report, cached);
+  }
+  return cached;
+}
 const read = (key) => {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? '{}');
@@ -22,6 +36,22 @@ const write = (key, value) => {
   }
 };
 const storageKey = (report) => `paqvilo:persona-picker:${report.scope ?? 'local'}`;
+
+export function setPersonaFilterParams(params, state) {
+  for (const name of ['q', 'role', 'account', 'group', 'subgroup', 'tag', 'rolesOnly', 'hasRoles']) params.delete(name);
+  if (state.q) params.set('q', state.q);
+  for (const [field, name] of [
+    ['roles', 'role'],
+    ['accounts', 'account'],
+    ['groups', 'group'],
+    ['subgroups', 'subgroup'],
+    ['tags', 'tag'],
+  ])
+    for (const value of state[field] ?? []) params.append(name, value);
+  if (state.hideNoRoles) params.set('rolesOnly', '1');
+  if (state.withoutRoles) params.set('hasRoles', 'false');
+}
+
 export function rememberPersona(report, key) {
   const value = read(storageKey(report));
   value.recent = [key, ...(value.recent ?? []).filter((entry) => entry !== key)].slice(0, 5);
@@ -32,9 +62,7 @@ export function rememberPersona(report, key) {
  * it never redraws the search input or the surrounding administration view. */
 export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFilterChange } = {}) {
   if (mounted.has(root)) return mounted.get(root);
-  const index = indexPersonaCatalog(report),
-    byKey = new Map(index.map((entry) => [entry.key, entry.persona]));
-  const contexts = new Map((report.contexts ?? []).map((context) => [context.id, context]));
+  const { index, byKey, contexts } = pickerIndex(report);
   const mode = root.dataset.personaMode;
   const preferences = read(storageKey(report));
   let selected = root.querySelector('[data-selected="true"]')?.dataset.personaRow ?? null;
@@ -42,22 +70,29 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
   let rows = [],
     frame;
   const groupNodes = [...root.querySelectorAll('[data-persona-group], [data-persona-subgroup]')];
+  const groupSet = new Set(groupNodes);
   const openGroups = new Map(groupNodes.map((node) => [node, node.open]));
   // Whether the last update opened the groups for a filter rather than as the user left them.
   let filteredShown = false;
   const query = root.querySelector('[data-persona-query]');
   const defaultSection = root.querySelector('[data-persona-default]');
+  const defaultKey = defaultSection?.querySelector('[data-persona-row]').dataset.personaRow;
   if (defaultSection) root.insertBefore(defaultSection, root.querySelector('[data-persona-shortcuts="pinned"]'));
   root.querySelector('[data-persona-tools]').hidden = false;
   const active = () =>
     Boolean(
-      state.q || state.hideNoRoles || ['roles', 'accounts', 'groups', 'tags'].some((name) => state[name]?.length),
+      state.q ||
+      state.hideNoRoles ||
+      state.withoutRoles ||
+      ['roles', 'accounts', 'groups', 'subgroups', 'tags'].some((name) => state[name]?.length),
     );
   const collectRows = () => {
     rows = [...root.querySelectorAll('[data-persona-row]')];
     for (const button of root.querySelectorAll('[data-persona-pin], [data-persona-details]')) button.hidden = false;
+    const pinnedKeys = new Set(preferences.pinned);
     for (const button of root.querySelectorAll('[data-persona-pin]')) {
-      const pinned = (preferences.pinned ?? []).includes(button.dataset.personaPin);
+      const pinned = pinnedKeys.has(button.dataset.personaPin);
+      if (button.getAttribute('aria-pressed') === String(pinned)) continue;
       button.setAttribute('aria-pressed', String(pinned));
       button.textContent = pinned ? '★' : '☆';
     }
@@ -69,7 +104,7 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
         .filter((key) => byKey.has(key) && (type !== 'recent' || !(preferences.pinned ?? []).includes(key)))
         .map((key) => byKey.get(key));
       section.querySelector('[data-persona-shortcut-list]').innerHTML =
-        `<ul class="persona-list">${entries.map((persona) => personaCard(persona, { mode, selectedKey: selected, contexts, shortcut: true, adminUrl: root.dataset.personaAdminUrl })).join('')}</ul>`;
+        `<ul class="persona-list">${entries.map((persona) => personaCard(persona, { mode, selectedKey: selected, contexts, shortcut: true, adminUrl: root.dataset.personaAdminUrl, returnUrl: root.dataset.personaReturnUrl })).join('')}</ul>`;
       section.hidden = !entries.length;
     }
     collectRows();
@@ -80,10 +115,7 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
     if (!filteredShown) for (const node of groupNodes) openGroups.set(node, node.open);
     filteredShown = active();
   };
-  const update = (started = performance.now()) => {
-    rememberGroups();
-    const matches = filterPersonaIndex(index, state),
-      keys = new Set(matches.map((entry) => entry.key));
+  const showGroups = (matches) => {
     const counts = new Map(),
       subcounts = new Map();
     for (const entry of matches) {
@@ -93,20 +125,37 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
         subcounts.set(key, (subcounts.get(key) ?? 0) + 1);
       }
     }
-    for (const node of rows) node.hidden = !keys.has(node.dataset.personaRow);
     for (const node of groupNodes) {
       const group = node.dataset.personaGroup,
         subgroup = node.dataset.personaSubgroup;
       const count = subgroup ? (subcounts.get(subgroup) ?? 0) : (counts.get(group) ?? 0);
       node.hidden = !count;
       node.querySelector(':scope > summary .persona-group-count').textContent = String(count);
-      if (active()) node.open = count > 0;
-      else node.open = openGroups.get(node) ?? false;
+      node.open = filteredShown ? count > 0 : (openGroups.get(node) ?? false);
     }
-    if (defaultSection) defaultSection.hidden = !defaultSection.querySelector('[data-persona-row]:not([hidden])');
+  };
+  const update = (started = performance.now()) => {
+    rememberGroups();
+    const matches = filterPersonaIndex(index, state),
+      keys = new Set(matches.map((entry) => entry.key));
+    for (const node of rows) {
+      const hidden = !keys.has(node.dataset.personaRow);
+      if (node.hidden !== hidden) node.hidden = hidden;
+    }
+    showGroups(matches);
+    if (defaultSection)
+      defaultSection.hidden =
+        !keys.has(defaultKey) || preferences.pinned.includes(defaultKey) || preferences.recent.includes(defaultKey);
     for (const section of root.querySelectorAll('[data-persona-shortcuts]'))
       section.hidden = !section.querySelector('[data-persona-row]:not([hidden])');
-    root.querySelector('[data-persona-result-count]').textContent = `${matches.length} of ${report.total}`;
+    const result = root.querySelector('[data-persona-result-count]');
+    const count = `${matches.length} of ${report.total} personas`;
+    if (result.textContent !== count) result.textContent = count;
+    const linkFilters = [
+      state.withoutRoles ? 'No web roles' : '',
+      ...(state.subgroups ?? []).map((id) => `Subgroup: ${id}`),
+    ].filter(Boolean);
+    root.querySelector('[data-persona-selection]').textContent = linkFilters.join(' · ');
     root.querySelector('[data-persona-empty]').hidden = matches.length > 0;
     root.dataset.personaMatchedCount = String(matches.length);
     root.dataset.personaFilterMs = String(Math.round((performance.now() - started) * 100) / 100);
@@ -175,7 +224,7 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
             .join('') || '<p>No values available.</p>';
         target.querySelector('[data-persona-options]').innerHTML = `${searchInput}${optionItems}`;
         target.dataset.personaLoaded = 'true';
-      } else if (groupNodes.includes(target) && !active()) openGroups.set(target, target.open);
+      } else if (groupSet.has(target) && !active()) openGroups.set(target, target.open);
     },
     true,
   );
@@ -197,16 +246,24 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
     const name = event.target.dataset.personaFilter;
     if (name)
       state[name] = [...root.querySelectorAll(`[data-persona-filter="${name}"]:checked`)].map((input) => input.value);
-    else if (event.target.matches('[data-persona-roles-only]')) state.hideNoRoles = event.target.checked;
-    else return;
+    else if (event.target.matches('[data-persona-roles-only]')) {
+      state.hideNoRoles = event.target.checked;
+      if (state.hideNoRoles) state.withoutRoles = false;
+    } else return;
     schedule();
   });
   const clearSelection = () => {
     state = { q: '', roles: [], accounts: [], groups: [], tags: [], hideNoRoles: false };
     syncControls();
+    for (const input of root.querySelectorAll('[data-persona-facet-search]')) {
+      input.value = '';
+      for (const label of input.parentElement.querySelectorAll('label')) label.hidden = false;
+    }
     schedule();
   };
-  const togglePin = (key) => {
+  const togglePin = (button) => {
+    const key = button.dataset.personaPin;
+    const hadFocus = document.activeElement === button;
     const pinned = new Set(preferences.pinned ?? []);
     if (pinned.has(key)) pinned.delete(key);
     else pinned.add(key);
@@ -214,13 +271,21 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
     write(storageKey(report), preferences);
     shortcuts();
     update();
+    if (hadFocus && !button.isConnected) {
+      const selector = `[data-persona-pin="${CSS.escape(key)}"]`;
+      const visible = (candidate) =>
+        candidate && !candidate.closest('details:not([open]), [hidden]') && candidate.getClientRects().length > 0;
+      const groupPin = root.querySelector(`.persona-groups ${selector}`);
+      const replacement = visible(groupPin) ? groupPin : [...root.querySelectorAll(selector)].find(visible);
+      (replacement ?? query).focus();
+    }
   };
   const showDetails = (key) => {
     const persona = byKey.get(key),
       dialog = document.createElement('dialog');
     dialog.className = 'persona-dialog';
-    dialog.setAttribute('aria-label', `Persona details: ${persona.label ?? persona.name}`);
-    dialog.innerHTML = `<button type="button" class="persona-button persona-dialog-close">Close</button>${personaDetailsView(persona, contexts.get(persona.context))}`;
+    dialog.setAttribute('aria-labelledby', 'persona-detail-title');
+    dialog.innerHTML = personaDetailsView(persona, contexts.get(persona.context));
     dialog.querySelector('button').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     document.body.append(dialog);
@@ -234,7 +299,6 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
       const action = node.querySelector('[data-persona-choose]');
       if (action) {
         action.setAttribute('aria-pressed', String(chosen));
-        action.textContent = chosen ? 'Selected' : 'Choose';
         action.classList.toggle('persona-primary', chosen);
       }
     }
@@ -248,7 +312,7 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
     if (!button || !root.contains(button)) return;
     if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-persona-clear'))
       return clearSelection();
-    if (button.dataset.personaPin) return togglePin(button.dataset.personaPin);
+    if (button.dataset.personaPin) return togglePin(button);
     if (button.dataset.personaDetails) return showDetails(button.dataset.personaDetails);
     if (button.dataset.personaChoose) choosePersona(button.dataset.personaChoose);
   });
@@ -294,17 +358,8 @@ async function enhanceSignIn() {
         filters: personaFilters(location.search),
         onFilterChange: (state) => {
           const url = new URL(location.href);
-          for (const name of ['q', 'role', 'account', 'group', 'tag', 'rolesOnly']) url.searchParams.delete(name);
-          if (state.q) url.searchParams.set('q', state.q);
-          for (const [field, name] of [
-            ['roles', 'role'],
-            ['accounts', 'account'],
-            ['groups', 'group'],
-            ['tags', 'tag'],
-          ])
-            for (const value of state[field] ?? []) url.searchParams.append(name, value);
-          if (state.hideNoRoles) url.searchParams.set('rolesOnly', '1');
-          history.replaceState(null, '', url);
+          setPersonaFilterParams(url.searchParams, state);
+          history.replaceState(history.state, '', url);
         },
       });
   } catch {

@@ -55,6 +55,10 @@ for (const host of ['power-pages', 'standalone']) {
     const head = await fetch(`${sim.url}/_sim/api/dataverse`, { method: 'HEAD' });
     assert.equal(head.status, 200);
     assert.equal((await head.arrayBuffer()).byteLength, 0);
+    const summary = await (await fetch(`${sim.url}/_sim/api/dataverse?summary=1`)).json();
+    assert.equal(summary.managedIdentity.header, null, 'the workspace summary does not carry the header');
+    assert.deepEqual(summary.requestCounts, { retained: 0, failed: 0 });
+    assert.equal(Object.hasOwn(summary, 'requests'), false, 'the workspace uses counts without downloading the ring');
     const first = await status(sim);
     assert.equal(typeof first.managedIdentity.header, 'string');
     assert.ok(first.managedIdentity.header.length > 0);

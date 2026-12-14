@@ -45,18 +45,13 @@ function countedRows(rows, counter) {
 function readStore(state) {
   const store = new DataStore({ state: { mappings: schema(), tables: state } });
   store.platformFields = () => ({});
-  const reads = new Map(),
-    views = new Map(),
-    tableRows = store.tableRows.bind(store);
-  store.tableRows = (logical) => {
-    if (!views.has(logical)) {
-      const rows = tableRows(logical),
-        counter = { reads: 0, length: rows.length };
-      reads.set(logical, counter);
-      views.set(logical, countedRows(rows, counter));
-    }
-    return views.get(logical);
-  };
+  // Count both tableRows() and direct state access, even if a regression bypasses the index entirely.
+  const reads = new Map();
+  for (const [logical, rows] of Object.entries(store.state.tables)) {
+    const counter = { reads: 0, length: rows.length };
+    reads.set(logical, counter);
+    store.state.tables[logical] = countedRows(rows, counter);
+  }
   return { store, reads };
 }
 
@@ -153,7 +148,10 @@ test('converting a page reads each table a bounded number of times, whatever the
     const { store, reads } = readStore({ x_owner: owners, x_item: items });
     // The last rows of the table: a scan per row would read most of the table for each of them.
     const page = items.slice(-pageSize);
-    const entities = page.map((row) => recordToSdkReadEntity(store, 'x_item', row, { allColumns: true }));
+    // The projection omits versionnumber so the conversion must consult both tables.
+    const entities = page.map(({ x_itemid, x_owner }) =>
+      recordToSdkReadEntity(store, 'x_item', { x_itemid, x_owner }, { allColumns: true }),
+    );
     assert.equal(entities.length, pageSize);
     entities.forEach((entity, position) => {
       const row = page[position],
@@ -161,7 +159,9 @@ test('converting a page reads each table a bounded number of times, whatever the
       assert.equal(entity.rowVersion, String(row.versionnumber));
       assert.equal(entity.attributes.x_owner.name, owner.x_ownername);
     });
-    for (const [logical, { reads: count, length }] of reads)
+    for (const [logical, { reads: count, length }] of reads) {
+      assert.ok(count > 0, `no reads observed for ${logical}`);
       assert.ok(count <= length + 4 * pageSize, `${pageSize} rows read ${logical} ${count} times (table of ${length})`);
+    }
   }
 });

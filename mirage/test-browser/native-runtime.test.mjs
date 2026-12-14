@@ -1,3 +1,4 @@
+// @test-kind compatibility: authored scripts observe the portal grid, jQuery events and WebForms controls through local pages.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -38,8 +39,23 @@ test('native client runtime: WebForms validators, jQuery grid events, paging and
       'adx_entitylistid: 1c000000-0000-4000-8000-000000000001\nadx_name: Accounts\nadx_entityname: account\nadx_pagesize: 1\nadx_searchenabled: true',
     'Edit.basicform.yml':
       'adx_entityformid: 2c000000-0000-4000-8000-000000000001\nadx_name: Edit contact\nadx_entityname: contact\nadx_mode: 100000001',
-    'Edit.basicform.custom_javascript.js':
-      "$(document).ready(function(){window.validatorCount=Page_Validators.length;$(document).ajaxComplete(function(_e,xhr,settings){if(/entity-(grid|lookup-grid)-data\\.json/.test(settings.url))(window.gridResponses=window.gridResponses||[]).push(xhr.responseJSON.PageNumber+'/'+xhr.responseJSON.ItemCount);});$('.entity-grid.entitylist').on('loaded',function(){window.listLoads=(window.listLoads||0)+1;});$('#parentcustomerid_lookupmodal section.modal').on('show.bs.modal',function(){window.lookupShown=(window.lookupShown||0)+1;});});",
+    'Edit.basicform.custom_javascript.js': `$(document).ready(function () {
+        window.validatorCount = Page_Validators.length;
+        $('.entity-grid.entitylist table').attr('id', 'accountsTable');
+        $(document).on('click', '#accountsTable tbody tr', function () { window.clickedRow = this.dataset.name; });
+        $(document).ajaxSend(function (_event, _xhr, settings) {
+          if (settings.url.includes('/entity-grid-data.json/')) window.observedGridSend = true;
+        });
+        $(document).ajaxComplete(function (_event, xhr, settings) {
+          if (/entity-(grid|lookup-grid)-data\\.json/.test(settings.url))
+            (window.gridResponses = window.gridResponses || []).push(xhr.responseJSON.PageNumber + '/' + xhr.responseJSON.ItemCount);
+        });
+        $('.entity-grid.entitylist').on('loaded', function () { window.listLoads = (window.listLoads || 0) + 1; });
+        $('#parentcustomerid_lookupmodal section.modal').on('show.bs.modal', function () { window.lookupShown = (window.lookupShown || 0) + 1; });
+      });
+      $(window).on('load', function () {
+        (window.pageLoads = window.pageLoads || []).push({ ready: window.validatorCount === 1, state: document.readyState });
+      });`,
   };
   for (const [name, body] of Object.entries(files)) await fs.writeFile(path.join(dir, name), body);
   await fs.writeFile(path.join(dir, 'jquery.min.js'), jquery);
@@ -93,11 +109,15 @@ test('native client runtime: WebForms validators, jQuery grid events, paging and
     if (!request.url().startsWith(app.url) && !request.url().startsWith('data:')) external.push(request.url());
   });
   await page.goto(`${app.url}/?id=${CONTACT}`);
+  assert.deepEqual(await page.evaluate(() => window.pageLoads), [{ ready: true, state: 'complete' }]);
   // List: rows arrive through jQuery.ajax, raise "loaded" and page natively.
   await page.waitForFunction(() => window.listLoads >= 1);
+  assert.equal(await page.evaluate(() => window.observedGridSend), true);
   const list = page.locator('div.entitylist .entity-grid.entitylist');
   assert.equal(await list.locator('.view-grid tbody tr').count(), 1);
   assert.equal(await list.locator('.view-grid tbody tr td[data-attribute=name]').getAttribute('data-value'), 'Alpha');
+  await list.locator('#accountsTable tbody tr').click();
+  assert.equal(await page.evaluate(() => window.clickedRow), 'Alpha');
   assert.deepEqual(await page.evaluate(() => window.gridResponses), ['1/3']);
   await list.locator('.view-pagination ul.pagination a.entity-pager-next-link').click();
   await page.waitForFunction(() => window.listLoads >= 2);
@@ -164,6 +184,13 @@ test('native client runtime: WebForms validators, jQuery grid events, paging and
     throw error;
   }
   assert.equal(await page.evaluate(() => window.lookupShown), 1);
+  const hint = modal.locator('.view-grid > span[aria-label="Choose one record and click Select to continue"]');
+  assert.deepEqual(
+    await hint.evaluateAll((elements) =>
+      elements.map((element) => [element.tabIndex, element.nextElementSibling?.tagName]),
+    ),
+    [[0, 'TABLE']],
+  );
   assert.equal(await modal.locator('.modal-footer button.primary').isDisabled(), true);
   await modal.locator('tr[data-name="Beta"]').click();
   assert.equal(await modal.locator('tr[data-name="Beta"]').getAttribute('aria-checked'), 'true');

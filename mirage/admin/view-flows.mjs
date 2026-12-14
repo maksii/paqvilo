@@ -6,28 +6,28 @@ import { HELP } from './help-content.mjs';
 import { viewCommon } from './view-common.mjs';
 
 const ID = 'flows';
-const { e, list, failure, failed, json, fieldHelp, heading, panel, pending, deepLink } = viewCommon({
+const { e, list, failure, failed, fieldHelp, heading, panel, pending, deepLink, reveal, renderCurrent } = viewCommon({
   id: ID,
   label: 'Flows & jobs',
   kit,
   help: HELP,
 });
 const STATUSES = ['Running', 'Waiting', 'Succeeded', 'Failed', 'Cancelled', 'TimedOut'];
-/** The flow's name: the run's own, else the cloud flow of the same process in the operations, else its process id. */
-const flowName = (ctx, run) => {
-  const id = String(run?.processId ?? '')
+const WAIT_FORM = 'flow-wait-form';
+const normalizeProcessId = (id) =>
+  String(id ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
+/** The flow's name: the run's own, else the cloud flow of the same process in the operations, else its process id. */
+function flowNameFor(ctx) {
   const operations = ctx.state?.()?.config?.operations;
-  const operation = (Array.isArray(operations) ? operations : []).find(
-    (item) =>
-      item.kind === 'cloud-flow' &&
-      String(item.processId ?? item.id ?? '')
-        .replace(/[{}]/g, '')
-        .toLowerCase() === id,
+  const names = new Map(
+    (Array.isArray(operations) ? operations : [])
+      .filter((item) => item.kind === 'cloud-flow')
+      .map((item) => [normalizeProcessId(item.processId ?? item.id), item.name]),
   );
-  return run?.name ?? run?.flowName ?? operation?.name ?? run?.processId ?? 'Flow';
-};
+  return (run) => run.name ?? run.flowName ?? names.get(normalizeProcessId(run.processId)) ?? run.processId ?? 'Flow';
+}
 /** The run's flow-run step in Activity (#activity/<traceId>/<spanId>), or '' while the trace store has none. */
 const activityHref = (run) =>
   run?.traceId ? `#activity/${[run.traceId, run.traceSpanId].filter(Boolean).map(encodeURIComponent).join('/')}` : '';
@@ -57,15 +57,18 @@ const result = (status) => {
   return `${kit.badge(value, RESULT_TONES[value] ?? 'neutral')}${detail}`;
 };
 
-function runDetail(ctx, d) {
+const runFooter = '<p><button type="button" class="ui-button ui-small" data-flow-run-close>Close run</button></p>';
+function runDetail(ctx, d, flowName) {
   if (!d.runId) return '';
   const run = d.run ?? {};
   if (!run.error && run.id !== d.runId) return `<p role="status" class="ui-help">Loading run ${e(d.runId)}…</p>`;
-  if (run.error) return kit.notice(`Flow run ${d.runId} could not be read: ${failed(run)}`, 'bad');
+  if (run.error) {
+    const notice = kit.notice(`Flow run could not be read: ${failed(run)}`, 'bad');
+    return `<h3 id="flow-run-detail">Run ${e(d.runId)}</h3>${runFooter}${notice}`;
+  }
   const journal = Object.entries(run.journal ?? {}).map(([action, entry]) => ({ action, ...entry }));
+  const selected = journal.find((item) => item.action === d.action && !item.secure);
   const facts = kit.kv([
-    ['Flow', e(flowName(ctx, run))],
-    ['Run', `<code>${e(run.id)}</code>`],
     ['Process', `<code>${e(run.processId ?? '—')}</code>`],
     ['Result', result(run.status)],
     ['Started', kit.time(run.starttime)],
@@ -73,7 +76,7 @@ function runDetail(ctx, d) {
     ['Trigger', e(run.triggertype ?? '—')],
     ['Correlation id', `<code>${e(run.correlationId ?? '—')}</code>`],
     ['Wait', e(run.wait ? `${run.wait.kind} ${run.wait.id}` : 'none')],
-    ['Not resumable', e(run.notResumable ?? 'no')],
+    ...(run.notResumable ? [['Cannot resume', e(run.notResumable)]] : []),
     ...(run.errorCode || run.errorMessage
       ? [
           ['Error code', `<code>${e(run.errorCode ?? '—')}</code>`],
@@ -93,8 +96,11 @@ function runDetail(ctx, d) {
           { label: 'Attempts', render: (item) => e(item.attempts?.length ?? 1) },
           {
             label: 'Outputs',
-            render: (item) =>
-              item.secure ? kit.badge('secure: not journalled', 'neutral') : `<code>${json(item.outputs)}</code>`,
+            render: (item) => {
+              if (item.secure) return kit.badge('Secure outputs hidden', 'neutral');
+              if (item.outputs == null) return '—';
+              return `<button type="button" class="ui-button ui-small" data-flow-action="${e(item.action)}" aria-label="Outputs of ${e(item.action)}">View outputs</button>`;
+            },
           },
         ],
         'No action is journalled yet.',
@@ -104,7 +110,7 @@ function runDetail(ctx, d) {
     ? `<p>${activityLink(run)} <span class="ui-help">Every step of this run, with its log lines and findings.</span></p>`
     : '';
   return (
-    `<h3>Run of ${e(flowName(ctx, run))} <code>${e(run.id ?? d.runId)}</code></h3>${facts}${trace}` +
+    `<h3 id="flow-run-detail">Run of ${e(flowName(run))} <code>${e(run.id ?? d.runId)}</code></h3>${runFooter}${facts}${trace}` +
     kit.section({
       key: `${ID}:journal`,
       title: 'Action journal',
@@ -112,7 +118,9 @@ function runDetail(ctx, d) {
       open: Boolean(ctx.open?.(`${ID}:journal`)),
       body: table,
     }) +
-    '<p><button type="button" class="ui-button ui-small" data-flow-run-close>Close run</button></p>'
+    (selected
+      ? `<h4 id="flow-action-detail">Outputs of ${e(selected.action)}</h4><p><button type="button" class="ui-button ui-small" data-flow-action-close>Close outputs</button></p><pre class="ui-example" tabindex="0" aria-label="Action outputs">${e(JSON.stringify(selected.outputs, null, 2))}</pre>`
+      : '')
   );
 }
 
@@ -154,10 +162,14 @@ function chrome(ctx, d) {
   );
 }
 function runsPanel(ctx, d) {
+  const flowName = flowNameFor(ctx);
+  const detail = runDetail(ctx, d, flowName);
   if (!Array.isArray(d.runs))
-    return kit.notice(
-      d.runs?.error ? `Flow runs could not be read: ${failed(d.runs)}` : 'This host did not report flow runs.',
-      'warn',
+    return (
+      kit.notice(
+        d.runs?.error ? `Flow runs could not be read: ${failed(d.runs)}` : 'This host did not report flow runs.',
+        'warn',
+      ) + detail
     );
   return (
     list(
@@ -168,9 +180,9 @@ function runsPanel(ctx, d) {
         {
           label: 'Flow',
           sortKey: 'flow',
-          sortValue: (item) => flowName(ctx, item),
+          sortValue: flowName,
           render: (item) =>
-            `<strong>${e(flowName(ctx, item))}</strong><div class="ui-help"><code>${e(item.id)}</code></div>`,
+            `<strong>${e(flowName(item))}</strong><div class="ui-help"><code>${e(item.id)}</code></div>`,
         },
         { label: 'Result', sortKey: 'status', render: (item) => result(item.status) },
         {
@@ -192,7 +204,7 @@ function runsPanel(ctx, d) {
       'Flow runs',
       // The page's Filters drawer filters the runs (result, flow, time) and its toolbar row holds the search box.
       { filters: null, bar: false },
-    ) + runDetail(ctx, d)
+    ) + detail
   );
 }
 
@@ -220,7 +232,7 @@ function responderField(ctx, awaiting) {
   const choices = awaiting
     .map((name) => `<option value="${e(name)}"${awaiting.length === 1 ? ' selected' : ''}>${e(name)}</option>`)
     .join('');
-  return `<div><label for="flow-responder">Responder</label><select id="flow-responder" name="responder" aria-describedby="flow-responder-help">${placeholder}${choices}</select>${fieldHelp(ctx, 'flow-responder', 'flows.waits', 'responder')}</div>`;
+  return `<div><label for="flow-responder">Responder</label><select id="flow-responder" name="responder" required aria-describedby="flow-responder-help">${placeholder}${choices}</select>${fieldHelp(ctx, 'flow-responder', 'flows.waits', 'responder')}</div>`;
 }
 // One button per response option of the approval; the first option is the primary one.
 const responseButtons = (options) =>
@@ -252,14 +264,15 @@ function answerForm(ctx, d) {
   const wait = Array.isArray(d.waits) ? d.waits.find((item) => item.id === d.answer) : null;
   if (!wait) return '';
   const approval = wait.kind === 'approval';
-  const outputsHelp = `The outputs the ${wait.kind} wait returns to the run, as a JSON object.`;
+  const title = wait.approval?.title || `Answer ${wait.kind}`;
   const body = approval
     ? approvalBody(ctx, wait)
-    : `<div><label for="flow-outputs">Outputs JSON</label><textarea id="flow-outputs" name="outputs" rows="4" aria-describedby="flow-outputs-help">{}</textarea>${kit.fieldHelp('flow-outputs', outputsHelp)}</div>` +
+    : '<div><label for="flow-outputs">Outputs (JSON)</label><textarea id="flow-outputs" name="outputs" rows="4" spellcheck="false" aria-describedby="flow-outputs-help">{}</textarea>' +
+      '<p class="ui-help" id="flow-outputs-help">Enter a JSON object to return to the run. Use <code>{}</code> to resume without outputs.</p></div>' +
       '<p><button type="submit" class="ui-button ui-primary ui-small">Resume run</button></p>';
   return (
-    `<form id="flow-wait-form" class="ui-form" data-flow-wait-form="${e(wait.id)}"><h3>Answer ${e(wait.kind)} <code>${e(wait.id)}</code></h3>` +
-    `<p class="ui-help">Answering resumes run ${e(wait.runId)} by replaying its journal. This changes local state.</p>${body}` +
+    `<form id="${WAIT_FORM}" class="ui-form" data-flow-wait-form="${e(wait.id)}"><h3 id="flow-wait-detail">${e(title)} <code>${e(wait.id)}</code></h3>` +
+    `<p class="ui-help">${approval ? 'Respond as an assignee. The run resumes after the required response is recorded.' : 'Resume the run from this wait.'} Run: <a href="#flows?run=${encodeURIComponent(wait.runId)}">${e(wait.runId)}</a>.</p>${body}` +
     '<p><button type="button" class="ui-button ui-small" data-flow-answer-cancel>Cancel</button></p></form>'
   );
 }
@@ -282,6 +295,7 @@ function waitsPanel(ctx, d) {
     return `${filter}${kit.notice(message, 'warn')}`;
   }
   return (
+    '<div id="flow-waits-tools" data-operation-scope="flow-waits-tools">' +
     filter +
     list(
       ctx,
@@ -290,7 +304,10 @@ function waitsPanel(ctx, d) {
       [
         { label: 'Wait', render: (item) => `<code>${e(item.id)}</code>` },
         { label: 'Kind', render: (item) => e(item.kind) },
-        { label: 'Run', render: (item) => `<code>${e(item.runId)}</code>` },
+        {
+          label: 'Run',
+          render: (item) => `<a href="#flows?run=${encodeURIComponent(item.runId)}"><code>${e(item.runId)}</code></a>`,
+        },
         { label: 'Until / timeout', render: (item) => kit.time(item.until ?? item.timeoutAt) },
         {
           label: 'Assigned to',
@@ -306,10 +323,11 @@ function waitsPanel(ctx, d) {
             `<button type="button" class="ui-button ui-small" data-flow-answer="${e(item.id)}" aria-label="Answer wait ${e(item.id)}">Answer</button>`,
         },
       ],
-      'No run is waiting.',
+      d.waitState ? 'No waits match this filter.' : 'No run is waiting.',
       'Flow waits',
     ) +
-    answerForm(ctx, d)
+    answerForm(ctx, d) +
+    '</div>'
   );
 }
 
@@ -369,7 +387,7 @@ function webhooksPanel(ctx, d) {
       { label: 'Not contacted', value: counters.notContacted ?? 0, tone: counters.notContacted ? 'warn' : 'neutral' },
     ]) +
     kit.notice(
-      'Loopback only: an endpoint is posted only when its host is localhost, 127.0.0.0/8, ::1 or a name that resolves only to loopback. Any other host is never contacted; the step records WEBHOOK_NOT_CONTACTED and continues.',
+      'Only endpoints on this computer can receive webhook deliveries. Non-local endpoints are skipped. The totals show what happened when steps ran.',
       'info',
     ) +
     list(
@@ -380,11 +398,12 @@ function webhooksPanel(ctx, d) {
         { label: 'Endpoint', render: (item) => e(item.name ?? '—') },
         { label: 'Host', render: (item) => `<code>${e(item.host ?? '—')}</code>` },
         {
-          label: 'Delivery',
-          render: (item) => (item.loopback ? kit.badge('loopback: posted', 'ok') : kit.badge('not contacted', 'warn')),
+          label: 'Delivery policy',
+          render: (item) =>
+            item.loopback ? kit.badge('Local delivery allowed', 'ok') : kit.badge('Skipped: non-local', 'warn'),
         },
       ],
-      'No webhook (contract 8) service endpoint is registered.',
+      'No webhook endpoints are registered.',
       'Webhook endpoints',
     )
   );
@@ -392,6 +411,15 @@ function webhooksPanel(ctx, d) {
 
 function flowWaitOutcome(result) {
   return result.outcome ? ` (${result.outcome})` : '';
+}
+
+function invalidWaitOutputs(ctx, form, message) {
+  const outputs = form.elements?.namedItem('outputs');
+  if (outputs) {
+    outputs.setCustomValidity(message);
+    outputs.reportValidity();
+  } else ctx.notify(message, true);
+  return true;
 }
 
 function submitFlowWait(ctx, event, d, form) {
@@ -411,13 +439,10 @@ function submitFlowWait(ctx, event, d, form) {
     try {
       body = { outputs: JSON.parse(String(fields.get('outputs') || '{}')) }; // NOSONAR: stringification is intentional here
     } catch {
-      ctx.notify('Outputs must be valid JSON.', true);
-      return true;
+      return invalidWaitOutputs(ctx, form, 'Enter valid JSON, such as {}.');
     }
-    if (!body.outputs || typeof body.outputs !== 'object' || Array.isArray(body.outputs)) {
-      ctx.notify('Outputs must be a JSON object.', true);
-      return true;
-    }
+    if (!body.outputs || typeof body.outputs !== 'object' || Array.isArray(body.outputs))
+      return invalidWaitOutputs(ctx, form, 'Enter a JSON object, such as {}.');
   }
   return pending(ctx, button, async () => {
     const result = await ctx.request(`/flow-waits/${encodeURIComponent(id)}`, {
@@ -425,42 +450,100 @@ function submitFlowWait(ctx, event, d, form) {
       body: JSON.stringify(body),
     });
     d.answer = null;
+    ctx.forgetDraft?.(WAIT_FORM);
+    reveal(ctx, '[data-ui-section="flows:waits"] > summary');
     if (result.scheduled === false) ctx.notify(`Run ${result.runId} keeps waiting: the approval is still pending.`);
     else ctx.notify(`Run ${result.runId} is scheduled to resume${flowWaitOutcome(result)}.`);
-    await ctx.refresh();
+    await (ctx.reloadView ?? ctx.refresh)();
   });
 }
 
+function fetchRun(ctx, d, id) {
+  return ctx
+    .request(`/flow-runs/${encodeURIComponent(id)}`)
+    .catch(failure)
+    .then((run) => {
+      if (d.runId === id) d.run = run;
+    });
+}
+
+function selectWait(ctx, d, id) {
+  if (d.answer !== id) ctx.forgetDraft?.(WAIT_FORM);
+  d.answer = id;
+}
+
+function replaceRunAddress(d, document, id) {
+  const window = document?.defaultView;
+  if (!window) return;
+  const url = new URL(window.location.href);
+  const [view, search] = url.hash.slice(1).split('?');
+  if (view !== ID) return;
+  const params = new URLSearchParams(search);
+  if (id) params.set('run', id);
+  else params.delete('run');
+  url.hash = params.size ? `${ID}?${params}` : ID;
+  window.history.replaceState(window.history.state, '', url);
+  d.linkedRun = id;
+}
+
+function handleFlowDetails(ctx, d, target) {
+  const action = target('[data-flow-action]');
+  if (action) {
+    d.action = action.dataset.flowAction;
+    reveal(ctx, '#flow-action-detail');
+  } else if (target('[data-flow-action-close]')) {
+    reveal(ctx, `[data-flow-action="${CSS.escape(d.action ?? '')}"]`);
+    d.action = null;
+  } else return false;
+  renderCurrent(ctx);
+  return true;
+}
+
 function handleFlowClick(ctx, d, target) {
+  if (handleFlowDetails(ctx, d, target)) return true;
   const unfilter = target('[data-flow-unfilter]');
   if (unfilter) {
     const name = unfilter.dataset.flowUnfilter;
     d.filter = name === '*' ? {} : { ...d.filter, [name]: '' };
     ctx.forgetDraft?.('flow-runs-form');
-    ctx.refresh();
+    ctx.pager('flow-runs').page = 1;
+    void ctx.reloadView();
     return true;
   }
   const run = target('[data-flow-run]'),
     answer = target('[data-flow-answer]');
   if (run) {
-    d.runId = run.dataset.flowRun;
-    ctx.refresh();
-    return true;
+    const id = run.dataset.flowRun;
+    d.action = null;
+    d.runId = id;
+    replaceRunAddress(d, run.ownerDocument, id);
+    return pending(ctx, run, async () => {
+      await fetchRun(ctx, d, id);
+      if (d.runId === id) reveal(ctx, '#flow-run-detail');
+      renderCurrent(ctx);
+    });
   }
-  if (target('[data-flow-run-close]')) {
+  const closeRun = target('[data-flow-run-close]');
+  if (closeRun) {
+    const button = `[data-flow-run="${CSS.escape(d.runId ?? '')}"]`;
+    reveal(ctx, closeRun.ownerDocument.querySelector(button) ? button : '[data-ui-section="flows:runs"]');
     d.runId = null;
     d.run = null;
-    ctx.refresh();
+    d.action = null;
+    replaceRunAddress(d, closeRun.ownerDocument, null);
+    renderCurrent(ctx);
     return true;
   }
   if (answer) {
-    d.answer = answer.dataset.flowAnswer;
-    ctx.refresh();
+    selectWait(ctx, d, answer.dataset.flowAnswer);
+    reveal(ctx, '#flow-wait-detail');
+    renderCurrent(ctx);
     return true;
   }
   if (target('[data-flow-answer-cancel]')) {
-    d.answer = null;
-    ctx.refresh();
+    reveal(ctx, `[data-flow-answer="${CSS.escape(d.answer ?? '')}"]`);
+    selectWait(ctx, d, null);
+    renderCurrent(ctx);
     return true;
   }
   return false;
@@ -476,17 +559,26 @@ export const view = {
   async load(ctx) {
     const d = (ctx.data[ID] ??= {});
     const linked = deepLink('run');
-    if (linked && linked !== d.linkedRun) d.linkedRun = d.runId = linked;
+    const linkedChanged = linked !== (d.linkedRun ?? null);
+    if (linkedChanged) {
+      d.linkedRun = d.runId = linked;
+      d.run = d.action = null;
+    }
     const runQuery = new URLSearchParams(Object.entries(d.filter ?? {}).filter(([, item]) => item));
     const runSuffix = runQuery.size ? `?${runQuery}` : '';
     const waitSuffix = d.waitState ? `?state=${encodeURIComponent(d.waitState)}` : '';
-    const [runs, waits, dashboard, run] = await Promise.all([
+    const [runs, waits, dashboard] = await Promise.all([
       ctx.request(`/flow-runs${runSuffix}`).catch(failure),
       ctx.request(`/flow-waits${waitSuffix}`).catch(failure),
       ctx.request('/dashboard').catch(failure),
-      d.runId ? ctx.request(`/flow-runs/${encodeURIComponent(d.runId)}`).catch(failure) : null,
+      d.runId ? fetchRun(ctx, d, d.runId) : null,
     ]);
-    Object.assign(d, { runs, waits, dashboard, run });
+    Object.assign(d, { runs, waits, dashboard });
+    if (Array.isArray(waits) && d.answer && !waits.some((item) => item.id === d.answer)) {
+      if (!ctx.view || ctx.view() === ID) ctx.forgetDraft?.(WAIT_FORM);
+      d.answer = null;
+    }
+    if (linkedChanged && linked === d.runId && linked) reveal(ctx, '#flow-run-detail');
   },
 
   render(ctx) {
@@ -512,15 +604,15 @@ export const view = {
         ctx,
         'background',
         'Background work',
-        `${d.dashboard?.activity?.jobs?.pending ?? 0} pending jobs`,
-        backgroundPanel(ctx, d),
+        dashboardNote ? 'unavailable' : `${d.dashboard?.activity?.jobs?.pending ?? 0} pending jobs`,
+        dashboardNote || backgroundPanel(ctx, d),
       ) +
       panel(
         ctx,
         'webhooks',
         'Webhooks',
-        `${d.dashboard?.activity?.webhooks?.delivered ?? 0} delivered`,
-        webhooksPanel(ctx, d),
+        dashboardNote ? 'unavailable' : `${d.dashboard?.activity?.webhooks?.delivered ?? 0} delivered`,
+        dashboardNote || webhooksPanel(ctx, d),
       )
     );
   },
@@ -528,9 +620,12 @@ export const view = {
   handle(ctx, event) {
     const d = (ctx.data[ID] ??= {});
     const target = (selector) => event.target?.closest?.(selector);
+    if (event.type === 'input' && target('#flow-outputs')) event.target.setCustomValidity('');
     if (event.type === 'change' && target('[data-flow-wait-state]')) {
       d.waitState = target('[data-flow-wait-state]').value;
-      ctx.refresh();
+      selectWait(ctx, d, null);
+      ctx.pager('flow-waits').page = 1;
+      void ctx.reloadView();
       return true;
     }
     if (event.type === 'submit' && target('[data-flow-runs-form]')) {
@@ -538,7 +633,8 @@ export const view = {
       d.filter = Object.fromEntries(
         [...new FormData(target('[data-flow-runs-form]'))].map(([name, item]) => [name, String(item).trim()]), // NOSONAR: stringification is intentional here
       );
-      ctx.refresh();
+      ctx.pager('flow-runs').page = 1;
+      void ctx.reloadView();
       return true;
     }
     const form = event.type === 'submit' ? target('[data-flow-wait-form]') : null;

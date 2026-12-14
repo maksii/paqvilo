@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import YAML from 'yaml';
 import { catalogueNotFound, loadCatalogue, loadConfig, loadDevTargets, mirageOnlySite } from '../config.mjs';
+import { sourceSelectionText } from '../source-reports.mjs';
+import { catalogueStateFile, sourceBinding } from '../../mirage/lib/source-state.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
@@ -876,7 +878,7 @@ function answeredRuntime(data, fallbackSite) {
     links: status.links ?? null,
     simulation: status.simulation ?? null,
     // The runtime's instance (mirage/lib/runtime-identity.mjs): its id, name and container; null from older runtimes.
-    instance: status.instance ?? null,
+    instance: data?.instance ?? status.instance ?? null,
   };
 }
 
@@ -1289,7 +1291,7 @@ function isSelectedOwnedTarget(entry, pids, folders) {
 /** Sessions with ownership, project and portal information merged from both record kinds. */
 export async function mirageStatus(
   paths = DEFAULT_PATHS,
-  { identityOf = recordedIdentity, alive = isAlive, signal, probeTimeout, hostName = lockHost() } = {},
+  { identityOf = recordedIdentity, alive = isAlive, signal, probeTimeout, hostName = lockHost(), catalogueFile } = {},
 ) {
   // Another host's records name processes this one cannot see: they are its status to list.
   const recorded = await ownedSessions(paths);
@@ -1310,11 +1312,19 @@ export async function mirageStatus(
     return reads.get(key);
   };
   const sessions = [];
+  const outsideCatalogue = (owner) => {
+    const file = owner?.identity?.scope?.configFile;
+    if (!catalogueFile) return false;
+    if (owner?.project && owner.identity?.scope === null) return true;
+    return file && !samePath(file, catalogueFile);
+  };
   for (const session of found) {
     const owner = owned.find((item) => item.pid === session.pid && item.discovery === session.discovery);
+    if (outsideCatalogue(owner)) continue;
     const isOwned = Boolean(owner && session.processAlive && owner.processIdentity && (await ours(owner)));
     sessions.push({
       ...session,
+      ...recordedSources(isOwned ? owner.identity : undefined, catalogueFile),
       // A runtime this toolkit recorded as ready, whose process still has the recorded identity, stays ready when a
       // probe got no answer in time: a busy runtime answers late. Only an answer (or the process ending, which
       // removes the session) changes what is known about it.
@@ -1327,6 +1337,7 @@ export async function mirageStatus(
   }
   for (const entry of owned) {
     if (
+      outsideCatalogue(entry) ||
       found.some((session) => session.pid === entry.pid) ||
       !alive(entry.pid) ||
       !entry.processIdentity ||
@@ -1339,6 +1350,7 @@ export async function mirageStatus(
       adminUrl: entry.adminUrl ?? (entry.url ? adminUrlOf(entry.url) : null),
       appsUrl: entry.appsUrl,
       sourceDir: entry.sourceDir ?? null,
+      ...recordedSources(entry.identity, catalogueFile),
       stateFile: entry.stateFile ?? null,
       project: entry.project ?? null,
       portal: entry.portal ?? null,
@@ -1352,6 +1364,19 @@ export async function mirageStatus(
     });
   }
   return sessions.sort((a, b) => a.pid - b.pid);
+}
+
+function recordedSources(identity, catalogueFile) {
+  const scope = catalogueFile ? { catalogueScope: identity?.scope } : {};
+  if (!identity?.sourceSelection)
+    return identity?.env ? { ...scope, site: identity.scope?.catalogueSite, env: identity.env } : scope;
+  return {
+    ...scope,
+    site: identity.scope?.catalogueSite,
+    env: identity.env,
+    sourceSelection: identity.sourceSelection,
+    solutionRoots: identity.solutionRoots,
+  };
 }
 
 // ---- configuration
@@ -1374,13 +1399,16 @@ export async function mirageCommandConfiguration(
   if (action === 'stop' && values.config && !isFile(values.config)) return null;
   if (values.project && action !== 'stop' && !isFile(values.project))
     throw new Error(`--project file not found: ${path.resolve(values.project)}. Pass an existing file.`);
+  if (values.pick && !values.project) await pick?.(values);
   const standalone = await standaloneConfiguration(values, action);
   if (standalone) return standalone;
   const bare = await bareFolderConfiguration(values, action);
   if (bare) return bare;
-  if (values.pick) await pick?.(values);
   // stop selects the runtimes recorded for the selection, so the selected sources need not exist (as for status).
-  const cfg = await loadConfig(values, env, { checkSource: checkSource && !values.project && action !== 'stop' });
+  const cfg = await loadConfig(values, env, {
+    checkSource: checkSource && !values.project && action !== 'stop',
+    resolveSources: action !== 'stop',
+  });
   // A source given in a folder without a catalogue runs the sample site with this folder's state (loadCatalogue).
   if (values.project && !values.config) {
     cfg.configDir = path.dirname(path.resolve(values.project));
@@ -1403,7 +1431,7 @@ async function whoamiConfiguration(values, env) {
   if (!values.config && !values.site && !values.env && !isFile(path.resolve('paqvilo.config.yml'))) return null;
   const standalone = await standaloneConfiguration(values, 'whoami');
   try {
-    if (!standalone) return await loadConfig(values, env, { checkSource: false });
+    if (!standalone) return await loadConfig(values, env, { checkSource: false, resolveSources: false });
   } catch (error) {
     if (error.code !== 'mirage_only_site') throw error;
   }
@@ -1545,6 +1573,7 @@ async function bareFolderConfiguration(values, action) {
 
 /** A standalone runtime's own configuration when the selection names one, else null. */
 async function standaloneConfiguration(values, action) {
+  const options = { resolveSources: action !== 'stop' && action !== 'whoami' };
   let standaloneProject = null;
   if (values.project && !values.config && !values.site && (action !== 'stop' || isFile(values.project))) {
     const { loadProjectConfig } = await import('../../mirage/lib/project-config.mjs');
@@ -1553,12 +1582,21 @@ async function standaloneConfiguration(values, action) {
   }
   if (!values.project && (values.config || values.site)) {
     const catalogue = loadCatalogue(values),
-      name = values.site ?? catalogue.root.defaultSite;
+      name =
+        values.site ??
+        catalogue.settings.values.PAQVILO_SITE ??
+        catalogue.root.defaultSite ??
+        Object.keys(catalogue.sites)[0];
     if (catalogue.sites[name]?.mirage?.runtime?.kind && catalogue.sites[name].mirage.runtime.kind !== 'power-pages')
-      return (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name, values);
+      return (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(
+        catalogue,
+        name,
+        values,
+        options,
+      );
   }
   if (standaloneProject || (values.runtime && values.runtime !== 'power-pages'))
-    return (await import('../standalone-mirage.mjs')).standaloneMirageConfiguration(standaloneProject, values);
+    return (await import('../standalone-mirage.mjs')).standaloneMirageConfiguration(standaloneProject, values, options);
   return null;
 }
 
@@ -1677,8 +1715,16 @@ export function cliArgs(cfg, action, args, project = null) {
   return portalSourceCliArgs(cli, cfg, action, args, common);
 }
 
+function profileCliArguments(cfg, args) {
+  // Re-resolve an active profile in the runtime. Passing its paths as if they were
+  // --source or --solution-root would turn them into overrides and lose provenance.
+  const profile = args['source-profile'] ?? cfg.sourceSelection?.name;
+  return profile && !args.project ? ['--source-profile', profile] : [];
+}
+
 function commonCliArguments(cfg, action, args) {
   return [
+    ...profileCliArguments(cfg, args),
     ...(action === 'inspect'
       ? []
       : [
@@ -1702,10 +1748,8 @@ function portalSourceCliArgs(cli, cfg, action, args, common) {
     action,
     '--site',
     cfg.siteName,
-    '--env',
-    cfg.envName,
-    '--source',
-    cfg.sourceDir,
+    ...(cfg.customOrigin && action === 'inspect' ? [] : ['--env', cfg.envName]),
+    ...(cfg.sourceSelection?.portal ? [] : ['--source', cfg.sourceDir]),
     ...(origin && action !== 'inspect' ? ['--origin', origin] : []),
     ...common,
   ];
@@ -1713,9 +1757,10 @@ function portalSourceCliArgs(cli, cfg, action, args, common) {
   // catalogue: the same catalogue file and portal checkout the toolkit resolved.
   if (cfg.configFile || args.config) values.push('--config', cfg.configFile ?? path.resolve(args.config));
   if (args.repo) values.push('--repo', path.resolve(args.repo));
-  for (const root of args['solution-root'] ?? []) values.push('--solution-root', path.resolve(root));
-  // The Mirage layers --solution-root values in their dependency order unless told otherwise.
-  if (args['solution-root']?.length) values.push('--solution-order', solutionOrderOf(cfg));
+  if (!cfg.sourceSelection?.solutions && args['solution-root']?.length) {
+    for (const root of args['solution-root']) values.push('--solution-root', path.resolve(root));
+    values.push('--solution-order', solutionOrderOf(cfg));
+  }
   return { cli, values };
 }
 
@@ -1783,7 +1828,11 @@ function standaloneCatalogueCliArgs(cli, cfg, action, args, common) {
       ...(args.runtime ? [] : ['--runtime', cfg.runtime.kind]),
       ...common,
       ...(cfg.configFile ? ['--config', cfg.configFile, '--site', cfg.siteName] : []),
-      ...(args['solution-root'] ?? []).flatMap((root) => ['--solution-root', path.resolve(root)]),
+      ...(args.repo ? ['--repo', path.resolve(args.repo)] : []),
+      ...(cfg.sourceSelection && cfg.envName !== 'local' ? ['--env', cfg.envName] : []),
+      ...(cfg.sourceSelection?.solutions
+        ? []
+        : (args['solution-root'] ?? []).flatMap((root) => ['--solution-root', path.resolve(root)])),
     ],
   };
 }
@@ -1905,13 +1954,33 @@ async function selectedSessionPids(paths, cfg, kind, selectedProject = null, sel
   return candidates.filter(owns).map((entry) => entry.pid);
 }
 
+function matchesSourceProfile(selection, env, args) {
+  if (env && args.env && env !== args.env) return false;
+  const name = args['source-profile'];
+  return name === undefined || name === (selection?.name ?? 'default');
+}
+
+function matchesRecordedSource(entry, selection, sourceDir) {
+  if (!matchesSourceProfile(entry.identity?.sourceSelection, entry.identity?.env, selection)) return false;
+  // A profiled owner is recorded against a catalogue and site, even if the default
+  // changed or the worktree was removed. An explicit source still constrains stop.
+  if (
+    selection.repo &&
+    entry.identity?.sourceRoot &&
+    !samePath(entry.identity.sourceRoot, path.resolve(selection.repo))
+  )
+    return false;
+  const byProfile = entry.identity?.sourceSelection && entry.identity.scope?.version === 1 && !selection.source;
+  return byProfile || !sourceDir || samePath(entry.sourceDir, sourceDir);
+}
+
 function matchesSessionCandidate(entry, { kind, selection, sourceDir, selectedProject }) {
   if (
     (entry.identity?.runtime?.kind ?? (entry.sourceDir ? 'power-pages' : null)) !== kind ||
-    !sessionSelectors(entry, selection)
+    !sessionSelectors(entry, selection) ||
+    !matchesRecordedSource(entry, selection, sourceDir)
   )
     return false;
-  if (sourceDir && !samePath(entry.sourceDir, sourceDir)) return false;
   if (selectedProject) {
     if (!samePath(entry.project, selectedProject.configFile)) return false;
     if (selection.portal && entry.portal !== selection.portal) return false;
@@ -2041,8 +2110,8 @@ async function launchIdentity(cfg, args, projectInfo = null) {
       standalone ? 'organization' : portalId,
       path.join(miragePaths(cfg, args).discoveryRoot, 'projects'),
     );
-  else stateFile = path.join(miragePaths(cfg, args).discoveryRoot, cfg.siteName, 'state.json');
   const solutionRoots = (await launchSolutionRoots(sourceDir, args, projectInfo)).map((item) => resolved(item));
+  stateFile ??= catalogueStateFile(miragePaths(cfg, args).discoveryRoot, cfg, solutionRoots);
   // The registered settings (mirage/lib/config-keys.mjs) as the Mirage CLI resolves them, then the command-line choices.
   const { runtimeOptions, runtimeIdentity, startupPresetChoice } = await import('../../mirage/lib/config-keys.mjs');
   const options = runtimeOptions({
@@ -2058,6 +2127,10 @@ async function launchIdentity(cfg, args, projectInfo = null) {
   return {
     identity: {
       sourceDir: resolved(sourceDir),
+      ...(cfg.site?.sourceProfiles ? { env: cfg.envName, sourceRoot: cfg.sourceRoot } : {}),
+      ...(cfg.sourceSelection
+        ? { sourceSelection: cfg.sourceSelection, sourceBinding: sourceBinding(cfg, solutionRoots) }
+        : {}),
       project: resolved(projectInfo?.configFile),
       portal: portalId,
       runtime,
@@ -2123,6 +2196,7 @@ function identityMatches(left, right) {
     left &&
     right &&
     (left.sourceDir || right.sourceDir ? samePath(left.sourceDir, right.sourceDir) : true) &&
+    (left.sourceBinding ?? null) === (right.sourceBinding ?? null) &&
     samePath(left.stateFile, right.stateFile) &&
     (left.project ?? null) === (right.project ?? null) &&
     (left.portal ?? null) === (right.portal ?? null) &&
@@ -2302,6 +2376,14 @@ export async function start(
     }
   }
   if (existing) {
+    // A live owner cannot make a missing or incompatible explicit replacement valid.
+    if (cfg.mirageConfig?.selectedPluginRoot) {
+      const { validateSelectedPluginBuilds } = await import('../../mirage/lib/solution-metadata.mjs');
+      await validateSelectedPluginBuilds(solutionRoots, cfg.mirageConfig.pluginAssemblyBuilds, {
+        order: identity.solutionOrder,
+        root: cfg.mirageConfig.selectedPluginRoot,
+      });
+    }
     const { processIdentity, ...reused } = existing;
     const result = {
       ...reused,
@@ -2343,6 +2425,19 @@ export async function start(
     // The /_setup/ page this child mounts names the command and catalogue site that started it (lense/setup/server.mjs).
     const setupRuntime = JSON.stringify({
       command: startup.command,
+      ...(cfg.site?.sourceProfiles
+        ? {
+            env: cfg.envName,
+            sourceProfile: cfg.sourceSelection?.name,
+            sourceBinding: identity.sourceBinding,
+            implicitSite: !args.site,
+            customOrigin: Boolean(cfg.customOrigin),
+            sourceOrigin: cfg.customOrigin ? cfg.origin : undefined,
+            explicitRepo: args.repo && path.resolve(args.repo),
+            explicitSource: args.source && path.resolve(args.source),
+          }
+        : {}),
+      ...(args['source-profile'] ? { explicitSourceProfile: args['source-profile'] } : {}),
       ...(cfg.configFile ? { site: cfg.catalogueSite ?? cfg.siteName } : {}),
     });
     child = startup.spawnRuntime(process.execPath, [cli, ...values], {
@@ -3281,6 +3376,18 @@ export function portAvailable(port, host = '127.0.0.1') {
     }
   }
   const solutionRoots = readinessSolutionRootSummary(source, order, effective, derivedOrder, errors);
+  let pluginBuilds;
+  if (configured.selectedPluginRoot) {
+    try {
+      const { validateSelectedPluginBuilds } = await import('../../mirage/lib/solution-metadata.mjs');
+      pluginBuilds = await validateSelectedPluginBuilds(effective, configured.pluginAssemblyBuilds, {
+        order,
+        root: configured.selectedPluginRoot,
+      });
+    } catch (error) {
+      errors.push(error.message);
+    }
+  }
   if (!roots.length && source !== 'project')
     warnings.push(
       'No Solution roots are configured or discovered; forms, views and table metadata come from the portal export only.',
@@ -3336,7 +3443,7 @@ export function portAvailable(port, host = '127.0.0.1') {
             projectPortal.id,
             path.join(miragePaths(cfg).discoveryRoot, 'projects'),
           )
-        : path.join(miragePaths(cfg).discoveryRoot, cfg.siteName, 'state.json');
+        : catalogueStateFile(miragePaths(cfg).discoveryRoot, cfg, effective);
     const { readStateFile } = await import('../../mirage/lib/state-storage.mjs');
     platformStyles = platformStylesStatus(
       (await readStateFile(file, { sections: ['simulator'] })).simulator?.shellProfile,
@@ -3357,6 +3464,7 @@ export function portAvailable(port, host = '127.0.0.1') {
   return {
     ready: errors.length === 0,
     catalogue: configured,
+    ...(pluginBuilds ? { pluginBuilds } : {}),
     dependencies: dependencyReport,
     project,
     solutionRoots,
@@ -3410,12 +3518,13 @@ const PER_PORTAL_OPTIONS = [
   'preset',
   'preset-mode',
   'solution-root',
+  'source-profile',
   'source',
   'url',
   'out',
 ];
 /** With several portals, dev and start apply these options to the selected site's runtime only. */
-const SELECTED_SITE_OPTIONS = ['port', 'state', 'preset', 'preset-mode', 'solution-root'];
+const SELECTED_SITE_OPTIONS = ['port', 'state', 'preset', 'preset-mode', 'solution-root', 'source-profile'];
 const given = (args, option) => args[option] !== undefined && !(Array.isArray(args[option]) && !args[option].length);
 const pick = (args, options) =>
   Object.fromEntries(options.filter((option) => given(args, option)).map((option) => [option, args[option]]));
@@ -3455,8 +3564,10 @@ async function portalConfigs(cfg, args, action) {
   if (conflicts.length) {
     const conflictNames = conflicts.map((option) => '--' + option).join(', ');
     let selectedHint = '';
-    if (selectedOnly.length)
-      selectedHint = ' (' + selectedOnly.map((option) => '--' + option).join(', ') + ' apply to the selected site.)';
+    if (selectedOnly.length) {
+      const available = selectedOnly.filter((option) => option !== 'source-profile' || cfg.site?.sourceProfiles);
+      selectedHint = ' (' + available.map((option) => '--' + option).join(', ') + ' apply to the selected site.)';
+    }
     throw new Error(
       `--portals all manages one Mirage per catalogue site; ${conflictNames} applies to a single runtime.${selectedHint} Set it per site in the catalogue (sites.<id>.mirage) or use --portals selected.`,
     );
@@ -3475,8 +3586,16 @@ async function portalConfigs(cfg, args, action) {
       entries.push({
         site,
         cfg: mirageOnlySite(catalogue.sites[site])
-          ? (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, site, shared)
-          : await loadConfig({ ...shared, site, env: undefined, portals: 'selected' }),
+          ? (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(
+              catalogue,
+              site,
+              { ...shared, site, env: undefined },
+              { resolveSources: action !== 'stop' },
+            )
+          : await loadConfig({ ...shared, site, env: undefined, portals: 'selected' }, process.env, {
+              checkSource: action !== 'stop',
+              resolveSources: action !== 'stop',
+            }),
       });
     } catch (error) {
       entries.push({ site, error });
@@ -3560,6 +3679,7 @@ export function mirageTarget(siteCfg, session) {
   const stateFile = session.stateFile ?? session.launch?.stateFile ?? null;
   return {
     ...siteCfg,
+    catalogueEnv: siteCfg.envName,
     sourceDir,
     origin: session.url,
     envName: 'local',
@@ -3577,6 +3697,7 @@ export function mirageTarget(siteCfg, session) {
       stateFile,
       project: session.launch?.project ?? null,
       portal: session.launch?.portal ?? null,
+      instanceId: session.runtime?.instance?.id,
       pid: session.pid,
       started: session.started,
     },
@@ -3685,6 +3806,7 @@ function portalStartSummary(portal) {
       appsUrl: portal.session.appsUrl,
       stateFile: portal.session.stateFile ?? portal.session.launch?.stateFile ?? null,
       sourceDir: portal.session.sourceDir,
+      ...startedProfile(portal.session),
       pid: portal.session.pid,
       started: portal.session.started,
       writesFiles: portal.session.writesFiles ?? [],
@@ -3701,6 +3823,7 @@ function printPortalStartSummaries(summary) {
   for (const item of summary) {
     if (item.error) console.log(`mirage   ${item.site.padEnd(8)} FAILED: ${item.error}`);
     else {
+      if (item.sourceSelection) console.log(launchedSources(item));
       const status = item.started ? 'started' : 'already running';
       console.log(
         `mirage   ${item.site.padEnd(8)} ${item.url}  (${status}, pid ${item.pid})  admin ${item.adminUrl}  live writes ${item.liveWrites ?? 'not reported'}`,
@@ -4294,6 +4417,7 @@ function printSessions(sessions) {
     session.runtime?.links?.dataverseAuthority && `authority ${session.runtime.links.dataverseAuthority}`,
     session.runtime?.liveWrites && `live writes ${session.runtime.liveWrites}`,
     session.runtime?.instance && `instance ${instanceLabel(session.runtime.instance)}`,
+    session.sourceSelection && launchedSources(session),
     session.project && `project ${session.project}`,
     session.portal && `portal ${session.portal}`,
     session.stateFile && `state ${session.stateFile}`,
@@ -4333,7 +4457,10 @@ function printInitProjects(value) {
 }
 
 function printStartedPortals(value) {
-  for (const portal of value.portals) console.log(startedPortalSummary(portal));
+  for (const portal of value.portals) {
+    console.log(startedPortalSummary(portal));
+    if (portal.sourceSelection) console.log(launchedSources(portal));
+  }
   // A hint of one readable command per runtime continues under the first.
   if (value.stop) console.log(`Stop:      ${value.stop.replaceAll('\n', '\n           ')}`);
 }
@@ -4387,6 +4514,18 @@ function printStoppedSessions(value) {
     console.log(`  not verified, kept: pid ${item.pid}${item.url ? ' ' + item.url : ''} (${item.reason})`);
 }
 
+function startedProfile(session) {
+  const { env, sourceSelection, solutionRoots, pluginBuilds } = session;
+  return sourceSelection ? { env, sourceSelection, solutionRoots, pluginBuilds } : {};
+}
+
+function launchedSources(session) {
+  const labels = [sourceSelectionText(session.sourceSelection, 'at launch')];
+  for (const build of session.pluginBuilds ?? [])
+    labels.push(printable(`DLL at launch ${build.name} ${build.version} ${build.file} SHA256 ${build.sha256}`));
+  return labels.join(' · ');
+}
+
 function printStartedSession(value) {
   const state =
     value.runtime?.simulation?.level === 'dry-run' ? 'not persisted (dry-run keeps state in memory)' : value.stateFile;
@@ -4395,6 +4534,7 @@ function printStartedSession(value) {
   console.log(`Admin:     ${value.adminUrl}`);
   console.log(`State:     ${state}`);
   if (value.sourceDir) console.log(`Source:    ${value.sourceDir}`);
+  if (value.sourceSelection) console.log(launchedSources(value));
   console.log(`Live writes: ${liveWritesText(value.runtime?.liveWrites, kind)}`);
   // A standalone runtime has no portal source; its organization API is what it serves.
   if (value.runtime?.links?.dataverseApi) console.log(`Dataverse API: ${value.runtime.links.dataverseApi}`);
@@ -4528,6 +4668,9 @@ function validateAllowedOptions(args, action, allowedOptions) {
     const { cli, values } = cliArgs(cfg, 'inspect', effective, project);
     const result = spawnSync(process.execPath, [cli, ...values, '--json'], {
       cwd: TOOL_ROOT,
+      ...(cfg.customOrigin
+        ? { env: { ...process.env, MIRAGE_SETUP_RUNTIME: JSON.stringify({ sourceOrigin: cfg.origin }) } }
+        : {}),
       encoding: 'utf8',
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
@@ -4609,6 +4752,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       stateFile,
       project: launch.project,
       portal: launch.portal,
+      instanceId: session.runtime?.instance?.id,
       pid: session.pid,
       started: session.started,
     };
@@ -4616,6 +4760,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
     console.log(`admin       ${adminUrl}`);
     console.log(`state       ${stateFile}`);
     console.log(`source      ${session.sourceDir}`);
+    if (session.sourceSelection) console.log(launchedSources(session));
     console.log(`live writes ${liveWritesText(session.runtime?.liveWrites)}`);
     if (session.runtime?.startupPreset?.name)
       console.log(
@@ -4637,6 +4782,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       ...(codeAppStart ? { site: { ...cfg.site, startPath: '/_apps/code/' } } : {}),
       startUrl: mirageStartUrl(session, codeAppStart ? '/_apps/code/' : (cfg.site.startPath ?? '/')),
       sourceDir: session.sourceDir,
+      catalogueEnv: cfg.envName,
       origin: session.url,
       envName: 'local',
       siteName: `${session.id ?? cfg.siteName} Mirage`,
@@ -4736,6 +4882,7 @@ async function stopRemovedCatalogue(args, paths, host) {
     .filter(
       (session) =>
         session.owned &&
+        matchesSourceProfile(session.sourceSelection, session.env, args) &&
         (!args.state || samePath(session.stateFile, path.resolve(args.state))) &&
         (!port || listenerPort(session.url) === port),
     )
@@ -4770,12 +4917,14 @@ async function selectedStatus(cfg, args, paths, host) {
   const owned = await ownedSessionsIn(folders);
   assignCatalogueSites(found, catalogueSiteFolders(args), owned);
   const explicit = Boolean(args.config || args.site || args.project);
-  const serves = (session) =>
-    selection.project
-      ? samePath(session.project, selection.project.configFile)
-      : Boolean(cfg.sourceDir && !session.project && samePath(session.sourceDir, cfg.sourceDir));
+  const serves = (session) => {
+    if (selection.project) return samePath(session.project, selection.project.configFile);
+    if (session.sourceSelection) return session.site === cfg.siteName;
+    return Boolean(cfg.sourceDir && !session.project && samePath(session.sourceDir, cfg.sourceDir));
+  };
   const selected = (session) => {
-    if (!selection) return true;
+    if (!matchesSourceProfile(session.sourceSelection, session.env, args)) return false;
+    if (!selection) return !args.site || !session.sourceSelection || session.site === args.site;
     if (session.owned) return selection.pids.includes(session.pid);
     return !explicit || serves(session);
   };
@@ -4797,6 +4946,7 @@ function assignCatalogueSites(sessions, sites, owned = []) {
     const scope = session.owned ? owned.find((entry) => entry.pid === session.pid)?.identity?.scope : null;
     session.site =
       (scope?.version === 1 ? scope.catalogueSite : null) ??
+      (session.sourceSelection ? session.site : null) ??
       sites.find((item) => session.sourceDir && samePath(item.sourceDir, session.sourceDir))?.site ??
       null;
   }

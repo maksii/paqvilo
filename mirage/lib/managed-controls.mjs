@@ -1,9 +1,19 @@
 const json = (value) => JSON.stringify(value).replaceAll('<', String.raw`\u003c`);
 
+// The managed vendor creates the editor's frame and loads these files in that
+// frame. Parent dependencies are the platform bundles and manifest GUID assets.
+export const isRichTextFrameResource = (path) => /^\/webresources\/msdyn_\/RichTextEditorControl\//i.test(path);
+const isRemoteTelemetryBundle = (path) => /\/client-telemetry(?:-wrapper)?\.bundle-[a-f0-9]+\.js(?:\?|$)/i.test(path);
+
 /** Load captured managed runtime resources and let the native PCF proxy bind controls. */
 export function clientManagedControlsRuntime(definitions) {
+  const bootstrap = Object.values(definitions).map(({ scripts = [], stylesheets = [], fabricConfig }) => ({
+    scripts: scripts.filter((path) => !isRichTextFrameResource(path) && !isRemoteTelemetryBundle(path)),
+    stylesheets: stylesheets.filter((path) => !isRichTextFrameResource(path)),
+    fabricConfig,
+  }));
   return `(async()=>{
-    const definitions=${json(definitions)},state=window.__portalSimulation ||= {};
+    const definitions=${json(bootstrap)},state=window.__portalSimulation ||= {};
     if(document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
     await new Promise(resolve=>setTimeout(resolve,0));
     const resources=state.managedControlResources ||= {};
@@ -14,13 +24,13 @@ export function clientManagedControlsRuntime(definitions) {
       element.onload=resolve;element.onerror=()=>reject(new Error('Managed control resource unavailable: '+path));document.head.append(element);
     });
     try{
+      window.clientLogWrapper ||= {traceError(){},traceWarning(){},traceInfo(){}};
       for(const definition of Object.values(definitions)){
         if(definition.fabricConfig)window.FabricConfig={...window.FabricConfig,...definition.fabricConfig};
         for(const path of definition.stylesheets||[])await load(path,true);
         for(const path of definition.scripts||[])await load(path,false);
       }
       if(typeof window.loadAllPcfControlsOnPage!=='function')throw new Error('The managed Power Pages PCF proxy is unavailable.');
-      if(typeof ClientLogWrapper!=='undefined')ClientLogWrapper.getLogger();
       const controls=[...document.querySelectorAll('[data-sim-managed-control]')];
       if(controls.some(control=>!document.getElementById(control.dataset.controlView)?.children.length)&&!state.managedPcfInitialized){state.managedPcfInitialized=true;window.loadAllPcfControlsOnPage();}
       for(const control of controls){

@@ -41,6 +41,7 @@ import {
   standardTable,
   standardOptionSet,
   standardRelationships,
+  customIntersectSetName,
   pluralizeEntitySetName,
   IMPLICIT_SYSTEM_COLUMNS,
   STANDARD_LOOKUP_TARGETS,
@@ -479,15 +480,21 @@ function addYamlTable({ dir, parts }, { kept, parsed, notImported }) {
   if (result) kept.push(result);
 }
 
+/** The Solution rooted at this directory, without searching its children. */
+export async function solutionTreeAt(dir) {
+  const own = await manifestOf(dir);
+  if (own) return { dir, manifest: own };
+  const yaml = await yamlManifestsOf(dir);
+  return yaml.length ? { dir, manifest: yaml[0].file, format: 'yaml', solutions: yaml } : null;
+}
+
 /**
  * Unpacked solution trees at `dir` or one level below it: classic trees have Other/Solution.xml; YAML source-control
  * repositories have solutions/<name>/solution.yml and return `{ format: 'yaml', solutions }`.
  */
 export async function discoverSolutionTrees(dir) {
-  const own = await manifestOf(dir);
-  if (own) return [{ dir, manifest: own }];
-  const yaml = await yamlManifestsOf(dir);
-  if (yaml.length) return [{ dir, manifest: yaml[0].file, format: 'yaml', solutions: yaml }];
+  const own = await solutionTreeAt(dir);
+  if (own) return [own];
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
@@ -498,15 +505,28 @@ export async function discoverSolutionTrees(dir) {
   for (const entry of entries
     .filter((e) => e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name))
     .sort((a, b) => compare(a.name, b.name))) {
-    const candidate = path.join(dir, entry.name);
-    const manifest = await manifestOf(candidate);
-    if (manifest) trees.push({ dir: candidate, manifest });
-    else {
-      const yaml = await yamlManifestsOf(candidate);
-      if (yaml.length) trees.push({ dir: candidate, manifest: yaml[0].file, format: 'yaml', solutions: yaml });
-    }
+    const tree = await solutionTreeAt(path.join(dir, entry.name));
+    if (tree) trees.push(tree);
   }
   return trees;
+}
+
+// Setup can reject a folder only when it has ruled out both unpacked trees and loose metadata.
+// A partial scan of a large tree is inconclusive. The full import remains authoritative.
+export async function hasSolutionMetadata(dir, maxFolders = 256) {
+  if ((await discoverSolutionTrees(dir)).length) return true;
+  const queue = [dir];
+  for (let i = 0; i < queue.length; i++) {
+    if (i >= maxFolders) return null;
+    const entries = await fs.readdir(queue[i], { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || SKIP_DIRS.has(entry.name)) continue;
+      const file = path.join(queue[i], entry.name);
+      if (entry.isDirectory()) queue.push(file);
+      else if (entry.isFile() && classifySolutionPath(path.relative(dir, file))) return true;
+    }
+  }
+  return false;
 }
 
 async function walkFiles(dir, accept = () => true, failures = []) {
@@ -2098,6 +2118,7 @@ function resolveTableIdentity(table) {
 }
 
 function resolveEntitySet(table, standard) {
+  const intersectSet = table.isIntersect && customIntersectSetName(table.logicalName);
   if (table.entitySet) table.entitySetSource = 'solution';
   else if (table.logicalCollectionName) {
     table.entitySet = table.logicalCollectionName;
@@ -2106,6 +2127,9 @@ function resolveEntitySet(table, standard) {
     table.entitySet = standard.entitySet;
     table.entitySetSource = 'dataverse-reference';
     table.entitySetReference = standard.reference;
+  } else if (intersectSet) {
+    table.entitySet = intersectSet;
+    table.entitySetSource = 'intersect';
   } else {
     table.entitySet = pluralizeEntitySetName(table.logicalName);
     table.entitySetSource = 'pluralized';

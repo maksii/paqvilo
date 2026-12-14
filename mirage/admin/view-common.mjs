@@ -55,6 +55,13 @@ export function viewCommon({ id, label, kit, help }) {
     return html ? `<p class="ui-section-help">${html}</p>` : '';
   };
   const deepLink = (name) => new URLSearchParams(String(globalThis.location?.hash ?? '').split('?')[1] ?? '').get(name);
+  const current = (ctx) => !ctx.view || ctx.view() === id;
+  const reveal = (ctx, selector) => {
+    if (current(ctx)) ctx.reveal?.(selector);
+  };
+  const renderCurrent = (ctx) => {
+    if (current(ctx)) ctx.render?.();
+  };
   // The shared data table: search above once a list has more than one page, count and paging below;
   // every data column sorts (`kit.sortable`; the shell keeps `ctx.pager(key).sort`).
   const list = (ctx, key, items, data, emptyText, caption, extra = {}) => {
@@ -125,6 +132,8 @@ export function viewCommon({ id, label, kit, help }) {
     docOf,
     helpBlock,
     deepLink,
+    reveal,
+    renderCurrent,
     list,
     failure,
     failed,

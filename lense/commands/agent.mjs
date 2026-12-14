@@ -269,6 +269,8 @@ export async function listAgentSessions(stateDir, timeout = 35_000, { fetchImpl 
           const status = await agentRequest(entry, '/v1/session', { timeout, fetchImpl });
           item.reachable = status.id === entry.id;
           if (!item.reachable) item.error = 'Session identity mismatch';
+          else if (typeof status.session?.sourceSelection?.name === 'string')
+            item.sourceProfile = status.session.sourceSelection.name;
         } catch (err) {
           item.reachable = false;
           item.error = err.message;

@@ -115,7 +115,10 @@ test('a silent real IPC load is killed by the scheduled guard before the serial 
     },
   });
   assert.equal(failed, true);
-  assert.equal(calls.length, 10);
+  assert.deepEqual(
+    calls,
+    auditedProjects.map((project) => path.join(root, project)),
+  );
 });
 
 test('a queued load end at its exact 60s deadline fails and reaps the actual child', async () => {

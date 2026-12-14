@@ -339,6 +339,7 @@ const [command, ...args] = process.argv.slice(2);
 let selectedValues = {};
 async function main() {
   if (command === undefined || ['--help', '-h'].includes(command)) {
+    parseOptions({ args, options: { help: DATAVERSE_OPTIONS.help, json: DATAVERSE_OPTIONS.json } });
     console.log(HELP);
     return;
   }

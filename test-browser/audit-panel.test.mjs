@@ -173,7 +173,10 @@ test('panel preserves row focus, editable slash input and filtered facets', asyn
     true,
     'a paging action removed at the last page moves focus to the remaining paging action, not to the tab',
   );
-  await scope.locator('[data-act=ask][data-kind=preset]').click();
+  const review = scope.locator('[data-act=ask][data-kind=preset]');
+  assert.equal(await review.isDisabled(), true, 'a lone preset still needs an explicit choice');
+  await scope.getByRole('combobox', { name: 'Preset' }).selectOption('invented');
+  await review.click();
   const cancel = scope.locator('[data-act=confirm-no]');
   assert.equal(await cancel.evaluate((node) => node.getRootNode().activeElement === node), true);
   const confirmationBounds = await cancel.evaluate((node) => {

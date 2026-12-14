@@ -1,5 +1,6 @@
 // @test-kind contract: the model-driven Actions panel runs on an invented loopback page with stubbed action bindings.
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -11,6 +12,7 @@ import { installModelPanel } from './helpers/model-driven-panel.mjs';
 import { modelDrivenActionsUi } from '../lense/model-driven-actions-ui.mjs';
 import { installModelDrivenCommands } from '../lense/model-driven-commands.mjs';
 import { MODEL_DRIVEN_ACTIONS } from '../lense/model-driven-actions.mjs';
+import { modelDrivenActionAvailability } from '../lense/model-driven-action-runner.mjs';
 
 async function capture(page, name) {
   if (process.env.PAQVILO_ACTIONS_SCREENSHOTS) {
@@ -25,28 +27,28 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function fixture(t) {
+async function fixture(t, localSimulation = false, hasTouch = false, commands) {
   const server = http.createServer((_request, response) =>
     response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Invented native app</title>'),
   );
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const context = await browser.newContext({ viewport: { width: 900, height: 900 } });
-  ownedFixture(t).add(async () => {
-    await context.close();
-  });
   ownedFixture(t).add(async () => {
     server.closeAllConnections();
   });
   ownedFixture(t).add(async () => {
     await new Promise((resolve) => server.close(resolve));
   });
-  const page = await context.newPage(),
-    errors = [];
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 }, hasTouch });
+  const page = await lensePage(t, context);
+  const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(origin);
+  if (commands)
+    await page.evaluate(([key, file]) => localStorage.setItem(key, file), [commandKey, commandFile(commands)]);
   const data = {
     origin,
+    localSimulation,
     token: 'invented-token',
     revision: 1,
     resourceCount: 0,
@@ -143,8 +145,327 @@ async function fixture(t) {
     };
   });
   await page.evaluate(modelDrivenActionsUi, update);
-  return { page, update, errors };
+  return { page, data, update, errors };
 }
+
+const commandKey = 'paqvilo.modelActions.commands.v1';
+const commandFile = (commands) => JSON.stringify({ version: 1, commands });
+const savedCommands = (page) =>
+  page.evaluate((key) => JSON.parse(localStorage.getItem(key))?.commands ?? [], commandKey);
+async function showCustom(page) {
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  return page;
+}
+const freshCommands = async ({ page, data, update, errors }) => {
+  const other = await page.context().newPage();
+  other.on('pageerror', (error) => errors.push(error.message));
+  await other.goto(data.origin);
+  await installModelPanel(other, data);
+  await other.evaluate(installModelDrivenCommands, data);
+  await other.evaluate(modelDrivenActionsUi, update);
+  return showCustom(other);
+};
+const chooseCommand = (page, label) => page.getByLabel('Saved custom commands').selectOption({ label });
+const commandButton = (page, name) => page.getByRole('button', { name, exact: true });
+async function editCommand(page, label, code) {
+  await page.getByLabel('Command label').fill(label);
+  await page.getByLabel('Command JavaScript').fill(code);
+}
+const waitForCommandSave = (page) => page.getByText('Command saved in this browser.', { exact: true }).waitFor();
+async function saveCommand(page) {
+  await commandButton(page, 'Save command').click();
+  await waitForCommandSave(page);
+}
+async function twoEditors(t) {
+  const initial = await fixture(t, false, false, [
+    { id: 'one', label: 'Alpha', code: 'return 1', description: 'First' },
+    { id: 'two', label: 'Bravo', code: 'return 2' },
+  ]);
+  const a = await freshCommands(initial);
+  const b = await showCustom(initial.page);
+  t.after(() => assert.deepEqual(initial.errors, []));
+  return { a, b };
+}
+
+test('Custom commands added in two pre-opened tabs both survive in a fresh tab', async (t) => {
+  const initial = await fixture(t);
+  const a = await freshCommands(initial);
+  const b = await showCustom(initial.page);
+  await editCommand(a, 'Alpha', 'return 1');
+  await editCommand(b, 'Bravo', 'return 2');
+  await saveCommand(a);
+  await saveCommand(b);
+  const fresh = await freshCommands(initial);
+  assert.deepEqual(await fresh.locator('.actions-panel select option').allTextContents(), [
+    'New command',
+    'Alpha',
+    'Bravo',
+  ]);
+  assert.deepEqual(await savedCommands(a), await savedCommands(b));
+  assert.deepEqual(initial.errors, []);
+});
+
+async function holdCommandLock(page, submit) {
+  await page.evaluate((key) => {
+    const gate = Promise.withResolvers();
+    const acquired = Promise.withResolvers();
+    window.releaseCommands = gate.resolve;
+    void navigator.locks.request(key, () => {
+      acquired.resolve();
+      return gate.promise;
+    });
+    return acquired.promise;
+  }, commandKey);
+  try {
+    await submit();
+  } finally {
+    await page.evaluate(() => window.releaseCommands());
+  }
+}
+const pendingSaves = (page, count) =>
+  page.waitForFunction(
+    async ([key, expected]) =>
+      (await navigator.locks.query()).pending.filter((lock) => lock.name === key).length === expected,
+    [commandKey, count],
+  );
+
+test('Custom serializes simultaneous saves of the same command and keeps the second draft', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(a, 'First edit', 'return 11');
+  await editCommand(b, 'Second edit', 'return 12');
+  // Hold the shared lock until both tabs have submitted their stale copies.
+  await holdCommandLock(a, async () => {
+    await commandButton(a, 'Save command').click();
+    await pendingSaves(a, 1);
+    await commandButton(b, 'Save command').press('Enter');
+    await pendingSaves(b, 2);
+    assert.equal((await savedCommands(a))[0].code, 'return 1');
+  });
+  await waitForCommandSave(a);
+  await commandButton(b, 'Save a copy').waitFor();
+  assert.equal(await active(b), 'Save a copy');
+  assert.equal((await savedCommands(b))[0].code, 'return 11');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+});
+
+test('Custom keeps typing and focus when editing while a save waits on another tab', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'Draft', 'return 11');
+  await holdCommandLock(a, async () => {
+    await commandButton(b, 'Save command').click();
+    await pendingSaves(b, 1);
+    await b.getByLabel('Command JavaScript').fill('return 12');
+  });
+  await b.getByText(/editor changed while waiting/).waitFor();
+  assert.equal(await active(b), 'Command JavaScript');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+  assert.equal((await savedCommands(a))[0].code, 'return 1');
+  await saveCommand(b);
+  assert.equal((await savedCommands(a))[0].code, 'return 12');
+});
+
+test('Custom edits merge by ID and deleting in a stale tab cannot resurrect a removed command', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Bravo');
+  await editCommand(a, 'First', 'return 11');
+  await editCommand(b, 'Second', 'return 22');
+  await saveCommand(a);
+  await saveCommand(b);
+  assert.deepEqual(
+    (await savedCommands(a)).map(({ code }) => code),
+    ['return 11', 'return 22'],
+  );
+  await commandButton(a, 'Delete command').click();
+  await commandButton(a, 'Confirm delete').click();
+  await a.getByText('First deleted.', { exact: true }).waitFor();
+  await commandButton(b, 'Delete command').click();
+  await commandButton(b, 'Confirm delete').click();
+  await b.getByText('Second deleted.', { exact: true }).waitFor();
+  assert.deepEqual(await savedCommands(a), []);
+});
+
+test('Custom retains a conflicting draft across saving another command and offers a safe copy', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'My draft', 'return 12');
+  await editCommand(a, 'From A', 'return 11');
+  await saveCommand(a);
+  await chooseCommand(b, 'Bravo');
+  await editCommand(b, 'Second', 'return 22');
+  await saveCommand(b);
+  assert.equal((await savedCommands(a))[0].code, 'return 11');
+  await b.getByLabel('Saved custom commands').selectOption('one');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+  assert.match(await b.locator('.actions-panel').innerText(), /changed in another tab/);
+  await commandButton(b, 'Save a copy').click();
+  await waitForCommandSave(b);
+  const stored = await savedCommands(a);
+  assert.deepEqual(
+    stored.map(({ code }) => code),
+    ['return 11', 'return 22', 'return 12'],
+  );
+  assert.equal(stored[2].description, 'First');
+  assert.notEqual(stored[2].id, 'one');
+});
+
+test('Custom rejects a stale delete and save after deletion, leaving the draft in place', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'Still editing', 'return 44');
+  await commandButton(b, 'Delete command').click();
+  await editCommand(a, 'Changed', 'return 33');
+  await saveCommand(a);
+  await commandButton(b, 'Confirm delete').click();
+  await b
+    .locator('.actions-command-status')
+    .filter({ hasText: /changed|deleted/ })
+    .waitFor();
+  assert.equal((await savedCommands(a))[0].code, 'return 33');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 44');
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 33');
+  await editCommand(b, 'My draft', 'return 55');
+  await commandButton(a, 'Delete command').click();
+  await commandButton(a, 'Confirm delete').click();
+  await a.getByText('Changed deleted.').waitFor();
+  await commandButton(b, 'Save command').click();
+  await b
+    .locator('.actions-command-status')
+    .filter({ hasText: /removed|saved/ })
+    .waitFor();
+  assert.deepEqual(
+    (await savedCommands(a)).map(({ id }) => id),
+    ['two'],
+  );
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 55');
+  assert.match(await b.locator('.actions-panel').innerText(), /removed in another tab/);
+});
+
+test('Custom rejects an import when the saved set changed while the file was being read', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await editCommand(b, 'Still editing', 'return 5');
+  await b.evaluate(() => {
+    const read = File.prototype.text;
+    File.prototype.text = async function () {
+      await new Promise((resolve) => {
+        window.releaseCommandFile = resolve;
+      });
+      return read.call(this);
+    };
+  });
+  const imported = {
+    name: 'replace.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(commandFile([{ id: 'new', label: 'Replacement', code: 'throw 42' }])),
+  };
+  await b.locator('.actions-panel input[type=file]').setInputFiles(imported);
+  await b.waitForFunction(() => typeof window.releaseCommandFile === 'function');
+  await editCommand(a, 'Latest', 'return 77');
+  await saveCommand(a);
+  await b.evaluate(() => window.releaseCommandFile());
+  await b
+    .locator('.actions-command-status')
+    .filter({ hasText: /import/i })
+    .waitFor();
+  assert.equal((await savedCommands(a)).length, 3);
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 5');
+  assert.match(await b.locator('.actions-command-status').innerText(), /review/i);
+});
+
+test('Custom leaves unsupported saved command data intact even if replaced while editing', async (t) => {
+  const { a, b } = await twoEditors(t);
+  const invalid = '{"version":2,"commands":[]}';
+  await editCommand(b, 'Local', 'return 8');
+  await a.evaluate(([key, data]) => localStorage.setItem(key, data), [commandKey, invalid]);
+  await commandButton(b, 'Save command').click();
+  await b.getByText(/saved command data is invalid/).waitFor();
+  assert.equal(await a.evaluate((key) => localStorage.getItem(key), commandKey), invalid);
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 8');
+  assert.match(await b.locator('.actions-command-status').innerText(), /this panel only/);
+});
+
+function blockCommandReads(page) {
+  return page.evaluate((key) => {
+    const read = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (item) {
+      if (item === key) throw new Error('Blocked');
+      return read.call(this, item);
+    };
+  }, commandKey);
+}
+
+async function conflictBeforeLoad(t) {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(b, 'Bravo');
+  await editCommand(b, 'Other draft', 'return 22');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'My draft', 'return 10');
+  await chooseCommand(a, 'Alpha');
+  await editCommand(a, 'Saved one', 'return 11');
+  await saveCommand(a);
+  await commandButton(b, 'Save command').click();
+  await commandButton(b, 'Load saved version').waitFor();
+  return { a, b };
+}
+
+test('Custom reloads the latest saved command at recovery time without replacing other drafts', async (t) => {
+  const { a, b } = await conflictBeforeLoad(t);
+  await editCommand(a, 'Saved two', 'return 12');
+  await saveCommand(a);
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+  assert.equal(await b.getByLabel('Command label').inputValue(), 'Saved two');
+  assert.equal(await b.locator('.actions-panel select option:checked').innerText(), 'Saved two');
+  await chooseCommand(b, 'Bravo');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 22');
+});
+
+test('Custom keeps the draft when recovery finds a deletion', async (t) => {
+  const { a, b } = await conflictBeforeLoad(t);
+  await commandButton(a, 'Delete command').click();
+  await commandButton(a, 'Confirm delete').click();
+  await a.getByText('Saved one deleted.').waitFor();
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 10');
+  assert.match(await b.locator('.actions-panel').innerText(), /removed in another tab/);
+  assert.equal(await commandButton(b, 'Discard draft').isVisible(), true);
+  assert.equal(await commandButton(b, 'Save a copy').isVisible(), true);
+});
+
+test('Custom keeps the draft when recovery cannot read storage', async (t) => {
+  const { a, b } = await conflictBeforeLoad(t);
+  await blockCommandReads(b);
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 10');
+  assert.match(await b.locator('.actions-panel').innerText(), /Browser storage is unavailable/);
+  assert.equal(await commandButton(b, 'Save a copy').isVisible(), true);
+  assert.equal((await savedCommands(a))[0].code, 'return 11');
+});
+
+test('Custom refuses to overwrite unreadable storage and still exports a panel-only command', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await editCommand(b, 'Local', 'return 8');
+  await blockCommandReads(b);
+  await commandButton(b, 'Save command').click();
+  await b
+    .locator('.actions-panel')
+    .filter({ hasText: /unavailable|Command saved/ })
+    .waitFor();
+  assert.equal((await savedCommands(a)).length, 2);
+  await chooseCommand(b, 'Alpha');
+  assert.match(await b.locator('.actions-panel').innerText(), /Browser storage is unavailable/);
+  const download = b.waitForEvent('download');
+  await commandButton(b, 'Export JSON').click();
+  const exported = JSON.parse(await fs.readFile(await (await download).path(), 'utf8'));
+  assert.equal(exported.commands.at(-1).code, 'return 8');
+});
 
 test('Actions groups, reasons, label-only favorites, inert results, responsive layout and context cleanup', async (t) => {
   const { page, update, errors } = await fixture(t);
@@ -210,6 +531,7 @@ test('Actions groups, reasons, label-only favorites, inert results, responsive l
   });
   await page.getByRole('button', { name: 'Run Read values', exact: true }).click();
   await page.getByRole('button', { name: 'Stop waiting', exact: true }).click();
+  assert.equal(await active(page), 'Run Read values', 'stopping returns focus to the action for retry');
   await page.evaluate(() =>
     document.getElementById('paqvilo-panel').__paqModelActions.receive(window.stalledRequest.requestId, {
       status: 'ok',
@@ -376,6 +698,7 @@ test('Custom commands retain drafts and caret, import without execution, run asy
     [5, 9, true],
   );
   await page.getByRole('button', { name: 'Save command', exact: true }).click();
+  await waitForCommandSave(page);
   assert.equal(await page.getByText('PRIVATE_NATIVE_VALUE', { exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Run command', exact: true }).click();
   await page.getByText('PRIVATE_NATIVE_VALUE', { exact: true }).waitFor();
@@ -748,6 +1071,421 @@ const active = (page) =>
     return node ? node.getAttribute('aria-label') || node.textContent : null;
   });
 
+for (const localSimulation of [false, true]) {
+  test(`Actions keep ${localSimulation ? 'Mirage' : 'online'} availability reasons readable and searchable at 320px`, async (t) => {
+    const { page, update, errors } = await fixture(t, localSimulation);
+    await page.setViewportSize({ width: 320, height: 568 });
+    const availability = await page.evaluate(modelDrivenActionAvailability, {
+      origin: update.origin,
+      localSimulation,
+      actions: MODEL_DRIVEN_ACTIONS,
+    });
+    await page.evaluate(modelDrivenActionsUi, { ...update, actions: MODEL_DRIVEN_ACTIONS, availability });
+    await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+    await page.locator('.actions-unavailable > summary').click();
+    await capture(page, localSimulation ? 'actions-local-reasons' : 'actions-online-reasons');
+    const clipped = await page
+      .locator('.actions-item .name > span,.actions-item .sub')
+      .evaluateAll((nodes) =>
+        nodes.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent),
+      );
+    assert.deepEqual(clipped, []);
+    const form = page.getByRole('group', { name: 'Actions that require a record form' });
+    assert.equal(await form.getByRole('heading', { name: /Open a record form/ }).count(), 1);
+    assert.equal(await form.getByRole('button', { name: 'Run Logical names' }).isDisabled(), true);
+    assert.equal(await form.getByRole('button', { name: 'Run Changed fields' }).isDisabled(), true);
+    const search = page.getByRole('searchbox', { name: 'Find actions' });
+    await search.fill(localSimulation ? ' local simulation ' : ' environment ID ');
+    const run = page.getByRole('button', { name: 'Run Environment administration', exact: true });
+    assert.equal(await run.isVisible(), true);
+    assert.equal(await run.isDisabled(), true);
+    await search.fill('no matching entry');
+    assert.match(await page.locator('.actions-list [role=status]').textContent(), /clear/i);
+    await search.fill('');
+    await page.locator('.actions-toolbar [data-filter=favorites]').click();
+    assert.match(await page.locator('.actions-list [role=status]').textContent(), /star/i);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('Availability updates preserve the focused control and describe input formats separately from names', async (t) => {
+  const { page, update, errors } = await fixture(t);
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  const run = page.getByRole('button', { name: 'Run Open by ID', exact: true });
+  await run.focus();
+  await page.evaluate(modelDrivenActionsUi, update);
+  assert.equal(await active(page), 'Run Open by ID');
+  await run.press('Enter');
+  const record = page.getByRole('textbox', { name: 'Record ID', exact: true });
+  assert.equal(await record.evaluate((node) => node.ariaDescribedByElements[0].checkVisibility()), true);
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await page.evaluate(modelDrivenActionsUi, update);
+  assert.equal(await active(page), 'Custom');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await capture(page, 'custom-mobile');
+  assert.deepEqual(errors, []);
+});
+
+test('Keyboard navigation skips folded and unavailable actions and never runs a command on focus', async (t) => {
+  const { page, update, errors } = await fixture(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(modelDrivenActionsUi, {
+    ...update,
+    actions: MODEL_DRIVEN_ACTIONS,
+    availability: MODEL_DRIVEN_ACTIONS.map(({ id }) => ({ id, available: id !== 'debugging:clear-flags' })),
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.locator('.actions-group summary').first().click();
+  const search = page.getByRole('searchbox', { name: 'Find actions' });
+  await page.keyboard.press('/');
+  assert.equal(await active(page), 'Find actions');
+  await search.press('ArrowUp');
+  assert.equal(await active(page), 'Run Dark theme');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(page), 'Find actions');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(page), 'Run Form overrides');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await active(page), 'Find actions');
+  await search.fill('record id');
+  assert.match(await page.locator('.actions-panel .sr[role=status]').textContent(), /1 available, 0 unavailable/);
+  await search.press('ArrowDown');
+  assert.equal(await active(page), 'Run Record ID');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 0);
+  await page.keyboard.press('Enter');
+  const filter = page.getByRole('searchbox', { name: 'Filter results' });
+  await filter.fill('PRIVATE');
+  await filter.press('Escape');
+  assert.equal(await active(page), 'Filter results');
+  assert.equal(await filter.inputValue(), '');
+  assert.equal(await page.locator('.actions-table-wrap tbody tr:visible').count(), 2);
+  await search.press('Escape');
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await page.locator('.actions-result').isVisible(), true);
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a matching display name cannot attach a user choice to a different directory ID', async (t) => {
+  const { page, errors } = await fixture(t, true);
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async ({ requestId }) => {
+      document.getElementById('paqvilo-panel').__paqModelActions.receive(requestId, {
+        status: 'ok',
+        users: [{ label: 'Example user', objectId: 'first' }],
+        columns: ['Name', 'Domain', 'User ID', 'Directory object ID'],
+        rows: [['Example user', 'example', 'row-id', 'second']],
+      });
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  const row = page.locator('.actions-result tbody tr');
+  assert.match(await row.innerText(), /second/);
+  assert.equal(await row.getByRole('button').count(), 0);
+  assert.equal(await page.locator('.actions-users').getByRole('button', { name: 'Example user' }).count(), 1);
+  assert.equal(await page.getByRole('button', { name: 'Start acting as selected user' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('Local filtering of 100 returned users requires no new requests or implicit identity change', async (t) => {
+  const { page, errors } = await fixture(t, true);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async (request) => {
+      window.uiRequests.push(request);
+      const users = Array.from({ length: request.params.query ? 0 : 100 }, (_, index) => ({
+        label: 'Invented person',
+        domain: 'example' + (index + 1),
+        id: 'user' + index,
+        objectId: 'object' + index,
+      }));
+      document.getElementById('paqvilo-panel').__paqModelActions.receive(request.requestId, {
+        status: 'ok',
+        users,
+        columns: ['Name', 'Domain', 'User ID', 'Directory object ID'],
+        rows: users.map((user) => [user.label, user.domain, user.id, user.objectId]),
+      });
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  const filter = page.getByRole('searchbox', { name: 'Filter returned users' });
+  assert.equal(await filter.isVisible(), true);
+  assert.equal(await page.locator('.actions-result input[type=search]').count(), 1);
+  await filter.fill('missing');
+  assert.match(await page.locator('.actions-status').textContent(), /0 of 100/);
+  await filter.press('Escape');
+  assert.equal(await page.locator('.actions-result tbody button:visible').count(), 100);
+  await filter.fill(' EXAMPLE100 ');
+  assert.equal(await page.locator('.actions-result tbody button:visible').count(), 1);
+  assert.match(await page.locator('.actions-status').textContent(), /1 of 100/);
+  await filter.press('ArrowDown');
+  assert.equal(await active(page), 'Invented person (example100)');
+  await page.keyboard.press('Enter');
+  assert.equal(await active(page), 'Selected user: Invented person (example100)');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  await page.getByRole('textbox', { name: 'Directory search' }).fill('missing');
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  assert.equal(await page.getByText(/No enabled users matched/).isVisible(), true);
+  assert.equal(await page.getByRole('button', { name: 'Start acting as selected user' }).count(), 0);
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 2);
+  assert.deepEqual(errors, []);
+});
+
+test('Escape while waiting keeps focus on Stop waiting and the eventual result under its action', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async (request) => {
+      window.uiRequests.push(request);
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Read values' }).click();
+  assert.equal(await active(page), 'Stop waiting');
+  await page.keyboard.press('Escape');
+  assert.equal(await active(page), 'Stop waiting');
+  await page.evaluate(() => {
+    document.getElementById('paqvilo-panel').__paqModelActions.receive(window.uiRequests[0].requestId, {
+      status: 'ok',
+      message: 'Finished reading.',
+    });
+  });
+  const card = page.locator('.actions-item:has([data-action=read]) + .actions-inline');
+  assert.equal(await card.getByText('Finished reading.').isVisible(), true);
+  assert.equal(await active(page), 'Action results');
+  assert.equal(await page.evaluate(() => window.uiRequests.length), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('Filtering a running action keeps Stop waiting reachable and its result on the original row', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async (request) => {
+      window.pendingId = request.requestId;
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Read values', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: 'Find actions' });
+  await search.fill('Open by ID');
+  const stop = page.getByRole('button', { name: 'Stop waiting', exact: true });
+  assert.equal(await stop.isVisible(), true);
+  assert.equal(await page.locator('.actions-select[data-action=open-id]').isDisabled(), true);
+  await page.evaluate(() => {
+    document.getElementById('paqvilo-panel').__paqModelActions.receive(window.pendingId, {
+      status: 'ok',
+      message: 'Read is complete.',
+    });
+  });
+  assert.equal(await stop.isVisible(), false);
+  assert.equal(await page.getByText('Read is complete.').isVisible(), false);
+  assert.equal(await active(page), 'Find actions');
+  await search.fill('');
+  assert.equal(
+    await page
+      .locator('.actions-item:has([data-action=read]) + .actions-inline')
+      .getByText('Read is complete.')
+      .isVisible(),
+    true,
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('Actions keep one reachable identity control and focus the selected user before Start', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.setViewportSize({ width: 320, height: 520 });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Identity', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Find directory users' }).click();
+  await page.getByRole('button', { name: 'Invented user' }).press('Enter');
+  assert.equal(await active(page), 'Selected user: Invented user');
+  await page.getByRole('button', { name: 'Start acting as selected user' }).click();
+  await page.locator('.actions-bar-identity').waitFor();
+  const stop = page.getByRole('button', { name: /^Stop/ });
+  assert.equal(await stop.count(), 1);
+  await capture(page, 'identity-short');
+  const top = await stop.evaluate((node) => node.getBoundingClientRect().top);
+  assert.ok(top >= 0, `Stop is outside the viewport at ${top}px`);
+  await page.keyboard.press('Alt+Shift+P');
+  assert.equal(await stop.isVisible(), true);
+  await stop.click();
+  await page.locator('.actions-bar-identity').waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+});
+
+test('Identity keeps the chosen account visible when names match and a page change clears the picker', async (t) => {
+  const { page, errors } = await fixture(t, false, true);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    window.__paqviloModelAction = async ({ requestId }) => {
+      const users = ['first', 'second'].map((domain) => ({
+        label: 'Invented user',
+        domain,
+        objectId: 'object-' + domain,
+      }));
+      document.getElementById('paqvilo-panel').__paqModelActions.receive(requestId, {
+        status: 'ok',
+        users,
+        columns: ['Name', 'Domain', 'User ID', 'Directory object ID'],
+        rows: users.map((user) => [user.label, user.domain, 'user-' + user.domain, user.objectId]),
+      });
+      return { accepted: true };
+    };
+  });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).tap();
+  await page.getByRole('button', { name: 'Identity', exact: true }).tap();
+  await page.getByRole('button', { name: 'Run Find directory users' }).tap();
+  await page.getByRole('button', { name: 'Invented user (second)' }).tap();
+  await page.getByRole('button', { name: 'Start acting as selected user' }).tap();
+  const banner = page.locator('.actions-bar-identity');
+  await banner.waitFor();
+  await page.evaluate(() => document.getElementById('paqvilo-panel').__paqModelActions.contextChanged());
+  await capture(page, 'identity-account');
+  assert.equal(await page.evaluate(() => window.uiRequests[0].objectId), 'object-second');
+  assert.equal(await banner.locator('span').textContent(), 'Acting as Invented user (second)');
+  assert.match(await page.locator('.actions-panel').innerText(), /Acting as Invented user \(second\)/);
+  assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes('second')), false);
+  await banner.getByRole('button', { name: 'Stop', exact: true }).tap();
+  assert.equal(await banner.isVisible(), false);
+  assert.doesNotMatch(await page.locator('.actions-panel').innerText(), /second/);
+  assert.deepEqual(errors, []);
+});
+
+test('Custom identifies a delayed result after changing commands without stealing the new draft', async (t) => {
+  const { page, errors } = await fixture(t, true);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await page.getByLabel('Command label').fill('Read original');
+  const code = page.getByLabel('Command JavaScript');
+  await code.fill('return new Promise(resolve => { window.finishRead = resolve; });');
+  await page.getByRole('button', { name: 'Save command' }).click();
+  await waitForCommandSave(page);
+  await page.getByRole('button', { name: 'Run command' }).press('Enter');
+  await page.waitForFunction(() => typeof window.finishRead === 'function');
+  await page.getByLabel('Saved custom commands').selectOption('');
+  await page.getByLabel('Command label').fill('Read next');
+  await code.fill('return 2');
+  const checkEditorVisible = async () => {
+    const bounds = await code.evaluate((node) => {
+      const editor = node.getBoundingClientRect(),
+        body = node.closest('.body').getBoundingClientRect();
+      return { top: editor.top, bottom: editor.bottom, min: body.top, max: body.bottom };
+    });
+    assert.ok(bounds.top >= bounds.min && bounds.bottom <= bounds.max, JSON.stringify(bounds));
+  };
+  await checkEditorVisible();
+  const response = 'First response'.repeat(200);
+  await page.evaluate((text) => window.finishRead(text), response);
+  const result = page.locator('.actions-result');
+  await result.getByText(response, { exact: true }).waitFor();
+  await capture(page, 'custom-delayed');
+  assert.match(await result.locator('h3').textContent(), /Read original/);
+  assert.equal(await active(page), 'Command JavaScript');
+  assert.equal(await code.inputValue(), 'return 2');
+  await checkEditorVisible();
+  await page.keyboard.type('0');
+  assert.equal(await code.inputValue(), 'return 20');
+  await result.getByRole('button', { name: 'Close result' }).click();
+  assert.equal(await result.isVisible(), false);
+  assert.deepEqual(errors, []);
+});
+
+test('Custom rejects whitespace JavaScript at the editor before Run or Save', async (t) => {
+  const { page, update, errors } = await fixture(t);
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await page.getByLabel('Command label').fill('Read first');
+  const code = page.getByLabel('Command JavaScript');
+  await code.fill('  \n  ');
+  await page.evaluate(modelDrivenActionsUi, update);
+  await page.getByRole('button', { name: 'Run command' }).press('Enter');
+  await capture(page, 'custom-whitespace');
+  assert.equal(await active(page), 'Command JavaScript');
+  assert.match(await code.evaluate((node) => node.validationMessage), /JavaScript/);
+  assert.equal(await page.getByText(/Reconnect Lense/).count(), 0);
+  await page.getByRole('button', { name: 'Save command' }).click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('paqvilo.modelActions.commands.v1')), null);
+  await code.fill(' return 1; ');
+  await page.getByRole('button', { name: 'Save command' }).click();
+  await waitForCommandSave(page);
+  assert.equal(await page.getByText('Command saved in this browser.').isVisible(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('Custom marks edits absent from exports and Escape disarms Delete in place on touch screens', async (t) => {
+  const { page, update, errors } = await fixture(t, false, true);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.getByRole('tab', { name: 'Actions', exact: true }).tap();
+  await page.getByRole('button', { name: 'Custom', exact: true }).tap();
+  await page.getByLabel('Command label').fill('Read current');
+  const code = page.getByLabel('Command JavaScript');
+  await code.fill('return 1');
+  await page.getByRole('button', { name: 'Save command' }).tap();
+  await waitForCommandSave(page);
+  await code.fill('return 2');
+  await page.evaluate(modelDrivenActionsUi, update);
+  await capture(page, 'custom-draft');
+  const feedback = page.locator('.actions-draft-status');
+  assert.match(await feedback.innerText(), /unsaved/i);
+  assert.doesNotMatch(await page.locator('.actions-command-status').innerText(), /Command saved/);
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export JSON' }).tap();
+  const exported = JSON.parse(await fs.readFile(await (await downloaded).path(), 'utf8'));
+  assert.equal(exported.commands[0].code, 'return 1');
+  const remove = page.getByRole('button', { name: 'Delete command' });
+  await remove.tap();
+  assert.equal(await active(page), 'Confirm delete');
+  await page.keyboard.press('Escape');
+  assert.equal(await active(page), 'Delete command');
+  assert.doesNotMatch(await page.locator('.actions-command-status').innerText(), /Confirm delete/);
+  assert.equal(await code.inputValue(), 'return 2');
+  await code.fill('return 1');
+  assert.doesNotMatch(await feedback.innerText(), /unsaved/i);
+  assert.deepEqual(errors, []);
+});
+
+test('Custom command storage failures are visible after a built-in result, with drafts and navigation intact', async (t) => {
+  const { page, errors } = await fixture(t);
+  await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Read values', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  const label = page.getByLabel('Command label');
+  const save = page.getByRole('button', { name: 'Save command' });
+  const chooser = page.getByLabel('Saved custom commands');
+  await label.fill('Test command');
+  await page.getByLabel('Command JavaScript').fill('return 1');
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error('storage full');
+    };
+  });
+  await save.press('Enter');
+  await page.getByText(/Browser storage is unavailable/).waitFor();
+  assert.equal(await page.getByText(/Browser storage is unavailable/).isVisible(), true);
+  assert.equal(await active(page), 'Save command');
+  await chooser.selectOption('');
+  assert.equal(await active(page), 'Saved custom commands');
+  assert.equal(await label.inputValue(), '');
+  await chooser.selectOption({ label: 'Test command' });
+  assert.equal(await label.inputValue(), 'Test command');
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export JSON' }).click();
+  const exported = JSON.parse(await fs.readFile(await (await downloaded).path(), 'utf8'));
+  assert.deepEqual(
+    exported.commands.map(({ label, code }) => [label, code]),
+    [['Test command', 'return 1']],
+  );
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind contract: Paqvilo's own Actions panel design: redraws keep the focus, Close folds the card and Esc still reaches the panel.
 test('opening inputs, starring and closing a result keep the focus in the panel, and Esc still folds the card', async (t) => {
   const { page, errors } = await fixture(t);
@@ -849,6 +1587,7 @@ test('views switch with the segmented control, groups fold, commands are kit but
   await page.getByRole('textbox', { name: 'Command label', exact: true }).fill('Invented command');
   await page.getByRole('textbox', { name: 'Command JavaScript', exact: true }).fill('return 1;');
   await page.getByRole('button', { name: 'Save command', exact: true }).click();
+  await waitForCommandSave(page);
   const stored = () =>
     page.evaluate(() => JSON.parse(localStorage.getItem('paqvilo.modelActions.commands.v1')).commands.length);
   assert.equal(await stored(), 1);
@@ -861,8 +1600,8 @@ test('views switch with the segmented control, groups fold, commands are kit but
   assert.equal(await stored(), 1);
   await page.getByRole('button', { name: 'Delete command', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
-  assert.equal(await stored(), 0);
   await page.getByText('Invented command deleted.', { exact: true }).waitFor();
+  assert.equal(await stored(), 0);
   assert.equal(
     await page.getByRole('combobox', { name: 'Saved custom commands', exact: true }).inputValue(),
     '',
@@ -949,8 +1688,15 @@ test('a result starts with its message and close icon, an empty table is only it
   assert.equal(await visibleRows(), 1);
   const show = page.getByRole('button', { name: 'Show empty 1', exact: true });
   assert.equal(await show.getAttribute('aria-pressed'), 'false');
+  const filter = page.getByRole('searchbox', { name: 'Filter results' });
+  await filter.fill('value');
+  assert.equal(await visibleRows(), 0);
+  assert.match(await page.locator('.actions-status').textContent(), /0 result rows/);
   await show.click();
+  assert.match(await page.locator('.actions-status').textContent(), /1 result row shown/);
+  await filter.fill('');
   assert.equal(await visibleRows(), 2);
+  assert.equal(await page.getByRole('region', { name: 'Result table' }).getAttribute('tabindex'), '0');
   assert.equal(await result.locator('tbody tr').first().locator('td').first().locator('wbr').count(), 2);
   assert.equal(
     await result.locator('tbody tr').first().locator('td').first().textContent(),

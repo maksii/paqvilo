@@ -572,6 +572,13 @@ function targetsOf(c) {
   return targets;
 }
 
+function unsupportedEntityMethod(message, logical) {
+  return invalid(
+    `The '${message}' method does not support entities of type '${logical}'. MessageProcessorCache returned MessageProcessor.Empty. `,
+    '0x80040800',
+  );
+}
+
 // Native refuses a bulk message before any write: no targets, or a target typed as another table (the message reads 'none' there).
 // Assumed: UpdateMultiple and UpsertMultiple take the same refusals as CreateMultiple.
 function refuseBulkTargets(mapping, message, targets) {
@@ -585,12 +592,7 @@ function refuseBulkTargets(mapping, message, targets) {
       (target) => target['@odata.type'] !== undefined && String(target['@odata.type']).replace(/^#/, '') !== typed,
     )
   ) {
-    throw new DataError(
-      `The '${message}' method does not support entities of type 'none'. MessageProcessorCache returned MessageProcessor.Empty. `,
-      400,
-      'InvalidRequest',
-      { innerCode: '0x80040800' },
-    );
+    throw unsupportedEntityMethod(message, 'none');
   }
 }
 
@@ -2274,6 +2276,10 @@ export function createRecordHandlers({
   // The rejection of an unparseable date and the stored form are guesses.
   function createPayload(mapping, body) {
     const data = payload(mapping, body);
+    // A create with an empty single-valued bind leaves that lookup unset. Validate the navigation name first.
+    for (const key of Object.keys(data))
+      if (data[key] === '' && key.endsWith(BIND) && !navigationOf(mapping, key.slice(0, -BIND.length))?.many)
+        delete data[key];
     const value = body[OVERRIDDEN];
     if (value == null) return data;
     const date = new Date(value);
@@ -2291,7 +2297,10 @@ export function createRecordHandlers({
     c,
     mapping,
     data,
+    earlier = new Set(),
   ) {
+    const id = guidKey(data[mapping.idColumn]);
+    if (id) earlier.add(`${mapping.logicalName}:${id}`);
     for (const key of Object.keys(data)) {
       const rel = navigationOf(mapping, key);
       const value = data[key];
@@ -2309,7 +2318,8 @@ export function createRecordHandlers({
         authorize(c, target.logicalName, 'create', target);
         authorize(c, target.logicalName, 'append', target);
         authorize(c, mapping.logicalName, 'appendto', mapping);
-        const childData = await deepPayload(c, target, bindsOf(c, target, createPayload(target, child), null));
+        const input = bindsOf(c, target, createPayload(target, child), null, earlier);
+        const childData = await deepPayload(c, target, input, earlier);
         await beforeWrite(c, target, { operation: 'create', data: childData, existing: null, deep: true });
         children.push(childData);
       }
@@ -2318,8 +2328,48 @@ export function createRecordHandlers({
     return data;
   }
 
+  // Resolve earlier payload IDs just before the nested create. A single-valued navigation runs before its container
+  // is inserted. Its return lookup can name that exact row, without making pending rows visible to other requests.
+  const deferredBinds = new WeakMap();
+  function resolveChildBinds(c, mapping, data, rel, parent, row) {
+    const keys = deferredBinds.get(data);
+    if (!keys) return;
+    const parentId = guidKey(row[parent.idColumn]);
+    let referenced = false;
+    const pendingParent = (target, id, field) => {
+      if (rel.many !== false || target.logicalName !== parent.logicalName || !parentId || guidKey(id) !== parentId)
+        return null;
+      // Dataverse refuses a return through the same self-referencing lookup.
+      if (mapping.logicalName === parent.logicalName && field === rel.from) return null;
+      referenced = true;
+      return row;
+    };
+    for (const key of keys) {
+      const bound = bindOne(c, mapping, data, null, key, null, pendingParent);
+      // The store already supplies this exact lookup from the collection relationship.
+      if (
+        rel.many !== false &&
+        !rel.intersect &&
+        bound &&
+        bound.field === rel.to &&
+        bound.entity === parent.logicalName &&
+        bound.id === guidKey(row[rel.from])
+      )
+        delete data[key];
+    }
+    if (referenced)
+      return {
+        pendingParent,
+        // A PreOperation step on the container can still change its owner or key.
+        verify() {
+          if (guidKey(row[parent.idColumn]) !== parentId) throw notFoundRecord(parent.logicalName, parentId);
+          authorize(c, parent.logicalName, 'appendto', parent, row);
+        },
+      };
+  }
+
   // Authorizes each bind (appendto on the bound row, assign for ownerid) and normalises it to /set(key).
-  function bindOne(c, mapping, data, existing, key) {
+  function bindOne(c, mapping, data, existing, key, earlier, pendingParent) {
     if (!key.endsWith(BIND)) return;
     const nav = key.slice(0, -BIND.length);
     if (nav === 'ownerid') {
@@ -2330,19 +2380,30 @@ export function createRecordHandlers({
     const ref = refOf(data[key]);
     const target = mappingForSet(ref.set);
     const rel = navigationOf(mapping, nav);
-    const row = rowOf(c, target, ref.id, isElastic(target) ? data[`${rel?.from ?? nav}pid`] : null);
+    const row =
+      rowOf(c, target, ref.id, isElastic(target) ? data[`${rel?.from ?? nav}pid`] : null) ??
+      pendingParent?.(target, ref.id, rel?.from ?? nav);
     if (!row && isElastic(target) && !ref.id.includes('=') && data[`${rel?.from ?? nav}pid`] == null) {
       authorize(c, target.logicalName, 'appendto', target);
       data[key] = `/${ref.set}(${ref.id})`;
       return;
     }
     if (!row && uncheckedLookup(mapping.logicalName, rel?.from ?? nav, target.logicalName)) return;
+    if (!row && earlier?.has(`${target.logicalName}:${guidKey(ref.id)}`) && !isElastic(target)) {
+      const keys = deferredBinds.get(data) ?? [];
+      keys.push(key);
+      deferredBinds.set(data, keys);
+      return;
+    }
     if (!row) throw notFoundRecord(target.logicalName, ref.id);
     authorize(c, target.logicalName, 'appendto', target, row);
     data[key] = `/${ref.set}(${ref.id})`;
+    // A mismatched navigation still goes through the store's lookup validation.
+    if (!rel || (rel.many === false && rel.entity === target.logicalName))
+      return { entity: target.logicalName, field: rel?.from ?? nav, id: guidKey(ref.id) };
   }
-  function bindsOf(c, mapping, data, existing) {
-    for (const key of Object.keys(data)) bindOne(c, mapping, data, existing, key);
+  function bindsOf(c, mapping, data, existing, earlier) {
+    for (const key of Object.keys(data)) bindOne(c, mapping, data, existing, key, earlier);
     return data;
   }
 
@@ -2433,6 +2494,7 @@ export function createRecordHandlers({
       mainOperation: mainOperation(c),
       pluginAcceptLanguage: c.headers?.get?.('accept-language') ?? c.headers?.['accept-language'] ?? '',
       derivedCreateColumns: derivedCreateColumns.get(data),
+      resolveChildBinds: (mapping, child, rel, parent, row) => resolveChildBinds(c, mapping, child, rel, parent, row),
       afterPreValidation: phaseValidation(c, { ...extra, refusal: createRefusals.get(data) }),
       sdkResponseToken: extra.sdkResponseToken ?? c.sdkResponseToken,
       sdkCreateId: extra.sdkCreateId ?? c.sdkCreateId,
@@ -3317,6 +3379,9 @@ export function createRecordHandlers({
     { concurrencyBehavior, delegated = false } = {},
   ) {
     const { mapping } = c;
+    // UpsertMultiple also reaches this point after it separates creates from updates.
+    if (mapping.intersect)
+      throw unsupportedEntityMethod(update ? 'UpdateMultiple' : 'CreateMultiple', mapping.logicalName);
     const targets = [],
       stamps = [],
       derived = [];
@@ -3436,6 +3501,12 @@ export function createRecordHandlers({
   };
 
   async function dispatch(c) {
+    // Direct intersect writes are unavailable. Association and disassociation go through the endpoint's $ref.
+    if (c.mapping.intersect) {
+      const operation = WEB_API_OPERATION[c.route.kind]?.[c.method];
+      const verb = { create: 'Create', update: 'Update', delete: 'Delete' }[operation];
+      if (verb) throw unsupportedEntityMethod(verb, c.mapping.logicalName);
+    }
     switch (c.route.kind) {
       case 'collection':
         return verbs(c, { GET: collection, POST: createEntity });

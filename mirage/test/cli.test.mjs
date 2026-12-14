@@ -315,6 +315,7 @@ test('CLI: standard/enhanced inspect, local render, controlled argument errors a
       ].map((args) => invoke(args, directory)),
     );
   assert.equal(inspected.code, 0, inspected.stderr);
+  assert.equal(inspected.stderr, '');
   const standardReport = JSON.parse(inspected.stdout);
   assert.equal(standardReport.format, 'standard');
   assert.equal(standardReport.pages[0].url, '/');
@@ -329,6 +330,12 @@ test('CLI: standard/enhanced inspect, local render, controlled argument errors a
   assert.equal(JSON.parse(enhanced.stdout).format, 'enhanced');
   assert.equal(JSON.parse(enhanced.stdout).pages[0].name, 'Enhanced home');
   assert.equal(rendered.code, 0, rendered.stderr);
+  const progress = rendered.stderr
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.ok(progress.every((event) => event.type === 'runtime-startup'));
+  assert.equal(progress.at(-1).phase, 'listener-ready');
   assert.equal(JSON.parse(rendered.stdout).status, 200);
   assert.match(await fs.readFile(output, 'utf8'), /CLI local LIQUID/);
   for (const [index, result] of badRenders.entries()) {
@@ -692,11 +699,16 @@ test('the preflight report names the scenario file as the invocation spelled it'
     'standard/Home.webpage.yml': 'adx_webpageid: home\nadx_name: CLI scenario\nadx_partialurl: /\n',
     'scen.json': '{"id":"s","requires":[]}',
   });
-  const { stdout } = await invoke(
+  const { code, stdout, stderr } = await invoke(
     ['preflight', '--source', path.join(directory, 'standard'), '--scenario', 'scen.json', '--json'],
     directory,
   );
-  assert.equal(JSON.parse(stdout).scope.scenario.file, 'scen.json');
+  assert.equal(code, 0, stderr || stdout);
+  assert.equal(stderr, '');
+  const report = JSON.parse(stdout);
+  assert.equal(report.kind, 'paqvilo.mirage.preflight');
+  assert.equal(report.summary.blocking, 0);
+  assert.equal(report.scope.scenario.file, 'scen.json');
 });
 
 // @test-kind contract: an in-process mirage command reads the catalogue of the working directory it was given
@@ -830,4 +842,65 @@ test('CLI: serve --project with --config --site applies the catalogue site perso
   assert.equal(runtimes.maxInstances, 2);
   child.stdin.end('stop\n');
   await within(completion, HANG_GUARD_MS, () => 'CLI did not stop.');
+});
+
+// @test-kind contract: capture reports count one composition, including its refusal before reading a page.
+test('CLI: snippet composition counts the applied pair or its refusal and preserves the profile', async (t) => {
+  const directory = await fixture(t, {
+    'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /',
+    'portal/Parent.contentsnippet.yml': 'adx_contentsnippetid: parent\nadx_name: Parent',
+    'portal/Parent.contentsnippet.value.html': '<div class="empty"><p>Use filters</p></div>',
+    'portal/Child.contentsnippet.yml': 'adx_contentsnippetid: child\nadx_name: Child',
+    'portal/Child.contentsnippet.value.html':
+      '<button id="create" style="display:none;" title="Create">Create</button>',
+  });
+  const { LiveBridge } = await import('../lib/live.mjs');
+  t.mock.method(LiveBridge.prototype, 'connect', async function () {
+    this.context = {};
+    return this.status();
+  });
+  const read = t.mock.method(LiveBridge.prototype, 'request', async (url, { method }) => {
+    assert.equal(url, '/');
+    assert.equal(method, 'GET');
+    return {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+      body: '<html><body><div class="empty"><p>Use filters</p><button id="create" title="Create">Create</button></div></body></html>',
+    };
+  });
+  const args = [
+    'capture-snippet-composition',
+    '--source',
+    'portal',
+    '--state',
+    'capture.json',
+    '--origin',
+    'https://portal.invalid',
+    '--cdp',
+    'http://127.0.0.1:1',
+    '--parent-snippet',
+    'Parent',
+    '--child-snippet',
+  ];
+  const saved = await invoke([...args, 'Child'], directory);
+  assert.equal(saved.code, 0, saved.stdout + saved.stderr);
+  const report = JSON.parse(saved.stdout);
+  assert.equal(report.applied, true);
+  assert.equal(report.profile.childName, 'Child');
+  const profiles = async () =>
+    JSON.parse(await fs.readFile(path.join(directory, 'capture.json'), 'utf8')).simulator.shellProfile
+      .snippetCompositions;
+  assert.deepEqual(await profiles(), [report.profile]);
+  const refused = await invoke([...args, 'Missing'], directory);
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stdout, /SNIPPET_COMPOSITION_INVALID/);
+  assert.equal(read.mock.callCount(), 1);
+  assert.deepEqual(await profiles(), [report.profile]);
+  assert.deepEqual(
+    [report.counts, JSON.parse(refused.stdout).counts],
+    [
+      { captured: 1, failures: 0 },
+      { captured: 0, failures: 1 },
+    ],
+  );
 });

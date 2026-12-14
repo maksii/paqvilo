@@ -22,6 +22,8 @@ function ciFixture(t) {
     'scripts/ci.mjs',
     'scripts/ci-workspace-lease.mjs',
     'scripts/npm-cli.mjs',
+    'scripts/release-version.mjs',
+    'scripts/script-help.mjs',
     '.github/scripts/change-scope.mjs',
     // The lane stop and signal helpers that scripts/ci.mjs imports.
     'lense/code-app-dev-stop.mjs',
@@ -58,7 +60,17 @@ function ciFixture(t) {
 
 function commitReceiptFixture({ directory, env }, message) {
   const git = (...args) => {
-    const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.hooksPath=.no-hooks', ...args], {
+    const gitConfig = [
+      '-c',
+      'core.hooksPath=.no-hooks',
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      '-c',
+      'commit.gpgsign=false',
+    ];
+    const result = spawnSync('git', ['--no-optional-locks', ...gitConfig, ...args], {
       cwd: directory,
       env,
       encoding: 'utf8',
@@ -70,7 +82,7 @@ function commitReceiptFixture({ directory, env }, message) {
   };
   git('init', '-q');
   git('add', '.');
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', message);
+  git('commit', '-qm', message);
   return git;
 }
 
@@ -101,6 +113,150 @@ function receiptFixtureIdentity({ directory, env }, git) {
     dotnet: dotnet.status === 0 ? dotnet.stdout.trim() : null,
   };
 }
+
+test('a scoped CodeQL pass covers the same push, never the reverse or another range or repeat plan', async () => {
+  const { matchingVerification } = await import('../scripts/ci.mjs');
+  const identity = { tree: 'source' };
+  const push = { lense: true, comparisonBase: 'base', localCodeql: false, repeat: 2, changedDigest: 'tests' };
+  const explicit = { ...push, localCodeql: true };
+  const receipt = { identity, scope: explicit };
+  assert.equal(matchingVerification(receipt, identity, push), true);
+  const pushed = { ...push, changedDigest: null };
+  assert.equal(matchingVerification(receipt, identity, pushed), true);
+  assert.equal(matchingVerification({ identity, scope: pushed }, identity, push), false);
+  assert.equal(matchingVerification({ identity, scope: push }, identity, explicit), false);
+  for (const change of [{ comparisonBase: 'other' }, { repeat: 3 }, { changedDigest: 'more' }, { sdk: true }])
+    assert.equal(matchingVerification(receipt, identity, { ...push, ...change }), false);
+  assert.equal(matchingVerification(receipt, { tree: 'other' }, push), false);
+});
+
+test('a scoped Lense pass covers the policy push only when its unit glob includes every policy test', async () => {
+  const { matchingVerification } = await import('../scripts/ci.mjs');
+  const { classifyChanges, validationPolicyTests } = await import('../.github/scripts/change-scope.mjs');
+  const identity = { tree: 'policy' };
+  const scope = { ...classifyChanges(['scripts/ci.mjs']), comparisonBase: 'base', changedDigest: 'test' };
+  const push = {
+    ...scope,
+    policyTests: true,
+    localCodeql: false,
+    lense: false,
+    mirage: false,
+    examples: false,
+    sdk: false,
+    smoke: false,
+    changedDigest: null,
+  };
+  const receipt = { identity, scope };
+  assert.equal(matchingVerification(receipt, identity, push), true);
+  assert.equal(matchingVerification(receipt, identity, { ...push, comparisonBase: 'other' }), false);
+  assert.equal(matchingVerification({ identity, scope: { ...scope, lense: false } }, identity, push), false);
+  assert.equal(matchingVerification({ identity, scope: push }, identity, scope), false);
+  assert.ok(validationPolicyTests.length > 0);
+  assert.equal(matchingVerification(receipt, identity, push, ['test/ci-receipts.test.mjs']), false);
+  const full = { identity, full: true, scope: classifyChanges([], { full: true }) };
+  assert.equal(matchingVerification(full, identity, push), true);
+  assert.equal(matchingVerification(full, identity, push, []), false);
+});
+
+function localReceiptFixture(t) {
+  const fixture = ciFixture(t);
+  const { directory, write, env } = fixture;
+  write('.gitignore', '.paqvilo/\nnode_modules/\n');
+  write(
+    'package.json',
+    JSON.stringify({
+      scripts: { test: 'node --test test/*.test.mjs', 'test:browser': 'node --test test-browser/*.test.mjs' },
+    }),
+  );
+  write('node_modules/playwright-core/package.json', '{"name":"playwright-core","version":"1.0.0"}');
+  write('node_modules/playwright-core/index.js', 'exports.chromium = { executablePath: () => "missing-browser" };');
+  write('scripts/check-test-tags.mjs', 'console.log("checked test kinds");');
+  write('scripts/sonar-rules.mjs', 'console.log("checked sonar");');
+  write(
+    '.github/scripts/change-scope.mjs',
+    `
+    export const classifyChanges = () => ({ lense: true, localCodeql: true, sonar: true });
+    export const suitesForScope = () => ['lense'];
+    export const classificationBase = (_root, base) => base;
+    export const validationPolicyTests = [];`,
+  );
+  env.npm_execpath = write(
+    'fake-npm.mjs',
+    `import fs from 'node:fs';
+    if (process.argv[2] === '--version') {
+      fs.appendFileSync('.paqvilo/probes', 'v');
+      console.log('1.0.0');
+    } else console.log('ran suite');`,
+  );
+  env.PAQ_CI_BROWSER = 'chromium';
+  env.PAQ_CI_JOBS = '1';
+  env.PAQ_CI_REPEAT = '2';
+  env.TEMP = env.TMP = path.join(directory, '.paqvilo', 'temporary');
+  fs.mkdirSync(env.TEMP, { recursive: true });
+  const git = commitReceiptFixture(fixture, 'test: receipt base');
+  write(
+    'test/probe.test.mjs',
+    `
+    import fs from 'node:fs';
+    if (!process.env.NODE_V8_COVERAGE) throw new Error('missing coverage');
+    fs.appendFileSync('.paqvilo/repeats', 'unit\\n');
+    if (process.env.FAIL_REPEAT) throw new Error('invented repeat failure');`,
+  );
+  write(
+    'test-browser/probe.test.mjs',
+    `
+    import fs from 'node:fs';
+    if (process.env.PAQVILO_BROWSER !== 'chromium') throw new Error('wrong browser');
+    fs.appendFileSync('.paqvilo/repeats', 'browser\\n');`,
+  );
+  git('add', '.');
+  git('commit', '-qm', 'test: change two tests');
+  const verify = (extra) =>
+    boundedCommand(t, process.execPath, ['scripts/ci.mjs', 'verify', '--base', 'HEAD~1', '--prepared'], {
+      cwd: directory,
+      env: { ...env, ...extra },
+    });
+  const receipt = path.join(directory, '.paqvilo/ci/runs/verification.json');
+  return { ...fixture, git, verify, receipt };
+}
+
+test('hosted-mode verification cannot supply a receipt to a later local run', async (t) => {
+  const { verify, receipt, directory } = localReceiptFixture(t);
+  const result = await verify({ GITHUB_ACTIONS: 'true', PAQ_CI_REPEAT: '0' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /ran suite/);
+  assert.doesNotMatch(result.stdout, /checked test kinds|checked sonar/);
+  assert.equal(
+    fs.readFileSync(path.join(directory, '.paqvilo/probes'), 'utf8'),
+    'vv',
+    'only the parent checks for toolchain drift',
+  );
+  assert.equal(fs.existsSync(receipt), false);
+});
+
+test('full receipt reuse executes only missing repeats and revokes a pass on repeat failure', async (t) => {
+  const fixture = localReceiptFixture(t);
+  const { verify, receipt, git, directory } = fixture;
+  const seed = () =>
+    fs.writeFileSync(receipt, JSON.stringify({ full: true, identity: receiptFixtureIdentity(fixture, git) }));
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  seed();
+  const result = await verify({});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /reused full/);
+  assert.match(result.stdout, /checked sonar/);
+  assert.doesNotMatch(result.stdout, /ran suite/);
+  const repeats = path.join(directory, '.paqvilo/repeats');
+  assert.deepEqual(fs.readFileSync(repeats, 'utf8').trim().split('\n'), ['unit', 'unit', 'browser', 'browser']);
+  const again = await verify({});
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.equal(fs.readFileSync(repeats, 'utf8').trim().split('\n').length, 4);
+  seed();
+  const failed = await verify({ FAIL_REPEAT: '1' });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout + failed.stderr, /invented repeat failure/);
+  assert.equal(fs.existsSync(receipt), false);
+});
 
 test('a redirected receipt directory is rejected before even invalid verification can delete its receipt', async (t) => {
   const { directory, env } = ciFixture(t),
@@ -250,9 +406,13 @@ test(
     // independently covered by the contribution-gate and parity suites.
     write(
       '.github/scripts/change-scope.mjs',
-      'export const classifyChanges = (_files, { full = false } = {}) => ({ full, codeql: true }); export const suitesForScope = () => [];',
+      'export const classifyChanges = (_files, { full = false } = {}) => ({ full, localCodeql: true }); export const suitesForScope = () => []; export const classificationBase = (_root, base) => base; export const validationPolicyTests = [];',
     );
     write('scripts/sdk-preparation.mjs', 'export function requireSdkFixtures() {}');
+    write(
+      'scripts/check-test-tags.mjs',
+      'import assert from "node:assert/strict"; assert.deepEqual(process.argv.slice(2), ["--base", "HEAD"]); console.log("checked new range");',
+    );
     write(
       'scripts/codeql.mjs',
       'import fs from "node:fs"; fs.writeFileSync(".paqvilo/fresh-full-step", "executed"); console.error("Invented fresh full-gate failure"); process.exitCode = 42;',
@@ -285,6 +445,7 @@ test(
     const cached = await ci('verify', '--base', 'HEAD', '--prepared');
     assert.equal(cached.status, 0, cached.error?.message ?? cached.stdout + cached.stderr);
     assert.match(cached.stdout, /reused full deterministic validation/);
+    assert.match(cached.stdout, /checked new range/);
     assert.equal(fs.existsSync(path.join(directory, '.paqvilo/fresh-full-step')), false);
     assert.equal(fs.existsSync(receipt), true, 'the same identity qualifies for scoped reuse');
     const result = await ci('verify', '--full', '--prepared');
@@ -298,6 +459,10 @@ test(
 
 test('cached validation cannot restore a receipt after source changes during dependency audits', async (t) => {
   const { directory, write, env } = ciFixture(t);
+  write(
+    '.github/scripts/change-scope.mjs',
+    'export const classifyChanges = (files) => ({dependencies: files.includes("package.json")}); export const suitesForScope = () => []; export const classificationBase = (_root, base) => base; export const validationPolicyTests = [];',
+  );
   write('.gitignore', '.paqvilo/\nnode_modules/\n');
   write('README.md', 'Previously verified source');
   write('package.json', '{}');
@@ -315,6 +480,9 @@ test('cached validation cannot restore a receipt after source changes during dep
   `,
   );
   const git = commitReceiptFixture({ directory, env }, 'test: receipt fixture');
+  write('package.json', '{"dependencies":{"loopback-fixture":"1.0.0"}}');
+  git('add', 'package.json');
+  git('commit', '-qm', 'test: change fixture dependency');
   const receipt = write(
     '.paqvilo/ci/runs/verification.json',
     JSON.stringify({
@@ -325,7 +493,7 @@ test('cached validation cannot restore a receipt after source changes during dep
   const result = await boundedCommand(
     t,
     process.execPath,
-    [path.join(directory, 'scripts/ci.mjs'), 'verify', '--base', 'HEAD', '--prepared'],
+    [path.join(directory, 'scripts/ci.mjs'), 'verify', '--base', 'HEAD~1', '--prepared'],
     { cwd: directory, env },
   );
   assert.equal(result.status, 1, result.error?.message ?? result.stderr);
@@ -369,7 +537,7 @@ test(
     write('examples/project/package.json', JSON.stringify({ dependencies: { 'linked-cli-fixture': 'file:../..' } }));
     write(
       '.github/scripts/change-scope.mjs',
-      'export const classifyChanges = () => ({quality: true}); export const suitesForScope = () => [];',
+      'export const classifyChanges = () => ({quality: true}); export const suitesForScope = () => []; export const classificationBase = (_root, base) => base; export const validationPolicyTests = [];',
     );
     write('scripts/check-test-tags.mjs', '');
     write('scripts/sonar-rules.mjs', '');
@@ -754,7 +922,7 @@ test('matching cached receipts lose qualification when an SDK fixture disappears
 
 test('all-CPU analysis drains other work and runs alone while ordinary lanes retain concurrency', async () => {
   const { runStepBatches, validationSteps } = await import('../scripts/ci.mjs');
-  const plan = validationSteps({ codeql: true }, [], { browser: false, env: { GITHUB_ACTIONS: 'false' } });
+  const plan = validationSteps({ localCodeql: true }, [], { browser: false, env: { GITHUB_ACTIONS: 'false' } });
   assert.equal(plan.find((step) => step.label === 'codeql').exclusive, true);
   const before = Promise.withResolvers(),
     beforeRelease = Promise.withResolvers();

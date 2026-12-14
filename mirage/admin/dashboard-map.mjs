@@ -1172,14 +1172,12 @@ function nodeCard(card, layout, { id, icons, planned }) {
     facts = factsOf(node);
   const factLine =
     [level, ...facts.slice(0, level ? 1 : 2)].filter(Boolean).join(' · ') || (planned ? 'from configuration' : ' ');
-  const nodeLabel = `${product.name}: ${statusText(status).toLowerCase()}`;
   return (
-    `<div class="dm-card dm-node is-${status}${highlightClasses(card)}${card.col >= layout.columns - 2 ? ' dm-end' : ''}" role="button" tabindex="0" data-node="${e(node.id)}" id="${e(id)}-node-${e(nodeKey(node.id))}"` +
-    ` aria-label="${e(nodeLabel)}">` +
+    `<button type="button" class="dm-card dm-node is-${status}${highlightClasses(card)}${card.col >= layout.columns - 2 ? ' dm-end' : ''}" data-node="${e(node.id)}" id="${e(id)}-node-${e(nodeKey(node.id))}">` +
     `<span class="dm-card-head">${glyph(icons, product.icon, status === 'disabled' ? 'off' : product.family, product.name)}` +
     `<span class="dm-status is-${status}"><span class="dm-dot" aria-hidden="true"></span>${e(statusText(status))}</span></span>` +
     `<span class="dm-name">${e(product.name)}</span><span class="dm-facts">${e(factLine)}</span>` +
-    `<span class="dm-links">${connectionsHtml(card, layout)}</span></div>`
+    `<span class="dm-links">${connectionsHtml(card, layout)}</span></button>`
   );
 }
 
@@ -1235,25 +1233,21 @@ function groupCard(card, layout, { id, icons, planned }) {
     const next = `${text} · ${part}`;
     return next.length <= 22 ? next : text;
   }, '');
-  const levelList = levels.map(([level, count]) => `${count} ${level}`).join(', ');
-  const levelSuffix = levels.length ? ` (${levelList})` : '';
-  const summary = `${group.title}: ${plural(nodes.length, 'module')}, ${health.text}${levelSuffix}`;
   const members = nodes
     .map((node) => {
-      const status = statusOf(node.status),
-        level = levelText(node.level),
-        ariaLabel = `${node.product.name}: ${statusText(status).toLowerCase()}`;
+      const status = statusOf(node.status);
+      const level = levelText(node.level);
       return (
-        `<li><div class="dm-member is-${status}" role="button" tabindex="0" data-node="${e(node.id)}" id="${e(id)}-node-${e(nodeKey(node.id))}" aria-label="${e(ariaLabel)}" title="${e(node.id)}">` +
+        `<li><button type="button" class="dm-member is-${status}" data-node="${e(node.id)}" id="${e(id)}-node-${e(nodeKey(node.id))}" title="${e(node.id)}">` +
         `<span class="dm-dot is-${status}" aria-hidden="true"></span><span class="dm-member-name">${e(node.product.name)}</span>` +
-        `<span class="dm-member-state">${e([statusText(status), level].filter(Boolean).join(' · '))}</span></div></li>`
+        `<span class="dm-member-state">${e([statusText(status), level].filter(Boolean).join(' · '))}</span></button></li>`
       );
     })
     .join('');
   const modulesLabel = `${group.title} modules`;
   return (
-    `<details class="dm-card dm-group dm-fam-${e(group.family)}${health.counts.bad ? ' is-error' : ''}${highlightClasses(card)}${card.col >= layout.columns - 2 ? ' dm-end' : ''}" data-ui-section="dashboard-group:${e(card.group)}" id="${e(id)}-group-${e(card.group)}">` +
-    `<summary class="dm-group-face" id="${e(id)}-group-${e(card.group)}-summary" aria-label="${e(summary)}">` +
+    `<details class="dm-card dm-group dm-fam-${e(group.family)}${health.counts.bad ? ' is-error' : ''}${highlightClasses(card)}${card.col >= layout.columns - 2 ? ' dm-end' : ''}" data-ui-section="dashboard-group:${e(card.group)}" id="${e(id)}-group-${e(card.group)}" name="${e(id)}-groups">` +
+    `<summary class="dm-group-face" id="${e(id)}-group-${e(card.group)}-summary">` +
     `<span class="dm-card-head"><span class="dm-ringed dm-fam-${e(group.family)}">${ring(groupSegments(nodes), { size: 30, stroke: 3 })}${iconFor(icons, group.icon)}</span>` +
     `<span class="dm-status is-${health.tone}"><span class="dm-dot" aria-hidden="true"></span>${e(health.short)}</span></span>` +
     `<span class="dm-name">${e(group.title)}</span>` +
@@ -1332,13 +1326,11 @@ export function renderTopology(layout, { mode = 'live', id = 'dashboard-topology
         .join('');
       const gapClass = index ? ` dm-gap-${Math.min(band.gap, GEOMETRY.maxLanes)}` : '';
       const bandTip = tip(`About ${band.title}`, band.description);
-      const emptyText = planned ? 'Nothing in this layer is configured yet.' : 'Nothing in this layer is running.';
-      const cardsHtml = cards || `<p class="dm-band-empty">${emptyText}</p>`;
       return (
         `<section class="dm-band dm-band-${band.id} dm-rows-${band.rows}${gapClass}" aria-labelledby="${e(id)}-band-${band.id}">` +
         `<header class="dm-band-head"><div class="dm-band-title"><span class="dm-band-index" aria-hidden="true">${index + 1}</span><h3 id="${e(id)}-band-${band.id}">${e(band.title)}</h3></div>` +
         `<div class="dm-band-health"><span class="dm-pill is-${health.tone}">${e(health.text)}</span>${bandTip}</div></header>` +
-        `<div class="dm-cards">${cardsHtml}</div></section>`
+        `<div class="dm-cards">${cards}</div></section>`
       );
     })
     .join('');
@@ -1655,23 +1647,13 @@ function timelineOf(kpi, timelines) {
 function kpiDelta(kpi, activity, previous, icons) {
   const now = kpi.value(activity),
     before = previous ? kpi.value(previous) : null;
-  if (now == null || before == null)
-    return '<span class="dm-delta is-flat"><span class="ui-sr-only">no earlier refresh to compare</span></span>';
+  if (now == null || before == null || now === before) return '';
   const change = now - before;
-  let direction = 'flat';
-  let arrow = 'minus';
-  let glyph = '–';
-  if (change > 0) {
-    direction = 'up';
-    arrow = 'arrowUp';
-    glyph = '▲';
-  } else if (change < 0) {
-    direction = 'down';
-    arrow = 'arrowDown';
-    glyph = '▼';
-  }
-  const sign = change > 0 ? '+' : '−';
-  const changeText = change === 0 ? 'no change' : `${sign}${fmt(Math.abs(change))}`;
+  const up = change > 0;
+  const direction = up ? 'up' : 'down';
+  const arrow = up ? 'arrowUp' : 'arrowDown';
+  const glyph = up ? '▲' : '▼';
+  const changeText = `${up ? '+' : '−'}${fmt(Math.abs(change))}`;
   return `<span class="dm-delta is-${direction}">${iconFor(icons, arrow) || glyph}<span>${changeText}</span><span class="ui-sr-only"> since the previous refresh</span></span>`;
 }
 
@@ -1697,9 +1679,8 @@ function kpiDelta(kpi, activity, previous, icons) {
     `<span class="dm-kpi-label">${e(kpi.label)}</span>` +
     `<span class="dm-kpi-row"><strong class="dm-kpi-value">${e(fmt(value))}</strong>${kpiDelta(kpi, activity, previous, icons)}</span>${!compact || expanded ? graph : ''}`;
   const linkHint = kpi.activity ? 'Open the matching activity' : 'Open the view that manages it';
-  const linkLabel = `${kpi.label}: ${fmt(value)}. ${linkHint}`;
   const faceHtml = href
-    ? `<a class="dm-kpi-link" href="${e(href)}" title="${e(KPI_HINT[kpi.type])}" aria-label="${e(linkLabel)}">${face}</a>`
+    ? `<a class="dm-kpi-link" href="${e(href)}" title="${e(KPI_HINT[kpi.type])}" aria-description="${e(linkHint)}">${face}</a>`
     : face;
   let tail = '';
   if (!compact)
@@ -1728,11 +1709,10 @@ function kpiDelta(kpi, activity, previous, icons) {
       findings = `${sparkline(timelines.findings)}<span class="dm-kpi-trend">findings per ${e(interval(timelines.bucketMs))} since start</span>`;
     else findings = '<span class="dm-kpi-trend">No timeline: this runtime serves no findings list</span>';
   }
-  const diagnosticsLabel = `Findings: ${fmt(diagnostics)}. Open them in Activity`;
   const topCode = codes.length ? `Top <code>${e(codes[0][0])}</code> ×${e(fmt(codes[0][1]))}` : 'No findings recorded';
   const codeCount = codes.length > 1 ? `${e(plural(codes.length, 'code'))} in total · ` : '';
   tiles.push(
-    `<li class="dm-kpi dm-kpi-diagnostics is-${diagnostics ? 'warn' : 'ok'}" data-kpi="diagnostics"><a class="dm-kpi-link" href="#activity?tab=findings" aria-label="${e(diagnosticsLabel)}"><span class="dm-kpi-label">Findings</span>` +
+    `<li class="dm-kpi dm-kpi-diagnostics is-${diagnostics ? 'warn' : 'ok'}" data-kpi="diagnostics"><a class="dm-kpi-link" href="#activity?tab=findings" aria-description="Open findings in Activity"><span class="dm-kpi-label">Findings</span>` +
       `<span class="dm-kpi-row"><strong class="dm-kpi-value">${e(fmt(diagnostics))}</strong></span></a>` +
       (compact
         ? findings
@@ -1740,7 +1720,7 @@ function kpiDelta(kpi, activity, previous, icons) {
           `<span class="dm-kpi-detail">${codeCount}diagnostics since start</span>`) +
       '</li>',
   );
-  const toggleLabel = expanded ? 'Hide graphs' : 'Expand';
+  const toggleLabel = expanded ? 'Hide graphs' : 'Show graphs';
   const toggle = compact
     ? `<button type="button" class="ui-button ui-small dm-kpi-expand" data-dashboard-expand aria-expanded="${expanded}" aria-controls="dashboard-kpi-list">${toggleLabel}</button>`
     : '';
@@ -1749,8 +1729,7 @@ function kpiDelta(kpi, activity, previous, icons) {
   // header.
   if (compact)
     return (
-      `<details class="ui-section dm-section dm-kpi-card" data-ui-section="health:numbers" open><summary><span class="ui-section-title" id="dashboard-kpi-title">Key numbers</span>` +
-      `<span class="ui-section-summary">since this runtime started</span></summary><div class="ui-section-body"><p class="ui-section-help dm-kpi-head">${helpHtml}${toggle}</p>` +
+      `<details class="ui-section dm-section dm-kpi-card" data-ui-section="health:numbers" open><summary><span class="ui-section-title" id="dashboard-kpi-title">Key numbers</span></summary><div class="ui-section-body"><p class="ui-section-help dm-kpi-head">${helpHtml}${toggle}</p>` +
       `<section class="dm-kpis is-compact${expanded ? ' is-expanded' : ''}" aria-labelledby="dashboard-kpi-title">${list}</section></div></details>`
     );
   return `<section class="dm-kpis${expanded ? ' is-expanded' : ''}" aria-labelledby="dashboard-kpi-title"><div class="dm-kpi-head"><h2 id="dashboard-kpi-title" class="ui-sr-only">Activity since start</h2>${helpHtml}${toggle}</div>${list}</section>`;
@@ -1777,34 +1756,31 @@ const ms = (value) => {
  */
 function healthFacts(payload, { stats, preflight, site, now }) {
   const runtime = payload.runtime ?? {},
-    activity = payload.activity ?? {},
     nodes = (payload.nodes ?? []).map((node) => ({ ...node, status: statusOf(node.status) }));
   const c = tallyStatus(nodes);
   const blocking = num(preflight?.summary?.blocking ?? preflight?.blocking);
   let readiness = 'ok';
   if (blocking) readiness = 'blocked';
   else if (c.bad) readiness = 'degraded';
-  let readinessTitle = 'Every component reports ready or declared';
+  let readinessTitle = 'No enabled component reports an error. Run preflight to check requirements.';
   if (readiness === 'blocked') readinessTitle = 'Preflight reports blocking requirements';
   else if (readiness === 'degraded') readinessTitle = 'Some components report errors or are missing';
   const strip = [
-    ['Requests', num(activity.requests?.total), '#activity?host=power-pages'],
-    ['Failed', num(stats?.roots?.failed), '#activity?hasErrors=true'],
-    ['p95', stats?.roots?.p95 ?? null, '#activity?tab=stats', ms],
-    ['Plug-in step runs', num(activity.plugins?.executions), '#activity?kind=plugin-step'],
-    ['Flow runs', activity.flows ? flowRuns(activity.flows) : null, '#activity?kind=flow-run'],
-    ['Findings', num(activity.diagnostics?.total), '#activity?tab=findings'],
-  ];
+    ['Failed activities', num(stats?.roots?.failed), '#activity?hasErrors=true'],
+    ['95th percentile duration', stats?.roots?.p95 ?? null, '#activity?tab=stats', ms],
+  ].filter(([, value]) => value != null);
   return {
     site,
     uptime: uptime(runtime.startedAt, now),
     readiness: `<span class="dm-readiness is-${{ ok: 'ok', degraded: 'warn', blocked: 'bad' }[readiness]}" title="${e(readinessTitle)}">${e(readiness)}</span>`,
-    strip: `<ul class="dm-strip" aria-label="Key numbers">${strip
-      .map(
-        ([label, value, href, format = fmt]) =>
-          `<li><a href="${e(href)}" title="${e(KPI_HINT.counter)}"><strong>${e(value === null || value === undefined ? '—' : format(value))}</strong><span>${e(label)}</span></a></li>`,
-      )
-      .join('')}</ul>`,
+    strip: strip.length
+      ? `<ul class="dm-strip" aria-label="Activity summary">${strip
+          .map(
+            ([label, value, href, format = fmt]) =>
+              `<li><a href="${e(href)}" title="${e(KPI_HINT.counter)}"><strong>${e(value === null || value === undefined ? '—' : format(value))}</strong><span>${e(label)}</span></a></li>`,
+          )
+          .join('')}</ul>`
+      : '',
   };
 }
 
@@ -1901,22 +1877,20 @@ function dashboardBlocking(kit, planned, guideFor, docOf) {
         'Preflight needs a running preview. From a terminal, run: paqvilo mirage preflight --config <file> --site <id> (or --project <file>).',
         'neutral',
       )
-    : `<p class="ui-empty">Run preflight to list what your sources still need.</p>` +
-      `<form id="dashboard-preflight" class="ui-form"><div><label for="dashboard-preflight-requires">Requirements (ids or globs, separated by spaces)</label>` +
-      `${kit.fieldHelp('dashboard-preflight-requires', 'Empty checks everything. * matches any characters and matching ignores case.')}</div>` +
+    : `<form id="dashboard-preflight" class="ui-form"><div><label for="dashboard-preflight-requires">Requirement IDs or patterns (optional)</label>` +
+      `${kit.fieldHelp('dashboard-preflight-requires', 'Leave blank to check everything. Separate multiple IDs or patterns with spaces. * matches any characters.')}</div>` +
       `<input id="dashboard-preflight-requires" name="requires" type="text" placeholder="cloud-flow:* table:x_item" aria-describedby="dashboard-preflight-requires-help">` +
-      `<label class="ui-check"><input id="dashboard-preflight-strict" name="strict" type="checkbox" aria-describedby="dashboard-preflight-strict-help"> Strict` +
-      `${kit.fieldHelp('dashboard-preflight-strict', 'Strict makes every unsatisfied requirement in scope blocking.')}</label>` +
-      `<button type="submit" class="ui-button ui-primary">Run preflight</button></form><div id="dashboard-preflight-result"></div>`;
+      `<label class="ui-check"><input id="dashboard-preflight-strict" name="strict" type="checkbox"> Treat all unmet requirements as blocking</label>` +
+      `<button type="submit" id="dashboard-preflight-submit" class="ui-button ui-primary">Run preflight</button></form><div id="dashboard-preflight-result"></div>`;
   return kit.section({
     key: 'dashboard-blocking',
-    title: 'Blocking',
-    summary: planned ? 'available while the preview runs' : 'run preflight on demand',
+    title: 'Preflight',
+    summary: planned ? 'available while the preview runs' : 'check runtime requirements',
     open: !planned,
     body: blockingBody,
     help: guideFor('health.blocking')
       ? `<p class="ui-section-help">${kit.info({
-          label: 'About Blocking',
+          label: 'About preflight',
           text: guideFor('health.blocking').intro,
           docs: guideFor('health.blocking').doc ? [docOf(guideFor('health.blocking').doc)] : [],
         })}</p>`
@@ -1924,11 +1898,11 @@ function dashboardBlocking(kit, planned, guideFor, docOf) {
   });
 }
 
-function heroLiveState(runtime, generatedAt, starting, planned, now) {
+function heroLiveState(generatedAt, { starting, planned, stale, now }) {
   const generated = Date.parse(generatedAt ?? '');
-  const ago = Number.isFinite(generated) && runtime.clock !== 'fixed' ? Math.round((now - generated) / 1000) : null;
-  const fresh = ago == null || ago < 2 || ago > 3600 ? 'just now' : `${ago} s ago`;
-  let state = `<span class="dm-live"><span class="dm-live-dot" aria-hidden="true"></span>Live · refreshed ${e(fresh)}</span>`;
+  const timestamp = Number.isFinite(generated) && generated <= now ? new Date(generated) : null;
+  const fresh = timestamp ? `Updated at ${timestamp.toLocaleTimeString()}` : 'Current snapshot';
+  let state = `<span class="dm-live${stale ? ' is-starting' : ''}"><span class="dm-live-dot" aria-hidden="true"></span><span data-dashboard-freshness>${e(stale ? 'Showing last available snapshot' : fresh)}</span></span>`;
   if (starting)
     state =
       '<span class="dm-live is-starting"><span class="dm-live-dot" aria-hidden="true"></span>Starting · waiting for the organization</span>';
@@ -1954,8 +1928,9 @@ function heroChips(runtime, planned, health) {
   const healthChips = health
     ? `${chip('Site', health.site, 'The portal site this runtime serves.')}${chip('Uptime', health.uptime, 'How long this runtime has been running since it started.')}`
     : '';
+  if (health) return healthChips ? `<ul class="dm-chips">${healthChips}</ul>` : '';
   return (
-    `<ul class="dm-chips">${healthChips}${chip('Record changes', recordChanges, 'What happens to records you add or change in the preview. Set in setup (Data step, or Simulation & state).')}` +
+    `<ul class="dm-chips">${chip('Record changes', recordChanges, 'What happens to records you add or change in the preview. Set in setup (Data step, or Simulation & state).')}` +
     `${planned ? '' : chip('Clock', clockValue, 'The time the preview uses for dates and scheduled work: real time follows this computer, fixed time stays at a set moment for repeatable tests.')}` +
     `${planned || runtime.revision == null ? '' : chip('Source version', runtime.revision, 'Starts at 1 and goes up each time the preview picks up changed export files without a restart.')}` +
     `${chip('Deployment profile', runtime.deploymentProfile, 'The deployment settings applied, such as a test or production stage of your site.')}${runtime.reloading ? chip('Reload', 'in progress', 'The preview is reading changed export files.') : ''}</ul>`
@@ -1975,7 +1950,7 @@ function heroOrigin(runtime, planned) {
   return origin;
 }
 
-function heroStats(c, nodes, planned, compact, preflight, total) {
+function heroStats(c, nodes, planned, compact, preflight, total, health) {
   const blocking =
     preflight && typeof preflight === 'object' ? num(preflight.summary?.blocking ?? preflight.blocking) : null;
   const names = (test) => nodes.filter(test).map((node) => PRODUCT_OF(node.id, node.kind, node.label).name);
@@ -2011,7 +1986,7 @@ function heroStats(c, nodes, planned, compact, preflight, total) {
     return `<li class="is-${tone}"><span class="dm-dot is-${dot}" aria-hidden="true"></span><strong>${count}</strong> preflight blocking${note}</li>`;
   };
   const html =
-    `<ul class="dm-hero-stats">${readyStat}${stat(
+    `<ul class="dm-hero-stats">${health ? '' : readyStat}${stat(
       'warn',
       c.placeholder,
       'local stand-in' + (c.placeholder === 1 ? '' : 's'),
@@ -2028,7 +2003,7 @@ function heroStats(c, nodes, planned, compact, preflight, total) {
       'switched off',
       names((node) => node.status === 'disabled'),
     )}` +
-    (compact ? '' : blockingItem(blocking)) +
+    (compact || (health && blocking == null) ? '' : blockingItem(blocking)) +
     '</ul>';
   return { html, readyWord };
 }
@@ -2065,6 +2040,10 @@ function configurationSummary(payload, nodes, runtime, kit) {
     body: kit.kv([
       ['Runtime', e(runtime.kind ?? 'not reported')],
       ['Simulation level', e(runtime.simulationLevel ?? 'not reported')],
+      ...(runtime.localOrigin ? [['Local address', `<code>${e(runtime.localOrigin)}</code>`]] : []),
+      ...(runtime.revision != null ? [['Source version', e(runtime.revision)]] : []),
+      ...(runtime.clock ? [['Clock', runtime.clock === 'system' ? 'Real time' : e(runtime.clock)]] : []),
+      ...(runtime.deploymentProfile ? [['Deployment profile', e(runtime.deploymentProfile)]] : []),
       ['State file', runtime.stateFile ? `<code>${e(runtime.stateFile)}</code>` : 'none (in memory)'],
       ['Data packs', list(configuration.packs)],
       ['Solution layers', list(configuration.solutionLayers)],
@@ -2083,15 +2062,15 @@ function configurationSummary(payload, nodes, runtime, kit) {
 
 /* NOSONAR */ function hero(
   payload,
-  { planned, starting, preflight, now, icons, compact, health = null, actions = '' },
+  { planned, starting, preflight, now, icons, compact, health = null, actions = '', stale = false },
 ) {
   const runtime = payload.runtime ?? {},
     nodes = (payload.nodes ?? []).map((node) => ({ ...node, status: statusOf(node.status) }));
   const c = tallyStatus(nodes),
     total = c.total;
-  const state = heroLiveState(runtime, payload.generatedAt, starting, planned, now);
+  const state = heroLiveState(payload.generatedAt, { starting, planned, stale, now });
   const chips = heroChips(runtime, planned, health);
-  const origin = heroOrigin(runtime, planned);
+  const origin = health ? '' : heroOrigin(runtime, planned);
   const segments = planned
     ? [
         { tone: 'planned', value: c.planned + c.declared },
@@ -2106,10 +2085,11 @@ function configurationSummary(payload, nodes, runtime, kit) {
         { tone: 'bad', value: c.bad },
       ];
   const headline = planned ? `${c.planned + c.declared}` : `${c.ready}`;
-  const { html: stats, readyWord } = heroStats(c, nodes, planned, compact, preflight, total);
+  const { html: stats, readyWord } = heroStats(c, nodes, planned, compact, preflight, total, health);
   let fallbackTitle = planned ? 'Planned runtime' : 'Mirage runtime';
   if (runtime.kind) fallbackTitle = `${runtime.kind} runtime`;
   const title = KIND_NAMES[runtime.kind] ?? fallbackTitle;
+  const eyebrow = health ? 'Local simulator' : `${e(runtime.product ?? 'Mirage')} · local Power Platform runtime`;
   const actionsHtml = actions ? `<div class="dm-hero-actions">${actions}</div>` : '';
   const stateHtml = health ? `<div class="dm-hero-state">${health.readiness}${state}</div>` : state;
   const healthLabel = `Health: ${headline} of ${total} components ${readyWord}`;
@@ -2128,8 +2108,8 @@ function configurationSummary(payload, nodes, runtime, kit) {
     : `<div class="dm-hero-health" role="group" aria-label="${e(healthLabel)}">` +
       `<div class="dm-health-ring">${ring(segments, ringOptions)}<span class="dm-health-value"><strong>${e(headline)}</strong>${countLabel}</span></div>${stats}${countTip}</div>`;
   return (
-    `<section class="dm-hero${planned ? ' is-planned' : ''}${starting ? ' is-starting' : ''}${compact ? ' is-compact' : ''}" aria-labelledby="dashboard-hero-title">` +
-    `<div class="dm-hero-main"><div class="dm-brand"><span class="dm-mark">${iconFor(icons, 'mark')}</span><div><div class="dm-eyebrow">${e(runtime.product ?? 'Mirage')} · local Power Platform runtime</div>` +
+    `<section class="dm-hero${planned ? ' is-planned' : ''}${starting ? ' is-starting' : ''}${compact ? ' is-compact' : ''}${health ? ' is-health' : ''}" aria-labelledby="dashboard-hero-title">` +
+    `<div class="dm-hero-main"><div class="dm-brand"><span class="dm-mark">${iconFor(icons, 'mark')}</span><div><div class="dm-eyebrow">${eyebrow}</div>` +
     `<h2 id="dashboard-hero-title">${e(title)}</h2></div>${actionsHtml}</div>${stateHtml}${chips}${origin}</div>` +
     healthBlock +
     (health ? health.strip : '') +
@@ -2169,6 +2149,7 @@ export function renderDashboard(
     expanded = false,
     timelines = null,
     actions = '',
+    stale = false,
   } = {},
 ) {
   needKit(kit);
@@ -2188,7 +2169,7 @@ export function renderDashboard(
   const guideFor = (key) => help?.[key];
   const intro = guideFor('health');
   const guide = dashboardGuide(kit, intro, docOf, show.guide);
-  const healthArrangement = arrangement === 'health' && !planned && !starting;
+  const health = arrangement === 'health' && !planned && !starting;
   const head = hero(payload, {
     planned,
     starting,
@@ -2197,7 +2178,8 @@ export function renderDashboard(
     icons,
     compact,
     actions,
-    health: healthArrangement ? healthFacts(payload, { stats, preflight, site, now }) : null,
+    stale,
+    health: health ? healthFacts(payload, { stats, preflight, site, now }) : null,
   });
   const tilesHelp = guideFor('health.tiles');
   const kpis = dashboardKpis({
@@ -2215,14 +2197,10 @@ export function renderDashboard(
     kit,
     docOf,
   });
-  // arrangement 'health' (/_sim/#health): the counters come first and the map is a collapsible card.
-  const health = arrangement === 'health' && !planned && !starting;
-  const map = dashboardMapInfo(kit, health, planned, icons, nodes, edges);
   if (starting) return startingDashboard(head, guide, kit);
-  if (!show.blocking && !show.configuration)
-    return `<div class="ui-dashboard dm-dashboard${compact ? ' is-compact' : ''}" data-dashboard-mode="${planned ? 'planned' : 'live'}">${head}${guide}${kpis}${map}</div>`;
-  const blocking = dashboardBlocking(kit, planned, guideFor, docOf);
-  const summary = configurationSummary(payload, nodes, runtime, kit);
-  const body = `${head}${guide}${kpis}${map}`;
-  return `<div class="ui-dashboard dm-dashboard${compact ? ' is-compact' : ''}" data-dashboard-mode="${planned ? 'planned' : 'live'}">${body}${show.blocking ? blocking : ''}${show.configuration ? summary : ''}</div>`;
+  const map = dashboardMapInfo(kit, health, planned, icons, nodes, edges);
+  const blocking = show.blocking ? dashboardBlocking(kit, planned, guideFor, docOf) : '';
+  const summary = show.configuration ? configurationSummary(payload, nodes, runtime, kit) : '';
+  const sections = health ? blocking + map : map + blocking;
+  return `<div class="ui-dashboard dm-dashboard${compact ? ' is-compact' : ''}" data-dashboard-mode="${planned ? 'planned' : 'live'}">${head}${guide}${kpis}${sections}${summary}</div>`;
 }

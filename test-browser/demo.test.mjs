@@ -202,7 +202,7 @@ test(
     const signingIn = page
       .locator('.paqvilo-mirage-persona')
       .filter({ hasText: 'Alex Example 01' })
-      .getByRole('button', { name: 'Sign in', exact: true })
+      .getByRole('button', { name: 'Sign in as Alex Example 01', exact: true })
       .first()
       .click();
     signingIn.catch(() => {});
@@ -435,6 +435,8 @@ test(
     await nativeEdit.locator('#jobtitle').fill('Native Director');
     await nativeEdit.locator('#UpdateButton').click();
     await page.locator('.modal-form-edit').waitFor({ state: 'hidden' });
+    // The successful postback closes the dialog while the grid is still fetching its updated rows.
+    await nativeRow.getByRole('cell', { name: 'Native Director', exact: true }).waitFor();
     stage = 'native contact details';
     await nativeRow.locator('a.details-link').first().click();
     const nativeRead = page.frameLocator(`iframe[src*="entityformid=${formIds.read}"]`);

@@ -119,6 +119,11 @@ test('configured lookup display names follow the current related primary name un
   const missing = '<condition attribute="categoryidname" operator="null"/>';
   const suffix = cardQuery(rootCondition('sortyominame', 'eq', 'Entry Alpha'), 'sortyominame');
   const polymorphic = cardQuery(rootCondition('subjectidname', 'eq', 'Reference Label'), 'subjectidname');
+  const phonetic = cardQuery(rootCondition('categoryidyominame', 'eq', 'Entry Phonetic'), 'categoryidyominame');
+  const absentPhonetic = cardQuery(
+    '<condition attribute="subjectidname" operator="not-null"/><condition attribute="subjectidyominame" operator="null"/>',
+    'subjectidyominame',
+  );
   const category = { entity: 'contact', from: 'categoryid', to: 'contactid', many: false };
   const fixture = await startPortal(t, {
     template: [
@@ -127,10 +132,19 @@ test('configured lookup display names follow the current related primary name un
       fetchTag('missing', cardQuery(missing), 'cardid', 'categoryidname'),
       fetchTag('suffix', suffix, 'cardid', 'sortyominame'),
       fetchTag('polymorphic', polymorphic, 'cardid', 'subjectidname'),
+      fetchTag('phonetic', phonetic, 'cardid', 'categoryidyominame'),
+      fetchTag('absentPhonetic', absentPhonetic, 'cardid', 'subjectidyominame'),
     ].join(''),
-    webApi: { card: 'categoryid,categoryidname,sortyominame,subjectidname,titlename' },
+    webApi: {
+      card: 'categoryid,categoryidname,categoryidyominame,sortyominame,subjectidname,subjectidyominame,titlename',
+    },
     mappings: {
-      contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' },
+      contact: {
+        entitySet: 'contacts',
+        idColumn: 'contactid',
+        nameColumn: 'fullname',
+        fields: { yomifullname: { dataverseType: 'nvarchar' } },
+      },
       reference: { entitySet: 'references', idColumn: 'referenceid', nameColumn: 'title' },
       card: {
         entitySet: 'cards',
@@ -140,6 +154,7 @@ test('configured lookup display names follow the current related primary name un
           categoryid: { dataverseType: 'lookup' },
           sortyomi: { dataverseType: 'lookup', target: 'contact' },
           subjectid: { dataverseType: 'lookup', targets: ['contact', 'reference'] },
+          subjectidyominame: { dataverseType: 'nvarchar', attributeOf: 'subjectid' },
           unlistedid: { dataverseType: 'lookup', targets: ['contact'] },
           viewerid: { dataverseType: 'lookup' },
           title: { dataverseType: 'nvarchar' },
@@ -149,7 +164,7 @@ test('configured lookup display names follow the current related primary name un
     },
     tables: {
       contact: [
-        { contactid: selectedTarget, fullname: 'Entry Alpha' },
+        { contactid: selectedTarget, fullname: 'Entry Alpha', yomifullname: 'Entry Phonetic' },
         { contactid: otherTarget, fullname: 'Entry Beta' },
         { contactid: id(91), fullname: null, name: 'Unrelated fallback' },
       ],
@@ -195,6 +210,8 @@ test('configured lookup display names follow the current related primary name un
   assert.deepEqual(extract(initial, 'renamed'), []);
   assert.deepEqual(extract(initial, 'suffix'), [[otherCard, 'Entry Alpha']]);
   assert.deepEqual(extract(initial, 'polymorphic'), [[otherCard, 'Reference Label']]);
+  assert.deepEqual(extract(initial, 'phonetic'), [[card, 'Entry Phonetic']]);
+  assert.deepEqual(extract(initial, 'absentPhonetic'), [[otherCard, null]]);
   const withoutDisplayNames = [
     [missingTarget, null],
     [nullLookup, null],
@@ -215,6 +232,12 @@ test('configured lookup display names follow the current related primary name un
   assert.deepEqual(
     (await annotation.json()).value.map((row) => [row.cardid, row.subjectidname]),
     [[otherCard, 'Reference Label']],
+  );
+  const phoneticResponse = await fixture.fetchXml('cards', phonetic);
+  assert.equal(phoneticResponse.status, 200, await phoneticResponse.clone().text());
+  assert.deepEqual(
+    (await phoneticResponse.json()).value.map((row) => [row.cardid, row.categoryidyominame]),
+    [[card, 'Entry Phonetic']],
   );
 
   await fixture.app.store.update('contact', selectedTarget, { fullname: 'Entry Updated' }, { admin: true });

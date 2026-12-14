@@ -315,6 +315,24 @@ test('Pin HEAD waits for an in-flight save, retains source pauses, and preserves
   assert.equal(s.baseline.commit, head.commit);
 });
 
+// @test-kind security: dev console output must not reveal query values or fragments when a request fails.
+test('dev output preserves request paths while removing private URL values from verbose hits and failures', (t) => {
+  const session = Object.assign(new EventEmitter(), { cfg: { siteName: 'test', envName: 'loopback' } });
+  const lines = [];
+  const stop = logHits(session, (line) => lines.push(line), { verbose: true });
+  t.after(stop);
+  const path = '/events.js?sample=invented-query#invented-fragment';
+  const url = 'http://127.0.0.1:8888' + path;
+  const hit = { url: path, type: 'file', sources: [{ rel: 'web-files/events.js' }] };
+  session.emit('hit', hit);
+  session.emit('fault', new Error('Read failed at ' + url), url);
+  assert.equal(hit.url, path);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /events\.js.*web-files\/events\.js/);
+  assert.match(lines[1], /ERROR.*events\.js.*Read failed/);
+  assert.doesNotMatch(lines.join('\n'), /invented-query|invented-fragment/);
+});
+
 test('navigation logging groups resources and shutdown releases timers and listeners', (t) => {
   // The summary is printed once hits settle: advance the settle timer instead of sleeping past it.
   t.mock.timers.enable({ apis: ['setTimeout'] });

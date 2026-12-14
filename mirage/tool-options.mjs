@@ -4,12 +4,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const string = (label, extra = {}) => ({ type: 'string', label, ...extra });
 const flag = () => ({ type: 'boolean' });
-const catalogue = { config: string('FILE'), site: string('ID'), env: string('ID'), repo: string('DIR') };
+const catalogue = {
+  'source-profile': string('NAME'),
+  config: string('FILE'),
+  site: string('ID'),
+  env: string('ID'),
+  repo: string('DIR'),
+};
 // These tools historically reject empty strings; the other operational parsers accept them.
 const NONEMPTY_VALUES = new Set(['liquid-inventory', 'webapi-inventory', 'render-sweep', 'portal-matrix', 'trace']);
 /** The public help and parsers share these option tables. */
 const TOOL_SCHEMAS = {
   'bootstrap-report': {
+    'source-profile': { type: 'string' },
     site: { type: 'string' },
     env: { type: 'string' },
     repo: { type: 'string' },
@@ -363,6 +370,12 @@ export function joinNegativeValues(args, options) {
   return joined;
 }
 
+export function assertSourceProfileFlags(args) {
+  const name = args['source-profile'];
+  if (name === '') throw new Error('--source-profile requires a nonempty value');
+  if (name && name !== 'default' && args.project) throw new Error('Use either --source-profile NAME or --project.');
+}
+
 /** The parsed { values, positionals } of a tool that takes positional arguments (allowPositionals). */
 export function parseToolCommand(name, args, { allowPositionals = false, help = false } = {}) {
   const options = Object.fromEntries(
@@ -376,6 +389,7 @@ export function parseToolCommand(name, args, { allowPositionals = false, help = 
       throw new Error(`--${key} requires a value`);
   }
   const parsed = parseRaw({ args, options, tokens: true, allowPositionals });
+  if (!help) assertSourceProfileFlags(parsed.values);
   for (const token of parsed.tokens)
     if (
       NONEMPTY_VALUES.has(name) &&
@@ -389,18 +403,39 @@ export function parseToolCommand(name, args, { allowPositionals = false, help = 
 
 export const parseToolArgs = (name, args) => parseToolCommand(name, args).values;
 
+export function dataAction(subcommands, args) {
+  const help = 'Run paqvilo mirage data --help for options.';
+  if (!subcommands.length) throw new Error(`Missing data action; use generate or scaffold. ${help}`);
+  if (subcommands.length > 1)
+    throw new Error(`Unexpected argument "${subcommands[1]}"; data takes one action: generate or scaffold. ${help}`);
+  const [action] = subcommands;
+  if (action === 'scaffold')
+    for (const name of ['pack', 'pack-module', 'count', 'materialize-persona-memberships'])
+      if (args[name] !== undefined) throw new Error(`--${name} is supported only by data generate`);
+  if (action === 'generate' && args.rows !== undefined)
+    throw new Error('--rows is supported only by data scaffold; use --count NAME=N for pack-defined generation counts');
+  if (!TOOL_ACTIONS.data.includes(action))
+    throw new Error(`Unknown data action "${action}"; use generate or scaffold. ${help}`);
+  return action;
+}
+
+export const TOOL_ACTIONS = {
+  data: ['generate', 'scaffold'],
+  'baseline-suite': ['capture', 'compare'],
+  trace: ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'],
+};
+
 /** Syntax only: required operational inputs may be omitted, and no input is resolved. */
 export function parseToolHelp(name, args) {
-  const positional = name === 'baseline-suite' || name === 'trace';
+  const positional = Object.hasOwn(TOOL_ACTIONS, name);
   const parsed = parseToolCommand(name, args, { allowPositionals: positional, help: true });
   if (positional && parsed.positionals.length) {
     const [action, ...rest] = parsed.positionals;
-    const actions =
-      name === 'baseline-suite'
-        ? ['capture', 'compare']
-        : ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'];
+    const actions = TOOL_ACTIONS[name];
     if (!actions.includes(action) || rest.length > (name === 'trace' && action === 'show' ? 1 : 0))
-      throw new Error(`Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}`);
+      throw new Error(
+        `Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}. Choose ${actions.join(', ')}.`,
+      );
   }
   return parsed;
 }
@@ -414,11 +449,18 @@ export function toolOptionsHelp(name) {
 
 /** Resolve inventory sources from an explicit export or the same catalogue as lifecycle commands. */
 export async function inventoryInputs(options) {
-  if (options.portal && (options.config || options.site))
+  if (options.portal && (options.config || options.site || options['source-profile']))
     throw new Error('Use --portal DIR or --config FILE --site ID.');
   if (options.portal) return { sourceDir: options.portal, solutionRoots: options['solution-root'] ?? [] };
   const { loadConfig } = await import('../lense/config.mjs');
-  const cfg = await loadConfig({ config: options.config, site: options.site, env: options.env, repo: options.repo });
+  const cfg = await loadConfig({
+    config: options.config,
+    site: options.site,
+    env: options.env,
+    repo: options.repo,
+    'source-profile': options['source-profile'],
+    'solution-root': options['solution-root'],
+  });
   const { resolveSolutionRoots } = await import('./lib/solution-roots.mjs');
   const roots = await resolveSolutionRoots({
     sourceDir: cfg.sourceDir,

@@ -1,4 +1,4 @@
-// @test-kind tooling: hosted Node setup cannot invoke a bundled npm cache probe before the strict pinned npm bootstrap, and every existing cache remains active afterwards.
+// @test-kind tooling: hosted Node setup cannot invoke a bundled npm cache probe before the strict pinned npm bootstrap, and npm jobs retain their cache inputs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,7 +16,6 @@ const cachedJobs = {
   'ci.sdk-linux': ['package-lock.json'],
   'ci.package': pairedLocks,
   'pages.build': ['package-lock.json'],
-  'release.plan': ['package-lock.json'],
   'release.publish': ['package-lock.json'],
   'sonarqube.coverage': pairedLocks,
   'sonarqube.analysis': ['paqvilo-lock.json'],
@@ -87,8 +86,8 @@ test('every hosted Node bootstrap installs strict npm before restoring all exist
       if (result.caches) visited.push(label);
     }
   }
-  assert.equal(initial, 14, 'every Node-installing job is covered, including the built-in-only changes and image jobs');
-  assert.equal(caches, 12, 'eight explicit and four formerly automatic npm caches remain active');
+  assert.equal(initial, 16, 'every Node-installing job is covered, including jobs that only use Node built-ins');
+  assert.equal(caches, 11, 'jobs that run npm install or publish retain their cache inputs');
   assert.deepEqual(visited.sort(), Object.keys(cachedJobs).sort());
 });
 

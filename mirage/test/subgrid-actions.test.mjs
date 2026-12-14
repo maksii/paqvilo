@@ -5,7 +5,15 @@ import { DataStore } from '../lib/data.mjs';
 import { renderComponent } from '../lib/platform.mjs';
 import { deletePortalSubgridRecord, subgridActionUrl } from '../lib/subgrid-actions.mjs';
 import { subgridModel, gridData, formCells } from '../lib/native-services.mjs';
-import { model, simulatorFixture, parentId, pendingId, acceptedId, foreignId } from './fixtures/subgrid.mjs';
+import {
+  model,
+  simulatorFixture,
+  parentId,
+  otherParentId,
+  pendingId,
+  acceptedId,
+  foreignId,
+} from './fixtures/subgrid.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
@@ -134,6 +142,73 @@ test('subgrid quick search derives from the exported form control and filters re
     subgridModel({ portal, schemas, metadata: {}, store, kind: 'entityform', formId: 'parent', gridId: 'Children' })
       .search.enabled,
     false,
+  );
+});
+
+test('a many-to-many subgrid uses the declared parent navigation without a reverse navigation', async () => {
+  const { portal, schemas, state } = model();
+  state.mappings.parent.relationships.children = {
+    entity: 'child',
+    from: 'parentkey',
+    to: 'childkey',
+    many: true,
+    intersect: { entity: 'parent_child', from: 'parentref', to: 'childref' },
+  };
+  state.mappings.parent_child = { entitySet: 'parent_children', idColumn: 'linkid', intersect: true };
+  state.tables.parent_child = [
+    { linkid: 'first', parentref: parentId, childref: acceptedId },
+    { linkid: 'second', parentref: otherParentId, childref: foreignId },
+  ];
+  state.permissions.push({
+    id: 'reader-child',
+    entity: 'child',
+    roles: ['Reader'],
+    scope: 'global',
+    operations: ['read'],
+  });
+  const store = await new DataStore({ state }).init();
+  const grid = subgridModel({
+    portal,
+    schemas,
+    metadata: {},
+    store,
+    kind: 'entityform',
+    formId: 'parent',
+    gridId: 'Children',
+  });
+  const request = { page: 1, pageSize: 10 };
+  let gridFetch;
+  const context = {
+    portal,
+    store,
+    readProvider: {
+      fetchXml: (xml, identity, options) => {
+        gridFetch = xml;
+        return store.fetchXml(xml, identity, options);
+      },
+    },
+    identity: state.simulator.identity,
+    metadata: {},
+    config: { mode: 'local' },
+    secure: { t: 'subgrid', parent: parentId, view: grid.views[0].id },
+  };
+  const { Records } = await gridData(grid, request, context);
+  assert.deepEqual(
+    Records.map((record) => record.Id),
+    [acceptedId],
+  );
+  assert.deepEqual(store.fetchXml(gridFetch, context.identity).entities, []);
+  const childOnly = await gridData(grid, request, { ...context, identity: { id: 'reader', roles: ['Reader'] } });
+  assert.deepEqual(childOnly.Records, []);
+
+  const { relationship } = grid;
+  await assert.rejects(
+    gridData(
+      { ...grid, relationship: { ...relationship, intersect: { ...relationship.intersect, from: '' } } },
+      request,
+      context,
+    ),
+    (error) => error.code === 'SUBGRID_RELATIONSHIP_REQUIRED',
   );
 });
 

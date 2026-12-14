@@ -8,11 +8,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { assertPortalSource } from './lib/source-dialect.mjs';
 import { shareSolutionParses } from './lib/solution-cache.mjs';
+import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
 import { RUNTIME_KINDS, choiceMessage, runtimeSettings } from './lib/runtime-config.mjs';
 import { SIMULATION_LEVELS, simulationSettings } from './lib/simulation-settings.mjs';
 import { MIRAGE_COMMANDS, MIRAGE_CORE_COMMANDS, MIRAGE_DATA_USAGE, unknownMirageCommand } from './tool-registry.mjs';
-import { assertPathOptions, joinNegativeValues, parseRaw } from './tool-options.mjs';
+import { assertPathOptions, assertSourceProfileFlags } from './tool-options.mjs';
+import { MIRAGE_COMMAND_OPTIONS, checkMirageSyntax, parseMirageOptions } from './cli-options.mjs';
+export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
 import { mirageFailureCode } from './cli-output.mjs';
 
@@ -72,6 +75,7 @@ const valueOptions = new Set([
   'runtime',
   'simulation',
   'repo',
+  'source-profile',
   'config',
   'site',
   'env',
@@ -104,102 +108,6 @@ const valueOptions = new Set([
   'data-model',
 ]);
 
-// The options each direct Mirage command accepts: the parser refuses any other, and its help lists exactly these.
-const sourceOptions = [
-  'source',
-  'config',
-  'site',
-  'env',
-  'repo',
-  'project',
-  'portal',
-  'solution-root',
-  'solution-order',
-  'data-model',
-];
-const runtimeOptionNames = ['runtime', 'simulation'];
-export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
-  inspect: [
-    ...sourceOptions,
-    ...runtimeOptionNames,
-    'deployment-profile',
-    'preset',
-    'preset-mode',
-    'apply-configuration',
-    'json',
-  ],
-  preflight: [...sourceOptions, ...runtimeOptionNames, 'preset', 'pack-module', 'scenario', 'strict', 'json'],
-  serve: [
-    ...sourceOptions,
-    ...runtimeOptionNames,
-    'port',
-    'state',
-    'state-dir',
-    'origin',
-    'cdp',
-    'preset',
-    'preset-mode',
-    'apply-configuration',
-    'deployment-profile',
-    'pack-module',
-    'no-watch',
-    'allow-live-writes',
-    'start-token',
-    'json',
-  ],
-  render: [
-    ...sourceOptions,
-    ...runtimeOptionNames,
-    'state',
-    'state-dir',
-    'origin',
-    'cdp',
-    'preset',
-    'preset-mode',
-    'apply-configuration',
-    'deployment-profile',
-    'pack-module',
-    'path',
-    'output',
-  ],
-  'capture-stylesheets': [
-    ...sourceOptions,
-    ...runtimeOptionNames,
-    'state',
-    'state-dir',
-    'origin',
-    'cdp',
-    'deployment-profile',
-    'pack-module',
-    'stylesheet',
-  ],
-  'capture-snippet-composition': [
-    ...sourceOptions,
-    ...runtimeOptionNames,
-    'state',
-    'state-dir',
-    'origin',
-    'cdp',
-    'deployment-profile',
-    'pack-module',
-    'path',
-    'parent-snippet',
-    'child-snippet',
-  ],
-  data: [
-    ...sourceOptions.filter((option) => option !== 'solution-order'),
-    'pack',
-    'pack-module',
-    'profile',
-    'seed',
-    'rows',
-    'state',
-    'out',
-    'count',
-    'materialize-persona-memberships',
-    'json',
-  ],
-});
 // Each option of the direct commands: its value placeholder ('' for a flag) and what it does. Help is generated from
 // this table and MIRAGE_COMMAND_OPTIONS, so it lists exactly what the parser accepts.
 const OPTION_HELP = Object.freeze({
@@ -208,6 +116,7 @@ const OPTION_HELP = Object.freeze({
   site: ['ID', 'Catalogue site.'],
   env: ['ID', "Catalogue environment (default: the site's defaultEnv)."],
   repo: ['DIR', 'Portal checkout (instead of PAQVILO_REPO).'],
+  'source-profile': ['NAME', 'Use a named local source profile for this launch, or default to bypass profiles.'],
   project: ['FILE', 'Mirage project file.'],
   portal: ['ID', 'Portal of --project (default: its defaultPortal).'],
   'solution-root': ['DIR', 'Unpacked solution root (repeatable).'],
@@ -335,6 +244,113 @@ function mirageCommandHelp(command) {
   ].join('\n');
 }
 
+// Keep explicit path overrides separate from a named selection in every entry point.
+function launchSources(args) {
+  // Only a toolkit-launched runtime receives an internal handoff. The origin
+  // distinguishes an explicit URL from a literal environment named "custom".
+  if (!args['start-token'] && !args.site) return {};
+  if (!process.env.MIRAGE_SETUP_RUNTIME) return {};
+  try {
+    return JSON.parse(process.env.MIRAGE_SETUP_RUNTIME) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const sourceOptionsFor = (args, cwd) => ({
+  url: launchSources(args).sourceOrigin,
+  site: args.site,
+  env: args.env,
+  cwd,
+  source: args.source,
+  repo: args.repo,
+  config: args.config,
+  project: args.project,
+  'solution-root': args['solution-root'],
+  'source-profile': args['source-profile'],
+});
+
+function standaloneStateFile(stateDir, project, cfg, roots, runtime) {
+  const simulator = path.join(stateDir, 'simulator');
+  if (project) return projectStateFile(project, 'organization', path.join(simulator, 'projects'));
+  if (cfg?.sourceSelection) return catalogueStateFile(simulator, cfg, roots);
+  return path.join(simulator, runtime.kind, 'state.json');
+}
+
+// Direct commands can replace the reference origin or Solution order without
+// changing the named environment. State and discovery must reflect those inputs.
+function effectiveSelection(cfg, args) {
+  if (!cfg?.site?.sourceProfiles) return cfg;
+  return {
+    ...cfg,
+    implicitSite: !args.site,
+    origin: args.origin ? new URL(args.origin).origin : cfg.origin,
+    mirageConfig: { ...cfg.mirageConfig, solutionOrder: args['solution-order'] ?? cfg.mirageConfig.solutionOrder },
+  };
+}
+
+function setupSourceSelection(cfg, args) {
+  // The launcher records which flags the user actually supplied. Its generated
+  // --source and --source-profile arguments must not pin a later Setup restart.
+  if (process.env.MIRAGE_SETUP_RUNTIME || !cfg?.site?.sourceProfiles) return {};
+  return {
+    env: cfg.envName,
+    sourceProfile: cfg.sourceSelection?.name,
+    explicitSourceProfile: args['source-profile'],
+    implicitSite: cfg.implicitSite,
+    customOrigin: Boolean(cfg.customOrigin),
+    explicitSource: args.source,
+    explicitRepo: args.repo,
+  };
+}
+
+function sourceReport(cfg, solutionRoots) {
+  return cfg?.sourceSelection
+    ? { site: cfg.siteName, env: cfg.envName, sourceSelection: cfg.sourceSelection, solutionRoots }
+    : {};
+}
+
+function startedSources(cfg, roots, simulator) {
+  if (!cfg?.sourceSelection) return {};
+  return {
+    ...sourceReport(cfg, roots),
+    sourceBinding: sourceBinding(cfg, roots),
+    ...(cfg.mirageConfig.selectedPluginRoot ? { pluginBuilds: simulator.selectedPluginBuilds() } : {}),
+  };
+}
+
+async function inspectedSources(cfg, roots, order) {
+  const report = sourceReport(cfg, roots);
+  const settings = cfg?.mirageConfig;
+  if (settings?.selectedPluginRoot) {
+    const { validateSelectedPluginBuilds } = await import('./lib/solution-metadata.mjs');
+    report.pluginBuilds = await validateSelectedPluginBuilds(roots, settings.pluginAssemblyBuilds, {
+      order,
+      root: settings.selectedPluginRoot,
+    });
+  }
+  return report;
+}
+
+async function inspectPortalSources(cfg, args) {
+  if (!cfg?.sourceSelection) return {};
+  const { roots, order } = await resolveSolutionRoots({
+    sourceDir: cfg.sourceDir,
+    explicitRoots: args['solution-root'],
+    explicitOrder: args['solution-order'],
+    catalogue: cfg.mirageConfig,
+  });
+  return inspectedSources(cfg, roots, order);
+}
+
+// The parent chose the state file before starting us. Recheck that it still belongs
+// to this checkout if a catalogue or a worktree changed during handoff.
+function verifyChildBinding(args, cfg, roots) {
+  const expected = launchSources(args).sourceBinding;
+  if (expected && (!cfg || expected !== sourceBinding(cfg, roots)))
+    throw new Error('The selected sources changed while Mirage was starting. Check the catalogue and start again.');
+}
+
 /** The runtime options, solution roots and startup-preset catalogue that preflight checks, resolved as serve resolves them. */
 async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
   let options;
@@ -344,6 +360,7 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
       throw new Error('Standalone runtimes select a project or solution roots without a portal or source.');
     options = {
       ...runtimeOptions({ project, catalogue: profileMirage }),
+      ...selectedPluginSettings(profileMirage),
       solutionRoots: project?.solutionRoots ?? args['solution-root'] ?? profileMirage?.solutionRoots ?? [],
       solutionOrder: project?.solutionOrder ?? args['solution-order'] ?? profileMirage?.solutionOrder,
     };
@@ -358,17 +375,7 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
     };
   } else {
     const { loadConfig } = await import('../lense/config.mjs');
-    const cfg =
-      args.source && !args.site
-        ? null
-        : await loadConfig({
-            site: args.site,
-            env: args.env,
-            cwd,
-            source: args.source,
-            ...(args.repo ? { repo: args.repo } : {}),
-            ...(args.config ? { config: args.config } : {}),
-          });
+    const cfg = args.source && !args.site ? null : await loadConfig(sourceOptionsFor(args, cwd));
     // args.source is already an absolute, normalised path: the parser resolves every path argument against cwd.
     const sourceDir = args.source ?? cfg.sourceDir,
       siteMirage = cfg?.mirageConfig ?? null;
@@ -380,6 +387,7 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
     });
     options = {
       ...runtimeOptions({ catalogue: siteMirage }),
+      ...selectedPluginSettings(siteMirage),
       sourceDir,
       solutionRoots: roots.roots,
       solutionOrder: roots.order,
@@ -488,58 +496,7 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   };
   let parsed;
   try {
-    const options = {
-      source: { type: 'string' },
-      runtime: { type: 'string' },
-      simulation: { type: 'string' },
-      repo: { type: 'string' },
-      // The toolkit catalogue file (lense/config.mjs), as the toolkit's own --config.
-      config: { type: 'string' },
-      site: { type: 'string' },
-      // Without --env the catalogue site's defaultEnv applies (lense/config.mjs).
-      env: { type: 'string' },
-      port: { type: 'string', default: '8787' },
-      state: { type: 'string' },
-      'state-dir': { type: 'string' },
-      origin: { type: 'string' },
-      cdp: { type: 'string' },
-      preset: { type: 'string' },
-      'preset-mode': { type: 'string' },
-      'apply-configuration': { type: 'boolean' },
-      path: { type: 'string', default: '/' },
-      stylesheet: { type: 'string', multiple: true },
-      'parent-snippet': { type: 'string' },
-      'child-snippet': { type: 'string' },
-      output: { type: 'string' },
-      local: { type: 'string' },
-      'solution-root': { type: 'string', multiple: true },
-      'solution-order': { type: 'string' },
-      project: { type: 'string' },
-      portal: { type: 'string' },
-      'deployment-profile': { type: 'string' },
-      pack: { type: 'string' },
-      'pack-module': { type: 'string', multiple: true },
-      profile: { type: 'string' },
-      seed: { type: 'string' },
-      rows: { type: 'string' },
-      out: { type: 'string' },
-      count: { type: 'string', multiple: true },
-      'materialize-persona-memberships': { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-      json: { type: 'boolean' },
-      // preflight: a scenario JSON file { id, requires: [...] } scopes blocking; --strict blocks on every unsatisfied requirement.
-      scenario: { type: 'string' },
-      strict: { type: 'boolean' },
-      'no-watch': { type: 'boolean' },
-      // Live create, update and delete requests are impossible without this runtime flag.
-      'allow-live-writes': { type: 'boolean' },
-      // standard or enhanced: the data model of a YAML source (a .powerpages-site export
-      // defaults to enhanced); a project portal and a catalogue site set dataModel instead.
-      'data-model': { type: 'string' },
-      // Given by the toolkit command that starts and records this runtime (lense/process-identity.mjs).
-      'start-token': { type: 'string' },
-    };
-    parsed = parseRaw({ args: joinNegativeValues(argv, options), allowPositionals: true, tokens: true, options });
+    parsed = parseMirageOptions(argv);
   } catch (error) {
     invocationError(error);
     // preflight reports invocation errors with exit code 2.
@@ -598,6 +555,12 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     return 1;
   }
   if (args.help && positionals.length && MIRAGE_CORE_COMMANDS.includes(command)) {
+    try {
+      checkMirageSyntax(parsed);
+    } catch (error) {
+      invocationError(error);
+      return command === 'preflight' ? 2 : 1;
+    }
     out(mirageCommandHelp(command));
     return 0;
   }
@@ -641,21 +604,15 @@ Live access uses the selected connected browser identity. Exact parity requires 
   }
   try {
     if (!MIRAGE_CORE_COMMANDS.includes(command)) throw unknownCommandError(command);
-    if (command !== 'data' && positionals.length > 1)
-      throw new Error(`Unexpected positional argument: ${positionals[1]}`);
-    // Defaults are not evidence that an option was supplied: inspect only parser tokens.
-    const matrix = MIRAGE_COMMAND_OPTIONS;
-    const isCapture = ['capture-stylesheets', 'capture-snippet-composition'].includes(command);
-    const allowed = new Set([...matrix[command], 'help', ...(isCapture ? ['preset'] : [])]);
+    const isCapture = checkMirageSyntax(parsed);
     for (const token of tokens) {
-      if (token.kind === 'option' && !allowed.has(token.name))
-        throw Object.assign(new Error(`--${token.name} is not supported by mirage ${command}`), {
-          code: 'unsupported_option',
-        });
       if (token.kind === 'option' && token.name === 'port') runtimePort(token.value);
       if (token.kind === 'option' && token.value === '') throw new Error(`--${token.name} requires a nonempty value`);
     }
 
+    assertSourceProfileFlags(args);
+    if (args['source-profile'] && args['source-profile'] !== 'default' && args.source && !args.site)
+      throw new Error('--source-profile with --source requires --site to select the remaining components.');
     if (args.portal && !args.project) throw new Error('--portal selects a portal from --project.');
     if (args.project && args.source) throw new Error('Use either --project or --source, not both.');
     // preflight's usage presents --project, --config --site and --source as alternatives (serve and data deliberately
@@ -693,7 +650,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
           await runDataCommand(positionals.slice(1), {
             ...args,
             ...resolved,
-            catalogueDataPacks: siteMirage?.dataPacks ?? [],
+            catalogueDataPacks: siteMirage?.mirageConfig?.dataPacks ?? [],
           }),
           null,
           2,
@@ -702,7 +659,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
     } else {
       assertPathOptions(args, INPUT_PATHS);
       const project = args.project ? await loadProjectConfig(args.project) : null;
-      const profileMirage = await catalogueSiteMirage(args, cwd, project);
+      const siteSettings = effectiveSelection(await catalogueSiteMirage(args, cwd, project), args);
+      const profileMirage = siteSettings?.mirageConfig;
       const runtime = runtimeSettings(
         args.runtime ? { kind: args.runtime } : (project?.runtime ?? profileMirage?.runtime),
       );
@@ -729,6 +687,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
             'Standalone runtimes select a project or solution roots without a portal, source, or live browser.',
           );
         const roots = project?.solutionRoots ?? args['solution-root'] ?? profileMirage?.solutionRoots ?? [];
+        if (processEntry && command === 'serve') verifyChildBinding(args, siteSettings, roots);
+        const order = project?.solutionOrder ?? args['solution-order'] ?? profileMirage?.solutionOrder;
         if (command === 'inspect') {
           // The same Dataverse API validation as serve's startup (lib/standalone-runtime.mjs).
           const { standaloneDataverseSettings } = await import('./lib/dataverse-settings.mjs');
@@ -736,7 +696,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
           const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
           const source = await loadOrganizationSources({
             solutionRoots: roots,
-            solutionOrder: project?.solutionOrder ?? args['solution-order'],
+            solutionOrder: order,
+            ...selectedPluginSettings(profileMirage),
             modelDriven: project?.modelDriven ?? profileMirage?.modelDriven,
             lcid: project?.lcid,
             pluginAssemblyBuilds: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblyBuilds,
@@ -748,6 +709,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 simulation,
                 startupPreset: { name: choice.preset, mode: choice.presetMode, from: choice.from },
                 portals: [],
+                ...(await inspectedSources(siteSettings, roots, order)),
                 solutions: roots,
                 applications: source.metadata.modelDrivenApps,
                 modelDriven: project?.modelDriven ?? profileMirage?.modelDriven ?? { trustedExtensions: false },
@@ -769,10 +731,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
           );
         } else {
           const stateFile = path.resolve(
-            args.state ??
-              (project
-                ? projectStateFile(project, 'organization', path.join(stateDir, 'simulator/projects'))
-                : path.join(stateDir, 'simulator', runtime.kind, 'state.json')),
+            args.state ?? standaloneStateFile(stateDir, project, siteSettings, roots, runtime),
           );
           let stop;
           const standaloneProjectRoot = () => {
@@ -785,6 +744,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               return {
                 config: path.resolve(args.config),
                 site: args.site,
+                ...setupSourceSelection(siteSettings, args),
                 ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
               };
             if (project)
@@ -801,12 +761,13 @@ Live access uses the selected connected browser identity. Exact parity requires 
               : commandLinePreset(args);
           const simulator = await createSimulator({
             ...runtimeOptions({ project, catalogue: profileMirage }),
+            ...selectedPluginSettings(profileMirage),
             configuredSettings: configuredSettingKeys({ project, catalogue: profileMirage }),
             onStartup: reportStartup,
             runtime,
             simulation,
             solutionRoots: roots,
-            solutionOrder: project?.solutionOrder ?? args['solution-order'],
+            solutionOrder: order,
             stateFile,
             port: servePort(profileMirage),
             project: project && projectSummary(project),
@@ -834,6 +795,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 runtime,
                 project: project?.configFile ?? null,
                 sourceDir: null,
+                ...startedSources(siteSettings, roots, simulator),
                 stateFile,
                 url: simulator.url,
                 adminUrl: adminEntryOf(simulator),
@@ -850,6 +812,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 pid: process.pid,
                 runtime,
                 simulation: simulator.status().simulation,
+                ...startedSources(siteSettings, roots, simulator),
                 url: simulator.url,
                 adminUrl: adminEntryOf(simulator),
                 appsUrl: simulator.appsUrl,
@@ -1073,7 +1036,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
         let sourceDir = args.source,
           origin = args.origin;
         let configuredPortal = null;
-        let siteMirage = null;
+        let siteMirage = null,
+          selectedConfig;
         let sourceConfigFile = args.config;
         if (project) {
           configuredPortal = project.portals.find((p) => p.id === (args.portal ?? project.defaultPortal));
@@ -1081,17 +1045,12 @@ Live access uses the selected connected browser identity. Exact parity requires 
           origin = projectOrigin(project, configuredPortal) ?? origin;
           if (args.config && args.site) {
             const { loadConfig } = await import('../lense/config.mjs');
-            siteMirage = (await loadConfig({ config: args.config, site: args.site, env: args.env, cwd })).mirageConfig;
+            siteMirage = (await loadConfig(sourceOptionsFor(args, cwd))).mirageConfig;
           }
         } else if (!sourceDir) {
           const { loadConfig } = await import('../lense/config.mjs');
-          const cfg = await loadConfig({
-            site: args.site,
-            env: args.env,
-            cwd,
-            ...(args.repo ? { repo: args.repo } : {}),
-            ...(args.config ? { config: args.config } : {}),
-          });
+          const cfg = await loadConfig(sourceOptionsFor(args, cwd));
+          selectedConfig = effectiveSelection(cfg, args);
           sourceDir = cfg.sourceDir;
           sourceConfigFile = cfg.configFile;
           origin ??= /^https:\/\//i.test(cfg.origin ?? '') ? cfg.origin : null;
@@ -1101,14 +1060,8 @@ Live access uses the selected connected browser identity. Exact parity requires 
           // --source with a catalogued --site (as `mirage dev` launches serve): the site's
           // mirage settings (observed behaviour, catalogued roots) still apply; --source replaces only its source.
           const { loadConfig } = await import('../lense/config.mjs');
-          const cfg = await loadConfig({
-            site: args.site,
-            env: args.env,
-            cwd,
-            source: args.source,
-            ...(args.repo ? { repo: args.repo } : {}),
-            ...(args.config ? { config: args.config } : {}),
-          });
+          const cfg = await loadConfig(sourceOptionsFor(args, cwd));
+          selectedConfig = effectiveSelection(cfg, args);
           sourceConfigFile = cfg.configFile;
           siteMirage = cfg.mirageConfig ?? null;
         }
@@ -1137,6 +1090,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
             JSON.stringify(
               {
                 sourceDir: portal.sourceDir,
+                ...(await inspectPortalSources(selectedConfig, args)),
                 startupPreset: { name: choice.preset, mode: choice.presetMode, from: choice.from },
                 profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
                 format: portal.format,
@@ -1187,7 +1141,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               `${command} needs the live portal's HTTPS origin: select an --env whose origin is HTTPS or pass --origin https://<portal host>.`,
             );
           const port = command === 'serve' ? servePort(profileMirage) : 0;
-          const stateFile = path.resolve(
+          let stateFile = path.resolve(
             args.state ??
               (project
                 ? projectStateFile(project, configuredPortal.id, path.join(stateDir, 'simulator/projects'))
@@ -1206,10 +1160,13 @@ Live access uses the selected connected browser identity. Exact parity requires 
                 cacheFile: path.join(path.dirname(stateFile), 'cache', 'solution-sources.json'),
               });
           const solutionRoots = resolvedRoots.roots;
+          if (processEntry && command === 'serve') verifyChildBinding(args, selectedConfig, solutionRoots);
+          if (!args.state && selectedConfig?.sourceSelection)
+            stateFile = catalogueStateFile(path.join(stateDir, 'simulator'), selectedConfig, solutionRoots);
           if (command === 'render' && args.output) {
             const { assertReportOutput } = await import('./lib/report-output.mjs');
             await assertReportOutput(args.output, {
-              sourceRoots: [sourceDir, ...solutionRoots],
+              sourceRoots: [sourceDir, ...solutionRoots, siteMirage?.selectedPluginRoot],
               inputFiles: [sourceConfigFile, project?.configFile, stateFile],
             });
           }
@@ -1219,6 +1176,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
               return {
                 config: path.resolve(args.config),
                 site: args.site,
+                ...setupSourceSelection(selectedConfig, args),
                 ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
               };
             if (project)
@@ -1241,6 +1199,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
           const simulator = await createSimulator({
             // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
             ...runtimeOptions({ project, portal: configuredPortal, catalogue: siteMirage }),
+            ...selectedPluginSettings(siteMirage),
             configuredSettings: configuredSettingKeys({ project, portal: configuredPortal, catalogue: siteMirage }),
             onStartup: reportStartup,
             setup: powerPagesSetup(),
@@ -1290,19 +1249,12 @@ Live access uses the selected connected browser identity. Exact parity requires 
               });
               const report = await response.json();
               const capture = report.report ?? report;
-              out(
-                JSON.stringify(
-                  {
-                    ...report,
-                    counts: {
-                      captured: capture.captured?.length ?? 0,
-                      failures: capture.failures?.length ?? 0,
-                    },
-                  },
-                  null,
-                  2,
-                ),
-              );
+              // A snippet request observes one pair. Only the stylesheet endpoint returns arrays.
+              const counts =
+                command === 'capture-snippet-composition'
+                  ? { captured: Number(report.applied === true), failures: Number(!response.ok) }
+                  : { captured: capture.captured?.length ?? 0, failures: capture.failures?.length ?? 0 };
+              out(JSON.stringify({ ...report, counts }, null, 2));
               exitCode = response.ok ? 0 : 1;
               await simulator.close();
             } else if (command === 'render') {
@@ -1372,6 +1324,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                       port: simulator.identityProvider.port,
                     },
                     sourceDir,
+                    ...startedSources(selectedConfig, solutionRoots, simulator),
                     stateFile,
                   },
                   null,
@@ -1390,6 +1343,7 @@ Live access uses the selected connected browser identity. Exact parity requires 
                     adminUrl: adminEntryOf(simulator),
                     appsUrl: simulator.appsUrl,
                     sourceDir,
+                    ...startedSources(selectedConfig, solutionRoots, simulator),
                     stateFile,
                     discovery,
                     // Portal pages carry only site-setting headers unless confinement is opted in.
@@ -1439,7 +1393,7 @@ async function resolveDataSource(options, cwd) {
  * Solution roots and personas apply to standalone runtimes too. Undefined without a catalogue or for an unknown site.
  */
 async function catalogueSiteMirage(args, cwd, project) {
-  if (!args.site && !(args.config && !project && !args.source)) return undefined;
+  if (!args.site && !((args.config || args['source-profile']) && !project && !args.source)) return undefined;
   const { loadCatalogue, resolveMirageConfig } = await import('../lense/config.mjs');
   const catalogue = loadCatalogue({ ...args, cwd });
   const name =
@@ -1448,12 +1402,20 @@ async function catalogueSiteMirage(args, cwd, project) {
     catalogue.root.defaultSite ??
     Object.keys(catalogue.sites)[0];
   const selected = catalogue.sites[name];
+  if (!selected && args['source-profile']) throw new Error(`Unknown Mirage configuration '${name}'.`);
   if (!selected) return undefined;
-  return resolveMirageConfig(selected.mirage, {
-    configDir: catalogue.configDir,
-    sourceRoot: catalogue.sourceRoot,
-    ...(selected.sourceDir ? { sourceDir: selected.sourceDir } : {}),
-  });
+  const kind = args.runtime ?? selected.mirage?.runtime?.kind;
+  if (!project && kind && kind !== 'power-pages') {
+    const { standaloneCatalogueConfiguration } = await import('../lense/standalone-mirage.mjs');
+    return standaloneCatalogueConfiguration(catalogue, name, args);
+  }
+  return {
+    mirageConfig: resolveMirageConfig(selected.mirage, {
+      configDir: catalogue.configDir,
+      sourceRoot: catalogue.sourceRoot,
+      ...(selected.sourceDir ? { sourceDir: selected.sourceDir } : {}),
+    }),
+  };
 }
 
 /** A data command's portal from --project [--portal]. */
@@ -1479,14 +1441,7 @@ async function catalogueDataSource(options, cwd) {
   let cfg = null;
   if (!options.source || options.site) {
     const { loadConfig } = await import('../lense/config.mjs');
-    cfg = await loadConfig({
-      site: options.site,
-      env: options.env,
-      cwd,
-      source: options.source,
-      ...(options.repo ? { repo: options.repo } : {}),
-      ...(options.config ? { config: options.config } : {}),
-    });
+    cfg = await loadConfig(sourceOptionsFor(options, cwd));
   }
   const source = options.source ? path.resolve(cwd, options.source) : cfg.sourceDir;
   // The same resolution as serve: --solution-root, else the catalogue site's solutionRoots, else discovery.
@@ -1500,6 +1455,7 @@ async function catalogueDataSource(options, cwd) {
     source,
     'solution-root': roots.roots,
     dataModel: options['data-model'] ?? cfg?.mirageConfig.dataModel,
+    ...(cfg?.sourceSelection ? await inspectedSources(cfg, roots.roots, roots.order) : {}),
     resolution: options.source
       ? { kind: 'source', solutionRoots }
       : { kind: 'catalogue', site: cfg.siteName, env: options.env, solutionRoots },

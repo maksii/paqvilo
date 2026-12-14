@@ -8,13 +8,18 @@ not valid YAML is refused by position, without its content, for example
 
 ## Select a catalogue
 
-Commands use `--config <file>`, else `paqvilo.config.yml` in the working directory. Without either, a command refuses
-with `No catalogue: <folder>/paqvilo.config.yml does not exist. Run in the folder that holds paqvilo.config.yml, or pass
---config <catalogue>.`, and a `--config` file that does not exist with `--config file not found: <file>. Pass an
-existing file.` (only `mirage status` and `stop` still select the runtimes recorded for a removed catalogue). A
-`--source <export>` or Mirage `--project <file>` run without `--site` needs no catalogue: it takes the site defaults
-of the toolkit's bundled example (whose live URL is an inert placeholder) and keeps `.env`, personal settings and
-`.paqvilo/` state in the working directory. `paqvilo setup` has no bundled fallback.
+Catalogue commands use `--config <file>` or look for `paqvilo.config.yml` in the working directory.
+If the file is missing, run `paqvilo setup --open` to create it or pass the path to an existing catalogue.
+
+- In an interactive terminal, `lense dev`, `mirage dev` and `mirage start` open [setup](setup.md) when the
+  catalogue is missing and you haven't supplied `--project` or `--json`. Save, press **Ctrl+C** and rerun the command.
+  `mirage start --json` reports `CONFIG_NOT_FOUND`. The interactive `dev` commands reject `--json` for startup.
+- Without a catalogue or an explicit `--config`, you can pass `--source <export>` or Mirage `--project <file>`
+  without `--site`. The toolkit uses its bundled example's site defaults and keeps `.env`, personal settings and
+  `.paqvilo/` state in the working directory. Setup always edits your own project.
+- `mirage status` and `mirage stop` can still find runtimes recorded for a removed catalogue.
+
+For example, this catalogue defines a portal, two live environments and a local Mirage preview.
 
 ```yaml
 sourceRoot: ./sources
@@ -111,24 +116,126 @@ of the attached browser to use); `browser.cdpUrl` cannot be combined with `brows
 user-owned: clear an inherited `browser.debugPort` with `null`, `PAQVILO_DEBUG_PORT=0` or
 `dev --debug-port 0`, and attach your debugger to that browser's own endpoint.
 
+## Choose an existing checkout for each environment
+
+If the normal folders work for you, skip this section. A **source profile** lets a catalogue site read different
+working copies on the next launch. Configure it in `paqvilo.config.yml` or open **All settings → Settings file**
+in Setup. This example uses three repositories beside the catalogue. The portal repository already has worktrees
+on `master`, `dev` and `stage`. The other two repositories contain Solution exports and trusted plug-in builds.
+
+```yaml
+sourceRoot: ../portal
+sites:
+  web:
+    source: export
+    defaultEnv: dev
+    environments:
+      prod: { url: https://prod.example.test, caution: true, sourceProfile: production }
+      dev: { url: https://dev.example.test, sourceProfile: development }
+      test: { url: https://test.example.test, sourceProfile: staging }
+    mirage:
+      solutionRoots: [core, extensions]
+      solutionOrder: explicit
+      pluginAssemblyBuilds: ../plugins/bin
+    sourceProfiles:
+      production: { portal: { branch: master } }
+      development: { portal: { branch: dev } }
+      staging: { portal: { branch: stage } }
+      combined:
+        portal: { branch: master }
+        solutions: { repo: ../solutions, branch: stage }
+        plugins: { repo: ../plugins, branch: release }
+```
+
+Only listed components move. Here the first three profiles read `core` and `extensions` under the usual
+`sourceRoot`. The `combined` profile reads both folders under the Solution worktree, still in the listed order.
+For a portal alone, omit the entire `mirage` block and the `combined` profile. For a Solution-only site use a
+site-level `sourceProfile` with no portal or environments, as shown here under `sites`.
+
+```yaml
+api:
+  sourceProfile: staging
+  sourceProfiles:
+    staging: { solutions: { repo: ../solutions, branch: stage } }
+  mirage:
+    runtime: { kind: dataverse-api }
+    solutionRoots: [core, extensions]
+    solutionOrder: explicit
+```
+
+### Switch and check
+
+- In **All settings → Exported files → Source profiles**, review the resolved paths, branch, commit and local
+  changes. **Save personal choice** writes an override to `paqvilo.config.local.yml`. **Use inherited setting**
+  removes that override. The picker appears only for sites with profiles. You can also put machine-specific
+  `repo` or `worktree` values under the same profile and component keys in this personal file.
+- For a single launch, use `--pick` in an interactive terminal or pass `--source-profile NAME`. This overrides the
+  environment choice, then the site's `sourceProfile`. Use `default` to return to the configured folders. A custom
+  URL uses the site default. With Lense `--portals all`, the flag selects the initial target's profile. Other
+  environments keep their own settings. REAL DATA confirmations and origin restrictions still apply.
+- Restart to change a running selection. Existing sessions keep their paths and see ordinary edits there. Use the
+  stop command printed at startup. A recorded Mirage session can still be stopped after a worktree disappears.
+  Named selections have separate generated Lense maps and default Mirage state. An explicit `--state` is your
+  choice of file.
+- When several previews share a site, Setup's **Start & check** shows the selected environment and profile.
+  Stop and Restart check the displayed process again. If the choice has changed, refresh before trying again.
+  Select the other profile to manage its preview, or use its original stop command. In the CLI, include
+  `--source-profile default` to select only the ordinary folders. Omitting the flag can match several profiles.
+
+```sh
+paqvilo lense list --site web --env dev --json
+paqvilo lense doctor --site web --env test --source-profile combined --mirage
+paqvilo mirage inspect --site web --env test --source-profile combined --json
+paqvilo mirage start --site web --env test --source-profile combined
+paqvilo mirage status --site web --env test --source-profile combined
+paqvilo mirage stop --site web --env test --source-profile combined
+paqvilo mirage dev --site api --source-profile staging
+```
+
+### Paths, trust and precedence
+
+- `branch` is an exact short local branch name. Its checkout must already exist. `repo` points at a checkout
+  root and defaults to the source root (`--repo` before `PAQVILO_REPO` before `sourceRoot`). A component's own
+  `repo` takes priority. `repo` alone selects its current branch. Pin `worktree` to a particular checkout of the
+  same repository to disambiguate matches. Both paths are relative to the catalogue directory or absolute.
+  A supplied branch must match. Detached, missing or ambiguous selections fail. Paqvilo reads Git locally and
+  never fetches, switches branches, creates worktrees or cleans files. Local edits are included. A branch or
+  `--baseline` comparison does not identify a deployed version.
+- `portal` resolves the site's `source` in its selected tree. A direct `--source` or effective personal source
+  override wins for that component. `solutions` moves the full non-empty `mirage.solutionRoots` list together.
+  Keep paths inside the respective checkout. For exports from several independent repositories, omit
+  `solutions` and use explicit paths for each root, or repeat `--solution-root` on Mirage commands that support it
+  to replace the list. The Solution dependency or explicit layering policy stays in effect.
+- `plugins` selects prebuilt DLLs at the same relative path as the trusted catalogue-relative
+  `mirage.pluginAssemblyBuilds` directory in its repository. Only select builds you trust to execute locally.
+  Missing or incompatible registered assemblies fail the selection. Check the paths, versions and SHA-256
+  hashes in Mirage's JSON output. The ordinary fallback still applies without a plug-in selection.
+  Paqvilo does not build code or replace live plug-ins. `observed.pluginSources` remains debugger mapping only.
+  Pack modules and other trusted configuration paths stay anchored. See [plug-ins](../mirage/docs/dataverse-plugins.md).
+- A [standalone project](#standalone-mirage-projects) owns its portal, Solution and build paths. Switch with
+  `paqvilo mirage start --project ./release.yml --portal web` or another project file. Explicit `--project`
+  bypasses catalogue defaults and rejects an explicit named profile. For a site linked via `mirage.project`,
+  choose `--source-profile default` to use the linked file. To use named profiles instead, define a catalogue
+  site with its own paths as above and no project link. Project files are never rewritten by profile selection.
+
 ## Lense catalogue settings
 
 Top level:
 
-| Key              | Default             | Meaning                                                                        |
-| ---------------- | ------------------- | ------------------------------------------------------------------------------ |
-| `sourceRoot`     | catalogue directory | Root for relative site sources                                                 |
-| `defaultSite`    | first site          | Site used when none is selected                                                |
-| `portals`        | `selected`          | `all` makes every configured target available in one browser                   |
-| `includeCaution` | `false`             | Let `portals: all` include `caution` environments                              |
-| `sites`          |                     | Sites by identifier                                                            |
-| `defaults`       |                     | Site keys applied to every site, except `source`, `defaultEnv`, `environments` |
-| `browser`        | see below           | Dev browser                                                                    |
-| `agent.enabled`  | `true`              | Authenticated local [agent API](lense.md#agent-api-reference)                  |
-| `liveReload`     | `true`              | Reload tabs on save                                                            |
-| `panel`          | `true`              | Show the dev panel                                                             |
-| `editor`         | `code`              | Command that opens a file from the panel                                       |
-| `sourceMaps`     | `true`              | Debugger metadata on Lense overlays (Mirage has its own `mirage.sourceMaps`)   |
+| Key              | Default             | Meaning                                                                                                           |
+| ---------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `sourceRoot`     | catalogue directory | Root for relative site sources                                                                                    |
+| `defaultSite`    | first site          | Site used when none is selected                                                                                   |
+| `portals`        | `selected`          | `all` makes every configured target available in one browser                                                      |
+| `includeCaution` | `false`             | Let `portals: all` include `caution` environments                                                                 |
+| `sites`          |                     | Sites by identifier                                                                                               |
+| `defaults`       |                     | Site keys applied to every site, except `source`, `sourceProfiles`, `sourceProfile`, `defaultEnv`, `environments` |
+| `browser`        | see below           | Dev browser                                                                                                       |
+| `agent.enabled`  | `true`              | Authenticated local [agent API](lense.md#agent-api-reference)                                                     |
+| `liveReload`     | `true`              | Reload tabs on save                                                                                               |
+| `panel`          | `true`              | Show the dev panel                                                                                                |
+| `editor`         | `code`              | Command that opens a file from the panel                                                                          |
+| `sourceMaps`     | `true`              | Debugger metadata on Lense overlays (Mirage has its own `mirage.sourceMaps`)                                      |
 
 `browser`: `channel` (`msedge`), `headless` (`false`), `profileDir` (`.paqvilo/profiles`), `profile`, `userDataDir`,
 `profileDirectory`, `cdpUrl` (an `http`, `https`, `ws` or `wss` endpoint, or a channel such as `msedge`), `debugPort`
@@ -136,22 +243,23 @@ Top level:
 
 Site keys (also accepted under `defaults` where noted above):
 
-| Key                                    | Default           | Meaning                                                                                                                                                                                                                                                                                                                                                            |
-| -------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `source`                               |                   | Export folder, relative to the source root                                                                                                                                                                                                                                                                                                                         |
-| `defaultEnv`                           | first environment | Environment used when none is selected                                                                                                                                                                                                                                                                                                                             |
-| `environments.<name>`                  |                   | A URL, or `{ url, baseline?, scope?, startPath?, caution?, deploymentProfile? }`; `caution: true` asks for confirmation before switching to it in the panel; `deploymentProfile` names the export's Pages profile (`deployment-profiles/<name>.deployment.yml`) the environment is uploaded with, which Lense compares live pages with instead of a Mirage profile |
-| `startPath`                            | `/`               | First tab only                                                                                                                                                                                                                                                                                                                                                     |
-| `scope`                                | `all`             | `changed` overlays only files that differ from the baseline                                                                                                                                                                                                                                                                                                        |
-| `webFiles.enabled`, `webFiles.exclude` | `true`, `[]`      | Web-file overlays; URL globs to leave online                                                                                                                                                                                                                                                                                                                       |
-| `inline.enabled`, `inline.kinds`       | `true`, all       | Inline block overlays of kinds `page-js`, `page-css`, `basic-form-js`, `advanced-form-step-js`, `list-js`                                                                                                                                                                                                                                                          |
-| `inline.minSimilarity`                 | `0.5`             | 0..1 match threshold for an inline block in served HTML                                                                                                                                                                                                                                                                                                            |
-| `inline.injectMissingPageBlocks`       | `true`            | Inject a page block the served HTML does not contain                                                                                                                                                                                                                                                                                                               |
-| `markup.enabled`, `markup.kinds`       | `true`, all       | Literal HTML baseline patches of kinds `web-template`, `content-snippet`, `page-copy`, `page-summary`, `metadata-markup`                                                                                                                                                                                                                                           |
-| `markup.baseline`                      | `HEAD`            | Git ref the markup patches compare against (`--baseline`, `PAQVILO_BASELINE` and an environment `baseline` override it)                                                                                                                                                                                                                                            |
-| `routes`                               | `[]`              | `{ url, file \| dir \| passthrough: true }`: URL glob (`*` one segment, `**` any depth) to a local file, a folder, or the online site                                                                                                                                                                                                                              |
-| `analysis.limits`                      | built-in ceilings | Static analysis budget of this site: `{ files, directories, entries, fileBytes, totalBytes, roots }`, each raised or lowered up to its maximum; `--analysis-limit` overrides; [bounded local inventory](static-analysis.md#bounded-local-inventory)                                                                                                                |
-| `mirage`                               |                   | [Local runtime options](#local-runtime-options)                                                                                                                                                                                                                                                                                                                    |
+| Key                                    | Default           | Meaning                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`                               |                   | Export folder, relative to the source root                                                                                                                                                                                                                                                                                                                                         |
+| `sourceProfiles`, `sourceProfile`      |                   | [Named checkouts and site default](#choose-an-existing-checkout-for-each-environment)                                                                                                                                                                                                                                                                                              |
+| `defaultEnv`                           | first environment | Environment used when none is selected                                                                                                                                                                                                                                                                                                                                             |
+| `environments.<name>`                  |                   | A URL, or `{ url, baseline?, scope?, startPath?, caution?, sourceProfile?, deploymentProfile? }`; `caution: true` asks for confirmation before switching to it in the panel; `deploymentProfile` names the export's Pages profile (`deployment-profiles/<name>.deployment.yml`) the environment is uploaded with, which Lense compares live pages with instead of a Mirage profile |
+| `startPath`                            | `/`               | First tab only                                                                                                                                                                                                                                                                                                                                                                     |
+| `scope`                                | `all`             | `changed` overlays only files that differ from the baseline                                                                                                                                                                                                                                                                                                                        |
+| `webFiles.enabled`, `webFiles.exclude` | `true`, `[]`      | Web-file overlays; URL globs to leave online                                                                                                                                                                                                                                                                                                                                       |
+| `inline.enabled`, `inline.kinds`       | `true`, all       | Inline block overlays of kinds `page-js`, `page-css`, `basic-form-js`, `advanced-form-step-js`, `list-js`                                                                                                                                                                                                                                                                          |
+| `inline.minSimilarity`                 | `0.5`             | 0..1 match threshold for an inline block in served HTML                                                                                                                                                                                                                                                                                                                            |
+| `inline.injectMissingPageBlocks`       | `true`            | Inject a page block the served HTML does not contain                                                                                                                                                                                                                                                                                                                               |
+| `markup.enabled`, `markup.kinds`       | `true`, all       | Literal HTML baseline patches of kinds `web-template`, `content-snippet`, `page-copy`, `page-summary`, `metadata-markup`                                                                                                                                                                                                                                                           |
+| `markup.baseline`                      | `HEAD`            | Git ref the markup patches compare against (`--baseline`, `PAQVILO_BASELINE` and an environment `baseline` override it)                                                                                                                                                                                                                                                            |
+| `routes`                               | `[]`              | `{ url, file \| dir \| passthrough: true }`: URL glob (`*` one segment, `**` any depth) to a local file, a folder, or the online site                                                                                                                                                                                                                                              |
+| `analysis.limits`                      | built-in ceilings | Static analysis budget of this site: `{ files, directories, entries, fileBytes, totalBytes, roots }`, each raised or lowered up to its maximum; `--analysis-limit` overrides; [bounded local inventory](static-analysis.md#bounded-local-inventory)                                                                                                                                |
+| `mirage`                               |                   | [Local runtime options](#local-runtime-options)                                                                                                                                                                                                                                                                                                                                    |
 
 A route that matches but finds no local file falls through to the automatic mapping. Markup patches do not execute
 Liquid; inspect applied resources and unmatched patches after refreshing.
@@ -209,6 +317,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | `identityProvider`        | catalogue                  | Local sign-in chooser text, layout and assets; `newUser: auto \| always \| never` (default `auto` follows the site's registration settings); [pickers](../mirage/docs/persona-catalog.md#identity-provider-and-lense-pickers).                |
 | `deploymentProfiles`      | catalogue, project, portal | Deployment profile files; [deployment profiles](../mirage/docs/deployment-profiles.md).                                                                                                                                                       |
 | `platform`                | catalogue, project, portal | Platform settings with their evidence, e.g. `{ QueryLinkEntityLimit: 50, evidence: '...' }`; [configuration experiments](../mirage/docs/configuration-experiments.md).                                                                        |
+| `pluginOutbound`          | catalogue, project         | Loopback HTTP policy and optional URL prefix rewrites for CLR plug-ins. See [CLR plug-in HTTP](../mirage/docs/dataverse-plugins.md#clr-plug-in-http).                                                                                         |
 | `uploadedAssemblies`      | catalogue, project         | `clr` (default) or `placeholder`: the default mode of a registered plug-in step whose type is in an assembly with uploaded content; [uploaded assemblies](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).            |
 | `pluginAssemblyBuilds`    | catalogue, project         | Folder of locally built plug-in assemblies, `<assembly name>.dll`, used instead of the exported Solution file when name, version and public key token match; [Solution steps](../mirage/docs/dataverse-plugins.md#registration).              |
 | `pluginSandboxAssemblies` | catalogue, project         | Folder of assemblies the platform sandbox supplies (top-level `*.dll`), added to every uploaded or exported plug-in assembly's CLR runtime unless its package has the same file; [plug-in dependencies](../mirage/docs/dataverse-plugins.md). |

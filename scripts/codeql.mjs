@@ -301,8 +301,18 @@ function collectRefDismissals(repository, ref, cacheDirectory, keys) {
   }
 }
 
+function codeqlResource(env, name, minimum, fallback) {
+  const text = env[name];
+  if (text === undefined) return fallback;
+  const value = Number(text);
+  if (!/^-?\d+$/.test(text) || !Number.isInteger(value) || value < minimum || value > 2147483647)
+    throw new Error(`${name} must be an integer from ${minimum} through 2147483647.`);
+  return value;
+}
+
 export async function codeqlGate({
   checkout = root,
+  env = process.env,
   executable = codeqlExecutable,
   execute = run,
   dismissals = githubDismissals,
@@ -310,6 +320,9 @@ export async function codeqlGate({
   log = console.log,
   report = console.error,
 } = {}) {
+  const threads = codeqlResource(env, 'PAQ_CODEQL_THREADS', -2147483647, 0);
+  const ramMiB = codeqlResource(env, 'PAQ_CODEQL_RAM_MIB', 1, null);
+  const threadOption = `--threads=${threads}`;
   // Legacy runners remove ci/codeql. A sibling run root survives those older
   // processes as well as concurrent invocations of this implementation.
   const state = assertOwnedCiState(checkout),
@@ -325,6 +338,7 @@ export async function codeqlGate({
     startedAt: new Date().toISOString(),
     bundle: CODEQL_BUNDLE.version,
     languages: codeqlLanguages(),
+    resources: { threads, ramMiB },
     status: 'running',
     source: 'source',
     analyses: [],
@@ -375,7 +389,7 @@ export async function codeqlGate({
           `--language=${language}`,
           '--build-mode=none',
           `--source-root=${source}`,
-          '--threads=0',
+          threadOption,
           '--overwrite',
         ],
         { cwd: source },
@@ -390,7 +404,8 @@ export async function codeqlGate({
         '--format=sarif-latest',
         `--output=${output}`,
         `--sarif-category=/language:${language}`,
-        '--threads=0',
+        threadOption,
+        ...(ramMiB === null ? [] : [`--ram=${ramMiB}`]),
       ]);
       const open = undismissedResults(JSON.parse(fs.readFileSync(output, 'utf8')), keys);
       analysis.status = 'complete';

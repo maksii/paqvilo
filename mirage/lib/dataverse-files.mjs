@@ -322,9 +322,38 @@ export function storedKeysOf(store, logical, row) {
   return blob ? [...keys, blob] : keys;
 }
 
+// Only compact base64 has a fixed mapping from byte offsets to character offsets. Check once per unchanged
+// file or session. Legacy data with whitespace or other ignored characters still uses Node's permissive decoder.
+const compactValues = new WeakMap();
+function compactBase64(entry) {
+  const data = entry.data;
+  if (compactValues.get(entry) === data) return true;
+  if (typeof data !== 'string' || !BASE64.test(data)) {
+    compactValues.delete(entry);
+    return false;
+  }
+  compactValues.set(entry, data);
+  return true;
+}
+
+function storedSize(entry) {
+  if (entry.data == null) return entry.size;
+  return compactBase64(entry)
+    ? Buffer.byteLength(entry.data, 'base64')
+    : Buffer.from(String(entry.data), 'base64').length;
+}
+
 /** Reads stored bytes (a file entry, or { key } of a provider object), optionally one inclusive byte range. */
 export async function readStoredBytes(api, entry, range) {
   if (entry?.data != null) {
+    if (range && range.start >= 0 && range.end >= range.start && compactBase64(entry)) {
+      // Decode complete quartets around the requested bytes, then trim at most two bytes on either side.
+      const first = Math.floor(range.start / 3) * 4;
+      const last = Math.ceil((range.end + 1) / 3) * 4;
+      const offset = range.start % 3;
+      const decoded = Buffer.from(entry.data.slice(first, last), 'base64');
+      return decoded.subarray(offset, offset + (range.end - range.start + 1));
+    }
     const all = Buffer.from(String(entry.data), 'base64');
     return range ? all.subarray(range.start, range.end + 1) : all;
   }
@@ -818,8 +847,10 @@ export function install(api) {
       shrinks && thumbnail && Object.hasOwn(shrink, entry.mimeType)
         ? shrink[entry.mimeType](await readStoredBytes(api, entry))
         : null;
-    const size =
-      preview?.length ?? (entry.data != null ? Buffer.from(String(entry.data), 'base64').length : entry.size);
+    // A portal thumbnail read ignores Range and answers the whole thumbnail (hosted session F1 files runs a and b).
+    const range = c.portalImage && thumbnail ? undefined : header(c, 'range');
+    const whole = preview ?? (range === undefined && entry.data != null ? await readStoredBytes(api, entry) : null);
+    const size = whole?.length ?? storedSize(entry);
     // The type of the bytes served: a thumbnail keeps its source format (hosted session F2), so it is the stored type,
     // read from the re-encoded bytes when there are any.
     const servedType = preview ? (sniffImage(preview) ?? entry.mimeType) : entry.mimeType;
@@ -832,14 +863,12 @@ export function install(api) {
       'Content-Disposition': contentDisposition('inline', entry.name, { tokenFilename: true }),
       'Access-Control-Expose-Headers': EXPOSE,
     };
-    // A portal thumbnail read ignores Range and answers the whole thumbnail (hosted session F1 files runs a and b).
-    const range = c.portalImage && thumbnail ? undefined : header(c, 'range');
     // An image without size=full answers the thumbnail with no file headers at all.
     if (range === undefined)
       return {
         status: 200,
         headers: { ...(thumbnail ? {} : base), ...(kind === 'file' ? { 'OData-Version': undefined } : {}) },
-        body: preview ?? (await readStoredBytes(api, entry)),
+        body: whole ?? (await readStoredBytes(api, entry)),
         contentType: servedType,
       };
     const match = /^bytes=(\d+)-(\d*)$/.exec(String(range).trim());
@@ -1392,10 +1421,7 @@ export function install(api) {
       const input = bodyOf(c);
       const session = sessionOf(input.FileContinuationToken, 'download');
       // An annotation or attachment download carries its base64 bytes or provider key in the session (see initBlocksDownload).
-      let entry;
-      if (session.data != null) entry = { data: session.data };
-      else if (session.key) entry = { key: session.key, size: session.size };
-      else entry = filesRead(store)[session.fileId];
+      const entry = session.data != null || session.key ? session : filesRead(store)[session.fileId];
       if (!entry) throw missing(`File ${session.fileId} does not exist.`);
       const mapping = store.resolveMapping(session.entity);
       authorize(c, mapping, 'read', recordOf(store, mapping, session.id));
@@ -1406,7 +1432,7 @@ export function install(api) {
         throw invalid('Offset must be a whole number and BlockLength one or more.');
       }
       // Native answers a negative Offset with the whole file and ignores BlockLength.
-      const size = entry.data != null ? Buffer.from(String(entry.data), 'base64').length : entry.size;
+      const size = storedSize(entry);
       let block;
       if (offset >= size) block = Buffer.alloc(0);
       else {

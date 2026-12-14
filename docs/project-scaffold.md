@@ -5,16 +5,23 @@
 populated example. These are separate workflows.
 
 ```sh
-npx paqvilo@^0.9.9 init ./my-portals --name my-portals --site customer --site partner
+npx paqvilo@^1.0.0 init ./my-portals --name my-portals --site customer --site partner
 cd my-portals
 npm run setup
 npm run configure
+```
+
+If Paqvilo is already installed, start the first command with `npx --no-install paqvilo init`. In the
+[setup workspace](setup.md), choose your exports and save. Press **Ctrl+C** to stop setup. Then refresh
+the generated editor files and work through the [completion checks](#completion-checks).
+
+```sh
 npm run editor:refresh
 npm run check:scaffold
 npm run check:project
 ```
 
-Generation performs no installation, network access or browser launch. It creates no sources, runtime state, `.env`,
+The first `npx` invocation can download the toolkit. The generator itself only writes files. It creates no sources, runtime state, `.env`,
 lockfile or `node_modules`. `setup` runs consumer dependency preparation: first install creates the lockfile; subsequent
 checkouts use `npm ci --ignore-scripts`, stop on mismatch and never fall back to fresh resolution. Commit the lockfile
 and retain the npm configuration that created it. Tool/browser readiness follows the effective catalogue browser;
@@ -60,6 +67,10 @@ Personal environment overrides cannot hide a shared placeholder URL. Missing sou
 an external checkout may be absent, but any unfinished item still yields exit code 1. Resolve them in the checkout where
 you validate readiness. Removing a marker is an explicit project decision, including confirming that no Solution roots
 are needed.
+
+The generated markers cover `paqvilo.config.yml`, each pack's `pack.mjs` (description and website match) and
+`test-browser/smoke.test.mjs` (fixtures and assertions). The starter pack's `matches()` returns `false` until you
+identify the website it should apply to. See [project extensions](project-extensions.md).
 
 In Git projects the scan includes tracked and untracked text files while respecting ignores, including when the index is
 empty. Outside Git it uses a directory scan. Files larger than 1 MiB, symlinks, dependency directories, private

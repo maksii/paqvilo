@@ -340,6 +340,47 @@ test('ranged download returns 206 with the slice and the chunk size', async () =
   assert.equal(tail.body.toString(), '89');
 });
 
+test('inline ranges and blocks decode only their base64 groups, even with stale file size metadata', async (t) => {
+  const h = harness();
+  const bytes = Buffer.alloc(65536);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+  await h.hooks.stream(request('PATCH', { headers: { 'x-ms-file-name': 'a.bin' }, bodyBuffer: bytes }));
+  const entry = h.store.state.dataverse.files[h.row().attachment];
+  entry.size = 1;
+  const init = await h.handle('InitializeFileBlocksDownload')(
+    action({ Target: target, FileAttributeName: 'attachment' }),
+  );
+  const token = init.body.FileContinuationToken;
+  const from = Buffer.from;
+  let decoded = 0;
+  t.mock.method(Buffer, 'from', (...args) => {
+    const result = from(...args);
+    if (args[1] === 'base64') decoded += result.length;
+    return result;
+  });
+  const range = (spec) => h.hooks.stream(request('GET', { value: true, headers: { range: spec } }));
+  const part = await range('bytes=4097-4124');
+  assert.deepEqual(part.body, bytes.subarray(4097, 4125));
+  assert.equal(part.headers['Content-Range'], 'bytes 4097-4124/65536');
+  assert.ok(decoded <= part.body.length + 4, `decoded ${decoded} bytes for a 28-byte range`);
+  decoded = 0;
+  const block = await h.handle('DownloadBlock')(
+    action({ FileContinuationToken: token, Offset: 65530, BlockLength: 99 }),
+  );
+  assert.equal(block.body.Data, bytes.subarray(65530).toString('base64'));
+  assert.ok(decoded <= 10, `decoded ${decoded} bytes for a 6-byte block`);
+  decoded = 0;
+  assert.deepEqual((await h.hooks.stream(request('GET', { value: true }))).body, bytes);
+  assert.equal(decoded, bytes.length, 'a whole download decodes once');
+
+  // A changed legacy value can include whitespace and URL-safe characters accepted by the original decoder.
+  entry.data = '  -_8A\nAQID BA==';
+  const legacy = from(entry.data, 'base64');
+  const tail = await range('bytes=2-');
+  assert.equal(tail.headers['x-ms-file-size'], String(legacy.length));
+  assert.deepEqual(tail.body, legacy.subarray(2));
+});
+
 test('block messages upload in BlockList order, download by block, and DeleteFile clears the column', async () => {
   const h = harness();
   const init = await h.handle('InitializeFileBlocksUpload')(

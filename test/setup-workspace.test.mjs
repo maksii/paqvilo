@@ -42,7 +42,11 @@ async function edit(store, layer, operations) {
 test('setup projects expose standalone runtime configuration without portal or environment findings', async (t) => {
   const directory = await work(t),
     filename = path.join(directory, 'organization.json');
-  await fs.mkdir(path.join(directory, 'solution'));
+  await fs.mkdir(path.join(directory, 'solution', 'Other'), { recursive: true });
+  await fs.writeFile(
+    path.join(directory, 'solution', 'Other', 'Solution.xml'),
+    '<SolutionManifest><UniqueName>Core</UniqueName></SolutionManifest>',
+  );
   await fs.writeFile(path.join(directory, 'pack.mjs'), "throw new Error('setup must not import trusted modules');");
   const raw = {
     version: 2,

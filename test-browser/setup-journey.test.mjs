@@ -13,6 +13,7 @@ import YAML from 'yaml';
 import { createSetupHandler, startSetupServer } from '../lense/setup/server.mjs';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { setupNotice } from './helpers/setup-notice.mjs';
+import { captureBrowserUiCoverage } from '../test/helpers/browser-ui-coverage.mjs';
 
 // These cases exercise the All settings view of /_setup/ (Quick setup is the default for a new browser).
 const allSettings = (page) =>
@@ -30,6 +31,21 @@ before(async () => {
   browser = await chromium.launch(browserLaunchOptions({ headless: true }));
 });
 after(() => browser?.close());
+
+async function ownedSetupPage(owner, setupUrl) {
+  const context = await browser.newContext();
+  let stopCoverage;
+  owner.add(async () => {
+    try {
+      await stopCoverage?.();
+    } finally {
+      await context.close();
+    }
+  });
+  const page = await context.newPage();
+  stopCoverage = await captureBrowserUiCoverage(page, setupUrl);
+  return page;
+}
 
 test('All settings saves Mirage sourceMaps at site and project scope independently of Lense source maps', async (t) => {
   for (const kind of ['catalogue', 'project'])
@@ -60,9 +76,7 @@ test('All settings saves Mirage sourceMaps at site and project scope independent
         processEnv: {},
       });
       owner.add(() => server.close());
-      const context = await browser.newContext();
-      owner.add(() => context.close());
-      const page = await context.newPage();
+      const page = await ownedSetupPage(owner, server.url);
       await allSettings(page);
       await page.goto(server.url + '#settings');
       const form = page.locator('form[data-form=setting][data-key=sourceMaps]');
@@ -221,17 +235,12 @@ async function saved(page, click) {
 }
 // One owned context and page on the setup server, with every setting shown and page errors collected.
 async function openSetup(t, directory, server, viewport) {
-  const context = await browser.newContext();
-  ownedFixture(t).add(async () => {
-    await context.close();
-  });
-  ownedFixture(t).add(async () => {
-    await server.close();
-  });
-  ownedFixture(t).remove(async () => {
+  const owner = ownedFixture(t);
+  owner.add(() => server.close());
+  owner.remove(async () => {
     await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  const page = await context.newPage();
+  const page = await ownedSetupPage(owner, server.url);
   if (viewport) await page.setViewportSize(viewport);
   await allSettings(page);
   const errors = [];
@@ -319,6 +328,27 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
   assert.deepEqual((await read()).sites['invented-portal'].mirage.localServices, {
     'invented-api': { kind: 'http', baseUrl: 'http://127.0.0.1:7071', probe: '/health' },
   });
+  const browserAccess = services.getByRole('checkbox', { name: 'Allow portal pages to call this web service' });
+  assert.equal(await browserAccess.isChecked(), false);
+  await browserAccess.check();
+  await saved(page, () => services.getByRole('button', { name: 'Save', exact: true }).click());
+  assert.deepEqual((await read()).sites['invented-portal'].mirage.localServices['invented-api'], {
+    kind: 'http',
+    baseUrl: 'http://127.0.0.1:7071',
+    probe: '/health',
+    browserAccess: true,
+  });
+  assert.equal(await browserAccess.isChecked(), true, 'the saved browser access setting survives the form refresh');
+  await browserAccess.uncheck();
+  await saved(page, () => services.getByRole('button', { name: 'Save', exact: true }).click());
+  assert.deepEqual((await read()).sites['invented-portal'].mirage.localServices['invented-api'], {
+    kind: 'http',
+    baseUrl: 'http://127.0.0.1:7071',
+    probe: '/health',
+  });
+  await services.locator('[name=svc-kind]').selectOption('azure-storage');
+  assert.equal(await browserAccess.isVisible(), false, 'storage services do not offer portal browser access');
+  await services.locator('[name=svc-kind]').selectOption('http');
   assert.equal(
     await page.locator('#providers').evaluate((node) => node.open),
     true,
@@ -358,13 +388,31 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
   const verify = page.locator('#guidance');
   await stageLink(page, /^Start & check/).click();
   assert.match(
-    await verify.getByRole('link', { name: /Check what the project needs/ }).getAttribute('href'),
+    await verify.getByRole('link', { name: /View simulation capabilities/ }).getAttribute('href'),
     /\/_sim\/#capabilities$/,
   );
   assert.match(
     await verify.getByRole('link', { name: /Open the live system map/ }).getAttribute('href'),
     /\/_sim\/#health$/,
   );
+  await verify.getByLabel('Requirement IDs or patterns').fill('table:x_item, connector:*');
+  await verify.getByRole('checkbox', { name: 'Strict mode', exact: true }).check();
+  const check = verify.getByRole('button', { name: 'Check requirements', exact: true });
+  await page.route(
+    '**/_sim/api/preflight?*',
+    (route) => route.fulfill({ status: 503, json: { error: { message: 'Preview is restarting.' } } }),
+    { times: 1 },
+  );
+  await check.click();
+  await verify.getByRole('alert').filter({ hasText: 'Could not check requirements. Preview is restarting.' }).waitFor();
+  assert.equal(await verify.getByLabel('Requirement IDs or patterns').inputValue(), 'table:x_item, connector:*');
+  assert.equal(await verify.getByRole('checkbox', { name: 'Strict mode', exact: true }).isChecked(), true);
+  assert.equal(await check.isEnabled(), true, 'a failed check can be retried');
+  await check.click();
+  await verify.getByRole('row').filter({ hasText: 'Invented requirement is not satisfied.' }).waitFor();
+  const sent = new URLSearchParams(server.fake.preflight.at(-1));
+  assert.deepEqual(sent.getAll('requires'), ['table:x_item', 'connector:*']);
+  assert.equal(sent.get('strict'), 'true');
 
   // Narrow screens keep every opened section inside the viewport.
   if (process.env.PAQVILO_SETUP_SCREENSHOTS) {
@@ -375,6 +423,25 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
     });
   }
   await page.setViewportSize({ width: 390, height: 844 });
+  const menu = page.getByRole('button', { name: 'Navigation', exact: true });
+  const runtimeStage = stageLink(page, /^What to run/);
+  assert.equal(await runtimeStage.isHidden(), true);
+  await menu.press('Enter');
+  await runtimeStage.waitFor();
+  assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+  await runtimeStage.press('Enter');
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  assert.equal(
+    await page.locator('#runtime-configuration > summary').evaluate((node) => node === document.activeElement),
+    true,
+  );
+  const actions = page.getByRole('button', { name: 'Actions', exact: true });
+  await actions.press('Enter');
+  const refresh = page.getByRole('button', { name: 'Refresh status', exact: true });
+  await refresh.waitFor();
+  await refresh.press('Escape');
+  assert.equal(await actions.getAttribute('aria-expanded'), 'false');
+  assert.equal(await actions.evaluate((button) => button === document.activeElement), true);
   // Every disclosure open, including the setting examples whose rows hold visually hidden labels.
   await page.evaluate(() => {
     for (const node of document.querySelectorAll('details')) node.open = true;
@@ -396,6 +463,517 @@ test('setup journey: template, stage rail, packs, setting editor, restart comman
     true,
     overflow.join(', '),
   );
+  assert.deepEqual(errors, []);
+});
+
+test('Setup recovers after status and export discovery fail without mistaking a scan error for an empty folder', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-retry-'));
+  await fs.cp(path.join(root, 'examples/project/portal'), path.join(directory, 'portal-export'), { recursive: true });
+  const server = await startSetupServer({ directory, processEnv: {} });
+  const { page, errors } = await openSetup(t, directory, server);
+  await page.route(
+    '**/_setup/api/status',
+    (route) =>
+      route.fulfill({ status: 503, json: { error: { message: 'Project status is temporarily unavailable.' } } }),
+    { times: 1 },
+  );
+  const failDiscovery = (route) =>
+    route.fulfill({ status: 503, json: { error: { message: 'Export discovery is temporarily unavailable.' } } });
+  await page.route('**/_setup/api/quick', failDiscovery);
+
+  await page.goto(server.url);
+  await page.getByRole('heading', { name: 'Could not load project setup' }).waitFor();
+  await page.getByRole('alert').filter({ hasText: 'Project status is temporarily unavailable.' }).waitFor();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  const create = page.locator('form[data-form=create]');
+  await create.getByRole('button', { name: 'Create settings file', exact: true }).waitFor();
+  const warning = page.getByText('Setup could not scan the project folder.', { exact: false });
+  await warning.waitFor();
+  const found = create.getByRole('checkbox', { name: 'Use the exports found in this folder: 1 website export' });
+  assert.equal(await found.count(), 0);
+
+  await page.unroute('**/_setup/api/quick', failDiscovery);
+  await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
+  await found.waitFor();
+  assert.equal(await found.isChecked(), true);
+  assert.equal(await warning.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+async function editFiles(t, config, project = true, width = 320) {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-edits-'));
+  const file = path.join(directory, project ? 'mirage.project.yml' : 'paqvilo.config.yml');
+  if (!project) {
+    const source = path.join(directory, 'site');
+    await fs.cp(path.join(root, 'examples/project/portal'), source, { recursive: true });
+    await fs.mkdir(path.join(source, 'deployment-profiles'), { recursive: true });
+    await fs.writeFile(path.join(source, 'deployment-profiles', 'found.deployment.yml'), '[]');
+  }
+  await fs.writeFile(file, YAML.stringify(config));
+  const server = await startSetupServer({ directory, processEnv: {}, ...(project ? { project: file } : {}) });
+  const { page, errors } = await openSetup(t, directory, server, { width, height: width === 320 ? 568 : 900 });
+  await page.goto(server.url + '#portals');
+  const form = page.locator('[data-form=files]');
+  await form.waitFor();
+  return { page, form, errors, file, read: async () => YAML.parse(await fs.readFile(file, 'utf8')) };
+}
+
+const assertSetupFocus = async (locator) => {
+  const result = await locator.evaluate((input) => {
+    const { left, right, top, bottom } = input.getBoundingClientRect();
+    return {
+      focused: input === document.activeElement,
+      active: document.activeElement.name || document.activeElement.tagName,
+      visible: left >= 0 && right <= innerWidth && bottom > 0 && top < innerHeight,
+      left,
+      right,
+      top,
+      bottom,
+    };
+  });
+  assert.ok(result.focused && result.visible, JSON.stringify(result));
+};
+const apiOnly = { version: 2, runtime: { kind: 'dataverse-api' } };
+
+test('standalone project source lists and profiles preserve authored relative paths, Solutions and locked defaults', async (t) => {
+  const config = {
+    ...apiOnly,
+    solutions: [{ id: 'sample', path: 'exports/solution' }],
+    canvas: { sources: ['apps/canvas'] },
+    modelDriven: { clientSources: ['apps/scripts'] },
+    deploymentProfiles: {
+      default: 'dev',
+      profiles: { dev: { environmentVariables: ['profiles/a.json', 'profiles/b.json'] } },
+    },
+  };
+  const { page, form, read, errors } = await editFiles(t, config);
+  const canvas = form.locator('[name=canvas-sources]'),
+    scripts = form.locator('[name=client-sources]');
+  assert.equal(await canvas.inputValue(), 'apps/canvas');
+  assert.equal(await scripts.inputValue(), 'apps/scripts');
+  assert.match(await form.innerText(), /replace automatic discovery across all Solutions/);
+  assert.equal(await form.locator('[name=profile-default][value=dev]').isChecked(), true);
+  await canvas.fill('apps/canvas\napps/another');
+  await scripts.fill('apps/scripts\napps/more');
+  await form.locator('[data-add-profile]').press('Enter');
+  await assertSetupFocus(form.locator('[name=profile-id]'));
+  await form.locator('[name=profile-id]').fill('second');
+  await form.locator('[name=profile-pages]').fill('second.deployment.yml');
+  await saved(page, () => form.locator('[type=submit]').click());
+  const actual = await read();
+  assert.deepEqual(actual.canvas.sources, ['apps/canvas', 'apps/another']);
+  assert.deepEqual(actual.modelDriven.clientSources, ['apps/scripts', 'apps/more']);
+  assert.deepEqual(actual.solutions, config.solutions);
+  assert.deepEqual(actual.deploymentProfiles, {
+    default: 'dev',
+    profiles: { ...config.deploymentProfiles.profiles, second: { pages: 'second.deployment.yml' } },
+  });
+  assert.equal(await form.locator('[name=profile-id]').inputValue(), 'second');
+  assert.deepEqual(errors, []);
+});
+
+test('a delayed picker close leaves focus on Remove and cannot cancel a newly opened picker', async (t) => {
+  const { page, form, errors } = await editFiles(t, apiOnly);
+  const add = form.locator('[data-add-profile]');
+  const choose = form.locator('[data-pick-file=profile]');
+  const remove = form.locator('[data-remove-profile]');
+  await add.press('Enter');
+  await choose.press('Enter');
+  const dialog = page.getByRole('dialog');
+  // The browser queues the close event. Move to the next action in the same turn, before that event fires.
+  await dialog.evaluate(async (picker) => {
+    const closed = new Promise((resolve) => picker.addEventListener('close', resolve, { once: true }));
+    picker.close();
+    document.querySelector('[data-remove-profile]').focus();
+    await closed;
+  });
+  await assertSetupFocus(remove);
+  await page.keyboard.press('Enter');
+  assert.equal(await dialog.count(), 0);
+  await assertSetupFocus(add);
+
+  await add.press('Enter');
+  await choose.press('Enter');
+  const ready = dialog.locator('#folder-picker-list:not([aria-busy])');
+  await ready.waitFor();
+  const release = Promise.withResolvers();
+  await page.route(
+    '**/_setup/api/folders**',
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await dialog.evaluate(async (picker) => {
+      const closed = new Promise((resolve) => picker.addEventListener('close', resolve, { once: true }));
+      picker.close();
+      document.querySelector('[data-pick-file=profile]').click();
+      await closed;
+    });
+    assert.equal(await dialog.locator('#folder-picker-list').getAttribute('aria-busy'), 'true');
+  } finally {
+    release.resolve();
+  }
+  await ready.waitFor();
+  assert.ok(await dialog.locator('#folder-picker-input').inputValue());
+  await page.keyboard.press('Escape');
+  await assertSetupFocus(choose);
+  assert.deepEqual(errors, []);
+});
+
+test('catalogue profiles keep locked defaults, reject accidental deletion and restore discovered suggestions', async (t) => {
+  const deploymentProfiles = {
+    profiles: {
+      editable: { pages: 'original.deployment.yml' },
+      dev: { environmentVariables: ['first.json', 'second.json'] },
+    },
+    default: 'dev',
+  };
+  const config = { sourceRoot: '.', sites: { demo: { source: 'site', mirage: { deploymentProfiles } } } };
+  const { page, form, read, errors } = await editFiles(t, config, false);
+  const save = form.locator('[type=submit]'),
+    original = form.locator('[name=profile-id]').first();
+  assert.equal(await form.locator('[name=profile-default][value=dev]').count(), 1);
+  assert.equal(await form.locator('[name=profile-default][value=dev]').isChecked(), true);
+  await save.press('Enter');
+  await setupNotice(page, 'Nothing to save');
+  await original.fill('');
+  await save.press('Enter');
+  await assertSetupFocus(original);
+  assert.equal(await form.locator('[name=profile-pages]').first().inputValue(), 'original.deployment.yml');
+  assert.deepEqual(await read(), config);
+  await original.fill('editable');
+  const found = form.locator('[data-add-found-profiles]');
+  await found.press('Enter');
+  await assertSetupFocus(form.locator('[name=profile-id]').last());
+  assert.equal(await found.isVisible(), false);
+  // The export is offered again after renaming its row. A file picker must target its own new row.
+  await form.locator('[name=profile-id]').last().fill('renamed');
+  await form.locator('[name=profile-pages]').last().fill('unchanged.deployment.yml');
+  await found.press('Enter');
+  const targets = await form
+    .locator('[data-pick-file=profile]')
+    .evaluateAll((buttons) => buttons.map((button) => button.dataset.pickInto));
+  assert.equal(new Set(targets).size, targets.length);
+  await form.locator('[name=profile-pages]').last().fill('');
+  await form.locator('[data-pick-file=profile]').last().press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('[data-folder-open$=site]').press('Enter');
+  await dialog
+    .locator('[data-folder-open]')
+    .filter({ hasText: /deployment-profiles/ })
+    .press('Enter');
+  await dialog.locator('[data-file-use]').filter({ hasText: 'found.deployment.yml' }).press('Enter');
+  assert.equal(await form.locator('[name=profile-pages]').nth(1).inputValue(), 'unchanged.deployment.yml');
+  assert.equal(
+    await form.locator('[name=profile-pages]').last().inputValue(),
+    'deployment-profiles/found.deployment.yml',
+  );
+  await form.locator('[data-remove-profile]').last().press('Enter');
+  await form.locator('[data-remove-profile]').last().press('Enter');
+  await assertSetupFocus(form.locator('[data-add-profile]'));
+  assert.equal(await found.isVisible(), true);
+  await save.press('Enter');
+  assert.equal(await form.evaluate((node) => node.classList.contains('is-changed')), false);
+  assert.deepEqual(await read(), config);
+  await form.locator('[data-add-profile]').press('Enter');
+  await form.locator('[name=profile-pages]').last().fill('unfinished.deployment.yml');
+  await form.locator('[name=client-sources]').fill('scripts');
+  await save.press('Enter');
+  await assertSetupFocus(form.locator('[name=profile-id]').last());
+  assert.deepEqual(await read(), config);
+  assert.deepEqual(errors, []);
+});
+
+for (const width of [320, 1280])
+  test(`Setup row edits retain keyboard focus and clear only reverted drafts at ${width}px`, async (t) => {
+    const { page, form, errors, read } = await editFiles(t, apiOnly, true, width);
+    const add = form.locator('[data-add-code-app]'),
+      save = form.locator('[type=submit]');
+    await add.press('Enter');
+    const app = form.locator('[data-code-app]');
+    await assertSetupFocus(app.locator('[name=code-name]'));
+    await app.locator('[name=code-name]').fill('demo');
+    await app.locator('[name=code-dir]').fill('app');
+    await app.locator('summary').press('Enter');
+    const command = app.locator('[name=code-command]'),
+      env = app.locator('[name=code-env]');
+    await command.fill('bad');
+    await app.locator('summary').press('Enter');
+    await save.press('Enter');
+    await assertSetupFocus(command);
+    assert.equal(await command.isVisible(), true);
+    await command.fill('["node","demo.mjs"]');
+    await env.fill('bad');
+    await save.press('Enter');
+    await assertSetupFocus(env);
+    await env.fill('{}');
+    await app.locator('[name=code-url]').fill('invalid');
+    await save.press('Enter');
+    await setupNotice(page, /localAppUrl must be a loopback/);
+    await assertSetupFocus(app.locator('[name=code-url]'));
+    await app.locator('[data-remove-code-app]').press('Enter');
+    await assertSetupFocus(add);
+    await save.press('Enter');
+    await setupNotice(page, 'Nothing to save');
+    assert.equal(await form.evaluate((n) => n.classList.contains('is-changed')), false);
+    const addProfile = form.locator('[data-add-profile]');
+    await addProfile.press('Enter');
+    await form.locator('[data-profile-default]').check();
+    await form.locator('[data-remove-profile]').press('Enter');
+    assert.equal(await form.locator('[name=profile-default]').isChecked(), true);
+    await assertSetupFocus(addProfile);
+    await form.locator('[name=client-sources]').fill('pending');
+    await page.goto(page.url().split('#')[0] + '#providers');
+    const services = page.locator('[data-form=services]'),
+      addService = services.locator('[data-add-service]');
+    await addService.press('Enter');
+    const service = services.locator('[data-service]').last(),
+      name = service.locator('[name=svc-id]'),
+      address = service.locator('[name=svc-address]'),
+      kind = service.locator('[name=svc-kind]');
+    await assertSetupFocus(name);
+    await services.locator('[type=submit]').press('Enter');
+    await assertSetupFocus(name);
+    await name.fill('demo');
+    await address.fill('http://127.0.0.1:7000');
+    await kind.selectOption('service-bus');
+    assert.equal(await address.inputValue(), '');
+    await services.locator('[type=submit]').press('Enter');
+    await assertSetupFocus(address);
+    await address.fill('EXAMPLE_VARIABLE');
+    await kind.selectOption('http');
+    assert.equal(await address.inputValue(), 'http://127.0.0.1:7000');
+    await kind.selectOption('service-bus');
+    assert.equal(await address.inputValue(), 'EXAMPLE_VARIABLE');
+    await address.fill('not a variable');
+    await services.locator('[type=submit]').press('Enter');
+    await setupNotice(page, /must name an environment variable/);
+    await assertSetupFocus(address);
+    await addService.press('Enter');
+    await services.locator('[data-remove-service]').first().press('Enter');
+    await assertSetupFocus(name);
+    await service.locator('[data-remove-service]').press('Enter');
+    await assertSetupFocus(addService);
+    await services.locator('[type=submit]').press('Enter');
+    await setupNotice(page, 'Nothing to save: no service changed');
+    assert.equal(await services.evaluate((n) => n.classList.contains('is-changed')), false);
+    assert.equal(await form.evaluate((n) => n.classList.contains('is-changed')), true);
+    assert.equal(await form.locator('[name=client-sources]').inputValue(), 'pending');
+    assert.deepEqual(await read(), apiOnly);
+    assert.deepEqual(errors, []);
+  });
+
+test('settings document retains required sections and service metadata when editing individual rows', async (t) => {
+  const config = {
+    ...apiOnly,
+    deploymentProfiles: { required: ['pages'], profiles: { dev: { pages: 'dev.deployment.yml' } }, default: 'dev' },
+    localServices: {
+      demo: { required: true, description: 'Important', kind: 'http', baseUrl: 'http://127.0.0.1:7071' },
+    },
+  };
+  const { page, form, read, errors } = await editFiles(t, config);
+  await form.locator('[data-remove-profile]').press('Enter');
+  await form.locator('[type=submit]').press('Enter');
+  await setupNotice(page, /required/);
+  assert.deepEqual(await read(), config);
+  await page.goto(page.url().split('#')[0] + '#providers');
+  const services = page.locator('[data-form=services]');
+  await services.locator('[type=submit]').press('Enter');
+  await setupNotice(page, 'Nothing to save: no service changed');
+  await services.locator('[name=svc-id]').fill('renamed');
+  await saved(page, () => services.locator('[type=submit]').click());
+  assert.deepEqual((await read()).localServices, { renamed: config.localServices.demo });
+  assert.deepEqual(errors, []);
+});
+
+test('settings document writes only edited shared profile and service fields while keeping personal siblings private', async (t) => {
+  const service = { description: 'Shared', kind: 'http', baseUrl: 'http://127.0.0.1:7071' };
+  const deploymentProfiles = { profiles: { dev: { pages: 'first.deployment.yml' } }, default: 'dev' };
+  const config = {
+    sourceRoot: '.',
+    sites: { demo: { source: 'site', mirage: { deploymentProfiles, localServices: { shared: service } } } },
+  };
+  const { page, form, read, file, errors } = await editFiles(t, config, false, 1280);
+  const personalFile = path.join(path.dirname(file), 'paqvilo.config.local.yml');
+  const personal = YAML.stringify({
+    sites: {
+      demo: {
+        mirage: {
+          deploymentProfiles: { profiles: { private: { environmentVariables: 'private-settings.json' } } },
+          localServices: { personal: { kind: 'http', baseUrl: 'http://127.0.0.1:7072' } },
+        },
+      },
+    },
+  });
+  await fs.writeFile(personalFile, personal);
+  await page.reload();
+  const sharedProfile = form.locator('[data-profiles] .profile-editor').first(),
+    personalProfile = form.locator('[data-profiles] .profile-editor').last();
+  assert.equal(await personalProfile.locator('[name=profile-id]').inputValue(), 'private');
+  assert.equal(await personalProfile.locator('[name=profile-id]').evaluate((n) => n.readOnly), true);
+  assert.equal(await personalProfile.locator('[data-remove-profile]').isDisabled(), true);
+  assert.equal(await sharedProfile.locator('[name=profile-id]').evaluate((n) => n.readOnly), false);
+  await sharedProfile.locator('[name=profile-pages]').fill('changed.deployment.yml');
+  await saved(page, () => form.locator('[type=submit]').click());
+  await page.goto(page.url().split('#')[0] + '#providers');
+  const services = page.locator('[data-form=services]');
+  const personalService = services.locator('[data-original-id=personal]');
+  assert.equal(await personalService.locator('[name=svc-id]').evaluate((n) => n.readOnly), true);
+  assert.equal(await personalService.locator('[data-remove-service]').isDisabled(), true);
+  await services.locator('[name=svc-address]').first().fill('http://127.0.0.1:7073');
+  await saved(page, () => services.locator('[type=submit]').click());
+  await page.locator('#layer').selectOption('personal');
+  assert.equal(await personalService.locator('[name=svc-id]').evaluate((n) => n.readOnly), false);
+  assert.equal(await personalService.locator('[data-remove-service]').isDisabled(), false);
+  assert.equal(await sharedProfile.locator('[data-remove-profile]').isDisabled(), true);
+  assert.equal(await personalProfile.locator('[data-remove-profile]').isDisabled(), false);
+  deploymentProfiles.profiles.dev.pages = 'changed.deployment.yml';
+  service.baseUrl = 'http://127.0.0.1:7073';
+  assert.deepEqual(await read(), config);
+  assert.equal(await fs.readFile(personalFile, 'utf8'), personal);
+  assert.deepEqual(errors, []);
+});
+
+test('settings document protects names shared with defaults and edits only the site field in either layer', async (t) => {
+  const shared = {
+    sourceRoot: '.',
+    defaults: {
+      mirage: { deploymentProfiles: { profiles: { other: { environmentVariables: 'shared-default.json' } } } },
+    },
+    sites: {
+      demo: {
+        source: 'site',
+        mirage: { deploymentProfiles: { profiles: { dev: { pages: 'first.deployment.yml' } } } },
+      },
+    },
+  };
+  const personal = {
+    defaults: {
+      mirage: { deploymentProfiles: { profiles: { dev: { environmentVariables: 'private-default.json' } } } },
+    },
+    sites: { demo: { mirage: { deploymentProfiles: { profiles: { other: { pages: 'personal.deployment.yml' } } } } } },
+  };
+  const { page, form, file, read, errors } = await editFiles(t, shared, false, 1280);
+  const personalFile = path.join(path.dirname(file), 'paqvilo.config.local.yml');
+  await fs.writeFile(personalFile, YAML.stringify(personal));
+  await page.reload();
+  const edit = async (name, inherited, next) => {
+    const input = form.locator(`[name=profile-id][value="${name}"]`);
+    const row = form.locator('.profile-editor').filter({ has: page.locator(`[name=profile-id][value="${name}"]`) });
+    assert.equal(await row.locator('[name=profile-environmentVariables]').inputValue(), inherited);
+    assert.equal(await input.evaluate((n) => n.readOnly), true);
+    await row.locator('[name=profile-pages]').fill(next);
+    await saved(page, () => form.locator('[type=submit]').click());
+  };
+  await edit('dev', 'private-default.json', 'shared-update.deployment.yml');
+  shared.sites.demo.mirage.deploymentProfiles.profiles.dev.pages = 'shared-update.deployment.yml';
+  assert.deepEqual(await read(), shared);
+  assert.equal(await fs.readFile(personalFile, 'utf8'), YAML.stringify(personal));
+  await page.locator('#layer').selectOption('personal');
+  await edit('other', 'shared-default.json', 'personal-update.deployment.yml');
+  personal.sites.demo.mirage.deploymentProfiles.profiles.other.pages = 'personal-update.deployment.yml';
+  assert.deepEqual(YAML.parse(await fs.readFile(personalFile, 'utf8')), personal);
+  assert.deepEqual(await read(), shared);
+  assert.deepEqual(errors, []);
+});
+
+test('Quick Solution removal focuses the next entry or picker and keeps unsaved choices local', async (t) => {
+  const config = {
+    sourceRoot: '.',
+    defaultSite: 'demo',
+    sites: { demo: { source: 'site', mirage: { solutionRoots: ['outside/first', 'outside/second'] } } },
+  };
+  const { page, read, errors } = await editFiles(t, config, false, 1280);
+  await page.locator('[data-view=quick]').click();
+  await page.locator('#quick-files').waitFor();
+  const form = page.locator('[data-form=quick-files]');
+  if (!(await form.isVisible())) await page.getByRole('button', { name: 'Change your exported files' }).click();
+  await page.setViewportSize({ width: 320, height: 568 });
+  const remove = form.locator('[data-folder-remove]');
+  await remove.first().press('Enter');
+  await assertSetupFocus(remove);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await remove.press('Enter');
+  const picker = form.locator('[data-pick-folder=solution]');
+  await assertSetupFocus(picker);
+  await picker.press('Enter');
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  await assertSetupFocus(picker);
+  assert.equal(await form.evaluate((n) => n.classList.contains('is-changed')), true);
+  assert.deepEqual(await read(), config);
+  assert.deepEqual(errors, []);
+});
+
+test('settings document preserves inherited and shared paths when only personal script folders change', async (t) => {
+  const config = {
+    sourceRoot: '.',
+    defaults: { mirage: { solutionRoots: ['inherited/solution'] } },
+    sites: { demo: { source: 'site', mirage: { modelDriven: { clientSources: ['shared/scripts'] } } } },
+  };
+  const { page, form, file, read, errors } = await editFiles(t, config, false, 1280);
+  await page.locator('#layer').selectOption('personal');
+  const script = form.locator('[name=client-sources]');
+  assert.equal(await script.inputValue(), 'shared/scripts');
+  await script.fill('personal/scripts');
+  await saved(page, () => form.locator('[type=submit]').click());
+  const personal = YAML.parse(await fs.readFile(path.join(path.dirname(file), 'paqvilo.config.local.yml'), 'utf8'));
+  assert.deepEqual(await read(), config);
+  assert.deepEqual(personal.sites.demo.mirage, { modelDriven: { clientSources: ['personal/scripts'] } });
+  assert.deepEqual(errors, []);
+});
+
+test('service setup switches between address and variable guidance and persists added and removed services', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-services-'));
+  const file = path.join(directory, 'mirage.project.yml');
+  await fs.writeFile(file, 'version: 2\nruntime:\n  kind: dataverse-api\n');
+  const server = await startSetupServer({ directory, project: file, processEnv: {} });
+  const { page, errors } = await openSetup(t, directory, server);
+  await page.goto(server.url + '#providers');
+  const form = page.locator('form[data-form=services]');
+  const add = form.getByRole('button', { name: 'Add a service', exact: true });
+  const submit = form.getByRole('button', { name: 'Save', exact: true });
+  const services = form.locator('[data-service]');
+  const readServices = async () => YAML.parse(await fs.readFile(file, 'utf8')).localServices;
+
+  await add.click();
+  const web = services.first();
+  await web.getByLabel('Service name', { exact: true }).fill('web');
+  await web.getByLabel('Service address', { exact: true }).fill('http://127.0.0.1:7071');
+  await web.getByLabel('Health check path (optional)', { exact: true }).fill('/health');
+  await web.getByRole('checkbox', { name: 'Allow portal pages to call this web service' }).check();
+  await add.click();
+  const queue = services.nth(1);
+  await queue.getByLabel('Service name', { exact: true }).fill('local-bus');
+  await queue.getByRole('combobox', { name: 'Service type', exact: true }).selectOption('service-bus');
+  const variable = queue.getByLabel('Connection string variable', { exact: true });
+  await variable.waitFor();
+  assert.equal(await queue.getByLabel('Health check path (optional)', { exact: true }).isHidden(), true);
+  assert.equal(
+    await queue.getByRole('checkbox', { name: 'Allow portal pages to call this web service' }).isHidden(),
+    true,
+  );
+  await submit.click();
+  await setupNotice(page, /Enter the connection string variable for local-bus/);
+  assert.equal(await readServices(), undefined);
+
+  await variable.fill('INVENTED_SERVICE_BUS_CONNECTION');
+  await saved(page, () => submit.click());
+  assert.deepEqual(await readServices(), {
+    web: { kind: 'http', baseUrl: 'http://127.0.0.1:7071', probe: '/health', browserAccess: true },
+    'local-bus': { kind: 'service-bus', connectionStringVariable: 'INVENTED_SERVICE_BUS_CONNECTION' },
+  });
+  await page.reload();
+  await variable.waitFor();
+  assert.equal(await variable.inputValue(), 'INVENTED_SERVICE_BUS_CONNECTION');
+  await queue.getByRole('button', { name: 'Remove', exact: true }).click();
+  await saved(page, () => submit.click());
+  assert.deepEqual(Object.keys(await readServices()), ['web']);
+  assert.equal(await services.count(), 1);
   assert.deepEqual(errors, []);
 });
 
@@ -459,6 +1037,59 @@ test('identity and persona forms write only changed keys and leave declared user
   await page.locator('#providers summary').filter({ hasText: 'More settings' }).click();
   const secrets = page.locator('#providers tr').filter({ has: page.locator('form[data-key=secrets]') });
   assert.match(await secrets.innerText(), /references only/);
+  assert.deepEqual(errors, []);
+});
+
+test('Lense environment warnings follow project settings and focus follows edits and address errors', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-live-'));
+  const file = path.join(directory, 'paqvilo.config.yml');
+  const environments = { dev: { url: 'http://127.0.0.1:8787', caution: true } };
+  const original = YAML.stringify({
+    sourceRoot: '.',
+    includeCaution: true,
+    sites: { invented: { source: '.', environments } },
+  });
+  await fs.writeFile(file, original);
+  const server = await startSetupServer({ directory, processEnv: {} });
+  const { page, errors } = await openSetup(t, directory, server, { width: 320, height: 568 });
+  await page.goto(server.url + '#environments');
+  const form = page.locator('[data-form=environments]'),
+    add = form.locator('[data-add-env]'),
+    name = form.locator('[name=env-id]').last(),
+    url = form.locator('[name=env-url]').last(),
+    save = form.locator('[type=submit]'),
+    focused = (locator) => locator.evaluate((node) => node === document.activeElement);
+  assert.equal(await form.getByRole('checkbox', { name: /include marked environments/ }).isChecked(), true);
+  await add.press('Enter');
+  assert.equal(await focused(name), true);
+  await name.fill('dev');
+  await save.click();
+  assert.equal(await focused(name), true);
+  await name.fill('second');
+  await url.fill('http://127.0.0.1:8788/wrong');
+  await save.click();
+  assert.equal(await focused(url), true);
+  assert.match(await page.getByRole('alert').innerText(), /For second, use the start/);
+  await form.locator('[data-remove-env]').last().press('Enter');
+  assert.equal(await focused(add), true);
+  const selected = form.locator('[name=defaultEnv]');
+  await selected.fill('removed');
+  await save.click();
+  assert.equal(await focused(selected), true);
+  await selected.fill('');
+  await save.click();
+  await setupNotice(page, 'Nothing to save: live environments unchanged.');
+  assert.equal(await form.evaluate((node) => node.classList.contains('is-changed')), false);
+  assert.equal(await fs.readFile(file, 'utf8'), original);
+  // A saved project setting must also update the warning in an unsaved environment draft.
+  await name.fill('unsaved');
+  await page.goto(server.url + '#settings');
+  await page.locator('#settings-include-caution').uncheck();
+  await saved(page, () => page.locator('[data-form=settings] [type=submit]').click());
+  await page.goto(server.url + '#environments');
+  assert.equal(await form.getByRole('checkbox', { name: /skip marked environments/ }).isChecked(), true);
+  assert.equal(await name.inputValue(), 'unsaved');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   assert.deepEqual(errors, []);
 });
 

@@ -38,6 +38,8 @@ jobs:
         with:
           cache: npm
           cache-dependency-path: package-lock.json
+      - name: Check page metadata, links and guide controls
+        run: node --test test/site-build.test.mjs test/site-guide-script.test.mjs
       - run: node scripts/build-site.mjs
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: github.event_name != 'pull_request'

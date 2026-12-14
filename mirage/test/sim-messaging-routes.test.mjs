@@ -110,6 +110,77 @@ test('GET /_sim/api/outbox filters by correlationId, channel and since', async (
   assert.equal((await call('POST', '/_sim/api/outbox', { 'x-sim-csrf': CSRF })).status, 405);
 });
 
+// @test-kind contract+security: outbox summaries omit message bodies; one detail returns the redacted message
+test('the outbox loads compact summaries and reads full captured content only on demand', async (t) => {
+  const { api, call } = await serve(t, withBus);
+  const tail = 'complete content';
+  const entry = await api.providers.outbox.capture({
+    channel: 'email',
+    to: ['fixture@example.test'],
+    subject: 'Invented message',
+    body: `Authorization: Bearer invented-secret\n${'x'.repeat(100000)}${tail}`,
+    correlationId: 'c-detail',
+  });
+  const summary = await call('GET', '/_sim/api/outbox?summary=1&correlationId=c-detail');
+  assert.equal(summary.status, 200);
+  assert.deepEqual(
+    summary.body.entries.map(({ id, subject }) => [id, subject]),
+    [[entry.id, 'Invented message']],
+  );
+  assert.equal(Object.hasOwn(summary.body.entries[0], 'body'), false);
+  assert.equal(Object.hasOwn(summary.body.entries[0], 'attachments'), false);
+  const detail = await call('GET', '/_sim/api/outbox/' + encodeURIComponent(entry.id));
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.id, entry.id);
+  assert.ok(detail.body.body.endsWith(tail));
+  assert.doesNotMatch(detail.body.body, /invented-secret/);
+  const all = await call('GET', '/_sim/api/outbox');
+  assert.equal(all.body.entries[0].body, detail.body.body, 'existing consumers still receive the full entries');
+  assert.ok(JSON.stringify(summary.body).length < JSON.stringify(all.body).length / 100);
+  assert.equal((await call('GET', '/_sim/api/outbox/expired')).status, 404);
+});
+
+test('the message inventory distinguishes external routes from shared local queues with the same name', async (t) => {
+  const { api, call } = await serve(t, (store) => ({
+    messaging: {
+      bus: createLocalMessageBus({ store }),
+      buses: {
+        alias: createLocalMessageBus({ store, id: 'alias' }),
+        broker: { async send() {} },
+      },
+      settings: messagingSettings({
+        alias: { kind: 'local-queue' },
+        broker: { kind: 'pack:fixture/broker' },
+        unavailable: { kind: 'pack:fixture/unavailable' },
+        endpoints: {
+          Local: 'local/overlap',
+          Alias: 'alias/alias-queue',
+          External: 'broker/overlap',
+          SecondEndpoint: 'broker/overlap',
+          MissingBroker: 'unavailable/other-queue',
+        },
+      }),
+    },
+  }));
+  await api.providers.messaging.buses.alias.send('alias-queue', { fixture: true });
+  await api.providers.messaging.bus.send('overlap', { fixture: true });
+  // Indexed inventory is a single read of local queue state, including declared empty queues.
+  api.providers.messaging.bus.stats = () => {
+    assert.fail('inventory must use the bulk counts');
+  };
+  const list = await call('GET', '/_sim/api/messages');
+  assert.equal(list.status, 200);
+  assert.deepEqual(
+    list.body.entities.map(({ entity, provider, management, stats }) => [entity, provider, management, stats?.active]),
+    [
+      ['alias-queue', undefined, undefined, 1],
+      ['overlap', undefined, undefined, 1],
+      ['overlap', 'broker', 'external', undefined],
+      ['other-queue', 'unavailable', 'external', undefined],
+    ],
+  );
+});
+
 test('without providers the GETs answer configured false and the purge 404', async (t) => {
   const { call } = await serve(t, () => ({ messaging: null, outbox: null }));
   assert.deepEqual((await call('GET', '/_sim/api/messages')).body, { configured: false, entities: [], endpoints: {} });

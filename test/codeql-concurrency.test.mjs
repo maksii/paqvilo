@@ -18,11 +18,12 @@ function directory(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
-function analysis(checkout, tag, { created = () => {}, findings = [] } = {}) {
+function analysis(checkout, tag, { created = () => {}, findings = [], env = {} } = {}) {
   const commands = [],
     reports = [];
   const options = {
     checkout,
+    env,
     executable: async () => path.join(checkout, 'tools', 'codeql', 'codeql'),
     dismissals: () => new Set(),
     log: () => {},
@@ -111,6 +112,41 @@ test('concurrent CodeQL stage drivers keep both source/database/SARIF sets acros
     }
   }
   assert.equal(first.commands.filter((args) => args[1] === 'analyze').length, 3);
+  assert.ok(first.commands.every((args) => args.includes('--threads=0')));
+  assert.ok(first.commands.every((args) => !args.some((arg) => arg.startsWith('--ram='))));
+});
+
+test('local CodeQL resource overrides keep every configured language and the full suite', async (t) => {
+  const driver = analysis(directory(t), 'resources', {
+    env: { PAQ_CODEQL_THREADS: '8', PAQ_CODEQL_RAM_MIB: '45056' },
+  });
+  const { manifest } = await driver.run();
+  assert.deepEqual(manifest.resources, { threads: 8, ramMiB: 45056 });
+  assert.deepEqual(
+    manifest.analyses.map(({ language, suite }) => [language, suite]),
+    [
+      ['actions', securitySuite('actions')],
+      ['csharp', securitySuite('csharp')],
+      ['javascript-typescript', securitySuite('javascript-typescript')],
+    ],
+  );
+  assert.ok(driver.commands.every((args) => args.includes('--threads=8')));
+  assert.ok(driver.commands.filter((args) => args[1] === 'analyze').every((args) => args.includes('--ram=45056')));
+  assert.ok(driver.commands.filter((args) => args[1] === 'create').every((args) => !args.includes('--ram=45056')));
+});
+
+test('invalid CodeQL resource overrides fail before running any command', async (t) => {
+  const root = directory(t);
+  for (const [name, value] of [
+    ['PAQ_CODEQL_THREADS', '8.5'],
+    ['PAQ_CODEQL_THREADS', '2147483648'],
+    ['PAQ_CODEQL_RAM_MIB', ''],
+    ['PAQ_CODEQL_RAM_MIB', '0'],
+  ]) {
+    const driver = analysis(root, 'invalid-resource', { env: { [name]: value } });
+    await assert.rejects(driver.run(), new RegExp(name));
+    assert.deepEqual(driver.commands, []);
+  }
 });
 
 test('CodeQL findings fail after all language configurations and retain their exact run evidence', async (t) => {

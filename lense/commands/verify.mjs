@@ -3,6 +3,7 @@
 // The sources are copied to a temporary git repository, a real browser is opened on the online site
 // through the overlay, the copies are edited the way a developer would, and the page is checked for
 // each edit. Source changes stay in the copy and browser overlay; normal portal page code still runs.
+import { sourceSelectionText } from '../source-reports.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -368,6 +369,7 @@ export default async function verify(cfg, args, options) {
         schemaVersion: 1,
         site: cfg.siteName,
         environment: cfg.envName,
+        ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
         passed,
         paths: paths.map((path) => redactedPageUrl(cfg.origin + path)),
         reports,
@@ -433,6 +435,7 @@ export default async function verify(cfg, args, options) {
 
   try {
     log(`verifying ${cfg.siteName} @ ${cfg.envName}  ${redactedPageUrl(cfg.origin + startPath)}`);
+    if (cfg.sourceSelection) log(sourceSelectionText(cfg.sourceSelection, 'at launch'));
     log(`copying sources to ${tempSource} ...`);
     // The selected extract itself may be reached through a junction. Resolve that root once,
     // while still excluding nested links so verification never copies another directory's data.
@@ -443,7 +446,12 @@ export default async function verify(cfg, args, options) {
     // A current local block may already differ from the served page. Preserve the caller's
     // comparison baseline in the temporary Git repository, then test its working text below.
     // Otherwise committing nonempty new CSS here would erase its empty-baseline injection case.
-    const parentBaseline = new GitBaseline(cfg.sourceDir, cfg.site.markup.baseline);
+    const parentBaseline = new GitBaseline(
+      cfg.sourceDir,
+      cfg.site.markup.baseline,
+      undefined,
+      Boolean(cfg.sourceSelection),
+    );
     const parentChanged = await scope.until(parentBaseline.changedFilesAsync({ refreshRef: false }));
     inlineBaseline = {
       requested: parentBaseline.spec,
@@ -521,6 +529,7 @@ export default async function verify(cfg, args, options) {
     // client-side redirect) starts a new one, and the overlay routes it through this process before it can commit.
     let displayed = null;
     const documents = new WeakMap();
+    let nextMainRequest = Promise.withResolvers();
     // The browser's request notification is not ordered before the commit of the document it reports: the overlay
     // answers documents on a DevTools session of its own (lense/intercept.mjs), and the notification can trail that
     // answer. The overlay announces each main-frame document before answering it (session 'document'), so the wait
@@ -569,6 +578,10 @@ export default async function verify(cfg, args, options) {
     page.on('request', (r) => {
       try {
         if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
+        // A response body can stay pending until its replacement commits. Let the
+        // display loop follow that request immediately, even during a body read.
+        nextMainRequest.resolve();
+        nextMainRequest = Promise.withResolvers();
         displayed = r;
         // Observe this navigation before its paused document can commit. A response's bytes may no longer be
         // readable after the page replaces it, so cache them as soon as they arrive, independently of DOM readiness.
@@ -584,13 +597,12 @@ export default async function verify(cfg, args, options) {
           response,
           html: response ? await response.text().catch(() => null) : null,
         }));
-        documents.set(
-          r,
-          Promise.all([loaded, content]).then(
-            ([, document]) => document,
-            (error) => ({ request: r, response: null, html: null, error }),
-          ),
+        const reading = Promise.all([loaded, content]).then(
+          ([, document]) => document,
+          (error) => ({ request: r, response: null, html: null, error }),
         );
+        const superseded = nextMainRequest.promise.then(() => ({ request: r, response: null, html: null }));
+        documents.set(r, Promise.race([reading, superseded]));
       } catch {
         /* a service worker request has no frame */
       }
@@ -1185,6 +1197,7 @@ export default async function verify(cfg, args, options) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
+      ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
       url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,
@@ -1223,6 +1236,7 @@ export default async function verify(cfg, args, options) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
+      ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
       url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,

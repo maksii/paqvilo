@@ -47,19 +47,26 @@ proof region ends with the subtest body; the surrounding fixture setup and diagn
 
 ## Kinds
 
-| Kind            | The assertions encode                                                                                                                                                                                                       | Required evidence                | Who may change an assertion                                                                                                                                                                                                                                                                                                                                          |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parity`        | Behaviour replayed from recorded oracle cases. Every expected value comes from a case file that `scripts/parity-cases.mjs build` produced from two or more captures; nobody types the expected value or the per-case input. | The case file (oracle, captures) | A recorded case changes only with new captures and a `history` entry. A new known gap for a recorded case needs a retirement entry. Anything else changes only with an explicit user request naming the exact change, or new proof of the same guarantee recorded as a replay case. Documentation, memory, another tool, a forum post or an assumption is not proof. |
-| `observation`   | Native or official-package evidence that is not expressed as a replay case: a single capture, or facts linked to the assertion by hand (the test types its own inputs or setup).                                            | Capture source in the tag        | With a newer capture that contradicts it (cite it). Promote by recording replay cases from two or more captures.                                                                                                                                                                                                                                                     |
-| `compatibility` | A published external contract other tools rely on: Microsoft Learn documentation, OData/HTTP/JSON standards, documented SDK wire formats                                                                                    | Contract reference in the tag    | When the cited contract changes or native evidence proves the documentation wrong (then it becomes `parity`).                                                                                                                                                                                                                                                        |
-| `unproven`      | A local model or best-effort simulation without native or documentary proof                                                                                                                                                 | What is assumed                  | Freely, when evidence arrives; never cite it as parity.                                                                                                                                                                                                                                                                                                              |
-| `contract`      | Paqvilo's own designed behaviour: CLI, configuration, admin/agent APIs, diagnostics, project boundary                                                                                                                       | The design decision              | By deliberate product changes, with docs updated.                                                                                                                                                                                                                                                                                                                    |
-| `security`      | A safety or security guarantee: secrets never logged or stored, loopback-only delivery, path confinement, trust boundaries, privilege checks                                                                                | The guarantee                    | Never weakened without explicit user approval.                                                                                                                                                                                                                                                                                                                       |
-| `tooling`       | Repository tooling: CI scripts, hooks, release, harnesses, generators                                                                                                                                                       | —                                | With the tool.                                                                                                                                                                                                                                                                                                                                                       |
+| Kind            | What the assertion checks                                                                | Evidence and changes                                                                      |
+| --------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `parity`        | Replayed oracle behaviour                                                                | Build from at least two captures. Revisions require new captures and a history entry.     |
+| `observation`   | A single capture or a hand-written assertion tied to native or official-package evidence | Cite the source in the tag. Change the assertion only with a newer contradictory capture. |
+| `compatibility` | A published contract such as OData, HTTP or an SDK wire format                           | Cite the contract in the tag. Update when it changes or native evidence contradicts it.   |
+| `unproven`      | A local model without native or documentary evidence                                     | State the assumption and revise as evidence arrives.                                      |
+| `contract`      | A Paqvilo design decision, such as CLI or admin API behaviour                            | Explain the decision. Update tests and docs together when the design changes.             |
+| `security`      | A guarantee such as keeping secrets private, path confinement or privilege checks        | State the guarantee. Never weaken it without explicit user approval.                      |
+| `tooling`       | CI, hooks, release scripts, harnesses or generators                                      | Update with the tool.                                                                     |
+
+If native behaviour contradicts a published contract, cite the capture as `observation`. For `parity`, use
+[`scripts/parity-cases.mjs build`](#recording) to derive the inputs and expected values from captures. Documentation,
+memory, another tool, a forum post or an assumption cannot establish parity.
 
 ## Rules
 
-- A failing `parity` or `security` assertion means the code is wrong. Fix the code; do not edit the assertion.
+- For a failing `parity` or `security` assertion, fix the code. Do not edit the assertion or add a known gap
+  to make a recorded case pass.
+- Retire or retag an existing parity assertion only on explicit user request naming the exact change.
+  Record that authorization in the [retirement file](#retirements).
 - A hand-written test cannot be newly tagged `parity`. The checker accepts a new `parity` tag only as the file-level tag
   of a replay runner: a file whose tests are registered only through `replayParityCases` or `replayParityDirectory`.
 - Existing `parity` tags stay protected. Removing or rewriting a protected line, inserting lines between the first and
@@ -237,8 +244,8 @@ session per case file.
 ```
 
 A key must name a recorded case in the same suite; otherwise the test `<surface>/<suite> known gaps name recorded cases`
-fails. A recorded case cannot receive a new gap unless the retirement ledger names this known-gap file. A `run` that
-throws fails its case, except under a whole-case gap.
+fails. The checker rejects new gaps for existing cases unless the change includes a retirement entry for that file.
+A `run` that throws fails its case, except under a whole-case gap.
 
 ### Verifying and reporting
 

@@ -39,7 +39,8 @@ export function createDataverseAdmin({
   change,
 }) {
   const DATAVERSE_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ return async (req, res, relative) => {
+  /* NOSONAR: Route dispatch shares request-local validators. */ return async (req, res, relative, options = {}) => {
+    const { summary = false } = options;
     const dataverse = getDataverse();
     const method = req.method;
     if (!dataverse) throw error('The Dataverse API is disabled for this runtime.', 404, 'DATAVERSE_DISABLED');
@@ -182,11 +183,12 @@ export function createDataverseAdmin({
       return fields;
     };
 
-    if (method === 'GET' && relative === '/dataverse')
+    if (method === 'GET' && relative === '/dataverse') {
+      const requests = dataverse.requests();
       return json(res, 200, {
         ...dataverseSummary(),
         // A HEAD mirrored onto this GET (server.mjs admin) never spends the once-shown identity header.
-        managedIdentity: managedIdentitySummary({ reveal: req.headMirror !== true }),
+        managedIdentity: managedIdentitySummary({ reveal: !summary && req.headMirror !== true }),
         // Grant names for the admin checkboxes; the registration accepts these names or their URN forms.
         grantTypes: Object.keys(GRANT_TYPES),
         applications: registrations().map(publicApp),
@@ -195,8 +197,16 @@ export function createDataverseAdmin({
         users: userRows().map(userView),
         roles: roleRows().map(({ roleid, name }) => ({ roleid, name })),
         workflows: classicWorkflowsView(store, store.state.dataverse.workflowOverrides ?? {}),
-        requests: dataverse.requests().slice(-50),
+        ...(summary
+          ? {
+              requestCounts: {
+                retained: requests.length,
+                failed: requests.filter((entry) => entry.status >= 400).length,
+              },
+            }
+          : { requests: requests.slice(-50) }),
       });
+    }
     // The CA certificate alone, for a client's CA bundle setting; a dry run has no file, so this is its only copy.
     if (method === 'GET' && relative === '/dataverse/certificate') {
       const pem = trustCertificate();

@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { LENSE_COMMAND_OPTIONS } from '../lense/cli-options.mjs';
+import { agentActionOptions, AGENT_PAGE_ACTIONS, LENSE_COMMAND_OPTIONS } from '../lense/cli-options.mjs';
+import { AGENT_ACTIONS } from '../lense/commands/agent.mjs';
 import { boundedCommand } from './helpers/bounded-command.mjs';
 import { tempDirSync } from './fixture.mjs';
 
@@ -30,6 +31,24 @@ test('all Lense commands expose their own complete option set under the side-eff
     const flags = [...usage.matchAll(/^ {2}--([\w-]+)/gm)].map((match) => match[1]);
     assert.deepEqual(new Set(flags), new Set([...accepted, 'json', 'help']), command);
     assert.doesNotMatch(usage, /\nCommands\n/);
+  }
+});
+
+test('agent help names every action and limits selected help to its own options and requirements', async (t) => {
+  const run = fixture(t);
+  const overview = await run(['--help']);
+  const listed = overview.stdout.split('  agent    ')[1].split('(always JSON)')[0];
+  for (const action of AGENT_ACTIONS) {
+    assert.ok(listed.includes(action), action);
+    const result = await run(['agent', action, '--help']);
+    assert.equal(result.status, 0, result.stderr);
+    const { usage } = JSON.parse(result.stdout);
+    const flags = [...usage.matchAll(/^ {2}--([\w-]+)/gm)].map((match) => match[1]);
+    assert.deepEqual(new Set(flags), agentActionOptions(action), action);
+    assert.equal(/--session <file>\s+required/.test(usage), action !== 'sessions', action);
+    assert.equal(/--page-id <id>\s+required/.test(usage), AGENT_PAGE_ACTIONS.has(action), action);
+    if (action === 'screenshot') assert.match(usage, /--output <file\.png>\s+required/);
+    if (action === 'navigate') assert.match(usage, /--path <urlpath>\s+required/);
   }
 });
 

@@ -1,6 +1,6 @@
 # Toolchain versions and dependency upgrades
 
-The development toolchain of Paqvilo 0.9.9, where each version is pinned, and the constraints to respect when upgrading.
+Use these pins and compatibility constraints when upgrading the development toolchain.
 Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 
 ## Pinned versions
@@ -23,8 +23,8 @@ Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 | Workflow linters         | actionlint 1.7.12, ShellCheck 0.11.0, verified by archive digest               | `scripts/check-workflows.mjs`                                          |
 
 GitHub Actions are pinned to full commit SHAs (the repository requires it). Dependabot (`.github/dependabot.yml`)
-proposes weekly updates for Actions, every npm project (root, Mirage, example projects, the four PCF controls, the SDK
-client packages), the NuGet SDK gates and plug-in projects, and the Python requirements.
+checks Actions, the listed npm and NuGet projects and Python requirements weekly. The Azure Functions example is
+included in the dependency audit but has no Dependabot entry. Review its dependencies separately.
 
 ## When upgrading
 
@@ -37,10 +37,9 @@ client packages), the NuGet SDK gates and plug-in projects, and the Python requi
 - **`npm pack --json`.** npm 12 returns a map keyed by package name; the shared packaging reader also accepts the older
   array and rejects several or non-local archives. Release checks, cache preparation and package smoke use it.
 - **Audit.** `npm run audit:dependencies` (`scripts/audit-dependencies.mjs`; takes no options besides `--help`) audits
-  the root (`paqvilo-lock.json`), Mirage, the company-operations example, the three npm SDK clients and the four PCF
-  controls, and fails on any finding. No risk acceptance is in force (`scripts/dependency-risk-acceptance.json` holds
-  `{}`); how a time-limited acceptance is pinned and when it lapses is in [dependency
-  audit](../CONTRIBUTING.md#dependency-audit).
+  the root, Mirage, `examples/company-operations`, `examples/implicit-grant/functions`, the three npm SDK clients
+  and the four PCF controls. Every finding fails unless covered by an approved, unexpired
+  [risk acceptance](../CONTRIBUTING.md#dependency-audit).
 - **PCF peers.** pcf-scripts declares TypeScript 4/5 and ESLint 8/9 peers, which cap the PCF examples' TypeScript and
   ESLint versions. Installs do not bypass peer validation. The PCF projects override `applicationinsights`,
   `@opentelemetry/instrumentation-http`, `minimatch` and `ws` to remove inherited advisories.

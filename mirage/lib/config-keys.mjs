@@ -17,6 +17,7 @@ import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
+import { isLoopbackUrl } from './loopback-url.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
 
 const PACK_ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -28,6 +29,42 @@ function text(value, label) {
   if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f]/.test(value))
     throw new Error(`${label} must be a non-empty string without control characters`);
 }
+function pluginPrefix(input, label, target) {
+  text(input, label);
+  const url = URL.parse(input);
+  if (
+    !url ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    /[?#\\]/.test(input) ||
+    !url.pathname.endsWith('/')
+  )
+    throw new Error(label + ' must be an HTTP(S) URL prefix ending in / without credentials, query or fragment');
+  if (!target && (isLoopbackUrl(url.href) || url.hostname === 'loopback'))
+    throw new Error(label + ' must be an external URL prefix');
+  if (target && (!isLoopbackUrl(url.href) || url.hostname.endsWith('.localhost')))
+    throw new Error(label + ' must target loopback');
+  return url.href;
+}
+
+/** A rule replaces a complete origin and path prefix. The CLR host checks the resulting destination again. */
+export function pluginOutboundSettings(value, label = 'pluginOutbound') {
+  if (value == null) return undefined;
+  if (!isPlainObject(value) || Object.keys(value).some((key) => !['allow', 'rewrites'].includes(key)))
+    throw new Error(label + ' accepts only allow and rewrites');
+  if (value.allow !== undefined && value.allow !== 'loopback') throw new Error(label + '.allow must be loopback');
+  const rules = value.rewrites ?? [];
+  if (!Array.isArray(rules)) throw new Error(label + '.rewrites must be an array');
+  const rewrites = rules.map((rule, index) => {
+    const field = label + '.rewrites[' + index + ']';
+    if (!isPlainObject(rule) || Object.keys(rule).some((key) => !['from', 'to'].includes(key)))
+      throw new Error(field + ' accepts only from and to');
+    return { from: pluginPrefix(rule.from, field + '.from', false), to: pluginPrefix(rule.to, field + '.to', true) };
+  });
+  return { allow: 'loopback', rewrites };
+}
+
 function choice(choices, message) {
   return (value, label) => {
     if (value != null && !choices.includes(value)) throw new Error(`${label} ${message}`);
@@ -409,6 +446,13 @@ export const MIRAGE_SETTINGS = Object.freeze({
     doc: 'Platform settings with their evidence.',
     parse: (value, label) => platformConfig(value, label),
   },
+  pluginOutbound: {
+    scopes: ['catalogue', 'project'],
+    option: 'pluginOutbound',
+    identity: true,
+    doc: 'Loopback-only HTTP for CLR plug-ins and optional URL prefix rewrites to loopback.',
+    parse: pluginOutboundSettings,
+  },
   uploadedAssemblies: {
     scopes: ['catalogue', 'project'],
     option: 'uploadedAssemblies',
@@ -510,7 +554,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'localServices',
     identity: true,
     pending: 'local-services.mjs',
-    doc: 'Declared local services that are probed, never started.',
+    doc: 'Declared local services to probe. Set browserAccess on an HTTP service to allow portal connections to its loopback origin under confinement.',
     parse: lazy('localServices', 'local-services.mjs'),
   },
   providers: {

@@ -1,6 +1,8 @@
 // `paqvilo dev`: the development loop.
+import { sourceSelectionText } from '../source-reports.mjs';
 import path from 'node:path';
 import { DEV_READY } from '../dev-messages.mjs';
+import { redactText, redactUrl } from '../agent-server.mjs';
 import chokidar from 'chokidar';
 import { watchOptions } from '../watch-options.mjs';
 import { openBrowser, refreshPages } from '../browser.mjs';
@@ -19,6 +21,8 @@ const time = () => new Date().toLocaleTimeString('en-GB');
 const tag = (session) => `${session.cfg.siteName ?? 'portal'}@${session.cfg.envName ?? 'env'}`;
 const short = (commit) => (typeof commit === 'string' ? commit.slice(0, 7) : null);
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+const displayRequest = (value) => (value?.startsWith('/') ? value.split(/[?#]/, 1)[0] : redactUrl(value));
 
 function logHitNotes(hit, label, log) {
   for (const note of hit.notes ?? []) log(`${time()}  ${label}  WARN   ${hit.url}  ${note.rel}: ${note.reason}`);
@@ -247,7 +251,9 @@ export function logHits(
       `${time()}  ${label}  page   ${tally.url}  ${tally.late ? 'later: ' : ''}${parts.length ? parts.join(', ') : 'nothing from local sources'}`,
     );
   };
-  const onHit = (hit) => {
+  const onHit = (source) => {
+    const url = displayRequest(source.url);
+    const hit = url === source.url ? source : { ...source, url };
     logHitNotes(hit, label, log);
     if (logVerboseHit(hit, label, verbose, log)) return;
     const tally = prepareHitTally(hit, tallies, pageUrls, flush);
@@ -258,7 +264,9 @@ export function logHits(
     tally.timer.unref?.();
   };
   const onFault = (err, url) =>
-    log(`${time()}  ${label}  ERROR  overlay could not apply to ${url}: ${err.message.split('\n')[0]}`);
+    log(
+      `${time()}  ${label}  ERROR  overlay could not apply to ${displayRequest(url)}: ${redactText(err.message.split('\n')[0])}`,
+    );
   // The portal serves another version of some files than the baseline: said once per set of files, when Git has
   // been asked which version it is.
   let servedSaid = '';
@@ -342,6 +350,10 @@ export function printSummary(session, log = console.log) {
   log(
     `sources     ${cfg.sourceDir}${model.format === 'enhanced' ? '   (enhanced data model: page JS/CSS, templates and snippets are fields of the component XML)' : ''}`,
   );
+  if (cfg.sourceSelection) {
+    log(sourceSelectionText(cfg.sourceSelection, 'at launch'));
+    log('            Source profile changes take effect on the next launch.');
+  }
   if (cfg.mirage) {
     printMirageSummary(cfg, model, log);
     return;
@@ -559,7 +571,7 @@ export function watchSources(
     // Where a checkout keeps its repository does not change during a session: Git is asked once per session.
     let directories = session.repository ?? null;
     try {
-      directories ??= await gitDirectories(cfg.sourceDir);
+      directories ??= await gitDirectories(cfg.sourceDir, Boolean(cfg.sourceSelection));
     } catch (err) {
       gitNoAnswer(err);
       return;
@@ -651,6 +663,20 @@ export function watchSources(
   return watcher;
 }
 
+function setupSourceOptions(cfg, args) {
+  if (!cfg.sourceSelection && !cfg.site?.sourceProfiles && !args['source-profile']) return {};
+  const absolute = (file) => (file ? path.resolve(args.cwd ?? process.cwd(), file) : undefined);
+  return {
+    env: cfg.catalogueEnv ?? cfg.envName,
+    implicitSite: !args.site,
+    customOrigin: Boolean(args.url),
+    sourceProfile: cfg.sourceSelection?.name,
+    explicitSourceProfile: args['source-profile'],
+    explicitRepo: absolute(args.repo),
+    explicitSource: absolute(args.source),
+  };
+}
+
 export default async function dev(cfg, args) {
   const progress = args.startup ?? startupProgress();
   args = { ...args, startup: progress };
@@ -661,6 +687,7 @@ export default async function dev(cfg, args) {
     runtime: {
       product: cfg.mirage ? 'Mirage' : 'Lense',
       site: cfg.catalogueSite ?? (cfg.mirage ? String(cfg.siteName).replace(/ Mirage$/, '') : cfg.siteName),
+      ...setupSourceOptions(cfg, args),
       command: cfg.mirage ? 'mirage dev' : 'lense dev',
       sourceDir: cfg.sourceDir,
       portalUrl: cfg.origin,
@@ -839,7 +866,7 @@ export async function develop(args, setup, { open = openBrowser, source = proces
     // An attached session with a selected profile already holds its tab in that profile.
     const page =
       profilePage ?? (attached ? await context.newPage() : (context.pages()[0] ?? (await context.newPage())));
-    console.log(`\nopening ${startUrl}`);
+    console.log(`\nopening ${displayRequest(startUrl)}`);
     try {
       const loaded = await waitForStartupPage(
         page,
@@ -998,9 +1025,10 @@ function logStartupReady(loaded) {
 }
 
 function reportStartupFailure(error, startUrl, args) {
-  args.startup?.fail(error.message);
+  const message = redactText(error.message);
+  args.startup?.fail(message);
   console.error(
-    `could not open ${startUrl}: ${error.message}. Inspect the browser and retry navigation; interception is installed.`,
+    `could not open ${displayRequest(startUrl)}: ${message}. Inspect the browser and retry navigation; interception is installed.`,
   );
 }
 

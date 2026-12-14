@@ -5,24 +5,25 @@ acceptance tests, in its own repository.
 
 ## Components
 
-| Path                                                       | Responsibility                                                                                                                           |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `bin/paqvilo.mjs`                                          | Top-level dispatch: `lense`, `mirage`, `dataverse`, `analyze`, `init`, `setup`, `doctor`                                                 |
-| `lense/`                                                   | Catalogue and settings, export model, URL→file resolution, interception, HTML rewriting, browser sessions, panel and agent API           |
-| `lense/commands/`                                          | One module per CLI command, including the Mirage lifecycle (`mirage init/dev/start/status/stop`) and `mirage demo`                       |
-| `lense/setup/`                                             | The `/_setup/` configuration workspace                                                                                                   |
-| `lense/analysis/`                                          | Offline static analysis (`analyze`, Doctor advice)                                                                                       |
-| `lense/dataverse/`                                         | Explicit Dataverse provisioning, comparison, export and Power Pages site management (`paqvilo/dataverse`)                                |
-| `lense/project-scaffold.mjs`, `templates/project/`         | `paqvilo init`: the empty consumer project                                                                                               |
-| `mirage/server.mjs`, `mirage/lib/`                         | Import, Liquid, FetchXML/Web API, forms/lists, permissions, the organization runtime, app hosts, connectors and providers (flat modules) |
-| `mirage/cli.mjs`, `mirage/<tool>.mjs`                      | `mirage serve/inspect/data/preflight/...` and the public Mirage tools                                                                    |
-| `mirage/admin/`                                            | The `/_sim/` administration workspace                                                                                                    |
-| `mirage/testing/`                                          | Sign-in, session and runtime helpers and contract suites for project-owned tests (`paqvilo/mirage/testing`)                              |
-| `examples/project/`                                        | The populated demo copied by `mirage demo`                                                                                               |
-| `examples/company-operations/`                             | A separate synthetic regression project for deep permissions and plug-in observations                                                    |
-| `docs/`, `mirage/docs/`                                    | Guides and contracts, shipped in the package                                                                                             |
-| `test/`, `test-browser/`, `mirage/test-*/`, `mirage/test/` | Synthetic regressions (not shipped)                                                                                                      |
-| `scripts/`, `.github/`, `site/`                            | Contributor checks, release tooling, CI and the public website (not shipped, except `scripts/ensure-dependencies.mjs`)                   |
+| Path                                                             | Responsibility                                                                                                                 |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `bin/paqvilo.mjs`                                                | Top-level dispatch: `lense`, `mirage`, `dataverse`, `analyze`, `init`, `setup`, `doctor`                                       |
+| `lense/`                                                         | Catalogue and settings, export model, URL→file resolution, interception, HTML rewriting, browser sessions, panel and agent API |
+| `lense/commands/`                                                | Lense commands, the Mirage lifecycle and `mirage demo`                                                                         |
+| `lense/setup/`                                                   | The `/_setup/` configuration workspace                                                                                         |
+| `lense/analysis/`                                                | Offline static analysis (`analyze`, Doctor advice)                                                                             |
+| `lense/dataverse/`                                               | Explicit Dataverse provisioning, comparison, export and Power Pages site management (`paqvilo/dataverse`)                      |
+| `lense/project-scaffold.mjs`, `templates/project/`               | `paqvilo init`: the empty consumer project                                                                                     |
+| `mirage/server.mjs`, `mirage/lib/`                               | Import, Liquid, FetchXML/Web API, forms/lists, permissions, the organization runtime, app hosts, connectors and providers      |
+| `mirage/cli.mjs`, `mirage/<tool>.mjs`                            | `mirage serve/inspect/data/preflight/...` and the public Mirage tools                                                          |
+| `mirage/admin/`                                                  | The `/_sim/` administration workspace                                                                                          |
+| `mirage/testing/`                                                | Sign-in, session and runtime helpers and contract suites for project-owned tests (`paqvilo/mirage/testing`)                    |
+| `examples/project/`                                              | The populated demo copied by `mirage demo`                                                                                     |
+| `examples/company-operations/`                                   | A separate synthetic regression project for deep permissions and plug-in observations                                          |
+| [examples/implicit-grant/](../examples/implicit-grant/README.md) | Power Pages contact access through a separate Azure Function and Mirage's Dataverse API                                        |
+| `docs/`, `mirage/docs/`                                          | Guides and contracts, shipped in the package                                                                                   |
+| `test/`, `test-browser/`, `mirage/test-*/`, `mirage/test/`       | Synthetic regressions (not shipped)                                                                                            |
+| `scripts/`, `.github/`, `site/`                                  | Contributor checks, release tooling, CI and the public website (not shipped, except `scripts/ensure-dependencies.mjs`)         |
 
 Package entry points are listed in [public API](public-api.md).
 
@@ -36,8 +37,11 @@ Package entry points are listed in [public API](public-api.md).
 4. Portal HTML is fetched from the live origin and rewritten (`html-rewriter.mjs`): inline script/style blocks are
    replaced whole; Liquid markup cannot run locally, so the Git-baseline-to-working-copy diff is applied as a literal
    patch, and a change that cannot be patched is reported as needing deployment.
-5. A file watcher reloads affected tabs on save. Everything else (Liquid, Dataverse, sign-in, form posts) is the live
-   backend.
+5. On save, Lense can update stylesheets in place or reload affected tabs. Liquid, Dataverse, sign-in and form posts
+   still use the live backend.
+
+For [model-driven apps](model-driven-actions.md), Lense maps exported Solution resources and PCF bundles to the
+browser's requests. The Actions tab uses the current form and session. A live session can change live data.
 
 ## Mirage: import, render, simulate
 

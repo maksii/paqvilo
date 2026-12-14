@@ -585,13 +585,17 @@ test('administration shows outstanding work and keeps failed save input availabl
   await page.getByRole('link', { name: 'Data records', exact: true }).click();
   await page.getByLabel('Table', { exact: true }).selectOption('x_item');
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
-  let releaseEdit;
+  const draft = JSON.parse(await page.locator('#editor-json').inputValue());
+  draft.x_name = 'Unsaved local edit';
+  await page.locator('#editor-json').fill(JSON.stringify(draft));
+  let releaseEdit, submitted;
   const editing = new Promise((resolve) => {
     releaseEdit = resolve;
   });
   t.after(() => releaseEdit());
   await page.route('**/__sim/api/records/x_item/*', async (route) => {
     if (route.request().method() !== 'PATCH') return route.continue();
+    submitted = route.request().postDataJSON();
     await editing;
     await route.fulfill({ status: 422, json: { error: { message: 'Fixture rejected this record.' } } });
   });
@@ -605,7 +609,9 @@ test('administration shows outstanding work and keeps failed save input availabl
   );
   releaseEdit();
   await page.locator('#editor-error').filter({ hasText: 'Fixture rejected this record' }).waitFor();
+  assert.deepEqual(submitted, { x_name: draft.x_name });
   assert.equal(await page.locator('#editor-json').isDisabled(), false);
+  assert.deepEqual(JSON.parse(await page.locator('#editor-json').inputValue()), draft);
   assert.deepEqual(errors, []);
 });
 

@@ -452,7 +452,7 @@ public static class PaqviloPluginHost {
   System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
-  SandboxCulture();Send(new {kind="ready"});
+  SandboxCulture();InstallOutboundPolicy();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
   // enters this process while its caller waits in an SDK call (native depth: nested steps run on the same worker process).
   // Exit, not return: a foreground thread the plug-in started would keep the process alive after Main returns.
@@ -577,9 +577,91 @@ public static class PaqviloPluginHost {
  static void PinUtc(){const BindingFlags S=BindingFlags.NonPublic|BindingFlags.Static,I=BindingFlags.NonPublic|BindingFlags.Instance;var cached=typeof(TimeZoneInfo).GetField("s_cachedData",S);var data=cached==null?null:cached.GetValue(null);var type=data==null?null:data.GetType();var local=type==null?null:type.GetField("m_localTimeZone",I);var year=type==null?null:type.GetField("m_oneYearLocalFromUtc",I);var rule=typeof(TimeZoneInfo).GetNestedType("OffsetAndRule",BindingFlags.NonPublic);var zone=typeof(TimeZone).GetField("currentTimeZone",S);if(local==null||year==null||rule==null||zone==null)throw new InvalidOperationException("The CLR host cannot pin the sandbox time zone to UTC on this .NET Framework.");lock(data){local.SetValue(data,TimeZoneInfo.Utc);year.SetValue(data,Activator.CreateInstance(rule,I|BindingFlags.Public,null,new object[]{DateTime.UtcNow.Year,TimeSpan.Zero,null},null));}zone.SetValue(null,new UtcZone());if(TimeZoneInfo.Local.Id!="UTC"||TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow)!=TimeSpan.Zero||(DateTime.Now-DateTime.UtcNow).Duration()>TimeSpan.FromMinutes(1)||TimeZone.CurrentTimeZone.GetUtcOffset(DateTime.Now)!=TimeSpan.Zero)throw new InvalidOperationException("The CLR host time zone is not UTC.");}
 #endif
  sealed class UtcZone:TimeZone {public override string StandardName{get{return TimeZoneInfo.Utc.StandardName;}}public override string DaylightName{get{return TimeZoneInfo.Utc.DaylightName;}}public override DaylightTime GetDaylightChanges(int year){return new DaylightTime(DateTime.MinValue,DateTime.MinValue,TimeSpan.Zero);}public override TimeSpan GetUtcOffset(DateTime time){return TimeSpan.Zero;}}
+ // The listener and proxy are process-wide. Each invocation supplies its own rules to the executing thread
+ // and the async work that inherits its ExecutionContext, including nested calls into a pooled host.
+ static readonly AsyncLocal<OutboundPolicy> Outbound=new AsyncLocal<OutboundPolicy>();
+ sealed class OutboundPolicy {
+  public readonly string InvocationId;
+  readonly KeyValuePair<string,string>[] Rules;
+  public OutboundPolicy(string id,object rules){
+   InvocationId=id;
+   Rules=Array(rules).Select(Map).Select(rule=>new KeyValuePair<string,string>(Str(rule,"from"),Str(rule,"to"))).ToArray();
+  }
+  public Uri Rewrite(Uri request){
+   foreach(var rule in Rules)if(request.AbsoluteUri.StartsWith(rule.Key,StringComparison.Ordinal))
+    return new Uri(rule.Value+request.AbsoluteUri.Substring(rule.Key.Length),UriKind.Absolute);
+   return request;
+  }
+ }
+ static Uri LocalDestination(Uri request,bool rewrite){
+  var policy=Outbound.Value;
+  var destination=rewrite&&policy!=null?policy.Rewrite(request):request;
+  // No name resolution and no system HTTP proxy. Check the final URI, even for a configured rewrite.
+  if((destination.Scheme=="http"||destination.Scheme=="https")&&
+    (destination.Host=="localhost"||destination.Host=="[::1]"||
+     (destination.HostNameType==UriHostNameType.IPv4&&destination.Host.StartsWith("127.",StringComparison.Ordinal))))return destination;
+  string message="CLR plug-in HTTP permits loopback only. Refused "+request.Scheme+"://"+request.Authority+request.AbsolutePath;
+  // Framework may follow a redirect without its ExecutionContext. The pool routes an untagged diagnostic
+  // only if one invocation is in flight. A missing context never enables rewrites.
+  Send(new {kind="outbound-denied",invocationId=policy==null?null:policy.InvocationId,message=message});
+  throw new InvalidOperationException(message);
+ }
+ sealed class LoopbackProxy:System.Net.IWebProxy {
+#if !PAQVILO_CORECLR
+  readonly object RewriteGate=new object();
+#endif
+  public System.Net.ICredentials Credentials{get;set;}
+  public Uri GetProxy(Uri request){IsBypassed(request);return request;}
+  public bool IsBypassed(Uri request){
+#if PAQVILO_CORECLR
+   // Also refuse external requests if HTTP diagnostics are disabled.
+   LocalDestination(request,false);
+#else
+   // Framework HttpClient creates HttpWebRequest directly, bypassing WebRequest.RegisterPrefix. Both use
+   // ServicePointManager's proxy decision before DNS. Its hook exposes only the existing destination Uri.
+   lock(RewriteGate){
+    var local=LocalDestination(request,true);
+    if(!Object.ReferenceEquals(local,request)){
+     var replace=typeof(Uri).GetMethod("CreateThisFromUri",BindingFlags.Instance|BindingFlags.NonPublic);
+     if(replace==null)throw new InvalidOperationException("This .NET Framework cannot rewrite plug-in HTTP requests.");
+     replace.Invoke(request,new object[]{local});
+     LocalDestination(request,false);
+     if(request.AbsoluteUri!=local.AbsoluteUri)throw new InvalidOperationException("The CLR HTTP rewrite failed.");
+    }
+   }
+#endif
+   return true;
+  }
+ }
+#if PAQVILO_CORECLR
+ // SocketsHttpHandler emits Start before selecting a connection, also for automatic redirects and HttpWebRequest.
+ sealed class HttpObserver:IObserver<DiagnosticListener>,IObserver<KeyValuePair<string,object>> {
+  public void OnNext(DiagnosticListener listener){
+   if(listener.Name=="HttpHandlerDiagnosticListener")listener.Subscribe(this);
+  }
+  public void OnNext(KeyValuePair<string,object> entry){
+   if(entry.Key!="System.Net.Http.HttpRequestOut.Start")return;
+   var request=(System.Net.Http.HttpRequestMessage)entry.Value.GetType().GetProperty("Request").GetValue(entry.Value);
+   request.RequestUri=LocalDestination(request.RequestUri,true);
+  }
+  public void OnCompleted(){}
+  public void OnError(Exception error){}
+ }
+#endif
+ static void InstallOutboundPolicy(){
+  var proxy=new LoopbackProxy();
+#if PAQVILO_CORECLR
+  // An inherited opt-out of HTTP activity propagation must not disable the request-start policy.
+  AppContext.SetSwitch("System.Net.Http.EnableActivityPropagation",true);
+  System.Net.Http.HttpClient.DefaultProxy=proxy;
+  DiagnosticListener.AllListeners.Subscribe(new HttpObserver());
+#endif
+  System.Net.WebRequest.DefaultWebProxy=proxy;
+ }
  static int ExecuteLine(Dictionary<string,object> input){
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
    PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
+   Outbound.Value=new OutboundPolicy(invocationId,Get(input,"outboundRewrites"));
    lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);if(!typeof(IPlugin).IsAssignableFrom(type))throw Unsupported("The configured original type does not implement IPlugin.");
    // Debug is a trusted local descriptor opt-in. Gate before construction so constructor and Execute breakpoints bind.
    if(Object.Equals(Get(input,"debug"),true)&&!Debugger.IsAttached){Send(new {kind="debug-wait",invocationId=invocationId,pid=Process.GetCurrentProcess().Id});while(!Debugger.IsAttached)Thread.Sleep(50);}

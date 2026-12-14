@@ -9,6 +9,7 @@ const fetchXml = (attributes) =>
 const variants = {
   zero: 'count="0"',
   one: 'count="1"',
+  two: 'count="2"',
   second: 'count="0" page="2"',
   zeroTotal: 'count="0" returntotalrecordcount="true"',
   omittedTotal: 'returntotalrecordcount="true"',
@@ -21,7 +22,7 @@ const variants = {
 };
 const id = (n) => `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
 
-async function startInventory(t, { count = 3, deny = false, observed } = {}) {
+async function startInventory(t, { count = 3, deny = false, observed, distinct = false } = {}) {
   const closers = [];
   t.after(() => drainFixture(closers));
   const cases = Object.entries(variants)
@@ -30,7 +31,8 @@ async function startInventory(t, { count = 3, deny = false, observed } = {}) {
   const attributes = `{% capture attributes %}{% case request.params.variant %}${cases}{% endcase %}{% endcapture %}`;
   const continuation = `{% if request.params.cookie %} paging-cookie="{{ request.params.cookie | escape }}" page="2"{% endif %}`;
   const result = `{"totalCount":{{ widgets.results.entities.size | json }},"moreRecords":{{ widgets.results.more_records | json }},"totalRecordCount":{{ widgets.results.total_record_count | json }},"limitExceeded":{{ widgets.results.total_record_count_limit_exceeded | json }},"cookie":"{{ widgets.results.paging_cookie | url_encode }}","firstId":{{ widgets.results.entities.first.x_itemid | json }},"hasZeroCount":{% if widgets.xml contains 'count="0"' %}true{% else %}false{% endif %},"hasTop":{% if widgets.xml contains 'top=' %}true{% else %}false{% endif %},"granted":{{ widgets.permission_granted | json }}}`;
-  const source = `${attributes}{% fetchxml widgets %}${fetchXml(`{{ attributes }}${continuation}`)}{% endfetchxml %}{% if request.params.mode == 'preview' %}"{{ widgets.xml | url_encode }}"{% else %}${result}{% endif %}`;
+  const distinctAttribute = distinct ? ' distinct="true"' : '';
+  const source = `${attributes}{% fetchxml widgets %}${fetchXml(`${distinctAttribute}{{ attributes }}${continuation}`)}{% endfetchxml %}{% if request.params.mode == 'preview' %}"{{ widgets.xml | url_encode }}"{% else %}${result}{% endif %}`;
   const files = monitorPortal({ name: 'Inventory', fields: 'x_itemid', source });
   files['Main.pagetemplate.yml'] += '\nadx_usewebsiteheaderandfooter: false';
   files['Main.webtemplate.yml'] += '\nadx_mimetype: application/json';
@@ -97,6 +99,23 @@ test('deferred Liquid count zero obeys the default cap and continues on page two
   assert.match(cookie, /<cookie /);
   const second = JSON.parse(await liquidBody(origin, 'zeroTotal', cookie));
   assert.deepEqual([second.totalCount, second.moreRecords, second.firstId], [1, false, id(5001)]);
+});
+
+// @test-kind compatibility: FetchXML paging cookies carry the last returned order values independently of page size (Microsoft Learn, Page results by using FetchXML).
+test('Liquid resumes a distinct query from its paging cookie even when count changes', async (t) => {
+  const { url: origin } = await startInventory(t, { count: 4, distinct: true, observed: lazyNative });
+  const first = JSON.parse(await liquidBody(origin, 'two'));
+  assert.equal(first.firstId, id(1));
+  assert.equal(first.moreRecords, true);
+  const cookie = decodeURIComponent(first.cookie.replaceAll('+', ' '));
+  assert.match(cookie, /<cookie page="1">/);
+
+  const smallerPage = JSON.parse(await liquidBody(origin, 'one', cookie));
+  assert.deepEqual([smallerPage.firstId, smallerPage.totalCount, smallerPage.moreRecords], [id(3), 1, true]);
+  const sameSize = JSON.parse(await liquidBody(origin, 'two', cookie));
+  assert.deepEqual([sameSize.firstId, sameSize.totalCount, sameSize.moreRecords], [id(3), 2, false]);
+  const wrongPage = JSON.parse(await liquidBody(origin, 'one', cookie.replace('page="1"', 'page="2"')));
+  assert.deepEqual([wrongPage.firstId, wrongPage.totalCount, wrongPage.moreRecords], [id(2), 1, true]);
 });
 
 // @test-kind contract: deferred Liquid count zero grants no access beyond the role's table permissions.

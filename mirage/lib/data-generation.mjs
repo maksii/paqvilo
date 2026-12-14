@@ -3,6 +3,7 @@
 // merges them additively (by primary key) into an explicit local state file
 // through the runtime's lock, digest and atomic-replace protocol. It never
 // contacts a portal or PAC.
+import { dataAction } from '../tool-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -382,18 +383,7 @@ const parseCounts = (entries = []) => {
 
 /** Validate data actions without resolving sources or opening state. */
 export function validateDataCommand(subcommands, args) {
-  const help = 'Run paqvilo mirage data --help for options.';
-  if (!subcommands.length) throw new Error(`Missing data action; use generate or scaffold. ${help}`);
-  if (subcommands.length > 1)
-    throw new Error(`Unexpected argument "${subcommands[1]}"; data takes one action: generate or scaffold. ${help}`);
-  const [action] = subcommands;
-  if (action === 'scaffold')
-    for (const name of ['pack', 'pack-module', 'count', 'materialize-persona-memberships'])
-      if (args[name] !== undefined) throw new Error(`--${name} is supported only by data generate`);
-  if (action === 'generate' && args.rows !== undefined)
-    throw new Error('--rows is supported only by data scaffold; use --count NAME=N for pack-defined generation counts');
-  if (action !== 'generate' && action !== 'scaffold')
-    throw new Error(`Unknown data action "${action}"; use generate or scaffold. ${help}`);
+  const action = dataAction(subcommands, args);
   if (action === 'scaffold') parseCount(args.rows, 'rows');
   else parseCounts(args.count);
   return action;

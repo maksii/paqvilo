@@ -22,7 +22,7 @@ if (!process.versions.node.startsWith('26.'))
   console.error(
     `paqvilo: warning: Paqvilo supports Node.js ${MINIMUM_NODE} or later in the 26.x line; this is Node.js ${process.versions.node}.`,
   );
-const { parseOptions } = await import('../lense/cli-options.mjs');
+const { parseOptions, SETUP_DOCTOR_OPTIONS, ANALYZE_OPTIONS } = await import('../lense/cli-options.mjs');
 const { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT, MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, mirageToolHelp } =
   await import('../mirage/tool-registry.mjs');
 const { parseToolHelp } = await import('../mirage/tool-options.mjs');
@@ -64,6 +64,8 @@ Review declared Power Platform sources locally, including standalone Dataverse p
   --project FILE   Review a Mirage project's declared sources without a portal.
   --config FILE    Select a catalogue and its declared source roots.
   --site NAME      Select a catalogue site, including a standalone runtime.
+  --source-profile NAME
+                   Use a catalogue site's checked-out sources, or default for its ordinary paths.
   --all            Review every catalogue site's declared sources separately.
   --repo DIR       Override the catalogue source checkout root; cannot be combined with --source or --project alone.
   --env NAME       Select the catalogue environment context; no request is made; cannot be combined with --source or --project alone.
@@ -123,13 +125,7 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
   try {
     const { values } = parseOptions({
       args,
-      options: {
-        setup: { type: 'boolean' },
-        json: { type: 'boolean' },
-        config: { type: 'string' },
-        browser: { type: 'string' },
-        help: { type: 'boolean', short: 'h' },
-      },
+      options: SETUP_DOCTOR_OPTIONS,
     });
     if (values.help) console.log(DOCTOR_HELP);
     else {
@@ -212,18 +208,7 @@ if (['lense', 'mirage'].includes(product) && args.length === 1 && ['--version', 
   try {
     parseOptions({
       args,
-      options: {
-        source: { type: 'string' },
-        project: { type: 'string' },
-        config: { type: 'string' },
-        site: { type: 'string' },
-        env: { type: 'string' },
-        repo: { type: 'string' },
-        all: { type: 'boolean' },
-        json: { type: 'boolean' },
-        'fail-on': { type: 'string' },
-        help: { type: 'boolean', short: 'h' },
-      },
+      options: ANALYZE_OPTIONS,
     });
     console.log(ANALYZE_HELP);
   } catch (error) {

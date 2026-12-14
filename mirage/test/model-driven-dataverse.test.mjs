@@ -280,13 +280,14 @@ test('a failed organization changeset rolls back source rows, overlays, portal o
   assert.equal(after.row.adx_value, original.row.adx_value);
   assert.equal(after.etag, original.etag);
   assert.deepEqual(sim.store.state.simulator.modelDriven?.records ?? {}, overlay);
-  // Runtime tracing assigns fresh parent/correlation ids per render; compare all remaining markup.
-  const withoutRequestTrace = (markup) =>
+  // Tracing and document readiness each assign fresh IDs per render. Compare the rest of the response verbatim.
+  const withoutRequestIds = (markup) =>
     markup
       .replace(/const parentTrace="[^"]*";/g, 'const parentTrace="[request]";')
       .replace(/const rootTrace="[^"]*";/g, 'const rootTrace="[request]";')
-      .replace(/"correlationId":"[^"]*"/g, '"correlationId":"[request]"');
-  assert.equal(withoutRequestTrace(await portal()), withoutRequestTrace(html));
+      .replace(/"correlationId":"[^"]*"/g, '"correlationId":"[request]"')
+      .replace(/\/__sim\/frame-ready\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/g, '/__sim/frame-ready/[request]');
+  assert.equal(withoutRequestIds(await portal()), withoutRequestIds(html));
   await sim.store.flushCommittedEvents();
   assert.deepEqual(events, []);
 });

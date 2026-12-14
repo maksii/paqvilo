@@ -236,12 +236,44 @@ export function listPresets({ state = {}, library = {} } = {}) {
       id,
       name: (custom ? saved?.name : meta?.name) ?? meta?.name ?? id,
       description: (custom ? saved?.description : meta?.description) ?? meta?.description ?? '',
-      source: saved?.userConfigured || !meta ? 'stored' : 'builtin',
+      source: custom ? 'stored' : 'builtin',
       ...(meta?.pack ? { pack: meta.pack } : {}),
       ...(configuredPreset ? { configurationPreset: configuredPreset } : {}),
       ...(unavailable ? { unavailable: true } : {}),
     };
   });
+}
+
+// UI metadata only. Never hydrate a lazy pack just to explain whether an entry or its optional
+// linked configuration can be selected. Standalone hosts have no configuration experiments.
+export function listRuntimePresets({ state, library, configurations }) {
+  const links = configurations && new Set(configurations.map(({ id }) => id));
+  return listPresets({ state, library }).map((entry) => {
+    const custom = entry.source === 'stored';
+    const info = {
+      id: entry.id,
+      name: typeof entry.name === 'string' ? entry.name : entry.id,
+      description: typeof entry.description === 'string' ? entry.description : '',
+      source: entry.source,
+    };
+    if (!custom && typeof entry.pack === 'string') info.pack = entry.pack;
+    if (entry.unavailable) {
+      info.unavailable = true;
+      info.unavailableReason = 'The saved preset needs a data pack that is not loaded for this project.';
+    }
+    if (entry.configurationPreset) describeConfigurationLink(info, entry.configurationPreset, links);
+    return info;
+  });
+}
+
+function describeConfigurationLink(info, link, links) {
+  // The Power Pages admin API also returns a detached copy of legacy non-string links.
+  if (typeof link === 'string') info.configurationPreset = link;
+  else if (links) info.configurationPreset = structuredClone(link);
+  if (!links) info.configurationUnavailableReason = 'Linked configuration is available only on Power Pages.';
+  else if (!links.has(link))
+    info.configurationUnavailableReason =
+      'The linked configuration is unavailable. You can still apply the data alone.';
 }
 
 export { presetDescriptor };

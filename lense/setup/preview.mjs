@@ -2,11 +2,12 @@
 // configuration, and start, stop or restart them through the paqvilo CLI. Only local Mirage previews are started or
 // stopped; Lense (live portals) is never launched from here. Nothing in this module runs pack code.
 import fs from 'node:fs/promises';
-import fsSync from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
+import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
+import { portalSourceDir } from '../portal-model.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -57,13 +58,13 @@ async function folderKind(folder, entries = null) {
     return null;
   }
   const names = new Set(folderEntries.map((entry) => entry.name));
+  const dirs = new Map(folderEntries.filter((e) => e.isDirectory()).map((e) => [e.name.toLowerCase(), e.name]));
+  const solution = dirs.has('other') || dirs.has('solutions') ? await solutionKind(folder, dirs) : null;
   if (['website.yml', 'website.yaml', 'powerpagecomponents', '.powerpages-site'].some((name) => names.has(name))) {
     const website = await websiteKind(folder, names);
-    if (website) return website;
+    if (website) return solution ? { ...website, solution } : website;
   }
-  // A Solution names the apps it carries by folder: AppModules (model-driven) and CanvasApps.
-  if (names.has('Other') && fsSync.existsSync(path.join(folder, 'Other', 'Solution.xml')))
-    return solutionKind(folder, names);
+  if (solution) return solution;
   if (names.has('Src')) {
     const source = await fs.readdir(path.join(folder, 'Src')).catch(() => []);
     if (source.some((name) => /\.(?:pa|fx)\.yaml$/i.test(name))) return { type: 'canvas', name: path.basename(folder) };
@@ -91,58 +92,73 @@ async function websiteKind(folder, names) {
   };
 }
 
-async function solutionKind(folder, names) {
+async function hasAppModule(folder) {
+  const list = (dir) => fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const isModule = (entry) => entry.isFile() && /\.xml$/i.test(entry.name);
+  const entries = await list(folder);
+  if (entries.some(isModule)) return true;
+  for (const entry of entries)
+    if (entry.isDirectory() && (await list(path.join(folder, entry.name))).some(isModule)) return true;
+  return false;
+}
+
+async function solutionKind(folder, dirs) {
+  const tree = await solutionTreeAt(folder);
+  if (!tree) return null;
+  const canvas = dirs.get('canvasapps');
+  const modules = dirs.get('appmodules');
+  const entries = async (name) => (name ? fs.readdir(path.join(folder, name)).catch(() => []) : []);
+  const canvasFiles = await entries(canvas);
   return {
     type: 'solution',
-    name: await firstMatch(path.join(folder, 'Other', 'Solution.xml'), /<UniqueName>([^<]+)<\/UniqueName>/),
-    apps: { modelDriven: names.has('AppModules'), canvas: names.has('CanvasApps') },
-    canvasApps: names.has('CanvasApps')
-      ? (await fs.readdir(path.join(folder, 'CanvasApps')).catch(() => []))
-          .filter((name) => name.endsWith('.meta.xml'))
-          .map((name) => name.slice(0, -9))
-      : [],
+    name:
+      tree.solutions?.map((item) => item.name).join(', ') ??
+      (await firstMatch(tree.manifest, /<UniqueName>([^<]+)<\/UniqueName>/)),
+    apps: {
+      modelDriven: Boolean(modules) && (await hasAppModule(path.join(folder, modules))),
+      canvas: canvasFiles.some((name) => /\.(?:msapp|meta\.xml)$/i.test(name)),
+    },
+    canvasApps: canvasFiles.filter((name) => /\.meta\.xml$/i.test(name)).map((name) => name.slice(0, -9)),
   };
 }
 
 /**
  * Portal exports, unpacked Solutions and data pack modules (`pack.mjs`) below `root`, nearest first. Dot folders,
  * node_modules and build output are skipped; a found export is not searched inside.
- * ponytail: bounded breadth-first walk (depth 4, 4000 folders); a project with exports deeper than that types the path.
+ * The walk is breadth-first and bounded. A deeper export can be selected manually.
  */
-async function scanExports(root, { maxDepth = 4, maxFolders = 4000 } = {}) {
+async function scanExports(root, sourceRoot, { maxDepth = 4, maxFolders = 4000 } = {}) {
   const found = { portals: [], solutions: [], packs: [], canvas: [], codeApps: [] };
-  let queue = [[path.resolve(root), 0]],
-    visited = 0;
-  while (queue.length && visited < maxFolders) {
-    const next = [];
-    for (const [folder, depth] of queue) {
-      if (++visited > maxFolders) break;
-      let entries;
-      try {
-        entries = await fs.readdir(folder, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      const kind = await folderKind(folder, entries);
-      if (!recordExport(found, folder, kind)) {
-        recordPack(found, folder, entries);
-        queueChildFolders(next, folder, depth, entries, maxDepth);
-      }
-    }
-    queue = next;
+  const seen = new Set();
+  const queue = [
+    [path.resolve(root), 0],
+    [path.resolve(sourceRoot), 0],
+  ];
+  for (let i = 0; i < queue.length && seen.size < maxFolders; i++) {
+    const [folder, depth] = queue[i];
+    if (seen.has(folder)) continue;
+    seen.add(folder);
+    const entries = await fs.readdir(folder, { withFileTypes: true }).catch(() => null);
+    if (!entries) continue;
+    const kind = await folderKind(folder, entries);
+    const rel = path.relative(root, folder);
+    const local = !rel.split(path.sep).includes('..') && !path.isAbsolute(rel);
+    if (recordExport(found, folder, kind, local)) continue;
+    if (local) recordPack(found, folder, entries);
+    queueChildFolders(queue, folder, depth, entries, maxDepth);
   }
   return found;
 }
 
-function recordExport(found, folder, kind) {
+function recordExport(found, folder, kind, local) {
   if (kind?.type === 'website')
     found.portals.push({ dir: folder, kind: kind.label, name: kind.name, profiles: kind.profiles });
-  else if (kind?.type === 'solution')
-    found.solutions.push({ dir: folder, name: kind.name, apps: kind.apps, canvasApps: kind.canvasApps });
-  else if (kind?.type === 'canvas') found.canvas.push({ dir: folder, name: kind.name });
-  else if (kind?.type === 'codeApp') found.codeApps.push({ dir: folder, name: kind.name });
-  else return false;
-  return true;
+  const solution = kind?.type === 'solution' ? kind : kind?.solution;
+  if (solution)
+    found.solutions.push({ dir: folder, name: solution.name, apps: solution.apps, canvasApps: solution.canvasApps });
+  if (local && kind?.type === 'canvas') found.canvas.push({ dir: folder, name: kind.name });
+  if (local && kind?.type === 'codeApp') found.codeApps.push({ dir: folder, name: kind.name });
+  return ['website', 'solution', 'canvas', 'codeApp'].includes(kind?.type);
 }
 
 function recordPack(found, folder, entries) {
@@ -158,7 +174,7 @@ function queueChildFolders(next, folder, depth, entries, maxDepth) {
 
 /** The scan with each path as the configuration writes it: sources and Solutions from the source root, packs from the configuration folder. */
 export async function exportCandidates({ directory, sourceRoot = directory }) {
-  const found = await scanExports(directory);
+  const found = await scanExports(directory, sourceRoot);
   const shown = (dir) => relative(directory, dir, './');
   return {
     portals: found.portals.map((item) => ({ ...item, path: shown(item.dir), value: relative(sourceRoot, item.dir) })),
@@ -279,26 +295,74 @@ export async function freePort(preferred = 8787) {
   return (await attempt(preferred)) ?? attempt(0);
 }
 
-const samePath = (a, b) => Boolean(a && b) && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-// What each live preview process answered when it was last seen ready: by state folder, then by process and address.
+const samePath = (a, b) => Boolean(a && b) && path.relative(a, b) === '';
+// What each live preview process answered when it was last seen ready: by configuration, then by process and address.
 // A status read asks every live preview whether it answers, within a short limit. "Starting" is the phase before the
 // first answer: a process that has answered and is still alive is running, also while one later read gets no answer
 // in time (a busy computer, a long request); an answer that is not a status (refused) ends it. Each read keeps the
 // entries of the processes it found alive, no others.
 const seenReady = new Map();
 
-/** Running local previews of this configuration, each matched to its site by source folder, else by state folder name. */
-export async function previewSessions({ kind, file, sites = [] }) {
+function sessionSite(sites, session, kind) {
+  const recorded =
+    kind === 'project' ? session.portal : (session.catalogueScope?.catalogueSite ?? session.catalogueScope?.siteName);
+  if (recorded) return sites.find((item) => item.id === recorded);
+  if (kind !== 'project' && session.sourceSelection && session.site)
+    return sites.find((item) => item.id === session.site);
+  const matches = sites.filter((item) => samePath(item.sourceDir, session.sourceDir));
+  if (matches.length === 1) return matches[0];
+  return sites.find((item) => session.stateFile && path.basename(path.dirname(session.stateFile)) === item.id);
+}
+
+function matchesProject(session, file) {
+  return typeof session.project === 'string' && path.isAbsolute(session.project) && samePath(session.project, file);
+}
+
+function matchesCheckout(choice, session) {
+  if (!choice) return !session.sourceSelection;
+  if (choice.error) return false;
+  if (choice.sourceDir && !samePath(portalSourceDir(choice.sourceDir), session.sourceDir)) return false;
+  for (const key of ['portal', 'solutions', 'plugins']) {
+    const expected = choice.sourceSelection?.[key];
+    const actual = session.sourceSelection?.[key];
+    if (expected?.root !== actual?.root || expected?.branch !== actual?.branch) return false;
+  }
+  if (!choice.solutions?.length || !session.solutionRoots) return true;
+  return (
+    choice.solutions.length === session.solutionRoots.length &&
+    choice.solutions.every((root, index) => samePath(root, session.solutionRoots[index]))
+  );
+}
+
+// A saved choice can change while both previews are running. Never let scan
+// order select a different profile or an ambiguous process for the live views.
+function matchProfiles(sessions, sites, live) {
+  for (const site of sites) {
+    const siblings = sessions.filter((item) => item.site === site.id);
+    if (!site.choice && !siblings.some((item) => item.sourceProfile)) continue;
+    const { current = 'default', environment } = site.choice ?? {};
+    const matches = siblings.filter((item) => {
+      if (!item.owned || item.profileMismatch) return false;
+      if (live) return URL.parse(item.url)?.origin === live;
+      return (item.sourceProfile ?? 'default') === current && (!environment || !item.env || environment === item.env);
+    });
+    for (const item of siblings) item.profileMismatch = matches.length !== 1 || matches[0] !== item;
+  }
+  return sessions;
+}
+
+/** A running profile can outlive its original checkout. Match its recorded site before falling back to folders. */
+export async function previewSessions({ kind, file, sites = [], live }) {
   const { mirageStatus, miragePaths } = await import('../commands/mirage.mjs');
   const paths = miragePaths(null, kind === 'project' ? { project: file } : { config: file });
-  const sessions = (await mirageStatus(paths)).filter((session) => session.processAlive && session.url);
-  const before = seenReady.get(paths.discoveryRoot) ?? new Map();
+  const sessions = (await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file })).filter(
+    (session) => session.processAlive && session.url && (kind !== 'project' || matchesProject(session, file)),
+  );
+  const before = seenReady.get(file) ?? new Map();
   const now = new Map();
-  seenReady.set(paths.discoveryRoot, now);
-  return sessions.map((session) => {
-    const site =
-      sites.find((item) => samePath(item.sourceDir, session.sourceDir)) ??
-      sites.find((item) => session.stateFile && path.basename(path.dirname(session.stateFile)) === item.id);
+  seenReady.set(file, now);
+  const previews = sessions.map((session) => {
+    const site = sessionSite(sites, session, kind);
     const key = `${session.pid} ${session.url}`;
     let answered;
     // An owned preview recorded as ready stays ready on a read that got no answer; that read carries no links, so
@@ -313,6 +377,10 @@ export async function previewSessions({ kind, file, sites = [] }) {
     if (answered) now.set(key, answered);
     return {
       site: site?.id ?? null,
+      ...(!live && site?.choice && !matchesCheckout(site.choice, session) ? { profileMismatch: true } : {}),
+      ...(session.env || session.sourceSelection
+        ? { sourceProfile: session.sourceSelection?.name ?? 'default', env: session.env }
+        : {}),
       url: session.url,
       adminUrl: session.adminUrl ?? null,
       ready: Boolean(answered),
@@ -324,6 +392,7 @@ export async function previewSessions({ kind, file, sites = [] }) {
       kind: answered?.kind ?? null,
     };
   });
+  return kind === 'project' ? previews : matchProfiles(previews, sites, live);
 }
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);
@@ -361,7 +430,7 @@ export async function previewOperation(file) {
  * Starts, stops or restarts the local preview of `site` in a detached runner, so a restart outlives the preview that
  * serves this page. One operation at a time.
  */
-export async function runPreviewOperation({ kind, file, site = null, action }) {
+export async function runPreviewOperation({ kind, file, site = null, action, selection = null }) {
   if (!ACTIONS.has(action)) throw Object.assign(new Error('Choose start, stop or restart.'), { status: 400 });
   const current = await previewOperation(file);
   if (current?.state === 'running')
@@ -373,7 +442,15 @@ export async function runPreviewOperation({ kind, file, site = null, action }) {
   const runner = fileURLToPath(new URL('./preview-runner.mjs', import.meta.url));
   const child = spawn(
     process.execPath,
-    [runner, target, action, kind === 'project' ? '--project' : '--config', file, site ?? ''],
+    [
+      runner,
+      target,
+      action,
+      kind === 'project' ? '--project' : '--config',
+      file,
+      site ?? '',
+      JSON.stringify(selection),
+    ],
     { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: true },
   );
   const record = {

@@ -63,6 +63,7 @@ export const LENSE_OPTIONS = {
   pick: { type: 'boolean' },
   url: { type: 'string' },
   source: { type: 'string' },
+  'source-profile': { type: 'string' },
   repo: { type: 'string' },
   config: { type: 'string' },
   portals: { type: 'string' },
@@ -133,7 +134,7 @@ export const LENSE_OPTIONS = {
 };
 
 /** Per-command operational options, shared by validation and command-specific help. */
-const selection = ['site', 'env', 'url', 'source', 'repo', 'config', 'scope', 'baseline'];
+const selection = ['site', 'env', 'url', 'source', 'source-profile', 'repo', 'config', 'scope', 'baseline'];
 const browserSelection = ['browser', 'profile', 'user-data-dir', 'profile-directory'];
 export const LENSE_COMMAND_OPTIONS = {
   dev: [
@@ -175,7 +176,19 @@ export const LENSE_COMMAND_OPTIONS = {
     'analysis-limit',
     'json',
   ],
-  analyze: ['site', 'env', 'source', 'repo', 'config', 'project', 'all', 'fail-on', 'analysis-limit', 'json'],
+  analyze: [
+    'site',
+    'env',
+    'source',
+    'source-profile',
+    'repo',
+    'config',
+    'project',
+    'all',
+    'fail-on',
+    'analysis-limit',
+    'json',
+  ],
   list: [...selection, ...browserSelection, 'cdp-url', 'portals', 'settings', 'json'],
   audit: [...selection, 'all', 'strict', 'json'],
   use: ['config', 'repo', 'site', 'env'],
@@ -222,6 +235,7 @@ export const LENSE_COMMAND_OPTIONS = {
   ],
   mirage: [
     ...selection,
+    'pick',
     ...browserSelection,
     'cdp-url',
     'portals',
@@ -309,6 +323,7 @@ export const MIRAGE_ACTION_OPTIONS = {
     'env',
     'url',
     'source',
+    'source-profile',
     'repo',
     'config',
     'portals',
@@ -337,7 +352,7 @@ export const MIRAGE_ACTION_OPTIONS = {
     'force',
   ]),
   dev: mirageOptions(['out', 'force', 'json']),
-  status: ['config', 'site', 'project', 'repo', 'json'],
+  status: ['config', 'site', 'env', 'source-profile', 'project', 'repo', 'json'],
   whoami: ['url', 'config', 'site', 'env', 'json'],
   inspect: [
     'config',
@@ -345,6 +360,7 @@ export const MIRAGE_ACTION_OPTIONS = {
     'site',
     'env',
     'source',
+    'source-profile',
     'project',
     'portal',
     'solution-root',
@@ -356,6 +372,7 @@ export const MIRAGE_ACTION_OPTIONS = {
     'site',
     'env',
     'source',
+    'source-profile',
     'repo',
     'config',
     'portals',
@@ -408,3 +425,16 @@ export const MODEL_DRIVEN_INSPECT_OPTIONS = new Set([
   'event-cursor',
   'include-event-parameters',
 ]);
+
+export const SETUP_DOCTOR_OPTIONS = {
+  setup: { type: 'boolean' },
+  json: { type: 'boolean' },
+  config: { type: 'string' },
+  browser: { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+};
+
+// The top-level analyze help accepts the same options as the Lense command it forwards to.
+export const ANALYZE_OPTIONS = Object.fromEntries(
+  [...LENSE_COMMAND_OPTIONS.analyze, 'help'].map((key) => [key, LENSE_OPTIONS[key]]),
+);

@@ -3,7 +3,7 @@
 [![CI](https://github.com/maksii/paqvilo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maksii/paqvilo/actions/workflows/ci.yml)
 [![Security](https://github.com/maksii/paqvilo/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/maksii/paqvilo/actions/workflows/security.yml)
 [![npm version](https://img.shields.io/npm/v/paqvilo)](https://www.npmjs.com/package/paqvilo)
-[![Node.js](https://img.shields.io/node/v/paqvilo)](https://nodejs.org/)
+[![Node.js 26.13.1 or later in 26.x](https://img.shields.io/badge/node-%5E26.13.1-green)](https://nodejs.org/)
 [![License](https://img.shields.io/npm/l/paqvilo)](https://github.com/maksii/paqvilo/blob/main/LICENSE)
 [![Pages](https://github.com/maksii/paqvilo/actions/workflows/pages.yml/badge.svg?branch=main)](https://paqvilo.dev/)
 
@@ -17,8 +17,8 @@ CLI and gives you two ways to see a change without deploying it:
 
 - **Mirage, a local simulator.** Run your exported Power Pages site locally, with local Liquid rendering, simulated
   Dataverse data, web roles, table permissions and test personas. It also runs a local Dataverse Web API, plug-in steps,
-  cloud flows, model-driven and canvas apps, and PCF components. It works on local state by default; live reads, live
-  writes and trusted project code are explicit opt-ins.
+  cloud flows, model-driven and canvas apps, and PCF components. Data stays local by default. Use trusted exports
+  and project modules, as Mirage can run code from them, including plug-in assemblies.
 - **Lense, a live preview.** Opens your deployed portal in a dedicated browser and serves your local JavaScript, CSS,
   images and literal markup edits in place of the deployed ones. Saved stylesheets usually swap in place; other changes
   reload the affected tabs.
@@ -51,7 +51,7 @@ only, add `--browser chrome` to the last command). Then, in an empty folder:
 
 ```sh
 npm init -y
-npm install --save-dev paqvilo
+npm install --save-dev paqvilo@^1.0.0
 npx --no-install paqvilo mirage demo
 ```
 
@@ -74,13 +74,17 @@ docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
 ## Use your own site
 
 ```sh
-npx paqvilo@^0.9.9 init ./my-portals   # empty project; installs nothing
+npx paqvilo@^1.0.0 init ./my-portals
 cd my-portals
-npm run setup        # install the toolkit and check the browser
-npm run configure    # point the project at your export in the local /_setup/ workspace
-npm run mirage:dev   # Mirage: render locally
-npm run dev          # Lense: overlay on the configured live environment
+npm run setup
+npm run configure
 ```
+
+In the setup workspace, point the project at your website export and save. Press **Ctrl+C** in the terminal
+to stop setup. Choose a preview from the project folder.
+
+- Run `npm run mirage:dev` to render locally with simulated data.
+- For a live preview, configure an authorized environment and run `npm run dev`. Browser actions can change live data.
 
 [Getting started](https://github.com/maksii/paqvilo/blob/main/docs/getting-started.md) explains where your export goes
 and the first run of each workflow. `npx --no-install paqvilo --help` lists the command groups; append `--help` to any
@@ -88,9 +92,8 @@ command for its options.
 
 ## Scope
 
-- **A simulation, not an emulator.** Mirage implements selected Power Pages and Dataverse contracts and reports what it
-  does not support. A passing local scenario is not platform parity: validate important scenarios in a real environment
-  before release.
+- **Simulation limits.** Mirage implements selected Power Pages and Dataverse features. Validate important scenarios
+  in an authorized environment before release.
 - **No cloud connectors.** Flows, canvas apps and code apps never call a real cloud connector locally. Dataverse actions
   run on local data; other connectors need a local provider, a project handler or a mock.
 - **Some features are opt-in or platform-bound.** The Dataverse API endpoint needs configuration, model-driven scripts,
@@ -108,6 +111,8 @@ build tooling). It runs on Windows, macOS and Linux.
 
 ## Documentation
 
+- [What's new in 1.0.0 and how to upgrade](https://github.com/maksii/paqvilo/blob/main/docs/release-notes.md)
+- [Test contact permissions with Azure Functions](https://github.com/maksii/paqvilo/tree/main/examples/implicit-grant)
 - [Documentation index](https://github.com/maksii/paqvilo/blob/main/docs/index.md) and
   [FAQ](https://github.com/maksii/paqvilo/blob/main/docs/faq.md)
 - [Mirage reference](https://github.com/maksii/paqvilo/blob/main/mirage/docs/README.md): every simulated area and its

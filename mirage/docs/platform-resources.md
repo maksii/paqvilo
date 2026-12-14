@@ -75,7 +75,11 @@ credentials, path or query`), external paths and caution environments are refuse
   waiting (`0` disables it) but does not guarantee server cancellation.
 - **Rich text.** Rich-text schema discovery is cycle-safe and bounded to 20,000 objects or 100,000 properties;
   `RICHTEXT_SCHEMA_TRUNCATED` leaves the remaining fields unverified without blocking. `--no-rich-text` skips rich-text
-  capture.
+  capture. When a settled native editor is already open, capture checks its toolbar and reads static resource timings
+  from its same-origin frames. A font family that the initialized editor did not request is optional for readiness. If
+  the native editor renders with a missing CRM icon font, an observed HTTP 404 is preserved in the local native profile.
+  An enabled qualified profile loads its verified PCF framework in order, and the editor loads its own assets inside
+  its frame. Native telemetry stays local.
 - **Safety.** No credentials, inline page data or bearer tokens are saved. Excluded resources show only their host and
   reason (credentials, unsupported scheme, disallowed origin). Never commit cached live bundles, cookies or capture data
   to the toolkit.
@@ -124,7 +128,10 @@ accepts one to 32 --stylesheet paths.` before the runtime starts) records the na
   status with `Composition observation requires an HTTP 200 HTML page.` On success the report's `profile` names both
   snippets, their source hashes, the origin and the page, `observation.provider` is `native-page-html` (or
   `native-browser-dom` when the composition appeared only in the connected browser, see below) and
-  `applied: true` means the profile was saved to the site's state; page HTML is not stored. A pair whose child is not such a button fails with
+  `applied: true` means the profile was saved to the site's state. Page HTML is not stored.
+  The report and saved profile include the page path. Keep secrets and personal data out of its query string.
+  The CLI counts one snippet pair per request. In the capture response, `counts.captured` is 1 for a saved
+  profile and `counts.failures` is 1 for a rejected pair. A pair whose child is not such a button fails with
   `SNIPPET_COMPOSITION_INVALID`, for example `Observed action must be an existing exported button.` When the served HTML
   holds no match, capture opens the page in the connected browser (GET and HEAD only) and waits up to 10 seconds for
   the child under the parent root; without it, the capture fails with `SNIPPET_COMPOSITION_INVALID`

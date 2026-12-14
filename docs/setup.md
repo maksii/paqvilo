@@ -20,9 +20,10 @@ catalogue. `paqvilo lense setup` and `paqvilo mirage setup` are aliases.
 folder it serves: an npm script only when the project's `package.json` defines that same command, otherwise
 `npx --no-install paqvilo …` in a project that depends on paqvilo and `npx paqvilo …` elsewhere.
 
-Ctrl+C stops only the setup server. Starting a project whose configuration file does not exist from a terminal
-(`lense dev`, `mirage dev` or `mirage start`, without `--project`) opens setup instead of failing. Without a terminal
-the command fails and prints the `setup` command to run; with `--json` it fails with `CONFIG_NOT_FOUND`.
+**Ctrl+C** stops only the setup server. In an interactive terminal, `lense dev`, `mirage dev` and `mirage start`
+open setup if the requested catalogue is missing and you haven't supplied `--project` or `--json`. Save, stop setup
+and rerun the command. Outside an interactive terminal, a missing catalogue causes startup to fail.
+`mirage start --json` reports `CONFIG_NOT_FOUND`. The interactive `dev` commands reject `--json` for startup.
 
 Setup configures; [`/_sim/`](../mirage/docs/sim-administration.md) manages a running preview. Both share one shell with
 an **Areas** switch. Setup does not install packages or browsers ([getting started](getting-started.md)), deploy,
@@ -30,22 +31,41 @@ synchronize, run PAC, read live references, execute data packs or authorize live
 
 ## Quick setup
 
-The page opens on **Quick setup**, five steps for someone who has an exported site or Solution and does not know the
-configuration format. **All settings** switches to the full [journey](#journey); the choice is remembered in the
-browser.
+The page opens on **Quick setup**. Start without exports by choosing **Dataverse Web API**. This gives you
+a local organization and simulator. Add your website or app later with **Change** beside **What you want to run**.
+Use **All settings** for the full [journey](#journey). The browser remembers your choice.
 
-| Step                 | What it does                                                                                                                                                                                                                                                      |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| What you want to run | Any combination of a Power Pages website, model-driven apps, canvas apps and the Dataverse Web API. The choice sets the runtime kind and the `dataverse.enabled`, `modelDriven.enabled` and `canvas.enabled` switches.                                            |
-| Your exported files  | Pick the website export and Solutions from the folders setup found, or browse. Solutions are required for model-driven or canvas apps.                                                                                                                            |
-| Data (optional)      | Starting data set of a registered data module, and whether record changes last only while the preview runs (dry run) or are saved into project data files ([simulation levels](../mirage/docs/simulation-levels.md)). Data sets are listed once the preview runs. |
-| Run it               | Start, restart and stop the preview; open the website, apps, canvas apps and simulator. A failed start shows its reason and links the startup log.                                                                                                                |
-| Check                | Findings in plain words with the step that fixes them and, while the preview runs, what is ready, what runs as a local stand-in and what is missing.                                                                                                              |
+| Step                 | What it does                                                                                                                                                                                                           |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What you want to run | Any combination of a Power Pages website, model-driven apps, canvas apps and the Dataverse Web API. The choice sets the runtime kind and the `dataverse.enabled`, `modelDriven.enabled` and `canvas.enabled` switches. |
+| Your exported files  | Choose a website export and Solution folders or browse for them. Quick setup requires a Solution for model-driven or canvas apps running without a website.                                                            |
+| Data (optional)      | Choose a starting data set and how to keep changes. Available data sets appear once the preview runs.                                                                                                                  |
+| Run it               | Start, restart and stop the preview; open the website, apps, canvas apps and simulator. A failed start shows its reason and links the startup log.                                                                     |
+| Check                | Findings in plain words with the step that fixes them and, while the preview runs, what is ready, what runs as a local stand-in and what is missing.                                                                   |
 
-In a folder without configuration, setup searches up to four folders deep (skipping dot folders and `node_modules`) for
-website exports, unpacked Solutions and `pack.mjs` data modules. **Create project** writes one target that uses them,
-with a free local port (8787 when available), a free Web API port (8790 when available) when the API is chosen, and dry
-run. A found data module is registered only when ticked, by its path.
+**Create project** starts in dry-run mode. A Solution without an app suggests the Web API. A folder containing
+both site components and a Solution can supply both the website and its tables. Setup recognizes unpacked XML
+Solutions (`Other/Solution.xml`) and YAML repositories (`solutions/<name>/solution.yml`).
+
+Setup searches the settings folder and the configured `sourceRoot` for exports up to four levels deep,
+checking at most 4,000 folders. For separate checkouts, set **Folder that export paths start from** to their
+common parent or browse to the individual folders. The search skips dot folders, `node_modules` and common
+build outputs. Setup offers `pack.mjs` modules from the settings folder tree. Select only modules you trust.
+The preview can execute their code.
+
+- In a catalogue, each selected website gets a separate site and local port. Select a project before editing
+  its files. Clear inherited Solutions to override the defaults for that site. An empty list allows Mirage
+  to [discover sibling Solution repositories](../mirage/docs/bootstrap-and-sources.md).
+- A standalone project (`--project`) groups websites in one file. Quick setup edits the website named by
+  `defaultPortal`, initially the first website. The Solution list is shared. Use **All settings → Exported files**
+  to edit other websites or put the Solution folders in a particular order.
+- In both formats, Quick setup keeps the order of existing Solution folders and appends new choices.
+  [Layer order](../mirage/docs/bootstrap-and-sources.md) defaults to dependency order. Set
+  `solutionOrder: explicit` to use the listed order at runtime.
+
+To save record changes to project files, check that a data module provides a writable file for each table you
+intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).
+Preview controls use the saved settings. You can check a preview while editing, then save and restart to try the changes.
 
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
@@ -55,6 +75,9 @@ with the command to restart it there. A Lense preview is never started, stopped 
 
 **All settings** is one guided page: a status strip, the system map, and nine stages. Each stage is `done`, `next`,
 `blocked` or `optional`, derived from the findings and the configuration.
+
+In settings tables, filtering or paging keeps your unsaved edits. The draft count includes hidden rows.
+Clear the filter or return to the original page to continue editing.
 
 | Stage                 | Required                       | Holds                                                                                                                      |
 | --------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
@@ -78,14 +101,21 @@ are redacted in the guided view. The document editor edits every setting and can
   Precedence is unchanged ([configuration](configuration.md#select-a-catalogue)). The page shows effective shell and
   `.env` choices without exposing `.env` contents or discovery records, and does not edit them. In a catalogue session,
   each `sites.<id>.mirage.project` file inside the catalogue folder is a further layer, `project:<site>`.
-- **Paths.** Sources and Solution roots resolve below the source root, which resolves from the catalogue directory;
-  absolute paths work for separate checkouts. Origins must be HTTP(S) origins without credentials, paths or query
-  strings.
-- **Several websites** are several projects, each with its own local port.
+- **Paths.** Catalogue website exports and Solution folders resolve from `sourceRoot`. Canvas app folders and
+  model-driven script folders resolve from the settings folder. Use **All settings > Exported files** to add
+  these folders. Setting [model-driven client sources](../mirage/docs/model-driven-customizations.md) replaces
+  automatic client discovery across your Solutions. Include all the client assets you need. Code apps require
+  a standalone project file.
+- **Deployment profiles.** In **Exported files**, choose **Add them** for discovered profiles or **Add profile**
+  to enter a name and choose files. Choose a default or **No default profile**. Edit profiles that use a list of
+  files in **Settings file**.
+- **Live environments.** Enter an HTTP(S) origin without credentials, a path or a query string.
+  Renaming an environment keeps its deployment profile. Rename an inherited environment in its source file.
 - **Saves.** Guided edits preserve unrelated fields and comments; replacing a whole document is an explicit action; JSON
   project files stay JSON; schema errors reject the save. Missing folders and placeholder origins are findings, not
   errors, so configuration can be completed step by step. When another process edited the file, reload before saving;
-  unsaved form edits stay visible.
+  unsaved form edits stay visible. If a save elsewhere in Setup changes a form you're editing, copy your edits,
+  choose **Load saved values** and reapply them. This reloads only that form and keeps other drafts open.
 - **A valid configuration is not proof** of navigation, browser application or a deployed commit.
 
 ### API

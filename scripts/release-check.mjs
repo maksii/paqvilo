@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
+import { baseVersion } from './release-version.mjs';
 
 // The C# sources the plug-in hosts compile at run time: the host and the compatible .NET Framework assemblies.
 const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|clr-compat-[a-z0-9-]+)\.cs$/;
@@ -221,6 +222,7 @@ export const REQUIRED_RELEASE_FILES = [
   'lense/setup/server.mjs',
   'lense/setup/app.mjs',
   'lense/setup/index.html',
+  'lense/setup/favicon.svg',
   'lense/setup/style.css',
   'lense/setup/quick.mjs',
   'lense/setup/preview.mjs',
@@ -447,6 +449,16 @@ export const REQUIRED_RELEASE_FILES = [
   'examples/project/pack/fixtures.json',
   'examples/project/solution/Entities/Account/Entity.xml',
   'examples/project/metadata/Other/Relationships.xml',
+  'examples/implicit-grant/README.md',
+  'examples/implicit-grant/run-local.mjs',
+  'examples/implicit-grant/pack.mjs',
+  'examples/implicit-grant/paqvilo.config.yml',
+  'examples/implicit-grant/functions/host.json',
+  'examples/implicit-grant/functions/package-lock.json',
+  'examples/implicit-grant/functions/local.settings.example.json',
+  'examples/implicit-grant/functions/src/index.mjs',
+  'examples/implicit-grant/portal/web-pages/home/content-pages/Home.en-US.webpage.copy.html',
+  'examples/implicit-grant/solution/Entities/Contact/Entity.xml',
 ];
 export function validateReleaseFiles(files) {
   const templates = new Set(PROJECT_TEMPLATE_FILES);
@@ -500,6 +512,7 @@ export function validateReleaseFiles(files) {
     /^licenses\/[a-z0-9-]+(?:\.\d+)?\.txt$/,
     /^lense\/[a-z0-9/-]+\.mjs$/,
     /^lense\/setup\/[a-z0-9-]+\.(?:html|css)$/,
+    /^lense\/setup\/favicon\.svg$/,
     /^docs\/[a-z0-9-]+\.md$/,
     /^docs\/baseline\/[a-z0-9-]+\.md$/,
     /^examples\/project\/(?:README\.md|package\.json|paqvilo\.config\.yml|gitignore\.template|cli\.mjs)$/,
@@ -510,6 +523,10 @@ export function validateReleaseFiles(files) {
     /^examples\/project\/baseline\/data\/catalogue\.json$/,
     /^examples\/project\/baseline\/site\/[a-zA-Z0-9./_ ,-]+\.(?:yml|html|css|js|png)$/,
     /^examples\/project\/baseline\/solution\/[a-zA-Z0-9/_.{}, +()*-]+\.(?:xml|json|yaml|xaml|dll|snk|js|css|html|resx)$/,
+    /^examples\/implicit-grant\/(?:README\.md|(?:pack|run-local)\.mjs|paqvilo\.config\.yml)$/,
+    /^examples\/implicit-grant\/functions\/(?:\.(?:funcignore|gitignore|npmignore)|host\.json|local\.settings\.example\.json|package(?:-lock)?\.json|src\/(?:config|contact-action|index|services)\.mjs|test\/contact-action\.test\.mjs)$/,
+    /^examples\/implicit-grant\/portal\/[A-Za-z0-9_./-]+\.(?:yml|html|css|js)$/,
+    /^examples\/implicit-grant\/solution\/[A-Za-z0-9_./ -]+\.xml$/,
     /^mirage\/(?:[a-z0-9-]+\.mjs|package(?:-lock)?\.json|README\.md)$/,
     /^mirage\/lib\/[a-z0-9-]+\.(?:mjs|js|css|json)$/,
     /^mirage\/lib\/bootstrap-fonts\/glyphicons-halflings-regular\.(?:eot|svg|ttf|woff2?)$/,
@@ -611,8 +628,7 @@ function markdownUnder(root, directory, found) {
 // The guides, the documentation trees and, when the pack list is known, the shipped Markdown files.
 function documentationFiles(root, shipped) {
   const names = ['README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md', 'mirage/README.md'];
-  for (const directory of ['docs', 'mirage/docs', 'examples/project', 'examples/company-operations'])
-    markdownUnder(root, directory, names);
+  for (const directory of ['docs', 'mirage/docs', 'examples']) markdownUnder(root, directory, names);
   // Template-relative links are checked after generation by installed-package smoke.
   if (shipped)
     for (const file of shipped.files) if (file.endsWith('.md') && !file.startsWith('templates/')) names.push(file);
@@ -623,7 +639,7 @@ function documentationFiles(root, shipped) {
 // test receipts belong in ignored storage or a private project.
 function evidenceLedgerProblem(name, text) {
   const ledger =
-    /-(?:feedback|receipts?|ledger|qualification)\.md$/.test(name) ||
+    /-(?:feedback|receipts?|ledger|qualification|ux-(?:review|inventory))\.md$/.test(name) ||
     /\b[0-9a-f]{40}\b/.test(text) ||
     /\b(?:results?|verification|measurements?|receipts?|runs?)\b[^\n]{0,40}\bon 20\d\d-\d\d-\d\d\b/i.test(text);
   return ledger ? `Evidence ledger or receipt in documentation: ${name}` : undefined;
@@ -659,25 +675,118 @@ function* markdownLinkTargets(text) {
   }
 }
 
+// Fenced examples supply neither headings nor links.
+function* markdownProse(text) {
+  let fence;
+  for (const line of text.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined;
+      continue;
+    }
+    fence = marker;
+    if (!fence) yield line;
+  }
+}
+
+function markdownHeadings(lines) {
+  // Track the last suffix used for each heading, including headings that already end in a number.
+  const ids = new Map();
+  for (const line of lines) {
+    const heading = /^ {0,3}#{1,6}[ \t](.*)$/.exec(line)?.[1];
+    if (!heading) continue;
+    const base = heading
+      .replaceAll(/\[([^[\]]*)\]\([^)]*\)/g, '$1')
+      .trim()
+      .replace(/[ \t]#+$/, '')
+      .trim()
+      .toLowerCase()
+      .replaceAll(/[^\p{L}\p{N}\p{M}_ -]/gu, '')
+      .replaceAll(' ', '-');
+    let id = base;
+    while (ids.has(id)) {
+      const count = ids.get(base) + 1;
+      ids.set(base, count);
+      id = `${base}-${count}`;
+    }
+    ids.set(id, 0);
+  }
+  return ids;
+}
+
 // A local target must exist, and a shipped document may only link to shipped files.
-function checkLink(root, name, rawTarget, shipped) {
-  const target = rawTarget.split('#')[0];
-  if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) return;
-  const localPath = decodeURIComponent(target.replace(/^<|>$/g, ''));
+function localDocument(root, name, target, shipped) {
+  if (!target) return name;
+  const localPath = decodeURIComponent(target);
   if (!fs.existsSync(path.resolve(root, path.dirname(name), localPath)))
     throw new Error(`Broken documentation link in ${name}: ${target}`);
   const repoPath = trimTrailingSlashes(path.posix.normalize(path.posix.join(path.posix.dirname(name), localPath)));
   if (shipped?.files.has(name) && !shipped.files.has(repoPath) && !shipped.directories.has(repoPath))
     throw new Error(`Documentation link in ${name} links to a file that is not shipped: ${target}`);
+  return repoPath;
+}
+
+const repositoryRoot = 'https://github.com/maksii/paqvilo/blob/main/';
+
+// Absolute GitHub links may refer to repository-only guides outside the package.
+function repositoryDocument(root, name, target) {
+  const repoPath = decodeURIComponent(target.slice(repositoryRoot.length).split('?')[0]);
+  if (
+    repoPath.endsWith('.md') &&
+    (repoPath.split('/').includes('..') ||
+      /[\\:]/.test(repoPath) ||
+      !fs.statSync(path.join(root, repoPath), { throwIfNoEntry: false })?.isFile())
+  )
+    throw new Error(`Broken documentation link in ${name}: ${target}`);
+  return repoPath;
+}
+
+function checkLink(root, name, rawTarget, shipped, headings) {
+  const link = rawTarget.replace(/^<|>$/g, '');
+  const hash = link.indexOf('#');
+  const target = hash < 0 ? link : link.slice(0, hash);
+  const fragment = hash < 0 ? '' : link.slice(hash + 1);
+  let repoPath;
+  if (target.startsWith(repositoryRoot)) {
+    repoPath = repositoryDocument(root, name, target);
+    // In the source view a line reference names no Markdown heading.
+    if (/^L\d+(?:-L\d+)?$/.test(fragment) && new URL(target).searchParams.get('plain') === '1') return;
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return;
+  else repoPath = localDocument(root, name, target, shipped);
+  if (fragment && repoPath.endsWith('.md') && !headings.get(repoPath)?.has(decodeURIComponent(fragment)))
+    throw new Error(`Broken documentation fragment in ${name}: ${link}`);
+}
+
+// Pages uses absolute GitHub URLs. Compare their sections with this checkout without accessing the network.
+function siteGuideLinks(root, links) {
+  const site = path.join(root, 'site');
+  if (!fs.existsSync(site)) return;
+  for (const entry of fs.readdirSync(site, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.html')) continue;
+    const html = fs.readFileSync(path.join(site, entry.name), 'utf8');
+    const targets = [...html.matchAll(/\shref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)].map((match) => match[1] ?? match[2]);
+    links.set(
+      `site/${entry.name}`,
+      targets.filter((target) => target.startsWith(repositoryRoot)),
+    );
+  }
 }
 
 export function checkDocumentation(root, packedFiles) {
   const shipped = packedFiles && shippedPaths(packedFiles);
+  const headings = new Map();
+  const links = new Map();
   for (const name of new Set(documentationFiles(root, shipped))) {
     const text = fs.readFileSync(path.join(root, name), 'utf8');
     const problem = evidenceLedgerProblem(name, text);
     if (problem) throw new Error(problem);
-    for (const target of markdownLinkTargets(text)) checkLink(root, name, target, shipped);
+    const lines = [...markdownProse(text)];
+    headings.set(name, markdownHeadings(lines));
+    links.set(name, [...markdownLinkTargets(lines.join('\n'))]);
+  }
+  siteGuideLinks(root, links);
+  for (const [name, targets] of links) {
+    for (const target of targets) checkLink(root, name, target, shipped, headings);
   }
   for (const name of ['.env', 'paqvilo.config.local.yml']) {
     if (!fs.readFileSync(path.join(root, '.gitignore'), 'utf8').includes(name))
@@ -691,10 +800,14 @@ export function checkPackageMetadata(pkg) {
     throw new Error('package.json repository.url must be git+https://github.com/<owner>/<repo>.git for npm provenance');
 }
 
-function checkLockConsistency(root) {
+function checkLockConsistency(root, pkg) {
   const packageLock = fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8');
   const shrinkwrap = fs.readFileSync(path.join(root, 'paqvilo-lock.json'), 'utf8');
   if (packageLock !== shrinkwrap) throw new Error('paqvilo-lock.json must match package-lock.json');
+  baseVersion(pkg.version);
+  const lock = JSON.parse(packageLock);
+  if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version)
+    throw new Error('The package and lockfile versions must agree');
 }
 
 if (isEntryPoint(import.meta.url)) {
@@ -711,8 +824,9 @@ documentation links. Takes no options; --help prints this help.`);
   }
   try {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-    checkLockConsistency(root);
-    checkPackageMetadata(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')));
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    checkLockConsistency(root, pkg);
+    checkPackageMetadata(pkg);
     checkEditorTasks(root);
     checkEditorTasks(path.join(root, 'examples/project'));
     const npmCli = process.env.npm_execpath;

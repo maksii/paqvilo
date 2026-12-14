@@ -1,3 +1,4 @@
+// @test-kind unproven: synthetic browser fixtures exercise platform compatibility adapters.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +22,7 @@ const BUNDLE = '/resource/powerappsportal/dist/bootstrap.bundle-105a4995b8.js';
 // Synthetic stand-in for a captured Bootstrap 3 bundle: the real plugin owns the dropdown data API.
 const bundle = `(function($){function Dropdown(){}function toggle(e){e.preventDefault();var p=$(this).parent();p.toggleClass('open');$(this).attr('aria-expanded',String(p.hasClass('open')));window.bundleToggles=(window.bundleToggles||0)+1;}$.fn.dropdown=function(){return this.each(function(){toggle.call(this,{preventDefault:function(){}});});};$.fn.dropdown.Constructor=Dropdown;$(document).on('click.bs.dropdown.data-api','[data-toggle="dropdown"]',toggle);})(window.jQuery);`;
 const header =
-  '<ul class="nav navbar-nav"><li class="dropdown"><a href="#" class="dropdown-toggle" data-toggle="dropdown" aria-expanded="false">PMS</a><ul class="dropdown-menu"><li><a href="/owned-products/">Owned products</a></li></ul></li></ul>';
+  '<ul class="nav navbar-nav"><li class="dropdown"><a href="#" class="dropdown-toggle" data-toggle="dropdown" aria-expanded="false">Catalogue</a><ul class="dropdown-menu"><li><a href="/catalogue/">Browse items</a></li></ul></li></ul>';
 const jquery = '<script src="/scripts/jquery.min.js"></script>';
 const compat = '<script src="/__sim-static/vendor/bootstrap-plugins-compat.js"></script>';
 const dependencies = { bootstrapPlugins: true };
@@ -70,11 +71,11 @@ test('header dropdowns open once with a captured native bundle, duplicate jQuery
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}${route}`);
-    const menu = page.getByRole('link', { name: 'Owned products', exact: true });
-    await page.getByRole('link', { name: 'PMS', exact: true }).click();
+    const menu = page.getByRole('link', { name: 'Browse items', exact: true });
+    await page.getByRole('link', { name: 'Catalogue', exact: true }).click();
     assert.equal(await page.locator('li.dropdown').getAttribute('class'), 'dropdown open', route);
     assert.equal(await page.locator('a.dropdown-toggle').getAttribute('aria-expanded'), 'true', route);
-    await page.getByRole('link', { name: 'PMS', exact: true }).click();
+    await page.getByRole('link', { name: 'Catalogue', exact: true }).click();
     assert.equal(await page.locator('li.dropdown').getAttribute('class'), 'dropdown', route);
     const state = await page.evaluate(() => ({
       local: Boolean(window.jQuery.fn.dropdown.__ppSimCompat),

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { panelUi, removePanelUi } from './panel-ui.mjs';
+import { panelPresets, applyPanelPreset, startupReceipt } from './panel-presets.mjs';
 import { xrayUi } from './xray-ui.mjs';
 import { DEFAULT_PORT } from './commands/mirage.mjs';
 
@@ -1098,9 +1099,17 @@ export function enablePanel(context, session, opts = {}) {
   const mirageUrl = (route) => new URL(route, cfg.origin).href;
   /** GET a Mirage admin route, preferring the documented /_sim alias over /__sim. */
   const mirageGet = async (route, timeout, request = context.request) => {
-    let response = await request.get(mirageUrl(`/_sim/api${route}`), { timeout, failOnStatusCode: false });
+    let response = await request.get(mirageUrl(`/_sim/api${route}`), {
+      timeout,
+      failOnStatusCode: false,
+      maxRedirects: 0,
+    });
     if (response.status() === 404)
-      response = await request.get(mirageUrl(`/__sim/api${route}`), { timeout, failOnStatusCode: false });
+      response = await request.get(mirageUrl(`/__sim/api${route}`), {
+        timeout,
+        failOnStatusCode: false,
+        maxRedirects: 0,
+      });
     return response;
   };
   /**
@@ -1182,6 +1191,7 @@ export function enablePanel(context, session, opts = {}) {
     if (!data?.status) return data && typeof data === 'object' ? data : null;
     return {
       csrf: data.csrf,
+      instance: data.instance ?? data.status.instance,
       site: data.status.site,
       format: data.status.format,
       sourceDir: data.status.sourceDir,
@@ -1195,6 +1205,13 @@ export function enablePanel(context, session, opts = {}) {
       permissionSource: data.config?.permissionSource ?? null,
       signInPath: data.status.bootstrap?.signInPath?.path ?? null,
       presets: data.status.availablePresets ?? [],
+      startupPreset: data.status.startupPreset,
+      lastAppliedPreset: data.status.lastAppliedPreset,
+      presetRevision: data.status.presetRevision,
+      simulation: data.status.simulation,
+      hasStateFile: data.status.hasStateFile,
+      manualPresetApplication: data.status.manualPresetApplication,
+      linkedPresetConfiguration: data.status.linkedPresetConfiguration,
       scenarios: [],
     };
   };
@@ -1356,9 +1373,10 @@ export function enablePanel(context, session, opts = {}) {
   };
   const publicStatus = (status) => {
     if (!status) return null;
-    const { csrf: ignored, presets, scenarios, ...rest } = status; // NOSONAR: binding is excluded from the rest object or is a placeholder
+    const { csrf: ignored, presets, scenarios, presetRevision, startupPreset, lastAppliedPreset, ...rest } = status; // NOSONAR: binding is excluded from the rest object or is a placeholder
     return {
       ...rest,
+      startupPreset: startupReceipt(status),
       presetCount: Array.isArray(presets) ? presets.length : 0,
       scenarioCount: Array.isArray(scenarios) ? scenarios.length : 0,
     };
@@ -2404,8 +2422,9 @@ export function enablePanel(context, session, opts = {}) {
         mirageGet('/personas', MIRAGE_READ_GUARD_MS),
         readSession(page),
         readPreview(page),
-      ]);
-      if (!status) return { ok: false, error: 'The Mirage status endpoint is unavailable.' };
+      ]).catch(() => []);
+      if (!status || (status.presets !== undefined && !Array.isArray(status.presets)))
+        return { ok: false, error: 'The Mirage status endpoint is unavailable.' };
       lastMirageStatus = status;
       const personas = personasResponse.ok() ? await personasResponse.json() : null;
       const report = personas?.enabled
@@ -2469,11 +2488,7 @@ export function enablePanel(context, session, opts = {}) {
         personasAvailable: Boolean(personas),
         permissionMode: status.permissionMode ?? personas?.permissionMode ?? null,
         permissionSource: status.permissionSource ?? personas?.permissionSource ?? null,
-        presets: Array.isArray(status.presets)
-          ? status.presets
-              .filter((preset) => !preset.unavailable)
-              .map(({ id, name, description, source }) => ({ id, name, description, source }))
-          : [],
+        ...panelPresets(status, cfg),
         scenarios: [
           ...(personas?.scenarios ?? []).map(({ id, label, description, persona, startPath, context, preset }) => ({
             id: '@catalogue/' + id,
@@ -2531,9 +2546,9 @@ export function enablePanel(context, session, opts = {}) {
       return result.ok ? { ok: true } : result;
     },
     preset: async (body) => {
-      if (!cfg.mirage) return { ok: false, error: 'Presets change the local Mirage runtime only.' };
-      if (typeof body.id !== 'string' || !/^[\w.-]+$/.test(body.id)) return { ok: false, error: 'choose a preset' };
-      const result = await mirageWrite(`/presets/${encodeURIComponent(body.id)}/apply`, 'POST', {});
+      if (cfg.mirage !== true || !isLocalScenarioOrigin(new URL(cfg.origin)))
+        return { ok: false, error: 'Presets change the local Mirage runtime only.' };
+      const result = await applyPanelPreset(body, cfg, readMirageStatus, context.request);
       if (result.ok) afterTweak(`Preset applied: ${body.id}`);
       return result.ok ? { ok: true } : result;
     },

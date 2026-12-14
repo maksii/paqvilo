@@ -165,6 +165,77 @@ test('default and observed reads hydrate storage attachments after commit and be
   }
 });
 
+// @test-kind contract: Mirage resolves each lookup label from its target or the referring row, independent of request order.
+test('OData pages and FetchXML rows keep their own saved labels until a current target name is available', async () => {
+  const key = (n) => id.slice(0, -1) + n;
+  const store = new DataStore({
+    state: {
+      settings: { permissionMode: 'permissive' },
+      mappings: {
+        x_item: {
+          entitySet: 'x_items',
+          idColumn: 'x_itemid',
+          nameColumn: 'x_name',
+          fields: { x_ref: { dataverseType: 'lookup', targets: ['x_item'] } },
+          relationships: { x_parent: { entity: 'x_item', from: 'x_ref', to: 'x_itemid', many: false } },
+        },
+      },
+      tables: {
+        x_item: [1, 2, 3].map((n) => ({
+          x_itemid: key(n),
+          x_ref: { logical_name: 'x_item', id: key(5), ...(n === 3 ? {} : { name: 'saved ' + n }) },
+        })),
+      },
+    },
+  });
+  const portal = {
+    settings: { 'Webapi/x_item/enabled': 'true', 'Webapi/x_item/fields': 'x_itemid,x_ref,_x_ref_value' },
+  };
+  const read = async (url, headers = {}) => {
+    const out = response();
+    await handleWebApi({ method: 'GET', headers }, out, new URL(url, origin), {
+      store,
+      portal,
+      origin,
+      identity: {},
+      json,
+    });
+    assert.equal(out.statusCode, 200, out.body);
+    return JSON.parse(out.body);
+  };
+  const labels = (rows, property) =>
+    rows.map((row) => {
+      assert.equal(row[property], key(5));
+      assert.equal(row[property + '@Microsoft.Dynamics.CRM.lookuplogicalname'], 'x_item');
+      assert.equal(
+        row[property + '@Microsoft.Dynamics.CRM.associatednavigationproperty'],
+        property === 'ref' ? undefined : 'x_parent',
+      );
+      return [row.x_itemid, row[property + '@OData.Community.Display.V1.FormattedValue']];
+    });
+  const query = '/_api/x_items?$select=_x_ref_value&$top=3&$orderby=x_itemid ';
+  const expected = [
+    [key(1), 'saved 1'],
+    [key(2), 'saved 2'],
+    [key(3), undefined],
+  ];
+  for (const descending of [false, true]) {
+    const order = descending ? expected.toReversed() : expected;
+    const first = await read(query + (descending ? 'desc' : 'asc'), { prefer: 'odata.maxpagesize=2' });
+    assert.equal(first.value.length, 2);
+    const next = await read(first['@odata.nextLink']);
+    assert.deepEqual(labels([...first.value, ...next.value], '_x_ref_value'), order);
+    const xml = `<fetch><entity name="x_item"><attribute name="x_ref"/><attribute name="x_ref" alias="ref"/><order attribute="x_itemid" descending="${descending}"/></entity></fetch>`;
+    const fetched = await read('/_api/x_items?fetchXml=' + encodeURIComponent(xml));
+    for (const property of ['_x_ref_value', 'ref']) assert.deepEqual(labels(fetched.value, property), order);
+  }
+  store.insertRow('x_item', store.state.tables.x_item, { x_itemid: key(5), x_name: 'Current' });
+  assert.deepEqual(
+    labels((await read(query + 'asc')).value, '_x_ref_value'),
+    expected.map(([item]) => [item, 'Current']),
+  );
+});
+
 // @test-kind contract: Portal FetchXML serializes generated lookup display names as text.
 test('authored FetchXML preserves date-shaped lookup display names and their aliases', async () => {
   const categoryId = '10000000-0000-4000-8000-000000000002';

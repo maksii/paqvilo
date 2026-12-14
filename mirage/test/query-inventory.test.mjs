@@ -1,12 +1,15 @@
+// @test-kind contract: static query inventory and its public CLI report the same imported templates and unresolved blocks
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { boundedCommand } from '../../test/helpers/bounded-command.mjs';
 import { inventoryPortalQueries } from '../query-inventory.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
-test('query inventory accepts any portal source path and reports static bounds plus unresolved Liquid', async () => {
+test('query inventory accepts any portal source path and reports static bounds plus unresolved Liquid', async (t) => {
   const root = await makeTemporaryDirectory(join(tmpdir(), 'pp-query-inventory-'));
   try {
     const templates = join(root, 'web-templates');
@@ -39,6 +42,19 @@ test('query inventory accepts any portal source path and reports static bounds p
     assert.equal(inventory.maxLiteralNestedLinkDepth, 1);
     assert.equal(inventory.unresolvedOrDynamicBlocks, 1);
     assert.equal(inventory.staticInventoryComplete, false);
+    const cli = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
+    const command = [cli, 'mirage', 'query-inventory', '--portal', root];
+    const [json, text] = await Promise.all([
+      boundedCommand(t, process.execPath, [...command, '--json']),
+      boundedCommand(t, process.execPath, command),
+    ]);
+    for (const result of [json, text]) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, '');
+    }
+    assert.deepEqual(JSON.parse(json.stdout), inventory);
+    assert.match(text.stdout, /^Imported web templates \(standard\): 2$/m);
+    assert.match(text.stdout, /^Unresolved or dynamic blocks: 1$/m);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

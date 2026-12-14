@@ -336,11 +336,43 @@ test('a change set boundary that starts with the batch boundary is a separate de
   assert.equal(calls.length, 1);
 });
 
-test('rejects LF-only framing as an unreadable stream', () => {
-  assert.throws(() => parseBatch(ct, SAMPLE.replace(/\r\n/g, '\n')), {
-    status: 400,
-    message: 'Stream was not readable.',
-  });
+// @test-kind observation: 2026-12-14 native Dataverse v9.2 batch probe, two GETs returned 200 for LF, CRLF, mixed and raw spaces
+test('batch delimiters accept mixed line breaks and raw spaces in relative and absolute request targets', async () => {
+  const urls = [
+    `${ODATA}/widgets?$filter=name ne null&$orderby=name desc`,
+    `${ORIGIN}${ODATA}/widgets?$expand=tags($filter=name eq 'Blue Green')`,
+  ];
+  const body = batchOf(urls.map((url) => part(B, undefined, httpReq('GET', url)))).trimEnd();
+  const mixed = body.replaceAll(`--${B}${CRLF}`, `--${B}\n`);
+  for (const raw of [body, body.replaceAll(CRLF, '\n'), mixed]) {
+    const { dispatch, calls } = fakeDispatch();
+    const res = await run(parseBatch(ct, raw), dispatch);
+    assert.equal(res.status, 200);
+    assert.equal(count(res.body, /^HTTP\/1\.1 200 OK/gm), 2);
+    assert.deepEqual(
+      calls.map((req) => req.url),
+      urls.map((url) => new URL(url, ORIGIN).href),
+    );
+  }
+});
+
+// @test-kind observation: 2026-12-14 native Dataverse v9.2 batch probe returned 400 0x80060888 before dispatch for both malformed lines
+test('a missing HTTP version or unsupported method rejects the batch', () => {
+  for (const line of ['GET /widgets', 'GET /widgets?$filter=name ne null', 'BOGUS /widgets HTTP/1.1']) {
+    assert.throws(() => parseBatch(ct, batchOf([part(B, undefined, line)])), {
+      status: 400,
+      details: { innerCode: '0x80060888' },
+    });
+  }
+});
+
+test('an absent closing delimiter remains an unreadable stream for both line endings', () => {
+  for (const newline of [CRLF, '\n'])
+    assert.throws(() => parseBatch(ct, SAMPLE.split(`--${B}--`)[0].replaceAll(CRLF, newline)), {
+      status: 400,
+      details: { innerCode: '0x80048d19' },
+      message: 'Stream was not readable.',
+    });
 });
 
 test('rejects nested change sets', () => {

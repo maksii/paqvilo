@@ -12,6 +12,7 @@ import { OverlaySession } from '../lense/session.mjs';
 import { interceptOrigin } from '../lense/intercept.mjs';
 import { createFixture, SITE, ONLINE_HOME, HOME_ID } from './fixture.mjs';
 import { fakeBrowser } from './fake-browser.mjs';
+import { inspectionFixture } from './source-inspection-fixture.mjs';
 import { watchSources } from '../lense/commands/dev.mjs';
 import { createSimulator } from '../mirage/server.mjs';
 import { settleFileTimes } from '../mirage/test/support/file-times.mjs';
@@ -119,6 +120,41 @@ test('document rewrite waits for its current source index and sends provenance o
     Buffer.from(fake.answers('indexed-document')[0].body, 'base64').toString(),
     '<p>Changed local response</p>',
   );
+});
+
+// @test-kind contract: a session without the panel refreshes the inspected export including Solution-only edits
+test('document rewrite without a panel sees watched templates and Solution metadata after saves', async (t) => {
+  const local = inspectionFixture();
+  t.after(local.cleanup);
+  const current = new OverlaySession({
+    origin: ORIGIN,
+    sourceDir: local.portal,
+    site: structuredClone(SITE),
+    mirageConfig: { solutionRoots: [local.solution] },
+  });
+  const fake = fakeBrowser({ [ORIGIN + '/']: { headers: { 'content-type': 'text/html' }, body: '<p>Online</p>' } });
+  const tab = fake.openTab();
+  t.after(await interceptOrigin(fake.context, ORIGIN, current.route));
+  const rewrite = t.mock.method(current.rewriter, 'rewrite');
+  const sourceIndex = async (requestId) => {
+    await pause(tab, requestId, ORIGIN + '/', { type: 'Document' });
+    return rewrite.mock.calls.at(-1).arguments[2].sourceIndex;
+  };
+  const file = path.join(local.portal, 'web-templates/Partial.webtemplate.source.html');
+  assert.equal((await sourceIndex('initial')).portal.templates.Partial.source, fs.readFileSync(file, 'utf8'));
+  fs.appendFileSync(file, '<b>saved</b>');
+  await current.refreshAsync([file]);
+  assert.equal((await sourceIndex('after-save')).portal.templates.Partial.source, fs.readFileSync(file, 'utf8'));
+
+  // Form XML is not a browser asset, but the next document still needs its current source.
+  const original = path.join(local.solution, 'Entities/fx_widget/FormXml/main/widget-form.xml');
+  const moved = path.join(path.dirname(original), 'moved.xml');
+  fs.renameSync(original, moved);
+  assert.equal(current.refresh([original, moved]).ignored, true);
+  assert.equal((await sourceIndex('sync-form')).metadata.forms[0].file, moved);
+  fs.renameSync(moved, original);
+  assert.equal((await current.refreshAsync([moved, original])).ignored, true);
+  assert.equal((await sourceIndex('async-form')).metadata.forms[0].file, original);
 });
 
 // @test-kind contract: unavailable inspection metadata does not disable ordinary local overlays or invent response proof

@@ -1,5 +1,7 @@
 // Generic local administration shared by portal and solution-only hosts.
 import fs from 'node:fs/promises';
+import { recordBaseline } from '../admin/record-edit.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './platform-settings.mjs';
 import { sameToken } from './admin-origin.mjs';
 /** The Content-Security-Policy of the /_sim/ administration page on both hosts: same-origin only, no inline script or style. */
@@ -83,6 +85,28 @@ const decodeAdminIdentifier = (value) => {
     throw error('Administration identifier has invalid URL encoding.');
   }
 };
+// Compare against the persisted row in the same transaction that runs the normal update pipeline.
+// The HTTP mutation queue alone would not serialize this with writes from other store clients.
+async function patchRecord(store, entity, id, patch, identity, baseline, options) {
+  if (baseline === undefined) return store.update(entity, id, patch, identity, options);
+  if (!/^[a-f0-9]{64}$/.test(baseline)) throw error('Invalid record baseline.');
+  return store.transact(
+    async () => {
+      const mapping = store.resolveMapping(entity);
+      if (isElastic(mapping) && Object.hasOwn(patch, 'partitionid'))
+        throw error('Keep partitionid unchanged. Select the partition on the record URL.');
+      const rows = store.tableRows(mapping.logicalName);
+      const row = rows[store.rowIndex(mapping, rows, id, options)];
+      if (!row)
+        throw error('This record no longer exists. Copy your draft before closing the editor.', 404, 'NotFound');
+      if ((await recordBaseline(mapping, row, patch)) !== baseline)
+        throw error('The saved record changed. Review the latest values before saving.', 409, 'RecordConflict');
+      return store.updateRecordAsync(entity, id, patch, identity, options);
+    },
+    { incremental: true },
+  );
+}
+
 export function createRuntimeAdminRouter({
   store,
   json,
@@ -142,6 +166,7 @@ export function createRuntimeAdminRouter({
     if (record) {
       const [, entity, id] = record.map((x) => x && decodeAdminIdentifier(x));
       const identity = { admin: true };
+      const options = url.searchParams.has('partitionid') ? { partitionId: url.searchParams.get('partitionid') } : {};
       if (
         method === 'GET' &&
         !id &&
@@ -153,15 +178,26 @@ export function createRuntimeAdminRouter({
         return json(
           res,
           200,
-          id ? await store.get(entity, id, identity) : await store.query(entity, url.searchParams, identity),
+          id ? await store.get(entity, id, identity, options) : await store.query(entity, url.searchParams, identity),
         );
       return change(async () => {
         if (method === 'POST' && !id)
           return json(res, 201, await store.create(entity, await jsonObjectBody(req), identity));
-        if (method === 'PATCH' && id)
-          return json(res, 200, await store.update(entity, id, await jsonObjectBody(req), identity));
+        if (method === 'PATCH' && id) {
+          const patch = await jsonObjectBody(req);
+          const updated = await patchRecord(
+            store,
+            entity,
+            id,
+            patch,
+            identity,
+            req.headers?.['x-sim-record-base'],
+            options,
+          );
+          return json(res, 200, updated);
+        }
         if (method === 'DELETE' && id) {
-          await store.remove(entity, id, identity);
+          await store.remove(entity, id, identity, options);
           return json(res, 204, null);
         }
         throw error('Unsupported record operation.', 405);
@@ -259,7 +295,9 @@ export function createRuntimeAdminRouter({
       '/dataverse',
       dataverseAdmin &&
         (async (c) => {
-          await dataverseAdmin(c.req, c.res, c.relative);
+          await dataverseAdmin(c.req, c.res, c.relative, {
+            summary: c.relative === '/dataverse' && queryFlag(c.url.searchParams, 'summary'),
+          });
           return true;
         }),
     ],

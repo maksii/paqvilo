@@ -37,7 +37,14 @@ const redactQueryPair = (pair) => {
   const name = equals < 0 ? '' : pair.slice(0, equals);
   return name && secretQueryKey(name.replace(/^\?/, '')) ? `${name}=[redacted]` : pair;
 };
-const limitText = (value, limit = 12000) => String(value ?? '').slice(0, limit);
+// V8 slices can pin their entire source, including a URL's discarded query or a redacted value.
+// URLSearchParams values and extracted entity names can already be slices, however short.
+// UTF-16 preserves the exact code units even if the limit splits a surrogate pair.
+const limitText = (value, limit = 12000, detach = false) => {
+  const text = String(value ?? '');
+  const bounded = text.slice(0, limit);
+  return bounded.length < text.length || detach ? Buffer.from(bounded, 'utf16le').toString('utf16le') : bounded;
+};
 
 // The variable-length prefix of secret/token names is scanned backwards only after a
 // complete key/value match. This keeps malformed long identifiers linear. A quoted value without its closing quote
@@ -48,7 +55,8 @@ const secretAssignment =
 function redactSecretAssignments(text) {
   let cursor = 0;
   let result = '';
-  for (const match of text.matchAll(secretAssignment)) {
+  secretAssignment.lastIndex = 0;
+  for (let match = secretAssignment.exec(text); match; match = secretAssignment.exec(text)) {
     let start = match.index;
     if (/^(?:secret|token)$/i.test(match[2])) {
       while (start > cursor && /[\w-]/.test(text[start - 1])) start--;
@@ -140,11 +148,12 @@ const redactUnclosedCondition = (text, open, gt, stop) => {
 // One pass over the condition tags. Each search is cached and each unclosed scope ends at the next condition tag, so the
 // scopes never overlap and a run of unclosed tags costs one pass over the text.
 function redactConditions(text) {
+  let open = indexFrom(CONDITION_OPEN, text, 0);
+  if (open < 0) return text;
   const nextGt = cachedSearch((from) => text.indexOf('>', from));
   const nextClose = cachedSearch((from) => indexFrom(CONDITION_CLOSE, text, from));
   let result = '';
   let cursor = 0;
-  let open = indexFrom(CONDITION_OPEN, text, 0);
   while (open >= 0) {
     const gt = nextGt(open);
     const end = gt < 0 ? -1 : conditionEnd(text, gt, nextClose);
@@ -179,13 +188,17 @@ function redactText(text) {
 
 /** Keep query structure useful while excluding credential values and headers. */
 export function auditText(value, limit = 12000) {
-  return redactText(String(value ?? '')).slice(0, limit);
+  const text = String(value ?? '');
+  return limitText(redactText(text), limit, text.length > limit);
 }
 
 /* NOSONAR: mixed return values are part of the contract */ export function auditQuery(value) {
   if (value instanceof URLSearchParams)
     return Object.fromEntries(
-      [...value].map(([key, item]) => [key, secretQueryKey(key) ? '[redacted]' : auditText(item)]),
+      [...value].map(([key, item]) => [
+        key,
+        secretQueryKey(key) ? '[redacted]' : limitText(redactText(item), 12000, true),
+      ]),
     );
   if (typeof value === 'string') return auditText(value).split('&').map(redactQueryPair).join('&');
   if (!value || typeof value !== 'object') return undefined;
@@ -211,7 +224,8 @@ export const idMatches = (actual, wanted) =>
 
 const pathOnly = (value) => {
   try {
-    return new URL(String(value ?? '/'), 'http://local.invalid').pathname.slice(0, 600); // NOSONAR: reserved or loopback placeholder host, not a real transport
+    const url = new URL(String(value ?? '/'), 'http://local.invalid'); // NOSONAR: reserved or loopback placeholder host, not a real transport
+    return limitText(url.pathname, 600, url.href.length > 600);
   } catch {
     return '/';
   }
@@ -303,7 +317,7 @@ export class AuditLog {
       method: limitText(method || 'GET', 12).toUpperCase(),
       path: pathOnly(path),
       provider: provider === 'live' ? 'live' : 'local',
-      entity: entity ? limitText(entity, 160) : null,
+      entity: entity ? limitText(entity, 160, true) : null,
       identity: {
         contactId: limitText(identity?.contactId ?? identity?.id, 100) || null,
         roles: (identity?.roles ?? []).map((role) => auditText(role, 200)).slice(0, 100),
@@ -346,7 +360,7 @@ export class AuditLog {
         entry.status = Number.isInteger(status) ? status : 500;
         if (Number.isInteger(rowCount) && rowCount >= 0) entry.rowCount = rowCount;
         if (actualProvider) entry.provider = actualProvider === 'live' ? 'live' : 'local';
-        if (actualEntity) entry.entity = limitText(actualEntity, 160);
+        if (actualEntity) entry.entity = limitText(actualEntity, 160, true);
         if (entry.status === 401 || entry.status === 403) entry.outcome = 'denied';
         else entry.outcome = entry.status >= 400 ? 'error' : 'success';
         if (error || simulatorCode || portalError?.code)
@@ -375,7 +389,12 @@ export class AuditLog {
     const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
     const kind = get('kind'),
       provider = get('provider'),
-      outcome = get('outcome'),
+      outcomes = new Set(
+        String(get('outcome') ?? '')
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean),
+      ),
       status = get('status'),
       method = String(get('method') ?? '')
         .trim()
@@ -430,10 +449,22 @@ export class AuditLog {
       });
     const afterSequence = sequenceBound('afterSequence'),
       throughSequence = sequenceBound('throughSequence');
+    const timeBound = (key) => {
+      const value = get(key);
+      if (!value) return null;
+      const timestamp = Date.parse(value);
+      if (!Number.isFinite(timestamp))
+        throw Object.assign(new RangeError(`${key} must be a valid date and time.`), {
+          status: 400,
+          code: 'InvalidAuditFilter',
+          parameter: key,
+        });
+      return new Date(timestamp).toISOString();
+    };
     const filter = {
       kind,
       provider,
-      outcome,
+      outcomes,
       status,
       method,
       correlationId,
@@ -443,6 +474,8 @@ export class AuditLog {
       contactId,
       afterSequence,
       throughSequence,
+      from: timeBound('from'),
+      to: timeBound('to'),
       pathFilter,
       entities,
       search,
@@ -501,7 +534,7 @@ function matchesAuditEntry(entry, filter) {
   const {
     kind,
     provider,
-    outcome,
+    outcomes,
     status,
     method,
     correlationId,
@@ -511,6 +544,8 @@ function matchesAuditEntry(entry, filter) {
     contactId,
     afterSequence,
     throughSequence,
+    from,
+    to,
     pathFilter,
     entities,
     search,
@@ -518,7 +553,7 @@ function matchesAuditEntry(entry, filter) {
   return (
     (!kind || entry.kind === kind) &&
     (!provider || entry.provider === provider) &&
-    (!outcome || entry.outcome === outcome) &&
+    (!outcomes.size || outcomes.has(entry.outcome)) &&
     statusMatches(entry.status, status) &&
     (!method || entry.method === method) &&
     (!correlationId || entry.correlationId === correlationId) &&
@@ -531,6 +566,8 @@ function matchesAuditEntry(entry, filter) {
         .toLowerCase() === contactId) &&
     (afterSequence === null || entry.sequence > afterSequence) &&
     (throughSequence === null || entry.sequence <= throughSequence) &&
+    (!from || entry.startedAt >= from) &&
+    (!to || entry.startedAt <= to) &&
     (!pathFilter || entry.path.toLowerCase().includes(pathFilter)) &&
     (!entities || entities.has(String(entry.entity ?? '').toLowerCase())) &&
     (!search || JSON.stringify(entry).toLowerCase().includes(search))

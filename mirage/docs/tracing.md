@@ -59,8 +59,11 @@ In `/_sim/#activity` a trace is an **activity** and a span a **step**;
 - **Browser probes.** A browser's own `GET` or `HEAD` for `/favicon.ico`, `/apple-touch-icon[-WxH][-precomposed].png` or
   `/.well-known/appspecific/com.chrome.devtools.json` has the root attribute `browserProbe: true`. A 404 to one is not a
   failure: it reads `ok` (`browser probe`), and its root keeps `error` with the 404.
-- **Compare.** `#activity?compare=<traceId1>,<traceId2>` matches steps by kind and name path and shows each step's
-  duration delta.
+- **Compare.** In **Activities**, check **Compare** on two rows and choose **Compare selected**. The link
+  `#activity?compare=<traceId1>,<traceId2>` opens the pair. Mirage matches steps by kind and name along their
+  parent path, pairing repeated steps in order. Page through the duration changes from A to B, largest absolute
+  change first. A match enters the table once both steps have ended. The summary counts steps found on just one
+  side. In longer trees, search for `only in A` or `only in B` on the corresponding side to find those steps.
 
 A span is dated by the wall clock and timed on a monotonic clock in 0.01 ms steps, so a clock change never gives a
 negative duration. `durationMs` of a trace is the root's; `totalDurationMs` runs from the first span start to the last

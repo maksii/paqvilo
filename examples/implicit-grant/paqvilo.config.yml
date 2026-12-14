@@ -1,0 +1,40 @@
+sourceRoot: .
+defaultSite: implicit-grant
+sites:
+  implicit-grant:
+    markup: { enabled: false }
+    source: portal
+    defaultEnv: local
+    environments:
+      local: http://127.0.0.1:8788
+    mirage:
+      port: 8788
+      confinePortalPages: true
+      identityProvider:
+        presentation: dialog
+        title: Choose a demo contact
+        description: Avery can open the guide. Morgan can sign in but cannot open it.
+        accentColor: '#184897'
+      solutionRoots: [./solution]
+      dataPacks:
+        - { id: implicit-grant, module: ./pack.mjs }
+      preset: implicit-grant-demo
+      presetMode: bootstrap
+      dataverse:
+        enabled: true
+        port: 8789
+        tenantId: c1410000-0000-4000-8000-000000000011
+        uniqueName: implicitgrantdemo
+        friendlyName: Implicit grant demo
+        applications:
+          - appId: c1410000-0000-4000-8000-000000000010
+            displayName: Demo contact guide function
+            secretEnvironmentVariable: IMPLICIT_GRANT_DATAVERSE_SECRET
+            roles: [Demo Contact Reader]
+      localServices:
+        guide-function:
+          kind: http
+          baseUrl: http://127.0.0.1:7071
+          probe: /admin/host/status
+          browserAccess: true
+          description: Azure Functions Core Tools HTTP host for the contact action demo
