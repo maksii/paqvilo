@@ -6517,17 +6517,9 @@ export class DataStore {
         key.endsWith('@odata.bind') ? (relationships[key.slice(0, -11)]?.from ?? key.slice(0, -11)) : key,
       ),
     );
+    const context = { identity, previous, nativeContactAssociation, pendingParent };
     for (const relationship of this.scopeBareLookups(mapping, relationships, changed, row, previous))
-      this.validateBindingRelationship(
-        mapping,
-        relationship,
-        changed,
-        row,
-        identity,
-        previous,
-        nativeContactAssociation,
-        pendingParent,
-      );
+      this.validateBindingRelationship(mapping, relationship, changed, row, context);
   }
   /**
    * The relationships to validate. A polymorphic lookup has one single-valued relationship per target table, all with the
@@ -6566,16 +6558,8 @@ export class DataStore {
     const rows = this.tableRows(target.logicalName);
     return this.rowIndex(target, rows, id, { partitionId: row[`${relationship.from}pid`] }) >= 0;
   }
-  validateBindingRelationship(
-    mapping,
-    relationship,
-    changed,
-    row,
-    identity,
-    previous,
-    nativeContactAssociation,
-    pendingParent,
-  ) {
+  validateBindingRelationship(mapping, relationship, changed, row, context) {
+    const { identity, previous, nativeContactAssociation, pendingParent } = context;
     // Primary-key joins describe table inheritance, not a visitor-authored
     // lookup. The generated key is visible to plug-ins before those related
     // platform rows exist and must not be admitted as an association.

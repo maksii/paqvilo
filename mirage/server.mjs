@@ -800,8 +800,15 @@ function ruleBatchTargets(state, rules, undo) {
     return byId.get(id);
   });
 }
-// A batch only touches flags read directly from the store. Keep one inverse in the same transaction so a restart
-// can restore omitted flags too. A later edit of a targeted rule invalidates that inverse.
+function restoreRuleFlags(targets, originals) {
+  for (const rule of targets) {
+    const original = originals[rule.id];
+    if (Object.hasOwn(original, 'enabled')) rule.enabled = original.enabled;
+    else delete rule.enabled;
+  }
+}
+// Keep one inverse in the same transaction so a restart can restore omitted flags too.
+// A later edit of a targeted rule invalidates that inverse.
 function editRuleBatch(state, patch) {
   if (Object.keys(patch).length !== 1) throw error('Send only rules or a batch ID to undo.');
   const undo = Object.hasOwn(patch, 'undo');
@@ -812,11 +819,7 @@ function editRuleBatch(state, patch) {
   const digest = () => stateDigest(targets, { sortKeys: true });
   if (undo) {
     if (digest() !== state.pluginBatchUndo.digest) throw error('A rule in this batch has changed.', 409);
-    for (const rule of targets) {
-      const original = rules[rule.id];
-      if (Object.hasOwn(original, 'enabled')) rule.enabled = original.enabled;
-      else delete rule.enabled;
-    }
+    restoreRuleFlags(targets, rules);
     delete state.pluginBatchUndo;
     return { undone: patch.undo };
   }

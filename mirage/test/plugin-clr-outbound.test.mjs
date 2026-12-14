@@ -141,7 +141,7 @@ test(
   { skip: CLR_SKIP },
   async (t) => {
     const fixture = await uploadedPlugin(t);
-    const { origin } = await service(t);
+    const { origin, worker } = await service(t);
     for (const pluginOutbound of [undefined, policy(origin)]) {
       const app = await createSimulator({
         ...fixture,
@@ -182,12 +182,16 @@ test(
           }
           assert.doesNotMatch(JSON.stringify([text, notes, rejected]), /hidden/);
         }
+        const received = once(worker, 'message', { signal: t.signal });
         const response = await post((pluginOutbound ? from : origin) + 'tenant/oauth2/v2.0/token?mode=local');
         assert.equal(response.status, 204, await response.text());
-        assert.equal(
-          app.store.snapshot().tables.fx_widget.at(-1).fx_note,
-          'POST /tenant/oauth2/v2.0/token?mode=local grant_type=client_credentials&client_id=fixture',
-        );
+        assert.equal(app.store.snapshot().tables.fx_widget.at(-1).fx_note, 'Form received');
+        const [request] = await received;
+        assert.deepEqual(request, {
+          method: 'POST',
+          url: '/tenant/oauth2/v2.0/token?mode=local',
+          body: 'grant_type=client_credentials&client_id=fixture',
+        });
       }
       await app.close();
     }
