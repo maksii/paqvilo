@@ -133,7 +133,7 @@ const attribute = (name, extra) => ({
   ...extra,
 });
 
-async function render(records, { random, rules, createMode } = {}) {
+async function render(records, { random, rules, createMode, lookupTargets } = {}) {
   const diagnostics = [];
   const store = {
     rules,
@@ -200,7 +200,14 @@ async function render(records, { random, rules, createMode } = {}) {
         portal,
         store,
         schemas: {
-          form: { entity: 'sample', title: 'Sample', fields: RENDERED, layout },
+          form: {
+            entity: 'sample',
+            title: 'Sample',
+            fields: RENDERED.map((field) =>
+              field.name === 'ownerref' && lookupTargets ? { ...field, lookupTargets } : field,
+            ),
+            layout,
+          },
           ownercreate: { entity: 'owner', mode: createMode },
         },
         metadata: { views },
@@ -287,6 +294,13 @@ test('the lookup footer follows the effective insert link and keeps the configur
   const allowed = await render(metadata, { rules: () => [{}] });
   assert.equal(layouts(allowed.html)[0].Configuration.InsertActionLink.Enabled, true);
   assert.match(allowed.html, /class="[^"]*\bnew-value\b/);
+
+  const mixed = await render(metadata, { rules: () => [{}], lookupTargets: ['sample', 'owner'] });
+  assert.deepEqual(
+    layouts(mixed.html).map((layout) => layout.Configuration.InsertActionLink.Enabled),
+    [false, true],
+  );
+  assert.match(mixed.html, /class="[^"]*\bnew-value\b[^"]*"[^>]* hidden style="display:none"/);
 
   const overridden = await render(metadata, { rules: () => [{}], createMode: 100000001 });
   assert.equal(layouts(overridden.html)[0].Configuration.InsertActionLink.Enabled, false);

@@ -26,11 +26,18 @@ pinned to the old version. For a prerelease build, follow [branch packages](bran
   browser and when it needs deployment. Actions on a live portal can still change live data.
 - **Mirage administration.** Follow a request in [Activity](../mirage/docs/tracing.md) and check the steps behind a
   permission decision. Open queue or outbox details on demand. Changing views no longer lets an earlier
-  response replace your current selection.
+  response replace your current selection. [Switch several rules](../mirage/docs/sim-administration.md)
+  in one request and undo the latest batch even after a restart.
 - **Forms, lists and queries.** Check lookup views, many-to-many subgrids and responsive forms against your
-  export. Literal FetchXML `ne` and `neq` now match stored nulls in declared integer, Boolean and choice columns.
+  export. Literal FetchXML `ne` and `neq` now match stored nulls in numeric, money, Boolean and choice columns.
   Distinct queries can page by cookie when the projected row keys are unambiguous. Recheck tests that assumed
   a different filter or page boundary.
+- **Dataverse Web API.** [Create related rows](../mirage/docs/dataverse-api.md#creating-related-rows) with
+  binds to a parent or an earlier sibling. Multipart batches accept LF line endings and spaces in query expressions.
+  Read custom many-to-many links through the intersect entity set and change them through `$ref`.
+- **CLR plug-ins.** The default HTTP clients now refuse external destinations. Use
+  [`pluginOutbound`](../mirage/docs/dataverse-plugins.md#clr-plug-in-http) to route requests to a local service.
+  If that service needs to call Mirage, it must acknowledge the request before making the callback.
 - **Portal sign-in and Azure Functions.** The [contact access example](../examples/implicit-grant/README.md)
   shows how to verify a portal ID token and check a contact's current Dataverse permission. Try both the allowed
   request and the denied one locally.

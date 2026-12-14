@@ -125,4 +125,32 @@ test('platform bundle equivalents: the row action menu opens below its button, j
   });
   await page.reload();
   assert.equal(await page.evaluate(() => window.e), 'authored value');
+
+  // @test-kind contract: Mirage serves telemetry bundles locally with only the legacy event alias as a side effect.
+  await t.test('the telemetry scripts add only e and make no requests', async (t) => {
+    const isolated = await browser.newPage();
+    ownedFixture(t).add(() => isolated.close());
+    const scriptErrors = [];
+    isolated.on('pageerror', (error) => scriptErrors.push(error.message));
+    const requests = [];
+    await isolated.route('**/*', (route) => {
+      requests.push(route.request().method() + ' ' + route.request().resourceType());
+      return route.abort();
+    });
+    await isolated.setContent(`<base href="${app.url}/">`);
+    const before = await isolated.evaluate(() => Object.getOwnPropertyNames(window));
+    for (const name of ['client-telemetry', 'client-telemetry-wrapper']) {
+      const response = await isolated.request.get(`${app.url}/resource/powerappsportal/dist/${name}.bundle-abc123.js`);
+      assert.equal(response.status(), 200);
+      const content = await response.text();
+      if (content) await isolated.addScriptTag({ content });
+    }
+    const added = await isolated.evaluate(
+      (keys) => Object.getOwnPropertyNames(window).filter((key) => !keys.includes(key)),
+      before,
+    );
+    assert.deepEqual(added, ['e']);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(scriptErrors, []);
+  });
 });

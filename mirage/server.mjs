@@ -61,7 +61,7 @@ import { nativeRichTextReady } from './lib/richtext-readiness.mjs';
 import { renderSettings } from './lib/render-settings.mjs';
 import { createSetupHandler } from '../lense/setup/server.mjs';
 import { parseExactJson, stringifyExactJson, isExactNumeric } from './lib/exact-numeric.mjs';
-import { jsonChunks } from './lib/state-stream.mjs';
+import { jsonChunks, stateDigest } from './lib/state-stream.mjs';
 import {
   attachODataReaderDetails,
   attachODataJsonSource,
@@ -783,6 +783,53 @@ function assertPermissionEditable(target, item, key, portal) {
       409,
       'SOURCE_PERMISSION_READ_ONLY',
     );
+}
+function assertConfigurationIdentifier(key) {
+  if (typeof key !== 'string' || !key.trim() || ['__proto__', 'prototype', 'constructor'].includes(key))
+    throw error('Invalid configuration identifier.');
+}
+function ruleBatchTargets(state, rules, undo) {
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules) || !Object.keys(rules).length)
+    throw error('Expected a nonempty rules object.');
+  const byId = new Map(state.plugins.map((rule) => [rule.id, rule]));
+  return Object.entries(rules).map(([id, value]) => {
+    assertConfigurationIdentifier(id);
+    if (!undo && typeof value !== 'boolean') throw error('Rule flags must be boolean.');
+    if (undo && (!value || typeof value !== 'object' || Array.isArray(value))) throw error('Invalid undo record.', 409);
+    if (!byId.has(id)) throw error('Configuration item not found.', undo ? 409 : 404);
+    return byId.get(id);
+  });
+}
+function restoreRuleFlags(targets, originals) {
+  for (const rule of targets) {
+    const original = originals[rule.id];
+    if (Object.hasOwn(original, 'enabled')) rule.enabled = original.enabled;
+    else delete rule.enabled;
+  }
+}
+// Keep one inverse in the same transaction so a restart can restore omitted flags too.
+// A later edit of a targeted rule invalidates that inverse.
+function editRuleBatch(state, patch) {
+  if (Object.keys(patch).length !== 1) throw error('Send only rules or a batch ID to undo.');
+  const undo = Object.hasOwn(patch, 'undo');
+  if (undo && (typeof patch.undo !== 'string' || !patch.undo.trim())) throw error('Expected a batch ID to undo.');
+  if (undo && patch.undo !== state.pluginBatchUndo?.id) throw error('Rule batch is no longer available.', 409);
+  const rules = undo ? state.pluginBatchUndo.rules : patch.rules;
+  const targets = ruleBatchTargets(state, rules, undo);
+  const digest = () => stateDigest(targets, { sortKeys: true });
+  if (undo) {
+    if (digest() !== state.pluginBatchUndo.digest) throw error('A rule in this batch has changed.', 409);
+    restoreRuleFlags(targets, rules);
+    delete state.pluginBatchUndo;
+    return { undone: patch.undo };
+  }
+  const previous = Object.fromEntries(
+    targets.map((rule) => [rule.id, Object.hasOwn(rule, 'enabled') ? { enabled: rule.enabled } : {}]),
+  );
+  for (const rule of targets) rule.enabled = rules[rule.id];
+  const batchId = randomUUID();
+  state.pluginBatchUndo = { id: batchId, rules: previous, digest: digest() };
+  return { batchId };
 }
 // Plug-in rules, permissions and endpoints are lists of items with an id; endpoints belong to the simulator section.
 function editListedConfiguration(target, { kind, key, method, body }, portal) {
@@ -1679,6 +1726,7 @@ export async function createSimulator(options) {
     projectRoot,
     config: {
       uploadedAssemblies: settingOptionsRest.uploadedAssemblies ?? 'clr',
+      pluginOutbound: settingOptionsRest.pluginOutbound,
       pluginSandboxAssemblies: settingOptionsRest.pluginSandboxAssemblies ?? null,
       connections: settingOptionsRest.connections,
       secrets: settingOptionsRest.secrets,
@@ -3804,6 +3852,11 @@ export async function createSimulator(options) {
     mutation = next.catch(() => {});
     return next;
   };
+  const notifyConfigurationReload = () => {
+    revision++;
+    publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
+    events.send(`event: reload\ndata: ${revision}\n\n`);
+  };
   // `rebase` (a configuration change) applies the change again to the live state at commit time: the configured state
   // is taken, compiled and replaced in one store transaction, which asynchronous jobs queue with, so a job that commits
   // while the change prepares keeps its rows and neither side conflicts. Without it the replacement expects the
@@ -3902,9 +3955,7 @@ export async function createSimulator(options) {
     if (cache) cache.origin = live.origin;
     if (reload) {
       renderer = warmRenderer(buildRenderer());
-      revision++;
-      publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
-      events.send(`event: reload\ndata: ${revision}\n\n`);
+      notifyConfigurationReload();
     }
     appliedManagementRecords = structuredClone(store.state.simulator?.modelDriven?.records ?? {});
   };
@@ -5694,9 +5745,7 @@ export async function createSimulator(options) {
           apply: (next, commit) =>
             organizationHost.applyOperationOverrides(next, async () => {
               await commit();
-              revision++;
-              publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
-              events.send(`event: reload\ndata: ${revision}\n\n`);
+              notifyConfigurationReload();
             }),
         });
         return json(res, 200, items);
@@ -6389,12 +6438,20 @@ export async function createSimulator(options) {
       }
       /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
         if (action === 'apply' && kind === 'presets' && method === 'POST') return applyPresetRequest(req, res, url, id);
+        const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? await jsonObjectBody(req) : null;
+        if (pluginPatch && (Object.hasOwn(pluginPatch, 'rules') || Object.hasOwn(pluginPatch, 'undo'))) {
+          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch), {
+            incremental: true,
+            isolated: true,
+          });
+          notifyConfigurationReload();
+          return json(res, 200, result);
+        }
         const state = store.snapshot(undefined, { forkTables: true });
         state.simulator ??= config();
-        const body = method === 'DELETE' ? null : await jsonObjectBody(req);
+        const body = method === 'DELETE' ? null : (pluginPatch ?? (await jsonObjectBody(req)));
         const key = id ?? body?.id ?? body?.logicalName ?? randomUUID();
-        if (typeof key !== 'string' || !key.trim() || ['__proto__', 'prototype', 'constructor'].includes(key))
-          throw error('Invalid configuration identifier.');
+        assertConfigurationIdentifier(key);
         if (!['POST', 'PATCH', 'DELETE'].includes(method)) throw error('Unsupported configuration operation.', 405);
         // The edit as a function of a state: checked on this snapshot, applied again to the live state when it commits
         // (persistState rebase), so a record committed while the body arrived (an asynchronous job) is kept.

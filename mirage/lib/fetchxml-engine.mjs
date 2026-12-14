@@ -19,6 +19,7 @@ import {
   makeSortKey,
   own,
   parseDateValue,
+  primaryNameColumn,
   scalar,
   sqlGuidSortKey,
 } from './dataverse-values.mjs';
@@ -1055,11 +1056,21 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return node.children.some((child) => readsOutside(child, inner));
   };
   const referencesOtherAlias = (node, ownerAlias) => readsOutside(node, [ownerAlias]);
-  // Native FetchXML includes stored nulls in literal inequality on these column kinds. OData adapters keep their
-  // previously observed text and lookup comparison behavior.
-  const nullableInequalityKinds = ctx.typedNullInequality
-    ? ['string', 'lookup', ...FETCHXML_TYPED_NULL_INEQUALITY_KINDS]
-    : ['string', 'lookup'];
+  // OData adapters retain their existing text and lookup comparisons. Authored FetchXML can also identify a
+  // primary name or a many-to-one lookup from a sparse mapping without a separate field type.
+  const matchesStoredNull = (mapping, attribute, columnDefinition) => {
+    const kind = fieldKind(columnDefinition);
+    if (kind === 'string' || kind === 'lookup') return true;
+    if (!ctx.typedNullInequality) return false;
+    if (kind) return FETCHXML_TYPED_NULL_INEQUALITY_KINDS.has(kind);
+    if (ctx.column?.(mapping.logicalName, attribute) !== 'known') return false;
+    return (
+      attribute === primaryNameColumn(mapping) ||
+      Object.values(mapping.relationships ?? {}).some(
+        (rel) => rel?.many === false && !rel.intersect && rel.from === attribute,
+      )
+    );
+  };
   const compileCondition = (condition, ownerAlias) => {
     const targetAlias = condition.attrs.entityname != null ? resolveEntityName(condition.attrs.entityname) : ownerAlias;
     const targetNode = aliasNode(targetAlias);
@@ -1105,7 +1116,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     if (
       ctx.canMatchStoredNull &&
       ['ne', 'neq'].includes(condition.attrs.operator) &&
-      nullableInequalityKinds.includes(fieldKind(columnDefinition))
+      matchesStoredNull(mappingOf.get(targetNode), attribute, columnDefinition)
     )
       return (item) => {
         const row = targetAlias == null ? item.base : item.aliases[targetAlias];

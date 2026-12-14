@@ -66,6 +66,12 @@ for (const [name, declaration] of Object.entries(declarations))
     assert.deepEqual(query('<condition attribute="pqx_rolename" operator="like" value="%Beta"/>'), [
       ['two', 'Group Beta'],
     ]);
+    assert.deepEqual(
+      query(
+        '<condition attribute="pqx_rolename" operator="in"><value>GROUP BETA</value><value>Other</value></condition>',
+      ),
+      [['two', 'Group Beta']],
+    );
     // No reference, and a reference to a row that does not exist, have no name.
     assert.deepEqual(sorted(query('<condition attribute="pqx_rolename" operator="null"/>')), [
       ['dangling', null],
@@ -101,13 +107,11 @@ for (const [name, declaration] of Object.entries(declarations))
         'none',
         'two',
       ]);
-    // A lookup the table declares as a column; one known only as a relationship has no column type to read.
-    if (declaration.fields)
-      assert.deepEqual(texts(`<condition attribute="pqx_role" operator="ne" value="${first}"/>`), [
-        'dangling',
-        'none',
-        'two',
-      ]);
+    assert.deepEqual(texts(`<condition attribute="pqx_role" operator="ne" value="${first}"/>`), [
+      'dangling',
+      'none',
+      'two',
+    ]);
     if (declaration.fields?.pqx_text) {
       data.tableRows('pqx_menu').push({ pqx_menuid: id(16), pqx_text: null }, { pqx_menuid: id(17) });
       assert.deepEqual(

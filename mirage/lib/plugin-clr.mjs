@@ -2629,6 +2629,7 @@ function executePooledClr(runtime, input, options, verified) {
     inputParameters: input.inputParameters ?? { $type: 'ParameterCollection', values: {} },
     outputParameters: input.outputParameters ?? { $type: 'ParameterCollection', values: {} },
     sharedVariables: input.sharedVariables ?? { $type: 'ParameterCollection', values: {} },
+    outboundRewrites: store?.pluginOutbound?.rewrites ?? [],
     assembly: snapshot.assembly,
     typeName: runtime.descriptor.typeName,
     debug: runtime.descriptor.debug === true,
@@ -2760,6 +2761,14 @@ function executePooledClr(runtime, input, options, verified) {
           diagnostic({ code: 'PLUGIN_CLR_TRACE', message: message.message });
           // ITracingService: an event on the current (plugin-step) span.
           store?.traces?.current()?.event('trace', { message: message.message });
+        } else if (message.kind === 'outbound-denied') {
+          const owner = input.context?.OwningExtension;
+          diagnostic({
+            code: 'PLUGIN_CLR_OUTBOUND_DENIED',
+            stepId: owner?.id,
+            typeName: runtime.descriptor.typeName,
+            message: (owner?.name || runtime.descriptor.typeName) + ': ' + message.message,
+          });
         } else if (message.kind === 'telemetry') {
           // ILogger entries (native SandboxPluginEmptyLogger): local telemetry, never the plug-in trace log.
           if (typeof message.message !== 'string') fail('CLR telemetry is not text.', 'LocalPluginOutputLimit', 413);

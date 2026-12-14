@@ -64,7 +64,7 @@
   padding: 0 28px 20px;
   box-sizing: border-box;
 }
-:where(.crmEntityFormView .cell) :is(.info, .control) {
+:where(.crmEntityFormView .cell) :is(.info, .control):where(:not(.input-group)) {
   display: block;
   width: 100%;
   box-sizing: border-box;
@@ -146,18 +146,18 @@
 :where(.crmEntityFormView) .form-control[readonly] {
   background: #eee;
 }
-.crmEntityFormView .input-group,
-.crmEntityFormView .cell .control.input-group {
+/* Bootstrap 3 sizes its 1% button cell through table layout. Keep the flex fallback below framework rules. */
+:where(.crmEntityFormView .input-group) {
   display: flex;
   width: 100%;
+  box-sizing: border-box;
   align-items: stretch;
 }
-.crmEntityFormView .input-group .form-control {
+:where(.crmEntityFormView .input-group .form-control) {
   flex: 1 1 0%;
   min-width: 0;
 }
-.crmEntityFormView .input-group-btn,
-.crmEntityFormView .input-group-addon {
+:where(.crmEntityFormView .input-group-btn, .crmEntityFormView .input-group-addon) {
   flex: 0 0 auto;
   display: flex;
   align-items: center;

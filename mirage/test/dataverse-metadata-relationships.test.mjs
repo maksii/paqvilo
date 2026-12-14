@@ -425,14 +425,15 @@ test('N:N create adds an intersect mapping and a navigation entry on each side',
   const { mappings } = t.store.state;
   assert.deepEqual(mappings.sample_bank_contact_link, {
     logicalName: 'sample_bank_contact_link',
-    entitySet: 'sample_bank_contact_links',
+    entitySet: 'sample_bank_contact_linkset',
+    intersect: true,
     idColumn: 'sample_bank_contact_linkid',
     userConfigured: true,
     dataverseOnly: true,
     dataverseMetadata: { createdByMetadataApi: true },
     fields: {
-      sample_bankid: { dataverseType: 'lookup', targets: ['sample_bank'] },
-      contactid: { dataverseType: 'lookup', targets: ['contact'] },
+      sample_bankid: { dataverseType: 'uniqueidentifier', targets: ['sample_bank'] },
+      contactid: { dataverseType: 'uniqueidentifier', targets: ['contact'] },
     },
     relationships: {},
   });
@@ -774,6 +775,14 @@ test('1:N and N:N associations work through the record handlers once the relatio
     '@odata.id': `${ORIGIN}/api/data/${VERSION}/contacts(${contactId})`,
   });
   assert.equal(linked.status, 204);
+  const links = await send(
+    'GET',
+    `/api/data/${VERSION}/sample_bank_contact_linkset?$filter=sample_bankid eq ${bankId}&$select=contactid&$top=1`,
+  );
+  assert.deepEqual(
+    links.body.value.map((row) => row.contactid),
+    [contactId],
+  );
   const contacts = await send('GET', `/api/data/${VERSION}/sample_banks(${bankId})/sample_bank_contact`);
   assert.deepEqual(
     contacts.body.value.map((row) => row.contactid),

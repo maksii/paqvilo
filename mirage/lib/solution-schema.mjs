@@ -41,6 +41,7 @@ import {
   standardTable,
   standardOptionSet,
   standardRelationships,
+  customIntersectSetName,
   pluralizeEntitySetName,
   IMPLICIT_SYSTEM_COLUMNS,
   STANDARD_LOOKUP_TARGETS,
@@ -2117,6 +2118,7 @@ function resolveTableIdentity(table) {
 }
 
 function resolveEntitySet(table, standard) {
+  const intersectSet = table.isIntersect && customIntersectSetName(table.logicalName);
   if (table.entitySet) table.entitySetSource = 'solution';
   else if (table.logicalCollectionName) {
     table.entitySet = table.logicalCollectionName;
@@ -2125,6 +2127,9 @@ function resolveEntitySet(table, standard) {
     table.entitySet = standard.entitySet;
     table.entitySetSource = 'dataverse-reference';
     table.entitySetReference = standard.reference;
+  } else if (intersectSet) {
+    table.entitySet = intersectSet;
+    table.entitySetSource = 'intersect';
   } else {
     table.entitySet = pluralizeEntitySetName(table.logicalName);
     table.entitySetSource = 'pluralized';

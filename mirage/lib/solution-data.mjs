@@ -24,7 +24,7 @@ function mappingFor(schema, name) {
     idColumn: table.primaryIdAttribute,
     idColumnSource: table.primaryIdSource,
     relationships: {},
-    entitySetInferred: table.entitySetSource === 'pluralized',
+    entitySetInferred: ['pluralized', 'intersect'].includes(table.entitySetSource),
     idColumnInferred: table.primaryIdSource === 'convention',
     metadataSources: [...table.sources],
     schemaComplete: table.schemaComplete,

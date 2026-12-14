@@ -120,6 +120,51 @@ test('authored non-flex lookup groups keep their full-width inputs under fallbac
   assert.equal((await measure()).inputWidth, 320);
 });
 
+// @test-kind observation: routed preform.bundle-b72a6ea21d.css with Bootstrap 3.4.1 in Edge, 320px lookup and empty icon span
+test('fallback lookup widths preserve the Bootstrap table layout and authored display overrides', async (t) => {
+  const page = await browser.newPage();
+  ownedFixture(t).add(() => page.close());
+  // Only the relevant Bootstrap geometry, loaded before the preform stylesheet.
+  await page.setContent(`<!doctype html><html dir="ltr"><head><style>
+    * { box-sizing: border-box; }
+    .input-group { display: table; border-collapse: separate; }
+    .input-group .form-control { display: table-cell; float: left; width: 100%; }
+    .input-group-btn { display: table-cell; width: 1%; white-space: nowrap; }
+    .input-group-btn:last-child > .btn { width: 26px; margin-left: -1px; }
+  </style></head><body>
+    <div class="crmEntityFormView"><div class="cell"><div class="control" style="width:320px">
+      <div class="input-group"><input type="text" class="form-control lookup" readonly>
+        <div class="input-group-btn"><button class="btn" aria-label="Look up"><span></span></button></div>
+      </div>
+    </div></div></div></body></html>`);
+  await page.addStyleTag({
+    content: await fs.readFile(new URL('../lib/platform-chrome.css', import.meta.url), 'utf8'),
+  });
+  const input = page.locator('input');
+  const width = () => input.evaluate((node) => node.offsetWidth);
+  assert.equal(await width(), 295);
+  const button = page.locator('button');
+  assert.equal(
+    await button.evaluate(
+      (node) => node.getBoundingClientRect().right <= node.closest('.control').getBoundingClientRect().right,
+    ),
+    true,
+  );
+  await button.evaluate((node) => {
+    node.disabled = true;
+  });
+  for (const [display, expected] of [
+    ['flex', 317],
+    ['unset', 320],
+    ['block', 320],
+  ]) {
+    await page.addStyleTag({
+      content: `.crmEntityFormView .input-group:has(button:disabled) { display: ${display}; }`,
+    });
+    assert.equal(await width(), expected, display);
+  }
+});
+
 test('authored form styles control cell spacing and input presentation with the platform fallback', async (t) => {
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
   ownedFixture(t).add(() => page.close());
