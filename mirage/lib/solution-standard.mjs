@@ -460,9 +460,15 @@ export function standardRelationships() {
   ];
 }
 
+// Custom N:N tables use the intersect name with a "set" suffix (Dataverse EntityDefinitions, 2026-12-14).
+// Exclude built-in relationships even when their names look like a publisher prefix.
+export function customIntersectSetName(logicalName) {
+  if (/^[a-z0-9]+_/.test(logicalName) && !MANY_TO_MANY.some((row) => row[3] === logicalName))
+    return logicalName + 'set';
+}
+
 /**
- * Fallback only: Dataverse generates EntitySetName as the plural of the table name,
- * including intersect tables of many-to-many relationships
+ * Fallback only: Dataverse generates EntitySetName as the plural of the table name
  * (https://learn.microsoft.com/power-apps/developer/data-platform/entity-metadata#table-names).
  * The selected exports show the generator's English rules for custom tables
  * (for example x_itemversions -> x_itemversionses). Results are marked inferred.

@@ -86,19 +86,19 @@ function restoreMappings(transaction, part, target, restoreSection) {
  * While the store tracks its state for the running transaction (state-tracking.mjs), `mappings`, nearly all of
  * the section bytes, is not copied at all: `mappingsPart` copies a mapping when it is first handed out. */
 export class RowTransaction {
-  constructor(store, { reuse = false } = {}) {
+  constructor(store, { reuse = false, state = store.state } = {}) {
     this.store = store;
-    this.state = store.state;
+    this.state = state;
     this.undo = [];
     this.entries = [];
     const cached = reuse ? store.sectionSnapshot : null;
     if (reuse) store.sectionSnapshot = null;
-    const valid = cached?.state === store.state && cached.revision === store.revision;
+    const valid = cached?.state === state && cached.revision === store.revision;
     const reused = {},
       fresh = {};
     const tracker = store.stateTracker;
-    this.mappingsPart = tracker?.covers(store.state) ? tracker.part('mappings') : null;
-    for (const [key, value] of Object.entries(store.state)) {
+    this.mappingsPart = tracker?.covers(state) ? tracker.part('mappings') : null;
+    for (const [key, value] of Object.entries(state)) {
       if (key === 'tables' || (key === 'mappings' && this.mappingsPart)) continue;
       const hit = valid ? cached.sections.get(key) : undefined;
       if (hit && hit.value === value) reused[key] = hit.copy;
@@ -107,14 +107,14 @@ export class RowTransaction {
     const copies = cloneStateData(fresh, { forkTables: true });
     // Keep the state's section order (rollback re-adds removed sections in this order).
     this.metadata = Object.fromEntries(
-      Object.keys(store.state)
+      Object.keys(state)
         .filter((key) => key !== 'tables' && !(key === 'mappings' && this.mappingsPart))
         .map((key) => [key, Object.hasOwn(reused, key) ? reused[key] : copies[key]]),
     );
     this.unchanged = new Set();
     this.compared = false;
-    this.tables = new Set(Object.keys(store.state.tables));
-    this.lengths = new Map(untrackedEntries(store.state.tables).map(([table, rows]) => [table, rows?.length]));
+    this.tables = new Set(Object.keys(state.tables));
+    this.lengths = new Map(untrackedEntries(state.tables).map(([table, rows]) => [table, rows?.length]));
     this.snapshots = new Map();
     this.comparison = { visited: 0, pauses: 0 };
   }

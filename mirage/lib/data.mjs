@@ -2695,7 +2695,11 @@ export class DataStore {
           this.stateTracker = tracker;
           // Arbitrary extension callbacks retain the established full rollback
           // boundary. Core CRUD/declarative handlers use the bounded undo journal.
-          const rowTransaction = incremental ? new RowTransaction(this, { reuse: !isolated }) : null;
+          // The isolated state getter activates inside the callback below. Journal the same working copy from
+          // the start so section edits survive a restart without exposing pending values to outside readers.
+          const rowTransaction = incremental
+            ? new RowTransaction(this, { reuse: !isolated, state: frame.working ?? this._state })
+            : null;
           const previousRows = this.rowTransaction;
           this.rowTransaction = rowTransaction;
           // The committed graph is already the rollback copy of an isolated
@@ -5936,7 +5940,7 @@ export class DataStore {
     return answer;
   }
   // `metadata` are the column definitions of a Dataverse write, the standard columns included.
-  /* NOSONAR */ normalizeRecord(mapping, data, identity = {}, metadata = null) {
+  /* NOSONAR */ normalizeRecord(mapping, data, identity = {}, metadata = null, pendingParent) {
     const SYSTEM_BIND_NAVIGATIONS = new Set([
       'ownerid',
       'owninguser',
@@ -6010,7 +6014,7 @@ export class DataStore {
                 { admin: true },
                 { partitionId: row[`${field}pid`], skipPluginRead: true },
               )
-            : this.findByKey(target, reference.id);
+            : (this.findByKey(target, reference.id) ?? pendingParent?.(target, reference.id, field));
         // Elastic lookups without the custom partition are allowed to persist, but remain unresolved.
         // Never substitute a record from another partition (or its display name).
         if (!hit && isElastic(target) && !reference.id.includes('=') && row[`${field}pid`] == null) {
@@ -6501,7 +6505,7 @@ export class DataStore {
       ...Object.fromEntries(Object.entries(target).filter(([name]) => attributes.has(name))),
     };
   }
-  validateBindings(mapping, input, row, identity, previous = null, nativeContactAssociation = null) {
+  validateBindings(mapping, input, row, identity, previous = null, nativeContactAssociation = null, pendingParent) {
     const relationships = this.relationshipsFor(mapping, identity);
     // A portal rule: a Dataverse write has already refused the binds its tables do not have.
     if (this.associationEnforced() && !identity?.dataverse)
@@ -6522,6 +6526,7 @@ export class DataStore {
         identity,
         previous,
         nativeContactAssociation,
+        pendingParent,
       );
   }
   /**
@@ -6561,7 +6566,16 @@ export class DataStore {
     const rows = this.tableRows(target.logicalName);
     return this.rowIndex(target, rows, id, { partitionId: row[`${relationship.from}pid`] }) >= 0;
   }
-  validateBindingRelationship(mapping, relationship, changed, row, identity, previous, nativeContactAssociation) {
+  validateBindingRelationship(
+    mapping,
+    relationship,
+    changed,
+    row,
+    identity,
+    previous,
+    nativeContactAssociation,
+    pendingParent,
+  ) {
     // Primary-key joins describe table inheritance, not a visitor-authored
     // lookup. The generated key is visible to plug-ins before those related
     // platform rows exist and must not be admitted as an association.
@@ -6583,7 +6597,7 @@ export class DataStore {
         this.rowIndex(targetMapping, candidates, id, {
           partitionId: row[`${relationship.from}pid`] ?? bound?.partitionid,
         })
-      ];
+      ] ?? pendingParent?.(targetMapping, id, relationship.from);
     if (!target && isElastic(targetMapping) && row[`${relationship.from}pid`] == null && bound?.partitionid == null)
       return;
     if (!target && uncheckedLookup(mapping.logicalName, relationship.from, targetMapping.logicalName)) return;
@@ -6858,13 +6872,14 @@ export class DataStore {
     delete childOptions.authorizeEffectiveWrite;
     delete childOptions.afterPreValidation;
     delete childOptions.activityParties;
+    delete childOptions.pendingParent;
     const nativeContactAssociation = takeNativeFormContactAssociation(m.logicalName, identity);
     // The parties a portal service writes with an activity it creates (a portal comment's sender and recipient).
     const serviceParties = Array.isArray(options.activityParties) ? options.activityParties : [];
     this.assertWritable(m.logicalName);
     const rows = (this.state.tables[m.logicalName] ??= []);
     const { input, nested, collectionBinds } = this.splitDeepInsert(m, data, identity);
-    const row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options)) };
+    const row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options), options.pendingParent) };
     const blanks = blankTextColumns(this, m, row, options, 'create');
     if (options.coerce) this.coerceRecord(m, row, options);
     const pluginTarget = clone(row);
@@ -7021,11 +7036,19 @@ export class DataStore {
       if (!own(pluginTarget, name) && own(row, name) && !notInTarget(name, row[name]))
         pluginTarget[name] = clone(row[name]);
     // Deep insert: single-valued navigation records are created first and bound.
+    const parentBindChecks = [];
     for (const item of nested.filter((entry) => entry.rel.many === false)) {
       const target = this.resolveMapping(item.rel.entity);
       if (Array.isArray(item.value))
         throw new DataError(`Single-valued navigation ${item.navigation} requires an object`, 400, 'InvalidLookup');
-      const child = yield* this.createSteps(target.logicalName, item.value, identity, childOptions);
+      const link = options.resolveChildBinds?.(target, item.value, item.rel, m, row);
+      if (link) parentBindChecks.push(link.verify);
+      const child = yield* this.createSteps(
+        target.logicalName,
+        item.value,
+        identity,
+        link ? { ...childOptions, pendingParent: link.pendingParent } : childOptions,
+      );
       row[item.rel.from] = {
         id: child[target.idColumn],
         logical_name: target.logicalName,
@@ -7045,6 +7068,7 @@ export class DataStore {
     assertUniqueIdentity();
     this.assertAlternateKeys(m, row, rows, -1);
     options.authorizeEffectiveWrite?.(m.logicalName, 'create', row, null);
+    for (const verify of parentBindChecks) verify();
     this.insertRow(m.logicalName, rows, row);
     // The activity's parties belong to its create, as the platform writes them: no message of their own (hosted F2: the
     // create is the only Create the pipeline sees).
@@ -7122,7 +7146,7 @@ export class DataStore {
     const rowBindingChecks = scopeAfterPostOperation ? { row, checks: [] } : null;
     this.deferredRowBindingChecks = rowBindingChecks;
     try {
-      this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation);
+      this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation, options.pendingParent);
     } finally {
       this.deferredRowBindingChecks = outerRowBindingChecks;
     }
@@ -7130,6 +7154,7 @@ export class DataStore {
     for (const item of nested.filter((entry) => entry.rel.many !== false)) {
       const target = this.resolveMapping(item.rel.entity);
       for (const value of Array.isArray(item.value) ? item.value : [item.value]) {
+        options.resolveChildBinds?.(target, value, item.rel, m, row);
         if (item.rel.intersect) {
           const child = yield* this.createSteps(target.logicalName, value, identity, childOptions);
           this.changeAssociationRecord(

@@ -426,10 +426,16 @@ test('create-form actions with invalid destinations fail closed', async (t) => {
     const lookup = document.createElement('div');
     lookup.className = 'entity-lookup';
     lookup.setAttribute('data-lookup-datafieldname', 'invented');
+    lookup.setAttribute('data-lookup-reference_entityformid', 'invented-create');
     lookup.innerHTML =
       '<section class="modal-lookup"><div class="entity-grid" data-defer-loading="true" data-view-layouts="[]"><div class="view-grid"></div></div><div class="modal-footer"><button class="new-value">Create lookup</button></div></section><section class="modal-lookup-create-form" aria-hidden="true"></section>';
+    // Exercise the missing-frame check with a view that allows creation.
+    lookup.querySelector('.entity-grid').dataset.viewLayouts = JSON.stringify([
+      { Id: 'invented-view', Configuration: { InsertActionLink: { Enabled: true } }, Columns: [] },
+    ]);
     document.body.append(lookup);
     window.__portalSimulation.nativeGrid.initialise(lookup.parentElement);
+    if (lookup.querySelector('.new-value').hidden) throw new Error('The create lookup action must be enabled.');
     lookup.querySelector('.new-value').click();
     if (lookup.querySelector('.modal-lookup-create-form').getAttribute('aria-hidden') !== 'true')
       throw new Error('A lookup with no create iframe must stay closed.');

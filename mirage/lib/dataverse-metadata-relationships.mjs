@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
 import { grantTablePrivileges, privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
-import { pluralizeEntitySetName } from './solution-standard.mjs';
+import { customIntersectSetName, pluralizeEntitySetName } from './solution-standard.mjs';
 import { relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
 import { metadataComponentId } from './dataverse-metadata.mjs';
@@ -649,14 +649,15 @@ export function createManyToMany(api, body) {
 
   mappings(api)[intersect] = {
     logicalName: intersect,
-    entitySet: pluralizeEntitySetName(intersect),
+    entitySet: customIntersectSetName(intersect) ?? pluralizeEntitySetName(intersect),
+    intersect: true,
     idColumn: `${intersect}id`,
     userConfigured: true,
     dataverseOnly: true,
     dataverseMetadata: { createdByMetadataApi: true },
     fields: {
-      [attr1]: { dataverseType: 'lookup', targets: [l1] },
-      [attr2]: { dataverseType: 'lookup', targets: [l2] },
+      [attr1]: { dataverseType: 'uniqueidentifier', targets: [l1] },
+      [attr2]: { dataverseType: 'uniqueidentifier', targets: [l2] },
     },
     relationships: {},
   };

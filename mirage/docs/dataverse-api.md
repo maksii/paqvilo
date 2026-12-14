@@ -308,7 +308,22 @@ relationship, option set and key definitions, publish, solution import, export a
 privilege against the intersection of the caller's and the impersonated user's privileges: an administrator
 impersonating a user without it gets 403 `0x80040220` naming the impersonated principal.
 
+### Creating related rows
+
+When you create a parent with nested rows, assign explicit IDs to rows you want to reference in the same
+request. A child can bind to its parent, a stored ancestor or a preceding sibling. Put referenced siblings
+first. For a single-valued navigation, use a distinct lookup for the return link. A cycle through the same
+lookup, a bind to a later sibling or a missing row returns 404 and rolls back the insert. On create, an empty
+string in a single-valued `@odata.bind` leaves the lookup unset. A malformed nonempty reference still fails.
+
+For custom many-to-many relationships, look up the intersect table's `EntitySetName` in `EntityDefinitions`.
+Mirage derives it from the intersect logical name plus `set` when the export omits it. Use the navigation
+property's `$ref` endpoint to change the links. The intersect set itself is read-only.
+
 ### Batch
+
+Multipart requests accept LF, CRLF or a mixture of both. A part's URL may contain spaces in OData expressions
+such as `$filter=name ne null`. Include the HTTP version at the end of each request line.
 
 `$batch` supports change sets, `$n` references and JSON batch (`{ "requests": [...] }`, run in `dependsOn` order and
 answered in multipart form), up to 1,000 requests per batch (more answer 400 `0x80048d19`). Part errors use the

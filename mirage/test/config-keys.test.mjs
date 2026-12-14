@@ -52,6 +52,7 @@ const NEW_KEYS = [
   'logs',
   'uploadedAssemblies',
   'pluginAssemblyBuilds',
+  'pluginOutbound',
   'pluginSandboxAssemblies',
   'implicitGrant',
 ];

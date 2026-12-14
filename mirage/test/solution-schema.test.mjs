@@ -195,9 +195,15 @@ test('entity sets come from Entity.xml, then the documented catalogue, then plur
     [table('sample_activity').primaryIdAttribute, table('sample_activity').primaryIdSource],
     ['activityid', 'solution-activity'],
   );
-  // Intersect tables use the documented plural rule as well.
-  assert.equal(table('sample_category_box').entitySet, 'sample_category_boxes');
+  assert.equal(table('sample_category_box').entitySet, 'sample_category_boxset');
+  assert.equal(table('sample_category_box').entitySetSource, 'intersect');
   assert.equal(table('sample_category_box').isIntersect, true);
+  const metadata = createMetadataService({
+    organizationId: '7014a3e5-497a-439e-b4a1-3f2b79879001',
+    schema,
+    mappings: {},
+  });
+  assert.equal(metadata.entity('sample_category_box').EntitySetName, 'sample_category_boxset');
   for (const [name, plural] of [
     ['sample_itempayloads', 'sample_itempayloadses'],
     ['sample_box', 'sample_boxes'],

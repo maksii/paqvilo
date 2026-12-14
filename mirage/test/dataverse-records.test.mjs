@@ -1360,8 +1360,7 @@ test('deep insert authorizes each nested child as a create, append and appendto,
   assert.equal(t.store.state.tables.gadget.length, 1);
 });
 
-// A gadget child that can bind to a vault through its own navigation. The widget relationship is the parent link of a deep insert,
-// so a bind on it would be refused as a second supply of the same lookup; the vault link is independent of that parent link.
+// A gadget child that can bind to a vault through its own navigation, independent of the widget parent link.
 async function deepBindSetup() {
   const t = await setup();
   const { mappings, tables } = t.store.state;
@@ -1416,6 +1415,66 @@ test('a bind nested in a deep insert is authorized like a direct bind, and a ref
   assert.equal(allowed.status, 204);
   assert.equal(t.store.state.tables.gadget.length, 1);
   assert.equal(lowerId(t.store.state.tables.gadget[0].vaultref), adminVault.toLowerCase());
+});
+
+// @test-kind security: a deferred nested bind requires Append To on the row as actually created by the pipeline.
+test('a sibling lookup cannot bind to an earlier child assigned to a different user by a plug-in', async () => {
+  const t = await setup();
+  const gadget = t.store.state.mappings.gadget;
+  gadget.fields.parentid = lookup;
+  gadget.relationships.parent = { entity: 'gadget', from: 'parentid', to: 'gadgetid', many: false };
+  const id = randomUUID();
+  t.store.setPluginPipeline(({ entity, operation, stage, record, target }) => {
+    if (entity === 'gadget' && operation === 'create' && stage === 20 && record.gadgetid === id)
+      target.ownerid = { id: t.admin.systemuserid, logical_name: 'systemuser' };
+  });
+  const refused = await failure(
+    t.send('POST', `/api/data/${VERSION}/widgets`, {
+      body: {
+        name: 'Root',
+        widget_gadgets: [
+          { gadgetid: id, name: 'First' },
+          { name: 'Second', 'parent@odata.bind': `/gadgets(${id})` },
+        ],
+      },
+      user: t.basic,
+    }),
+  );
+  assert.equal(refused.status, 403);
+  assert.equal(refused.details.innerCode, '0x80048306');
+  assert.equal(t.store.state.tables.widget.length, 0);
+  assert.equal(t.store.state.tables.gadget.length, 0);
+});
+
+// @test-kind security: a pending back-reference needs Append To on the container after its PreOperation steps.
+test('a pending return bind rolls back both rows if a plug-in reassigns the container', async () => {
+  const t = await setup();
+  const gadget = t.store.state.mappings.gadget;
+  gadget.fields.parentid = lookup;
+  gadget.fields.relatedid = lookup;
+  gadget.relationships.parent = { entity: 'gadget', from: 'parentid', to: 'gadgetid', many: false };
+  gadget.relationships.related = { entity: 'gadget', from: 'relatedid', to: 'gadgetid', many: false };
+  const id = randomUUID();
+  const phases = [];
+  t.store.setPluginPipeline(({ entity, operation, stage, record, target }) => {
+    if (entity !== 'gadget' || operation !== 'create') return;
+    phases.push([record.name, stage]);
+    if (stage === 20 && record.gadgetid === id)
+      target.ownerid = { id: t.admin.systemuserid, logical_name: 'systemuser' };
+  });
+  const refused = await failure(
+    t.send('POST', `/api/data/${VERSION}/gadgets`, {
+      body: { gadgetid: id, name: 'Root', related: { name: 'Child', 'parent@odata.bind': `/gadgets(${id})` } },
+      user: t.basic,
+    }),
+  );
+  assert.equal(refused.status, 403);
+  assert.equal(refused.details.innerCode, '0x80048306');
+  assert.deepEqual(phases.slice(-2), [
+    ['Child', 40],
+    ['Root', 20],
+  ]);
+  assert.equal(t.store.state.tables.gadget.length, 0);
 });
 
 test("deep-inserted children carry their own table's audit and owner columns, with the caller on behalf", async () => {

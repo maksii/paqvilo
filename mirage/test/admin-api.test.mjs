@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 import { presetId, presetBody, syntheticPresetPack } from './fixtures/lazy-preset-pack.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
@@ -851,6 +852,118 @@ test('capture-shell without a persisted state directory answers 409 and live con
   const connect = await call('/__sim/api/live/connect', 'POST', {});
   assert.equal(connect.status, 400);
   assert.equal(connect.json.error.message, 'Use a loopback browser debugging endpoint.');
+});
+
+test('a rule batch journals one change, matches individual PATCHes and restores the group together', async (t) => {
+  const ids = [...'abcdefghij'];
+  const seed = () => ({
+    ...initial(),
+    plugins: [
+      ...initial().plugins,
+      ...ids.map((id) => ({ id, enabled: true, entity: 'item', operations: ['create'], set: { name: id } })),
+    ],
+  });
+  const { app, call } = await setup(t, { initial: seed(), persistence: { journalThresholdBytes: 0 } });
+  const single = await setup(t, { initial: seed() });
+  const route = '/_sim/api/plugins';
+  const list = async () => (await call(route)).json;
+  const original = await list();
+  const commits = async () => (await fs.readFile(app.store.file, 'utf8')).match(/^\{"op":"commit",/gm)?.length ?? 0;
+  const before = await commits();
+  const rules = Object.fromEntries(ids.map((id) => [id, false]));
+  const batch = await call(route, 'PATCH', { rules });
+  assert.equal(batch.status, 200, batch.text);
+  assert.equal(app.store.lastSave.mode, 'journal');
+  assert.equal(await commits(), before + 1);
+  for (const id of ids) assert.equal((await single.call(`${route}/${id}`, 'PATCH', { enabled: false })).status, 200);
+  const disabled = (await single.call(route)).json;
+  assert.deepEqual(await list(), disabled);
+  assert.deepEqual((await readStateFile(app.store.file)).plugins, disabled);
+  const undo = { undo: batch.json.batchId };
+  assert.equal((await call(route, 'PATCH', undo)).status, 200);
+  assert.equal((await call(route, 'PATCH', undo)).status, 409);
+  assert.equal(await commits(), before + 2);
+  assert.deepEqual(await list(), original);
+  assert.deepEqual((await readStateFile(app.store.file)).plugins, original);
+});
+
+test('a batch can restore omitted flags after restart and refuses to overwrite subsequent rule edits', async (t) => {
+  const seed = initial();
+  seed.plugins.push({ id: 'name-item', entity: 'item', enabled: false, set: { name: 'Changed' } });
+  const { app, call, dir } = await setup(t, { initial: seed, persistence: { journalThresholdBytes: 0 } });
+  const route = '/_sim/api/plugins';
+  const original = (await call(route)).json;
+  const patch = { rules: { 'require-lastname': false, 'name-item': true } };
+  const { batchId } = (await call(route, 'PATCH', patch)).json;
+  assert.deepEqual(
+    (await call(route)).json.map((rule) => rule.enabled),
+    [false, true],
+  );
+  await app.close();
+  const restarted = await createSimulator({ sourceDir: dir, stateFile: app.store.file, watch: false });
+  ownedFixture(t).add(() => restarted.close());
+  const request = adminJsonCaller(restarted);
+  assert.equal((await request(route, 'PATCH', { undo: batchId })).status, 200);
+  assert.deepEqual((await request(route)).json, original);
+  const next = await request(route, 'PATCH', patch);
+  assert.equal((await request(`${route}/require-lastname`, 'PATCH', { name: 'Renamed' })).status, 200);
+  const edited = (await request(route)).json;
+  assert.equal((await request(route, 'PATCH', { undo: next.json.batchId })).status, 409);
+  assert.deepEqual((await request(route)).json, edited);
+});
+
+test('a failed batch save preserves both the flags and the previous undo record', async (t) => {
+  const { app, call } = await setup(t, { persistence: { journalThresholdBytes: 0 } });
+  const route = '/_sim/api/plugins';
+  const original = (await call(route)).json;
+  const { batchId } = (await call(route, 'PATCH', { rules: { 'require-lastname': false } })).json;
+  const disabled = (await call(route)).json;
+  const before = await fs.readFile(app.store.file);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const append = t.mock.method(app.store.storage, 'appendChanges', async () => {
+    started.resolve();
+    await finish.promise;
+    throw new Error('Synthetic rule batch save failure');
+  });
+  const pending = call(route, 'PATCH', { rules: { 'require-lastname': true } });
+  try {
+    await Promise.race([started.promise, pending]);
+    assert.deepEqual((await call(route)).json, disabled, 'uncommitted flags must stay private');
+  } finally {
+    finish.resolve();
+  }
+  const failed = await pending;
+  assert.equal(failed.status, 500, failed.text);
+  append.mock.restore();
+  assert.deepEqual((await call(route)).json, disabled);
+  assert.deepEqual(await fs.readFile(app.store.file), before);
+  assert.equal((await call(route, 'PATCH', { undo: batchId })).status, 200);
+  assert.deepEqual((await call(route)).json, original);
+});
+
+// @test-kind security: a mixed or unauthorized batch must not change any rule or persist a partial result
+test('rule batches reject unknown ids, invalid flags and missing CSRF before any commit', async (t) => {
+  const { app, call } = await setup(t, { persistence: { journalThresholdBytes: 0 } });
+  const route = '/_sim/api/plugins';
+  const rules = { 'require-lastname': false };
+  const original = (await call(route)).json;
+  const before = await fs.readFile(app.store.file);
+  for (const [body, status, headers] of [
+    [{ rules }, 403, { 'x-sim-csrf': '' }],
+    [{ rules: { ...rules, missing: true } }, 404],
+    [{ rules: { 'require-lastname': 'false' } }, 400],
+    [{ rules: { ...rules, constructor: true } }, 400],
+    [{ rules: {} }, 400],
+    [{ rules: [true] }, 400],
+    [{ rules: null }, 400],
+    [{ rules, enabled: true }, 400],
+  ]) {
+    const result = await call(route, 'PATCH', body, headers);
+    assert.equal(result.status, status, result.text);
+    assert.deepEqual((await call(route)).json, original);
+    assert.deepEqual(await fs.readFile(app.store.file), before);
+  }
 });
 
 // A collection edit reads its body after taking its state snapshot. A record committed outside the admin queue in between

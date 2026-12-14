@@ -1072,7 +1072,7 @@ export function createMetadataService({
       managedLayer: m?.dataverseMetadata?.managedLayer === true,
       // A Solution export that omits ownership takes the standard table's.
       ownershipType: !s?.ownership && def ? def.ownershipType : ownershipTypeName(logical, s, m),
-      entitySet: s?.entitySetName ?? m?.entitySet ?? std?.entitySet ?? pluralizeEntitySetName(logical),
+      entitySet: s?.entitySetName ?? m?.entitySet ?? s?.entitySet ?? std?.entitySet ?? pluralizeEntitySetName(logical),
       idColumn: s?.primaryIdAttribute ?? m?.idColumn ?? std?.primaryIdAttribute ?? `${logical}id`,
       primaryName:
         s?.primaryNameAttribute ?? def?.primaryNameAttribute ?? m?.nameColumn ?? std?.primaryNameAttribute ?? null,

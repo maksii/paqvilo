@@ -656,6 +656,50 @@ named "CustomApi '<name>' implementation". A caught fault from a main operation 
   otherwise) and ends when its owning Node process ends, even abruptly (input pipe closed, kill-on-close job object).
 - Trusted original code can access the local machine: this process isolation is **not an untrusted-code sandbox**.
 
+#### Service callbacks during CLR execution
+
+Both synchronous and asynchronous steps occupy the simulator's Node thread while their CLR code runs. The portal,
+Dataverse Web API and token authority in that process cannot answer HTTP requests during this wait. Moving only the
+service to a separate process still leaves a deadlock if it calls back into Mirage before replying. A timeout can
+release a delayed request even after the original write rolled back.
+
+For a read or write needed before the step returns, use the plug-in's `IOrganizationService`. For work that can run
+separately, send a job to a loopback service running in another process or worker. Have it acknowledge the request
+immediately (for example, HTTP 202), then obtain its token, call `WhoAmI` and update the row in a separate Web API
+request. Check that the original row committed before updating it. Use a correlation ID to avoid duplicate work,
+or arrange delivery from a post-commit job. This works for a write to the same table too. The callback's result is
+available later, outside the original transaction.
+
+#### CLR plug-in HTTP
+
+The default `HttpClient` and `HttpWebRequest` transports in a CLR host allow HTTP(S) to `127.0.0.0/8`, `[::1]` and
+`localhost`. A direct request to another host raises `InvalidOperationException` before connecting. HTTP libraries may
+wrap the exception. `PLUGIN_CLR_OUTBOUND_DENIED` identifies the step, scheme, host and path without credentials,
+query or fragment. This local guard applies to uploaded and descriptor-based assemblies. Registered service endpoints
+and web hooks retain their [own delivery rules](#webhooks).
+
+Use `pluginOutbound` in the catalogue's `mirage` mapping or at the top of the project file to send a fixed URL to
+an independent loopback stand-in. Only `allow: loopback` is supported and it is the default.
+
+```yaml
+pluginOutbound:
+  allow: loopback
+  rewrites:
+    - from: https://identity.invalid/
+      to: http://127.0.0.1:8181/
+```
+
+The first matching external HTTP(S) prefix wins. Use a trailing slash for each path prefix and omit credentials, queries and
+fragments. The destination must be loopback. In this example a POST to `/tenant/oauth2/v2.0/token` keeps its path,
+query and form body. The stand-in receives request credentials, so use only local test credentials.
+
+Modern .NET applies the policy when the HTTP handler starts a request. Windows .NET Framework applies it through
+the default proxy decision. Windows bypasses this decision for addresses it identifies as loopback, including
+the host name `loopback`. For a mapped request on Framework the original `Uri` instance can reflect the new
+destination. Use a new URI for each request. These hooks cover the standard transports of trusted code.
+Custom proxies, replacement handlers, disabled proxy use on Framework and raw sockets can bypass them. Use OS-level
+network isolation when required.
+
 ### Bypass and business-logic ownership
 
 SDK requests may set `BypassCustomPluginExecution` (boolean), `BypassBusinessLogicExecution` (`CustomSync`,

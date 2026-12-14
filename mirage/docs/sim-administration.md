@@ -450,6 +450,18 @@ was applied`) when another write committed after that snapshot, and applies noth
 Outside `/_sim/api`: `/_sim/events` (server-sent `logs` and `trace` channels), `/__sim/sign-in`,
 `/__sim/session-token/<ticket>` and the other portal paths in the [allow-list](#portal-address-allow-list).
 
+### Switch declarative rules together
+
+Use `PATCH /_sim/api/plugins` with the usual `x-sim-csrf` header and a nonempty map of rule IDs to booleans.
+For example, `{"rules":{"a":false,"b":true}}` disables rule `a` and enables rule `b`. The response is
+`{"batchId":"<id>"}` (200). An invalid flag (400) or unknown ID (404) leaves every rule unchanged.
+The batch and its previous flags persist in one transaction, a single commit on [journaled stores](state-storage.md).
+
+To restore the latest batch, send `{"undo":"<id>"}` to the same PATCH route with the returned batch ID. This works
+after restart and restores omitted flags too. A successful undo returns `{"undone":"<id>"}` (200) and consumes
+the undo record. A later batch replaces the record. A stale ID or a changed or missing target rule returns 409
+without overwriting any changes. Use `GET /_sim/api/plugins` to read the rule list.
+
 ### Data presets
 
 In **Setup → Quick → Data**, choose the **startup** preset and when to load it. Save the settings, then restart

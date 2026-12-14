@@ -238,8 +238,10 @@ confirm it on your own site before you select it.
 
 Literal FetchXML `ne` (`neq`) also matches stored nulls for declared integer, Boolean and choice columns. Read-only
 portal Web API FetchXML probes returned the same permitted null row for each of these types and for memo text. A
-`null` filter matched the same row, and a `not-null` filter excluded it. Portal OData retains its own null comparison
-behavior.
+`null` filter matched the same row, and a `not-null` filter excluded it. Direct Dataverse FetchXML queries also
+returned nulls for decimal, floating-point and money columns. Mirage applies this numeric rule to its generic
+`number` field type. A sparse mapping can identify a primary name or a many-to-one lookup without a separate
+field declaration. Portal OData retains its own null comparison behavior.
 
 #### Native-classic profile
 

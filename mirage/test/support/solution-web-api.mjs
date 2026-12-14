@@ -75,7 +75,8 @@ export const relationshipsXml = (relationships) =>
 
 /**
  * Starts a simulator over files (Solution-relative path -> text) with clock (epoch ms, fixed) and returns
- * { call(route, init), close() }; call answers { status, body } of /api/data/v9.2/<route> as the application user.
+ * { call, request, close, base }. call(route, init) returns { status, body } for JSON. request(route, init)
+ * returns the raw Response from /api/data/v9.2/<route> as the same application user.
  */
 export async function solutionWebApi(files, { clock } = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-solution-web-api-'));
@@ -123,12 +124,13 @@ export async function solutionWebApi(files, { clock } = {}) {
     ).json();
     const token = await tokenFor(info, APP_ID, SECRET_VARIABLE);
     const base = `${info.origin}/api/data/v9.2/`;
+    const request = (route, init = {}) =>
+      fetch(base + route, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
     const call = async (route, { body, headers, ...init } = {}) => {
-      const response = await fetch(base + route, {
+      const response = await request(route, {
         ...init,
         headers: {
           accept: 'application/json',
-          authorization: `Bearer ${token}`,
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
           ...headers,
         },
@@ -137,7 +139,7 @@ export async function solutionWebApi(files, { clock } = {}) {
       const text = await response.text();
       return { status: response.status, body: text ? JSON.parse(text) : null };
     };
-    return { call, close, base };
+    return { call, request, close, base };
   } catch (error) {
     await close();
     throw error;

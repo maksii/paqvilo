@@ -728,12 +728,25 @@
     get config() {
       return this.layout?.Configuration ?? {};
     }
+    lookupCreateFormId() {
+      if (this.config.InsertActionLink?.Enabled !== true) return null;
+      const lookup = this.element.closest('.entity-lookup');
+      return lookup?.getAttribute('data-lookup-reference_entityformid')?.trim(); // NOSONAR: actual attributes exclude inherited dataset values
+    }
     child(selector) {
       return [...this.element.children].find((node) => node.matches(selector));
     }
 
     render(load) {
       const layout = this.layout;
+      if (this.isLookup) {
+        const create = this.element.closest('.modal-lookup, section.modal')?.querySelector('.modal-footer .new-value');
+        if (create) {
+          create.hidden = !this.lookupCreateFormId();
+          // Bootstrap 3's .btn display rule can override [hidden].
+          create.style.display = create.hidden ? 'none' : '';
+        }
+      }
       if (!layout) {
         this.showMessage('.view-error');
         return;
@@ -771,10 +784,6 @@
       if (select) toolbar.append(select);
       // A Bootstrap 5 page grid shows the list's create page (InsertActionLink) as its own toolbar button.
       const insert = config.InsertActionLink;
-      if (this.isLookup && insert) {
-        const create = this.element.closest('.modal-lookup')?.querySelector('.modal-footer .new-value');
-        if (create) create.hidden = insert.Enabled !== true;
-      }
       if (this.bs5 && !this.dialog && this.enableActions && insert?.Enabled && insert.URL?.PathWithQueryString) {
         const link = document.createElement('a');
         link.href = this.withReference(insert.URL.PathWithQueryString);
@@ -2185,10 +2194,11 @@
       on(createModal, 'hidden.bs.modal', detachCreateListener);
       createButton.addEventListener('click', (event) => {
         event.preventDefault();
-        if (grid.config.InsertActionLink?.Enabled === false) return;
+        const entityformid = grid.lookupCreateFormId();
+        if (!entityformid) return;
         const source = grid.formModalSource(createModal, {
           lookup: 'true',
-          entityformid: container.getAttribute('data-lookup-reference_entityformid') ?? null, // NOSONAR: actual attributes exclude inherited dataset values
+          entityformid,
           languagecode: container.getAttribute('data-languagecode') || 1033, // NOSONAR: actual attributes exclude inherited dataset values
         });
         if (!source) return;

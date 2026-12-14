@@ -35,7 +35,7 @@ async function startSite(t, { state, observed, source, extra, solution }) {
   const files = monitorPortal({
     name: 'Sample portal',
     source,
-    fields: 'x_itemid,x_name,x_ownerid,x_count,x_othercount,x_flag,x_grade,x_notes',
+    fields: 'x_itemid,x_name,x_ownerid,x_count,x_othercount,x_flag,x_grade,x_notes,x_rate,x_cost,x_weight,x_total',
     extra,
   });
   files['Main.pagetemplate.yml'] += '\nadx_usewebsiteheaderandfooter: false';
@@ -229,6 +229,8 @@ const comparison = (attribute, operator, value) =>
   `<filter><condition attribute="${attribute}" operator="${operator}"${value === undefined ? '' : ` value="${value}"`}/></filter>`;
 const explicitNullKey = comparison('x_itemid', 'eq', nullTextId);
 const comparedValues = { x_count: 1, x_flag: 1, x_grade: 1, x_notes: 'Sample' };
+const numericTypes = { x_rate: 'decimal', x_cost: 'money', x_weight: 'float', x_total: 'number' };
+const numericValues = (value) => Object.fromEntries(Object.keys(numericTypes).map((column) => [column, value]));
 const literalComparisons = ['ne', 'neq', 'eq'];
 const nullChecks = ['null', 'not-null'];
 const draftQueries = {
@@ -238,7 +240,7 @@ const draftQueries = {
   keyed: draftQuery(explicitNullKey),
   keyedText: draftQuery(explicitNullKey + comparison('x_name', 'ne', marker)),
   ...Object.fromEntries(
-    Object.entries(comparedValues).flatMap(([column, value]) => [
+    Object.entries({ ...comparedValues, ...numericValues(1) }).flatMap(([column, value]) => [
       ...literalComparisons.map((operator) => [column + operator, draftQuery(comparison(column, operator, value))]),
       ...nullChecks.map((operator) => [column + operator, draftQuery(comparison(column, operator))]),
     ]),
@@ -261,6 +263,7 @@ async function draftSite(t, observed, secured = false) {
         x_flag: null,
         x_grade: null,
         x_notes: null,
+        ...numericValues(null),
       },
       {
         x_itemid: distinctId,
@@ -271,6 +274,7 @@ async function draftSite(t, observed, secured = false) {
         x_flag: false,
         x_grade: 2,
         x_notes: 'Different notes',
+        ...numericValues(2),
       },
       {
         x_itemid: markerId,
@@ -281,6 +285,7 @@ async function draftSite(t, observed, secured = false) {
         x_flag: true,
         x_grade: 1,
         x_notes: 'Sample',
+        ...numericValues(1),
       },
       { x_itemid: emptyId, x_name: '', x_ownerid: ownContact },
       { x_itemid: missingId, x_ownerid: ownContact },
@@ -301,6 +306,7 @@ async function draftSite(t, observed, secured = false) {
       ],
     },
     x_notes: { dataverseType: 'ntext' },
+    ...Object.fromEntries(Object.entries(numericTypes).map(([column, dataverseType]) => [column, { dataverseType }])),
   };
   if (secured) {
     state.mappings.x_item.nameColumn = 'x_title';
@@ -377,9 +383,7 @@ test('FetchXML text inequality includes an admitted null, stored or never set, a
   assert.deepEqual(sql.resultSets[0].rows, [['A different title']]);
 });
 
-// @test-kind observation: a read-only native Power Pages Web API FetchXML probe returned the same permitted null row for literal ne and null on integer, two-option, choice and memo columns. The exact same record query with not-null returned zero rows for each type.
-test('literal FetchXML inequality includes admitted nulls on integer, Boolean, choice and memo columns', async (t) => {
-  const site = await draftSite(t, nativeClassic);
+async function expectComparisons(site, columns) {
   const matches = [nullTextId, distinctId, emptyId, missingId];
   const expected = {
     ne: matches,
@@ -388,11 +392,53 @@ test('literal FetchXML inequality includes admitted nulls on integer, Boolean, c
     null: [nullTextId, emptyId, missingId],
     'not-null': [distinctId, markerId],
   };
-  for (const column of Object.keys(comparedValues)) {
+  for (const column of columns) {
     for (const [operator, ids] of Object.entries(expected)) await expectDraftIds(site, column + operator, ids);
   }
+}
+
+// @test-kind observation: a read-only native Power Pages Web API FetchXML probe returned the same permitted null row for literal ne and null on integer, two-option, choice and memo columns. The exact same record query with not-null returned zero rows for each type.
+test('literal FetchXML inequality includes admitted nulls on integer, Boolean, choice and memo columns', async (t) => {
+  const site = await draftSite(t, nativeClassic);
+  await expectComparisons(site, Object.keys(comparedValues));
   await expectDraftIds(site, 'columnComparison', [distinctId]);
   await expectDraftIds(site, 'notIn', [distinctId]);
+});
+
+test('a primary name in a sparse mapping supports a literal FetchXML cache buster', async (t) => {
+  const state = monitorState({
+    rows: [
+      { x_itemid: nullTextId, x_name: null },
+      { x_itemid: distinctId, x_name: 'Alpha' },
+      { x_itemid: markerId, x_name: marker },
+      { x_itemid: missingId },
+    ],
+  });
+  state.permissions = [
+    { id: 'read-items', entity: 'x_item', scope: 'global', operations: ['read'], roles: ['Reader'] },
+  ];
+  const site = await startSite(t, { state, source: readPage(draftQueries, 'x_itemid') });
+  await expectDraftIds(site, 'text', [nullTextId, distinctId, missingId]);
+});
+
+// @test-kind observation+contract: direct Dataverse Web API FetchXML reads on 2026-12-14 returned the null and different rows for decimal, double and money ne. Mirage applies the same rule to generic number fields and preserves separate OData filtering.
+test('numeric FetchXML inequalities include permitted nulls while OData filters exclude them', async (t) => {
+  const columns = Object.keys(numericTypes);
+  const site = await draftSite(t, nativeClassic);
+  await expectComparisons(site, columns);
+  const scalar = await draftSite(t, { ...nativeClassic, odataPermissionQueryPipeline: 'native-classic' });
+  for (const column of columns) {
+    const params = new URLSearchParams({ $select: 'x_itemid', $filter: `${column} ne 1` });
+    for (const pipeline of [site, scalar]) {
+      const response = await pipeline.request(`/_api/x_items?${params}`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(
+        (await response.json()).value.map((row) => row.x_itemid),
+        [distinctId],
+        column,
+      );
+    }
+  }
 });
 
 test('a computed text null does not count as an explicit stored value for portal FetchXML', async (t) => {

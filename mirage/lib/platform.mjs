@@ -6361,7 +6361,7 @@ function lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren, r
 }
 
 function lookupModalFooter(hasInsertView, activeInsertView, bs) {
-  const visibility = activeInsertView ? '' : ' hidden';
+  const visibility = activeInsertView ? '' : ' hidden style="display:none"';
   const create = hasInsertView
     ? `<button type="button" class="btn btn-default ${bs.left} new-value" title="New"${visibility}>New</button>`
     : '';
