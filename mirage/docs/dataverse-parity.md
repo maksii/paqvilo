@@ -685,8 +685,10 @@ throwing:
   columns the live site would expose. Return only listed columns from the provider (honour the ColumnSet) or list them.
 - Read cache: the hosted site answered repeated identical successful reads, provider-backed ones included, from a cache
   without calling the provider, for at least 3 min 15 s and under 6 min 55 s; errors were not cached and a read with a
-  changed `$filter` was read afresh. The evidence does not establish what keys the cache (visitor, roles, session, the
-  exact URL, headers), whether a Dataverse write or a permission change clears it, or whether it is per server.
+  changed `$filter` was read afresh. In a separate portal recording, the same query still returned a row 266 seconds
+  after a direct Dataverse delete. Changing the order of the selected fields returned 404. The original query first
+  returned 404 at 305 seconds. The cache key, lifetime and invalidation rules can vary. Check the stored row directly
+  in Dataverse when verifying a change.
   Mirage does not cache by default. `observed.webApiReadCache: { seconds }` (195 to 414, with `evidence`) enables a cache
   keyed conservatively by the visitor (identity, roles and web role ids), the exact request (path, query, `Prefer`,
   `Accept` and the code component header `pcf-entity-logical-name`) and the local data revision: it keeps only 200 JSON
@@ -729,10 +731,11 @@ Set API response headers through `observed.headers.webApi`. When a site uses dif
 keep their existing headers. Permission checks, origin confinement and rejected-write atomicity are unchanged.
 Deployment-specific plug-in behaviour belongs in explicitly registered external data packs and handlers.
 
-A CDS failure carries the native platform code as `error.cdscode`, also when inner errors are disabled (for example 400
-`0x80060888` for a `$filter` literal of the wrong type). `observed.webApiCdsErrorCode: "innererror"` keeps the code in the
-optional inner error only. This site observation requires evidence; the default does not enable error details or alter
-non-CDS permission/query errors.
+When the platform provides a code, Mirage normally includes it in `error.cdscode` even with inner errors disabled.
+A `$filter` literal of the wrong type, for example, returns 400 with `0x80060888`. Handle missing details as well.
+Recorded 404 responses for missing rows and repeated deletes included `9004010D` without either `cdscode` or
+`innererror`. The setting `observed.webApiCdsErrorCode: "innererror"` puts the code only in the optional inner error.
+It requires site evidence and does not enable error details or change non-CDS errors.
 
 An observed `webApiGlobalMetadataVersion` preserves the frozen organization's opaque numeric version string in API
 responses. Without that evidence, Mirage derives a synthetic version from local mappings. Recapture this observation
