@@ -27,6 +27,7 @@ import { expiredVersionStamp } from './dataverse-changes.mjs';
 import { DataError } from './data-error.mjs';
 import {
   inverseShadowsColumn,
+  mappedColumns,
   isCustomizableTable,
   mappedInverseName,
   OWNER_COLUMNS,
@@ -951,6 +952,47 @@ function secondNavigation(r, left, navs, manyToMany, tables) {
   return declared ? null : name;
 }
 
+// A mapped self lookup may name a singular target instead of a Targets array.
+// Only a matching, explicit relationship supplies a route. A field alone cannot name one.
+function addMappedSelfLookup(navs, source, lookup, rel) {
+  const { src } = source;
+  const field = src.fields[lookup.LogicalName];
+  const name = rel.referencingNav;
+  if (
+    src.s ||
+    src.def ||
+    src.isVirtual ||
+    !name ||
+    field?.target !== src.logical ||
+    field.targets ||
+    field.lookupTargets
+  )
+    return;
+  const mapping = own(src.m?.relationships, name);
+  if (
+    mapping?.many !== false ||
+    mapping.entity !== src.logical ||
+    mapping.from !== lookup.LogicalName ||
+    mapping.to !== src.idColumn ||
+    mapping.intersect
+  )
+    return;
+  if (
+    lookup.IsValidODataAttribute === false ||
+    !/^[A-Za-z_]\w*$/.test(name) ||
+    name === (rel.referencedNav ?? rel.schemaName)
+  )
+    return;
+  if (name !== lookup.LogicalName && inverseShadowsColumn(src, name)) return;
+  navs.get(src.logical).push({
+    name,
+    target: src.logical,
+    type: `mscrm.${src.logical}`,
+    lookup: lookup.LogicalName,
+    partner: rel.referencedNav,
+  });
+}
+
 // Some standard relationships use a scalar GUID, including an inherited activity column.
 // The catalog supplies the navigation actually routed by standardNavigation.
 function addScalarNavigation(navs, tables, rel) {
@@ -989,6 +1031,8 @@ function addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, s
   for (const r of oneToMany) {
     const lookup = lookupOf(r.referencingEntity, r.referencingAttribute);
     if (!lookup && !intersections.has(r.referencingEntity)) addScalarNavigation(navs, tables, r);
+    if (lookup?.AttributeType === 'Lookup' && !lookup.Targets?.length && r.referencingEntity === r.referencedEntity)
+      addMappedSelfLookup(navs, tables.get(r.referencingEntity), lookup, r);
     navs.get(r.referencedEntity).push({
       name: r.referencedNav ?? r.schemaName,
       target: r.referencingEntity,
@@ -1206,10 +1250,7 @@ export function createMetadataService({
 
   // The columns of a table: s is its Solution schema table, m its mapping.
   function columnsOf(root, logical, s, m) {
-    const thin = { ...m?.fields, ...m?.fieldMetadata };
-    for (const name of Object.keys(m?.fieldMetadata ?? {}))
-      if (m?.fields?.[name] && typeof m.fields[name] === 'object')
-        thin[name] = { ...m.fieldMetadata[name], ...m.fields[name] };
+    const thin = mappedColumns(m);
     // API-created columns (customColumns, reapplied onto the mapping) stay above the standard columns.
     const custom = Object.fromEntries(
       Object.entries(thin).filter(

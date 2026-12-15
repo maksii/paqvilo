@@ -524,6 +524,56 @@ function defaultColumn(mapping, key) {
   );
 }
 
+export const attributeKind = (field) => String(field?.columnMetadata?.type ?? field?.dataverseType ?? '').toLowerCase();
+export const disabledFile = (field) =>
+  field.validForRead === false && field.validForCreate === false && field.validForUpdate === false;
+
+export function supportsImplicitCompanions(mapping) {
+  const source = mapping.m ?? mapping;
+  const type =
+    mapping.s?.tableType ?? source.tableType ?? source.dataverseMetadata?.TableType ?? mapping.def?.tableType;
+  return (
+    !(mapping.isVirtual ?? type === 'Virtual') && type !== 'Elastic' && !mapping.s?.isIntersect && !source.intersect
+  );
+}
+
+function mappedField(mapping, name) {
+  const field = mapping?.fields?.[name];
+  if (!Object.hasOwn(mapping?.fieldMetadata ?? {}, name)) return field;
+  const metadata = mapping.fieldMetadata[name];
+  return field && typeof field === 'object' ? { ...metadata, ...field } : metadata;
+}
+
+export function mappedColumns(mapping) {
+  const columns = { ...mapping?.fields, ...mapping?.fieldMetadata };
+  for (const name of Object.keys(mapping?.fieldMetadata ?? {})) columns[name] = mappedField(mapping, name);
+  return columns;
+}
+
+// Only an inferred self-inverse can collide here. Check its candidate source column instead of materializing
+// every metadata companion during navigation resolution.
+function inverseShadowsCompanion(mapping, name) {
+  const suffix = /^(.+)(_base|_timestamp|_url|_name|_date|_state|id)$/.exec(name);
+  const currency = name === 'exchangerate' || name === '_transactioncurrencyid_value';
+  if (!suffix && !currency) return false;
+  const source = mapping.m ?? mapping;
+  if (source.metadataAttributes === 'declared') return false;
+  const column = suffix?.[1];
+  const field = column && mappedField(mapping, column);
+  // Rollup companions precede the exclusions for generated file, image and money columns.
+  if (suffix?.[2] === '_date' || suffix?.[2] === '_state') {
+    const facts = field?.columnMetadata;
+    const type = facts?.sourceType ?? field?.sourceType ?? facts?.SourceType ?? field?.SourceType;
+    return Number(type?.Value ?? type) === 2;
+  }
+  if (!supportsImplicitCompanions(mapping)) return false;
+  if (currency) return Object.values(mappedColumns(mapping)).some((entry) => attributeKind(entry) === 'money');
+  const kind = attributeKind(field);
+  if (suffix[2] === '_base') return kind === 'money' && !column.endsWith('_base');
+  if (suffix[2] === '_name') return kind === 'file' && !disabledFile(field);
+  return kind === 'image';
+}
+
 export function inverseShadowsColumn(mapping, name) {
   const field = /^_(.+)_value$/.exec(name)?.[1];
   const declared = (key) =>
@@ -531,7 +581,7 @@ export function inverseShadowsColumn(mapping, name) {
     Object.hasOwn(mapping.fields ?? {}, key) ||
     Object.hasOwn(mapping.fieldMetadata ?? {}, key) ||
     defaultColumn(mapping, key);
-  return declared(name) || (field !== undefined && declared(field));
+  return declared(name) || (field !== undefined && declared(field)) || inverseShadowsCompanion(mapping, name);
 }
 
 export function webApiRelationships(logical, relationships, mapping = {}) {

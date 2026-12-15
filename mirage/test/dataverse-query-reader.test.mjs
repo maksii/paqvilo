@@ -668,3 +668,30 @@ test('HTTP $apply prevents two different linked paths from silently overwriting 
     error: { code: '0x80041130', message: 'sample_name is not a unique alias' },
   });
 });
+
+// @test-kind contract: HTTP metadata for a one-sided mapping must name the single navigation resolved by reads.
+test('HTTP metadata declares the navigable side of a mapped self lookup', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const other = ID.slice(0, -1) + '2';
+  const rows = store.tableRows('sample');
+  rows[0].parentid = { id: other, logical_name: 'sample' };
+  rows.push({ sampleid: other, name: 'Parent' });
+  const read = async (path) => {
+    const response = await fetch(server.origin + '/api/data/v9.2/' + path, {
+      headers: { authorization: 'Bearer ' + token },
+    });
+    assert.equal(response.status, 200, path);
+    return response;
+  };
+  const xml = await (await read('$metadata')).text();
+  assert.ok(xml.includes('<NavigationProperty Name="parent" Type="mscrm.sample" Nullable="false">'));
+  assert.ok(xml.includes('<ReferentialConstraint Property="_parentid_value" ReferencedProperty="sampleid" />'));
+  assert.ok(xml.includes('<NavigationPropertyBinding Path="parent" Target="samples" />'));
+  assert.ok(xml.includes('<NavigationProperty Name="sample_parent" Type="Collection(mscrm.sample)"'));
+  assert.ok(xml.includes('<NavigationPropertyBinding Path="sample_parent" Target="samples" />'));
+  const key = 'samples(' + ID + ')';
+  const row = await (await read(key + '?$select=_parentid_value&$expand=parent($select=name)')).json();
+  assert.equal(row._parentid_value, other);
+  assert.equal(row.parent.name, 'Parent');
+  assert.equal((await (await read(key + '/parent?$select=name')).json()).name, 'Parent');
+});

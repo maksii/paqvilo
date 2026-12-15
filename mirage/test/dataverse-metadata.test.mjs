@@ -2123,6 +2123,13 @@ test('generated custom columns retain their own mutable definitions per table', 
 
 // @test-kind contract: The inverse route uses the same implicit system and owner columns as the CSDL declaration.
 test('a self inverse yields only to system columns the table actually declares', () => {
+  const fields = {
+    amount: { dataverseType: 'money' },
+    photo: { dataverseType: 'image' },
+    contract: { dataverseType: 'file' },
+    disabled: { dataverseType: 'file', validForRead: false, validForCreate: false, validForUpdate: false },
+    total: { dataverseType: 'int', columnMetadata: { sourceType: 2 } },
+  };
   for (const [partner, options, hasProperty] of [
     ['createdon', {}, true],
     ['_createdby_value', {}, true],
@@ -2134,6 +2141,33 @@ test('a self inverse yields only to system columns the table actually declares',
     ['_createdby_value', { metadataAttributes: 'declared' }, false],
     ['timezoneruleversionnumber', {}, true],
     ['_createdonbehalfby_value', { tableType: 'Elastic' }, false],
+    ['amount_base', { fields }, true],
+    ['_transactioncurrencyid_value', { fields }, true],
+    ['exchangerate', { fields }, true],
+    ['photoid', { fields }, true],
+    ['photo_url', { fields }, true],
+    ['photo_timestamp', { fields }, true],
+    ['contract_name', { fields }, true],
+    ['total_date', { fields }, true],
+    ['total_state', { fields, tableType: 'Elastic' }, true],
+    ['disabled_name', { fields }, false],
+    ['contract_name', { fields, metadataAttributes: 'declared' }, false],
+    ['photo_url', { fields, isVirtual: true }, false],
+    ['amount_base', { fields, tableType: 'Elastic' }, false],
+    ['_transactioncurrencyid_value', { fields, intersect: true }, false],
+    ['exchangerate', { fields: {} }, false],
+    ...['exchangerate', '_transactioncurrencyid_value', 'amount_base'].flatMap((key) => [
+      [
+        key,
+        {
+          fields: { amount: { dataverseType: 'money' } },
+          fieldMetadata: { amount: { columnMetadata: { type: 'decimal' } } },
+        },
+        false,
+      ],
+      [key, { fields: { amount: { precision: 2 } }, fieldMetadata: { amount: { dataverseType: 'money' } } }, true],
+    ]),
+    ['amount_base', { fields: { amount: { dataverseType: 'int' } } }, false],
   ]) {
     const peers = {
       entity: 'x_widget',

@@ -1,8 +1,14 @@
 // Platform metadata companions inferred from declared column kinds. These are metadata-only facts:
 // this helper does not introduce row values, persistence or permission bypasses.
-import { customColumns, readOnlyColumn as readOnly, standardFields } from './dataverse-standard.mjs';
+import {
+  attributeKind as kind,
+  customColumns,
+  disabledFile,
+  readOnlyColumn as readOnly,
+  standardFields,
+  supportsImplicitCompanions,
+} from './dataverse-standard.mjs';
 
-const kind = (field) => String(field?.columnMetadata?.type ?? field?.dataverseType ?? '').toLowerCase();
 const shadow = (dataverseType, parent, extra = {}) =>
   readOnly(dataverseType, {
     dataverseMetadata: { AttributeOf: parent, IsLogical: true, IsValidODataAttribute: false },
@@ -36,7 +42,7 @@ function addSimpleAttributes(generated, name, field, type) {
   }
   if (type === 'file') {
     // A disabled file has no OData file or generated filename property.
-    if (field.validForRead === false && field.validForCreate === false && field.validForUpdate === false) return;
+    if (disabledFile(field)) return;
     generated[name] = readOnly('file', {
       dataverseMetadata: { IsLogical: false, AttributeOf: null, IsValidODataAttribute: true },
     });
@@ -114,16 +120,7 @@ export function implicitAttributes(
       Object.keys(targetFields(target) ?? {}).some((column) => /^yomi(?:name|fullname)$/.test(column)),
   } = {},
 ) {
-  const tableType =
-    source.s?.tableType ?? source.m?.tableType ?? source.m?.dataverseMetadata?.TableType ?? source.def?.tableType;
-  if (
-    source.isVirtual ||
-    (source.isVirtual == null && tableType === 'Virtual') ||
-    tableType === 'Elastic' ||
-    source.s?.isIntersect ||
-    source.m?.intersect
-  )
-    return declared;
+  if (!supportsImplicitCompanions(source)) return declared;
   const generated = {};
   if (regularCustom(source)) Object.assign(generated, customColumns());
   const columns = { ...generated, ...declared };
