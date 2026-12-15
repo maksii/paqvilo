@@ -48,7 +48,7 @@ export function dataverseJson(body, contentType) {
   // The JSON writer escapes every non-ASCII UTF-16 code unit, including both halves of a surrogate pair.
   return stringifyExactJson(orderAnnotations(body, contentType?.includes('odata.metadata=none'))).replace(
     /[\u0080-\uffff]/g,
-    (unit) => String.raw`\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    (unit) => String.raw`\u${unit.codePointAt(0).toString(16).padStart(4, '0')}`,
   );
 }
 

@@ -437,7 +437,7 @@ const mimeLines = (contentId) => [
 
 // Keep text-only batch responses as strings. Binary parts must survive every level of MIME framing.
 function joinParts(...chunks) {
-  if (!chunks.some(Buffer.isBuffer)) return chunks.join('');
+  if (!chunks.some((chunk) => Buffer.isBuffer(chunk))) return chunks.join('');
   return Buffer.concat(chunks.map((chunk) => (Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))));
 }
 

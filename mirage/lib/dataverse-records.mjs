@@ -681,6 +681,109 @@ function addFetchPagingAnnotations(c, body, fetched, info) {
   if (fetched.more_records && c.include?.(MORE_RECORDS)) body[`@${MORE_RECORDS}`] = true;
 }
 
+// Only the projected child lookup and its projected target are available here.
+// A hidden lookup or masked name must not be recovered from the store.
+function shapeParallelLookup(mapping, row, { children, inverse, field }) {
+  const name = mapping.nameColumn;
+  const labelSelected = parseSelect(inverse.select)?.includes(name);
+  for (const child of row[children] ?? []) {
+    const lookup = child[inverse.navigation];
+    if (!lookup) continue;
+    if (child[field] == null || lookup[mapping.idColumn] !== child[field]) {
+      child[inverse.navigation] = null;
+    } else if (labelSelected && typeof lookup[name] === 'string') {
+      lookup.__DisplayName__ = lookup[name];
+      lookup[name] = null;
+      lookup.IsReferencedQueryCall = true;
+    }
+  }
+}
+
+function assertFetchProjection(c, info) {
+  if (
+    c.dataverseHttpReader &&
+    !c.portal &&
+    info.aggregate &&
+    info.columns.length &&
+    info.columns.every((column) => column.alias != null && column.groupby && !column.aggregate)
+  ) {
+    throw invalid(
+      "The provided query options are not valid: System.ArgumentException: 'select' and 'expand' cannot be both null or empty.",
+      '0x80060888',
+    );
+  }
+}
+
+function addFetchLinkAnnotations(c, body, info) {
+  if (!c.include) return;
+  for (const { alias, to } of info.rootLinks ?? []) {
+    const term = alias + '.OData.Community.Display.V1.CurrentEntityField';
+    if (to && c.include(term)) body['@' + term] = to;
+  }
+}
+
+function fetchXmlColumns(mapping, info) {
+  const columns = (info.columns ?? [])
+    .filter((col) => col.alias == null && !col.aliased && !col.aggregate)
+    .map((col) => col.attribute);
+  if (!info.aggregate && !info.distinct && !columns.includes(mapping.idColumn)) columns.push(mapping.idColumn);
+  return columns;
+}
+
+// Some seeded tables have a CSDL entity set but no public direct retrieve handler.
+// Solution mappings, navigation reads and local SDK queries keep their own dispatch.
+function assertStandardRead(c, method) {
+  if (!c.dataverseHttpReader || c.portal || !c.mapping.standardTable || c.beforeMainRead) return;
+  const table = c.mapping.logicalName;
+  if (table === 'calendarrule' || table === 'postregarding')
+    throw invalid(
+      `The '${method}' method does not support entities of type '${table}'. MessageProcessorCache returned MessageProcessor.Empty. `,
+      '0x80040800',
+    );
+  if (table === 'sourcecontrolcomponentpayload')
+    throw invalid(
+      'initiatingPluginExecutionContext.InitiatingPluginInfoProvider is null. Restricted API is not called by Microsoft publisher plugin.',
+      '0x80040216',
+    );
+}
+
+function assertCountFilter(url) {
+  // /$count is an Edm.Int32, so a $filter that names a property of the collection is refused (0x80060888).
+  const countFilter = url.searchParams.get('$filter');
+  if (countFilter != null) {
+    for (const [head] of expressionPaths(
+      parseODataExpression(countFilter, { dialect: 'dataverse', rejectNotOnQueryFunctions: true }),
+    )) {
+      if (head && !head.startsWith('@'))
+        throw invalid(`Could not find a property named '${head}' on type 'Edm.Int32'.`, '0x80060888');
+    }
+  }
+}
+
+function bindReference(c, existing, value) {
+  if ((existing || c.method === 'PATCH') && value === '')
+    throw invalid(
+      'The supplied reference link --  -- is invalid. Expecting a reference link of the form /entityset(key).',
+      '0x80060888',
+    );
+  return refOf(value);
+}
+
+function isStateNumber(value) {
+  return Number.isInteger(value) || (typeof value === 'string' && /^[+-]?\d+$/.test(value.trim()));
+}
+
+function requestPartition(ctx) {
+  const alternate = ctx.route.key == null ? null : parseKey(ctx.route.key)?.alternate;
+  const raw = ctx.url.searchParams.get('partitionId');
+  const parameter = raw?.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1).replaceAll("''", "'") : raw;
+  return (
+    alternate?.partitionid ??
+    (ctx.method === 'GET' || ctx.method === 'DELETE' ? parameter : ctx.body?.partitionid) ??
+    null
+  );
+}
+
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
 // and an undefined flag keeps tracking allowed.
 // fieldSecurity is a getter for api.fieldSecurity (dataverse-fls): the extension installs after the handlers exist. Absent or
@@ -1632,24 +1735,6 @@ export function createRecordHandlers({
     if (inverse) return { children: item.navigation, inverse, field: '_' + rel.to + '_value' };
   }
 
-  // Only the projected child lookup and its projected target are available here.
-  // A hidden lookup or masked name must not be recovered from the store.
-  function shapeParallelLookup(mapping, row, { children, inverse, field }) {
-    const name = mapping.nameColumn;
-    const labelSelected = parseSelect(inverse.select)?.includes(name);
-    for (const child of row[children] ?? []) {
-      const lookup = child[inverse.navigation];
-      if (!lookup) continue;
-      if (child[field] == null || lookup[mapping.idColumn] !== child[field]) {
-        child[inverse.navigation] = null;
-      } else if (labelSelected && typeof lookup[name] === 'string') {
-        lookup.__DisplayName__ = lookup[name];
-        lookup[name] = null;
-        lookup.IsReferencedQueryCall = true;
-      }
-    }
-  }
-
   // A keyed nested $expand with a full $top page carries a parent-scoped continuation
   // only when another matching child is visible to the caller.
   function nestedExpansionToken(c, mapping, row, item, rel, value) {
@@ -2454,34 +2539,6 @@ export function createRecordHandlers({
       body[`@${RECORD_LIMIT}`] = counted && Boolean(fetched.total_record_count_limit_exceeded);
     addMetadataVersion(c, body);
   }
-  function assertFetchProjection(c, info) {
-    if (
-      c.dataverseHttpReader &&
-      !c.portal &&
-      info.aggregate &&
-      info.columns.length &&
-      info.columns.every((column) => column.alias != null && column.groupby && !column.aggregate)
-    ) {
-      throw invalid(
-        "The provided query options are not valid: System.ArgumentException: 'select' and 'expand' cannot be both null or empty.",
-        '0x80060888',
-      );
-    }
-  }
-  function addFetchLinkAnnotations(c, body, info) {
-    if (!c.include) return;
-    for (const { alias, to } of info.rootLinks ?? []) {
-      const term = alias + '.OData.Community.Display.V1.CurrentEntityField';
-      if (to && c.include(term)) body['@' + term] = to;
-    }
-  }
-  function fetchXmlColumns(mapping, info) {
-    const columns = (info.columns ?? [])
-      .filter((col) => col.alias == null && !col.aliased && !col.aggregate)
-      .map((col) => col.attribute);
-    if (!info.aggregate && !info.distinct && !columns.includes(mapping.idColumn)) columns.push(mapping.idColumn);
-    return columns;
-  }
   function fetchXmlProjectedPage(c, mapping, xml, { order = 'sorted' } = {}) {
     validateFetchXmlRequest(c, mapping, xml);
     const fetched = store.fetchXml(xml, c.identity, {
@@ -2566,23 +2623,6 @@ export function createRecordHandlers({
     assertTrackable(c);
   }
 
-  // Some seeded tables have a CSDL entity set but no public direct retrieve handler.
-  // Solution mappings, navigation reads and local SDK queries keep their own dispatch.
-  function assertStandardRead(c, method) {
-    if (!c.dataverseHttpReader || c.portal || !c.mapping.standardTable || c.beforeMainRead) return;
-    const table = c.mapping.logicalName;
-    if (table === 'calendarrule' || table === 'postregarding')
-      throw invalid(
-        `The '${method}' method does not support entities of type '${table}'. MessageProcessorCache returned MessageProcessor.Empty. `,
-        '0x80040800',
-      );
-    if (table === 'sourcecontrolcomponentpayload')
-      throw invalid(
-        'initiatingPluginExecutionContext.InitiatingPluginInfoProvider is null. Restricted API is not called by Microsoft publisher plugin.',
-        '0x80040216',
-      );
-  }
-
   async function collection(c) {
     const { mapping, url } = c;
     if (isElastic(mapping) && url.searchParams.has('$expand'))
@@ -2627,19 +2667,6 @@ export function createRecordHandlers({
     assertQueryMembers(c, mapping, params);
     const result = store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
     return { status: 200, body: String(Math.min(result.value.length, isElastic(mapping) ? 500 : PAGE_CAP)) };
-  }
-
-  function assertCountFilter(url) {
-    // /$count is an Edm.Int32, so a $filter that names a property of the collection is refused (0x80060888).
-    const countFilter = url.searchParams.get('$filter');
-    if (countFilter != null) {
-      for (const [head] of expressionPaths(
-        parseODataExpression(countFilter, { dialect: 'dataverse', rejectNotOnQueryFunctions: true }),
-      )) {
-        if (head && !head.startsWith('@'))
-          throw invalid(`Could not find a property named '${head}' on type 'Edm.Int32'.`, '0x80060888');
-      }
-    }
   }
 
   async function getEntity(c) {
@@ -2831,15 +2858,6 @@ export function createRecordHandlers({
           authorize(c, parent.logicalName, 'appendto', parent, row);
         },
       };
-  }
-
-  function bindReference(c, existing, value) {
-    if ((existing || c.method === 'PATCH') && value === '')
-      throw invalid(
-        'The supplied reference link --  -- is invalid. Expecting a reference link of the form /entityset(key).',
-        '0x80060888',
-      );
-    return refOf(value);
   }
 
   // Authorizes each bind (appendto on the bound row, assign for ownerid) and normalises it to /set(key).
@@ -3070,10 +3088,6 @@ export function createRecordHandlers({
       store.fieldDefinition(logical, 'statuscode', fieldsOf),
     );
     if (message) throw invalid(message, '0x80048408');
-  }
-
-  function isStateNumber(value) {
-    return Number.isInteger(value) || (typeof value === 'string' && /^[+-]?\d+$/.test(value.trim()));
   }
 
   // Tables with a state and status pair: every table but an intersect table, whose solution metadata may omit the pair.
@@ -4984,13 +4998,7 @@ export function createRecordHandlers({
           }),
         };
         if (isElastic(mapping)) {
-          const alternate = ctx.route.key == null ? null : parseKey(ctx.route.key)?.alternate;
-          const raw = ctx.url.searchParams.get('partitionId');
-          const parameter = raw?.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1).replaceAll("''", "'") : raw;
-          c.partitionId =
-            alternate?.partitionid ??
-            (ctx.method === 'GET' || ctx.method === 'DELETE' ? parameter : ctx.body?.partitionid) ??
-            null;
+          c.partitionId = requestPartition(ctx);
         }
         const operation = WEB_API_OPERATION[c.route.kind]?.[ctx.method] ?? String(ctx.method).toLowerCase();
         const tracing = store.traces?.enabled === true;

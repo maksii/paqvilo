@@ -1198,6 +1198,30 @@ function buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, 
     );
 }
 
+// Complete the CSDL pair without creating a writable store relationship. Source partners take precedence.
+function addOrganizationPartners(tables, oneToMany) {
+  if (!tables.has('organization')) return;
+  for (const [logical, { src }] of tables) {
+    if (!implicitOrganizationLookup(src)) continue;
+    const name = `organization_${logical}`;
+    if (
+      oneToMany.some(
+        (rel) =>
+          (rel.referencingEntity === logical && rel.referencingAttribute === 'organizationid') ||
+          (rel.referencedEntity === 'organization' && (rel.referencedNav ?? rel.schemaName) === name),
+      )
+    )
+      continue;
+    oneToMany.push({
+      referencedEntity: 'organization',
+      referencedNav: name,
+      referencingEntity: logical,
+      referencingAttribute: 'organizationid',
+      referencingNav: 'organizationid',
+    });
+  }
+}
+
 // changeLog: the metadataLog array (or a function returning it), see the entry shape above. extraCsdl: CSDL text appended to $metadata
 // (the registry's csdlFragments()). clock: ms epoch; the seeded stamp (seq 0) is dated at creation, and expiry is measured from it.
 // revision: optional key that changes whenever the tables may have changed; with it, $metadata is built once per revision.
@@ -2088,29 +2112,6 @@ export function createMetadataService({
 
   let csdlCache = null;
 
-  // Complete the CSDL pair without creating a writable store relationship. Source partners take precedence.
-  function addOrganizationPartners(tables, oneToMany) {
-    if (!tables.has('organization')) return;
-    for (const [logical, { src }] of tables) {
-      if (!implicitOrganizationLookup(src)) continue;
-      const name = `organization_${logical}`;
-      if (
-        oneToMany.some(
-          (rel) =>
-            (rel.referencingEntity === logical && rel.referencingAttribute === 'organizationid') ||
-            (rel.referencedEntity === 'organization' && (rel.referencedNav ?? rel.schemaName) === name),
-        )
-      )
-        continue;
-      oneToMany.push({
-        referencedEntity: 'organization',
-        referencedNav: name,
-        referencingEntity: logical,
-        referencingAttribute: 'organizationid',
-        referencingNav: 'organizationid',
-      });
-    }
-  }
   // HTTP metadata includes alternate keys even when descriptive annotations are off.
   function csdlDocument(annotations, webApi) {
     const names = logicalNames();

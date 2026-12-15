@@ -640,8 +640,8 @@ function unboundFunction(d, c, route, common) {
       message: route.name,
       input: () => ({ parameters: parseFunctionParameters(route.params, c.url.searchParams) }),
     },
-    () => {
-      const result = builtInFunction(d, c, route, common);
+    async () => {
+      const result = await builtInFunction(d, c, route, common);
       const applied = preferenceApplied({ annotations: common.prefer?.annotations });
       return applied ? { ...result, headers: { 'Preference-Applied': applied } } : result;
     },
