@@ -13,6 +13,75 @@ const read = (service, path) => {
   return metadataRead({ url, origin }, service, parseDataverseRoute(url.pathname)).body;
 };
 
+// @test-kind observation: two Dataverse Web API v9.2 captures on 2026-12-15 of a keyed EntityDefinition with reversed property groups.
+test('a table selection keeps the requested context but writes properties in inherited CSDL order', () => {
+  const service = createMetadataService({
+    organizationId: '80000000-0000-4000-8000-000000000001',
+    mappings: {
+      sample: {
+        entitySet: 'samples',
+        idColumn: 'sampleid',
+        nameColumn: 'name',
+        fields: { name: { dataverseType: 'nvarchar' } },
+      },
+    },
+  });
+  const fields = [
+    'IsOptimisticConcurrencyEnabled',
+    'ChangeTrackingEnabled',
+    'LogicalName',
+    'ObjectTypeCode',
+    'PrimaryNameAttribute',
+    'PrimaryIdAttribute',
+    'EntitySetName',
+  ];
+  for (const selected of [fields.toReversed(), ['LogicalName', 'EntitySetName', 'PrimaryIdAttribute']]) {
+    const select = selected.join(',');
+    const result = read(service, `EntityDefinitions(LogicalName='sample')?$select=${select}`);
+    assert.equal(result['@odata.context'], `${origin}/api/data/v9.2/$metadata#EntityDefinitions(${select})/$entity`);
+    assert.deepEqual(Object.keys(result), [
+      '@odata.context',
+      'MetadataId',
+      ...fields.filter((key) => selected.includes(key)),
+    ]);
+    assert.equal(result.EntitySetName, 'samples');
+    assert.equal(result.PrimaryIdAttribute, 'sampleid');
+  }
+});
+
+// @test-kind observation: two Dataverse Web API v9.2 captures on 2026-12-15 of a keyed GlobalOptionSetDefinition and its inherited metadata.
+test('a global choice writes scalar and enum properties before complex properties and the option collection', () => {
+  const service = createMetadataService({
+    organizationId: '80000000-0000-4000-8000-000000000001',
+    mappings: {},
+    globalOptionSets: {
+      shades: { Name: 'shades', OptionSetType: 'Picklist', Options: [{ Value: 7, Label: 'Amber' }] },
+    },
+  });
+  const before = service.globalOptionSet('shades');
+  const result = read(service, "GlobalOptionSetDefinitions(Name='shades')");
+  assert.deepEqual(Object.keys(result), [
+    '@odata.context',
+    '@odata.type',
+    'MetadataId',
+    'HasChanged',
+    'IsCustomOptionSet',
+    'IsGlobal',
+    'IsManaged',
+    'Name',
+    'ExternalTypeName',
+    'OptionSetType',
+    'IntroducedVersion',
+    'ParentOptionSetName',
+    'Description',
+    'DisplayName',
+    'IsCustomizable',
+    'Options',
+  ]);
+  assert.deepEqual(result.Options, before.Options);
+  assert.deepEqual(Object.keys(service.globalOptionSet('shades')), Object.keys(before));
+});
+
 // @test-kind observation: native uncast and typed attribute collections use ordinal LogicalName order per fixtures/dataverse-native-metadata-order.json (request and response hashes only); explicit asc/desc and an unknown order field are ignored in the two owned cohorts of fixtures/dataverse-native-deep-facts.json. Requests are typed here, so it is not a replay case.
 test('HTTP attribute collections retain native default order across ignored order options', async () => {
   const bytes = await readFile(new URL('./fixtures/dataverse-native-metadata-order.json', import.meta.url));

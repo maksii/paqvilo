@@ -102,3 +102,52 @@ test('Dataverse primitive text and counts carry a BOM without changing JSON, nul
   assert.ok(batchBytes.includes(Buffer.from('\r\n\r\n\uFEFF1\r\n')));
   assert.equal((batchBytes.toString().match(/Content-Type: text\/plain/gi) ?? []).length, 2);
 });
+
+// @test-kind observation: Dataverse v9.2 HTTP text and memo writes with and without If-Match, December 2026, followed by reads of the affected IDs.
+test('a NUL in a Web API Upsert fails before direct field validation', async (t) => {
+  const { request } = await specimenApi(t);
+  const path = 'specimens(' + ID + ')';
+  const missing = 'specimens(20000000-0000-4000-8000-000000000002)';
+  const include = { prefer: 'return=representation,odata.include-annotations="*"' };
+  const read = () => request(path + '?$select=name,memo');
+  const original = await read();
+  const etag = original.headers.get('etag');
+  assert.ok(etag);
+  const before = await original.json();
+  const rejected = async (method, url, body, headers = {}) => {
+    const response = await request(url, {
+      method,
+      body: JSON.stringify(body),
+      headers: { 'content-type': 'application/json', ...headers },
+    });
+    assert.equal(response.status, 400);
+    return (await response.json()).error;
+  };
+  const message = "System.ArgumentException: '.', hexadecimal value 0x00, is an invalid character.";
+  const upsert = { code: '0x80040216', message };
+  const annotated = { ...upsert, '@Microsoft.PowerApps.CDS.InnerError.Message': message };
+  assert.deepEqual(await rejected('PATCH', missing, { memo: '\u0000' }, include), annotated);
+  assert.equal((await request(missing)).status, 404);
+  for (const field of ['name', 'memo']) {
+    const body = { [field]: '\u0000' };
+    assert.deepEqual(await rejected('PATCH', path, body, include), annotated);
+    assert.deepEqual(await rejected('PATCH', path, { [field]: 'a\u0000b' }), upsert);
+    const direct = await Promise.all([
+      rejected('POST', 'specimens', body, include),
+      rejected('PATCH', path, body, { ...include, 'if-match': '*' }),
+      rejected('PATCH', path, body, { ...include, 'if-match': etag }),
+      rejected('PUT', path + '/' + field, { value: '\u0000' }, include),
+    ]);
+    for (const error of direct) {
+      assert.equal(error.code, '0x80040278');
+      assert.equal(
+        error.message,
+        "Invalid character in field '" + field + "': '.', hexadecimal value 0x00, is an invalid character.",
+      );
+      assert.equal(error['@Microsoft.PowerApps.CDS.ErrorDetails.ApiExceptionMessageName'], 'InvalidCharactersInField');
+    }
+  }
+  const after = await read();
+  assert.equal(after.headers.get('etag'), etag);
+  assert.deepEqual(await after.json(), before);
+});

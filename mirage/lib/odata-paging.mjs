@@ -43,15 +43,11 @@ export function prepareODataPage({ url, prefer = '', identity, revision, secret,
       status: 400,
       code: 'QueryParamNotSupported',
     });
-  // The portal Web API honours odata.maxpagesize only together with $top (captured, paqvilo-developer pcf-parity
-  // summary-F section 1, runs fa and fb): without $top the preference is ignored and the default 5000-row page
-  // applies; with it a page holds at most the preference and its absolute @odata.nextLink keeps $top. $top stays
-  // the bound of the whole result, so later pages stop at $top (a local model: no later page was captured), unlike
-  // the direct Dataverse Web API, which honours the preference without $top. That capture read a Global-scope table; a
-  // contact-scoped read honoured the preference without $top (hosted session F1, API-02c, two runs: three rows and an
-  // @odata.nextLink), so a caller whose read is permission-filtered (`pageWithoutTop`) gets the page either way.
-  const preference =
-    params.has('$top') || pageWithoutTop ? /(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(prefer) : null;
+  // The unfiltered Global read in PCF session F ignored maxpagesize without $top. The portal honoured
+  // it without $top for an explicit $filter (2026-12-15) and for a permission predicate (hosted F1 API-02c).
+  // $top still bounds the whole result across pages.
+  const paged = pageWithoutTop || params.has('$top') || Boolean(params.get('$filter')?.trim());
+  const preference = paged ? /(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(prefer) : null;
   const pageSize = preference ? Math.min(Number(preference[1]), 5000) : 5000;
   if (!pageSize || !Number.isSafeInteger(pageSize)) throw failure('Invalid odata.maxpagesize preference.');
   const encoded = params.get('$skiptoken');

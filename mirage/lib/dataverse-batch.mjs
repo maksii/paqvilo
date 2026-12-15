@@ -9,7 +9,6 @@ import { recordHttpError } from './trace-store.mjs';
 const MAX_REQUESTS = 1000;
 const JSON_TYPE = 'application/json; odata.metadata=minimal; odata.streaming=true';
 const FRAME_CODE = '0x80048d19';
-const REFERENCE_CODE = '0x80040203';
 const FRAME_ERROR = 'Stream was not readable.';
 // The native wording after "InnerException" is a guess.
 const JSON_BATCH =
@@ -58,12 +57,14 @@ function sections(text, boundary) {
   throw invalid(FRAME_ERROR); // no closing delimiter
 }
 
-// ponytail: a request body with a line that starts with "--" is cut there. JSON bodies cannot have such a line.
-// Ceiling: a raw text or binary body with such a line loses its tail. Upgrade if such bodies are needed.
+// A foreign delimiter after a JSON payload must not become part of the operation.
 const withoutForeignParts = (text) => {
   const cut = FOREIGN_DELIMITER.exec(text);
   return cut ? text.slice(0, cut.index) : text;
 };
+
+// MIME framing uses one code unit per byte. Decode only the textual fields and payloads as UTF-8.
+const utf8 = (text) => Buffer.from(text, 'latin1').toString('utf8');
 
 // Reads "Name: value" lines up to the first blank line (CRLF or LF); returns lowercased headers and the rest.
 function readHeaders(text) {
@@ -72,7 +73,7 @@ function readHeaders(text) {
   while (i < text.length) {
     let end = text.indexOf('\n', i);
     if (end < 0) end = text.length;
-    const line = text.slice(i, end).replace(/\r$/, '');
+    const line = utf8(text.slice(i, end)).replace(/\r$/, '');
     i = end + 1;
     if (line === '') return { headers, rest: text.slice(i) };
     const colon = line.indexOf(':');
@@ -81,10 +82,26 @@ function readHeaders(text) {
   return { headers, rest: '' };
 }
 
+// Keep upload bodies opaque until the file endpoint validates their media type. A file can contain
+// JSON annotations or lines that look like foreign delimiters. Neither is an operation in the batch.
+function filePayload(method, url, headers) {
+  if (/^(?:application\/octet-stream\b|image\/)/i.test(headers['content-type'] ?? '')) return true;
+  if (method !== 'PATCH') return false;
+  const query = url.indexOf('?');
+  const path = query < 0 ? url : url.slice(0, query);
+  if (!/(?:\)|^\$[^/?#]+)\/[^/?#]+$/.test(path)) return false;
+  if (headers['x-ms-file-name'] !== undefined || headers['content-range'] !== undefined) return true;
+  if (query < 0) return false;
+  const params = new URLSearchParams(url.slice(query + 1));
+  return params.has('x-ms-file-name') || params.has('sessiontoken');
+}
+
 // Parses one embedded HTTP request: request line, headers, then the raw body.
 function httpRequest(text) {
   const end = text.indexOf('\n');
-  const start = (end < 0 ? text : text.slice(0, end)).replace(/\r$/, '').trim();
+  const start = utf8(end < 0 ? text : text.slice(0, end))
+    .replace(/\r$/, '')
+    .trim();
   // A raw OData expression can contain spaces. Only the final version token ends the request target.
   const match = /^([A-Za-z]+)[ \t]+(\S[^\r\n\t]*)[ \t]HTTP\/1\.\d$/.exec(start);
   if (!match)
@@ -99,113 +116,101 @@ function httpRequest(text) {
       URL_CODE,
     );
   const { headers, rest } = readHeaders(end < 0 ? '' : text.slice(end + 1));
-  return { method, url: match[2].trimEnd().replaceAll(' ', '%20'), headers, body: rest === '' ? undefined : rest };
+  const url = match[2].trimEnd().replaceAll(' ', '%20');
+  const body = filePayload(method, url, headers)
+    ? Buffer.from(rest, 'latin1')
+    : utf8(withoutForeignParts(rest)) || undefined;
+  return { method, url, headers, body };
+}
+
+function duplicateId(id) {
+  return invalid(
+    `The content ID '${id}' was found more than once in the same change set or same batch request. Content IDs have to be unique across all operations of a change set for OData V4.0 and have to be unique across all operations in the whole batch request for OData V4.01.`,
+    URL_CODE,
+  );
+}
+
+// The batch reader validates URL references before executing any operation. Bind values are resolved later.
+function validateReference(url, dependencies) {
+  if (!url.startsWith('$')) return;
+  // Dataverse v9.2 includes an attached query in the first segment when checking dependencies, even for $1?$select=name.
+  const id = url.slice(1).split('/', 1)[0];
+  if (dependencies?.has(id)) return;
+  const display = url.includes('?') ? '[REDACTED]' : url;
+  throw invalid(
+    `Request Id reference [${id.includes('?') ? '[REDACTED]' : id}] in Uri [${display}] is not found in effective depends-on-Ids [${dependencies ? [...dependencies].join(',') : 'null'}] of the request.`,
+    URL_CODE,
+  );
 }
 
 // A section is either a changeset (multipart/mixed) or a request, optionally preceded by MIME headers.
-function parseSection(section, inChangeset) {
+function parseSection(section, ids) {
   const mime = /^[A-Za-z][\w-]*:/.test(section) ? readHeaders(section) : { headers: {}, rest: section };
   const type = mime.headers['content-type'] ?? '';
   if (/^multipart\/mixed/i.test(type)) {
-    if (inChangeset) throw invalid('Nested change sets are not allowed.');
+    if (ids) throw invalid('Nested change sets are not allowed.');
     const boundary = boundaryOf(type);
-    return { kind: 'changeset', boundary, requests: sections(mime.rest, boundary).map((s) => parseSection(s, true)) };
+    const members = new Set();
+    return {
+      kind: 'changeset',
+      boundary,
+      requests: sections(mime.rest, boundary).map((s) => parseSection(s, members)),
+    };
   }
-  const request = httpRequest(withoutForeignParts(mime.rest));
-  if (inChangeset && request.method === 'GET') throw invalid('GET requests are not allowed inside change sets.');
+  const request = httpRequest(mime.rest);
   const contentId = mime.headers['content-id'];
+  if (ids) {
+    if (request.method === 'GET')
+      throw invalid(
+        "An invalid HTTP method 'GET' was detected for a request in a change set. Requests in change sets only support the HTTP methods 'POST', 'PUT', 'DELETE', and 'PATCH'.",
+        URL_CODE,
+      );
+    if (!contentId)
+      throw invalid(
+        "The header with name 'Content-ID' was not present in the header collection of the batch operation.",
+        URL_CODE,
+      );
+    if (contentId.includes('\r')) throw invalid(FRAME_ERROR);
+    if (ids.has(contentId)) throw duplicateId(contentId);
+    validateReference(request.url, ids);
+    ids.add(contentId);
+  }
   return { kind: 'request', ...(contentId ? { contentId } : {}), ...request };
 }
 
-// JSON batch: {"requests":[{id,method,url,headers?,body?,atomicityGroup?,dependsOn?}]}. Native answers 200 in the multipart form,
-// so the items run through the same dispatch as multipart parts. Items run in dependsOn order (array order otherwise).
-// Consecutive members of an atomicityGroup remain one changeset after dependency ordering.
-// Dependencies on any member constrain the complete transaction, never an individual commit.
-// The JSON form is not documented; the messages for malformed JSON and unknown dependsOn or cycles are guesses.
+// JSON requests keep their submitted order. dependsOn may name earlier operations or a completed atomic group.
 function jsonItem(item) {
   if (!item || typeof item !== 'object' || typeof item.method !== 'string' || typeof item.url !== 'string')
     throw invalid(JSON_BATCH);
   const headers = {};
   for (const [name, value] of Object.entries(item.headers ?? {})) headers[name.toLowerCase()] = String(value);
-  let body = item.body ?? undefined;
-  if (body !== undefined && typeof body !== 'string') {
-    body = stringifyExactJson(body);
-    headers['content-type'] ??= 'application/json';
-  }
+  const body = item.body ?? undefined;
   return {
     kind: 'request',
     method: item.method.toUpperCase(),
     url: item.url,
+    streaming: Object.keys(headers).length === 0,
     headers,
-    body,
+    body: body === undefined || typeof body === 'string' ? body : stringifyExactJson(body),
     ...(item.id !== undefined ? { refId: String(item.id) } : {}),
-    group: item.atomicityGroup == null ? null : String(item.atomicityGroup),
-    dependsOn: [item.dependsOn ?? []].flat().map(String),
   };
 }
 
-function validateJsonDependencies(items, ids) {
-  for (const item of items) {
-    const missing = item.dependsOn.find((dependency) => !ids.includes(dependency));
-    if (missing !== undefined) throw invalid(`The batch request depends on '${missing}', which is not in the batch.`);
+function validateJsonItem(item, id, seen) {
+  if (id !== undefined && seen.has(id)) throw duplicateId(id);
+  const dependencies = item.dependsOn == null ? null : new Set([item.dependsOn].flat().map(String));
+  for (const dependency of dependencies ?? []) {
+    if (!seen.has(dependency))
+      throw invalid(
+        `The dependsOn Id: [${dependency}] in request [${id}] is not matching any of the request Id and atomic group Id seen so far. Forward reference is not allowed.`,
+        URL_CODE,
+      );
   }
+  validateReference(item.url, dependencies);
+  if (id !== undefined) seen.add(id);
 }
 
-function groupJsonItems(items) {
-  const units = [];
-  const groups = new Map();
-  const owners = new Map();
-  for (const item of items) {
-    let unit = item.group === null ? null : groups.get(item.group);
-    if (unit && unit !== units.at(-1)) throw invalid('Atomicity group members must be consecutive.');
-    if (!unit) {
-      unit = { items: [] };
-      units.push(unit);
-      if (item.group !== null) groups.set(item.group, unit);
-    }
-    unit.items.push(item);
-    if (item.refId !== undefined) owners.set(item.refId, unit);
-  }
-  return { units, owners };
-}
-
-function orderUnitMembers(unit, owners, ordered) {
-  const done = new Set();
-  let members = unit.items;
-  while (members.length) {
-    const next = members.find((item) =>
-      item.dependsOn.every((dependency) => owners.get(dependency) !== unit || done.has(dependency)),
-    );
-    if (!next) throw invalid('The batch dependsOn ordering contains a cycle.');
-    ordered.push(next);
-    if (next.refId !== undefined) done.add(next.refId);
-    members = members.filter((item) => item !== next);
-  }
-}
-
-function orderJson(items) {
-  const ids = items.map((item) => item.refId).filter((id) => id !== undefined);
-  if (new Set(ids).size !== ids.length) throw invalid('The batch contains a duplicate request id.'); // native message not known
-  validateJsonDependencies(items, ids);
-  const { units, owners } = groupJsonItems(items);
-  const ordered = [],
-    completed = new Set();
-  let pending = units;
-  while (pending.length) {
-    const unit = pending.find((unit) =>
-      unit.items.every((item) =>
-        item.dependsOn.every((dep) => owners.get(dep) === unit || completed.has(owners.get(dep))),
-      ),
-    );
-    if (!unit) throw invalid('The batch dependsOn ordering contains a cycle.');
-    orderUnitMembers(unit, owners, ordered);
-    completed.add(unit);
-    pending = pending.filter((item) => item !== unit);
-  }
-  return ordered;
-}
-
-function parseJsonBatch(rawBody) {
+function jsonRequests(rawBody) {
   const text = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody ?? '');
   let payload;
   try {
@@ -215,46 +220,74 @@ function parseJsonBatch(rawBody) {
     throw invalid(JSON_BATCH);
   }
   if (!Array.isArray(payload?.requests)) throw invalid(JSON_BATCH);
+  return payload.requests;
+}
+
+function appendGroupMember(changeset, item, request) {
+  // The native JSON-to-multipart conversion fails before dispatch if a group member omits headers.
+  if (item.headers == null)
+    throw Object.assign(invalid('Object reference not set to an instance of an object.', '0x0'), { status: 500 });
+  if (request.refId !== undefined) {
+    if (/[\r\n]/.test(request.refId)) throw invalid(JSON_BATCH);
+    request.contentId = request.refId;
+  }
+  changeset.requests.push(request);
+}
+
+function parseJsonBatch(rawBody) {
   const parts = [];
-  let open = null; // the changeset of the current run of one atomicityGroup
-  for (const { group, dependsOn, ...request } of orderJson(payload.requests.map(jsonItem))) {
+  const seen = new Set();
+  let open = null;
+  for (const item of jsonRequests(rawBody)) {
+    const request = jsonItem(item);
+    const group = item.atomicityGroup == null ? null : String(item.atomicityGroup);
+    if (open && open.group !== group) {
+      seen.add(open.group);
+      open = null;
+    }
+    validateJsonItem(item, request.refId, seen);
     if (group === null) {
       parts.push(request);
-      open = null;
       continue;
     }
-    if (request.method === 'GET') throw invalid('GET requests are not allowed inside change sets.');
-    if (open?.group === group) open.changeset.requests.push(request);
-    else {
-      open = { group, changeset: { kind: 'changeset', requests: [request] } };
+    if (!open) {
+      if (seen.has(group)) throw invalid('Atomicity group members must be consecutive.');
+      open = { group, changeset: { kind: 'changeset', requests: [] } };
       parts.push(open.changeset);
     }
+    appendGroupMember(open.changeset, item, request);
   }
   return parts;
 }
 
 export function parseBatch(contentType, rawBody) {
   const checked = (parsed) => {
+    if (!parsed.json && parsed.parts.length > MAX_REQUESTS)
+      throw invalid(
+        `The current batch message contains too many parts. A maximum number of '${MAX_REQUESTS}' query operations and change sets are allowed in a batch message.`,
+        URL_CODE,
+      );
     const count = parsed.parts.reduce((n, part) => n + (part.kind === 'changeset' ? part.requests.length : 1), 0);
     if (count > MAX_REQUESTS) throw invalid(`The batch contains more than ${MAX_REQUESTS} requests.`);
     return parsed;
   };
   if (/^application\/json/i.test(contentType ?? ''))
     return checked({ boundary: null, json: true, parts: parseJsonBatch(rawBody) });
-  const text = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody ?? '');
+  const bytes = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody ?? ''));
+  const text = bytes.toString('latin1');
   const boundary = boundaryOf(contentType);
-  return checked({ boundary, parts: sections(text, boundary).map((s) => parseSection(s, false)) });
+  return checked({ boundary, parts: sections(text, boundary).map((s) => parseSection(s)) });
 }
 
 const headerOf = (headers, name) => Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1];
 const pathOf = (url) => url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '');
-const badReference = (contentId) => ({
+const badReference = (contentId, requestId) => ({
   status: 400,
-  headers: {},
+  headers: { REQ_ID: requestId, 'X-Content-Type-Options': 'nosniff' },
   body: {
     error: {
-      code: REFERENCE_CODE,
-      message: `Content-ID Reference: '$${contentId}' does not exist in the batch context.`,
+      code: URL_CODE,
+      message: `Content-ID Reference: '$${contentId}' does not exist in the batch context`,
     },
   },
 });
@@ -293,19 +326,23 @@ async function execute(request, context, refs) {
 
 // Runs one request. $n references resolve against entities created earlier in the same changeset.
 // Relative URLs (JSON batches: "WhoAmI") resolve against the service root, which is base; absolute paths against origin.
-async function executeRequest(request, { dispatch, origin, base }, refs) {
+async function executeRequest(request, { dispatch, origin, base, requestId }, refs) {
   let url = request.url;
   const head = /^\$([^/?]+)/.exec(url);
   if (head) {
     const target = refs.get(head[1]);
-    if (!target) return badReference(head[1]);
+    if (!target)
+      return {
+        status: 404,
+        body: { error: { code: URL_CODE, message: `Resource not found for the segment '${head[0]}'.` } },
+      };
     url = target + url.slice(head[0].length);
   }
   if (url.length > MAX_URL) {
     return { status: 400, body: { error: { code: URL_CODE, message: 'Invalid URI: The Uri string is too long.' } } };
   }
   let body = request.body;
-  if (body !== undefined) {
+  if (typeof body === 'string') {
     let missing;
     body = body.replace(REFERENCE, (match, prefix, kind, contentId) => {
       const target = refs.get(contentId);
@@ -315,7 +352,7 @@ async function executeRequest(request, { dispatch, origin, base }, refs) {
       }
       return `${prefix}"${kind === 'bind' ? pathOf(target) : target}"`;
     });
-    if (missing !== undefined) return badReference(missing);
+    if (missing !== undefined) return badReference(missing, requestId);
   }
   try {
     return await dispatch({
@@ -339,10 +376,9 @@ const remember = (refs, request, response) => {
   if (key && entity) refs.set(key, entity);
 };
 
-// batchRefs: references the batch has committed so far. A rolled-back changeset publishes none of its own.
-async function runChangeset(changeset, context, batchRefs = new Map(), number = 1) {
+async function runChangeset(changeset, context, number = 1) {
   const { traces } = context;
-  if (!traces) return changesetRun(changeset, context, batchRefs);
+  if (!traces) return changesetRun(changeset, context);
   const span = traces.start({
     kind: 'changeset',
     name: `changeset ${number}`,
@@ -352,7 +388,7 @@ async function runChangeset(changeset, context, batchRefs = new Map(), number = 
   });
   const parts = [];
   try {
-    const outcome = await traces.run(span, () => changesetRun(changeset, { ...context, parts }, batchRefs));
+    const outcome = await traces.run(span, () => changesetRun(changeset, { ...context, parts }));
     if (outcome.failure) {
       // The parts that ran before the failure (the failing one is the last) were rolled back with it.
       for (const part of parts.slice(0, -1)) part.set({ rolledBack: true });
@@ -371,9 +407,9 @@ async function runChangeset(changeset, context, batchRefs = new Map(), number = 
   }
 }
 
-async function changesetRun(changeset, context, batchRefs) {
+async function changesetRun(changeset, context) {
   const responses = [];
-  const refs = new Map(batchRefs);
+  const refs = new Map();
   const run = async () => {
     for (const request of changeset.requests) {
       const response = await execute(request, context, refs);
@@ -390,7 +426,6 @@ async function changesetRun(changeset, context, batchRefs) {
     if (error !== ROLLBACK) throw error;
   }
   const failure = responses.find(({ response }) => response.status >= 400);
-  if (!failure) for (const [key, entity] of refs) batchRefs.set(key, entity);
   return { responses, failure };
 }
 
@@ -400,22 +435,38 @@ const mimeLines = (contentId) => [
   ...(contentId ? [`Content-ID: ${contentId}`] : []),
 ];
 
+// Keep text-only batch responses as strings. Binary parts must survive every level of MIME framing.
+function joinParts(...chunks) {
+  if (!chunks.some(Buffer.isBuffer)) return chunks.join('');
+  return Buffer.concat(chunks.map((chunk) => (Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))));
+}
+
 const partOf = (boundary, mime, content) => {
   const headers = mime.map((line) => `${line}\r\n`).join('');
-  return `--${boundary}\r\n${headers}\r\n${content}\r\n`;
+  return joinParts(`--${boundary}\r\n${headers}\r\n`, content, '\r\n');
 };
 
 // Envelope headers that a top-level answer carries but a native batch part does not: the service request ids and dop
 // hint, expires, Allow, Public, the transport headers and CORS. REQ_ID is not here: the dispatch supplies it on entity-engine errors only.
 const PART_ENVELOPE =
   /^(x-ms-|expires$|allow$|public$|strict-transport-security$|access-control-|connection$|keep-alive$|set-cookie$)/i;
-// The JSON type a native multipart part carries; a JSON batch answers with streaming too.
+// A JSON batch item with no headers defaults to streaming. Multipart items default to minimal JSON.
 const PART_JSON_TYPE = 'application/json; odata.metadata=minimal';
 
-function copyPartHeaders(response, headers, set) {
+// The upload handshake has no body. Only its transfer headers survive inside the MIME part.
+function copyUploadHeaders(headers, set) {
+  for (const name of UPLOAD_HEADERS) if (headers[name] != null) set(name, headers[name]);
+}
+
+function copyPartHeaders(response, set) {
+  if (response.chunkedUpload) return copyUploadHeaders(response.headers, set);
   // A native error part carries no Cache-Control; the no-cache pair is for reads.
   for (const [name, value] of Object.entries(response.headers ?? {})) {
-    if (value === undefined || value === null || PART_ENVELOPE.test(name)) continue;
+    if (value === undefined || value === null) continue;
+    const fileHeader =
+      Buffer.isBuffer(response.body) &&
+      /^(?:x-ms-(?:file-size|file-name|chunk-size)|access-control-expose-headers)$/i.test(name);
+    if (PART_ENVELOPE.test(name) && !fileHeader) continue;
     if (response.status >= 400 && /^cache-control$/i.test(name)) continue;
     set(name, value);
   }
@@ -423,37 +474,81 @@ function copyPartHeaders(response, headers, set) {
 
 function addSuccessfulPartHeaders(headers, set) {
   // Native answers each successful part with nosniff. An entity read (one with an ETag) also carries the no-cache pair.
-  if (!headers.has('x-content-type-options')) set('X-Content-Type-Options', 'nosniff');
   if (headers.has('etag')) {
     if (!headers.has('cache-control')) set('Cache-Control', 'no-cache');
     if (!headers.has('pragma')) set('Pragma', 'no-cache');
   }
+  if (!headers.has('x-content-type-options')) set('X-Content-Type-Options', 'nosniff');
 }
 
-function httpBlock(response, { json = false } = {}) {
+// Header order and casing are part of the bytes inside the MIME body.
+const WRITE_HEADERS = ['OData-Version', 'Location', 'OData-EntityId', 'X-Content-Type-Options'];
+const UPLOAD_HEADERS = [
+  'OData-Version',
+  'Location',
+  'Accept-Ranges',
+  'x-ms-chunk-size',
+  'Access-Control-Expose-Headers',
+  'X-Content-Type-Options',
+];
+const BODY_HEADERS = [
+  'x-ms-file-size',
+  'x-ms-file-name',
+  'x-ms-chunk-size',
+  'mimetype',
+  'Access-Control-Expose-Headers',
+  'REQ_ID',
+  'Preference-Applied',
+  'ETag',
+  'Cache-Control',
+  'Pragma',
+  'X-Content-Type-Options',
+  'Content-Type',
+  'OData-Version',
+];
+function partHeaders(response, streaming, content) {
   const headers = new Map();
   const set = (name, value) => headers.set(name.toLowerCase(), [name, String(value)]);
-  copyPartHeaders(response, headers, set);
-  const body = response.body ?? undefined;
-  const text = body === undefined || typeof body === 'string' ? body : stringifyExactJson(body);
-  if (text && !headers.has('content-type')) set('Content-Type', json ? JSON_TYPE : PART_JSON_TYPE);
-  if (!headers.has('odata-version')) set('OData-Version', '4.0');
+  copyPartHeaders(response, set);
+  const binary = Buffer.isBuffer(content);
+  const type = headers.get('content-type')?.[1];
+  if (binary && !type) set('Content-Type', response.contentType ?? 'application/octet-stream');
+  else if (content && (!type || type === PART_JSON_TYPE)) set('Content-Type', streaming ? JSON_TYPE : PART_JSON_TYPE);
+  if (!headers.has('odata-version') && !(binary && response.status === 200 && headers.has('x-ms-file-size')))
+    set('OData-Version', '4.0');
   if (response.status < 400) addSuccessfulPartHeaders(headers, set);
   const entity = headers.get('odata-entityid')?.[1];
   if (response.status === 204 && entity && !headers.has('location')) set('Location', entity);
-  const lines = [
-    `HTTP/1.1 ${response.status} ${reasonPhrase(response.status)}`,
-    ...[...headers.values()].map(([n, v]) => `${n}: ${v}`),
-  ];
-  return `${lines.join('\r\n')}\r\n\r\n${text ?? ''}`;
+  return headers;
 }
 
-function changesetPart(boundary, responses, json) {
+function headerOrder(response) {
+  if (response.chunkedUpload) return UPLOAD_HEADERS;
+  return response.status === 204 ? WRITE_HEADERS : BODY_HEADERS;
+}
+
+function httpBlock(response, streaming = false) {
+  const body = response.body ?? '';
+  const content = Buffer.isBuffer(body) || typeof body === 'string' ? body : stringifyExactJson(body);
+  const headers = partHeaders(response, streaming, content);
+  const lines = [`HTTP/1.1 ${response.status} ${reasonPhrase(response.status)}`];
+  for (const name of headerOrder(response)) {
+    const key = name.toLowerCase();
+    if (headers.has(key)) {
+      lines.push(`${name}: ${headers.get(key)[1]}`);
+      headers.delete(key);
+    }
+  }
+  for (const [name, value] of headers.values()) lines.push(`${name}: ${value}`);
+  return joinParts(`${lines.join('\r\n')}\r\n\r\n`, content);
+}
+
+function changesetPart(boundary, responses) {
   const inner = `changesetresponse_${randomUUID()}`;
-  const parts = responses
-    .map(({ request, response }) => partOf(inner, mimeLines(request.contentId), httpBlock(response, { json })))
-    .join('');
-  return partOf(boundary, [`Content-Type: multipart/mixed; boundary=${inner}`], `${parts}--${inner}--\r\n`);
+  const parts = responses.map(({ request, response }) =>
+    partOf(inner, mimeLines(request.contentId), httpBlock(response, request.streaming)),
+  );
+  return partOf(boundary, [`Content-Type: multipart/mixed; boundary=${inner}`], joinParts(...parts, `--${inner}--`));
 }
 
 function result(boundary, status, blocks) {
@@ -462,14 +557,17 @@ function result(boundary, status, blocks) {
   return {
     status,
     headers: { 'content-type': `multipart/mixed; boundary=${boundary}`, 'OData-Version': '4.0', ...nosniff },
-    body: `${blocks.join('')}--${boundary}--\r\n`,
+    body: joinParts(...blocks, `--${boundary}--\r\n`),
   };
 }
 
 // traces: the trace store when the batch is traced (its level on), else null. A failed batch result carries a non-enumerable
 // `failure` ({ code, message } of the failing part) for the caller's root span.
-export async function executeBatch(parsed, { dispatch, origin, base, continueOnError = false, traces = null } = {}) {
-  if (!traces?.enabled) return runBatch(parsed, { dispatch, origin, base, traces: null }, continueOnError);
+export async function executeBatch(
+  parsed,
+  { dispatch, origin, base, requestId, continueOnError = false, traces = null } = {},
+) {
+  if (!traces?.enabled) return runBatch(parsed, { dispatch, origin, base, requestId, traces: null }, continueOnError);
   const changesets = parsed.parts.filter((part) => part.kind === 'changeset');
   const span = traces.start({
     kind: 'batch',
@@ -485,7 +583,9 @@ export async function executeBatch(parsed, { dispatch, origin, base, continueOnE
     },
   });
   try {
-    const answer = await traces.run(span, () => runBatch(parsed, { dispatch, origin, base, traces }, continueOnError));
+    const answer = await traces.run(span, () =>
+      runBatch(parsed, { dispatch, origin, base, requestId, traces }, continueOnError),
+    );
     span.set({ statusCode: answer.status });
     recordHttpError(span, answer.status, answer.failure ?? {});
     span.end();
@@ -501,28 +601,23 @@ const changesetAnswers = (failure, responses) => (failure ? [failure] : response
 
 async function runBatch(parsed, context, continueOnError) {
   const boundary = `batchresponse_${randomUUID()}`;
-  const json = parsed.json === true;
   let changesetNumber = 0;
   const failed = (answer, response) =>
     Object.defineProperty(answer, 'failure', { value: { status: response.status, ...partError(response) } });
-  // A JSON batch shares its references across items; a multipart part scopes them to its own changeset.
-  const shared = new Map();
   const blocks = [];
   // Without continue-on-error the batch stops at the first failing part and keeps the parts that already ran, as natively.
   for (const part of parsed.parts) {
-    const refs = parsed.json ? shared : new Map();
     if (part.kind === 'request') {
-      const response = await execute(part, context, refs);
-      remember(refs, part, response);
+      const response = await execute(part, context, new Map());
       // Native echoes Content-ID only inside a changeset: a top-level part answers without one.
-      const block = partOf(boundary, mimeLines(), httpBlock(response, { json }));
+      const block = partOf(boundary, mimeLines(), httpBlock(response, part.streaming));
       blocks.push(block);
       if (response.status >= 400 && !continueOnError)
         return failed(result(boundary, response.status, blocks), response);
     } else {
-      const { responses, failure } = await runChangeset(part, context, refs, ++changesetNumber);
+      const { responses, failure } = await runChangeset(part, context, ++changesetNumber);
       // A failed changeset answers as a changeset part holding only the failing response (rollback), Content-ID kept.
-      blocks.push(changesetPart(boundary, changesetAnswers(failure, responses), json));
+      blocks.push(changesetPart(boundary, changesetAnswers(failure, responses)));
       if (failure && !continueOnError)
         return failed(result(boundary, failure.response.status, blocks), failure.response);
     }

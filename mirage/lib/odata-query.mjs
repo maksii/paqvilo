@@ -157,7 +157,7 @@ const OPERATOR_KINDS = {
 // Static operand typing (strictEdm): a comparison whose column and literal (or two columns) are of families that
 // never match fails before rows are read, so the answer does not depend on the table's contents. Single-segment
 // paths only; lambda bodies name another table and are not checked here.
-function checkOperandTypes(node, columnDefinition, { nativeSyntax = false } = {}) {
+export function checkOperandTypes(node, columnDefinition, { nativeSyntax = false } = {}) {
   const typeOf = (side) => {
     if (side.type === 'path')
       return side.segments.length === 1 ? edmOfColumn(columnDefinition(side.segments[0])) : null;
@@ -403,13 +403,16 @@ export function parseODataExpression(
   };
   const primary = () => {
     const token = peek();
-    if (!token) {
-      if (nativeSyntax)
-        fail(`Expression expected at position ${String(source).length} in '${source}'.`, 400, 'InvalidQuery', {
+    if (nativeSyntax && (!token || token.value === ')'))
+      fail(
+        `Expression expected at position ${token?.at ?? String(source).length} in '${source}'.`,
+        400,
+        'InvalidQuery',
+        {
           innerCode: '0x80060888',
-        });
-      unsupported('Incomplete OData filter');
-    }
+        },
+      );
+    if (!token) unsupported('Incomplete OData filter');
     if (token.value === '(') {
       take();
       const expression = nested(or);
@@ -1022,11 +1025,22 @@ export function parseSelect(text) {
   });
 }
 
+function validateExpandOption(key, expression, dialect) {
+  if (['$select', '$filter', '$orderby', '$top', '$expand'].includes(key)) return;
+  if (dialect !== 'dataverse') unsupported(`Unsupported expand option ${key}`);
+  if (['$levels', '$count', '$search', '$skip'].includes(key)) return;
+  fail(`Term '(${expression})' is not valid in a $select or $expand expression.`, 400, 'InvalidQuery', {
+    innerCode: '0x80060888',
+  });
+}
+
 /** $expand: nav($select=..;$filter=..;$orderby=..;$top=..;$expand=..) */
-export function parseExpand(text, depth = 0) {
+export function parseExpand(text, depth = 0, dialect) {
   if (text == null || text === '') return [];
   if (depth > ODATA_LIMITS.expandDepth) unsupported('$expand nesting is too deep');
   return splitTopLevel(String(text)).map((spec) => {
+    const reference = dialect === 'dataverse' && /^([A-Za-z_]\w*)\/(\$ref|\$count)$/.exec(spec.trim());
+    if (reference) return { navigation: reference[1], ref: reference[2], expand: [] };
     const match = /^([A-Za-z_]\w*)(?:\(([\s\S]*)\))?$/.exec(spec.trim());
     if (!match) unsupported(`Malformed expand ${spec}`);
     const options = {};
@@ -1034,8 +1048,7 @@ export function parseExpand(text, depth = 0) {
       const at = pair.indexOf('=');
       if (at < 0) unsupported(`Malformed expand option ${pair}`);
       const key = pair.slice(0, at).trim();
-      if (!['$select', '$filter', '$orderby', '$top', '$expand'].includes(key))
-        unsupported(`Unsupported expand option ${key}`);
+      validateExpandOption(key, match[2], dialect);
       options[key] = pair.slice(at + 1).trim();
     }
     return {
@@ -1044,7 +1057,11 @@ export function parseExpand(text, depth = 0) {
       filter: options.$filter,
       orderby: options.$orderby,
       top: options.$top,
-      expand: options.$expand ? parseExpand(options.$expand, depth + 1) : [],
+      ...(options.$levels != null ? { levels: options.$levels } : {}),
+      ...(options.$count != null ? { count: options.$count } : {}),
+      ...(options.$skip != null ? { skip: options.$skip } : {}),
+      ...(options.$search != null ? { search: options.$search } : {}),
+      expand: options.$expand ? parseExpand(options.$expand, depth + 1, dialect) : [],
     };
   });
 }

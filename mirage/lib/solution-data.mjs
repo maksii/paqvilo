@@ -408,6 +408,9 @@ function applyCurrentMapping(
   if (!existing || imported(existing) || dataverseSeeded(existing)) {
     const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
     resultMappings[name] = copyPlainGraph(rest);
+    // A pack can supply structural order from CSDL independently of the Solution's field definitions.
+    if (existing && Object.hasOwn(existing, 'odataPropertyOrder') && !Object.hasOwn(mapping, 'odataPropertyOrder'))
+      resultMappings[name].odataPropertyOrder = copyPlainGraph(existing.odataPropertyOrder);
     // Columns a data pack declared on the imported table (mapping fields, docs/data-packs.md) stay declared; a column the
     // Solution itself declares keeps the Solution's definition. A Dataverse-seeded stand-in's own fields are replaced.
     const packFields =

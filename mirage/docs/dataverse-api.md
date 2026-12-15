@@ -229,11 +229,16 @@ client application's user. When that user no longer exists, the Web API answers 
 member of the organization.") and TDS refuses the login. An application token (client credentials, managed identity)
 resolves the application user of its `appid`.
 
-**Ownership and audit columns.** Every write stamps `createdby` and `modifiedby`, plus `createdonbehalfby` and
-`modifiedonbehalfby` under impersonation. User-owned tables receive `ownerid`, `owninguser` or `owningteam`, and
+**Ownership and audit columns.** Creation stamps `createdby` and `modifiedby`. An update preserves the creator and
+stamps the modifier. Impersonated writes also record the corresponding on-behalf-of user. User-owned tables receive `ownerid`, `owninguser` or `owningteam`, and
 `owningbusinessunit` on create and on an `ownerid@odata.bind` reassignment. These columns are written whether or not the
 export declares them, so depth checks always have an owner and a business unit. `statecode` and `statuscode` take their
 defaults on create.
+
+On tables that declare `overriddencreatedon`, use that column to import a historical creation time. The Web API
+sets `createdon` to the supplied instant and records the import time in `overriddencreatedon` and `modifiedon`.
+A future instant returns 400 `0x80040239`. A later update preserves both creation timestamps. On a table with a
+create-only `importsequencenumber`, PATCH ignores that field and applies the other valid changes.
 
 **Depth.** A user-owned row is evaluated against its owner's business unit; a user-owned row without an owner is visible
 only at Global depth.
@@ -325,12 +330,22 @@ property's `$ref` endpoint to change the links. The intersect set itself is read
 Multipart requests accept LF, CRLF or a mixture of both. A part's URL may contain spaces in OData expressions
 such as `$filter=name ne null`. Include the HTTP version at the end of each request line.
 
-`$batch` supports change sets, `$n` references and JSON batch (`{ "requests": [...] }`, run in `dependsOn` order and
-answered in multipart form), up to 1,000 requests per batch (more answer 400 `0x80048d19`). Part errors use the
-Dataverse envelope. Nested change sets and `GET` inside a change set are refused. Without `Prefer:
-odata.continue-on-error` the batch stops at the first failing part and answers with that part's status; parts that
-already ran stay applied. A change set rolls back as a whole and answers only its failing part, and reads never see a
-partly applied change set; this is local queued atomicity, not distributed transaction behaviour.
+A multipart `$batch` with more than 1,000 top-level parts returns 400 `0x80060888` before dispatch. Mirage also
+limits the total number of requests to 1,000, including change set members (400 `0x80048d19`).
+Each multipart change set requires a unique
+`Content-ID` per operation. A `$n` URL must reference an earlier operation in that set. A bind to an unresolved ID
+fails inside its part. A create with `Prefer: return=representation` provides no entity ID for later references.
+Multipart change sets reject nested sets and `GET`.
+
+JSON batches (`{ "requests": [...] }`) return multipart responses. Put dependencies first. A `dependsOn` entry can
+name an earlier request or completed atomic group. A forward reference fails before dispatch. Keep members of an
+`atomicityGroup` consecutive, give each a `headers` object and include `Content-Type: application/json` on each JSON
+record write. An omitted group member's header object produces the observed 500 `0x0`. A JSON group can include a
+`GET` with headers.
+
+Without `Prefer: odata.continue-on-error` a batch stops at the first failing part and returns that part's status.
+Earlier independent writes stay applied. A change set rolls back as a whole and returns only its failing part.
+Mirage queues these operations locally so reads never see a partly applied change set.
 
 ### Change tracking
 
@@ -354,6 +369,9 @@ true; omitted, it is off.
 
 - Query options `$select`, `$filter`, `$orderby`, `$top`, `$expand`, `$count`, annotations and `$apply` (run by the
   local query engine). Paging with `odata.maxpagesize` and `$skiptoken`. Navigation properties and `$ref`.
+  Direct HTTP choice ordering uses numeric option values. For sites where a captured continuation compares
+  choice labels, set `observed.dataverseChoiceCursor` to `label` with evidence. This can skip or repeat rows
+  when label order differs from numeric order. The default `value` compares numeric values throughout.
 - `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (a many-to-many navigation in a
   predefined query answers 501).
 - Collation: grouping and distinct compare under the organization collation (`settings.collation`, default `CI_AI`, as
@@ -361,12 +379,17 @@ true; omitted, it is off.
   `DISTINCT`, `GROUP BY`, `UNION` and string comparisons fold case and accents; an `_AS` collation keeps accented
   variants apart. A folded group answers the value of its first stored row.
 - Primitive `/$value` and `/$count` text responses carry the Dataverse UTF-8 BOM, also in batch parts.
-- Money columns answer four decimals (`12.5000`), formatted values with the base currency symbol (`$12.50`), and
-  `_transactioncurrencyid_value` with its annotations. All money rows report the base currency.
+- The HTTP JSON writer normally emits ten fractional digits for money and decimal columns. Exact numeric tokens
+  that would lose digits in a JavaScript number keep their scale. Formatted currency values use the row's
+  currency when available. Select `_transactioncurrencyid_value` explicitly when a page mixes rows with and
+  without money values. The first row affects whether Mirage adds the lookup implicitly.
 - The service document and CSDL advertise `EntityDefinitions`, `RelationshipDefinitions` and
   `GlobalOptionSetDefinitions` beside the entity sets the exported model defines. `$metadata` declares the complex types
   `OrganizationDetail`, `RolePrivilege` and `RetrieveMetadataChanges` and a single `ownerid` navigation typed
   `principal`. `ownerid` and customer columns are `LookupAttributeMetadata` with `AttributeType` `Owner` or `Customer`.
+  The default HTTP `$metadata` response includes alternate keys declared by the model. A lookup in a key uses
+  its `_<column>_value` property path. File and image properties use `Edm.Binary`. A user-local timestamp
+  displayed as a date still uses `Edm.DateTimeOffset`.
   `OwnershipType` is `UserOwned`, `OrganizationOwned` or `BusinessOwned` (the security tables).
 - `EntityDefinitions` carries `Privileges` (`SecurityPrivilegeMetadata`: the table's rights as the seeded `privilege`
   rows name them, with their `PrivilegeId`; `PrivilegeType` by member name), also under `$select` and as the property
@@ -391,9 +414,17 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 - Create, read, update, delete and upsert. Upsert by alternate key (`PATCH /<set>(<key>=<value>)` without `If-Match`,
   `UpsertMultiple`, SDK `Upsert`): when the record exists, body values for the URL key columns are dropped; when it does
   not, the body's key values win and only missing ones are copied from the URL.
-- Collection-bound `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`. `DeleteMultiple` deletes on elastic tables;
-  on a standard table it validates `Targets` (empty: 400 `0x80040216`), runs bulk and per-record PreValidation, then
-  answers 405 `0x8004023b` "DeleteMultiple has not yet been implemented" and deletes nothing.
+- For standard-table Web API `CreateMultiple`, `UpdateMultiple`, `UpsertMultiple` and `DeleteMultiple` requests,
+  include `"@odata.type": "Microsoft.Dynamics.CRM.<logical name>"` on each target. A leading `#` also works.
+  Set [`observed.dataverseBulkTargetType`](../../docs/configuration.md) to `required` with evidence to reproduce
+  the Dataverse v9.2 reader's 400 `0x80048d19` for a missing or unresolved type before any writes. The default
+  `inferred` accepts untyped targets for compatibility with existing local plug-in simulations. This setting leaves
+  SDK calls and elastic tables unchanged.
+- When `UpsertMultiple` repeats a primary ID on a standard table, the first update to an existing record wins.
+  Repeating a new primary ID fails the request with 412 `0x80040237` and leaves all records unchanged.
+- `DeleteMultiple` deletes on elastic tables. On a standard table it validates `Targets` (an empty array returns
+  400 `0x80040800`), runs bulk and per-record PreValidation, then answers 405 `0x8004023b` "DeleteMultiple has
+  not yet been implemented" and deletes nothing.
 - `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`, `RetrieveUserPrivileges`,
   `RetrievePrincipalAccess`, `RetrieveMetadataChanges`, `GrantAccess`, `ModifyAccess`, `RevokeAccess`.
 - `Merge` for `account`, `contact`, `lead` and `incident`: the target gains the subordinate's empty values and

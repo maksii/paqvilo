@@ -205,6 +205,28 @@ const integerAttribute = (fetch, name, { min = 1, max } = {}) => {
   return value;
 };
 
+function fetchCount(fetch, top, { dataverseWebApi, zeroCountUsesDefault }) {
+  if (!dataverseWebApi) return integerAttribute(fetch, 'count', { min: zeroCountUsesDefault ? 0 : 1 });
+  // Direct Dataverse HTTP reads parse count as a signed Int32. Non-positive values use the default page size.
+  const raw = fetch.attrs.count;
+  if (raw == null) return null;
+  const value = Number(raw);
+  if (!/^[+-]?\d+$/.test(raw.trim()) || value < -2147483648 || value > 2147483647)
+    fail(
+      `Parameter with name ${raw} is not a valid SQL parameter as it does not begin with '@'`,
+      400,
+      'InvalidFetchXml',
+      {
+        innerCode: '0x80040203',
+      },
+    );
+  if (top != null)
+    fail("The top attribute can't be specified with paging attribute count", 400, 'InvalidFetchXml', {
+      innerCode: '0x80040203',
+    });
+  return value > 0 ? value : null;
+}
+
 const XML_ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" };
 // The XML Char production: tab, line feed, carriage return, and U+0020 to U+10FFFF without surrogates.
 const isXmlChar = (code) =>
@@ -515,6 +537,7 @@ export function planFetch(
     linkBudgetError = 'documented',
     dataverseIdentity = false,
     zeroCountUsesDefault = false,
+    dataverseWebApi = false,
   } = {},
 ) {
   const limits = { ...FETCH_LIMITS, ...overrides };
@@ -612,7 +635,7 @@ export function planFetch(
   indexParents(root, root);
   const aggregate = bool(fetch.attrs.aggregate);
   const top = integerAttribute(fetch, 'top', { min: 1, max: FETCH_LIMITS.top });
-  const count = integerAttribute(fetch, 'count', { min: zeroCountUsesDefault ? 0 : 1 });
+  const count = fetchCount(fetch, top, { dataverseWebApi, zeroCountUsesDefault });
   const page = integerAttribute(fetch, 'page', { min: 1 });
   const returnTotal = bool(fetch.attrs.returntotalrecordcount);
   if (top != null && (count != null || page != null || returnTotal))
@@ -654,6 +677,7 @@ export function planFetch(
     retained: /^retained$/i.test(datasource ?? ''),
     datasource: (datasource ?? 'default').toLowerCase(),
     dataverseIdentity,
+    dataverseWebApi,
   };
 }
 
@@ -1060,6 +1084,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   // primary name or a many-to-one lookup from a sparse mapping without a separate field type.
   const matchesStoredNull = (mapping, attribute, columnDefinition) => {
     const kind = fieldKind(columnDefinition);
+    if (plan.dataverseWebApi && kind === 'datetime') return true;
     if (kind === 'string' || kind === 'lookup') return true;
     if (!ctx.typedNullInequality) return false;
     if (kind) return FETCHXML_TYPED_NULL_INEQUALITY_KINDS.has(kind);
@@ -1115,7 +1140,8 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     });
     if (
       ctx.canMatchStoredNull &&
-      ['ne', 'neq'].includes(condition.attrs.operator) &&
+      (['ne', 'neq'].includes(condition.attrs.operator) ||
+        (plan.dataverseWebApi && ['not-in', 'not-like'].includes(condition.attrs.operator))) &&
       matchesStoredNull(mappingOf.get(targetNode), attribute, columnDefinition)
     )
       return (item) => {

@@ -254,14 +254,24 @@ test('JSON groups with a later external predecessor roll back creates, updates, 
   const before = await body(await org('GET', `/x_items(${created.x_itemid})`));
   const tracking = await sim.organization.changes.since('x_item', 0),
     version = sim.store.state.rowVersion;
+  const headers = { 'Content-Type': 'application/json' };
   const batch = await org('POST', '/$batch', {
     requests: [
-      { id: 'create', method: 'POST', url: 'x_items', atomicityGroup: 'g', body: { x_name: 'Must roll back' } },
+      { id: 'external', method: 'GET', url: 'WhoAmI' },
+      {
+        id: 'create',
+        method: 'POST',
+        headers,
+        url: 'x_items',
+        atomicityGroup: 'g',
+        body: { x_name: 'Must roll back' },
+      },
       {
         id: 'update',
         method: 'PATCH',
         url: `x_items(${created.x_itemid})`,
         atomicityGroup: 'g',
+        headers,
         body: { x_name: 'Must roll back' },
       },
       {
@@ -270,12 +280,14 @@ test('JSON groups with a later external predecessor roll back creates, updates, 
         url: 'x_items',
         atomicityGroup: 'g',
         dependsOn: ['external'],
+        headers,
         body: { unknown: true },
       },
-      { id: 'external', method: 'GET', url: 'WhoAmI' },
     ],
   });
-  assert.equal(batch.status, 400, await batch.text());
+  const failure = await batch.text();
+  assert.equal(batch.status, 400, failure);
+  assert.match(failure, /Content-ID: fail\r\n\r\nHTTP\/1.1 400/);
   assert.deepEqual(await body(await org('GET', `/x_items(${created.x_itemid})`)), before);
   assert.deepEqual(
     (await body(await org('GET', '/x_items'))).value.map((row) => row.x_name),

@@ -19,6 +19,19 @@ import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 
+test('Web API primitive headers use the same evidence and validation as general API headers', () => {
+  const headers = { webApiValue: { 'Cache-Control': ' no-cache ' } };
+  assert.deepEqual(observedConfig({ headers, evidence: 'Raw property fixture' }), {
+    headers: { webApiValue: { 'cache-control': 'no-cache' } },
+    evidence: 'Raw property fixture',
+  });
+  assert.throws(() => observedConfig({ headers }), /evidence must name the observation behind headers/);
+  assert.throws(
+    () => observedConfig({ headers: { webApiValue: { 'Cache-Control': 'no-cache\r\nX-Bad: value' } }, evidence: 'e' }),
+    /headers\.webApiValue\.Cache-Control must be a header name with a one-line value/,
+  );
+});
+
 test('inactive-parent permission replay is an explicit site observation requiring evidence', () => {
   assert.throws(() => observedConfig({ tablePermissionOrphans: 'unrestricted' }), /evidence must name/);
   assert.throws(
@@ -538,11 +551,11 @@ test('portals record observed site behaviour with its evidence; observations are
   assert.equal(observedConfig({ headers: { page: {} }, evidence: 'e' }), null);
   assert.throws(
     () => observedConfig({ headers: { api: { a: 'b' } }, evidence: 'e' }),
-    /observed\.headers\.api must be page, webFile or webApi/,
+    /observed\.headers\.api must be page, webFile, webApi or webApiValue/,
   );
   assert.throws(
     () => observedConfig({ headers: ['page'], evidence: 'e' }),
-    /observed\.headers must map page, webFile or webApi to headers/,
+    /observed\.headers must map page, webFile, webApi or webApiValue to headers/,
   );
   assert.deepEqual(
     observedConfig({

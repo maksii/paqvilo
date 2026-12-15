@@ -1218,13 +1218,20 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       204,
     );
     const holdingId = await stageUpgrade(target);
-    const drop = { id: 'drop', method: 'DELETE', url: `/api/data/v9.2/solutions(${holdingId})`, atomicityGroup: 'g' };
+    const drop = {
+      id: 'drop',
+      method: 'DELETE',
+      headers: {},
+      url: `/api/data/v9.2/solutions(${holdingId})`,
+      atomicityGroup: 'g',
+    };
     const failing = await target.batch([
       drop,
       {
         id: 'fail',
         method: 'POST',
         url: '/api/data/v9.2/nosuchentities',
+        headers: { 'Content-Type': 'application/json' },
         body: {},
         atomicityGroup: 'g',
         dependsOn: ['drop'],

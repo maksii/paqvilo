@@ -447,8 +447,8 @@ const CSDL_RECORD_HISTORY = `<ComplexType Name="PagingInfo">
 </ComplexType>
 <ComplexType Name="Collection_Int32_String">
   <Property Name="Count" Type="Edm.Int32" />
-  <Property Name="Keys" Type="Collection(Edm.Int32)" />
-  <Property Name="Values" Type="Collection(Edm.String)" />
+  <Property Name="Keys" Type="Collection(Edm.Int32)" Nullable="false" />
+  <Property Name="Values" Type="Collection(Edm.String)" Nullable="false" Unicode="false" />
 </ComplexType>
 <ComplexType Name="AuditDetail">
   <NavigationProperty Name="AuditRecord" Type="mscrm.crmbaseentity" Nullable="false" />

@@ -712,6 +712,12 @@ test('orderAnnotations: annotations precede their values, context first, nextLin
   assert.deepEqual(Object.keys(ordered.value[0]), ['name@x', 'name']);
 });
 
+// @test-kind observation: Dataverse Web API v9.2 collection expansion next link positions captured 2026-12-15
+test('a navigation next link follows its array before the next property', () => {
+  const row = { 'parts@odata.nextLink': 'more', parts: [], name: 'first' };
+  assert.equal(JSON.stringify(orderAnnotations(row)), '{"parts":[],"parts@odata.nextLink":"more","name":"first"}');
+});
+
 test('one-segment operation candidates: bare name, name(...) and name()', () => {
   const bare = route('new_widgets');
   assert.deepEqual(bare, { version: 'v9.2', kind: 'collection', set: 'new_widgets' });

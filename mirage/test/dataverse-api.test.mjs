@@ -819,6 +819,34 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.ok((await response.text()).includes('EntityType Name="widget"'));
   });
 
+  // @test-kind observation: The default and repeated direct Dataverse service documents on 2026-12-15 declare Keys.AlternateKeys, including lookup property paths.
+  it('includes alternate key references in the default HTTP metadata document', async (t) => {
+    t.after(() =>
+      store.transact(() => {
+        delete store.state.mappings.widget.alternateKeys;
+      }),
+    );
+    await store.transact(() => {
+      store.state.mappings.widget.alternateKeys = [{ name: 'owned_name', attributes: ['name', 'ownerid'] }];
+    });
+    const response = await send(apiPath('$metadata'), { headers: bearer(token) });
+    assert.equal(response.status, 200);
+    const xml = await response.text();
+    assert.ok(xml.includes('<edmx:Include Namespace="OData.Community.Keys.V1" Alias="Keys" />'));
+    const widget = xml.match(/<EntityType Name="widget"[^>]*>([\s\S]*?)<\/EntityType>/)[1];
+    assert.ok(widget.includes('<Property Name="widgetid" Type="Edm.Guid" />'));
+    assert.ok(widget.includes('<Property Name="name" Type="Edm.String" Unicode="false" />'));
+    assert.match(widget, /<NavigationProperty Name="ownerid" Type="mscrm\.principal" Nullable="false"/);
+    assert.ok(widget.includes('<Annotation Term="Keys.AlternateKeys">'));
+    assert.ok(widget.includes('<Record Type="Keys.AlternateKey">'));
+    assert.equal(widget.split('<Record Type="Keys.PropertyRef">').length, 3);
+    for (const name of ['name', '_ownerid_value']) {
+      assert.ok(widget.includes(`<PropertyValue Property="Alias" String="${name}" />`));
+      assert.ok(widget.includes(`<PropertyValue Property="Name" PropertyPath="${name}" />`));
+    }
+    assert.ok(!widget.includes('Org.OData.Core.V1.Computed'));
+  });
+
   it('service and metadata share a strong local ETag that changes with schema, not record edits', async (t) => {
     const serviceTag = (await send(apiPath(''), { headers: bearer(token) })).headers.get('etag');
     const metadataTag = (await send(apiPath('$metadata'), { headers: bearer(token) })).headers.get('etag');
@@ -840,6 +868,47 @@ describe('dataverse API batch, metadata and sign-in', () => {
     const changed = (await send(apiPath('$metadata'), { headers: bearer(token) })).headers.get('etag');
     assert.notEqual(changed, metadataTag);
     assert.equal((await send(apiPath(''), { headers: bearer(token) })).headers.get('etag'), changed);
+  });
+
+  // @test-kind observation: Two direct Dataverse Web API runs on 2026-12-15, property.unknown, errors.method-put, property.raw-missing and errors.unknown-set.
+  it('repeats the service request ID for an unknown property read and a PUT on a record', async () => {
+    const record = apiPath(`widgets(${WIDGET_ID})`);
+    for (const [path, method, status, copies] of [
+      [record + '/unknownproperty', 'GET', 404, 2],
+      [record, 'PUT', 405, 2],
+      [record + '/unknownproperty/$value', 'GET', 400, 1],
+      [apiPath('missingset'), 'GET', 404, 1],
+    ]) {
+      const response = await send(path, {
+        method,
+        headers: { ...bearer(token), 'content-type': 'application/json' },
+        ...(method === 'PUT' ? { body: '{}' } : {}),
+      });
+      assert.equal(response.status, status, path);
+      assert.equal((await response.json()).error.code, '0x80060888');
+      const id = response.headers.get('x-ms-service-request-id');
+      assert.ok(id);
+      assert.deepEqual(response.headers.get('req_id').split(', '), Array(copies).fill(id), path);
+      assert.equal(response.headers.get('x-content-type-options'), null);
+    }
+  });
+
+  // @test-kind compatibility: Route failures in batch parts retain their own header rules.
+  it('omits request IDs on batch route errors even when a direct request would repeat them', async () => {
+    const record = apiPath(`widgets(${WIDGET_ID})`);
+    const response = await batch(
+      'batch_routes',
+      [
+        httpPart({ method: 'GET', path: record + '/unknownproperty' }),
+        httpPart({ method: 'PUT', path: record, json: {} }),
+      ],
+      { prefer: 'odata.continue-on-error' },
+    );
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.match(text, /HTTP\/1\.1 404/);
+    assert.match(text, /HTTP\/1\.1 405/);
+    assert.doesNotMatch(text, /REQ_ID:|X-Content-Type-Options:/i);
   });
 
   it('conditional records, unresolved callers and route errors retain their distinct response headers', async () => {
@@ -1371,6 +1440,26 @@ describe('dataverse API change tracking and shares inside batches', () => {
   const sharesOf = (target) => store.state.tables.principalobjectaccess.filter((row) => row.objectid === target);
   const deletedIn = (body) =>
     body.value.filter((item) => String(item['@odata.context'] ?? '').endsWith('$deletedEntity'));
+
+  // @test-kind observation: Direct Dataverse Web API captures on 2026-12-15 and 2026-11-08 put the delta link before value on initial and empty follow-up reads.
+  it('puts the delta link before the values on initial and subsequent change tracking reads', async () => {
+    const first = await (await read(apiPath('widgets?$select=name'), TRACK)).json();
+    assert.deepEqual(Object.keys(first), ['@odata.context', '@odata.deltaLink', 'value']);
+    const next = await (await send(first['@odata.deltaLink'], { headers: { ...bearer(token), ...TRACK } })).json();
+    assert.deepEqual(Object.keys(next), ['@odata.context', '@odata.deltaLink', 'value']);
+    assert.deepEqual(next.value, []);
+  });
+
+  // @test-kind unproven: The local tracking model keeps the ordinary next link last until the final page publishes a delta link.
+  it('keeps next links after the values on incomplete change tracking pages', async () => {
+    const prefer = { prefer: 'odata.track-changes, odata.maxpagesize=2' };
+    const first = await (await read(apiPath('widgets?$select=name'), prefer)).json();
+    assert.deepEqual(Object.keys(first), ['@odata.context', 'value', '@odata.nextLink']);
+    const last = await (await send(first['@odata.nextLink'], { headers: { ...bearer(token), ...prefer } })).json();
+    assert.deepEqual(Object.keys(last), ['@odata.context', '@odata.deltaLink', 'value']);
+    assert.equal(first.value.length, 2);
+    assert.equal(last.value.length, 1);
+  });
 
   it('runs GrantAccess inside a changeset: the part answers 204, the share exists and a later request is served', async () => {
     const response = await batch('batch_share', [

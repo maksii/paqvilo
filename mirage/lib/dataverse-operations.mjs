@@ -119,6 +119,7 @@ export function createOperationRegistry({ store } = {}) {
       csdl,
       ...(op.soapResult ? { soapResult: op.soapResult } : {}),
       ...(op.ownPipeline ? { ownPipeline: true } : {}),
+      ...(op.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
     };
   };
   const current = () => {
@@ -177,6 +178,11 @@ export function createOperationRegistry({ store } = {}) {
       if (binding === 'unbound') return matches[0] ?? null;
       return matches.find((op) => op.entity === entity) ?? matches.find((op) => op.entity === '*') ?? null;
     },
+    // Read the live registry so edited and private custom APIs follow their CSDL visibility.
+    collectionActions: (entity) =>
+      current()
+        .filter((op) => op.kind === 'action' && op.binding === 'collection' && op.entity === entity && op.csdl)
+        .map((op) => op.name),
     // True for a name registered under any kind, binding or entity.
     has: (name) => current().some((op) => op.name === name),
     // Every distinct registered name (plug-in registration seeds one sdkmessage row per name).

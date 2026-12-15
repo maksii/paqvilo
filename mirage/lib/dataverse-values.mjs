@@ -1264,3 +1264,21 @@ export function primaryNameValue(mapping, row, logicalName) {
   if (!row) return undefined;
   return row[primaryNameColumn(mapping, logicalName)] ?? row.name ?? row.fullname ?? undefined;
 }
+
+// Describe only failures for a known row and a state with exported status reasons.
+export function statusReasonError(mapping, row, stateField, statusField) {
+  const state = Number(row.statecode ?? 0),
+    id = row[mapping.idColumn];
+  const reasons = (statusField?.statuses ?? statusField?.options ?? []).filter((option) => option?.state != null);
+  if (!id || !reasons.some((option) => Number(option.state) === state)) return null;
+  const reason = reasons.find((option) => Number(option.value) === Number(row.statuscode));
+  if (reason && Number(reason.state) === state) return null;
+  const selected = (stateField?.states ?? stateField?.options ?? []).find((option) => Number(option.value) === state);
+  const label = selected?.invariantName ?? selected?.label;
+  if (reason && !label) return null;
+  const name = mapping.dataverseMetadata?.schemaName ?? mapping.logicalName;
+  const detail = reason ? ' for state code ' + name + 'State.' + label : '';
+  return (
+    row.statuscode + ' is not a valid status code' + detail + ' on ' + mapping.logicalName + ' with Id ' + id + '.'
+  );
+}

@@ -2,6 +2,7 @@
 // row versions, following the documented Dataverse/Power Pages responses
 // (power-pages/configure/read-operations; data-platform/webapi/query/select-columns
 // and fetchxml/select-columns).
+import { mappedODataPropertyOrder, orderODataProperties } from './odata-property-order.mjs';
 import { columnOptions } from './column-options.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
@@ -40,7 +41,7 @@ export const multiChoiceText = (value) => value.join(',');
  * Create a formatter bound to one request.
  * options: { store, identity, metadata(logical) -> fields, formatting }
  */
-export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {} }) {
+export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {}, navigationOf }) {
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
   // A choice column created through the metadata API or a Solution import keeps its labels in its option set facts, or
   // names a global set; its formatted value reads them there when the column has no options list of its own.
@@ -53,6 +54,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     // A Yes/No option without a label of its own formats as Yes or No.
     return options.map(({ value, labels }) => ({ value, label: pickLabel(labels) })).filter((option) => option.label);
   };
+  const propertyOrders = new Map();
   const choiceDefinitions = new Map();
   const definition = (logical, attribute) => {
     const field = store.fieldDefinition(logical, attribute, metadata);
@@ -204,13 +206,14 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (Array.isArray(value))
       out[key] = value.map((item) => formatEntity(item, target, { etag: true, expand: spec.expand }));
     else if (value == null) out[key] = null;
-    else out[key] = formatEntity(value, target, { etag: false, expand: spec.expand });
+    else out[key] = formatEntity(value, target, { etag: spec.lookupEtag, expand: spec.expand });
   };
 
   const formatEntityProperty = (out, key, value, mapping, stored, expanded) => {
     const spec = expanded.get(key);
-    if (spec && mapping.relationships?.[key]) {
-      const target = mappingFor(mapping.relationships[key].entity);
+    const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
+    if (relationship) {
+      const target = mappingFor(relationship.entity);
       writeExpanded(out, key, value, target, spec);
       return;
     }
@@ -284,9 +287,10 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   /**
    * Format one OData entity. `projected` is the store projection (with
    * expanded navigation values); the stored row supplies lookups and version.
-   * Expanded collection items carry their own ETag; single-valued ones do not.
+   * Expanded collections carry row ETags. On observed keyed reads only the first
+   * level of single-valued expansions carries the related record's ETag.
    */
-  function formatEntity(projected, mapping, { etag = true, expand = [] } = {}) {
+  function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false } = {}) {
     if (projected == null) return projected;
     const stored = storedRow(mapping, projected[mapping.idColumn]);
     const out = {};
@@ -295,14 +299,22 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       formatEntityProperty(out, mapping.idColumn, projected[mapping.idColumn], mapping, stored, new Map());
     // Only navigation properties named in $expand are expanded entities; a
     // single-valued navigation may share its name with the lookup column.
-    const expanded = new Map((expand ?? []).map((spec) => [spec.navigation, spec]));
+    const lookupEtag = keyed && formatting.primaryKeyFirst === true;
+    const expanded = new Map((expand ?? []).map((spec) => [spec.navigation, { ...spec, lookupEtag }]));
     for (const key of Object.keys(projected)) {
       if (isPrivate(key) || key.includes('@')) continue;
       if (formatting.primaryKeyFirst && key === mapping.idColumn) continue;
       const value = projected[key];
       formatEntityProperty(out, key, value, mapping, stored, expanded);
     }
-    return out;
+    return orderEntity(out, mapping);
+  }
+
+  // A list expansion adds its inverse lookup after projection. Rank the completed row again.
+  function orderEntity(out, mapping) {
+    if (!formatting.primaryKeyFirst) return out;
+    if (!propertyOrders.has(mapping)) propertyOrders.set(mapping, mappedODataPropertyOrder(mapping));
+    return orderODataProperties(out, propertyOrders.get(mapping));
   }
 
   /**
@@ -325,5 +337,5 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return out;
   }
 
-  return { formatEntity, formatFetchRow, storedRow, mappingFor };
+  return { formatEntity, formatFetchRow, storedRow, mappingFor, orderEntity };
 }

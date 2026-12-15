@@ -36,7 +36,7 @@ export function loopbackFetch(url, options) {
  */
 export async function contractModuleFixture(
   t,
-  { mappings = {}, tables = {}, extension, options = {}, providers = null, file },
+  { mappings = {}, tables = {}, extension, options = {}, providers = null, observed, file },
 ) {
   const secretVar = `PAQVILO_CONTRACT_MODULE_SECRET_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
   process.env[secretVar] = 'contract-module-secret';
@@ -70,7 +70,7 @@ export async function contractModuleFixture(
   const extensions = [...EXTENSIONS.filter((entry) => entry.name !== extension.name), installed];
   // providers (api.providers, frozen before any extension installs) need an organization runtime built with them.
   const organization = providers ? await createOrganizationRuntime({ store, settings, extensions, providers }) : null;
-  const server = await startDataverseApi({ store, settings, log: () => {}, extensions, organization });
+  const server = await startDataverseApi({ store, settings, log: () => {}, extensions, organization, observed });
   ownedFixture(t).add(async () => {
     await server.close();
     await organization?.close();

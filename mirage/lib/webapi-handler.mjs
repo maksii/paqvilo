@@ -13,6 +13,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { DataError } from './data-error.mjs';
+import { EXPAND_PAGING_MESSAGE } from './dataverse-expand.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
 import { parseEntityReference, parseKeySegment } from './data.mjs';
 import {
@@ -27,6 +28,7 @@ import { permissionGrantColumn } from './odata-permission-query.mjs';
 import { prepareODataPage } from './odata-paging.mjs';
 import {
   applyPaths,
+  checkOperandTypes,
   expressionPaths,
   parseApply,
   parseExpand,
@@ -191,6 +193,8 @@ function keyedRoute(set, key, segment, navigationKey, tail) {
   if (segment === '$count') throw notFound(segment);
   if (navigationKey != null) {
     if (tail === '$ref') return { kind: 'ref', set, key, segment, targetKey: navigationKey.trim() };
+    if (!tail && navigationKey.trim())
+      return { kind: 'keyedNavigation', set, key, segment, targetKey: navigationKey.trim() };
     throw notFound(tail ?? segment);
   }
   if (tail === '$ref') return { kind: 'ref', set, key, segment };
@@ -664,8 +668,12 @@ function dataverseErrorResponse({
 
 function observedDataverseMessage(error, errorDetails, errorStacks, errorTemplates, errorMethod, errorEntitySet) {
   const observed = observedODataInnerMessage(error, errorDetails, { method: errorMethod, entitySet: errorEntitySet });
-  if (observed === null) return error?.message ?? '';
-  return appendObservedWebApiErrorTemplate(error, observed, {
+  if (
+    observed === null &&
+    !(errorDetails === 'odata-wrapper' && errorMethod === 'GET' && error?.code === 'InvalidQuery')
+  )
+    return error?.message ?? '';
+  return appendObservedWebApiErrorTemplate(error, observed ?? error?.message ?? '', {
     mode: errorStacks,
     templates: errorTemplates,
     method: errorMethod,
@@ -1083,9 +1091,45 @@ function assertOwnTableRead(t, kind, params) {
   t.policy.assertQuery(kind === 'entity' ? params : read);
   if (kind === 'count') assertTableReadable(t, t.mapping);
   if (!read.has('$select')) t.policy.assertSelectLess();
-  if (kind === 'entity') assertExpandReadable(t, t.mapping, read.get('$expand'));
-  if (kind === 'count') assertNoProviderJoin(t, t.mapping, read);
+  if (kind === 'entity') assertReadExpansion(t, t.mapping, read.get('$expand'), true);
+  if (kind === 'count') {
+    assertQueryBackend(t, t.mapping, read);
+    // Some portals append their configured field list even to the scalar /$count resource.
+    if (t.deps.portal?.observed?.webApiCountSegment === 'select-error' && !t.policy.fields.includes('*'))
+      throw attachODataReaderDetails(
+        new DataError(
+          "The provided query options are not valid: System.ArgumentException: The type 'Edm.Int32' is not a structured type. Only structured types support $select and $expand.",
+          400,
+          'InvalidQuery',
+          { phase: 'backend', innerCode: '0x80060888' },
+        ),
+        { kind: 'count-select' },
+      );
+  }
   return { mapping: t.mapping, params: read };
+}
+
+// Run after field and table admission. A comparison between incompatible EDM types fails in Dataverse even
+// when the filter cannot match a row. The portal parser still owns syntax errors and unsupported functions.
+function assertQueryBackend(t, mapping, params) {
+  const filter = params.get('$filter');
+  const apply = params.get('$apply');
+  if (!filter && !apply) return;
+  const aliases = Object.fromEntries([...params].filter(([key]) => key.startsWith('@')));
+  const expression = filter ? parseODataExpression(filter, { dialect: 'dataverse', aliases }) : null;
+  if (expression) {
+    try {
+      checkOperandTypes(expression, (name) => t.store.fieldDefinition(mapping.logicalName, name, t.deps.metadata));
+    } catch (error) {
+      if (error.code === 'InvalidQuery') error.details = { ...error.details, phase: 'backend' };
+      throw error;
+    }
+  }
+  if (t.store.recordPipeline?.virtualProviders)
+    assertNoProviderJoin(t, mapping, [
+      ...(expression ? expressionPaths(expression) : []),
+      ...(apply ? applyPaths(parseApply(apply, { dialect: 'dataverse', aliases })) : []),
+    ]);
 }
 
 /**
@@ -1100,16 +1144,8 @@ function assertOwnTableRead(t, kind, params) {
  * apply-lookup-filter-count, apply-collection-any, apply-collection-any-count; the provider was never called). A groupby
  * or aggregate path into the virtual table was not captured; it needs the same join and is refused alike (fail closed).
  */
-function assertNoProviderJoin(t, mapping, params) {
+function assertNoProviderJoin(t, mapping, paths) {
   const providers = t.store.recordPipeline?.virtualProviders;
-  const filter = params.get('$filter');
-  const apply = params.get('$apply');
-  if (!providers || (!filter && !apply)) return;
-  const aliases = Object.fromEntries([...params].filter(([key]) => key.startsWith('@')));
-  const paths = [
-    ...(filter ? expressionPaths(parseODataExpression(filter, { dialect: 'dataverse', aliases })) : []),
-    ...(apply ? applyPaths(parseApply(apply, { dialect: 'dataverse', aliases })) : []),
-  ];
   for (const segments of paths) {
     let current = mapping;
     for (const [index, segment] of segments.entries()) {
@@ -1274,6 +1310,8 @@ function dispatch(t) {
       return dispatchCount(t, method);
     case 'entity':
       return dispatchEntity(t, method);
+    case 'keyedNavigation':
+      return refuseKeyedNavigation(t);
     case 'member':
       return dispatchMember(t, method, target);
     case 'value':
@@ -1304,6 +1342,14 @@ function dispatchEntity(t, method) {
   if (method === 'PATCH') return patchEntity(t);
   if (method === 'DELETE') return deleteEntity(t);
   throw methodNotAllowed(method, 'an entity');
+}
+
+function refuseKeyedNavigation(t) {
+  // A refused keyed collection GET checks access before either key is resolved.
+  // Never fall through to the unkeyed collection handler for a served member.
+  const navigation = t.target.segment;
+  if (t.method === 'GET' && ownRelationship(t.mapping, navigation)?.many === true) assertMemberRead(t);
+  throw notFound(navigation);
 }
 
 function dispatchMember(t, method, target) {
@@ -1480,6 +1526,9 @@ function requestContext(req, res, url, deps, target, method) {
 
 // ---- response helpers
 
+const usesPortalIdentifiers = (deps) =>
+  ['portal-classic', 'portal-empty-204'].includes(deps.portal?.observed?.webApiWriteResponse);
+
 // Apply wire encoding only at the final response sink. Buffered reads retain their
 // structured payload through commit, attachment hydration and response tracing.
 function responseWriter(req, target, deps) {
@@ -1493,14 +1542,18 @@ function responseWriter(req, target, deps) {
         ).replaceAll('\n', '\r\n');
         return deps.json(out, status, payload, headers, { wireText: text });
       }
-      if (
-        status === 204 &&
-        ['POST', 'PATCH'].includes(req.method) &&
-        deps.portal?.observed?.webApiWriteResponse === 'portal-classic'
-      ) {
+      if (status === 204 && ['POST', 'PATCH'].includes(req.method) && usesPortalIdentifiers(deps)) {
         return deps.json(out, status, payload, headers, { omitContentType: true });
       }
     }
+    if (
+      status === 204 &&
+      deps.portal?.observed?.webApiWriteResponse === 'portal-empty-204' &&
+      (target.kind === 'ref' ||
+        (req.method === 'DELETE' && target.kind === 'entity') ||
+        (['PUT', 'DELETE'].includes(req.method) && target.kind === 'member'))
+    )
+      return deps.json(out, status, payload, headers, { omitContentType: true });
     return deps.json(out, status, payload, headers);
   };
 }
@@ -1555,12 +1608,16 @@ const send = async (t, status, body, headers = {}) => {
 }
 
 const sendText = (t, value) => {
+  const primitive = t.target.kind === 'value';
+  let text = String(value);
+  if (typeof value === 'boolean') text = value ? 'True' : 'False';
   t.res.writeHead(200, {
-    'content-type': 'text/plain; charset=utf-8',
+    'content-type': primitive ? 'text/plain' : 'text/plain; charset=utf-8',
     ...apiHeaders(t.deps.portal),
+    ...(primitive ? t.deps.portal?.observed?.headers?.webApiValue : undefined),
     ...correlationHeaders(200, { json: false }),
   });
-  t.res.end(String(value));
+  t.res.end(primitive ? '\uFEFF' + text : text);
 };
 
 /** OData context URL: $metadata#set(select,nav(select)) as the platform publishes it. */
@@ -1592,7 +1649,7 @@ const queryOptions = (t, extra = {}) => ({
   ...extra,
 });
 const entityLocation = (t, mapping, id) => {
-  const prefix = t.deps.portal?.observed?.webApiWriteResponse === 'portal-classic' ? '/api/data/v9.1/' : '/_api/';
+  const prefix = usesPortalIdentifiers(t.deps) ? '/api/data/v9.1/' : '/_api/';
   return `${t.deps.origin}${prefix}${mapping.entitySet}(${id})`;
 };
 const recordNotFound = (mapping, key) =>
@@ -1622,10 +1679,57 @@ function fillDeclaredColumns(t, out, policy, mapping) {
   return out;
 }
 
+function hasExpandedCollection(store, mapping, specs) {
+  return specs.some((spec) => {
+    const rel = ownRelationship(mapping, spec.navigation);
+    if (!rel || rel.intersect) return false;
+    if (rel.many !== false) return true;
+    return spec.expand?.length && hasExpandedCollection(store, store.resolveMapping(rel.entity), spec.expand);
+  });
+}
+
+function nestedCollections(t, mapping, specs) {
+  return (
+    t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented' &&
+    specs.some((spec) => spec.expand?.length) &&
+    hasExpandedCollection(t.store, mapping, specs)
+  );
+}
+
+// A keyed read returns the requested second-level collections empty. On a list
+// the collection rows are populated but omit per-child versions at every level.
+function shapeNestedCollections(row, specs, keyed, depth = 0) {
+  for (const spec of specs) {
+    const value = row?.[spec.navigation];
+    if (value == null) continue;
+    const many = Array.isArray(value);
+    if (keyed && depth === 1 && many) {
+      row[spec.navigation] = [];
+      continue;
+    }
+    if (!keyed && many)
+      value.forEach((child) => {
+        delete child?.['@odata.etag'];
+      });
+    if (spec.expand?.length) {
+      const children = many ? value : [value];
+      children.forEach((child) => shapeNestedCollections(child, spec.expand, keyed, depth + 1));
+    }
+  }
+  return row;
+}
+
 function shapeEntity(t, policy, mapping, projected, { fill = false, expand = null } = {}) {
-  const formatted = t.formatter.formatEntity(projected, mapping, { etag: true, expand: parseExpand(expand) });
+  const specs = Array.isArray(expand) ? expand : parseExpand(expand);
+  const formatted = t.formatter.formatEntity(projected, mapping, {
+    etag: true,
+    expand: specs,
+    keyed: t.target?.kind === 'entity',
+  });
   if (fill) fillDeclaredColumns(t, formatted, policy, mapping);
-  nullProviderLookups(t, mapping, formatted, parseExpand(expand));
+  nullProviderLookups(t, mapping, formatted, specs);
+  if (t.target?.kind === 'entity' && nestedCollections(t, mapping, specs))
+    shapeNestedCollections(formatted, specs, true);
   return policy.project(formatted);
 }
 
@@ -1740,18 +1844,57 @@ function assertExpandReadable(t, mapping, expand, specs = parseExpand(expand)) {
   visit(mapping, specs);
 }
 
+// Only keyed portal reads refuse a third-level collection. List reads restrict paging instead.
+// Run after all expanded tables pass admission, including siblings of an invalid expansion.
+function assertReadExpansion(t, mapping, expand, single) {
+  const specs = parseExpand(expand);
+  assertExpandReadable(t, mapping, null, specs);
+  if (t.deps.portal?.observed?.webApiReadResponse !== 'jsonnet-indented') return;
+  const invalid = (message) =>
+    new DataError(message, 400, 'InvalidQuery', { phase: 'backend', innerCode: '0x80060888' });
+  const visit = (owner, items, depth) => {
+    for (const spec of items) {
+      const rel = ownRelationship(owner, spec.navigation);
+      if (!rel) continue;
+      const many = rel.many !== false;
+      if (single && many && depth >= 2)
+        throw invalid(
+          `The navigation property '${spec.navigation}' can't be expanded. Only many-to-one relationships are supported for nested expansion.`,
+        );
+      const nested = Boolean(spec.expand?.length);
+      if (!single && (!many || nested) && (spec.top != null || spec.orderby)) throw invalid(EXPAND_PAGING_MESSAGE);
+      if (!nested) continue;
+      if (!single && depth === 0 && many && t.url.searchParams.get('$count') === 'true')
+        throw invalid(
+          'Only $select, $filter and $orderby clauses can be provided at top level while doing $expand on nested one-to-many relationship.',
+        );
+      visit(t.store.resolveMapping(rel.entity), spec.expand, depth + 1);
+    }
+  };
+  visit(mapping, specs, 0);
+}
+
 function assertCollectionQuery(t, mapping, policy, params) {
   policy.assertQuery(params);
   const apply = params.has('$apply');
   // Table permission is checked before the select-less column rule.
   assertTableReadable(t, mapping);
-  if (!apply) assertExpandReadable(t, mapping, params.get('$expand'));
+  if (!apply) assertReadExpansion(t, mapping, params.get('$expand'), false);
   if (!apply && !params.has('$select')) assertSelectLessRead(policy);
   // An $apply query has no $select: the portal refuses it as a select-less read (hosted session F1, API-02c, two runs:
   // groupby, aggregate and filter/aggregate named the first listed lookup's _x_value).
   if (apply && !t.summary && !policy.fields.includes('*')) policy.assertSelectLess();
-  // Last: a visitor refused above never learns that the filter reaches a provider-backed table.
-  assertNoProviderJoin(t, mapping, params);
+  const top = params.get('$top');
+  if (top != null) {
+    if (!/^\d+$/.test(top.trim()) || !Number.isSafeInteger(Number(top)))
+      throw new DataError('Invalid $top query option.', 400, 'InvalidQuery');
+    if (Number(top) === 0)
+      throw new DataError('Invalid value for $top query option.', 400, 'InvalidQuery', {
+        phase: 'backend',
+        innerCode: '0x80060888',
+      });
+  }
+  assertQueryBackend(t, mapping, params);
 }
 
 /** 403 90040120 when the caller holds no read grant on the table. */
@@ -1835,17 +1978,21 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
     paging,
     queryOptions(t, ids ? { ids } : {}),
   );
+  const specs = apply ? [] : parseExpand(url.searchParams.get('$expand'));
+  const nested = nestedCollections(t, mapping, specs);
   const value = apply
     ? result.value.map((row) => t.formatter.formatEntity(row, mapping, { etag: false }))
-    : result.value.map((row) =>
-        linkExpandedCollections(
-          t,
-          mapping,
-          shapeEntity(t, policy, mapping, row, { expand: url.searchParams.get('$expand') }),
-          url.searchParams.get('$expand'),
-        ),
-      );
-  return collectionBody(t, mapping, apply ? null : url.searchParams, result, value, apply ? null : paging);
+    : result.value.map((row) => {
+        const shaped = shapeEntity(t, policy, mapping, row, { expand: specs });
+        return nested
+          ? shapeNestedCollections(shaped, specs, false)
+          : linkExpandedCollections(t, mapping, shaped, specs);
+      });
+  const envelope =
+    nested && result['@odata.count'] === undefined
+      ? { ...result, totalRecordCount: result.totalRecordCount ?? 0 }
+      : result;
+  return collectionBody(t, mapping, apply ? null : url.searchParams, envelope, value, apply ? null : paging);
 }
 
 /**
@@ -1854,8 +2001,8 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
  * <navigation>@odata.nextLink to the navigation of that parent (hosted session F1, API-02b, two runs, with and without
  * nested options; a keyed read's expansion carries neither). The lookup is the platform's, outside the column list.
  */
-function linkExpandedCollections(t, mapping, row, expand) {
-  for (const spec of parseExpand(expand)) {
+function linkExpandedCollections(t, mapping, row, specs) {
+  for (const spec of specs) {
     const rel = ownRelationship(mapping, spec.navigation);
     const children = row[spec.navigation];
     if (!rel || rel.many === false || rel.intersect || !rel.to || !Array.isArray(children)) continue;
@@ -1866,13 +2013,14 @@ function linkExpandedCollections(t, mapping, row, expand) {
       rel.to;
     const parent = mapping.nameColumn ? t.store.get(mapping.logicalName, parentId, { admin: true }) : null;
     const lookup = `_${rel.to}_value`;
-    for (const child of children) {
+    for (const [index, child] of children.entries()) {
       if (!child || typeof child !== 'object') continue;
       delete child[lookup];
       child[`${lookup}@OData.Community.Display.V1.FormattedValue`] = parent?.[mapping.nameColumn] ?? null;
       child[`${lookup}@Microsoft.Dynamics.CRM.associatednavigationproperty`] = navigation;
       child[`${lookup}@Microsoft.Dynamics.CRM.lookuplogicalname`] = mapping.logicalName;
       child[lookup] = parentId;
+      children[index] = t.formatter.orderEntity(child, target);
     }
     const options = ['select', 'filter', 'orderby', 'top']
       .filter((key) => spec[key] != null && spec[key] !== '')
@@ -1916,7 +2064,11 @@ function fetchLookupNavigation(mapping, attribute) {
 }
 
 function fetchContext(t, mapping, info, { empty = false } = {}) {
-  if ((info.aggregate || empty) && t.store.observed?.tablePermissionQueryPipeline === 'native-classic')
+  if (
+    (info.aggregate || empty) &&
+    (t.store.observed?.tablePermissionQueryPipeline === 'native-classic' ||
+      t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented')
+  )
     return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}`;
   const ignoredNames = fetchNameAttributesIgnored(t.store);
   const columns = info.columns.filter(
@@ -1982,9 +2134,10 @@ async function getFetch(t) {
   body['@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded'] = fetched.total_record_count_limit_exceeded;
   body['@Microsoft.Dynamics.CRM.globalmetadataversion'] = globalMetadataVersion(store);
   addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, store);
-  body.value = fetched.entities.map((row) =>
-    project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info),
-  );
+  body.value = fetched.entities.map((row) => {
+    const value = project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info);
+    return info.aggregate ? value : t.formatter.orderEntity(value, mapping);
+  });
   return send(t, 200, body);
 }
 
@@ -2017,14 +2170,19 @@ function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
 }
 
 function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, store) {
-  if (nativePolicy) {
-    const executed = planFetch(parseXmlDocument(fetched.executedXml ?? fetched.xml ?? xml, { root: 'fetch' }), {
+  // Outside the native permission profile, report only caller-authored root aliases. Generated
+  // permission links and links nested under other entities do not describe fields on this result.
+  if (nativePolicy || xml.includes('<link-entity')) {
+    const source = nativePolicy ? (fetched.executedXml ?? fetched.xml ?? xml) : xml;
+    const plan = planFetch(parseXmlDocument(source, { root: 'fetch' }), {
       profile: 'webapi',
       limits: store.querySettings().fetchLimits,
       linkBudgetError: store.observed?.fetchLinkBudgetError,
     });
-    for (const link of executed.root.children.filter((node) => node.name === 'link-entity'))
-      body[`@${executed.aliasOf.get(link)}.OData.Community.Display.V1.CurrentEntityField`] = link.attrs.to;
+    for (const link of plan.root.children.filter((node) => node.name === 'link-entity')) {
+      const alias = nativePolicy ? plan.aliasOf.get(link) : link.attrs.alias;
+      if (alias) body[`@${alias}.OData.Community.Display.V1.CurrentEntityField`] = link.attrs.to;
+    }
   }
   // The final page carries neither morerecords nor the paging cookie (fetchxml/page-results).
   if (!fetched.more_records) return;
@@ -2036,21 +2194,11 @@ function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, sto
     );
 }
 
-function getCount(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
+function getCount(t) {
   const { url, store, deps } = t;
-  const aliases = [...url.searchParams.keys()].filter((key) => key.startsWith('@'));
-  const params = pick(url.searchParams, ['$filter', ...aliases]);
-  policy.assertQuery(params);
-  // /$count is a select-less read (hosted session F1, API-02c, two runs: 403 naming the first listed lookup's _x_value).
-  if (!ids && !policy.fields.includes('*')) policy.assertSelectLess();
+  const { mapping, params } = assertOwnTableRead(t, 'count', url.searchParams);
   params.set('$select', mapping.idColumn);
-  const result = store.query(
-    mapping.logicalName,
-    params,
-    deps.identity,
-    undefined,
-    queryOptions(t, ids ? { ids } : {}),
-  );
+  const result = store.query(mapping.logicalName, params, deps.identity, undefined, queryOptions(t));
   return sendText(t, Math.min(result.value.length, WEBAPI_COUNT_LIMIT));
 }
 
@@ -2080,7 +2228,7 @@ function entityProjection(t) {
   if (!params.has('$select') && !policy.fields.includes('*')) policy.assertSelectLess();
   const { id } = locate(t, mapping, target.key);
   readRecord(t, mapping, id, target.key);
-  assertExpandReadable(t, mapping, params.get('$expand'));
+  assertReadExpansion(t, mapping, params.get('$expand'), true);
   const portalPrimaryKeyProjection =
     GUID_PATTERN.test(target.key) && url.searchParams.size === 1 && Boolean(parseSelect(params.get('$select'))?.length);
   // The context URL of a select-less keyed read names the listed columns, as a collection's does (two hosted
@@ -2160,7 +2308,7 @@ function navigationTarget(t) {
   const parent = readRecord(t, t.mapping, id, t.target.key);
   const related = t.store
     .queryContext(t.deps.identity, { metadata: t.deps.metadata, portalRequest: true })
-    .related(parent, rel)
+    .related(parent, rel, t.mapping.logicalName)
     .map((row) => row[targetMapping.idColumn]);
   return { rel, targetMapping, targetPolicy, related };
 }
@@ -2321,6 +2469,11 @@ function assertBindOrigins(t, body) {
     for (const item of Array.isArray(value) ? value : [value])
       if (item && typeof item === 'object' && !Array.isArray(item)) assertBindOrigins(t, item);
 }
+// Some portal gateways do not forward record preconditions or the return preference.
+// This is an explicit site observation. It does not affect file transfers or the direct Dataverse API.
+const ignoresWriteHeaders = (t) =>
+  t.deps.portal?.observed?.webApiWriteHeaders === 'ignored' &&
+  (t.target.kind === 'entity' || t.target.kind === 'collection');
 const writeOptions = (t, extra = {}) => ({
   coerce: true,
   portalRequest: true,
@@ -2330,8 +2483,8 @@ const writeOptions = (t, extra = {}) => ({
     String(t.req.headers['content-type'] ?? ''),
   ),
   metadata: t.deps.metadata,
-  ifMatch: t.req.headers['if-match'],
-  ifNoneMatch: t.req.headers['if-none-match'],
+  ifMatch: ignoresWriteHeaders(t) ? undefined : t.req.headers['if-match'],
+  ifNoneMatch: ignoresWriteHeaders(t) ? undefined : t.req.headers['if-none-match'],
   ...extra,
 });
 // Portal writes go through the organization's internal entries (dataverse-records.mjs, store.recordPipeline) once the
@@ -2413,14 +2566,22 @@ function portalRemove(t, mapping, id) {
 // Portal $ref associations run the organization's association pipeline (records.associateInternal/disassociateInternal:
 // record hooks, Associate/Disassociate plug-in stages, committed work); the store write keeps the portal identity, so the
 // table permissions (append/appendTo) apply.
-function portalAssociation(t, mapping, id, navigation, targetId, associate) {
+function portalAssociation(t, mapping, id, navigation, targetId, associate, options = {}) {
   const records = t.store.recordPipeline;
   if (!records)
-    return t.store.changeAssociationRecord(mapping.logicalName, id, navigation, targetId, t.deps.identity, associate);
+    return t.store.changeAssociationRecord(
+      mapping.logicalName,
+      id,
+      navigation,
+      targetId,
+      t.deps.identity,
+      associate,
+      options,
+    );
   const entry = associate ? records.associateInternal : records.disassociateInternal;
   return entry(portalContext(t), mapping.logicalName, id, navigation, [targetId], {
     authorized: true,
-    writeOptions: { portalRequest: true },
+    writeOptions: { portalRequest: true, ...options },
   });
 }
 // One portal write in its own store transaction (the write slot the store's update/remove wrappers took).
@@ -2434,7 +2595,7 @@ const portalWrite = (t, fn) => t.deps.change(() => t.store.transact(fn, { increm
  * instead of answering an error after a committed change.
  */
 function representationParams(t, mapping) {
-  if (!t.prefer.representation) return null;
+  if (!t.prefer.representation || ignoresWriteHeaders(t)) return null;
   const { store, deps } = t;
   const params = pick(t.url.searchParams, ['$select', '$expand']);
   t.policy.assertQuery(params);
@@ -2509,7 +2670,7 @@ async function patchEntity(t) {
   const { outcome, id, body: represented } = await writeAndRepresent(t, mapping, params, write);
   const headers = {
     'OData-EntityId': entityLocation(t, mapping, id),
-    ...(t.deps.portal?.observed?.webApiWriteResponse === 'portal-classic' ? { entityid: String(id) } : {}),
+    ...(usesPortalIdentifiers(t.deps) ? { entityid: String(id) } : {}),
   };
   if (params) return send(t, outcome.created ? 201 : 200, represented, headers);
   return sendNoContent(t, headers);
@@ -2543,8 +2704,13 @@ function missingPatchWrite(t, mapping, located, prepared, store, deps, options) 
 async function deleteEntity(t) {
   const { mapping, target } = t;
   const { id } = locate(t, mapping, target.key);
-  if (id == null) throw recordNotFound(mapping, target.key);
-  await portalWrite(t, () => portalRemove(t, mapping, id));
+  if (id == null) throw readNotFound(t, mapping, target.key);
+  try {
+    await portalWrite(t, () => portalRemove(t, mapping, id));
+  } catch (error) {
+    if (error.code === 'NotFound') throw readNotFound(t, mapping, target.key);
+    throw error;
+  }
   return sendNoContent(t);
 }
 
@@ -2848,13 +3014,35 @@ function fieldCheckDeferred({ store, target, method }, rel) {
   return rel.many !== false && target.targetKey == null && method === 'POST';
 }
 
+// Some portals accept a collection DELETE through its underlying lookup even when
+// POST requires a listed navigation. Preserve both endpoint field and column checks.
+// The association pipeline still checks table permissions and relationship membership.
+function assertReferenceWrite(t, rel) {
+  if (fieldCheckDeferred(t, rel)) return;
+  if (
+    t.method === 'DELETE' &&
+    t.deps.portal?.observed?.webApiCollectionUnlink === 'lookup' &&
+    rel?.many === true &&
+    !rel.intersect &&
+    rel.from === t.mapping.idColumn &&
+    rel.to
+  ) {
+    t.policy.assertWrite({ [rel.from]: null }, 'update');
+    const child = webApiPolicy(policyPortal(t.store, t.deps), t.store, rel.entity);
+    child.assertWrite({ [rel.to]: null }, 'update');
+    // The observed $id form advanced the child ETag even after a prior unlink.
+    return { touchNullLookup: t.target.targetKey == null && t.url.searchParams.has('$id') };
+  }
+  t.policy.assertWrite({ [`${t.target.segment}@odata.bind`]: null }, 'update');
+}
+
 /** $ref: POST/DELETE on collection-valued, PUT/DELETE on single-valued navigation properties. */
 async function reference(t) {
   const { mapping, policy, store, target, method } = t;
   const navigation = target.segment;
   if (!['POST', 'PUT', 'DELETE'].includes(method)) throw methodNotAllowed(method, '$ref');
   const rel = mapping.relationships?.[navigation];
-  if (!fieldCheckDeferred(t, rel)) policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  const options = assertReferenceWrite(t, rel);
   if (!rel)
     throw new DataError(
       `Relationship ${navigation} is not mapped for ${mapping.logicalName}.`,
@@ -2911,7 +3099,7 @@ async function reference(t) {
       ? locate(t, targetMapping, target.targetKey).id
       : referenced(t.url.searchParams.get('$id') ?? undefined, '$id').id;
   if (!assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId })) return sendNoContent(t);
-  await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, false));
+  await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, false, options));
   return sendNoContent(t);
 }
 

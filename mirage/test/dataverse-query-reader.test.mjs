@@ -4,11 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
+import { observedConfig } from '../lib/project-config.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { parseODataExpression, parseOrderBy } from '../lib/odata-query.mjs';
 const APP = '10000000-0000-4000-8000-000000000001',
   ID = '20000000-0000-4000-8000-000000000001';
-test('HTTP native query reader retains qualified parser positions and unary Negate statuses without changing rows', async (t) => {
+async function queryReader(t) {
   const variable = 'PAQVILO_QUERY_DIAGNOSTIC_TEST_SECRET';
   process.env[variable] = 'Invented native query test secret';
   t.after(() => delete process.env[variable]);
@@ -21,6 +22,13 @@ test('HTTP native query reader retains qualified parser positions and unary Nega
     fields: {
       name: { dataverseType: 'nvarchar' },
       quantity: { dataverseType: 'int' },
+      priority: {
+        dataverseType: 'picklist',
+        options: [
+          { value: 1, label: 'Zebra' },
+          { value: 2, label: 'Amber' },
+        ],
+      },
       enabled: { dataverseType: 'bit' },
       stamp: { dataverseType: 'datetime' },
       parentid: { dataverseType: 'lookup', target: 'sample' },
@@ -72,6 +80,209 @@ test('HTTP native query reader retains qualified parser positions and unary Nega
   });
   assert.equal(auth.status, 200);
   const token = (await auth.json()).access_token;
+  return { server, store, token };
+}
+
+// @test-kind observation: repeated direct Dataverse Web API choice continuations on 2026-12-15, asc and desc, page sizes 1 to 3, with the choice selected and omitted.
+test('observed HTTP choice cursors filter by label and sort the surviving rows by numeric value', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const rows = store.tableRows('sample');
+  rows[0].name = 'D';
+  rows.push(
+    { sampleid: ID.slice(0, -1) + '2', name: 'A', priority: 1 },
+    { sampleid: ID.slice(0, -1) + '3', name: 'B', priority: 2 },
+    { sampleid: ID.slice(0, -1) + '4', name: 'G', priority: 1 },
+  );
+  async function pages(direction, size, selected = false) {
+    const headers = { authorization: 'Bearer ' + token, prefer: 'odata.maxpagesize=' + size };
+    const url =
+      server.origin +
+      '/api/data/v9.2/samples?$select=name' +
+      (selected ? ',priority' : '') +
+      '&$orderby=priority ' +
+      direction +
+      ',name desc';
+    const first = await (await fetch(url, { headers })).json();
+    const next = await (await fetch(first['@odata.nextLink'], { headers })).json();
+    const names = (page) => page.value.map((row) => row.name).join('');
+    return [names(first), names(next), !!next['@odata.nextLink']];
+  }
+  assert.deepEqual(await pages('asc', 2), ['DG', 'AB', false]);
+  assert.deepEqual(await pages('desc', 2), ['BG', 'AD', false]);
+  assert.throws(() => observedConfig({ dataverseChoiceCursor: 'label' }), /evidence/);
+  store.setObserved(observedConfig({ dataverseChoiceCursor: 'label', evidence: 'Invented paging fixture' }));
+  for (const selected of [true, false]) {
+    assert.deepEqual(await pages('asc', 1, selected), ['D', 'G', true]);
+    assert.deepEqual(await pages('asc', 2, selected), ['DG', 'A', false]);
+    assert.deepEqual(await pages('asc', 3, selected), ['DGA', '', false]);
+    assert.deepEqual(await pages('desc', 1, selected), ['B', 'D', false]);
+    assert.deepEqual(await pages('desc', 2, selected), ['BG', 'BA', true]);
+    assert.deepEqual(await pages('desc', 3, selected), ['BGA', 'BD', false]);
+  }
+});
+
+// @test-kind observation: repeated direct Dataverse Web API reads on 2026-12-15 with omitted integer, text, choice and date order columns, reversing sort and following the next link.
+test('HTTP ordering uses numeric choice values and includes sort columns present on the first row of each page', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const rows = store.tableRows('sample');
+  rows[0].priority = 1;
+  rows.push(
+    { sampleid: ID.slice(0, -1) + '2', name: 'Second', quantity: 2, priority: 2 },
+    { sampleid: ID.slice(0, -1) + '3', name: 'Missing' },
+  );
+  const headers = { authorization: 'Bearer ' + token, prefer: 'odata.maxpagesize=1' };
+  const url = server.origin + '/api/data/v9.2/samples?$select=name&$orderby=quantity';
+  const first = await (await fetch(url, { headers })).json();
+  assert.equal(first.value[0].name, 'Missing');
+  assert.equal(Object.hasOwn(first.value[0], 'quantity'), false);
+  const cookie = new URL(first['@odata.nextLink']).searchParams.get('$skiptoken');
+  assert.match(decodeURIComponent(decodeURIComponent(cookie)), /<quantity lastnull="1" firstnull="1" \/>/);
+  const next = await (await fetch(first['@odata.nextLink'], { headers })).json();
+  assert.equal(next.value[0].quantity, 1);
+  assert.match(next['@odata.context'], /#samples\(name\)$/);
+  const sorted = await (
+    await fetch(url.replace('quantity', 'priority desc'), { headers: { authorization: headers.authorization } })
+  ).json();
+  assert.deepEqual(
+    sorted.value.map((row) => [row.name, row.priority]),
+    [
+      ['Second', 2],
+      ['Unchanged', 1],
+      ['Missing', null],
+    ],
+  );
+  rows[1].stamp = '2020-01-02T00:00:00Z';
+  rows[1].enabled = false;
+  for (const [order, expected] of [
+    ['stamp desc', '<stamp last="2020-01-02T00:00:00+00:00"'],
+    ['priority desc', '<priorityname last="Amber"'],
+    ['enabled desc', '<enabledname last="Yes"'],
+  ]) {
+    const result = await (await fetch(url.replace('quantity', order), { headers })).json();
+    const token = new URL(result['@odata.nextLink']).searchParams.get('$skiptoken');
+    assert.ok(decodeURIComponent(decodeURIComponent(token)).includes(expected), order);
+  }
+  rows[0].name = "A's";
+  const page = await (await fetch(url.replace('quantity', 'name'), { headers })).json();
+  assert.match(new URL(page['@odata.nextLink']).searchParams.get('$skiptoken'), /A%27s/);
+  const multi = await (
+    await fetch(url.replace('name&', 'name%2Cquantity&') + '%20asc%2Cname%20desc', { headers })
+  ).json();
+  assert.match(multi['@odata.nextLink'], /\$select=name,quantity&\$orderby=quantity%20asc,name%20desc&/);
+});
+
+// @test-kind observation: two direct Dataverse Web API reads per limit on 2026-12-15 with four isolated rows, maxpagesize two and $top one through five.
+test('Dataverse $top caps the entire collection across next links while $count reports all matches', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  for (const n of [2, 3, 4]) store.tableRows('sample').push({ sampleid: ID.slice(0, -1) + n, quantity: n });
+  for (const top of [1, 2, 3, 4, 5]) {
+    const headers = { authorization: 'Bearer ' + token, prefer: 'odata.maxpagesize=2' };
+    const url = server.origin + '/api/data/v9.2/samples?$select=quantity&$orderby=quantity&$count=true&$top=' + top;
+    const response = await fetch(url, { headers });
+    assert.equal(response.headers.get('preference-applied'), top <= 2 ? null : headers.prefer);
+    const first = await response.json();
+    assert.equal(first['@odata.count'], 4);
+    assert.deepEqual(
+      first.value.map((row) => row.quantity),
+      top === 1 ? [1] : [1, 2],
+    );
+    const next = first['@odata.nextLink'];
+    if (top <= 2) assert.equal(next, undefined);
+    else {
+      assert.equal(new URL(next).searchParams.get('$top'), String(top));
+      const second = await (await fetch(next, { headers })).json();
+      assert.equal(second['@odata.count'], 4);
+      assert.deepEqual(
+        second.value.map((row) => row.quantity),
+        top === 3 ? [3] : [3, 4],
+      );
+      assert.equal(second['@odata.nextLink'], undefined);
+    }
+  }
+});
+
+// @test-kind observation: direct Web API FetchXML GETs over four owned rows, repeated on 2026-12-15, including negative comparisons, invalid counts and annotation order.
+test('Dataverse HTTP FetchXML applies signed count parsing and includes stored nulls on negative filters', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  store.tableRows('sample').push({ sampleid: ID.slice(0, -1) + '2', quantity: null, stamp: null, name: null });
+  const read = async (attrs, filter = '', prefer) => {
+    const xml = `<fetch ${attrs}><entity name="sample"><attribute name="sampleid"/><filter>${filter}</filter></entity></fetch>`;
+    const response = await fetch(server.origin + '/api/data/v9.2/samples?fetchXml=' + encodeURIComponent(xml), {
+      headers: { authorization: 'Bearer ' + token, ...(prefer ? { prefer } : {}) },
+    });
+    return { status: response.status, headers: response.headers, body: await response.json() };
+  };
+  for (const count of ['0', '-1', '-2147483648']) {
+    const result = await read(`count="${count}"`);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.value.length, 2);
+  }
+  const second = await read('count="0" page="2" returntotalrecordcount="true"');
+  assert.deepEqual(second.body.value, []);
+  assert.ok(second.body['@odata.context'].endsWith('#samples'));
+  assert.equal(second.body['@odata.count'], 2);
+  for (const count of ['abc', '1.5', '2147483648', '']) {
+    const result = await read(`count="${count}"`);
+    assert.equal(result.status, 400);
+    assert.deepEqual(result.body.error, {
+      code: '0x80040203',
+      message: `Parameter with name ${count} is not a valid SQL parameter as it does not begin with '@'`,
+    });
+  }
+  const conflict = await read('count="0" top="1"');
+  assert.deepEqual(conflict.body.error, {
+    code: '0x80040203',
+    message: "The top attribute can't be specified with paging attribute count",
+  });
+  for (const condition of [
+    '<condition attribute="stamp" operator="ne" value="2020-01-01T00:00:00Z"/>',
+    '<condition attribute="quantity" operator="not-in"><value>1</value></condition>',
+    '<condition attribute="name" operator="not-like" value="Unch%"/>',
+  ]) {
+    const result = await read('', condition);
+    assert.deepEqual(
+      result.body.value.map((row) => row.sampleid),
+      [ID.slice(0, -1) + '2'],
+    );
+  }
+  const prefer = 'odata.include-annotations="Microsoft.Dynamics.CRM.*"';
+  const page = await read('count="1"', '', prefer);
+  assert.equal(page.headers.get('preference-applied'), prefer);
+  assert.equal(page.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
+  assert.equal(page.body['@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded'], false);
+  assert.deepEqual(
+    Object.keys(page.body).map((key) => key.split('.').at(-1)),
+    [
+      'context',
+      'totalrecordcount',
+      'totalrecordcountlimitexceeded',
+      'globalmetadataversion',
+      'fetchxmlpagingcookie',
+      'morerecords',
+      'value',
+    ],
+  );
+});
+
+// @test-kind observation: repeated direct Web API FetchXML pages on 2026-12-15 changed context order with the first row's nulls and the authored attribute order.
+test('FetchXML context lists populated attributes first, including the implicit key', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  store.tableRows('sample').push({ sampleid: ID.slice(0, -1) + '2', quantity: null, name: 'Other' });
+  for (const [descending, columns] of [
+    [false, 'name,sampleid,quantity'],
+    [true, 'name,quantity,sampleid'],
+  ]) {
+    const xml = `<fetch><entity name="sample"><attribute name="name"/><attribute name="quantity"/><order attribute="quantity" descending="${descending}"/></entity></fetch>`;
+    const response = await fetch(server.origin + '/api/data/v9.2/samples?fetchXml=' + encodeURIComponent(xml), {
+      headers: { authorization: 'Bearer ' + token },
+    });
+    const body = await response.json();
+    assert.equal(new URL(body['@odata.context']).hash, `#samples(${columns})`);
+  }
+});
+
+test('HTTP native query reader retains qualified parser positions and unary Negate statuses without changing rows', async (t) => {
+  const { server, store, token } = await queryReader(t);
   const initial = JSON.stringify(store.state.tables.sample),
     request = (params) =>
       fetch(server.origin + '/api/data/v9.2/samples?' + new URLSearchParams({ $select: 'sampleid', ...params }), {
@@ -80,6 +291,7 @@ test('HTTP native query reader retains qualified parser positions and unary Nega
   const cases = [
     ['$filter', 'quantity eq', 400, "Expression expected at position 11 in 'quantity eq'."],
     ['$filter', 'quantity eq ', 400, "Expression expected at position 12 in 'quantity eq '."],
+    ['$filter', '(quantity eq )', 400, "Expression expected at position 13 in '(quantity eq )'."],
     ['$filter', '(quantity eq 1', 400, "')' or operator expected at position 14 in '(quantity eq 1'."],
     ['$filter', ' (quantity eq 1', 400, "')' or operator expected at position 15 in ' (quantity eq 1'."],
     ['$filter', '((quantity eq 1)', 400, "')' or operator expected at position 16 in '((quantity eq 1)'."],

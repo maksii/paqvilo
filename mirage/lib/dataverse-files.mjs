@@ -8,7 +8,7 @@ import { MAX_UPLOAD_BYTES, MAX_UPLOAD_SESSIONS } from './dataverse-settings.mjs'
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { DataError } from './data-error.mjs';
-import { contextUrl, parseDataverseRoute, parseKey } from './dataverse-odata.mjs';
+import { contextUrl, JSON_CONTENT_TYPE, parseDataverseRoute, parseKey } from './dataverse-odata.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { contentDisposition, fileNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
@@ -448,6 +448,50 @@ function bodyOf(c) {
   }
 }
 
+// The Web API validates a file column's PATCH media type before storing any bytes. The block
+// messages and internal file APIs use different payloads and never pass through this route.
+function fileUploadError(c, kind) {
+  if (kind !== 'file' || !c.req) return;
+  const media = String(header(c, 'content-type') ?? '')
+    .split(';', 1)[0]
+    .trim();
+  const type = media.toLowerCase();
+  if (type === 'application/octet-stream') return;
+  const headers = { 'Content-Type': JSON_CONTENT_TYPE };
+  if (type && type !== 'application/json')
+    return {
+      status: 415,
+      headers,
+      body: {
+        error: { code: '', message: `The request entity's media type '${media}' is not supported for this resource.` },
+      },
+    };
+  headers.REQ_ID = c.requestId;
+  if (typeof c.body?.value === 'string')
+    return {
+      status: 500,
+      headers: { ...headers, 'X-Content-Type-Options': 'nosniff' },
+      body: { error: { code: '0x0', message: 'Object reference not set to an instance of an object.' } },
+    };
+  let reason = 'Microsoft.OData.ODataException: An unexpected property was found in the payload.';
+  if (!type)
+    reason =
+      'Microsoft.OData.ODataContentTypeException: A missing or empty content type header was found when trying to read a message. The content type header is required.';
+  else if (Object.keys(c.body ?? {}).some((key) => key.endsWith('@odata.bind')))
+    reason =
+      "Microsoft.OData.ODataException: An OData property annotation 'odata.bind' was found. This property annotation is either not recognized or not expected at the current position.";
+  return {
+    status: 400,
+    headers,
+    body: {
+      error: {
+        code: BASE64_INNER,
+        message: `Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : ${reason}`,
+      },
+    },
+  };
+}
+
 function mappingOfSet(store, set) {
   try {
     return store.resolveMapping(set);
@@ -712,7 +756,9 @@ export function install(api) {
       const location = `${c.origin}/api/data/${c.version}/${c.route.set}(${c.route.key})/${column}?sessiontoken=${continuation}`;
       return {
         status: 200,
+        chunkedUpload: true,
         headers: {
+          'Content-Type': 'text/html; charset=utf-8',
           'Accept-Ranges': 'bytes',
           Location: location,
           'x-ms-chunk-size': String(CHUNK_SIZE),
@@ -720,6 +766,8 @@ export function install(api) {
         },
       };
     }
+    const error = fileUploadError(c, kind);
+    if (error) return error;
     const bytes = Buffer.from(c.bodyBuffer ?? []),
       fileId = uuid();
     const unhold = hold(fileKey(fileId));

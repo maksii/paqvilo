@@ -360,7 +360,8 @@ diagnostic, and a missing descriptor never falls back to another method or targe
 successful writes, permissions, SDK or flow errors.
 
 - `webApiErrorTemplates: { version: 1, evidence, templates }` for the portal Web API. Each template has an evidenced
-  `method` (`POST` or `PATCH`), a value-free `descriptor` (reader `kind`, relevant Edm types or JSON node kinds), an
+  `method` (`POST` or `PATCH` for payload readers, `GET` only for the `count-select` query error), a value-free
+  `descriptor` (reader `kind`, relevant Edm types or JSON node kinds), an
   exact CRLF `suffix`, `suffixSha256`, `capturedSourceSha256` and `qualifiedVariationSha256`. It applies only with site
   evidence, `observed.webApiErrorDetails: "odata-wrapper"`, `observed.webApiErrorStacks: "response-template"` and source
   `Webapi/error/innererror` enabling the inner message.

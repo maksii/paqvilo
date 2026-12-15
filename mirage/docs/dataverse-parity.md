@@ -645,11 +645,11 @@ collection is false. A collection read's collection-valued `$expand` carries, in
 its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`.
 
 A portal Web API collection answers at most 5,000 rows per response, with an absolute `@odata.nextLink` carrying
-`$skiptoken` when more rows follow. `Prefer: odata.maxpagesize=N` pages a query that has `$top`, and a query whose read is
-permission-filtered (no Global grant): a Global-scope read without `$top` ignores the preference and gets the response it
-gets without it, while the Dataverse Web API pages without `$top`. A response holds at most N rows and its next link
-keeps the query, `$top` included. `$top` bounds the whole result, so the last page stops at it; the live captures cover
-the first page and its link, and the later pages follow OData. The portal's next link of a permission-filtered read
+`$skiptoken` when more rows follow. `Prefer: odata.maxpagesize=N` pages a query with `$top`, a nonempty `$filter`
+or a permission predicate. A Global-scope read without `$top` or `$filter` ignores the preference. A page holds at most
+N rows when the preference applies. Its next link preserves the query, including `$top` when present. A captured portal
+read filtered by two IDs returned one row per page without `$top`. Mirage applies `$top` to the whole result across
+pages. The portal's next link of a permission-filtered read
 carries the permission filter, so following it is checked like a `$filter` on the lookup that scope reads: with only the
 logical lookup listed it answers 403 `90040101` naming `_<lookup>_value`. Mirage's next link is a signed cursor that
 follows the same checks; it is signed for its query, the visitor and the local data: a changed query, a different
@@ -723,9 +723,11 @@ Portal-specific error text, anti-forgery behaviour and reference errors require 
 - `webApiInvalidDate`: `invalid-format` or `crm-minimum` (see [culture-parsed
   dates](#observed-portal-culture-parsed-dates)).
 
-API response headers can be specified through `observed.headers.webApi`. These settings alter the response contract
-while preserving permission checks, origin confinement and rejected-write atomicity. Deployment-specific plug-in
-behaviour belongs in explicitly registered external data packs and handlers.
+Set API response headers through `observed.headers.webApi`. When a site uses different headers for successful primitive
+`/$value` text reads, set the differing headers under `observed.headers.webApiValue` and record the observation in
+`observed.evidence`. These reads inherit all other Web API headers. Counts, file downloads, empty responses and errors
+keep their existing headers. Permission checks, origin confinement and rejected-write atomicity are unchanged.
+Deployment-specific plug-in behaviour belongs in explicitly registered external data packs and handlers.
 
 A CDS failure carries the native platform code as `error.cdscode`, also when inner errors are disabled (for example 400
 `0x80060888` for a `$filter` literal of the wrong type). `observed.webApiCdsErrorCode: "innererror"` keeps the code in the
@@ -762,8 +764,9 @@ rather than assuming a hosted parser contract.
 
 An explicitly registered trusted pack can supply evidenced reader-specific error suffixes (its `webApiErrorTemplates`;
 see [captured error templates](data-packs.md#captured-error-templates)) under `observed.webApiErrorStacks:
-response-template`. The suffix is appended to the `odata-wrapper` inner message of a `POST` or `PATCH` whose method and
-reader descriptor a template covers, so it also needs `observed.webApiErrorDetails: odata-wrapper` and
+response-template`. The suffix is appended to the `odata-wrapper` inner message when the method and descriptor match
+a trusted template. Payload errors use `POST` or `PATCH`. The scalar `/$count` selection error uses `GET` and
+`{ kind: "count-select" }` with `webApiCountSegment: select-error`, so it also needs `observed.webApiErrorDetails: odata-wrapper` and
 `Webapi/error/innererror`. This is captured response emulation, separate from original CLR execution. It requires
 immutable source and fresh-variation hashes and preserves exact CRLF bytes. Defaults, unsupported branches, SDK/flow
 errors and write behaviour remain unchanged.

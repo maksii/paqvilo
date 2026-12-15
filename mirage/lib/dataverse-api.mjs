@@ -40,7 +40,7 @@ import {
   syncGroupMembership,
   uuidV5,
 } from './dataverse-security.mjs';
-import { objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
+import { objectTypeCode as typeCodeOf, orderMetadataProperties } from './dataverse-metadata.mjs';
 import { EXTENSIONS } from './dataverse-extensions.mjs';
 import { runInBackground } from './dataverse-async.mjs';
 import { AUDIT_ACTION, writeAudit } from './dataverse-audit.mjs';
@@ -49,11 +49,11 @@ import { createDiscovery } from './dataverse-discovery.mjs';
 import { handleSoap } from './dataverse-soap.mjs';
 import { startDataverseTds } from './dataverse-tds.mjs';
 import {
+  BULK_ACTIONS,
   JSON_CONTENT_TYPE,
   baseHeaders,
   contextUrl,
   dataverseError,
-  orderAnnotations,
   parseDataverseRoute,
   parseFunctionParameters,
   parseKey,
@@ -61,7 +61,8 @@ import {
   preferMalformedResponse,
   preferenceApplied,
 } from './dataverse-odata.mjs';
-import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
+import { dataverseJson, dataverseJsonResponse } from './dataverse-json-response.mjs';
+import { parseExactJson } from './exact-numeric.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
 
@@ -223,7 +224,6 @@ const BUILT_IN_FUNCTIONS = new Set([
 ]);
 /** Whether the Web API answers this unbound function itself (not a registered operation). */
 export const isBuiltInFunction = (name) => BUILT_IN_FUNCTIONS.has(name);
-const BULK_MESSAGES = new Set(['CreateMultiple', 'UpdateMultiple', 'UpsertMultiple', 'DeleteMultiple']);
 
 // A client told to use this listener as its HTTP proxy (http_proxy) sends the whole URL. The request then continues as
 // one for that path.
@@ -367,7 +367,7 @@ function prepareResponsePayload(body, headers, status, gzip) {
   if (body !== undefined && body !== null) {
     const text = typeof body === 'string';
     const binary = Buffer.isBuffer(body);
-    payload = text || binary ? body : stringifyExactJson(orderAnnotations(body));
+    payload = text || binary ? body : dataverseJson(body, headers['content-type']);
     let contentType = JSON_CONTENT_TYPE;
     if (text) contentType = 'text/plain';
     else if (binary) contentType = 'application/octet-stream';
@@ -640,7 +640,11 @@ function unboundFunction(d, c, route, common) {
       message: route.name,
       input: () => ({ parameters: parseFunctionParameters(route.params, c.url.searchParams) }),
     },
-    () => builtInFunction(d, c, route, common),
+    () => {
+      const result = builtInFunction(d, c, route, common);
+      const applied = preferenceApplied({ annotations: common.prefer?.annotations });
+      return applied ? { ...result, headers: { 'Preference-Applied': applied } } : result;
+    },
   );
 }
 
@@ -1093,9 +1097,10 @@ function globalOptionSetMetadata(c, { set, key, select, metadata, collection, si
   const name = /^Name=['"]?([^'")]+)/i.exec(key)?.[1];
   const reference = name ?? (GUID_TEXT.test(key) ? key : null);
   const found = reference ? metadata.globalOptionSet(reference) : null;
-  return found
-    ? single(metadata.selectMetadata(found, select), `${set}/${found['@odata.type'].slice(1)}/$entity`)
-    : missing(set);
+  if (!found) return missing(set);
+  const type = found['@odata.type'].slice(1);
+  const projected = metadata.selectMetadata(found, select);
+  return single(orderMetadataProperties(projected, type.split('.').at(-1)), `${set}/${type}/$entity`);
 }
 
 function relationshipMetadata({ set, key, cast, select, metadata, collection, single, shape, missing }) {
@@ -1120,7 +1125,7 @@ function entityMetadata(state) {
     const names = [...(select ? [select] : []), ...expand.map((name) => `${name}()`)];
     const setContext = names.length ? `${set}(${names.join(',')})` : set;
     const shaped = metadata.selectMetadata(expandedEntity(metadata, entity, expandItems), select);
-    return single(shaped, `${setContext}/$entity`);
+    return single(select ? orderMetadataProperties(shaped, 'EntityMetadata') : shaped, `${setContext}/$entity`);
   }
   return entityMetadataSegment({ ...state, entity });
 }
@@ -1265,6 +1270,8 @@ async function recordCall(d, route, common) {
     bypassCustomAsync: common.bypassCustomAsync === true,
     bypassStepIds: common.bypassStepIds,
     systemParameters: common.systemParameters,
+    collectionActions: d.operations?.collectionActions,
+    dataverseBulkTargetType: d.observed?.dataverseBulkTargetType,
     dataverseHttpReader: dataverseHttpReaderContext({
       method: common.method,
       route,
@@ -1672,6 +1679,7 @@ function dispatchMetadataRoute(d, c, route, { method, origin, url, prefer }) {
     status: 200,
     headers: { 'content-type': 'application/xml', expires: undefined, ETag: etag },
     body: d.metadata.csdl(origin, {
+      webApi: true,
       annotations: url.searchParams.get('annotations') === 'true' || prefer.annotations === '*',
     }),
   };
@@ -1698,7 +1706,7 @@ export function dispatchTaggedRoute(d, c, route, common, body) {
     case 'boundAction':
       if (ROUTER_BOUND.has(route.name))
         return boundFunction(d, { ...c, origin, version: route.version }, route, common);
-      if (BULK_MESSAGES.has(route.name) && route.key == null) return bulkCall(d, route, common);
+      if (BULK_ACTIONS.includes(route.name) && route.key == null) return bulkCall(d, route, common);
       return recordCall(d, route, common);
     case 'metadataEntity':
       return metadataCall(d, c, route);
@@ -1733,10 +1741,10 @@ export async function operationCall(d, route, common) {
   const unroutable = () => notFound({ url: common.url, requestId: common.requestId });
   const resolved = resolveOperationBinding(d, route, unroutable);
   if (resolved.response) return resolved.response;
-  const { binding, entity, mapping, id, keyAttributes } = resolved;
+  const { binding, entity } = resolved;
   const op = ops.find({ name: route.name, kind, binding, entity });
   if (!op) return notFound({ url: common.url, requestId: common.requestId });
-  const target = operationTarget(d, binding, entity, id, mapping, keyAttributes, common.identity);
+  const target = operationTarget(d, op, resolved, common.identity);
   return runOperation(d, op, route, route.params, common, target);
 }
 
@@ -1747,11 +1755,14 @@ function candidateOperation(d, route, common, kind) {
   return entitySetNamed(d.store, route.candidate.name) ? null : notFound(common);
 }
 
-function operationTarget(d, binding, entity, id, mapping, keyAttributes, identity) {
+function operationTarget(d, op, { binding, entity, id, mapping, keyAttributes }, identity) {
   if (binding === 'entity') {
     // The platform loads a bound operation's target without a Retrieve pipeline (recorded native customApi).
     const row = d.store.get(entity, id, identity, { skipPluginRead: true });
-    if (!row) throw new DataError(`${entity} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id });
+    // An entity-bound custom action receives a Target reference even if no record exists.
+    // The store read still enforces access to any existing row, and execution privileges are checked on invocation.
+    if (!row && !op.acceptsTargetReference)
+      throw new DataError(`${entity} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id });
     return { mapping, id, row, ...(keyAttributes ? { keyAttributes } : {}) };
   }
   if (binding === 'collection') return { mapping };
@@ -1864,6 +1875,21 @@ async function batchCall(d, c, common) {
     }
     if (!METHODS.has(method))
       return envelope(405, '', `The requested resource does not support http method '${method}'.`, c.requestId);
+    if (
+      parsed.json &&
+      body !== undefined &&
+      !headers['content-type'] &&
+      BODY_METHODS.has(method) &&
+      entitySetNamed(d.store, route.set)
+    ) {
+      const entity = method === 'POST' ? (route.set ?? '') : '';
+      throw new DataError(
+        `Error identified in Payload provided by the user for Entity :'${entity}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataContentTypeException: A missing or empty content type header was found when trying to read a message. The content type header is required.`,
+        400,
+        'InvalidLookup',
+        { innerCode: '0x80048d19' },
+      );
+    }
     // A part's own CallerObjectId / MSCRMCallerID impersonates for that part; without them the batch's principal acts.
     const partHeaders = { authorization: c.req.headers.authorization, ...headers };
     const impersonation = impersonatedUser(d, common.caller, partHeaders, c.requestId);
@@ -1934,13 +1960,19 @@ async function batchCall(d, c, common) {
       // A part's engine error carries its request id once: the part serialiser expects a string, not the top-level pair.
       else if (Array.isArray(result.headers?.REQ_ID)) result.headers.REQ_ID = c.requestId;
     }
-    result = encodeDataverseText(parseDataverseRoute(new URL(part.url).pathname), result);
+    result = dataverseJsonResponse(
+      encodeDataverseText(parseDataverseRoute(new URL(part.url).pathname), result),
+      part.headers?.accept,
+    );
     const body = result.body ?? undefined;
     // The part's error for its span (D-R3-8), read before the body becomes text; the part writer ignores the member.
     if (result.status >= 400) failure ??= answeredError(result);
     return {
       ...result,
-      body: body === undefined || typeof body === 'string' ? body : stringifyExactJson(orderAnnotations(body)),
+      body:
+        body === undefined || typeof body === 'string' || Buffer.isBuffer(body)
+          ? body
+          : dataverseJson(body, result.headers?.['Content-Type'] ?? result.headers?.['content-type']),
       ...(failure ? { failure } : {}),
     };
   };
@@ -1959,6 +1991,7 @@ async function batchCall(d, c, common) {
     runOwned(() =>
       executeBatch(parsed, {
         dispatch,
+        requestId: c.requestId,
         origin: c.origin,
         base: new URL('./', c.url).href,
         continueOnError,
@@ -2167,7 +2200,10 @@ export function createDataverseHandler(deps) {
     const reply = (result) =>
       send(
         res,
-        encodeDataverseText(c.url ? parseDataverseRoute(c.url.pathname) : null, result),
+        dataverseJsonResponse(
+          encodeDataverseText(c.url ? parseDataverseRoute(c.url.pathname) : null, result),
+          req.headers.accept,
+        ),
         requestId,
         clientRequestId,
         { cors: wantsCors(req, origin) && !noCors(c), gzip: acceptsGzip(req) },

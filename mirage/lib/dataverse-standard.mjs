@@ -345,10 +345,39 @@ export function customerAddressColumns(logical) {
 }
 
 /** The navigation a standard table has under segment, when its other table exists in the store (read time; nothing is stored). */
-export function standardNavigation(store, logical, segment) {
+export function standardNavigation(store, logical, segment, relationships) {
+  if (relationships && Object.hasOwn(relationships, segment)) return relationships[segment];
+  if (segment?.endsWith(REFERENCED_SUFFIX)) {
+    const projected = webApiRelationships(logical, relationshipsOf(store, logical, relationships));
+    return Object.hasOwn(projected, segment) ? projected[segment] : null;
+  }
   const exists = (name) => Boolean(store.state.mappings?.[name]);
   const navigations = standardRelationshipsFor(logical, exists);
   return Object.hasOwn(navigations, segment) ? navigations[segment] : null;
+}
+
+// Solution and standard relationship definitions may give both self-N:N roles the same navigation.
+// Dataverse exposes the second role through a distinct URI, retaining the original relationship schema.
+const REFERENCED_SUFFIX = '_referenced';
+export const referencedNavigation = (name) => name + REFERENCED_SUFFIX;
+
+export function webApiRelationships(logical, relationships) {
+  let projected = relationships;
+  for (const [name, rel] of Object.entries(relationships)) {
+    if (!rel?.intersect || rel.entity !== logical || rel.partner !== name || !rel.schemaName) continue;
+    const inverse = referencedNavigation(name);
+    if (Object.hasOwn(relationships, inverse)) continue;
+    if (projected === relationships) projected = { ...relationships };
+    projected[inverse] = {
+      ...rel,
+      partner: name,
+      from: rel.to,
+      to: rel.from,
+      intersect: { ...rel.intersect, from: rel.intersect.to, to: rel.intersect.from },
+      sdkEntityRole: 'Referenced',
+    };
+  }
+  return projected;
 }
 
 // Standard navigations per store mappings object and table, rebuilt when the number of mappings changes (tables are only added).

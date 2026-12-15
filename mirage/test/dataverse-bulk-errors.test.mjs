@@ -7,6 +7,8 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { ensureSecurityModel, createPrincipals } from '../lib/dataverse-security.mjs';
 import { dataverseError, parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import { createRecordHandlers } from '../lib/dataverse-records.mjs';
+import { observedConfig } from '../lib/project-config.mjs';
+import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5556';
@@ -133,9 +135,7 @@ test('CreateMultiple accepts targets typed as its own table, with or without the
   assert.equal(res.body.Ids.length, 2);
 });
 
-// Only CreateMultiple was observed natively; UpdateMultiple and UpsertMultiple are assumed to take the same refusals, with
-// their own message name in the 0x80040800 text.
-// @test-kind unproven: UpdateMultiple/UpsertMultiple refusals assumed from CreateMultiple; capture pending (NATIVE bulk-edge-semantics)
+// @test-kind observation: Dataverse v9.2 standard table, December 2026. Empty and mixed collections, with readbacks after each mixed write.
 for (const name of ['UpdateMultiple', 'UpsertMultiple']) {
   const action = `/api/data/${VERSION}/widgets/Microsoft.Dynamics.CRM.${name}`;
   const id = '00000000-0000-4000-8000-0000000000aa';
@@ -149,7 +149,7 @@ for (const name of ['UpdateMultiple', 'UpsertMultiple']) {
     });
   });
 
-  test(`${name} with a target typed as another table answers 400 0x80040800 before any row is written`, async () => {
+  test(`${name} with a target typed as another table answers 400 before any row is written`, async () => {
     const t = await setup();
     const created = await t.send('POST', `/api/data/${VERSION}/widgets`, { body: { name: 'Before' } });
     const row = /\(([^()]+)\)$/.exec(created.headers['OData-EntityId'])[1];
@@ -165,8 +165,11 @@ for (const name of ['UpdateMultiple', 'UpsertMultiple']) {
     );
     assert.deepEqual(error, {
       status: 400,
-      code: '0x80040800',
-      message: `The '${name}' method does not support entities of type 'none'. MessageProcessorCache returned MessageProcessor.Empty. `,
+      code: name === 'UpsertMultiple' ? '0x80040216' : '0x80040800',
+      message:
+        name === 'UpsertMultiple'
+          ? "System.ArgumentException: The value of the parameter 'Targets' cannot be null or empty."
+          : `The '${name}' method does not support entities of type 'none'. MessageProcessorCache returned MessageProcessor.Empty. `,
     });
     assert.equal(t.store.state.tables.widget.length, 1);
     assert.equal(t.store.state.tables.widget[0].name, 'Before');
@@ -202,4 +205,123 @@ test('PATCH with If-Match: * on a missing row answers 404 0x80040217 worded for 
     message: `Entity 'widget' With Id = ${MISSING} Does Not Exist`,
   });
   assert.equal(t.store.state.tables.widget.length, 0);
+});
+
+// @test-kind observation: December 2026 Dataverse v9.2 standard-table requests with omitted and null Targets returned the same action-specific error.
+test('bulk actions distinguish missing Targets from an empty collection', async () => {
+  const { send, store } = await setup();
+  for (const name of ['CreateMultiple', 'UpdateMultiple', 'UpsertMultiple', 'DeleteMultiple']) {
+    const action = createMultiple.replace('CreateMultiple', name);
+    for (const body of [{}, { Targets: null }])
+      assert.deepEqual(await wire(send('POST', action, { body })), {
+        status: 400,
+        code: '0x80040203',
+        message:
+          name === 'UpsertMultiple'
+            ? "'Targets' should be one of the parameters for UpsertMultiple."
+            : "Required field 'Targets' is missing for RequestName='" + name + "'",
+      });
+  }
+  assert.deepEqual(
+    await wire(send('POST', createMultiple.replace('CreateMultiple', 'DeleteMultiple'), { body: { Targets: [] } })),
+    {
+      status: 400,
+      code: '0x80040800',
+      message:
+        "The 'DeleteMultiple' method does not support entities of type 'none'. MessageProcessorCache returned MessageProcessor.Empty. ",
+    },
+  );
+  assert.equal(store.state.tables.widget.length, 0);
+});
+
+// @test-kind observation: December 2026 Dataverse v9.2 standard-table reads after repeated primary IDs showed first update wins and duplicate new IDs fail atomically.
+test('bulk upsert classifies repeated primary IDs before applying create or update semantics', async () => {
+  const { send, store } = await setup();
+  const existing = '10000000-0000-4000-8000-0000000000ab';
+  const target = (widgetid, name) => ({ '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid, name });
+  const write = (name, Targets) => send('POST', createMultiple.replace('CreateMultiple', name), { body: { Targets } });
+  assert.equal((await write('CreateMultiple', [target(existing, 'original')])).status, 200);
+  assert.equal((await write('UpsertMultiple', [target(existing, 'first'), target(existing, 'last')])).status, 204);
+  assert.equal(store.state.tables.widget[0].name, 'first');
+  for (const prefix of ['', '/']) {
+    const ref = { ...target(existing, 'ignored'), '@odata.id': prefix + `widgets(${existing})` };
+    assert.deepEqual(await wire(write('UpsertMultiple', [ref])), {
+      status: 400,
+      code: '0x80060890',
+      message: 'The specified key attributes are not a defined key for the widget entity',
+    });
+    assert.equal(store.state.tables.widget[0].name, 'first');
+  }
+  for (const [name, first] of [
+    ['CreateMultiple', []],
+    ['UpsertMultiple', []],
+    ['UpsertMultiple', [target(existing, 'rolled back')]],
+  ]) {
+    assert.deepEqual(await wire(write(name, [...first, target(MISSING, 'new'), target(MISSING, 'duplicate')])), {
+      status: 412,
+      code: '0x80040237',
+      message: 'A record with matching key values already exists.',
+    });
+    assert.equal(store.state.tables.widget.length, 1);
+    assert.equal(store.state.tables.widget[0].name, 'first');
+  }
+});
+
+// @test-kind contract: require an explicit observation to replace local bulk target type inference.
+test('bulk target typing is a scoped observation', () => {
+  assert.throws(() => observedConfig({ dataverseBulkTargetType: 'required' }), /evidence/);
+  assert.throws(
+    () => observedConfig({ dataverseBulkTargetType: true, evidence: 'Invented' }),
+    /dataverseBulkTargetType/,
+  );
+  assert.equal(
+    observedConfig({ dataverseBulkTargetType: 'inferred', evidence: 'Invented' }).dataverseBulkTargetType,
+    'inferred',
+  );
+});
+
+// @test-kind observation: December 2026 Dataverse v9.2 standard-table bulk requests varying type spelling, position and presence, followed by GETs of each target.
+test('required target types validate every item before any bulk write', async (t) => {
+  const { mappings, tables } = fixtureState();
+  const observed = observedConfig({ dataverseBulkTargetType: 'required', evidence: 'Invented standard table fixture' });
+  const { store, request, json } = await contractModuleFixture(t, {
+    mappings,
+    tables,
+    observed,
+    extension: { name: 'invented-bulk', install() {} },
+  });
+  const write = (name, ...Targets) => request('POST', `/widgets/Microsoft.Dynamics.CRM.${name}`, { Targets });
+  const type = 'Microsoft.Dynamics.CRM.widget';
+  const first = { widgetid: MISSING, name: 'original', '@odata.type': type };
+  await json(await write('CreateMultiple', first), 200);
+  for (const action of ['CreateMultiple', 'UpdateMultiple', 'UpsertMultiple', 'DeleteMultiple']) {
+    const raw = { name: 'blocked', widgetid: MISSING };
+    const targets = action === 'UpdateMultiple' ? [{ ...first, name: 'blocked' }, raw] : [raw];
+    const { error } = await json(await write(action, ...targets), 400);
+    assert.equal(error.code, '0x80048d19');
+    assert.match(
+      error.message,
+      /Entity :'widgets'.*Invalid property 'name' was found in entity 'Microsoft.Dynamics.CRM.crmbaseentity'/,
+    );
+  }
+  const reference = await json(
+    await write('UpsertMultiple', { '@odata.id': `widgets(${MISSING})`, widgetid: MISSING }),
+    400,
+  );
+  assert.equal(reference.error.code, '0x80048d19');
+  assert.match(reference.error.message, /edmProperty should be CrmEdmStructuralProperty/);
+  for (const bad of [null, 'widget', 'CRM.widget', 'Microsoft.Dynamics.CRM.WIDGET']) {
+    const { error } = await json(await write('UpdateMultiple', { ...first, name: 'ignored', '@odata.type': bad }), 400);
+    assert.equal(error.code, '0x80048d19');
+    assert.match(error.message, bad ? /could not be resolved by the model/ : /must be a non-empty string/);
+  }
+  assert.deepEqual(
+    store.tableRows('widget').map((w) => w.name),
+    ['original'],
+  );
+  await json(await write('UpdateMultiple', { '@odata.type': '#' + type, widgetid: MISSING, name: 'accepted' }), 204);
+  assert.deepEqual(
+    store.tableRows('widget').map((w) => w.name),
+    ['accepted'],
+  );
 });

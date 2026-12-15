@@ -404,10 +404,10 @@ function seed(store) {
   }
 }
 
-// The OData payload reader's failure (0x80048d19, Entity ''). Its stack trace is not reproduced.
-const payloadError = (detail) =>
+// Only a collection-bound action names its entity set in the reader error.
+const payloadError = (detail, context) =>
   new DataError(
-    `Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: ${detail}`,
+    `Error identified in Payload provided by the user for Entity :'${context.target?.id ? '' : (context.target?.mapping?.entitySet ?? '')}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: ${detail}`,
     400,
     'InvalidRequest',
     { innerCode: '0x80048d19', dataverseReaderTarget: 'operation' },
@@ -448,6 +448,7 @@ function assignMissingParameter(typed, parameter, type, row, context, value) {
       value === undefined
         ? `One or more parameters of the operation '${row.uniquename}' are missing from the request payload. The missing parameters are: ${parameter.uniquename}.`
         : `A null value was found for property named '${parameter.uniquename}', expected type 'Edm.String[Nullable=False]' does not allow null values.`,
+      context,
     );
   if (!parameter.isoptional)
     throw new DataError(`Required parameter '${parameter.uniquename}' is missing.`, 400, 'InvalidRequest', {
@@ -456,15 +457,22 @@ function assignMissingParameter(typed, parameter, type, row, context, value) {
   typed[parameter.uniquename] = INPUT_DEFAULTS[type] ?? null;
 }
 
+function checkParameterNames(input, params, row, context) {
+  for (const name of Object.keys(input)) {
+    if (params.some((p) => p.uniquename === name)) continue;
+    if (row.isfunction) throw notFound(row.uniquename);
+    throw payloadError(
+      `The parameter '${name}' in the request payload is not a valid parameter for the operation '${row.uniquename}'.`,
+      context,
+    );
+  }
+}
+
 // Parameter values come from the URL for functions and the JSON body for actions. Returns the typed values by name.
 function checkParameters(store, row, c) {
   const input = c.method === 'POST' ? (c.body ?? {}) : (c.params ?? {});
   const params = parametersOf(store, row);
-  for (const name of Object.keys(input))
-    if (!params.some((p) => p.uniquename === name))
-      throw payloadError(
-        `The parameter '${name}' in the request payload is not a valid parameter for the operation '${row.uniquename}'.`,
-      );
+  checkParameterNames(input, params, row, c);
   const typed = {};
   for (const p of params) {
     const type = typeOf(p.type),
@@ -478,7 +486,18 @@ function checkParameters(store, row, c) {
       continue;
     }
     const converted = typedValue(type, value);
-    if (converted === undefined) throw payloadError(conversionFailure(type, value, c, p.uniquename));
+    if (converted === undefined) {
+      if (row.isfunction && typeof value === 'string' && EDM[type] === 'Edm.Int32')
+        throw new DataError(
+          "Expression of type 'Edm.String' cannot be converted to type 'Edm.Int32'.",
+          400,
+          'InvalidRequest',
+          {
+            innerCode: '0x80060888',
+          },
+        );
+      throw payloadError(conversionFailure(type, value, c, p.uniquename), c);
+    }
     typed[p.uniquename] = converted;
   }
   return typed;
@@ -1764,6 +1783,7 @@ function operationOf(api, row, options) {
     kind: row.isfunction ? 'function' : 'action',
     binding: BINDINGS[row.bindingtype],
     entity: row.bindingtype ? row.boundentitylogicalname : undefined,
+    acceptsTargetReference: row.bindingtype === 1 && !row.isfunction,
     handle: (c) => invoke(api, name, c, options),
     // A getter, so the CSDL follows response properties and parameters added after registration.
     get csdl() {

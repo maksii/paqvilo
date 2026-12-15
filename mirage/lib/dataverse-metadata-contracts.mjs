@@ -286,7 +286,7 @@ export const METADATA_ENTITY_TYPE_CSDL = `<EntityType Name="AttributeMetadata" B
   <Key>
     <PropertyRef Name="MetadataId" />
   </Key>
-  <Property Name="MetadataId" Type="Edm.Guid" Nullable="false" />
+  <Property Name="MetadataId" Type="Edm.Guid" />
   <Property Name="HasChanged" Type="Edm.Boolean" />
 </EntityType>
 <EntityType Name="MoneyAttributeMetadata" BaseType="mscrm.AttributeMetadata">

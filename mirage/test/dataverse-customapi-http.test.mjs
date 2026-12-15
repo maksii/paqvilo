@@ -602,3 +602,97 @@ test('a custom API function accepts parameter aliases as the built-in functions 
   assert.equal((await json(await call('GET', 'new_fn(Count=5)'))).Result, '5');
   assert.equal((await json(await call('GET', 'new_fn(Count=@c)?@c=5'))).Result, '5');
 });
+
+// @test-kind observation: December 2026 Dataverse v9.2 custom action over a missing GUID, plus collection payload and function signature refusals.
+test('a bound action takes a reference and custom API errors reflect their binding and verb', async (t) => {
+  const id = '10000000-0000-4000-8000-0000000000ab';
+  const handler = async ({ target }) => ({ outputs: { Result: target?.id ?? 'ok' } });
+  const { transport, tokenResponse } = await registryHarness(t, {
+    variable: 'PAQVILO_CUSTOM_API_BINDING_TEST_SECRET',
+    app: '55555555-5555-4555-8555-555555555598',
+    displayName: 'Invented custom action client',
+    customApis: new Map(['new_bound', 'new_collection', 'new_lookup'].map((name) => [name, { handler }])),
+  });
+  const { call, json } = bearerCalls(transport, (await tokenResponse.json()).access_token);
+  for (const [name, bindingtype, isfunction] of [
+    ['new_Bound', 1, false],
+    ['new_Collection', 2, false],
+    ['new_Lookup', 0, true],
+  ]) {
+    const api = await json(
+      await call('POST', 'customapis', {
+        uniquename: name,
+        name,
+        description: 'Invented API',
+        bindingtype,
+        isfunction,
+        ...(bindingtype ? { boundentitylogicalname: 'account' } : {}),
+      }),
+      201,
+    );
+    const bind = { 'CustomAPIId@odata.bind': `/customapis(${api.customapiid})` };
+    if (isfunction)
+      await json(
+        await call('POST', 'customapirequestparameters', {
+          uniquename: 'Count',
+          name: 'Count',
+          type: 7,
+          isoptional: false,
+          ...bind,
+        }),
+        201,
+      );
+    await json(
+      await call('POST', 'customapiresponseproperties', { uniquename: 'Result', name: 'Result', type: 10, ...bind }),
+      201,
+    );
+  }
+  const path = 'accounts(' + id + ')';
+  await json(await call('GET', path), 404);
+  const answer = await json(await call('POST', path + '/Microsoft.Dynamics.CRM.new_Bound', {}));
+  assert.equal(answer.Result, id);
+  await json(await call('GET', path), 404);
+  const invalid = await json(await call('POST', 'accounts/Microsoft.Dynamics.CRM.new_Collection', { Wrong: 1 }), 400);
+  assert.equal(invalid.error.code, '0x80048d19');
+  assert.match(invalid.error.message, /Entity :'accounts'/);
+  const quoted = await json(await call('GET', "new_Lookup(Count='a')"), 400);
+  assert.deepEqual(quoted.error, {
+    code: '0x80060888',
+    message: "Expression of type 'Edm.String' cannot be converted to type 'Edm.Int32'.",
+  });
+  const unknown = await json(await call('GET', 'new_Lookup(Count=1,Wrong=1)'), 404);
+  assert.deepEqual(unknown.error, { code: '0x80060888', message: "Resource not found for the segment 'new_Lookup'." });
+});
+
+// @test-kind security: receiving a reference to a missing row never skips the custom action's execution privilege.
+test('a bound action checks its execution privilege before passing a missing reference to a handler', async (t) => {
+  let calls = 0;
+  const handler = async () => {
+    calls++;
+    return { outputs: {} };
+  };
+  const { transport, tokenResponse } = await registryHarness(t, {
+    variable: 'PAQVILO_CUSTOM_API_PRIVILEGE_TEST_SECRET',
+    app: '55555555-5555-4555-8555-555555555599',
+    displayName: 'Invented privileged action client',
+    customApis: new Map([['new_protected', { handler }]]),
+  });
+  const { call, json } = bearerCalls(transport, (await tokenResponse.json()).access_token);
+  await json(
+    await call('POST', 'customapis', {
+      uniquename: 'new_Protected',
+      name: 'Protected',
+      description: 'Invented privileged action',
+      bindingtype: 1,
+      isfunction: false,
+      boundentitylogicalname: 'account',
+      executeprivilegename: 'prvInventedAction',
+    }),
+    201,
+  );
+  const path = 'accounts(10000000-0000-4000-8000-0000000000ab)';
+  await json(await call('GET', path), 404);
+  const denied = await json(await call('POST', path + '/Microsoft.Dynamics.CRM.new_Protected', {}), 403);
+  assert.match(denied.error.message, /prvInventedAction/);
+  assert.equal(calls, 0);
+});

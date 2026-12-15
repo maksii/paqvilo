@@ -7,9 +7,9 @@ import {
 // RelationshipDefinitions and GlobalOptionSetDefinitions. A Solution schema table wins over the
 // store mapping of the same name; virtual tables are read-only fallbacks.
 import { isDateOnlyField } from './dataverse-values.mjs';
-import { isDateOnlyFormat } from './date-only-format.mjs';
 import { createHash } from 'node:crypto';
-import { mappedODataPropertyOrder } from './odata-property-order.mjs';
+import { mappedODataPropertyOrder, orderODataProperties } from './odata-property-order.mjs';
+import { parseSolutionXml } from './solution-xml.mjs';
 import { ATTRIBUTE_TYPE_NAMES, attributeMetadata } from './attribute-metadata.mjs';
 import { tableFields } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
@@ -26,6 +26,7 @@ import { expiredVersionStamp } from './dataverse-changes.mjs';
 import { DataError } from './data-error.mjs';
 import {
   isCustomizableTable,
+  referencedNavigation,
   relationshipsOf,
   standardFields,
   standardGlobalOptionSets,
@@ -35,9 +36,42 @@ import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
 import { withRollupCompanions } from './dataverse-rollup.mjs';
-import { platformCsdl } from './dataverse-operation-contracts.mjs';
+import { PLATFORM_TYPES, platformCsdl } from './dataverse-operation-contracts.mjs';
 import { implicitAttributes } from './dataverse-implicit-attributes.mjs';
 import { implicitRelationships } from './dataverse-implicit-relationships.mjs';
+
+// Keyed metadata JSON groups scalar (including enum), complex and collection properties in that
+// order. Within a group the base type's CSDL declarations precede those of the derived type.
+function metadataPropertyOrders() {
+  const declarations = parseSolutionXml(`<Schema>${METADATA_ENTITY_TYPE_CSDL}</Schema>`).children;
+  const types = new Map(declarations.map((node) => [node.attrs.Name, node]));
+  const complex = new Set(PLATFORM_TYPES.filter(([kind]) => kind === 'ComplexType').map(([, attrs]) => attrs.Name));
+  for (const node of declarations) if (node.name === 'ComplexType') complex.add(node.attrs.Name);
+  const order = (name) => {
+    const groups = [[], [], []];
+    const lineage = [];
+    for (let type = types.get(name); type; type = types.get(type.attrs.BaseType?.split('.').at(-1)))
+      lineage.unshift(type);
+    for (const type of lineage) {
+      for (const { name, attrs } of type.children) {
+        if (name !== 'Property') continue;
+        if (attrs.Type.startsWith('Collection(')) groups[2].push(attrs.Name);
+        else if (complex.has(attrs.Type.split('.').at(-1))) groups[1].push(attrs.Name);
+        else groups[0].push(attrs.Name);
+      }
+    }
+    return groups.flat();
+  };
+  return new Map(
+    ['EntityMetadata', 'OptionSetMetadata', 'BooleanOptionSetMetadata'].map((name) => [name, order(name)]),
+  );
+}
+
+let metadataOrders;
+export function orderMetadataProperties(item, typeName) {
+  metadataOrders ??= metadataPropertyOrders();
+  return orderODataProperties(item, metadataOrders.get(typeName));
+}
 
 const PREFIX = /^[a-z0-9]+_/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -193,6 +227,27 @@ const OWNER_COLUMNS = {
   },
 };
 const PRINCIPAL_TABLES = new Set(['systemuser', 'team']);
+const ORGANIZATION_LOOKUP = {
+  dataverseType: 'lookup',
+  targets: ['organization'],
+  label: 'Organization',
+  schemaName: 'OrganizationId',
+  validForCreate: false,
+  validForUpdate: false,
+};
+
+// A missing owner column alone is insufficient evidence of organization ownership.
+function implicitOrganizationLookup(src) {
+  if (src.def || src.isVirtual || src.fields.organizationid || src.m?.metadataAttributes === 'declared') return false;
+  if (src.logical === 'importjob') return src.m?.dataverseOnly === true;
+  if (!src.s || !PREFIX.test(src.logical) || src.s.isCustomEntity === false) return false;
+  const type = src.s.tableType ?? src.m?.tableType ?? src.m?.dataverseMetadata?.TableType;
+  if (type === 'Elastic' || src.s.isIntersect || src.m?.intersect || src.s.isActivity) return false;
+  const ownership = src.s.ownership ?? src.m?.ownership;
+  return src.ownership === 'org' && (ownership === 8 || /^org(?:ani[sz]ation)?owned$/i.test(ownership));
+}
+
+const organizationNavigation = (lookup, target) => lookup === 'organizationid' && target === 'organization';
 const FILTER_KEYWORDS = new Set(['and', 'or', 'not', 'eq', 'ne', 'true', 'false', 'null']);
 
 const capitalize = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
@@ -242,6 +297,14 @@ function xmlElement(tag, attrs, ...children) {
   const body = children.flat(Infinity);
   return body.length ? [`<${tag}${text}>`, ...body.map((line) => `  ${line}`), `</${tag}>`] : [`<${tag}${text} />`];
 }
+// Operation and structured type declarations use the compact form below. Add the Web API
+// facets to bare response properties only, keeping explicitly declared facets intact.
+function httpPropertyFacets(text) {
+  return text.replace(
+    /(<Property Name="\w+" Type="(Edm\.String|Collection\(Edm\.String\)|Edm\.Decimal)") \/>/g,
+    (_, declaration, type) => declaration + (type === 'Edm.Decimal' ? ' Scale="Variable" />' : ' Unicode="false" />'),
+  );
+}
 const xmlFixed = (text) => text.split('\n').filter(Boolean);
 const labelText = (block) => block?.UserLocalizedLabel?.Label ?? null;
 const byName = (a, b) => {
@@ -249,9 +312,39 @@ const byName = (a, b) => {
   return a.name > b.name ? 1 : 0;
 };
 const KEYS = 'OData.Community.Keys.V1';
+function vocabularyReference(namespace) {
+  return xmlElement(
+    'edmx:Reference',
+    { Uri: `https://vocabularies.odata.org/${namespace}.xml` },
+    xmlElement('edmx:Include', { Namespace: namespace, Alias: namespace.split('.')[2] }),
+    xmlElement('edmx:IncludeAnnotations', { TermNamespace: namespace }),
+  );
+}
+
+function keyAnnotations(keys, lookups, webApi) {
+  if (!keys.length) return [];
+  const prefix = webApi ? 'Keys' : KEYS;
+  const records = keys.map((key) => {
+    const refs = key.KeyAttributes.map((attr) => {
+      const name = webApi && lookups.some((item) => item.LogicalName === attr) ? `_${attr}_value` : attr;
+      return xmlElement(
+        'Record',
+        { Type: `${prefix}.PropertyRef` },
+        xmlElement('PropertyValue', { Property: 'Alias', String: name }),
+        xmlElement('PropertyValue', { Property: 'Name', PropertyPath: name }),
+      );
+    });
+    return xmlElement(
+      'Record',
+      { Type: `${prefix}.AlternateKey` },
+      xmlElement('PropertyValue', { Property: 'Key' }, xmlElement('Collection', {}, refs)),
+    );
+  });
+  return xmlElement('Annotation', { Term: `${prefix}.AlternateKeys` }, xmlElement('Collection', {}, records));
+}
 const DESCRIPTION = 'Org.OData.Core.V1.Description';
 const COMPUTED = 'Org.OData.Core.V1.Computed';
-// Edm primitive per AttributeMetadata type stem (attribute-metadata.mjs mapping); lookups are Guids behind _<name>_value.
+// CSDL property type per AttributeMetadata type stem (attribute-metadata.mjs mapping); lookups are Guids behind _<name>_value.
 const EDM = {
   UniqueIdentifier: 'Edm.Guid',
   Lookup: 'Edm.Guid',
@@ -269,6 +362,9 @@ const EDM = {
   Double: 'Edm.Double',
   Boolean: 'Edm.Boolean',
   DateTime: 'Edm.DateTimeOffset',
+  File: 'Edm.Binary',
+  Image: 'Edm.Binary',
+  ManagedProperty: 'mscrm.BooleanManagedProperty',
 };
 const stemOf = (attribute) =>
   attribute['@odata.type'].replace(/^#Microsoft\.Dynamics\.CRM\./, '').replace(/AttributeMetadata$/, '');
@@ -644,7 +740,7 @@ const CSDL_TYPES = `<EntityType Name="crmbaseentity" Abstract="true" />
   <Key>
     <PropertyRef Name="ownerid" />
   </Key>
-  <Property Name="ownerid" Type="Edm.Guid" Nullable="false" />
+  <Property Name="ownerid" Type="Edm.Guid" />
 </EntityType>
 
 
@@ -840,6 +936,8 @@ function addLookupTargetNavigations(navs, logical, lookup, known, oneToMany, sin
         r.referencingAttribute === lookup.LogicalName &&
         r.referencedEntity === target,
     );
+    // Standard tables can expose a structural organization GUID without a navigation or binding.
+    if (!rel && organizationNavigation(lookup.LogicalName, target) && standardTableDef(logical)) continue;
     navs.get(logical).push({
       name: rel?.referencingNav ?? singleNav(lookup, target),
       target,
@@ -850,7 +948,23 @@ function addLookupTargetNavigations(navs, logical, lookup, known, oneToMany, sin
   }
 }
 
-function addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, singleNav) {
+// Explicit navigations take precedence over the generated inverse, just as in webApiRelationships.
+function secondNavigation(r, left, navs, manyToMany, tables) {
+  if (r.entity1 !== r.entity2 || r.nav2 !== left) return r.nav2 ?? r.schemaName;
+  const name = referencedNavigation(left);
+  const logical = r.entity1;
+  const mapped = tables.get(logical).src.m?.relationships;
+  if (mapped?.[left] && !mapped[left].schemaName) return null;
+  if (Object.hasOwn(mapped ?? {}, name) || navs.get(logical).some((nav) => nav.name === name)) return null;
+  const declared = manyToMany.some(
+    (rel) =>
+      (rel.entity1 === logical && (rel.nav1 ?? rel.schemaName) === name) ||
+      (rel.entity2 === logical && (rel.nav2 ?? rel.schemaName) === name),
+  );
+  return declared ? null : name;
+}
+
+function addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, singleNav, tables) {
   for (const r of oneToMany) {
     const lookup = lookupOf(r.referencingEntity, r.referencingAttribute);
     navs.get(r.referencedEntity).push({
@@ -861,10 +975,15 @@ function addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, s
     });
   }
   for (const r of manyToMany) {
-    const left = r.nav1 ?? r.schemaName,
-      right = r.nav2 ?? r.schemaName;
+    // The Solution and relationship metadata can use one navigation name for both roles.
+    // Only the Web API surface qualifies the second end of a self-referencing N:N.
+    const left = r.nav1 ?? r.schemaName;
+    const right = secondNavigation(r, left, navs, manyToMany, tables);
     navs.get(r.entity1).push({ name: left, target: r.entity2, type: `Collection(mscrm.${r.entity2})`, partner: right });
-    navs.get(r.entity2).push({ name: right, target: r.entity1, type: `Collection(mscrm.${r.entity1})`, partner: left });
+    if (right)
+      navs
+        .get(r.entity2)
+        .push({ name: right, target: r.entity1, type: `Collection(mscrm.${r.entity1})`, partner: left });
   }
 }
 
@@ -905,7 +1024,7 @@ function sourcePropertyComparator(src) {
   };
 }
 
-function buildCsdlProperties(attributes, src, edm, annotations) {
+function buildCsdlProperties(attributes, src, edm, annotations, webApi) {
   return attributes
     .filter((attribute) => attribute.IsValidODataAttribute !== false)
     .map((attribute) => {
@@ -913,7 +1032,7 @@ function buildCsdlProperties(attributes, src, edm, annotations) {
       const isId = attribute.LogicalName === src.idColumn;
       return {
         name: lookup ? `_${attribute.LogicalName}_value` : attribute.LogicalName,
-        type: edm(attribute),
+        type: edm(attribute, src.fields[attribute.LogicalName]),
         id: isId,
         scale: ['Decimal', 'Money'].includes(stemOf(attribute)),
         computed: lookup || isId,
@@ -927,7 +1046,8 @@ function buildCsdlProperties(attributes, src, edm, annotations) {
         {
           Name: property.name,
           Type: property.type,
-          Nullable: property.id ? 'false' : null,
+          Unicode: webApi && property.type === 'Edm.String' ? 'false' : null,
+          Nullable: property.id && !webApi ? 'false' : null,
           Scale: property.scale ? 'Variable' : null,
         },
         annotations && property.label ? xmlElement('Annotation', { Term: DESCRIPTION, String: property.label }) : [],
@@ -936,7 +1056,7 @@ function buildCsdlProperties(attributes, src, edm, annotations) {
     );
 }
 
-function buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables) {
+function buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, webApi) {
   const inheritedNavs = derived ? navs.get('activitypointer') : [];
   return navs
     .get(logical)
@@ -954,7 +1074,16 @@ function buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables) 
     .map((navigation) =>
       xmlElement(
         'NavigationProperty',
-        { Name: navigation.name, Type: navigation.type, Partner: partnerOf(logical, navigation) },
+        {
+          Name: navigation.name,
+          Type: navigation.type,
+          Nullable:
+            (webApi && !navigation.type.startsWith('Collection(')) ||
+            organizationNavigation(navigation.name, navigation.target)
+              ? 'false'
+              : null,
+          Partner: partnerOf(logical, navigation),
+        },
         navigation.lookup
           ? xmlElement('ReferentialConstraint', {
               Property: `_${navigation.lookup}_value`,
@@ -1333,11 +1462,16 @@ export function createMetadataService({
         IsPrimaryImage: facts.isPrimaryImage ?? null,
       });
     meta.IsSecured = boolOf(dm.IsSecured ?? facts.isSecured ?? meta.IsSecured ?? false);
+    // Solution exports may omit system columns. Their generated definitions lack mapping flags.
+    const mappedAudit = src.fields[name]
+      ? undefined
+      : (src.m?.fields?.[name]?.dataverseMetadata?.IsAuditEnabled ??
+        src.m?.fieldMetadata?.[name]?.dataverseMetadata?.IsAuditEnabled);
     meta.IsAuditEnabled = {
       CanBeChanged: custom,
       ManagedPropertyLogicalName: 'canmodifyauditsettings',
       ...meta.IsAuditEnabled,
-      Value: boolOf(dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
+      Value: boolOf(mappedAudit ?? dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
     };
     bindOptionSet(meta, src, name, type, def);
     const shaped = Object.assign(withOverrides(meta, dm), {
@@ -1383,6 +1517,7 @@ export function createMetadataService({
     if (src.m?.metadataAttributes === 'declared')
       return { [src.idColumn]: { dataverseType: 'primarykey' }, ...src.fields };
     const system = src.isVirtual ? {} : { ...SYSTEM_COLUMNS, ...(src.ownership === 'user' ? OWNER_COLUMNS : {}) };
+    if (implicitOrganizationLookup(src)) system.organizationid = ORGANIZATION_LOOKUP;
     // The standard file lists every column of its tables: backgroundoperation, for one, has no statecode and no owner.
     const defaults = src.def
       ? Object.fromEntries(Object.entries(system).filter(([name]) => Object.hasOwn(src.def.attributes, name)))
@@ -1771,7 +1906,7 @@ export function createMetadataService({
   function buildCsdlNavigationMap({ names, known, tables, oneToMany, manyToMany, lookupOf, singleNav }) {
     const navs = new Map(names.map((logical) => [logical, []]));
     addCsdlLookupNavigations(navs, tables, known, oneToMany, singleNav);
-    addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, singleNav);
+    addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, singleNav, tables);
     deduplicateCsdlNavigations(navs);
     return navs;
   }
@@ -1787,14 +1922,14 @@ export function createMetadataService({
   }
   function buildCsdlTypeLine(
     logical,
-    { tables, activityColumns, navs, edm, byName, annotations, partnerOf, alternateKeys },
+    { tables, activityColumns, navs, edm, byName, annotations, partnerOf, alternateKeys, webApi },
   ) {
     const { src, attributes: all } = tables.get(logical);
     const entity = entityOf(src);
     const derived = Boolean(activityColumns) && entity.IsActivity && logical !== 'activitypointer';
     const attributes = derived ? all.filter((attribute) => !activityColumns.has(attribute.LogicalName)) : all;
-    const properties = buildCsdlProperties(attributes, src, edm, annotations);
-    const navigation = buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables);
+    const properties = buildCsdlProperties(attributes, src, edm, annotations, webApi);
+    const navigation = buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, webApi);
     const label = labelText(entity.DisplayName);
     // Native $metadata: a principal (systemuser, team) derives from the abstract mscrm.principal and declares the ownerid key
     // again, as activity tables declare their activityid key; its own id column stays an ordinary property.
@@ -1809,7 +1944,7 @@ export function createMetadataService({
       },
       xmlElement('Key', {}, xmlElement('PropertyRef', { Name: principal ? 'ownerid' : src.idColumn })),
       annotations && label ? xmlElement('Annotation', { Term: DESCRIPTION, String: label }) : [],
-      annotations ? alternateKeys(src) : [],
+      alternateKeys(src),
       properties,
       navigation,
     );
@@ -1836,8 +1971,32 @@ export function createMetadataService({
   };
 
   let csdlCache = null;
-  // $metadata: EDMX 4.0 from the same tables as the metadata shapes. Annotations are opt-in.
-  function csdlDocument(annotations) {
+
+  // Complete the CSDL pair without creating a writable store relationship. Source partners take precedence.
+  function addOrganizationPartners(tables, oneToMany) {
+    if (!tables.has('organization')) return;
+    for (const [logical, { src }] of tables) {
+      if (!implicitOrganizationLookup(src)) continue;
+      const name = `organization_${logical}`;
+      if (
+        oneToMany.some(
+          (rel) =>
+            (rel.referencingEntity === logical && rel.referencingAttribute === 'organizationid') ||
+            (rel.referencedEntity === 'organization' && (rel.referencedNav ?? rel.schemaName) === name),
+        )
+      )
+        continue;
+      oneToMany.push({
+        referencedEntity: 'organization',
+        referencedNav: name,
+        referencingEntity: logical,
+        referencingAttribute: 'organizationid',
+        referencingNav: 'organizationid',
+      });
+    }
+  }
+  // HTTP metadata includes alternate keys even when descriptive annotations are off.
+  function csdlDocument(annotations, webApi) {
     const names = logicalNames();
     const known = new Set(names);
     const tables = new Map(
@@ -1857,29 +2016,20 @@ export function createMetadataService({
     const manyToMany = relationshipRecords().filter(
       (r) => r.type === 'N:N' && known.has(r.entity1) && known.has(r.entity2),
     );
+    addOrganizationPartners(tables, oneToMany);
     const navs = buildCsdlNavigationMap({ names, known, tables, oneToMany, manyToMany, lookupOf, singleNav });
-    const edm = (a) =>
-      isDateOnlyFormat(a.Format) && stemOf(a) === 'DateTime' ? 'Edm.Date' : (EDM[stemOf(a)] ?? 'Edm.String');
-    const alternateKeys = (src) => {
-      const keys = keysOf(src);
-      if (!keys.length) return [];
-      const records = keys.map((k) => {
-        const refs = k.KeyAttributes.map((attr) =>
-          xmlElement(
-            'Record',
-            { Type: `${KEYS}.PropertyRef` },
-            xmlElement('PropertyValue', { Property: 'Alias', String: attr }),
-            xmlElement('PropertyValue', { Property: 'Name', PropertyPath: attr }),
-          ),
-        );
-        return xmlElement(
-          'Record',
-          { Type: `${KEYS}.AlternateKey` },
-          xmlElement('PropertyValue', { Property: 'Key' }, xmlElement('Collection', {}, refs)),
-        );
-      });
-      return xmlElement('Annotation', { Term: `${KEYS}.AlternateKeys` }, xmlElement('Collection', {}, records));
+    const edm = (attribute, field) => {
+      const stem = stemOf(attribute);
+      if (stem === 'DateTime') {
+        // Synthesized metadata defaults to UserLocal even for legacy format-only mappings.
+        const dateTimeBehavior =
+          field?.dataverseMetadata?.DateTimeBehavior ?? field?.dateTimeBehavior ?? field?.behavior;
+        if (isDateOnlyField({ dateTimeBehavior, format: attribute.Format })) return 'Edm.Date';
+      }
+      return EDM[stem] ?? 'Edm.String';
     };
+    const alternateKeys = (src) =>
+      annotations || webApi ? keyAnnotations(keysOf(src), tables.get(src.logical).lookups, webApi) : [];
     // Native $metadata: activitypointer is abstract, and each activity table derives from it and declares only its own columns.
     const activityColumns = known.has('activitypointer')
       ? new Set(tables.get('activitypointer').attributes.map((a) => a.LogicalName))
@@ -1907,7 +2057,17 @@ export function createMetadataService({
         : null;
     };
     const typeLines = names.map((logical) =>
-      buildCsdlTypeLine(logical, { tables, activityColumns, navs, edm, byName, annotations, partnerOf, alternateKeys }),
+      buildCsdlTypeLine(logical, {
+        tables,
+        activityColumns,
+        navs,
+        edm,
+        byName,
+        annotations,
+        partnerOf,
+        alternateKeys,
+        webApi,
+      }),
     );
     // Polymorphic owner navigation has no entity set; only concrete targets are bound.
     // Change-tracked tables (EntityMetadata.ChangeTrackingEnabled) mark their entity set when annotations are on.
@@ -1954,7 +2114,7 @@ export function createMetadataService({
     const schemaLines = xmlElement(
       'Schema',
       { Namespace: 'Microsoft.Dynamics.CRM', Alias: 'mscrm', xmlns: 'http://docs.oasis-open.org/odata/ns/edm' },
-      xmlFixed(platformFragments),
+      xmlFixed(webApi ? httpPropertyFacets(platformFragments) : platformFragments),
       typeLines,
       xmlElement(
         'EntityContainer',
@@ -1971,6 +2131,7 @@ export function createMetadataService({
         ...xmlElement(
           'edmx:Edmx',
           { Version: '4.0', 'xmlns:edmx': 'http://docs.oasis-open.org/odata/ns/edmx' },
+          webApi ? [KEYS, 'OData.Community.Display.V1'].map(vocabularyReference) : [],
           xmlElement('edmx:DataServices', {}, schemaLines),
         ),
       ].join('\n') + '\n'
@@ -2162,13 +2323,17 @@ export function createMetadataService({
     httpPropertyOrder(logical) {
       const src = source(logical);
       if (!src) return undefined;
-      return attributesOf(src)
+      const properties = attributesOf(src)
         .filter((attribute) => attribute.IsValidODataAttribute !== false)
         .map((attribute) => ({
           name: stemOf(attribute) === 'Lookup' ? `_${attribute.LogicalName}_value` : attribute.LogicalName,
         }))
         .sort(sourcePropertyComparator(src))
         .map((property) => property.name);
+      // A projected platform lookup can be present without an attribute declaration. Use the full
+      // captured order for ranking only. Field admission still comes from recordFields.
+      const declared = mappedODataPropertyOrder(src.m) ?? mappedODataPropertyOrder(src.s);
+      return declared ? [...new Set([...declared, ...properties])] : properties;
     },
 
     // Read admission and JSON projection consume the same derived definitions as $metadata. Write handlers
@@ -2384,10 +2549,10 @@ export function createMetadataService({
 
     selectMetadata,
 
-    csdl(_origin, { annotations = false } = {}) {
-      if (!revision) return csdlDocument(annotations);
-      const key = `${revision()}|${annotations}|${read(extraCsdl) ?? ''}`;
-      if (csdlCache?.key !== key) csdlCache = { key, document: csdlDocument(annotations) };
+    csdl(_origin, { annotations = false, webApi = false } = {}) {
+      if (!revision) return csdlDocument(annotations, webApi);
+      const key = `${revision()}|${annotations}|${webApi}|${read(extraCsdl) ?? ''}`;
+      if (csdlCache?.key !== key) csdlCache = { key, document: csdlDocument(annotations, webApi) };
       return csdlCache.document;
     },
 

@@ -23,7 +23,7 @@ function fixture() {
   });
   return store;
 }
-async function request(store, path, headers = {}) {
+async function request(store, path, headers = {}, observed) {
   const events = [],
     res = {
       headersSent: false,
@@ -39,7 +39,7 @@ async function request(store, path, headers = {}) {
   await handleWebApi({ method: 'GET', headers }, res, url, {
     store,
     identity: { contactId: recordId, roles: ['Reader'] },
-    portal: { settings: { 'Webapi/widget/enabled': 'true', 'Webapi/widget/fields': 'title' } },
+    portal: { observed, settings: { 'Webapi/widget/enabled': 'true', 'Webapi/widget/fields': 'title' } },
     origin: url.origin,
     origins: [url.origin],
     json(out, status, body, headers) {
@@ -184,6 +184,41 @@ test('an evidenced global metadata version is preserved as an opaque string in t
   assert.throws(() => observedConfig({ webApiGlobalMetadataVersion: 1, evidence: 'Source' }), /numeric string/);
 });
 
+// @test-kind observation: Portal Web API FetchXML responses on 2026-12-15 for sibling and nested links, a grouped count and empty results.
+test('portal FetchXML reports each root link alias and its current entity field before the rows', async () => {
+  const store = fixture();
+  store.state.mappings.widget.fields.parentid = { type: 'guid' };
+  store.state.tables.widget[0].parentid = recordId;
+  const annotation = (alias) => `@${alias}.OData.Community.Display.V1.CurrentEntityField`;
+  const link = (alias, to, contents, type = 'inner') =>
+    `<link-entity name="widget" from="widgetid" to="${to}" alias="${alias}" link-type="${type}">${contents}</link-entity>`;
+  const title = '<attribute name="title"/>';
+  const read = async (links, aggregate = false) => {
+    const select = aggregate ? '<attribute name="title" alias="groupname" groupby="true"/>' : title;
+    const xml = `<fetch aggregate="${aggregate}"><entity name="widget">${select}${links}</entity></fetch>`;
+    const [response, { body }] = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(xml));
+    assert.equal(response.status, 200, JSON.stringify(body));
+    return body;
+  };
+  const first = link('first', 'parentid', title + link('nested', 'widgetid', title), 'outer');
+  const siblings = await read(first + link('second', 'widgetid', title));
+  assert.deepEqual(Object.keys(siblings).slice(-3), [annotation('first'), annotation('second'), 'value']);
+  assert.equal(siblings[annotation('first')], 'parentid');
+  assert.equal(siblings[annotation('second')], 'widgetid');
+  assert.equal(Object.hasOwn(siblings, annotation('nested')), false);
+  assert.equal(siblings.value.length, 1);
+  const counted = await read(
+    link('related', 'parentid', '<attribute name="title" alias="n" aggregate="countcolumn"/>'),
+    true,
+  );
+  assert.equal(counted[annotation('related')], 'parentid');
+  const empty = await read(
+    link('missing', 'parentid', '<filter><condition attribute="title" operator="null"/></filter>'),
+  );
+  assert.deepEqual(empty.value, []);
+  assert.equal(empty[annotation('missing')], 'parentid');
+});
+
 test('native API permits structural join keys while retaining their projection, filter and order policies', async () => {
   const store = fixture();
   store.state.mappings.detail = {
@@ -316,4 +351,34 @@ test('HTTP read observer records through its own SDK grants, including a later f
     assert.equal(JSON.parse(await readFile(store.file, 'utf8')).tables.observation.length, 1);
     assert.deepEqual(store.rows('observation', { contactId: recordId, roles: ['Reader'] }), []);
   }
+});
+
+// @test-kind observation: Power Pages FetchXML controls on 2026-12-15 returned root properties in declared order and no column list for aggregate or empty responses.
+test('observed FetchXML applies structural order to the row and omits empty context projections', async () => {
+  const store = fixture();
+  store.state.mappings.widget.odataPropertyOrder = ['title', 'widgetid'];
+  const read = async (select, aggregate = false) => {
+    const xml = `<fetch aggregate="${aggregate}"><entity name="widget">${select}</entity></fetch>`;
+    const [response, { body }] = await request(
+      store,
+      '/_api/widgets?fetchXml=' + encodeURIComponent(xml),
+      {},
+      {
+        webApiReadResponse: 'jsonnet-indented',
+      },
+    );
+    assert.equal(response.status, 200);
+    return body;
+  };
+  const columns = '<attribute name="widgetid"/><attribute name="title"/>';
+  const root = 'http://localhost/_api/$metadata#widgets';
+  const normal = await read(columns);
+  assert.equal(normal['@odata.context'], root + '(widgetid,title)');
+  assert.deepEqual(Object.keys(normal.value[0]), ['@odata.etag', 'title', 'widgetid']);
+  const empty = await read(columns + '<filter><condition attribute="title" operator="null"/></filter>');
+  assert.deepEqual(empty.value, []);
+  assert.equal(empty['@odata.context'], root);
+  const count = await read('<attribute name="title" alias="n" aggregate="countcolumn"/>', true);
+  assert.equal(count.value[0].n, 1);
+  assert.equal(count['@odata.context'], root);
 });

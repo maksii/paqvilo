@@ -548,6 +548,107 @@ test('$filter grammar: logical, string, lambda and Dataverse functions; unknown 
   assert.equal(expanded.status, 200, 'an expandable navigation property still expands');
 });
 
+// @test-kind observation: hosted portal Web API reads, 2026-12-15, invalid-filter, invalid-top, top0, top1.5 and topword.
+test('a malformed $top fails at the portal and a zero $top or incompatible comparison fails in Dataverse', async (t) => {
+  const { json } = await start(t, { observed: { webApiInnerError: 'all-errors', evidence: 'Invented read profile' } });
+  const read = (params) => json('/_api/accounts?' + new URLSearchParams(params));
+  for (const $top of ['-1', '1.5', 'bad']) {
+    const { status, body } = await read({ $top });
+    assert.equal(status, 400);
+    const message = 'An unexpected error occurred while processing the request';
+    assert.deepEqual(body.error, {
+      code: '9004010A',
+      message,
+      innererror: { code: '9004010A', message, type: 'UnexpectedError' },
+    });
+  }
+  for (const [params, message] of [
+    [{ $top: '0' }, 'Invalid value for $top query option.'],
+    [
+      { $filter: `accountid eq ${G(999)} and name eq 12` },
+      "A binary operator with incompatible types was detected. Found operand types 'Edm.String' and 'Edm.Int32' for operator kind 'Equal'.",
+    ],
+  ]) {
+    const { status, body } = await read(params);
+    assert.equal(status, 400);
+    assert.deepEqual(body.error, {
+      code: '9004010D',
+      message: 'Common Data Service error occurred.',
+      cdscode: '0x80060888',
+      innererror: { code: '0x80060888', message },
+    });
+  }
+  const matched = await read({ $filter: "name eq 'Contoso'", $top: '1' });
+  assert.equal(matched.status, 200);
+  assert.equal(matched.body.value.length, 1);
+});
+
+// @test-kind security: filter type errors must not disclose the type of a column the caller cannot read.
+test('field permission refusals take precedence over comparison types', async () => {
+  const { status, body } = await shared.json('/_api/contacts?$filter=secretnote eq 12');
+  assert.equal(status, 403);
+  assert.equal(body.error.code, '90040101');
+});
+
+// @test-kind observation: hosted portal Web API collection count, 2026-12-15, count, count-all and count-select.
+test('a site projecting its configured fields onto /$count refuses the scalar query only', async (t) => {
+  const { json } = await start(t, {
+    observed: { webApiCountSegment: 'select-error', evidence: 'Invented scalar projection refusal' },
+  });
+  for (const suffix of ['', '?$select=name', "?$filter=name eq 'Contoso'"]) {
+    const { status, body } = await json('/_api/accounts/$count' + suffix);
+    assert.equal(status, 400);
+    assert.equal(body.error.code, '9004010D');
+    assert.equal(body.error.cdscode, '0x80060888');
+    assert.equal(body.error.innererror.code, '0x80060888');
+    assert.match(body.error.innererror.message, /The type 'Edm.Int32' is not a structured type/);
+  }
+  const counted = await json('/_api/accounts?$select=name&$count=true');
+  assert.equal(counted.status, 200);
+  assert.equal(counted.body['@odata.count'], 3);
+});
+
+// @test-kind observation: hosted portal Web API raw property reads, 2026-12-15, primitive, state and bool wire bytes.
+test('raw properties use text/plain with a UTF-8 byte order mark', async (t) => {
+  const state = fixture();
+  state.tables.validationconfiguration.push({ validationconfigurationid: G(42), isenabled: false });
+  const { call } = await start(t, { state });
+  for (const [path, text] of [
+    [`accounts(${G(1)})/name`, 'Contoso'],
+    [`accounts(${G(1)})/statecode`, '0'],
+    [`validationconfigurations(${G(41)})/isenabled`, 'True'],
+    [`validationconfigurations(${G(42)})/isenabled`, 'False'],
+  ]) {
+    const response = await call(`/_api/${path}/$value`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'text/plain');
+    assert.deepEqual(await response.bytes(), new Uint8Array(Buffer.from('\uFEFF' + text)));
+  }
+});
+
+// @test-kind observation+contract: hosted primitive, state and bool reads on 2026-12-15 used no-cache. The fixture checks the override's scope.
+test('primitive header overrides apply only to successful text $value reads and inherit other Web API headers', async (t) => {
+  const general = 'no-cache, no-store, must-revalidate';
+  for (const override of [false, true]) {
+    const headers = { webApi: { 'cache-control': general, 'x-example': 'inherited' } };
+    if (override) headers.webApiValue = { 'cache-control': 'no-cache' };
+    const { call } = await start(t, { observed: { headers, evidence: 'Invented Web API header fixture' } });
+    for (const [path, status, expected] of [
+      [`accounts(${G(1)})/name/$value`, 200, override ? 'no-cache' : general],
+      [`accounts(${G(3)})/revenue/$value`, 204, general],
+      [`accounts(${G(9)})/name/$value`, 404, general],
+      ['accounts/$count', 200, general],
+      ['accounts?$select=name', 200, general],
+    ]) {
+      const response = await call('/_api/' + path);
+      assert.equal(response.status, status, path);
+      assert.equal(response.headers.get('cache-control'), expected, path);
+      assert.equal(response.headers.get('x-example'), 'inherited', path);
+      await response.arrayBuffer();
+    }
+  }
+});
+
 test('$top, $count (capped at 5000), odata.maxpagesize paging and the $skip restriction', async (t) => {
   const state = fixture();
   state.tables.tag = Array.from({ length: 5002 }, (_, index) => ({ tagid: G(1000 + index), name: `Tag ${index}` }));
@@ -646,6 +747,293 @@ test('$expand of single- and collection-valued navigation properties with nested
   assert.equal(body.contact_customer_accounts.length, 1);
   assert.equal(body.contact_customer_accounts[0].fullname, 'Bob Stone');
   assert.match(body.contact_customer_accounts[0]['@odata.etag'], /^W\/"\d+"$/);
+});
+
+// @test-kind observation: 2026-12-15 linked portal expansion capture, deep-both, ordered-top and paired keyed/list controls.
+test('observed portal expansion errors distinguish keyed reads and nested collections', async (t) => {
+  const { call } = await start(t, {
+    observed: {
+      webApiReadResponse: 'jsonnet-indented',
+      webApiCdsErrorCode: 'cdscode',
+      evidence: 'Linked expansion fixture',
+    },
+  });
+  const account = `/_api/accounts(${G(1)})?$select=name&$expand=`;
+  const list = `/_api/accounts?$filter=accountid eq ${G(1)}&$select=name&$expand=`;
+  const primary = 'primarycontactid($select=fullname)';
+  const children = 'contact_customer_accounts($select=fullname)';
+  const parent = 'parentcustomerid($select=name)';
+  const parallel = `primarycontactid($select=fullname;$expand=${parent}),`;
+  const page = `contact_customer_accounts($select=fullname;$orderby=fullname desc;$top=1;$expand=${parent})`;
+  const invalid = async (route, message) => {
+    const response = await call(route);
+    assert.equal(response.status, 400);
+    assert.equal(
+      await response.text(),
+      JSON.stringify({
+        error: {
+          code: '9004010D',
+          message: 'Common Data Service error occurred.',
+          cdscode: '0x80060888',
+          innererror: { code: '0x80060888', message },
+        },
+      }),
+    );
+  };
+  const nested = `contact_customer_accounts($select=fullname;$expand=parentcustomerid($select=name;$expand=${children}))`;
+  const deep = `primarycontactid($select=fullname;$expand=parentcustomerid($select=name;$expand=${primary},${children}))`;
+  const pagingError =
+    'Only $select and $filter clause can be provided while doing $expand on many-to-one relationship or nested one-to-many relationship.';
+  const nestedError =
+    "The navigation property 'contact_customer_accounts' can't be expanded. Only many-to-one relationships are supported for nested expansion.";
+  await invalid(account + deep + `,contact_customer_accounts($select=fullname;$expand=${parent})`, nestedError);
+  for (const expansion of [nested, deep]) {
+    await invalid(account + expansion, nestedError);
+    assert.equal((await call(list + expansion)).status, 200);
+  }
+  for (const option of ['$top=1', '$orderby=fullname desc']) {
+    const lookup = `primarycontactid($select=fullname;${option})`;
+    const many = `contact_customer_accounts($select=fullname;${option})`;
+    const manyWithLookup = `contact_customer_accounts($select=fullname;${option};$expand=${parent})`;
+    await invalid(list + lookup, pagingError);
+    await invalid(list + manyWithLookup, pagingError);
+    assert.equal((await call(list + many)).status, 200);
+    assert.equal((await call(account + lookup)).status, 200);
+    assert.equal((await call(account + manyWithLookup)).status, 200);
+  }
+  const count = `contact_customer_accounts($select=fullname;$expand=${parent})&$count=true`;
+  await invalid(
+    list + count,
+    'Only $select, $filter and $orderby clauses can be provided at top level while doing $expand on nested one-to-many relationship.',
+  );
+  assert.equal((await call(account + count)).status, 200);
+  await invalid(list + parallel + page, pagingError);
+  assert.equal((await call(account + parallel + page)).status, 200);
+  assert.equal(
+    (await call(list + parallel + `contact_customer_accounts($select=fullname;$expand=${parent})`)).status,
+    200,
+  );
+  const contact = `/_api/contacts(${G(11)})?$select=fullname&$expand=`;
+  assert.equal((await call(contact + `parentcustomerid($select=name;$expand=${primary},${children})`)).status, 200);
+});
+
+// @test-kind security: expansion errors must not reveal relationship details before the related table is authorized.
+test('observed expansion validation preserves the related table permission refusal', async (t) => {
+  const state = fixture();
+  state.settings = { permissionMode: 'enforce' };
+  state.permissions = [{ id: 'accounts', entity: 'account', scope: 'global', roles: ['Reader'], operations: ['read'] }];
+  state.simulator.identity = { id: G(11), roles: ['Reader'] };
+  const { json } = await start(t, {
+    state,
+    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Related table permission fixture' },
+  });
+  const response = await json(
+    '/_api/accounts?$select=name&$expand=contact_customer_accounts($select=fullname;$top=1;$expand=parentcustomerid($select=name))',
+  );
+  assert.equal(response.status, 403);
+  assert.equal(response.body.error.code, '90040120');
+});
+
+// @test-kind observation: 2026-12-15 linked portal account and contact reads, expand-parent, expand-primary, expand-recursive and expand-list-parent.
+test('observed keyed reads add the related ETag only to the first lookup level', async (t) => {
+  const { json } = await start(t, {
+    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked lookup fixture' },
+  });
+  const account = `/_api/accounts(${G(1)})`;
+  const contact = `/_api/contacts(${G(11)})`;
+  const expand = '?$select=name&$expand=primarycontactid($select=fullname;$expand=parentcustomerid($select=name))';
+  const first = await json(account + expand);
+  assert.equal(first.status, 200);
+  const related = await json(contact + '?$select=fullname');
+  assert.equal(related.status, 200);
+  const lookup = first.body.primarycontactid;
+  assert.deepEqual(Object.keys(lookup), ['@odata.etag', 'contactid', 'fullname', 'parentcustomerid']);
+  assert.equal(lookup['@odata.etag'], related.body['@odata.etag']);
+  assert.equal(lookup.parentcustomerid.name, 'Contoso');
+  assert.equal(Object.hasOwn(lookup.parentcustomerid, '@odata.etag'), false);
+  const inverse = await json(contact + '?$select=fullname&$expand=parentcustomerid($select=name)');
+  assert.equal(inverse.body.parentcustomerid['@odata.etag'], first.body['@odata.etag']);
+  const list = await json('/_api/accounts' + expand + '&$filter=accountid eq ' + G(1));
+  assert.equal(list.status, 200);
+  assert.equal(list.body.value[0].primarycontactid.contactid, G(11));
+  assert.equal(Object.hasOwn(list.body.value[0].primarycontactid, '@odata.etag'), false);
+});
+
+// @test-kind observation: 2026-12-15 linked portal expand-list-children and expand-children, inverse lookup annotation order.
+test('observed collection expansions rank the added parent lookup using the child metadata', async (t) => {
+  const state = fixture();
+  state.mappings.contact.odataPropertyOrder = ['fullname', '_parentcustomerid_value', 'contactid'];
+  const { json } = await start(t, {
+    state,
+    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked collection fixture' },
+  });
+  const expand = '?$select=name&$expand=contact_customer_accounts($select=fullname)';
+  const list = await json('/_api/accounts' + expand + '&$filter=accountid eq ' + G(1));
+  assert.equal(list.status, 200);
+  const children = list.body.value[0].contact_customer_accounts;
+  assert.equal(children.length, 2);
+  for (const child of children) {
+    assert.deepEqual(Object.keys(child), [
+      '@odata.etag',
+      'fullname',
+      '_parentcustomerid_value' + FORMATTED,
+      '_parentcustomerid_value@Microsoft.Dynamics.CRM.associatednavigationproperty',
+      '_parentcustomerid_value@Microsoft.Dynamics.CRM.lookuplogicalname',
+      '_parentcustomerid_value',
+      'contactid',
+    ]);
+    assert.equal(child._parentcustomerid_value, G(1));
+  }
+  const keyed = await json(`/_api/accounts(${G(1)})` + expand);
+  assert.deepEqual(Object.keys(keyed.body.contact_customer_accounts[0]), ['@odata.etag', 'fullname', 'contactid']);
+});
+
+// @test-kind observation: 2026-12-15 linked portal reads of two groups of six children, unbounded, top, list and explicitly ordered expansions.
+test('observed collection expansions use SQL GUID order before applying $top', async (t) => {
+  const state = fixture();
+  const ids = [
+    '30000000-0000-4000-8000-000000000003',
+    '10000000-0000-4000-8000-000000000002',
+    '40000000-0000-4000-8000-000000000001',
+    '20000000-0000-4000-8000-000000000004',
+  ];
+  const names = ['Zoe', 'Bill', 'Clare', 'Ada'];
+  state.tables.contact = ids.map((contactid, i) => ({
+    contactid,
+    fullname: names[i],
+    parentcustomerid: { id: G(1), logical_name: 'account', name: 'Contoso' },
+  }));
+  const observed = await start(t, {
+    state: structuredClone(state),
+    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked child order fixture' },
+  });
+  const standard = await start(t, { state: structuredClone(state) });
+  async function children(server, options = '', list = false) {
+    const account = list ? '/_api/accounts' : `/_api/accounts(${G(1)})`;
+    const filter = list ? '&$filter=accountid eq ' + G(1) : '';
+    const expand = '?$select=name&$expand=contact_customer_accounts($select=fullname' + options + ')';
+    const { status, body } = await server.json(account + expand + filter);
+    assert.equal(status, 200);
+    return (list ? body.value[0] : body).contact_customer_accounts.map((row) => row.contactid);
+  }
+  const expected = [ids[2], ids[1], ids[0], ids[3]];
+  for (const list of [false, true]) {
+    assert.deepEqual(await children(observed, '', list), expected);
+    assert.deepEqual(await children(observed, ';$top=1', list), [ids[2]]);
+    assert.deepEqual(await children(standard, '', list), ids);
+  }
+  assert.deepEqual(await children(observed, ';$top=2'), expected.slice(0, 2));
+  assert.deepEqual(await children(observed, ';$orderby=fullname'), [ids[3], ids[1], ids[2], ids[0]]);
+  assert.deepEqual(await children(observed, ';$orderby=fullname desc;$top=1'), [ids[0]]);
+  assert.deepEqual(await children(observed, ';$orderby=contactid desc'), expected.toReversed());
+});
+
+// @test-kind observation: Linked Power Pages 2026-12-15, parallel-list and list-children with inverse lookups, keyed controls and plain list expansions.
+test('observed list expansions back to the parent suppress synthetic link metadata', async (t) => {
+  const observed = { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested collection fixture' };
+  const { json } = await start(t, { observed });
+  const standard = await start(t);
+  const path = '/_api/accounts';
+  const key = path + '(' + G(1) + ')';
+  const list = path + '?$filter=accountid eq ' + G(1) + '&$select=name';
+  const nested = 'contact_customer_accounts($select=fullname;$expand=parentcustomerid($select=name))';
+  const option = '&$expand=' + nested;
+  const sibling = 'primarycontactid($select=fullname;$expand=parentcustomerid($select=name)),';
+  for (const prefix of ['', sibling]) {
+    const result = await json(list + '&$expand=' + prefix + nested);
+    assert.equal(result.status, 200);
+    assert.equal(result.body['@Microsoft.Dynamics.CRM.totalrecordcount'], 0);
+    const [account] = result.body.value;
+    assert.equal(Object.hasOwn(account, 'contact_customer_accounts@odata.nextLink'), false);
+    assert.equal(account.contact_customer_accounts.length, 2);
+    if (prefix) assert.equal(account.primarycontactid.parentcustomerid.accountid, G(1));
+    for (const child of account.contact_customer_accounts) {
+      assert.deepEqual(Object.keys(child), ['contactid', 'fullname', 'parentcustomerid']);
+      assert.equal(child.parentcustomerid.accountid, G(1));
+    }
+  }
+  const keyed = await json(key + '?$select=name' + option);
+  assert.equal(keyed.status, 200);
+  assert.ok(keyed.body.contact_customer_accounts[0]['@odata.etag']);
+  const plain = await json(list + '&$expand=contact_customer_accounts($select=fullname)');
+  const legacy = await standard.json(list + option);
+  for (const result of [plain, legacy]) {
+    assert.equal(result.status, 200);
+    assert.equal(result.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
+    const account = result.body.value[0],
+      child = account.contact_customer_accounts[0];
+    assert.ok(account['contact_customer_accounts@odata.nextLink']);
+    assert.ok(child['@odata.etag']);
+    assert.equal(child._parentcustomerid_value, G(1));
+  }
+});
+
+// @test-kind observation: Linked Power Pages 2026-12-15, parent-children and parent-both, keyed lookups with nested inverse collections.
+test('observed keyed lookups keep sibling fields but return an empty expanded inverse collection', async (t) => {
+  const { json } = await start(t, {
+    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested lookup fixture' },
+  });
+  const standard = await start(t);
+  const lookup = '/_api/contacts(' + G(11) + ')?$select=fullname&$expand=parentcustomerid($select=name;$expand=';
+  const suffix = 'contact_customer_accounts($select=fullname))';
+  for (const prefix of ['', 'primarycontactid($select=fullname),']) {
+    const path = lookup + prefix + suffix;
+    const result = await json(path);
+    assert.equal(result.status, 200);
+    const account = result.body.parentcustomerid;
+    assert.deepEqual(account.contact_customer_accounts, []);
+    assert.equal(account.name, 'Contoso');
+    if (prefix) assert.equal(account.primarycontactid.contactid, G(11));
+    const list = await json('/_api/contacts?$filter=contactid eq ' + G(11) + '&' + path.split('?')[1]);
+    assert.equal(list.status, 200);
+    const parent = list.body.value[0].parentcustomerid;
+    assert.equal(list.body['@Microsoft.Dynamics.CRM.totalrecordcount'], 0);
+    assert.equal(parent.contact_customer_accounts.length, 2);
+    for (const child of parent.contact_customer_accounts) assert.equal(Object.hasOwn(child, '@odata.etag'), false);
+    const legacy = await standard.json(path);
+    assert.equal(legacy.status, 200);
+    assert.equal(legacy.body.parentcustomerid.contact_customer_accounts.length, 2);
+  }
+});
+
+// @test-kind observation: Power Pages nested read controls 2026-12-15, key-many-many, list-many-many, list-one-one-many-root-sibling and list-one-one-one.
+test('observed nested collection metadata depends on the root and the full expansion tree', async (t) => {
+  const state = fixture();
+  state.mappings.contact.relationships.account_primary_contact = {
+    entity: 'account',
+    from: 'contactid',
+    to: 'primarycontactid',
+    many: true,
+  };
+  const { json } = await start(t, {
+    state,
+    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested collection controls' },
+  });
+  const keyed = '/_api/accounts(' + G(1) + ')?$select=name&$expand=';
+  const list = '/_api/accounts?$filter=accountid eq ' + G(1) + '&$select=name&$expand=';
+  const many = 'contact_customer_accounts($select=fullname;$expand=account_primary_contact($select=name))';
+  const row = await json(keyed + many);
+  assert.equal(row.status, 200);
+  for (const child of row.body.contact_customer_accounts) assert.deepEqual(child.account_primary_contact, []);
+  const collection = await json(list + many);
+  assert.equal(collection.status, 200);
+  const account = collection.body.value[0];
+  const contact = account.contact_customer_accounts.find((v) => v.contactid === G(11));
+  assert.deepEqual(contact.account_primary_contact, [{ accountid: G(1), name: 'Contoso' }]);
+  assert.equal(Object.hasOwn(contact, '@odata.etag'), false);
+  const chain = 'primarycontactid($select=fullname;$expand=parentcustomerid($select=name;$expand=';
+  const sibling = 'contact_customer_accounts($select=fullname)';
+  const third = await json(list + chain + sibling + ')),' + sibling);
+  assert.equal(third.status, 200);
+  const result = third.body.value[0];
+  assert.equal(Object.hasOwn(result, 'contact_customer_accounts@odata.nextLink'), false);
+  assert.equal(Object.hasOwn(result.contact_customer_accounts[0], '@odata.etag'), false);
+  const inner = result.primarycontactid.parentcustomerid.contact_customer_accounts;
+  assert.equal(inner.length, 2);
+  assert.equal(Object.hasOwn(inner[0], '@odata.etag'), false);
+  const lookups = await json(list + chain + 'primarycontactid($select=fullname)))');
+  assert.equal(lookups.status, 200);
+  assert.equal(lookups.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
 });
 
 test('$apply groupby and aggregate', async () => {

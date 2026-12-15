@@ -101,13 +101,16 @@ const OBSERVED_CHOICES = {
   webApiDateParsing: ['iso', 'month-first'],
   // Stable reader exception/message wrappers differ by site; generated CLR stacks are not reproduced.
   webApiErrorDetails: ['diagnostic', 'odata-wrapper'],
-  webApiWriteResponse: ['local', 'portal-classic'],
+  webApiCollectionUnlink: ['navigation', 'lookup'],
+  webApiWriteHeaders: ['local', 'ignored'],
+  webApiWriteResponse: ['local', 'portal-classic', 'portal-empty-204'],
   webApiReadResponse: ['local', 'jsonnet-indented'],
   webApiFileDownload: ['portal-range'],
   // GET routes below an entity: "refused" (hosted session F1: /<column> and navigations to another table answer 403 All
   // Columns, a collection navigation to the same table names itself; lib/webapi-handler.mjs assertMemberRead) or
   // "served" (the former local model).
   webApiMemberReads: ['refused', 'served'],
+  webApiCountSegment: ['count', 'select-error'],
   webApiRequestBody: ['strict', 'portal-classic'],
   anonymousDataAccess: ['allowed', 'blocked'],
   // Replay a recorded inactive-parent defect only for a site observed to have it.
@@ -205,6 +208,8 @@ const OBSERVED_CHOICES = {
   subgridLabelMarkup: ['encoded', 'sanitized'],
   webApiErrorStacks: ['diagnostic', 'response-template'],
   dataverseErrorStacks: ['diagnostic', 'response-template'],
+  dataverseBulkTargetType: ['inferred', 'required'],
+  dataverseChoiceCursor: ['value', 'label'],
   // Which Bootstrap stylesheet the layout links: the platform's /css/bootstrap.min.css or the
   // site's bootstrap.min.css web file (read by lib/liquid.mjs; default from the export).
   bootstrapStylesheet: ['platform', 'web-file'],
@@ -605,7 +610,7 @@ function applyObservedUserSettings(value, label, observed) {
   }
 }
 
-const OBSERVED_HEADER_KINDS = ['page', 'webFile', 'webApi'];
+const OBSERVED_HEADER_KINDS = ['page', 'webFile', 'webApi', 'webApiValue'];
 const OBSERVED_HEADER_KIND_TEXT = `${OBSERVED_HEADER_KINDS.slice(0, -1).join(', ')} or ${OBSERVED_HEADER_KINDS.at(-1)}`;
 
 function applyObservedHeaders(value, label, observed) {

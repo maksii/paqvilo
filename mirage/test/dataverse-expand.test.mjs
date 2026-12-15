@@ -101,9 +101,13 @@ test('a sibling N:N next to a nested expand is rejected under the N:N navigation
   );
 });
 
-test('$top or $orderby on a single-valued lookup is rejected at any nesting', () => {
-  expectError(() => assertExpand(parseExpand('primarygadgetid($top=1)'), widget, resolve), PAGING); // a guess: Dataverse may accept it
-  expectError(() => assertExpand(parseExpand('primarygadgetid($orderby=name)'), widget, resolve), PAGING); // a guess: Dataverse may accept it
+// @test-kind observation: Dataverse v9.2 GET keyed row and collection, lookup paging captures 2026-12-15.
+test('$top and $orderby on a lookup depend on whether the root is a keyed row', () => {
+  for (const option of ['$top=1', '$orderby=name']) {
+    const items = parseExpand(`primarygadgetid(${option})`);
+    expectError(() => assertExpand(items, widget, resolve), PAGING);
+    assert.doesNotThrow(() => assertExpand(items, widget, resolve, true));
+  }
 });
 
 test('expand option values are percent-encoded once in the nextLink, nested values included', () => {
@@ -131,6 +135,18 @@ test('nested expansion under an N:N navigation is rejected with the navigation n
   assert.doesNotThrow(() => assertExpand(parseExpand('widget_tags($select=name)'), widget, resolve));
 });
 
+// @test-kind observation: Dataverse v9.2 self-referencing many-to-many with a nested child collection captured 2026-12-15
+test('a collection read rejects a child collection nested under peers and names the child navigation', () => {
+  const root = { ...widget, relationships: { ...widget.relationships } };
+  root.relationships.peers = { many: true, intersect: { entity: 'peer' }, target: root };
+  const items = parseExpand('peers($select=name;$expand=widget_gadgets($select=name))');
+  assert.doesNotThrow(() => assertExpand(items, root, resolve, true));
+  expectError(
+    () => assertExpand(items, root, resolve),
+    "The navigation property 'widget_gadgets' cannot be expanded. Only many-to-one relationships are supported for nested expansion.",
+  );
+});
+
 test('$ref is accepted on a lookup and rejected on a collection', () => {
   const ref = (navigation) => ({ ...parseExpand(navigation)[0], ref: true });
   assert.doesNotThrow(() => assertExpand([ref('primarygadgetid')], widget, resolve));
@@ -140,14 +156,28 @@ test('$ref is accepted on a lookup and rejected on a collection', () => {
   );
 });
 
-test('$skip, $count, $search and $levels inside an expand option are rejected', () => {
-  for (const option of ['$skip=1', '$count=true', "$search='x'", '$levels=2']) {
-    expectError(
-      () => assertExpandText(`widget_gadgets(${option})`),
-      '$skip, $count, $search, and $levels are not supported inside $expand',
-    );
-  }
+// @test-kind observation: Dataverse v9.2 keyed GET with nested options on lookup and collection captures 2026-12-15.
+test('Dataverse checks nested option values and leaves portal option parsing separate', () => {
+  const check = (option) =>
+    assertExpand(parseExpand(`widget_gadgets(${option})`, 0, 'dataverse'), widget, resolve, true);
+  expectError(() => assertExpandText('widget_gadgets($skip=1)'), 'Skip Clause is not supported in CRM');
+  for (const option of ['$count=true', '$count=false', '$search=abc']) assert.doesNotThrow(() => check(option));
+  expectError(
+    () => check('$levels=1'),
+    "The $level option on navigation property 'widget_gadgets' is not allowed, because the related entity type 'Microsoft.Dynamics.CRM.gadget' could not be cast to source entity type 'Microsoft.Dynamics.CRM.widget'.",
+  );
+  expectError(() => check('$count=garbage'), "Count option must be a boolean value, it is set to 'garbage' instead.");
+  expectError(() => check('$top=0'), 'Invalid value for $top query option.');
+  expectError(() => check('$top=wrong'), "Top option must be a non-negative integer, it is set to 'wrong' instead.");
+  expectError(() => check('$foo=true'), "Term '($foo=true)' is not valid in a $select or $expand expression.");
   assert.doesNotThrow(() => assertExpandText('widget_gadgets($select=name;$top=2;$skiptoken=x)'));
+});
+
+// @test-kind contract: extending Dataverse expansion syntax must leave the portal dialect unchanged.
+test('portal expansion grammar still rejects Dataverse-only options and reference paths', () => {
+  for (const option of ['$count=true', '$search=abc', '$levels=2'])
+    assert.throws(() => parseExpand(`widget_gadgets(${option})`), /Unsupported expand option/);
+  assert.throws(() => parseExpand('primarygadgetid/$ref'), /Malformed expand/);
 });
 
 test('an unknown navigation property is rejected', () => {

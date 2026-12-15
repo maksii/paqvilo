@@ -20,6 +20,9 @@ const FIELDS = {
   'primitive-format': ['expectedType'],
   'decimal-format': ['expectedType'],
   'property-node': ['actualNode', 'expectedNode'],
+  'unexpected-property-name': [],
+  'empty-property-body': [],
+  'boolean-property-cast': [],
   'root-node': ['actualNode', 'expectedNode'],
   'unreadable-stream': [],
   'unknown-parameter': [],
@@ -78,6 +81,13 @@ function primitiveFormatDescriptor(detail, literalMessage, target) {
 
 function dataverseReaderTemplateDescriptor(message, target = 'record') {
   if (
+    target === 'record' &&
+    /^Error converting attribute value to Property: Attribute \[\w+\], Attribute type \[bit\] of Entity \[\w+\] with value of type \[System\.(?:String|Int32)\]: \[System\.InvalidCastException: Specified cast is not valid\.\]$/.test(
+      message,
+    )
+  )
+    return { target, kind: 'boolean-property-cast' };
+  if (
     typeof message !== 'string' ||
     !message.startsWith('Error identified in Payload provided by the user for Entity :')
   )
@@ -85,7 +95,10 @@ function dataverseReaderTemplateDescriptor(message, target = 'record') {
   const separator = ' ---->  InnerException : ';
   const at = message.indexOf(separator);
   const detail = at < 0 ? null : message.slice(at + separator.length);
-  if (!detail) return null;
+  return detail ? payloadDescriptor(detail, target) : null;
+}
+
+function payloadDescriptor(detail, target) {
   // Match the final canonical cause, never diagnostic-looking text inside a
   // submitted literal. Literals can contain quotes, CRLF and this separator.
   const literalMessage = detail.startsWith("Microsoft.OData.ODataException: Cannot convert the literal '");
@@ -114,6 +127,20 @@ function dataverseReaderTemplateDescriptor(message, target = 'record') {
       expectedNode: found[2],
     };
   if (detail === 'System.ArgumentException: Stream was not readable.') return { target, kind: 'unreadable-stream' };
+  if (
+    target === 'record' &&
+    detail.startsWith("Microsoft.OData.ODataException: A top-level property with name '") &&
+    detail.endsWith(
+      "' was found in the payload; however, property and collection payloads must always have a top-level property with name 'value'.",
+    )
+  )
+    return { target, kind: 'unexpected-property-name' };
+  if (
+    target === 'record' &&
+    detail ===
+      'Microsoft.OData.ODataException: No top-level properties were found. A top-level property or collection in JSON Light must be represented as a JSON object with exactly one property which is not an annotation.'
+  )
+    return { target, kind: 'empty-property-body' };
   if (
     /^Microsoft\.Crm\.CrmException: Invalid property '[\s\S]*' was found in entity 'Microsoft\.Dynamics\.CRM\.[^']+'\. ---> Microsoft\.OData\.ODataException: The property '[\s\S]*' does not exist on type 'Microsoft\.Dynamics\.CRM\.[^']+'\. Make sure to only use property names that are defined by the type\.$/.test(
       detail,
@@ -200,5 +227,7 @@ export function appendObservedDataverseErrorTemplate(
   } catch {
     return message;
   }
-  return message + (templates.get(key)?.suffix ?? '');
+  const suffix = templates.get(key)?.suffix;
+  if (!suffix) return message;
+  return descriptor.kind === 'boolean-property-cast' ? message.slice(0, -1) + suffix + ']' : message + suffix;
 }

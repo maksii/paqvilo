@@ -1,5 +1,6 @@
 import { parseKeySegment } from './data.mjs';
 import { DataError } from './data-error.mjs';
+import { webApiPagingCookie } from './fetchxml-engine.mjs';
 import { dataverseReaderMessage } from './dataverse-reader-details.mjs';
 import { appendObservedDataverseErrorTemplate } from './dataverse-error-templates.mjs';
 import { annotationMatcher } from './webapi-handler.mjs';
@@ -8,6 +9,7 @@ import { uuidV5 } from './dataverse-security.mjs';
 
 export { annotationMatcher };
 export { contextUrl } from './dataverse-url.mjs';
+export const BULK_ACTIONS = Object.freeze(['CreateMultiple', 'DeleteMultiple', 'UpdateMultiple', 'UpsertMultiple']);
 export const VERSIONS = ['v9.0', 'v9.1', 'v9.2'];
 export const JSON_CONTENT_TYPE = 'application/json; odata.metadata=minimal';
 
@@ -32,8 +34,15 @@ const METADATA_SEGMENTS = new Set([
   'Privileges',
 ]);
 const GUID = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/i;
-const HEAD_ANNOTATIONS = ['@odata.context', '@odata.count', '@odata.etag', '@odata.type'];
-const TAIL_ANNOTATIONS = ['@odata.nextLink', '@odata.deltaLink'];
+const HEAD_ANNOTATIONS = [
+  '@odata.context',
+  '@odata.count',
+  '@odata.type',
+  '@odata.id',
+  '@odata.etag',
+  '@odata.editLink',
+];
+const NEXT_LINK = '@odata.nextLink';
 const MAX_PAGE_SIZE = 5000;
 const MAX_SEGMENT_LENGTH = 260;
 // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
@@ -244,6 +253,15 @@ function twoSegmentResource(head, second, unknown) {
 function threeSegmentResource(head, second, third, unknown) {
   const set = head.name;
   const key = head.args;
+  // The full metadata collection links address the generic bulk actions via their CSDL base type.
+  if (
+    key === undefined &&
+    second.name === 'Microsoft.Dynamics.CRM.crmbaseentity' &&
+    second.args === undefined &&
+    third.args === undefined &&
+    BULK_ACTIONS.includes(CRM_NAME.exec(third.name)?.[1])
+  )
+    return twoSegmentResource(head, third, unknown);
   if (key === undefined || !IDENT.test(second.name) || third.args !== undefined) return unknown;
   if (second.args === undefined) {
     if (third.name === '$value') return { kind: 'value', set, key, segment: second.name };
@@ -266,6 +284,13 @@ function singleSpecialResource(head, count) {
   return null;
 }
 
+function navigationPropertyPath(parts) {
+  const [, second, third, tail] = parts;
+  if (parts.length !== 3 && parts.length !== 4) return false;
+  if (tail && (tail.args !== undefined || !['$value', '$count'].includes(tail.name))) return false;
+  return IDENT.test(second.name) && IDENT.test(third.name) && second.args === undefined && third.args === undefined;
+}
+
 function resource(rest, path) {
   if (rest === '') return { kind: 'service' };
   const unknown = { kind: 'unknown', message: `No HTTP resource was found that matches the request URI '${path}'.` };
@@ -286,6 +311,8 @@ function resource(rest, path) {
   if (problem) return invalid(problem);
   if (count === 1) return singleResource(head);
   if (count === 2) return twoSegmentResource(head, second, unknown);
+  if (key && navigationPropertyPath(parts))
+    return { kind: 'navigationPath', set: head.name, key, segment: second.name, property: third.name };
   if (count === 3) return threeSegmentResource(head, second, third, unknown);
   return unknown;
 }
@@ -538,24 +565,25 @@ export function encodeSkipToken({
   firstId,
   idColumn,
   countOfRecords,
+  parent,
   orderColumn,
   orderColumns = orderColumn ? [orderColumn] : [],
 }) {
   const count = countOfRecords == null ? '' : ` countOfRecords="${countOfRecords}"`;
   const attribute = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => XML_ATTRIBUTE[ch]);
+  const orderAttribute = (name, value) => (value === null ? `${name}null="1"` : `${name}="${attribute(value)}"`);
   const order = orderColumns
     .filter((column) => /^[A-Za-z_][\w.-]*$/.test(column.name) && column.name !== idColumn)
     .map(
       (column) =>
-        `<${column.name} last="${attribute(column.last)}" first="${attribute(column.first)}"${column.lastEmpty ? ' lastempty="1"' : ''} />`,
+        `<${column.name} ${orderAttribute('last', column.last)} ${orderAttribute('first', column.first)}${column.lastEmpty ? ' lastempty="1"' : ''} />`,
     )
     .join('');
-  const inner = `<cookie page="${pageNumber - 1}"${count}>${order}<${idColumn} last="{${upperGuid(lastId)}}" first="{${upperGuid(firstId)}}" /></cookie>`;
-  const paging = encodeURIComponent(encodeURIComponent(inner)).replace(
-    /%25([0-9A-F]{2})/g,
-    (escape, hex) => `%25${hex.toLowerCase()}`,
-  );
-  return `<cookie pagenumber="${pageNumber}" pagingcookie="${paging}" istracking="False" />`;
+  const related = parent
+    ? ` parentEntityId="${attribute(lowerGuid(parent.id))}" parentAttributeName="${attribute(parent.attribute)}" parentEntityObjectTypeCode="${attribute(parent.typeCode)}"`
+    : '';
+  const inner = `<cookie page="${pageNumber - 1}"${count}${related}>${order}<${idColumn} last="{${upperGuid(lastId)}}" first="{${upperGuid(firstId)}}" /></cookie>`;
+  return webApiPagingCookie(inner, pageNumber - 1);
 }
 
 const QUERY_ESCAPES = { '%': '%25', '<': '%3C', '>': '%3E', '"': '%22', ' ': '%20' };
@@ -582,11 +610,16 @@ export function decodeSkipToken(text) {
   const head = inner && /<cookie\s+page="\d+"([^>]*)>/.exec(inner);
   // The id element is the last one: the $orderby column elements (see encodeSkipToken) come before it.
   const elements = head
-    ? [...inner.matchAll(/<([\w.-]+)\s+last="([^"]*)"\s+first="([^"]*)"(?:\s+lastempty="(1)")?/g)]
+    ? [
+        ...inner.matchAll(
+          /<([\w.-]+)\s+last(?:="([^"]*)"|null="1")\s+first(?:="([^"]*)"|null="1")(?:\s+lastempty="(1)")?/g,
+        ),
+      ]
     : [];
   const element = elements.at(-1);
-  if (!element) return null;
+  if (element?.[2] == null || element[3] == null) return null;
   const count = /countOfRecords="(\d+)"/.exec(head[1]);
+  const parent = /parentEntityId="([\da-f-]+)"/i.exec(head[1]);
   const xmlText = (value) =>
     value.replace(/&(amp|lt|gt|quot);/g, (_, name) => ({ amp: '&', lt: '<', gt: '>', quot: '"' })[name]);
   const id = (value) => lowerGuid(value.replace(/^\{|\}$/g, ''));
@@ -599,11 +632,12 @@ export function decodeSkipToken(text) {
     ...(elements.length > 1
       ? {
           orderValues: Object.fromEntries(
-            elements.slice(0, -1).map((item) => [item[1], item[4] ? { empty: true } : xmlText(item[2])]),
+            elements.slice(0, -1).map((item) => [item[1], item[4] ? { empty: true } : xmlText(item[2] ?? '')]),
           ),
         }
       : {}),
     ...(count ? { countOfRecords: Number(count[1]) } : {}),
+    ...(parent ? { parentId: id(parent[1]) } : {}),
   };
 }
 
@@ -628,7 +662,7 @@ const cdsHelpLink = (code) =>
 
 const VALIDATION_PLUGIN = 'Microsoft.Crm.ObjectModel.TargetAttributeValidationPlugin';
 const SERVICE_PLUGIN = 'Microsoft.Crm.ObjectModel.CustomBusinessEntityService';
-// Native Api* details by code: [message name, plug-in that raised it]. Native sends them for POST and GET only.
+// Native Api* details by code: [message name, plug-in that raised it]. Direct field validation can also supply them on update.
 const API_ERRORS = {
   '0x80040217': ['ObjectDoesNotExist', SERVICE_PLUGIN],
   '0x80040239': ['InvalidDateTime', SERVICE_PLUGIN],
@@ -650,7 +684,7 @@ const validationStep = (method) =>
   uuidV5(ERROR_NAMESPACE, `${VALIDATION_PLUGIN}:${method === 'PATCH' ? 'Update' : 'Create'}`);
 const NOT_FOUND_WORDING = /^([a-z_][a-z0-9_]*) With Id = (.+) Does Not Exist$/;
 
-/** A platform error's annotations: Api* details (POST and GET of a known code), HelpLink, TraceText (validation only), InnerError.Message. */
+/** A platform error's annotations: Api* details, HelpLink, TraceText (validation only), InnerError.Message. */
 function platformAnnotations({ code, message, status, method, logical, requestId }) {
   const api = API_ERRORS[code];
   const out = {};
@@ -658,7 +692,8 @@ function platformAnnotations({ code, message, status, method, logical, requestId
     out[`Microsoft.PowerApps.CDS.ErrorDetails.${name}`] = value;
   };
   const validation = api?.[1] === VALIDATION_PLUGIN;
-  if (api && (method === 'POST' || method === 'GET')) {
+  const invalidCharacter = code === '0x80040278' && (method === 'PATCH' || method === 'PUT');
+  if (api && (method === 'POST' || method === 'GET' || invalidCharacter)) {
     // A plug-in step is stable per operation; a service step is an org-specific id, so it is derived from the table and message.
     const step = validation ? validationStep('POST') : uuidV5(ERROR_NAMESPACE, `${logical ?? ''}:${message}`);
     // A missing row names its table in the message only.
@@ -729,7 +764,7 @@ export function dataverseError(
     formatted += `orgIndex: ${organizationIndex}, id: ${metadataId}, logicalName: ${entity}`;
   }
   const message =
-    code === '0x80048d19'
+    code === '0x80048d19' || code === '0x80044354'
       ? appendObservedDataverseErrorTemplate(formatted, {
           mode: errorStacks,
           templates: errorTemplates,
@@ -785,8 +820,9 @@ function dataverseErrorMessage(message, details, { status, code, keyViolation, l
 function dataverseErrorHeaders(details, { code, status, requestId }) {
   const headers = { ...baseHeaders(requestId), 'Content-Type': details.contentType ?? JSON_CONTENT_TYPE };
   if (code !== '0x80048d19' && !details.route) headers['x-content-type-options'] = 'nosniff';
-  // Native repeats the request id on an engine error (two REQ_ID lines); a route-level error carries one.
-  if (!details.route && requestId != null) headers.REQ_ID = [requestId, requestId];
+  // Engine errors and two keyed route failures repeat REQ_ID. Keep route classification for batch and nosniff.
+  if (requestId != null && (!details.route || details.repeatRequestId === true))
+    headers.REQ_ID = [requestId, requestId];
   if (status === 429) headers['Retry-After'] = String(details.retryAfter ?? 300);
   // A keyed 405 names the methods its resource answers; the default Allow list is the collection one.
   if (details.allow) headers.Allow = details.allow;
@@ -825,9 +861,9 @@ export function baseHeaders(requestId) {
   };
 }
 
-/** Puts each p@annotation before its property p; @odata.context first and @odata.nextLink/deltaLink last. */
-export function orderAnnotations(object) {
-  if (Array.isArray(object)) return object.map(orderAnnotations);
+/** Place annotations before their property except for a collection's trailing next link. */
+export function orderAnnotations(object, omitMetadata = false) {
+  if (Array.isArray(object)) return object.map((item) => orderAnnotations(item, omitMetadata));
   if (!object || typeof object !== 'object' || object[KEEP_ORDER]) return object;
   const keys = Object.keys(object);
   const out = {};
@@ -835,15 +871,23 @@ export function orderAnnotations(object) {
   const emit = (key) => {
     if (!keys.includes(key) || seen.has(key)) return;
     seen.add(key);
-    out[key] = orderAnnotations(object[key]);
+    if (
+      omitMetadata &&
+      (key === '@odata.context' || key === '@odata.etag' || key.endsWith('@odata.type') || key === '@odata.editLink')
+    )
+      return;
+    out[key] = orderAnnotations(object[key], omitMetadata);
   };
   HEAD_ANNOTATIONS.forEach(emit);
-  keys.filter((key) => key.startsWith('@') && !TAIL_ANNOTATIONS.includes(key)).forEach(emit);
+  keys.filter((key) => key.startsWith('#Microsoft.Dynamics.CRM.')).forEach(emit);
+  keys.filter((key) => key.startsWith('@') && key !== NEXT_LINK).forEach(emit);
   for (const key of keys.filter((item) => !item.includes('@'))) {
-    keys.filter((item) => item.startsWith(`${key}@`)).forEach(emit);
+    const next = `${key}@odata.nextLink`;
+    keys.filter((item) => item.startsWith(`${key}@`) && item !== next).forEach(emit);
     emit(key);
+    emit(next);
   }
-  keys.filter((key) => !seen.has(key) && !TAIL_ANNOTATIONS.includes(key)).forEach(emit);
-  TAIL_ANNOTATIONS.forEach(emit);
+  keys.filter((key) => !seen.has(key) && key !== NEXT_LINK).forEach(emit);
+  emit(NEXT_LINK);
   return out;
 }

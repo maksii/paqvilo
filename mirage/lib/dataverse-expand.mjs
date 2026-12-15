@@ -2,12 +2,13 @@
 // $ref and N:N checks, and the @odata.nextLink of an expanded collection.
 // Pure functions over parseExpand() items. Errors are 400 0x80060888 DataErrors.
 import { DataError } from './data-error.mjs';
+import { parseDataverseTop } from './dataverse-top.mjs';
 import { encodeSkipToken, skipTokenQueryValue } from './dataverse-odata.mjs';
 
 const MAX_EXPAND_OPTIONS = 15; // documented "up to 15 $expand options in a query"; counting across nesting levels is a guess
-const PAGING_MESSAGE =
+export const EXPAND_PAGING_MESSAGE =
   'Only $select and $filter clause can be provided while doing $expand on many-to-one relationship or nested one-to-many relationship.';
-const UNSUPPORTED_OPTION = /[;(]\s*\$(skip|count|search|levels)\s*=/;
+const UNSUPPORTED_OPTION = /[;(]\s*\$skip\s*=/;
 const OPTION_KEYS = [
   ['$select', 'select'],
   ['$filter', 'filter'],
@@ -22,7 +23,7 @@ function invalid(message) {
 /** Reject unsupported nested options before evaluating the expansion. */
 export function assertExpandText(text) {
   const match = UNSUPPORTED_OPTION.exec(String(text ?? '').replace(/'(?:[^']|'')*'/g, "''"));
-  if (match) throw invalid('$skip, $count, $search, and $levels are not supported inside $expand');
+  if (match) throw invalid('Skip Clause is not supported in CRM');
 }
 
 function countOptions(items) {
@@ -32,20 +33,20 @@ function countOptions(items) {
 /**
  * Validates parsed $expand items against a mapping.
  * resolveRelationship(mapping, navigation) returns { many, intersect?, target? } or null, where target is the related
- * mapping. Items may carry ref: true for nav/$ref, which parseExpand rejects, so the caller flags that form.
+ * mapping. Dataverse reads with a keyed root accept options that collection reads reject.
  */
-export function assertExpand(items, mapping, resolveRelationship) {
+export function assertExpand(items, mapping, resolveRelationship, single = false) {
   if (countOptions(items) > MAX_EXPAND_OPTIONS)
     throw invalid(`The number of $expand options exceeded the limit of ${MAX_EXPAND_OPTIONS}.`); // native message text not known
   const nested = items.some((item) => item.expand?.length > 0);
-  checkLevel(items, mapping, resolveRelationship, nested);
+  checkLevel(items, mapping, resolveRelationship, { nested, single });
 }
 
-function checkLevel(items, mapping, resolveRelationship, nested) {
-  for (const item of items) checkExpandItem(item, mapping, resolveRelationship, nested);
+function checkLevel(items, mapping, resolveRelationship, level) {
+  for (const item of items) checkExpandItem(item, mapping, resolveRelationship, level);
 }
 
-function checkExpandItem(item, mapping, resolveRelationship, nested) {
+function checkExpandItem(item, mapping, resolveRelationship, { nested, single, peer }) {
   const rel = resolveRelationship(mapping, item.navigation);
   if (!rel)
     throw new DataError(
@@ -54,15 +55,44 @@ function checkExpandItem(item, mapping, resolveRelationship, nested) {
       'InvalidAttribute',
     );
   if (item.ref && rel.many) throw invalid('Expand with $ref is only supported on lookup type navigation property.');
+  checkOptions(item, mapping, rel, nested && !peer, single);
   const hasNested = item.expand?.length > 0;
-  if ((hasNested || nested) && rel.intersect)
+  if (!single && (hasNested || nested) && rel.intersect) {
+    const collection =
+      rel.target && item.expand?.find((child) => resolveRelationship(rel.target, child.navigation)?.many);
     throw invalid(
-      `The navigation property '${item.navigation}' cannot be expanded. Only many-to-one relationships are supported for nested expansion.`,
+      `The navigation property '${collection?.navigation ?? item.navigation}' cannot be expanded. Only many-to-one relationships are supported for nested expansion.`,
     );
-  if (rel.many && nested && (item.top != null || item.orderby)) throw invalid(PAGING_MESSAGE);
-  if (!rel.many && (item.top != null || item.orderby)) throw invalid(PAGING_MESSAGE); // a guess: Dataverse may accept paging on a lookup
-  // ponytail: nested children are not checked when the resolver gives no target mapping.
-  if (hasNested && rel.target) checkLevel(item.expand, rel.target, resolveRelationship, nested);
+  }
+  if (hasNested && rel.target)
+    checkLevel(item.expand, rel.target, resolveRelationship, {
+      nested,
+      single: single && !rel.many,
+      // A keyed self-referencing N:N accepts $orderby and $top on its nested 1:N collections.
+      peer: single && rel.intersect && rel.target.logicalName === mapping.logicalName,
+    });
+}
+
+function checkOptions(item, mapping, rel, nested, single) {
+  const extra = item.count != null || item.skip != null || item.search != null || item.levels != null;
+  if (!single && (!rel.many || nested) && (extra || item.top != null || item.orderby))
+    throw invalid(EXPAND_PAGING_MESSAGE);
+  if (!single && extra) throw invalid('$skip, $count, $search, and $levels are not supported inside $expand');
+  if (item.skip != null) throw invalid('Skip Clause is not supported in CRM');
+  if (item.count != null && !['true', 'false'].includes(item.count))
+    throw invalid(`Count option must be a boolean value, it is set to '${item.count}' instead.`);
+  if (item.top != null) {
+    if (!/^\+?\d+$/.test(item.top))
+      throw invalid(`Top option must be a non-negative integer, it is set to '${item.top}' instead.`);
+    parseDataverseTop(item.top);
+  }
+  if (item.levels != null) {
+    if (rel.target && rel.target.logicalName !== mapping.logicalName)
+      throw invalid(
+        `The $level option on navigation property '${item.navigation}' is not allowed, because the related entity type 'Microsoft.Dynamics.CRM.${rel.target.logicalName}' could not be cast to source entity type 'Microsoft.Dynamics.CRM.${mapping.logicalName}'.`,
+      );
+    throw invalid('$levels is not supported inside $expand');
+  }
 }
 
 // Percent-encodes an option value, keeping the characters the documented nextLinks leave literal.
