@@ -22,6 +22,8 @@ async function queryReader(t, observed) {
     fields: {
       name: { dataverseType: 'nvarchar' },
       writeonly: { dataverseType: 'nvarchar', validForRead: false, validForCreate: true },
+      credential: { dataverseType: 'nvarchar', validForRead: false, validForCreate: true, validForUpdate: true },
+      iscredentialset: { dataverseType: 'bit', validForRead: true },
       retired: { dataverseType: 'nvarchar', validForRead: false, validForCreate: false, validForUpdate: false },
       privateinput: {
         dataverseType: 'nvarchar',
@@ -597,6 +599,40 @@ test('HTTP $apply projects root keys before aggregates and linked keys after the
     assert.deepEqual(rows, [result]);
     assert.deepEqual(Object.keys(rows[0]), Object.keys(result));
   }
+});
+
+// @test-kind security: A hidden input with an is...set flag may only expose the presence flag, even to an administrator.
+test('selecting a write-only credential gives the same read refusal whether present or absent', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const row = store.tableRows('sample')[0];
+  const get = (column) =>
+    fetch(server.origin + '/api/data/v9.2/samples?$select=' + column, {
+      headers: { authorization: 'Bearer ' + token },
+    });
+  for (const present of [false, true]) {
+    if (present) row.credential = 'invented-hidden-input';
+    const denied = await get('name,credential');
+    assert.equal(denied.status, 400);
+    const { error } = await denied.json();
+    assert.deepEqual(error, {
+      code: '0x80041a08',
+      message: 'Retrieve can only return columns that are valid for read.  Column : credential. Entity : sample',
+    });
+    assert.ok(!JSON.stringify(error).includes('invented-hidden-input'));
+    const allowed = await get('iscredentialset');
+    assert.equal(allowed.status, 200);
+    const { value } = await allowed.json();
+    assert.equal(value[0].iscredentialset, present);
+    assert.ok(!Object.hasOwn(value[0], 'credential'));
+  }
+  const summary = await fetch(server.origin + '/api/data/v9.2/samples?$apply=aggregate($count%20as%20n)', {
+    headers: { authorization: 'Bearer ' + token },
+  });
+  assert.equal(summary.status, 200);
+  const { value } = await summary.json();
+  assert.equal(value[0].n, 1);
+  assert.ok(!Object.hasOwn(value[0], 'credential'));
+  assert.ok(!Object.hasOwn(value[0], 'iscredentialset'));
 });
 
 // @test-kind observation: Direct read selection on 2026-12-15 distinguished 17 write-only OData columns from undiscoverable attributes.

@@ -277,6 +277,9 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
   binding rules are in [navigation binding](dataverse-parity.md#navigation-binding).
 - An unknown property in `$select`, `$filter`, `$orderby` or `$expand` answers 400 `0x80060888` ("Could not find a
   property named ..."). The portal `/_api/` has its own codes; see [Dataverse queries](dataverse-parity.md).
+- Selecting a declared write-only OData column returns 400 `0x80041a08`. The response names the column and omits
+  its value. For service endpoint credentials, select the corresponding presence flag, such as `isauthvalueset`.
+  Grouped results and aggregates do not add these flags automatically.
 - Entity sets match case-sensitively by set name; a logical name or another casing answers 404 `0x80060888`
   ("Resource not found for the segment ...").
 - `$skip` and `$format` answer 400 `0x80060888`; OData `$search` answers 501 `0x8006088a`.

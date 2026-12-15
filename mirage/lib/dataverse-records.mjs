@@ -1347,7 +1347,8 @@ export function createRecordHandlers({
     const backReferences = options?.expand?.length
       ? pageExpansions(c, mapping, row, formatted, options.expand, { collection: options.single !== true })
       : [];
-    shapeValueFlags(c, mapping, storedRowOf(c, mapping, formatted) ?? row, formatted);
+    // An aggregate or group is a projection, not a stored entity with credential-presence flags.
+    if (!options?.aggregated) shapeValueFlags(c, mapping, storedRowOf(c, mapping, formatted) ?? row, formatted);
     projectRow(c, mapping, formatted, options?.expand, options?.single === true);
     const result = orderHttpRow(c, mapping, formatted, options?.expand);
     for (const reference of backReferences) shapeParallelLookup(mapping, result, reference);
@@ -2393,7 +2394,11 @@ export function createRecordHandlers({
     params.delete('tag');
     const result = store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
     const value = result.value.map((row) => {
-      const formatted = formatRow(c, mapping, row, { etag: false, grouped: grouped?.kind === 'groupby' });
+      const formatted = formatRow(c, mapping, row, {
+        etag: false,
+        grouped: grouped?.kind === 'groupby',
+        aggregated: Boolean(grouped),
+      });
       const output = keepAnnotations(aggregateValues(mapping, row, formatted), c.include);
       // Linked group keys follow the root aggregates. Move their annotations with the projected value.
       if (!linked.size) return output;
