@@ -928,6 +928,148 @@ test('observed collection expansions use SQL GUID order before applying $top', a
   assert.deepEqual(await children(observed, ';$orderby=contactid desc'), expected.toReversed());
 });
 
+// @test-kind observation: Power Pages 2026-12-15 keyed child controls, two owned linked rows with top 0–3, sibling, sort and filter variants.
+test('keyed nested collection links require a visible child beyond the requested page', async (t) => {
+  const observed = {
+    webApiReadResponse: 'jsonnet-indented',
+    webApiCdsErrorCode: 'cdscode',
+    webApiInnerError: 'all-errors',
+    evidence: 'Child paging controls',
+  };
+  const settings = {
+    ...SETTINGS,
+    'Webapi/account/fields': SETTINGS['Webapi/account/fields'].replace(',contact_customer_accounts', ''),
+  };
+  const { json } = await start(t, { observed, settings });
+  const root = `/_api/accounts(${G(1)})`;
+  const key = 'contact_customer_accounts@odata.nextLink';
+  const nested = ';$expand=parentcustomerid($select=name)';
+  const route = (options, inner = nested, prefix = '') =>
+    root +
+    '?$select=name&$expand=' +
+    prefix +
+    'contact_customer_accounts($select=contactid,fullname;' +
+    options +
+    inner +
+    ')';
+  for (const prefix of ['', 'primarycontactid($select=fullname),']) {
+    const result = await json(route('$top=1', nested, prefix));
+    assert.equal(result.status, 200);
+    const link = new URL(result.body[key]);
+    assert.equal(link.origin, result.url);
+    assert.equal(link.pathname, root + '/contact_customer_accounts');
+    assert.deepEqual([...link.searchParams.keys()], ['$select', '$top', '$expand', '$skiptoken']);
+    assert.equal(link.searchParams.get('$select'), 'contactid,fullname');
+    assert.equal(link.searchParams.get('$top'), '1');
+    assert.equal(link.searchParams.get('$expand'), 'parentcustomerid($select=name)');
+    assert.ok(link.searchParams.get('$skiptoken'));
+    const denied = await json(link.pathname + link.search);
+    assert.equal(denied.status, 403);
+    const message = 'Attribute contact_customer_accounts in table account is not enabled for Web Api.';
+    assert.deepEqual(denied.body.error, {
+      code: '90040101',
+      message,
+      innererror: { code: '90040101', message, type: 'AttributePermissionIsMissing' },
+    });
+  }
+  const sorted = await json(route('$orderby=fullname desc;$top=1'));
+  assert.equal(new URL(sorted.body[key]).searchParams.get('$orderby'), 'fullname desc');
+  for (const url of [
+    route('$top=1', ''),
+    route('$top=1', '', 'primarycontactid($select=fullname' + nested + '),'),
+    route('$top=2'),
+    route('$top=3'),
+    route("$filter=fullname eq 'Ada Lovelace';$top=1"),
+  ]) {
+    const response = await json(url);
+    assert.equal(response.status, 200);
+    assert.equal(Object.hasOwn(response.body, key), false);
+  }
+  for (const inner of ['', nested]) {
+    const invalid = await json(route('$top=0', inner));
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.error.cdscode, '0x80060888');
+    assert.equal(invalid.body.error.innererror.message, 'Invalid value for $top query option.');
+  }
+});
+
+// @test-kind security: scoped child continuations may not leak unreadable records or be reused against another parent.
+test('nested child cursors enforce page, query and read boundaries', async (t) => {
+  const observed = {
+    webApiReadResponse: 'jsonnet-indented',
+    webApiMemberReads: 'served',
+    evidence: 'Signed child continuation fixture',
+  };
+  const three = fixture();
+  three.tables.contact[2].parentcustomerid = three.tables.contact[0].parentcustomerid;
+  const { json } = await start(t, { observed, state: three });
+  const url = `/_api/accounts(${G(1)})?$select=name&$expand=contact_customer_accounts($select=contactid,fullname;$top=1;$expand=parentcustomerid($select=name))`;
+  const key = 'contact_customer_accounts@odata.nextLink';
+  const first = await json(url);
+  const link = new URL(first.body[key]),
+    path = link.pathname + link.search;
+  const next = await json(path);
+  assert.equal(next.status, 200);
+  assert.equal(next.body.value.length, 1);
+  assert.deepEqual([first.body.contact_customer_accounts[0].contactid, next.body.value[0].contactid], [G(11), G(12)]);
+  const lastLink = new URL(next.body['@odata.nextLink']);
+  const last = await json(lastLink.pathname + lastLink.search);
+  assert.equal(last.status, 200);
+  assert.deepEqual(
+    last.body.value.map((v) => v.contactid),
+    [G(13)],
+  );
+  assert.equal(last.body['@odata.nextLink'], undefined);
+  const preferred = { headers: { Prefer: 'odata.maxpagesize=1' } };
+  const initial = await json(url, preferred);
+  const child = new URL(initial.body[key]);
+  const continuation = child.pathname + child.search;
+  for (const options of [preferred, {}]) {
+    const page = await json(continuation, options);
+    assert.equal(page.status, 200);
+    assert.deepEqual(
+      page.body.value.map((v) => v.contactid),
+      [G(12)],
+    );
+    const final = new URL(page.body['@odata.nextLink']);
+    const end = await json(final.pathname + final.search, preferred);
+    assert.equal(end.status, 200);
+    assert.deepEqual(
+      end.body.value.map((v) => v.contactid),
+      [G(13)],
+    );
+    assert.equal(end.body['@odata.nextLink'], undefined);
+  }
+  assert.equal((await json(continuation, { headers: { Prefer: 'odata.maxpagesize=2' } })).status, 400);
+  for (const invalid of [
+    path.replace(G(1), G(2)),
+    path.replace('$top=1', '$top=2'),
+    path + 'x',
+    path + '.',
+    path + '..',
+  ])
+    assert.equal((await json(invalid)).status, 400);
+  const updated = await json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { name: 'Changed' } });
+  assert.equal(updated.status, 204);
+  assert.equal((await json(path)).status, 400);
+  const state = fixture();
+  state.settings = { permissionMode: 'enforce' };
+  state.simulator.identity = { id: G(11), roles: ['Reader'] };
+  state.permissions = [
+    { id: 'accounts', entity: 'account', scope: 'global', roles: ['Reader'], operations: ['read'] },
+    { id: 'own', entity: 'contact', scope: 'self', roles: ['Reader'], operations: ['read'] },
+  ];
+  const scoped = await start(t, { observed, state });
+  const visible = await scoped.json(url);
+  assert.equal(visible.status, 200);
+  assert.deepEqual(
+    visible.body.contact_customer_accounts.map((v) => v.contactid),
+    [G(11)],
+  );
+  assert.equal(Object.hasOwn(visible.body, key), false);
+  assert.equal(Object.hasOwn((await shared.json(url)).body, key), false);
+});
+
 // @test-kind observation: Linked Power Pages 2026-12-15, parallel-list and list-children with inverse lookups, keyed controls and plain list expansions.
 test('observed list expansions back to the parent suppress synthetic link metadata', async (t) => {
   const observed = { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested collection fixture' };

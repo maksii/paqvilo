@@ -115,6 +115,8 @@ function fixtureState() {
 
 async function setup(options = {}) {
   const store = new DataStore({ state: fixtureState() });
+  const { configure, ...handlerOptions } = options;
+  configure?.(store.state);
   await ensureSecurityModel(store, SETTINGS);
   const principals = createPrincipals(store, SETTINGS);
   const changes = createChangeLog(store);
@@ -124,11 +126,15 @@ async function setup(options = {}) {
     principals,
     metadataFields: () => undefined,
     changes,
-    ...options,
+    ...handlerOptions,
   });
   const admin = principals.byObjectId(ADMIN_OID);
   const basic = principals.byObjectId(BASIC_OID);
-  const send = async (method, path, { user = admin, caller = user, body, headers = {}, bodyBuffer } = {}) => {
+  const send = async (
+    method,
+    path,
+    { user = admin, caller = user, body, headers = {}, bodyBuffer, dataverseHttpReader } = {},
+  ) => {
     const url = new URL(path, ORIGIN);
     const lowered = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
     return handlers.handle({
@@ -141,6 +147,7 @@ async function setup(options = {}) {
       headers: lowered,
       body,
       bodyBuffer,
+      dataverseHttpReader,
       user,
       caller,
       identity: { admin: true, id: user.systemuserid, systemUserId: user.systemuserid },
@@ -608,6 +615,74 @@ test('navigation and expansion use the referenced table when a lookup ID collide
   assert.equal(expanded.body.tagid.name, 'Tag');
 });
 
+function configureWidgetPeers({ mappings, tables }) {
+  const relation = { entity: 'widget', from: 'widgetid', to: 'widgetid', many: true };
+  mappings.widget.relationships.peers = {
+    ...relation,
+    intersect: { entity: 'widget_peer', from: 'leftid', to: 'rightid' },
+  };
+  mappings.widget.relationships.incoming = {
+    ...relation,
+    intersect: { entity: 'widget_peer', from: 'rightid', to: 'leftid' },
+  };
+  mappings.widget_peer = {
+    logicalName: 'widget_peer',
+    entitySet: 'widget_peers',
+    idColumn: 'widget_peerid',
+    fields: { leftid: lookup, rightid: lookup },
+  };
+  tables.widget_peer = [];
+}
+
+// @test-kind observation: Dataverse 2026-12-15 direct peer-order captures, both inverse directions, two sets of six owned peer rows.
+test('self-peer collections order by the related GUID before limiting results in both directions', async () => {
+  const t = await setup();
+  configureWidgetPeers(t.store.state);
+  t.store.state.mappings.widget_peer.fields.widget_peerid = { dataverseType: 'primarykey' };
+  const widgets = '/api/data/' + VERSION + '/widgets';
+  const ids = [
+    '20000000-0000-4000-8000-000000000004',
+    '40000000-0000-4000-8000-000000000001',
+    '10000000-0000-4000-8000-000000000003',
+    '30000000-0000-4000-8000-000000000002',
+  ];
+  const names = ['Alpha', 'Zulu', 'Beta', 'Delta'];
+  for (const [i, id] of ids.entries()) await create(t, 'widgets', { widgetid: id, name: names[i] });
+  const expected = [ids[1], ids[3], ids[2], ids[0]];
+  for (const [nav, from, to] of [
+    ['peers', 'leftid', 'rightid'],
+    ['incoming', 'rightid', 'leftid'],
+  ]) {
+    const parent = await create(t, 'widgets', { name: nav });
+    const base = widgets + '(' + parent + ')';
+    for (const i of [2, 0, 1, 3]) {
+      const link = await t.send('POST', base + '/' + nav + '/$ref', {
+        body: { '@odata.id': ORIGIN + widgets + '(' + ids[i] + ')' },
+      });
+      assert.equal(link.status, 204);
+    }
+    const read = async (opts = '', list = false) => {
+      const route = list ? widgets + '?$filter=widgetid eq ' + parent + '&' : base + '?';
+      const answer = await t.send('GET', route + '$select=name&$expand=' + nav + '($select=name' + opts + ')');
+      assert.equal(answer.status, 200);
+      return (list ? answer.body.value[0] : answer.body)[nav].map((x) => x.widgetid);
+    };
+    assert.deepEqual(await read(), expected);
+    assert.deepEqual(await read('', true), expected);
+    assert.deepEqual(await read(';$top=1'), expected.slice(0, 1));
+    assert.deepEqual(await read(';$top=1', true), expected.slice(0, 1));
+    assert.deepEqual(await read(';$top=3'), expected.slice(0, 3));
+    assert.deepEqual(await read(';$orderby=name'), [ids[0], ids[2], ids[3], ids[1]]);
+    assert.deepEqual(await read(';$orderby=widgetid desc'), expected.toReversed());
+    const xml = `<fetch><entity name="widget"><attribute name="widgetid"/><filter><condition attribute="widgetid" operator="eq" value="${parent}"/></filter><link-entity name="widget_peer" from="${from}" to="widgetid" intersect="true" alias="edge"><link-entity name="widget" from="widgetid" to="${to}" alias="peer"><attribute name="widgetid"/></link-entity></link-entity></entity></fetch>`;
+    const result = t.store.fetchXml(xml, { admin: true }, { dataverseWebApi: true });
+    assert.deepEqual(
+      result.entities.map((row) => row['peer.widgetid']),
+      expected,
+    );
+  }
+});
+
 // @test-kind security: An inferred inverse N:N navigation must use the existing row filters and append authorization.
 test('self N:N inverse reads and writes reverse only the intersect columns under caller permissions', async () => {
   const t = await setup();
@@ -662,6 +737,110 @@ test('self N:N inverse reads and writes reverse only the intersect columns under
   const source = t.store.resolveMapping('widget');
   assert.equal(t.store.relationshipsFor(source, {}).peers_referenced, undefined);
   assert.equal(source.relationships.peers.partner, 'peers');
+});
+
+// @test-kind contract: generated inverse routes cannot take over column reads or use invalid expansion identifiers.
+test('a generated self inverse respects columns and the expand grammar', async () => {
+  const t = await setup();
+  const mapping = t.store.state.mappings.widget;
+  mapping.fields.parentid = lookup;
+  const peer = {
+    schemaName: 'name',
+    entity: 'widget',
+    from: 'widgetid',
+    to: 'widgetid',
+    many: true,
+    intersect: { entity: 'widget_peer', from: 'firstid', to: 'secondid' },
+  };
+  mapping.relationships.peers = peer;
+  const id = await create(t, 'widgets', { name: 'Marker' });
+  const path = `/api/data/${VERSION}/widgets(${id})`;
+  assert.equal((await t.send('GET', path + '/name')).body.value, 'Marker');
+  for (const key of [
+    'name',
+    'widgetid',
+    '_parentid_value',
+    'matches.list',
+    'two-ways',
+    '2nodes',
+    'createdon',
+    '_createdby_value',
+    'versionnumber',
+  ]) {
+    peer.partner = key;
+    assert.equal(t.store.relationshipsFor(mapping, { dataverseWebApi: true })[key], undefined);
+  }
+  for (const key of ['name', 'widgetid', '_parentid_value', '_createdby_value']) {
+    peer.partner = key;
+    const err = await failure(t.send('POST', path + '/' + key + '/$ref', { body: { '@odata.id': ORIGIN + path } }));
+    assert.equal(err.status, 404);
+  }
+  for (const key of ['createdon', 'versionnumber']) {
+    peer.partner = key;
+    const err = await failure(t.send('POST', path + '/' + key + '/$ref', { body: { '@odata.id': ORIGIN + path } }));
+    assert.equal(err.status, 400);
+  }
+  assert.equal((await t.send('GET', path + '/widgetid')).body.value, id);
+});
+
+// @test-kind contract: The Web API must resolve both ends it advertises for a one-sided self N:N mapping.
+test('a named or default inverse uses the reversed intersection for reads and writes without changing mappings', async () => {
+  for (const [schemaName, partner] of [
+    ['peers', 'incoming'],
+    ['incoming', undefined],
+  ]) {
+    const t = await setup();
+    const { mappings, tables } = t.store.state;
+    mappings.widget.relationships.peers = {
+      entity: 'widget',
+      from: 'widgetid',
+      to: 'widgetid',
+      many: true,
+      schemaName,
+      ...(partner ? { partner } : {}),
+      intersect: { entity: 'widget_peer', from: 'sourceid', to: 'targetid' },
+    };
+    mappings.widget_peer = {
+      logicalName: 'widget_peer',
+      entitySet: 'widget_peers',
+      idColumn: 'widget_peerid',
+      fields: { sourceid: lookup, targetid: lookup },
+    };
+    tables.widget_peer = [];
+    const original = structuredClone(mappings.widget.relationships);
+    const first = await create(t, 'widgets', { name: 'First' });
+    const second = await create(t, 'widgets', { name: 'Second' });
+    const paths = (id) => `/api/data/${VERSION}/widgets(${id})`;
+    const inverse = paths(second) + '/incoming';
+    const body = { '@odata.id': ORIGIN + paths(first) };
+    assert.equal((await t.send('POST', inverse + '/$ref', { body })).status, 204);
+    assert.deepEqual(
+      t.store.tableRows('widget_peer').map((r) => [lowerId(r.sourceid), lowerId(r.targetid)]),
+      [[first, second]],
+    );
+    const read = async (url) => (await t.send('GET', url)).body;
+    assert.deepEqual(
+      (await read(paths(first) + '/peers')).value.map((r) => r.widgetid),
+      [second],
+    );
+    assert.deepEqual(
+      (await read(inverse)).value.map((r) => r.widgetid),
+      [first],
+    );
+    const expanded = await read(paths(second) + '?$select=name&$expand=incoming($select=name)');
+    assert.deepEqual(
+      expanded.incoming.map((r) => r.widgetid),
+      [first],
+    );
+    assert.equal((await t.send('DELETE', `${inverse}(${first})/$ref`)).status, 204);
+    assert.deepEqual(t.store.tableRows('widget_peer'), []);
+    assert.deepEqual(t.store.state.mappings.widget.relationships, original);
+    const relations = t.store.state.mappings.widget.relationships;
+    relations.also = { ...relations.peers, schemaName: 'also', partner: 'incoming' };
+    const refused = await failure(t.send('POST', inverse + '/$ref', { body }));
+    assert.equal(refused.status, 400);
+    assert.deepEqual(t.store.tableRows('widget_peer'), []);
+  }
 });
 
 test('collection navigation and $ref cover N:N associate, list and disassociate', async () => {
@@ -2259,6 +2438,147 @@ test('the raw request body reaches the stream and write hooks as c.bodyBuffer', 
   ]);
 });
 
+// @test-kind observation: Dataverse 2026-12-15 direct aggregate probes reversed root and linked columns, aliases, keys and explicit order across two fixtures.
+test('direct Dataverse aggregate aliases precede groups and scalar groups respect explicit orders', async () => {
+  const t = await setup();
+  const ids = ['10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000002'];
+  for (const [i, id] of ids.entries())
+    await create(t, 'widgets', { widgetid: id, name: i === 0 ? 'Zulu' : 'Alpha', code: i === 0 ? 'First' : 'Second' });
+  const name = '<attribute name="name" alias="a" groupby="true"/>';
+  const code = '<attribute name="code" alias="b" groupby="true"/>';
+  const counted = '<attribute name="widgetid" alias="z" aggregate="countcolumn"/>';
+  const min = '<attribute name="name" alias="m" aggregate="min"/>';
+  const read = (columns, options = { dataverseWebApi: true }) =>
+    t.store.fetchXml(
+      '<fetch aggregate="true"><entity name="widget">' + columns + '</entity></fetch>',
+      { admin: true },
+      options,
+    ).entities;
+  const rows = read(name + counted + min);
+  assert.deepEqual(
+    rows.map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  assert.deepEqual(Object.keys(rows[0]), ['z', 'm', 'a']);
+  assert.deepEqual(Object.keys(read(min + name + counted)[0]), ['m', 'z', 'a']);
+  assert.deepEqual(
+    read(code + counted + name).map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  assert.deepEqual(
+    read(name + counted + code).map((x) => x.a),
+    ['Zulu', 'Alpha'],
+  );
+  assert.deepEqual(
+    read(name + counted + '<order alias="a" descending="true"/>').map((x) => x.a),
+    ['Zulu', 'Alpha'],
+  );
+  const key = '<attribute name="widgetid" alias="id" groupby="true"/>';
+  assert.deepEqual(
+    read(key + name + counted).map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  assert.deepEqual(
+    read(name + key).map((x) => x.a),
+    ['Alpha', 'Zulu'],
+  );
+  const link =
+    '<link-entity name="gadget" from="widgetid" to="widgetid" link-type="outer"><attribute name="gadgetid" alias="children" aggregate="countcolumn"/></link-entity>';
+  assert.deepEqual(Object.keys(read(name + link)[0]), ['children', 'a']);
+  const portal = read(name + counted + min, { portalRequest: true });
+  assert.deepEqual(Object.keys(portal[0]), ['a', 'z', 'm']);
+  assert.deepEqual(
+    portal.map((x) => x.a),
+    ['Zulu', 'Alpha'],
+  );
+});
+
+// @test-kind observation: Dataverse 2026-12-15 four missing aliases on direct grouped and aggregate attributes including an unaliased linked attribute.
+test('direct Dataverse aggregate attributes require aliases and identify the offending XML node', async () => {
+  const t = await setup();
+  const read = (columns, options) =>
+    t.store.fetchXml(
+      '<fetch aggregate="true"><entity name="widget">' + columns + '</entity></fetch>',
+      { admin: true },
+      options,
+    );
+  const group = '<attribute name="name" groupby="true"/>';
+  const count = '<attribute name="widgetid" aggregate="countcolumn"/>';
+  const linked = '<link-entity name="gadget" from="widgetid" to="widgetid">' + count + '</link-entity>';
+  for (const [columns, node] of [
+    [group, group],
+    [count, count],
+    [group + count, group],
+    [linked, count],
+  ]) {
+    assert.throws(
+      () => read(columns, { dataverseWebApi: true }),
+      (error) => {
+        const response = dataverseError(error);
+        assert.equal(response.status, 400);
+        assert.equal(response.body.error.code, '0x8004110b');
+        assert.equal(
+          response.body.error.message,
+          'An alias must be specified for every attribute in an aggregate query. NodeXml: ' + node.replace('/>', ' />'),
+        );
+        return true;
+      },
+    );
+  }
+  assert.throws(
+    () => read(group, { portalRequest: true }),
+    /An alias is required for the aggregate query attribute name/,
+  );
+});
+
+// @test-kind observation: Dataverse 2026-12-15 direct FetchXML annotations with authored and generated link aliases, term filters and linked-only projections.
+test('direct FetchXML linked columns retain only the root key and requested link annotations', async () => {
+  const t = await setup();
+  const id = await create(t, 'widgets', { name: 'Unselected', code: 'hidden' });
+  const xml = (attrs, alias = '', root = '', aggregate = false) =>
+    '<fetch' +
+    (aggregate ? ' aggregate="true"' : '') +
+    '><entity name="widget">' +
+    root +
+    '<link-entity name="gadget" from="widgetid" to="widgetid" link-type="outer"' +
+    (alias ? ' alias="' + alias + '"' : '') +
+    '>' +
+    attrs +
+    '</link-entity></entity></fetch>';
+  const get = (source, terms = '*') =>
+    t.send('GET', '/api/data/' + VERSION + '/widgets?fetchXml=' + encodeURIComponent(source), {
+      headers: annotate(terms),
+      dataverseHttpReader: {},
+    });
+  const rank = '<attribute name="name" alias="child"/>';
+  const counted = '<attribute name="gadgetid" aggregate="countcolumn" alias="n"/>';
+  const group = '<attribute name="name" groupby="true" alias="g"/>';
+  const term = 'OData.Community.Display.V1.CurrentEntityField';
+  for (const alias of ['Details', '']) {
+    const name = alias || 'gadget1';
+    const key = '@' + name + '.' + term;
+    const source = xml(rank, alias);
+    const plain = await get(source);
+    assert.equal(plain.body[key], 'widgetid');
+    assert.equal(plain.body.value[0].widgetid, id);
+    assert.ok(!Object.hasOwn(plain.body.value[0], 'name'));
+    assert.ok(!Object.hasOwn(plain.body.value[0], 'code'));
+    assert.equal((await get(source, name + '.*')).body[key], 'widgetid');
+    assert.ok(!Object.hasOwn((await get(source, term)).body, key));
+    assert.ok(!Object.hasOwn((await get(source, '*,-' + name + '.' + term)).body, key));
+    assert.equal((await get(xml(rank, alias, '<all-attributes/>'))).body.value[0].name, 'Unselected');
+    const agg = await get(xml(group + counted, alias, '', true));
+    assert.equal(agg.body[key], 'widgetid');
+    assert.equal(agg.body.value[0].n, 0);
+    const rejected = dataverseError(await failure(get(xml(group, alias, '', true))));
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.body.error.code, '0x80060888');
+    assert.match(rejected.body.error.message, /'select' and 'expand' cannot be both null or empty/);
+    const portal = t.store.fetchXml(source, { admin: true }, { portalRequest: true });
+    assert.equal(portal.entities[0].name, 'Unselected');
+  }
+});
+
 test('FetchXML aggregates answer a formatted value for count and sum when annotations are requested', async () => {
   const t = await setup();
   await create(t, 'widgets', { name: 'a', price: 1.5 });
@@ -2346,6 +2666,41 @@ async function securedSetup() {
   t.store.state.mappings.gadget.fields.secret = secured;
   return t;
 }
+
+// @test-kind security: A grouping or aggregate over a secured field must be refused before checking the order expression, even for an empty table.
+test('HTTP $apply refuses secured operands before ordering their keys or aliases', async (t) => {
+  const runtime = await securedSetup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  for (const [set, key, order] of [
+    ['widgets', 'groupby((secret))', 'secret'],
+    ['widgets', 'groupby((secret),aggregate($count as records))', 'records'],
+    ['gadgets', 'groupby((widgetid/secret))', 'widgetid/secret'],
+    ['gadgets', 'aggregate(widgetid/secret with max as latest)', 'latest'],
+  ]) {
+    const params = new URLSearchParams({ $apply: key, $orderby: order });
+    const error = await failure(
+      runtime.send('GET', `/api/data/${VERSION}/${set}?${params}`, { user: runtime.basic, dataverseHttpReader: true }),
+    );
+    assert.equal(error.status, 403, key);
+    assert.equal(error.details.innerCode, '0x8004f508', key);
+  }
+});
+
+// @test-kind unproven: Local HTTP aggregate order precedence for unknown source columns.
+test('HTTP $apply validates aggregate sources before ordering their aliases', async (t) => {
+  const runtime = await setup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const aggregate = 'aggregate(missing with sum as total)';
+  for (const key of [aggregate, `groupby((name),${aggregate})`]) {
+    const params = new URLSearchParams({ $apply: key, $orderby: 'total desc' });
+    const error = await failure(
+      runtime.send('GET', `/api/data/${VERSION}/widgets?${params}`, { dataverseHttpReader: true }),
+    );
+    assert.equal(error.status, 400, key);
+    assert.equal(error.details.innerCode, '0x80060888', key);
+    assert.equal(error.message, "Could not find a property named 'missing' on type 'Microsoft.Dynamics.CRM.widget'.");
+  }
+});
 
 // Rows are created by the basic user, who owns them, so the basic user reads them; the secret values are set in state
 // (the basic user holds no field permission to write them).
@@ -3384,6 +3739,112 @@ test("a $orderby paging cookie carries the order column's first and last values 
     ['c'],
   );
 });
+async function peerExpansionFixture(options) {
+  const t = await setup(options);
+  configureWidgetPeers(t.store.state);
+  const root = await create(t, 'widgets', { name: 'Root' });
+  const peer = await create(t, 'widgets', { name: 'Peer' });
+  const previous = await create(t, 'widgets', { name: 'Previous' });
+  const widgets = '/api/data/' + VERSION + '/widgets';
+  const path = (id) => widgets + '(' + id + ')';
+  for (const [from, to] of [
+    [root, peer],
+    [previous, root],
+  ]) {
+    const link = await t.send('POST', path(from) + '/peers/$ref', { body: { '@odata.id': ORIGIN + path(to) } });
+    assert.equal(link.status, 204);
+  }
+  for (const name of ['First', 'Second'])
+    await create(t, 'gadgets', { name, 'widgetid@odata.bind': '/widgets(' + root + ')' });
+  const read = (expand, list = false) =>
+    t.send('GET', (list ? widgets : path(root)) + '?$select=name&$expand=' + expand);
+  return { root, read };
+}
+
+// @test-kind observation: Dataverse v9.2, 2026-12-15 direct controls limits.solo, parallel-basic, parallel-nested and mix.foreignKey.
+test('a sibling self-peer expansion changes the child lookup and paging on a keyed read', async () => {
+  const { root, read } = await peerExpansionFixture();
+  const children = 'widget_gadgets($select=name;$orderby=name;$top=1;$expand=widgetid($select=name))';
+  const direct = await read(children);
+  assert.equal(direct.body.widget_gadgets[0].widgetid.widgetid, root);
+  assert.ok(direct.body['widget_gadgets@odata.nextLink']);
+  for (const peer of [
+    'peers($select=name)',
+    'incoming($select=name)',
+    'peers($select=name;$expand=widget_gadgets($select=name))',
+  ]) {
+    const parallel = await read(children + ',' + peer);
+    assert.equal(parallel.status, 200);
+    assert.equal(parallel.body.widget_gadgets[0].widgetid, null);
+    assert.equal(Object.hasOwn(parallel.body, 'widget_gadgets@odata.nextLink'), false);
+  }
+  const explicit = await read(children.replace('name;', 'name,_widgetid_value;') + ',peers($select=name)');
+  assert.deepEqual(explicit.body.widget_gadgets[0].widgetid, {
+    widgetid: root,
+    name: null,
+    __DisplayName__: 'Root',
+    IsReferencedQueryCall: true,
+  });
+  assert.equal(Object.hasOwn(explicit.body, 'widget_gadgets@odata.nextLink'), false);
+  const unbounded = await read('peers($select=name),widget_gadgets($select=name;$expand=widgetid($select=name))');
+  assert.deepEqual(
+    unbounded.body.widget_gadgets.map((x) => x.widgetid),
+    [null, null],
+  );
+});
+
+// @test-kind observation: Dataverse v9.2, 2026-12-15 direct controls three.row.in, three.row.outIn, parallel.reverse and three.list.childOut.
+test('nested opposite self-peer roles distinguish an empty inverse collection from a duplicate key', async () => {
+  const { read } = await peerExpansionFixture();
+  const incoming = 'incoming($select=name;$expand=peers($select=name))';
+  const outgoing = 'peers($select=name;$expand=widget_gadgets($select=name))';
+  const child = 'widget_gadgets($select=name;$expand=widgetid($select=name))';
+  const single = await read(incoming);
+  assert.equal(single.status, 200);
+  assert.deepEqual(
+    single.body.incoming.map((x) => [x.name, x.peers]),
+    [['Previous', []]],
+  );
+  const sibling = await read(incoming + ',peers($select=name)');
+  assert.equal(sibling.status, 200);
+  assert.deepEqual(sibling.body.incoming[0].peers, []);
+  for (const branches of [
+    [incoming, outgoing],
+    [outgoing, incoming],
+    [child, outgoing, incoming],
+  ]) {
+    const error = await failure(read(branches.join(',')));
+    assert.equal(error.status, 500);
+    assert.equal(error.details.innerCode, '0x0');
+    assert.equal(error.message, 'An item with the same key has already been added.');
+  }
+  const list = await failure(read(child + ',' + outgoing, true));
+  assert.equal(list.status, 400);
+  assert.equal(list.details.innerCode, '0x80060888');
+  assert.match(list.message, /navigation property 'widgetid'/);
+});
+
+// @test-kind security: A parallel self-peer expansion cannot synthesize a label from a masked name or a hidden child lookup.
+test('the sibling self-peer lookup only uses fields that survive projection', async () => {
+  const hooks = createRecordHooks();
+  let hideLookup = false;
+  hooks.add('project', (_context, mapping, formatted) => {
+    if (hideLookup && mapping.logicalName === 'gadget') formatted._widgetid_value = null;
+    if (!hideLookup && mapping.logicalName === 'widget') formatted.name = null;
+  });
+  const { read } = await peerExpansionFixture({ hooks });
+  const expand = 'widget_gadgets($select=name,_widgetid_value;$expand=widgetid($select=name)),peers($select=name)';
+  const masked = await read(expand);
+  assert.equal(masked.status, 200);
+  const lookup = masked.body.widget_gadgets[0].widgetid;
+  assert.equal(lookup.name, null);
+  assert.equal(Object.hasOwn(lookup, '__DisplayName__'), false);
+  hideLookup = true;
+  const hidden = await read(expand);
+  assert.equal(hidden.status, 200);
+  assert.equal(hidden.body.widget_gadgets[0].widgetid, null);
+});
+
 // @test-kind observation: Dataverse v9.2 self-referencing N:N reads on 2026-12-15, peer.nested-order and parallel.empty
 test('a keyed peer expansion leaves its nested child collection empty and accepts ordering and a limit', async () => {
   const t = await setup();
@@ -3428,4 +3889,32 @@ test('a keyed peer expansion leaves its nested child collection empty and accept
   const badOrder = await failure(t.send('GET', url + '?$expand=peers($expand=widget_gadgets($orderby=unknown))'));
   assert.equal(badOrder.details.innerCode, '0x80060888');
   assert.match(badOrder.message, /unknown/);
+});
+
+// @test-kind observation: Direct Web API collection reads on 2026-12-15 omitted @odata.etag from all twelve edge rows across two self relationships.
+test('an intersect collection has no row ETag and the related records keep theirs', async () => {
+  const t = await setup({
+    configure(state) {
+      configureWidgetPeers(state);
+      state.mappings.widget_peer.intersect = true;
+    },
+  });
+  const a = await create(t, 'widgets', { name: 'First' }),
+    b = await create(t, 'widgets', { name: 'Second' });
+  const prefix = '/api/data/' + VERSION + '/';
+  const created = await t.send('POST', prefix + 'widgets(' + a + ')/peers/$ref', {
+    body: { '@odata.id': ORIGIN + prefix + 'widgets(' + b + ')' },
+  });
+  assert.equal(created.status, 204);
+  const read = async (set) => {
+    const result = await t.send('GET', prefix + set, { dataverseHttpReader: true });
+    assert.equal(result.status, 200);
+    return result.body.value;
+  };
+  const rows = await read('widget_peers');
+  assert.equal(rows.length, 1);
+  assert.equal(Object.hasOwn(rows[0], '@odata.etag'), false);
+  const widgets = await read('widgets');
+  assert.equal(widgets.length, 2);
+  for (const widget of widgets) assert.match(widget['@odata.etag'], /^W\//);
 });

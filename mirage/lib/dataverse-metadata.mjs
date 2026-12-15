@@ -1,6 +1,7 @@
 import {
   METADATA_ENTITY_SETS,
   METADATA_ENTITY_TYPE_CSDL,
+  metadataEntityTypeCsdl,
   METADATA_ENTITY_SET_CSDL,
 } from './dataverse-metadata-contracts.mjs';
 // Dataverse metadata for the simulated Web API: EntityDefinitions, Attributes, Keys,
@@ -25,11 +26,17 @@ import {
 import { expiredVersionStamp } from './dataverse-changes.mjs';
 import { DataError } from './data-error.mjs';
 import {
+  inverseShadowsColumn,
   isCustomizableTable,
-  referencedNavigation,
+  mappedInverseName,
+  OWNER_COLUMNS,
+  SYSTEM_COLUMNS,
   relationshipsOf,
+  selfInverseName,
+  standardEntitySet,
   standardFields,
   standardGlobalOptionSets,
+  standardRelationshipsFor,
   standardTableDef,
 } from './dataverse-standard.mjs';
 import { editedChoices, withEditedOptions } from './column-options.mjs';
@@ -188,44 +195,7 @@ const READ_ONLY = new Set([
   'owningteam',
   'owningbusinessunit',
 ]);
-// Columns every standard table has (solution exports omit them); owner columns only for user-owned tables.
 // Principal tables (systemuser, team) derive from the mscrm.principal base type, whose key is ownerid.
-const SYSTEM_COLUMNS = {
-  createdon: { dataverseType: 'datetime', label: 'Created On', schemaName: 'CreatedOn' },
-  modifiedon: { dataverseType: 'datetime', label: 'Modified On', schemaName: 'ModifiedOn' },
-  createdby: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Created By', schemaName: 'CreatedBy' },
-  modifiedby: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Modified By', schemaName: 'ModifiedBy' },
-  statecode: {
-    dataverseType: 'state',
-    label: 'Status',
-    schemaName: 'StateCode',
-    options: [
-      { value: 0, label: 'Active' },
-      { value: 1, label: 'Inactive' },
-    ],
-  },
-  statuscode: {
-    dataverseType: 'status',
-    label: 'Status Reason',
-    schemaName: 'StatusCode',
-    statuses: [
-      { value: 1, label: 'Active', state: 0 },
-      { value: 2, label: 'Inactive', state: 1 },
-    ],
-  },
-  versionnumber: { dataverseType: 'bigint', label: 'Version Number', schemaName: 'VersionNumber' },
-};
-const OWNER_COLUMNS = {
-  ownerid: { dataverseType: 'owner', targets: ['systemuser', 'team'], label: 'Owner', schemaName: 'OwnerId' },
-  owninguser: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Owning User', schemaName: 'OwningUser' },
-  owningteam: { dataverseType: 'lookup', targets: ['team'], label: 'Owning Team', schemaName: 'OwningTeam' },
-  owningbusinessunit: {
-    dataverseType: 'lookup',
-    targets: ['businessunit'],
-    label: 'Owning Business Unit',
-    schemaName: 'OwningBusinessUnit',
-  },
-};
 const PRINCIPAL_TABLES = new Set(['systemuser', 'team']);
 const ORGANIZATION_LOOKUP = {
   dataverseType: 'lookup',
@@ -943,30 +913,82 @@ function addLookupTargetNavigations(navs, logical, lookup, known, oneToMany, sin
       target,
       type: `mscrm.${target}`,
       lookup: lookup.LogicalName,
+      referencedAttribute: rel?.referencedAttribute,
       partner: rel?.referencedNav ?? rel?.schemaName ?? null,
     });
   }
 }
 
+function declaresNavigation(rel, logical, name) {
+  const left = rel.nav1 ?? rel.schemaName;
+  if (rel.entity1 === logical && left === name) return true;
+  if (rel.entity2 !== logical) return false;
+  return rel.entity1 === logical
+    ? selfInverseName(left, rel.nav2, rel.schemaName) === name
+    : (rel.nav2 ?? rel.schemaName) === name;
+}
+
 // Explicit navigations take precedence over the generated inverse, just as in webApiRelationships.
 function secondNavigation(r, left, navs, manyToMany, tables) {
-  if (r.entity1 !== r.entity2 || r.nav2 !== left) return r.nav2 ?? r.schemaName;
-  const name = referencedNavigation(left);
+  if (r.entity1 !== r.entity2) return r.nav2 ?? r.schemaName;
   const logical = r.entity1;
-  const mapped = tables.get(logical).src.m?.relationships;
-  if (mapped?.[left] && !mapped[left].schemaName) return null;
-  if (Object.hasOwn(mapped ?? {}, name) || navs.get(logical).some((nav) => nav.name === name)) return null;
-  const declared = manyToMany.some(
-    (rel) =>
-      (rel.entity1 === logical && (rel.nav1 ?? rel.schemaName) === name) ||
-      (rel.entity2 === logical && (rel.nav2 ?? rel.schemaName) === name),
-  );
+  const { src } = tables.get(logical);
+  const mapped = src.m?.relationships;
+  const name = mapped?.[left]
+    ? mappedInverseName(logical, left, mapped[left], mapped)
+    : selfInverseName(left, r.nav2, r.schemaName);
+  if (!name) return null;
+  if (Object.hasOwn(mapped ?? {}, name)) {
+    const existing = mapped[name];
+    return existing.intersect?.entity === r.intersectEntity &&
+      existing.entity === logical &&
+      (existing.schemaName ?? existing.intersect?.entity) === r.schemaName
+      ? name
+      : null;
+  }
+  if (inverseShadowsColumn(src, name) || navs.get(logical).some((nav) => nav.name === name)) return null;
+  const declared = manyToMany.some((rel) => rel !== r && declaresNavigation(rel, logical, name));
   return declared ? null : name;
 }
 
+// Some standard relationships use a scalar GUID, including an inherited activity column.
+// The catalog supplies the navigation actually routed by standardNavigation.
+function addScalarNavigation(navs, tables, rel) {
+  const source = tables.get(rel.referencingEntity);
+  if (!source.src.def || !source.src.m || !tables.get(rel.referencedEntity).src.m || !rel.referencingNav) return;
+  const explicit = source.src.m.relationships ?? {};
+  const mapping = Object.hasOwn(explicit, rel.referencingNav)
+    ? explicit[rel.referencingNav]
+    : standardRelationshipsFor(rel.referencingEntity)[rel.referencingNav];
+  if (
+    mapping?.many !== false ||
+    mapping.entity !== rel.referencedEntity ||
+    mapping.from !== rel.referencingAttribute ||
+    mapping.to !== rel.referencedAttribute
+  )
+    return;
+  const column = source.attributes.find((a) => a.LogicalName === mapping.from);
+  if (
+    !column ||
+    (column.IsValidODataAttribute === false && !column.IsPrimaryId) ||
+    stemOf(column) !== 'UniqueIdentifier'
+  )
+    return;
+  navs.get(rel.referencingEntity).push({
+    name: rel.referencingNav,
+    target: mapping.entity,
+    type: `mscrm.${mapping.entity}`,
+    scalar: mapping.from,
+    referencedAttribute: mapping.to,
+    partner: rel.referencedNav ?? rel.schemaName,
+  });
+}
+
 function addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, singleNav, tables) {
+  const intersections = new Set(manyToMany.map((rel) => rel.intersectEntity));
   for (const r of oneToMany) {
     const lookup = lookupOf(r.referencingEntity, r.referencingAttribute);
+    if (!lookup && !intersections.has(r.referencingEntity)) addScalarNavigation(navs, tables, r);
     navs.get(r.referencedEntity).push({
       name: r.referencedNav ?? r.schemaName,
       target: r.referencingEntity,
@@ -1024,9 +1046,32 @@ function sourcePropertyComparator(src) {
   };
 }
 
+function applyStandardWriteFlags(src, name, meta) {
+  // Attribute metadata for these standard write-only properties is more restrictive than the table catalog.
+  if (src.def?.attributes?.[name] && meta.IsValidForRead === false) {
+    if (name === 'subscriptionid' || (src.logical === 'solution' && name === 'thumbprint'))
+      meta.IsValidForUpdate = false;
+    if (src.logical === 'organization' && (name === 'telemetryinstrumentationkey' || name === 'tokenkey'))
+      meta.IsValidForCreate = false;
+  }
+}
+
+// Exported access flags can describe a retired attribute. Explicit OData facts take precedence.
+function applyAttributeVisibility(src, name, facts, meta) {
+  if (src.def?.primaryIdAttribute === name && src.idColumn === name) {
+    // Standard exports mark even immutable keys as updatable. The app module key is an exception.
+    if (src.logical !== 'appmodule') meta.IsValidForUpdate = false;
+    if (src.def.isActivity && src.logical !== 'activitypointer') meta.IsValidODataAttribute = false;
+  }
+  applyStandardWriteFlags(src, name, meta);
+  if (meta.IsValidForCreate === false && meta.IsValidForRead === false && meta.IsValidForUpdate === false)
+    meta.IsValidODataAttribute = false;
+  if (typeof facts.isValidODataAttribute === 'boolean') meta.IsValidODataAttribute = facts.isValidODataAttribute;
+}
+
 function buildCsdlProperties(attributes, src, edm, annotations, webApi) {
   return attributes
-    .filter((attribute) => attribute.IsValidODataAttribute !== false)
+    .filter((attribute) => attribute.IsValidODataAttribute !== false || attribute.LogicalName === src.idColumn)
     .map((attribute) => {
       const lookup = stemOf(attribute) === 'Lookup';
       const isId = attribute.LogicalName === src.idColumn;
@@ -1056,7 +1101,27 @@ function buildCsdlProperties(attributes, src, edm, annotations, webApi) {
     );
 }
 
-function buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, webApi) {
+function csdlConstraint(navigation, tables, attributes) {
+  if (navigation.scalar && !attributes.some((field) => field.LogicalName === navigation.scalar)) return [];
+  if (!navigation.lookup && !navigation.scalar) return [];
+  const target = tables.get(navigation.target);
+  const reference = navigation.referencedAttribute;
+  const declared =
+    reference &&
+    reference !== target?.src.idColumn &&
+    target?.attributes.some(
+      (field) =>
+        field.LogicalName === reference &&
+        field.IsValidODataAttribute !== false &&
+        stemOf(field) === 'UniqueIdentifier',
+    );
+  return xmlElement('ReferentialConstraint', {
+    Property: navigation.scalar ?? `_${navigation.lookup}_value`,
+    ReferencedProperty: declared ? reference : (target?.src.idColumn ?? 'ownerid'),
+  });
+}
+
+function buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, { webApi, attributes }) {
   const inheritedNavs = derived ? navs.get('activitypointer') : [];
   return navs
     .get(logical)
@@ -1084,12 +1149,7 @@ function buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, 
               : null,
           Partner: partnerOf(logical, navigation),
         },
-        navigation.lookup
-          ? xmlElement('ReferentialConstraint', {
-              Property: `_${navigation.lookup}_value`,
-              ReferencedProperty: navigation.target ? tables.get(navigation.target).src.idColumn : 'ownerid',
-            })
-          : [],
+        csdlConstraint(navigation, tables, attributes),
       ),
     );
 }
@@ -1170,6 +1230,19 @@ export function createMetadataService({
     return fields;
   }
 
+  // An exact entity set route takes priority over an extra spelling of a standard collection.
+  function routedEntitySet(m, solution) {
+    const set = standardEntitySet(m);
+    if (set === m?.entitySet) return set;
+    const claimed =
+      Object.values(mappingRoot()).some((table) => table?.entitySet === set) ||
+      Object.values(virtualRoot().tables ?? {}).some((table) => table.mapping?.entitySet === set) ||
+      Object.values(schemaRoot()?.tables ?? {}).some(
+        (table) => table !== solution && (table?.entitySetName ?? table?.entitySet) === set,
+      );
+    return claimed ? m.entitySet : set;
+  }
+
   // One table as the service sees it: Solution schema table first, then store mapping, then virtual table.
   function source(name) {
     const logical = String(name ?? '').toLowerCase();
@@ -1201,7 +1274,8 @@ export function createMetadataService({
       managedLayer: m?.dataverseMetadata?.managedLayer === true,
       // A Solution export that omits ownership takes the standard table's.
       ownershipType: !s?.ownership && def ? def.ownershipType : ownershipTypeName(logical, s, m),
-      entitySet: s?.entitySetName ?? m?.entitySet ?? s?.entitySet ?? std?.entitySet ?? pluralizeEntitySetName(logical),
+      entitySet:
+        s?.entitySetName ?? routedEntitySet(m, s) ?? s?.entitySet ?? std?.entitySet ?? pluralizeEntitySetName(logical),
       idColumn: s?.primaryIdAttribute ?? m?.idColumn ?? std?.primaryIdAttribute ?? `${logical}id`,
       primaryName:
         s?.primaryNameAttribute ?? def?.primaryNameAttribute ?? m?.nameColumn ?? std?.primaryNameAttribute ?? null,
@@ -1473,6 +1547,7 @@ export function createMetadataService({
       ...meta.IsAuditEnabled,
       Value: boolOf(mappedAudit ?? dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
     };
+    applyAttributeVisibility(src, name, facts, meta);
     bindOptionSet(meta, src, name, type, def);
     const shaped = Object.assign(withOverrides(meta, dm), {
       '@odata.type': `#Microsoft.Dynamics.CRM.${stem}AttributeMetadata`,
@@ -1929,7 +2004,7 @@ export function createMetadataService({
     const derived = Boolean(activityColumns) && entity.IsActivity && logical !== 'activitypointer';
     const attributes = derived ? all.filter((attribute) => !activityColumns.has(attribute.LogicalName)) : all;
     const properties = buildCsdlProperties(attributes, src, edm, annotations, webApi);
-    const navigation = buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, webApi);
+    const navigation = buildCsdlNavigation(logical, derived, navs, byName, partnerOf, tables, { webApi, attributes });
     const label = labelText(entity.DisplayName);
     // Native $metadata: a principal (systemuser, team) derives from the abstract mscrm.principal and declares the ownerid key
     // again, as activity tables declare their activityid key; its own id column stays an ordinary property.
@@ -2103,7 +2178,7 @@ export function createMetadataService({
     const platformFragments = platformCsdl(
       [
         CSDL_TYPES,
-        METADATA_ENTITY_TYPE_CSDL,
+        metadataEntityTypeCsdl(webApi),
         known.has('systemuser') ? CSDL_USER_FUNCTIONS : '',
         known.has('role') ? CSDL_ROLE_ACTIONS : '',
         CSDL_OPERATIONS,

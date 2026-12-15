@@ -6,7 +6,7 @@ const digest = (value) => createHash('sha256').update(JSON.stringify(value)).dig
 function readPagingCursor(encoded, sign, query, context, preference, pageSize) {
   if (encoded.length > 2048) throw failure('Invalid paging token.');
   const [data, signature, extra] = encoded.split('.');
-  if (!data || !signature || extra) throw failure('Invalid paging token.');
+  if (!data || !signature || extra !== undefined) throw failure('Invalid paging token.');
   const expected = Buffer.from(sign(data)),
     actual = Buffer.from(signature);
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw failure('Invalid paging token.');
@@ -54,23 +54,33 @@ export function prepareODataPage({ url, prefer = '', identity, revision, secret,
   params.delete('$skiptoken');
   const query = digest({ path: url.pathname, params: [...params.entries()].sort((a, b) => a[0].localeCompare(b[0])) });
   const context = digest({ identity, revision: String(revision) });
-  let offset = 0,
+  // Only a signed child continuation treats $top as a per-page bound instead of a limit on the whole set.
+  let relatedTop = false,
+    offset = 0,
     size = pageSize;
   const sign = (data) => createHmac('sha256', secret).update(data).digest('base64url');
   if (encoded) {
     const cursor = readPagingCursor(encoded, sign, query, context, preference, pageSize);
     offset = cursor.offset;
+    relatedTop = cursor.relatedTop === true;
     size = cursor.pageSize;
   }
   return {
     params,
     offset,
+    relatedTop,
     pageSize: size,
     preferenceApplied: preference ? `odata.maxpagesize=${size}` : null,
-    nextLink(nextOffset) {
-      const data = Buffer.from(JSON.stringify({ query, context, offset: nextOffset, pageSize: size })).toString(
-        'base64url',
-      );
+    nextLink(nextOffset, childPage = false) {
+      const data = Buffer.from(
+        JSON.stringify({
+          query,
+          context,
+          offset: nextOffset,
+          pageSize: size,
+          ...(childPage || relatedTop ? { relatedTop: true } : {}),
+        }),
+      ).toString('base64url');
       // Dataverse next links keep OData punctuation literal ($select=...&$skiptoken=...).
       const encode = (value) =>
         encodeURIComponent(value).replace(/%(24|28|29|27|2C|3A|2F|40)/gi, (_all, hex) =>

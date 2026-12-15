@@ -90,11 +90,45 @@ export function standardTableDef(logical) {
   return standardSchema().tables[String(logical ?? '').toLowerCase()] ?? null;
 }
 
+// The catalog can preserve schema casing where the service names a lowercase logical collection.
+// Honor that spelling only for seeded sets whose names otherwise agree exactly.
+const usesLogicalCollection = (table) => table.entitySet.toLowerCase() === table.logicalCollectionName;
+export function standardEntitySet(mapping) {
+  if (!mapping?.standardTable) return mapping?.entitySet;
+  const table = standardTableDef(mapping.logicalName);
+  return table && mapping.entitySet === table.entitySet && usesLogicalCollection(table)
+    ? table.logicalCollectionName
+    : mapping.entitySet;
+}
+
+// Exact configured names always take priority over a standard collection's additional route.
+let collectionAliases;
+export function standardCollectionOwner(mappings, set) {
+  collectionAliases ??= new Map(
+    Object.values(standardSchema().tables)
+      .filter((table) => table.entitySet !== table.logicalCollectionName && usesLogicalCollection(table))
+      .map((table) => [table.logicalCollectionName, table.logicalName]),
+  );
+  const name = collectionAliases.get(set);
+  return name && mappings[name]?.standardTable && standardEntitySet(mappings[name]) === set ? name : undefined;
+}
+
 /** Field definitions of a standard table, as tableFields builds them for Solution tables. Cached per table; treat as read-only. */
 export function standardFields(logical) {
   fieldCache ??= new Map();
   const name = String(logical ?? '').toLowerCase();
-  if (!fieldCache.has(name)) fieldCache.set(name, Object.freeze(tableFields(standardSchema(), name)));
+  if (!fieldCache.has(name)) {
+    const fields = tableFields(standardSchema(), name);
+    // The platform's internal duplicate check isn't an OData property, even on input.
+    if (name === 'email' && fields.messageiddupcheck) {
+      const field = fields.messageiddupcheck;
+      fields.messageiddupcheck = {
+        ...field,
+        columnMetadata: { ...field.columnMetadata, isValidODataAttribute: false },
+      };
+    }
+    fieldCache.set(name, Object.freeze(fields));
+  }
   return fieldCache.get(name);
 }
 
@@ -347,26 +381,170 @@ export function customerAddressColumns(logical) {
 /** The navigation a standard table has under segment, when its other table exists in the store (read time; nothing is stored). */
 export function standardNavigation(store, logical, segment, relationships) {
   if (relationships && Object.hasOwn(relationships, segment)) return relationships[segment];
-  if (segment?.endsWith(REFERENCED_SUFFIX)) {
-    const projected = webApiRelationships(logical, relationshipsOf(store, logical, relationships));
-    return Object.hasOwn(projected, segment) ? projected[segment] : null;
-  }
-  const exists = (name) => Boolean(store.state.mappings?.[name]);
-  const navigations = standardRelationshipsFor(logical, exists);
+  const navigations = webApiRelationships(
+    logical,
+    relationshipsOf(store, logical, relationships),
+    store.state.mappings?.[logical],
+  );
   return Object.hasOwn(navigations, segment) ? navigations[segment] : null;
 }
 
 // Solution and standard relationship definitions may give both self-N:N roles the same navigation.
 // Dataverse exposes the second role through a distinct URI, retaining the original relationship schema.
 const REFERENCED_SUFFIX = '_referenced';
-export const referencedNavigation = (name) => name + REFERENCED_SUFFIX;
+const referencedNavigation = (name) => name + REFERENCED_SUFFIX;
 
-export function webApiRelationships(logical, relationships) {
+// A distinct partner wins. With no partner, CSDL falls back to the relationship schema name.
+export function selfInverseName(name, partner, schemaName) {
+  if (!schemaName) return null;
+  const inverse = partner === name ? referencedNavigation(name) : (partner ?? schemaName);
+  if (typeof inverse !== 'string' || !/^[A-Za-z_]\w*$/.test(inverse) || inverse === name) return null;
+  return Object.hasOwn(Object.prototype, inverse) || inverse === 'prototype' ? null : inverse;
+}
+
+// Match both columns before inferring a missing role. Its name can differ from the schema
+// and the other role's partner, regardless of which entry was inserted first.
+export function mappedInverseName(logical, name, rel, relationships) {
+  if (!rel?.intersect || rel.entity !== logical) return null;
+  const reverse = Object.entries(relationships).find(
+    ([key, other]) =>
+      key !== name &&
+      other?.intersect &&
+      other.entity === logical &&
+      other.schemaName === rel.schemaName &&
+      other.intersect.entity === rel.intersect.entity &&
+      other.intersect.from === rel.intersect.to &&
+      other.intersect.to === rel.intersect.from,
+  );
+  return reverse?.[0] ?? selfInverseName(name, rel.partner, rel.schemaName);
+}
+
+// System metadata omitted by Solution exports, shared by the column and navigation projections.
+export const SYSTEM_COLUMNS = {
+  createdon: { dataverseType: 'datetime', label: 'Created On', schemaName: 'CreatedOn' },
+  modifiedon: { dataverseType: 'datetime', label: 'Modified On', schemaName: 'ModifiedOn' },
+  createdby: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Created By', schemaName: 'CreatedBy' },
+  modifiedby: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Modified By', schemaName: 'ModifiedBy' },
+  statecode: {
+    dataverseType: 'state',
+    label: 'Status',
+    schemaName: 'StateCode',
+    options: [
+      { value: 0, label: 'Active' },
+      { value: 1, label: 'Inactive' },
+    ],
+  },
+  statuscode: {
+    dataverseType: 'status',
+    label: 'Status Reason',
+    schemaName: 'StatusCode',
+    statuses: [
+      { value: 1, label: 'Active', state: 0 },
+      { value: 2, label: 'Inactive', state: 1 },
+    ],
+  },
+  versionnumber: { dataverseType: 'bigint', label: 'Version Number', schemaName: 'VersionNumber' },
+};
+export const OWNER_COLUMNS = {
+  ownerid: { dataverseType: 'owner', targets: ['systemuser', 'team'], label: 'Owner', schemaName: 'OwnerId' },
+  owninguser: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Owning User', schemaName: 'OwningUser' },
+  owningteam: { dataverseType: 'lookup', targets: ['team'], label: 'Owning Team', schemaName: 'OwningTeam' },
+  owningbusinessunit: {
+    dataverseType: 'lookup',
+    targets: ['businessunit'],
+    label: 'Owning Business Unit',
+    schemaName: 'OwningBusinessUnit',
+  },
+};
+
+export function ownershipKind(value) {
+  if (value === undefined || value === null) return undefined;
+  if (value === 1 || /^user/i.test(String(value))) return 'user';
+  if (value === 8 || /^organi[sz]ation/i.test(String(value))) return 'org';
+  return undefined;
+}
+
+export const readOnlyColumn = (dataverseType, extra = {}) => ({
+  dataverseType,
+  validForCreate: false,
+  validForUpdate: false,
+  validForRead: true,
+  ...extra,
+});
+
+export const customColumns = () => ({
+  createdonbehalfby: readOnlyColumn('lookup', { targets: ['systemuser'], schemaName: 'CreatedOnBehalfBy' }),
+  modifiedonbehalfby: readOnlyColumn('lookup', { targets: ['systemuser'], schemaName: 'ModifiedOnBehalfBy' }),
+  importsequencenumber: {
+    dataverseType: 'int',
+    validForCreate: true,
+    validForUpdate: false,
+    schemaName: 'ImportSequenceNumber',
+  },
+  overriddencreatedon: {
+    dataverseType: 'datetime',
+    validForCreate: true,
+    validForUpdate: false,
+    schemaName: 'OverriddenCreatedOn',
+  },
+  timezoneruleversionnumber: {
+    dataverseType: 'int',
+    validForCreate: true,
+    validForUpdate: true,
+    schemaName: 'TimeZoneRuleVersionNumber',
+  },
+  utcconversiontimezonecode: {
+    dataverseType: 'int',
+    validForCreate: true,
+    validForUpdate: true,
+    schemaName: 'UTCConversionTimeZoneCode',
+  },
+});
+const CUSTOM_COLUMN_NAMES = new Set(Object.keys(customColumns()));
+
+function defaultColumn(mapping, key) {
+  const source = mapping.m ?? mapping;
+  if (source.metadataAttributes === 'declared') return false;
+  const logical = mapping.logical ?? mapping.logicalName;
+  const def = standardTableDef(logical);
+  const type = mapping.s?.tableType ?? source.tableType ?? source.dataverseMetadata?.TableType ?? def?.tableType;
+  if (mapping.isVirtual ?? type === 'Virtual') return false;
+  if (def) return Object.hasOwn(def.attributes, key);
+  if (Object.hasOwn(SYSTEM_COLUMNS, key)) return true;
+  if (Object.hasOwn(OWNER_COLUMNS, key)) {
+    const ownership = ownershipKind(mapping.ownership);
+    return ownership === 'user' || (ownership === undefined && Object.hasOwn(mapping.fields ?? {}, 'ownerid'));
+  }
+  return (
+    type !== 'Elastic' &&
+    !mapping.s?.isIntersect &&
+    !source.intersect &&
+    /^[a-z0-9]+_/.test(logical) &&
+    CUSTOM_COLUMN_NAMES.has(key)
+  );
+}
+
+export function inverseShadowsColumn(mapping, name) {
+  const field = /^_(.+)_value$/.exec(name)?.[1];
+  const declared = (key) =>
+    key === mapping.idColumn ||
+    Object.hasOwn(mapping.fields ?? {}, key) ||
+    Object.hasOwn(mapping.fieldMetadata ?? {}, key) ||
+    defaultColumn(mapping, key);
+  return declared(name) || (field !== undefined && declared(field));
+}
+
+export function webApiRelationships(logical, relationships, mapping = {}) {
   let projected = relationships;
-  for (const [name, rel] of Object.entries(relationships)) {
-    if (!rel?.intersect || rel.entity !== logical || rel.partner !== name || !rel.schemaName) continue;
-    const inverse = referencedNavigation(name);
-    if (Object.hasOwn(relationships, inverse)) continue;
+  const entries = Object.entries(relationships);
+  for (const [name, rel] of entries) {
+    const inverse = mappedInverseName(logical, name, rel, relationships);
+    if (!inverse || Object.hasOwn(relationships, inverse) || inverseShadowsColumn(mapping, inverse)) continue;
+    // Never choose a write direction by declaration order when two mappings claim one inverse.
+    if (
+      entries.some(([key, other]) => key !== name && mappedInverseName(logical, key, other, relationships) === inverse)
+    )
+      continue;
     if (projected === relationships) projected = { ...relationships };
     projected[inverse] = {
       ...rel,
@@ -374,7 +552,7 @@ export function webApiRelationships(logical, relationships) {
       from: rel.to,
       to: rel.from,
       intersect: { ...rel.intersect, from: rel.intersect.to, to: rel.intersect.from },
-      sdkEntityRole: 'Referenced',
+      sdkEntityRole: inverse === rel.schemaName || rel.sdkEntityRole === 'Referenced' ? 'Referencing' : 'Referenced',
     };
   }
   return projected;

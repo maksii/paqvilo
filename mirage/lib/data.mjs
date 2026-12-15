@@ -40,6 +40,7 @@ import { columnOptions, editedChoices, withEditedOptions } from './column-option
 import {
   customerAddressColumns,
   relationshipsOf,
+  standardCollectionOwner,
   standardFields,
   standardTableDef,
   webApiRelationships,
@@ -4129,18 +4130,23 @@ export class DataStore {
     let m = own(this.state.mappings, entity) ? this.state.mappings[entity] : undefined;
     if (!m) {
       // The scan reads every mapping; only the one it finds is handed out (state-tracking.mjs).
-      const found = untrackedEntries(this.state.mappings).find(([, value]) => value.entitySet === entity);
-      const hit = found && [found[0], this.state.mappings[found[0]]];
-      if (hit) {
-        logical = hit[0];
-        m = hit[1];
+      const name = untrackedEntries(this.state.mappings).find(([, value]) => value.entitySet === entity)?.[0];
+      if (name) {
+        logical = name;
+        m = this.state.mappings[name];
       }
     }
     if (!m && !own(this.state.tables, logical)) {
       const site = this.virtualTable(entity);
-      if (!site) throw new DataError(`No mapping or local table for ${entity}`, 404, 'UnknownEntity');
-      logical = site.mapping.logicalName;
-      m = site.mapping;
+      if (site) {
+        logical = site.mapping.logicalName;
+        m = site.mapping;
+      } else {
+        const alias = standardCollectionOwner(this.state.mappings, entity);
+        if (!alias) throw new DataError(`No mapping or local table for ${entity}`, 404, 'UnknownEntity');
+        logical = alias;
+        m = this.state.mappings[alias];
+      }
     }
     const resolved = {
       logicalName: logical,
@@ -4952,7 +4958,7 @@ export class DataStore {
       mapping.relationships ?? {},
       Boolean(identity?.dataverse),
     );
-    return identity?.dataverseWebApi ? webApiRelationships(mapping.logicalName, relationships) : relationships;
+    return identity?.dataverseWebApi ? webApiRelationships(mapping.logicalName, relationships, mapping) : relationships;
   }
   /**
    * Registers (or, with null, removes) a computed-column provider under a name: { columnsOf(logical) -> [column],
@@ -5345,7 +5351,10 @@ export class DataStore {
         predicate: spec.filter ? compileODataPredicate(parseODataExpression(spec.filter, query), target, ctx) : null,
         order: parseOrderBy(spec.orderby, query),
         primaryOrder:
-          (query.dataverseExpand || portalPrimaryOrder) && rel.many !== false && !rel.intersect && !spec.orderby,
+          (query.dataverseExpand || portalPrimaryOrder) &&
+          rel.many !== false &&
+          (!rel.intersect || (query.dataverseExpand && target.logicalName === mapping.logicalName)) &&
+          !spec.orderby,
         top: spec.top == null ? null : boundedInt(spec.top, '$top'),
         select: spec.ref ? [target.idColumn] : parseSelect(spec.select),
         expand: this.prepareExpand(ctx, target, spec.expand ?? [], query),
@@ -5353,7 +5362,7 @@ export class DataStore {
       };
     });
   }
-  projectRow(ctx, mapping, row, select, expand, includeKeys = false) {
+  projectRow(ctx, mapping, row, select, expand, includeKeys = false, moreChildren) {
     // Dataverse always returns the primary key, selected or not.
     const out = project(
       row,
@@ -5362,7 +5371,7 @@ export class DataStore {
         : select,
     );
     for (const spec of expand) {
-      const linked = this.expandedRows(ctx, row, spec);
+      const linked = this.expandedRows(ctx, row, spec, moreChildren);
       const nested = (item) => this.projectRow(ctx, spec.target, item, spec.select, spec.expand, includeKeys);
       if (spec.rel.many === false) out[spec.navigation] = linked[0] ? nested(linked[0]) : null;
       else out[spec.navigation] = linked.map(nested);
@@ -5370,7 +5379,7 @@ export class DataStore {
     return out;
   }
   /** The rows of one $expand of `row`, after its nested $filter, $orderby and $top. */
-  expandedRows(ctx, row, spec) {
+  expandedRows(ctx, row, spec, moreChildren) {
     let linked = ctx.related(row, spec.rel, spec.sourceLogical);
     // A portal expansion into a virtual table keeps the provider's rows as returned: its options went to the provider.
     if (spec.providerRows) return linked;
@@ -5384,7 +5393,19 @@ export class DataStore {
         collation: ctx.settings.collation,
         tieBreak: spec.primaryOrder,
       });
-    if (spec.top != null) linked = linked.slice(0, spec.top);
+    if (spec.top != null) {
+      // Only the root projection asks whether a visible filtered child was cut off. A virtual provider owns its own page.
+      if (
+        moreChildren &&
+        spec.top > 0 &&
+        linked.length > spec.top &&
+        spec.expand.length &&
+        spec.rel.many !== false &&
+        !spec.rel.intersect
+      )
+        moreChildren.add(spec.navigation);
+      linked = linked.slice(0, spec.top);
+    }
     return linked;
   }
   /**
@@ -6023,7 +6044,9 @@ export class DataStore {
       queryOptions,
       options.portalRequest === true && this.observed?.webApiReadResponse === 'jsonnet-indented',
     );
-    const values = rows.map((row) => this.projectRow(ctx, m, row, select, expand, options.includeKeys === true));
+    const values = rows.map((row) =>
+      this.projectRow(ctx, m, row, select, expand, options.includeKeys === true, options.moreChildren),
+    );
     const answer = {
       value: clone(values),
       ...(String(p.$count) === 'true' ? { '@odata.count': publicCount } : {}),
@@ -6031,7 +6054,7 @@ export class DataStore {
         ? {
             paging: {
               nextOffset: skip + values.length,
-              moreRecords: skip + values.length < totalLimit,
+              moreRecords: skip + values.length < (options.portalRequest && paging.relatedTop ? count : totalLimit),
               totalCount: count,
               // The page's first and last order-column values (cursorText), which the paging cookie carries so the
               // next page resumes after the last row's values (keysetPage), not after a row that may be gone.

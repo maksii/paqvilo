@@ -5,7 +5,10 @@ export const METADATA_ENTITY_SETS = Object.freeze([
   'GlobalOptionSetDefinitions',
   'RelationshipDefinitions',
 ]);
-export const METADATA_ENTITY_TYPE_CSDL = `<EntityType Name="AttributeMetadata" BaseType="mscrm.MetadataBase">
+// Internal discovery requires a non-nullable key. HTTP metadata omits the facet.
+export const metadataEntityTypeCsdl = (
+  webApi = false,
+) => `<EntityType Name="AttributeMetadata" BaseType="mscrm.MetadataBase">
   <Property Name="AttributeOf" Type="Edm.String" Unicode="false" />
   <Property Name="AttributeType" Type="mscrm.AttributeTypeCode" />
   <Property Name="AttributeTypeName" Type="mscrm.AttributeTypeDisplayName" />
@@ -286,7 +289,7 @@ export const METADATA_ENTITY_TYPE_CSDL = `<EntityType Name="AttributeMetadata" B
   <Key>
     <PropertyRef Name="MetadataId" />
   </Key>
-  <Property Name="MetadataId" Type="Edm.Guid" />
+  <Property Name="MetadataId" Type="Edm.Guid"${webApi ? '' : ' Nullable="false"'} />
   <Property Name="HasChanged" Type="Edm.Boolean" />
 </EntityType>
 <EntityType Name="MoneyAttributeMetadata" BaseType="mscrm.AttributeMetadata">
@@ -427,6 +430,7 @@ export const METADATA_ENTITY_TYPE_CSDL = `<EntityType Name="AttributeMetadata" B
 <ComplexType Name="StringFormatName">
   <Property Name="Value" Type="Edm.String" Unicode="false" />
 </ComplexType>`;
+export const METADATA_ENTITY_TYPE_CSDL = metadataEntityTypeCsdl();
 export const METADATA_ENTITY_SET_CSDL = `<EntitySet Name="EntityDefinitions" EntityType="Microsoft.Dynamics.CRM.EntityMetadata">
   <NavigationPropertyBinding Path="ManyToManyRelationships" Target="RelationshipDefinitions" />
   <NavigationPropertyBinding Path="ManyToOneRelationships" Target="RelationshipDefinitions" />

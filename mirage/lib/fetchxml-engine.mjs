@@ -205,6 +205,20 @@ const integerAttribute = (fetch, name, { min = 1, max } = {}) => {
   return value;
 };
 
+function missingAggregateAlias(attrs, dataverseWebApi) {
+  if (!dataverseWebApi)
+    fail(`An alias is required for the aggregate query attribute ${attrs.name}.`, 400, 'InvalidFetchXml');
+  const attributes = Object.entries(attrs)
+    .map(([key, value]) => `${key}="${xmlEscapeAttribute(value)}"`)
+    .join(' ');
+  fail(
+    `An alias must be specified for every attribute in an aggregate query. NodeXml: <attribute ${attributes} />`,
+    400,
+    'InvalidFetchXml',
+    { innerCode: '0x8004110b' },
+  );
+}
+
 function fetchCount(fetch, top, { dataverseWebApi, zeroCountUsesDefault }) {
   if (!dataverseWebApi) return integerAttribute(fetch, 'count', { min: zeroCountUsesDefault ? 0 : 1 });
   // Direct Dataverse HTTP reads parse count as a signed Int32. Non-positive values use the default page size.
@@ -883,7 +897,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   };
   const pkSort = (rows, idColumn) =>
     rows
-      .map((row, index) => ({ row, index, key: sqlGuidSortKey(row[idColumn]) }))
+      .map((row, index) => ({ row, index, key: sqlGuidSortKey(scalar(row[idColumn])) }))
       .sort((a, b) => {
         if (a.key && b.key) {
           if (a.key < b.key) return -1;
@@ -1030,6 +1044,31 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     );
   };
 
+  // A self-referencing N:N traversed in either direction uses the far endpoint's
+  // GUID as its default order.
+  const peerOrderColumn = (link) => {
+    if (!plan.dataverseWebApi || link.attrs.intersect !== 'true' || plan.parentOf.get(link) !== root) return;
+    const endpoints = children(link, 'link-entity');
+    if (endpoints.length !== 1) return;
+    const endpoint = endpoints[0].attrs;
+    if (
+      endpoint.name !== root.attrs.name ||
+      endpoint.from !== rootMapping.idColumn ||
+      link.attrs.to !== rootMapping.idColumn
+    )
+      return;
+    const relationships = ctx.relationships?.(rootMapping) ?? rootMapping.relationships ?? {};
+    const isPeer = Object.values(relationships).some((rel) => {
+      const edge = rel.intersect;
+      if (!edge || edge.entity !== link.attrs.name || rel.entity !== rootMapping.logicalName) return false;
+      return (
+        (edge.from === link.attrs.from && edge.to === endpoint.to) ||
+        (edge.to === link.attrs.from && edge.from === endpoint.to)
+      );
+    });
+    if (isPeer) return endpoint.to;
+  };
+
   const candidates = new Map();
   const candidatesFor = (link) => {
     if (candidates.has(link)) return candidates.get(link);
@@ -1056,7 +1095,9 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       rows = (ctx.tableRows(lm.logicalName) ?? [])
         .filter((edge) => readable.has(joinKey(fieldValue(edge, relation.intersect.to))))
         .map((edge) => Object.fromEntries([...columns].filter((key) => own(edge, key)).map((key) => [key, edge[key]])));
-    } else rows = pkSort(ctx.readableRows(lm.logicalName, link), lm.idColumn);
+      const far = peerOrderColumn(link);
+      if (far) rows = pkSort(rows, far);
+    } else rows = pkSort(ctx.readableRows(lm.logicalName, link), peerOrderColumn(link) ?? lm.idColumn);
     candidates.set(link, rows);
     return rows;
   };
@@ -1595,8 +1636,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       read: readColumn(node, name),
     };
     if (plan.aggregate) {
-      if (!attribute.attrs.alias)
-        fail(`An alias is required for the aggregate query attribute ${name}.`, 400, 'InvalidFetchXml');
+      if (!attribute.attrs.alias) missingAggregateAlias(attribute.attrs, plan.dataverseWebApi);
       if (!column.groupby && !column.aggregate)
         fail(
           `Attribute ${name} must specify an aggregate function or groupby in an aggregate query.`,
@@ -1627,7 +1667,11 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     for (const link of children(node, 'link-entity')) collectAll(link, plan.aliasOf.get(link));
   };
   collectAll(root, null);
-  const rootAll = allAttributeAliases.includes(null) || !children(root, 'attribute').length;
+  // Selecting only linked attributes over direct HTTP leaves just the
+  // implicit root key. Explicit all-attributes still selects the entire root.
+  const rootAll =
+    allAttributeAliases.includes(null) ||
+    (!children(root, 'attribute').length && !(plan.dataverseWebApi && columns.length));
 
   // ---- ordering
   const orderSpecs = [];
@@ -1774,6 +1818,9 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       columns: columns.map(({ definition: _definition, read: _read, ...column }) => column),
       aliases: Object.fromEntries(plan.links.map((link) => [plan.aliasOf.get(link), mappingOf.get(link).logicalName])),
       allAttributeAliases,
+      ...(plan.dataverseWebApi && {
+        rootLinks: children(root, 'link-entity').map((link) => ({ alias: plan.aliasOf.get(link), to: link.attrs.to })),
+      }),
     },
     enumerable: false,
   });
@@ -1851,9 +1898,12 @@ function validatePortalDateOnlyIn(operator, definition, values) {
 
   function aggregateBucket(bucket, groups, aggregates, read) {
     const entity = {};
-    groups.forEach((column, index) => {
-      if (bucket.values[index] != null) entity[column.key] = copyValue(bucket.values[index]);
-    });
+    const projectGroups = () =>
+      groups.forEach((column, index) => {
+        if (bucket.values[index] != null) entity[column.key] = copyValue(bucket.values[index]);
+      });
+    // Direct HTTP writes the aggregate aliases first, then the grouping aliases.
+    if (!plan.dataverseWebApi) projectGroups();
     for (const column of aggregates) {
       let values = bucket.rows.map((row) => read(row, column)).filter((value) => !isEmpty(value));
       if (column.distinct) values = uniqueAggregateValues(values);
@@ -1861,10 +1911,26 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       const value = calculateAggregate(column, values, bucket.rows.length, exact);
       if (value != null) entity[column.key] = value;
     }
+    if (plan.dataverseWebApi) projectGroups();
     return entity;
   }
 
-  function sortAggregateRows(out) {
+  function implicitAggregateOrder(groups) {
+    if (!plan.dataverseWebApi || !groups.length) return;
+    // A direct query limited to the root key and primary name follows the
+    // primary name when grouped by it. Never read an unprojected name here.
+    const name = primaryNameColumn(rootMapping);
+    if (!plan.links.length && columns.every((column) => column.attribute === pk || column.attribute === name)) {
+      return groups.find((column) => column.attribute === name);
+    }
+    // A grouping involving the root GUID can depend on other projected
+    // columns. Retain its input order unless grouped by a linked scalar.
+    const last = groups.at(-1);
+    const simple = (column) => ['string', 'integer'].includes(fieldKind(column.definition));
+    if (groups.every(simple) || (last.alias != null && simple(last))) return last;
+  }
+
+  function sortAggregateRows(out, groups) {
     const specs = orderSpecs.map(({ order, alias: table }) => {
       const alias = order.attrs.alias;
       const column =
@@ -1881,7 +1947,11 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         );
       return { column, descending: bool(order.attrs.descending) };
     });
-    if (!specs.length) return;
+    if (!specs.length) {
+      const column = implicitAggregateOrder(groups);
+      if (!column) return;
+      specs.push({ column, descending: false });
+    }
     out.sort((a, b) => {
       for (const spec of specs) {
         const result = compareSortKeys(
@@ -1938,7 +2008,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     }
     if (!groups.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
     const out = [...buckets.values()].map((bucket) => aggregateBucket(bucket, groups, aggregates, read));
-    sortAggregateRows(out);
+    sortAggregateRows(out, groups);
     return { entities: out, keys: [] };
   }
 

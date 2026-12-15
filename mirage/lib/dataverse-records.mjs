@@ -66,7 +66,13 @@ import {
   unknownPropertyError,
 } from './dataverse-fls.mjs';
 import { createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
-import { componentDefaults, managedPropertyName, standardNavigation, standardTableDef } from './dataverse-standard.mjs';
+import {
+  componentDefaults,
+  managedPropertyName,
+  standardCollectionOwner,
+  standardNavigation,
+  standardTableDef,
+} from './dataverse-standard.mjs';
 import {
   annotationMatcher,
   skipTokenQueryValue,
@@ -1092,6 +1098,8 @@ export function createRecordHandlers({
     if (owner) return store.resolveMapping(owner);
     const virtual = store.virtualTable(set)?.mapping;
     if (virtual?.entitySet === set) return virtual;
+    const alias = standardCollectionOwner(store.state.mappings, set);
+    if (alias) return { ...store.resolveMapping(alias), entitySet: set };
     throw missing(set);
   }
 
@@ -1222,7 +1230,7 @@ export function createRecordHandlers({
         continue;
       }
       const target = readableTarget(c, mapping, item.navigation);
-      assertSelect(target, item.select);
+      assertSelect(c, target, item.select);
       if (item.filter) assertFilterMembers(c, target, item.filter, aliases);
       assertOrderMembers(c, target, item.orderby);
       assertExpandReadable(c, target, item.expand ?? [], aliases);
@@ -1320,7 +1328,7 @@ export function createRecordHandlers({
     shapeOwnerAnnotations(formatted);
     // Keyed organization-owned reads retain their organization lookup under $select;
     // a collection only includes it when selected or when reading every column.
-    shapeOrganizationLookup(c, mapping, formatted, options?.single === true);
+    if (!options?.grouped) shapeOrganizationLookup(c, mapping, formatted, options?.single === true);
     // A picklist value with no option still answers its FormattedValue, as null (a value of -1, for example).
     shapeChoiceFormatted(mapping, formatted);
     shapeManagedProperties(mapping, formatted);
@@ -1336,11 +1344,14 @@ export function createRecordHandlers({
     if (options?.allColumns) fillColumns(c, mapping, formatted);
     // After fillColumns: the _base amounts copy the base currency's text, and stay in the base currency.
     restateMoney(mapping, formatted, own);
-    if (options?.expand?.length)
-      pageExpansions(c, mapping, row, formatted, options.expand, { collection: options.single !== true });
+    const backReferences = options?.expand?.length
+      ? pageExpansions(c, mapping, row, formatted, options.expand, { collection: options.single !== true })
+      : [];
     shapeValueFlags(c, mapping, storedRowOf(c, mapping, formatted) ?? row, formatted);
     projectRow(c, mapping, formatted, options?.expand, options?.single === true);
-    return orderHttpRow(c, mapping, formatted, options?.expand);
+    const result = orderHttpRow(c, mapping, formatted, options?.expand);
+    for (const reference of backReferences) shapeParallelLookup(mapping, result, reference);
+    return result;
   }
 
   // Only entity rows and explicitly declared expanded relationships participate.
@@ -1551,7 +1562,7 @@ export function createRecordHandlers({
   // An expanded collection holds at most PAGE_CAP rows; its nav@odata.nextLink pages on through the navigation (nested paging).
   // A collection query links every expanded collection (short or empty too); its child row carries the parent's lookup; a
   // child with no $select carries every column. A keyed read supplies the expanded lookup ETag.
-  function pageExpansion(c, mapping, row, formatted, item, collection) {
+  function pageExpansion(c, mapping, row, formatted, item, { collection, inverse }) {
     const rel = navigationOf(mapping, item.navigation);
     const value = formatted[item.navigation];
     // An expansion sharing the lookup's name replaces the stored value in the projection.
@@ -1564,7 +1575,7 @@ export function createRecordHandlers({
     if (!Array.isArray(value)) return shapeExpandedLookup(c, mapping, rel, formatted, item, collection);
     if (rel.many !== false) for (const child of value) shapeChild(c, mapping, row, rel, child, item, collection);
     if (value.length <= PAGE_CAP) {
-      const token = collection ? null : nestedExpansionToken(c, mapping, row, item, rel, value);
+      const token = collection || inverse ? null : nestedExpansionToken(c, mapping, row, item, rel, value);
       if (collection || token) {
         const link = childLinks(c.origin, c.version, mapping.entitySet, row[mapping.idColumn], item.navigation, item, {
           nested: Boolean(token),
@@ -1590,7 +1601,52 @@ export function createRecordHandlers({
     formatted[link.key] = link.url;
   }
   function pageExpansions(c, mapping, row, formatted, expand, { collection = true } = {}) {
-    for (const item of expand) pageExpansion(c, mapping, row, formatted, item, collection);
+    const parallelPeer =
+      !collection &&
+      expand.length > 1 &&
+      expand.some((item) => {
+        const rel = navigationOf(mapping, item.navigation);
+        return rel?.intersect && rel.entity === mapping.logicalName;
+      });
+    const backReferences = [];
+    for (const item of expand) {
+      const inverse = parallelPeer && parallelLookup(mapping, item);
+      if (inverse) backReferences.push(inverse);
+      pageExpansion(c, mapping, row, formatted, item, { collection, inverse });
+    }
+    return backReferences;
+  }
+
+  // A sibling self-referencing N:N changes the 1:N expansion's inverse lookup
+  // and suppresses its child continuation on keyed reads.
+  function parallelLookup(mapping, item) {
+    if (!item.expand?.length || !parseSelect(item.select)) return;
+    const rel = navigationOf(mapping, item.navigation);
+    if (!rel?.many || rel.intersect) return;
+    const target = store.resolveMapping(rel.entity);
+    const inverse = item.expand.find((spec) => {
+      const lookup = navigationOf(target, spec.navigation);
+      return lookup?.many === false && lookup.entity === mapping.logicalName && lookup.from === rel.to;
+    });
+    if (inverse) return { children: item.navigation, inverse, field: '_' + rel.to + '_value' };
+  }
+
+  // Only the projected child lookup and its projected target are available here.
+  // A hidden lookup or masked name must not be recovered from the store.
+  function shapeParallelLookup(mapping, row, { children, inverse, field }) {
+    const name = mapping.nameColumn;
+    const labelSelected = parseSelect(inverse.select)?.includes(name);
+    for (const child of row[children] ?? []) {
+      const lookup = child[inverse.navigation];
+      if (!lookup) continue;
+      if (child[field] == null || lookup[mapping.idColumn] !== child[field]) {
+        child[inverse.navigation] = null;
+      } else if (labelSelected && typeof lookup[name] === 'string') {
+        lookup.__DisplayName__ = lookup[name];
+        lookup[name] = null;
+        lookup.IsReferencedQueryCall = true;
+      }
+    }
   }
 
   // A keyed nested $expand with a full $top page carries a parent-scoped continuation
@@ -1615,11 +1671,11 @@ export function createRecordHandlers({
     };
   }
 
-  // A keyed self-referencing N:N expansion returns peers but leaves their 1:N collections empty.
+  // A keyed self-referencing N:N expansion leaves nested collections empty, including the inverse role.
   function shapePeerCollections(mapping, child, item) {
     for (const spec of item.expand ?? []) {
       const nested = relationshipOf(mapping, spec.navigation);
-      if (nested?.many && !nested.intersect) child[spec.navigation] = [];
+      if (nested?.many) child[spec.navigation] = [];
     }
   }
 
@@ -1758,7 +1814,7 @@ export function createRecordHandlers({
     params.delete('tag');
     params.delete('$skiptoken');
     params.delete('$deltatoken');
-    assertSelect(mapping, params.get('$select'));
+    assertSelect(c, mapping, params.get('$select'));
     assertQueryMembers(c, mapping, params);
     const select = withIdSelect(params.get('$select'), mapping.idColumn);
     if (select != null) params.set('$select', select);
@@ -1767,7 +1823,7 @@ export function createRecordHandlers({
 
   // Dataverse answers 400 0x80060888 for an unknown $select column; the store would project an empty row instead.
   // $select=* names every column and is checked as such.
-  function assertSelect(mapping, text) {
+  function assertSelect(c, mapping, text) {
     if (!text) return;
     for (const name of text
       .split(',')
@@ -1780,7 +1836,7 @@ export function createRecordHandlers({
         !declaredFields(mapping.logicalName, true)?.organizationid
       )
         continue;
-      assertProperty(mapping, name);
+      assertProperty(mapping, name, c);
     }
   }
 
@@ -1790,7 +1846,7 @@ export function createRecordHandlers({
     for (const [name, value] of c.url.searchParams) {
       if (name === '$expand' || name === '$select' || name.startsWith('@')) params.append(name, value);
     }
-    assertSelect(mapping, params.get('$select'));
+    assertSelect(c, mapping, params.get('$select'));
     assertQueryMembers(c, mapping, params);
     const select = withIdSelect(params.get('$select'), mapping.idColumn);
     if (select != null) params.set('$select', select);
@@ -1959,10 +2015,10 @@ export function createRecordHandlers({
   }
   // $apply: a filter step on a masked path is refused; every groupby and aggregate path is resolved to its table and column
   // and checked by assertAggregate (hidden 403, masked 400).
-  function assertApply(c, mapping, params) {
+  function assertApply(c, mapping, params, parsed) {
     if (!security()) return;
     const logical = mapping.logicalName;
-    const steps = parseApply(params.get('$apply'), { dialect: 'dataverse', aliases: aliasesOf(params) });
+    const steps = parsed ?? parseApply(params.get('$apply'), { dialect: 'dataverse', aliases: aliasesOf(params) });
     const reads = steps.flatMap((step) => [
       ...(step.properties ?? []).map((path) => ({ path, method: 'groupby' })),
       ...(step.aggregates ?? []).filter((item) => item.path).map((item) => ({ path: item.path, method: item.method })),
@@ -2226,9 +2282,11 @@ export function createRecordHandlers({
       (moneyNamed(c, mapping) ||
         result.paging?.order?.some(({ name }) => Object.hasOwn(rows[0], name) && isMoney(mapping, name))) &&
       currencyHeld(c, mapping, rows[0][mapping.idColumn]);
+    // Intersect rows in a direct Web API collection do not advertise individual versions.
+    const etag = !(dataverseWebApi && mapping.intersect && c.route.kind === 'collection');
     body.value = projectPage(() =>
       rows.map((row) =>
-        keepAnnotations(formatRow(c, mapping, row, { etag: true, expand, allColumns: true, pageCurrency }), c.include),
+        keepAnnotations(formatRow(c, mapping, row, { etag, expand, allColumns: true, pageCurrency }), c.include),
       ),
     );
     Object.assign(body, collectionNextLink(c, mapping, result, { rows, offset, pageSize, tracked, delta, nextBase }));
@@ -2253,15 +2311,95 @@ export function createRecordHandlers({
     return formatted;
   }
 
+  function applyColumn(c, mapping, path) {
+    let target = mapping;
+    for (const segment of path.slice(0, -1)) {
+      if (!navigationOf(target, segment)) throw unknownPropertyError(target.logicalName, segment);
+      target = readableTarget(c, target, segment);
+    }
+    assertFilterableColumn(c, target, path.at(-1));
+    return target;
+  }
+
+  // Dataverse translates a grouping path to a platform attribute before binding the order expression.
+  function groupColumn(c, mapping, path) {
+    const target = applyColumn(c, mapping, path);
+    const attribute = path.at(-1);
+    if (LOOKUP_VALUE.test(attribute))
+      throw new DataError(
+        `'${target.logicalName}' entity doesn't contain attribute with Name = '${attribute}' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).`,
+        400,
+        'InvalidFetchXml',
+        { innerCode: '0x80041103', entity: target.logicalName, attribute },
+      );
+    return path.length > 1 ? `${target.logicalName}_${attribute}` : null;
+  }
+
+  // A root key retains its field name. A linked key occupies the target table's flattened output name.
+  function linkedGroupKeys(c, mapping, step) {
+    const columns = (step.properties ?? []).map((path) => ({ path, column: groupColumn(c, mapping, path) }));
+    for (const { path } of step.aggregates) if (path) applyColumn(c, mapping, path);
+    const linked = new Set();
+    const paths = new Set();
+    const aliases = new Set(step.aggregates.map((item) => item.alias));
+    for (const { path, column } of columns) {
+      const key = column ?? path[0];
+      const name = path.join('/');
+      if (paths.has(name)) {
+        if (column) throw invalid('An unexpected error occurred.', '0x80040216');
+        continue;
+      }
+      paths.add(name);
+      if (aliases.has(key)) throw invalid(`${key} is not a unique alias`, '0x80041130');
+      aliases.add(key);
+      if (column) linked.add(column);
+    }
+    return linked;
+  }
+
+  function assertApplyOrder(mapping, step, order) {
+    // Parse related paths here so a linked group key gets the aggregate-order fault too.
+    for (const { path } of parseOrderBy(order, { dialect: 'extended', nativeSyntax: true })) {
+      const name = path.join('/');
+      if (step.aggregates.some((item) => item.alias === name))
+        throw new DataError(
+          'The query node SingleValueOpenPropertyAccess is not supported',
+          501,
+          'UnsupportedQueryFunction',
+        );
+      if (step.properties?.some((key) => key.join('/') === name))
+        throw invalid('An alias is required for an order clause for an aggregate Query.', '0x80041134');
+      if (step.kind === 'groupby' && !hasProperty(mapping, path[0]))
+        throw invalid(
+          `$apply/groupby grouping expression '${name}' must evaluate to a property access value.`,
+          '0x80060888',
+        );
+    }
+  }
+
   function applyPage(c, mapping) {
-    assertQueryMembers(c, mapping, c.url.searchParams);
-    assertApply(c, mapping, c.url.searchParams);
     const params = new URLSearchParams(c.url.searchParams);
+    const steps =
+      c.dataverseHttpReader && !c.portal ? parseApply(params.get('$apply'), { aliases: aliasesOf(params) }) : undefined;
+    const grouped = steps?.find((step) => step.kind !== 'filter');
+    // Check field access before binding grouped columns or resolving order aliases.
+    if (grouped) assertApply(c, mapping, params, steps);
+    const linked = grouped ? linkedGroupKeys(c, mapping, grouped) : new Set();
+    if (grouped) {
+      assertApplyOrder(mapping, grouped, params.get('$orderby'));
+    }
+    assertQueryMembers(c, mapping, params);
+    if (!grouped) assertApply(c, mapping, params, steps);
     params.delete('tag');
     const result = store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
-    const value = result.value.map((row) =>
-      keepAnnotations(aggregateValues(mapping, row, formatRow(c, mapping, row, { etag: false })), c.include),
-    );
+    const value = result.value.map((row) => {
+      const formatted = formatRow(c, mapping, row, { etag: false, grouped: grouped?.kind === 'groupby' });
+      const output = keepAnnotations(aggregateValues(mapping, row, formatted), c.include);
+      // Linked group keys follow the root aggregates. Move their annotations with the projected value.
+      if (!linked.size) return output;
+      const rank = ([key]) => Number(linked.has(key.split('@')[0]));
+      return Object.fromEntries(Object.entries(output).sort((a, b) => rank(a) - rank(b)));
+    });
     const body = {
       '@odata.context': contextFor(c, mapping.entitySet),
       ...(result['@odata.count'] !== undefined ? { '@odata.count': result['@odata.count'] } : {}),
@@ -2311,6 +2449,27 @@ export function createRecordHandlers({
       body[`@${RECORD_LIMIT}`] = counted && Boolean(fetched.total_record_count_limit_exceeded);
     addMetadataVersion(c, body);
   }
+  function assertFetchProjection(c, info) {
+    if (
+      c.dataverseHttpReader &&
+      !c.portal &&
+      info.aggregate &&
+      info.columns.length &&
+      info.columns.every((column) => column.alias != null && column.groupby && !column.aggregate)
+    ) {
+      throw invalid(
+        "The provided query options are not valid: System.ArgumentException: 'select' and 'expand' cannot be both null or empty.",
+        '0x80060888',
+      );
+    }
+  }
+  function addFetchLinkAnnotations(c, body, info) {
+    if (!c.include) return;
+    for (const { alias, to } of info.rootLinks ?? []) {
+      const term = alias + '.OData.Community.Display.V1.CurrentEntityField';
+      if (to && c.include(term)) body['@' + term] = to;
+    }
+  }
   function fetchXmlColumns(mapping, info) {
     const columns = (info.columns ?? [])
       .filter((col) => col.alias == null && !col.aliased && !col.aggregate)
@@ -2326,6 +2485,7 @@ export function createRecordHandlers({
       ...rowsOptionsOf(c),
     });
     const info = fetched.columns;
+    assertFetchProjection(c, info);
     const columns = fetchXmlColumns(mapping, info);
     const simple = !info.aggregate && !info.columns?.some((col) => col.aliased || col.alias != null);
     const rows = fetched.entities.map((row) => {
@@ -2356,6 +2516,7 @@ export function createRecordHandlers({
     const listed = ordered.length && !service ? `(${ordered.join(',')})` : '';
     const body = { '@odata.context': contextFor(c, `${mapping.entitySet}${listed}`) };
     addFetchCountAnnotations(c, body, xml, fetched, service);
+    addFetchLinkAnnotations(c, body, info);
     body.value = rows;
     addFetchPagingAnnotations(c, body, fetched, info);
     // Only a FetchXML with a link-entity answers its JSON type with charset=utf-8.
@@ -2400,6 +2561,23 @@ export function createRecordHandlers({
     assertTrackable(c);
   }
 
+  // Some seeded tables have a CSDL entity set but no public direct retrieve handler.
+  // Solution mappings, navigation reads and local SDK queries keep their own dispatch.
+  function assertStandardRead(c, method) {
+    if (!c.dataverseHttpReader || c.portal || !c.mapping.standardTable || c.beforeMainRead) return;
+    const table = c.mapping.logicalName;
+    if (table === 'calendarrule' || table === 'postregarding')
+      throw invalid(
+        `The '${method}' method does not support entities of type '${table}'. MessageProcessorCache returned MessageProcessor.Empty. `,
+        '0x80040800',
+      );
+    if (table === 'sourcecontrolcomponentpayload')
+      throw invalid(
+        'initiatingPluginExecutionContext.InitiatingPluginInfoProvider is null. Restricted API is not called by Microsoft publisher plugin.',
+        '0x80040216',
+      );
+  }
+
   async function collection(c) {
     const { mapping, url } = c;
     if (isElastic(mapping) && url.searchParams.has('$expand'))
@@ -2414,6 +2592,7 @@ export function createRecordHandlers({
         ? fetchXmlPage(c, mapping, answer.fetchXml, { order: answer.columnOrder })
         : answer;
     assertPredefinedAnswered(url);
+    assertStandardRead(c, 'RetrieveMultiple');
     if (tracking(c)) {
       assertTracking(c, mapping, readFilter);
       if (url.searchParams.has('$deltatoken')) return deltaPage(c, mapping);
@@ -2461,6 +2640,7 @@ export function createRecordHandlers({
   async function getEntity(c) {
     const { mapping } = c;
     await sourceKey(c, mapping);
+    assertStandardRead(c, 'Retrieve');
     return projectPage(() => getEntityResult(c));
   }
 
@@ -3235,8 +3415,18 @@ export function createRecordHandlers({
     segment === mapping.idColumn ||
     (Boolean(readDefinition(mapping, segment)) && !unreadableColumn(mapping.logicalName, segment)) ||
     (segment === CURRENCY && Object.keys(mapping.fields ?? {}).some((key) => isMoney(mapping, key)));
-  function assertProperty(mapping, segment) {
-    if (!hasProperty(mapping, segment)) throw unknownPropertyError(mapping.logicalName, segment);
+  function assertProperty(mapping, segment, selection) {
+    if (hasProperty(mapping, segment)) return;
+    // A write-only OData property is known but cannot be retrieved. Non-OData fields stay unknown.
+    if (selection?.dataverseHttpReader && !selection.portal) {
+      const field = readDefinition(mapping, segment);
+      if (field?.validForCreate === true || field?.validForUpdate === true)
+        throw invalid(
+          `Retrieve can only return columns that are valid for read.  Column : ${segment}. Entity : ${mapping.logicalName}`,
+          '0x80041a08',
+        );
+    }
+    throw unknownPropertyError(mapping.logicalName, segment);
   }
 
   function assertPropertySegment(mapping, segment, repeatRequestId = false) {

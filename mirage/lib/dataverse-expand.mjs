@@ -38,15 +38,39 @@ function countOptions(items) {
 export function assertExpand(items, mapping, resolveRelationship, single = false) {
   if (countOptions(items) > MAX_EXPAND_OPTIONS)
     throw invalid(`The number of $expand options exceeded the limit of ${MAX_EXPAND_OPTIONS}.`); // native message text not known
-  const nested = items.some((item) => item.expand?.length > 0);
-  checkLevel(items, mapping, resolveRelationship, { nested, single });
+  const firstNested = items.find((item) => item.expand?.length)?.expand[0]?.navigation;
+  const nested = firstNested !== undefined;
+  checkLevel(items, mapping, resolveRelationship, { nested, single, firstNested });
+  if (single && nested && items.length > 1) checkPeerKeys(items, mapping, resolveRelationship);
+}
+
+function inverseRoles(left, right) {
+  return left?.entity && left.entity === right?.entity && left.from && left.from === right.to && left.to === right.from;
+}
+
+// A keyed expansion through the inverse N:N can include the forward role.
+// Expanding that same role with its own nested query twice collides.
+function checkPeerKeys(items, mapping, resolveRelationship) {
+  const peers = new Map();
+  for (const item of items) {
+    if (!item.expand?.length) continue;
+    const rel = resolveRelationship(mapping, item.navigation);
+    if (rel?.intersect && rel.target?.logicalName === mapping.logicalName) peers.set(item.navigation, rel.intersect);
+  }
+  for (const item of items) {
+    const role = peers.get(item.navigation);
+    if (role && item.expand.some((child) => inverseRoles(role, peers.get(child.navigation))))
+      throw new DataError('An item with the same key has already been added.', 500, 'DuplicateKey', {
+        innerCode: '0x0',
+      });
+  }
 }
 
 function checkLevel(items, mapping, resolveRelationship, level) {
   for (const item of items) checkExpandItem(item, mapping, resolveRelationship, level);
 }
 
-function checkExpandItem(item, mapping, resolveRelationship, { nested, single, peer }) {
+function checkExpandItem(item, mapping, resolveRelationship, { nested, single, peer, firstNested }) {
   const rel = resolveRelationship(mapping, item.navigation);
   if (!rel)
     throw new DataError(
@@ -57,11 +81,15 @@ function checkExpandItem(item, mapping, resolveRelationship, { nested, single, p
   if (item.ref && rel.many) throw invalid('Expand with $ref is only supported on lookup type navigation property.');
   checkOptions(item, mapping, rel, nested && !peer, single);
   const hasNested = item.expand?.length > 0;
-  if (!single && (hasNested || nested) && rel.intersect) {
+  if (!single && (hasNested || nested) && rel.intersect && !inverseRoles(peer, rel.intersect)) {
     const collection =
       rel.target && item.expand?.find((child) => resolveRelationship(rel.target, child.navigation)?.many);
+    const name =
+      rel.target?.logicalName === mapping.logicalName && firstNested
+        ? firstNested
+        : (collection?.navigation ?? item.navigation);
     throw invalid(
-      `The navigation property '${collection?.navigation ?? item.navigation}' cannot be expanded. Only many-to-one relationships are supported for nested expansion.`,
+      `The navigation property '${name}' cannot be expanded. Only many-to-one relationships are supported for nested expansion.`,
     );
   }
   if (hasNested && rel.target)
@@ -69,7 +97,7 @@ function checkExpandItem(item, mapping, resolveRelationship, { nested, single, p
       nested,
       single: single && !rel.many,
       // A keyed self-referencing N:N accepts $orderby and $top on its nested 1:N collections.
-      peer: single && rel.intersect && rel.target.logicalName === mapping.logicalName,
+      peer: single && rel.target.logicalName === mapping.logicalName && rel.intersect,
     });
 }
 
@@ -112,7 +140,7 @@ function optionPairs(item) {
   return pairs;
 }
 
-function serializeExpand(items) {
+export function serializeExpand(items) {
   return items
     .map((item) => {
       const pairs = optionPairs(item);

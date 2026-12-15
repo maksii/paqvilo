@@ -4,7 +4,7 @@ import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
 import { countWork } from './work-counter.mjs';
 import { standardTable } from './solution-standard.mjs';
-import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
+import { ownershipKind, relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -347,13 +347,6 @@ export function privilegeName(operation, schemaName) {
   const right = OPERATION_RIGHT[operation] ?? operation;
   if (!PRIVILEGE_PREFIX[right]) throw new DataError(`Unknown privilege operation ${operation}`, 400, 'InvalidRequest');
   return PRIVILEGE_PREFIX[right] + schemaName;
-}
-
-function ownershipKind(value) {
-  if (value === undefined || value === null) return undefined;
-  if (value === 1 || /^user/i.test(String(value))) return 'user';
-  if (value === 8 || /^organi[sz]ation/i.test(String(value))) return 'org';
-  return undefined;
 }
 
 /**

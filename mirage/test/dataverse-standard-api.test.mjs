@@ -69,6 +69,116 @@ describe('standard tables through the Dataverse Web API', () => {
   });
   after(() => dv?.close());
 
+  // @test-kind observation: Two empty direct selection controls and keyed GETs on 2026-12-15 exercised seeded standard read refusals.
+  it('rejects unsupported standard reads without replacing a count parser error', async () => {
+    for (const table of ['calendarrule', 'postregarding', 'sourcecontrolcomponentpayload']) {
+      const set = table + 's',
+        pk = table + 'id';
+      for (const [method, path] of [
+        ['Retrieve', set + '(' + MISSING + ')?$select=' + pk],
+        ['RetrieveMultiple', set + '?$select=' + pk + '&$filter=' + pk + ' eq null'],
+      ]) {
+        const reply = await dv.call(path);
+        assert.equal(reply.status, 400, path);
+        const { error } = await reply.json();
+        if (table === 'sourcecontrolcomponentpayload') {
+          assert.equal(error.code, '0x80040216');
+          assert.match(error.message, /Restricted API/);
+        } else {
+          assert.equal(error.code, '0x80040800');
+          assert.equal(
+            error.message,
+            "The '" +
+              method +
+              "' method does not support entities of type '" +
+              table +
+              "'. MessageProcessorCache returned MessageProcessor.Empty. ",
+          );
+        }
+      }
+      const count = await dv.call(set + '/$count?$filter=' + pk + ' eq null');
+      assert.equal((await count.json()).error.code, '0x80060888');
+    }
+  });
+
+  // @test-kind observation: Dataverse v9.2 CSDL captured on 2026-12-15 uses the lowercase set in the 11 shared bindings.
+  it('declares the routed standard logical collection spelling for delegated authorization', async () => {
+    const xml = await (await dv.call('$metadata')).text();
+    assert.match(xml, /<EntitySet Name="delegatedauthorizations" /);
+    assert.match(
+      xml,
+      /<NavigationPropertyBinding Path="organization_delegatedauthorization" Target="delegatedauthorizations" \/>/,
+    );
+    assert.equal(
+      xml.match(/Target="delegatedauthorizations"/g)?.length,
+      12,
+      'the standard fixture also binds deleteditemreferences',
+    );
+    assert.doesNotMatch(xml, /(?:Name|Target)="DelegatedAuthorizations"/);
+    const response = await dv.call('delegatedauthorizations?$select=delegatedauthorizationid');
+    assert.equal(response.status, 200);
+    assert.match((await response.json())['@odata.context'], /#delegatedauthorizations/);
+    assert.equal((await dv.call('DELEGATEDAUTHORIZATIONS')).status, 404);
+  });
+
+  // @test-kind compatibility: existing seeded clients and security message arguments use the original catalog spelling.
+  it('retains the former exact delegated authorization spelling for route and reference resolution', async () => {
+    assert.equal((await dv.call('DelegatedAuthorizations')).status, 200);
+    assert.equal(dv.store.resolveMapping('DelegatedAuthorizations').logicalName, 'delegatedauthorization');
+    assert.equal(dv.store.resolveMapping('delegatedauthorizations').logicalName, 'delegatedauthorization');
+  });
+
+  // @test-kind observation: Dataverse v9.2 CSDL captured on 2026-12-15 constrains appmoduleid through the target unique ID.
+  it('declares the referenced attribute used by the app module navigation', async () => {
+    const xml = await (await dv.call('$metadata')).text();
+    assert.match(
+      xml,
+      /<ReferentialConstraint Property="_appmoduleidunique_value" ReferencedProperty="appmoduleidunique" \/>/,
+    );
+    const id = 'bf5663fa-490b-4706-b98d-5ab730663faf';
+    const unique = 'bf5663fa-490b-4706-b98d-5ab730663fae';
+    const component = 'bf5663fa-490b-4706-b98d-5ab730663fad';
+    dv.store.tableRows('appmodule').push({ appmoduleid: id, appmoduleidunique: unique });
+    dv.store
+      .tableRows('appmodulecomponent')
+      .push({ appmodulecomponentid: component, appmoduleidunique: { id: unique, logical_name: 'appmodule' } });
+    const response = await dv.call(`appmodulecomponents(${component})/appmoduleid?$select=appmoduleid`);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).appmoduleid, id);
+  });
+
+  // @test-kind observation: Dataverse v9.2 CSDL captured on 2026-12-15 declares scalar GUID navigation, partner, binding and inherited activity references.
+  it('declares existing GUID-backed standard navigations with constraints only for direct properties', async () => {
+    const xml = await (await dv.call('$metadata')).text();
+    const account = xml.split('<EntityType Name="account"')[1].split('</EntityType>')[0];
+    assert.match(
+      account,
+      /<NavigationProperty Name="stageid_processstage" Type="mscrm\.processstage" Nullable="false" Partner="processstage_account">/,
+    );
+    assert.match(account, /<ReferentialConstraint Property="stageid" ReferencedProperty="processstageid" \/>/);
+    assert.match(
+      xml,
+      /<NavigationProperty Name="processstage_account" Type="Collection\(mscrm\.account\)" Partner="stageid_processstage" \/>/,
+    );
+    assert.match(xml, /<NavigationPropertyBinding Path="stageid_processstage" Target="processstages" \/>/);
+    const email = xml.split('<EntityType Name="email"')[1].split('</EntityType>')[0];
+    assert.match(
+      email,
+      /<NavigationProperty Name="activityid_activitypointer" Type="mscrm\.activitypointer" Nullable="false" Partner="activity_pointer_email" \/>/,
+    );
+    assert.match(
+      email,
+      /<NavigationProperty Name="stageid_processstage" Type="mscrm\.processstage" Nullable="false" Partner="processstage_emails" \/>/,
+    );
+    const accountid = 'd141d1b5-f13f-4058-9987-c917737acb5c';
+    const stageid = 'd141d1b5-f13f-4058-9987-c917737acb5d';
+    dv.store.tableRows('account').push({ accountid, stageid });
+    dv.store.tableRows('processstage').push({ processstageid: stageid });
+    const response = await dv.call(`accounts(${accountid})/stageid_processstage?$select=processstageid`);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).processstageid, stageid);
+  });
+
   it('answers the standard $top rule and an empty filter as the real service does', async () => {
     let response = await dv.call('accounts?$top=0&$select=accountid');
     assert.equal(response.status, 400);
@@ -122,6 +232,42 @@ describe('standard tables through the Dataverse Web API', () => {
     assert.equal(row.statuscode, 1);
   });
 });
+
+for (const site of [false, true]) {
+  // @test-kind compatibility: an explicitly mapped entity set takes precedence over a seeded collection alias.
+  it(
+    'keeps distinct metadata and routes when a ' +
+      (site ? 'site' : 'mapped') +
+      ' table owns the standard lowercase alias',
+    async () => {
+      const widget = {
+        logicalName: 'widget',
+        entitySet: 'delegatedauthorizations',
+        idColumn: 'widgetid',
+        fields: { name: { dataverseType: 'nvarchar' } },
+      };
+      const dv = await start(site ? emptyState() : { ...emptyState(), mappings: { widget }, tables: { widget: [] } });
+      try {
+        if (site) dv.store.setSiteTables(() => ({ tables: { widget: { mapping: widget, rows: [] } } }));
+        const xml = await (await dv.call('$metadata')).text();
+        assert.equal(xml.match(/<EntitySet Name="delegatedauthorizations" /g)?.length, 1);
+        assert.match(xml, /<EntitySet Name="delegatedauthorizations" EntityType="mscrm.widget"/);
+        assert.match(xml, /<EntitySet Name="DelegatedAuthorizations" EntityType="mscrm.delegatedauthorization"/);
+        assert.match(
+          xml,
+          /<NavigationPropertyBinding Path="organization_delegatedauthorization" Target="DelegatedAuthorizations" \/>/,
+        );
+        const result = await dv.call('delegatedauthorizations?$select=widgetid');
+        if (site) assert.match((await result.json()).error.message, /missing prvReadWidget privilege/);
+        assert.equal(result.status, site ? 403 : 200);
+        assert.equal((await dv.call('DelegatedAuthorizations?$select=delegatedauthorizationid')).status, 200);
+        assert.equal(dv.store.resolveMapping('delegatedauthorizations').logicalName, 'widget');
+      } finally {
+        await dv.close();
+      }
+    },
+  );
+}
 
 describe('a Solution-mapped account keeps its mapping', () => {
   let dv;

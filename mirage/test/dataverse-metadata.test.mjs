@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createMetadataService, objectTypeCode, relationshipSchemaName } from '../lib/dataverse-metadata.mjs';
 import { privilegeId } from '../lib/dataverse-security.mjs';
-import { seed as seedStandard } from '../lib/dataverse-standard.mjs';
+import { seed as seedStandard, standardNavigation } from '../lib/dataverse-standard.mjs';
 import { metadataRead } from '../lib/dataverse-api.mjs';
 import { parseDataverseRoute } from '../lib/dataverse-odata.mjs';
 import { attributeTypeCode, attributeTypeDisplayName } from '../lib/attribute-metadata.mjs';
@@ -2072,9 +2072,94 @@ test('Web API metadata declares string and decimal response facets without repla
   assert.ok(http.includes('<Property Name="Amounts" Type="Edm.Decimal" Scale="Variable" />'));
   assert.ok(http.includes('<Property Name="Fixed" Type="Edm.Decimal" Scale="2" />'));
   assert.ok(http.includes('<Property Name="ownerid" Type="Edm.Guid" />'));
+  assert.ok(original.includes('<Property Name="MetadataId" Type="Edm.Guid" Nullable="false" />'));
   assert.ok(http.includes('<Property Name="MetadataId" Type="Edm.Guid" />'));
   assert.ok(original.includes('<Property Name="Labels" Type="Collection(Edm.String)" />'));
   assert.equal(service.csdl(), original);
+});
+
+// @test-kind contract: explicit self N:N roles retain their navigation names independently of mapping order.
+test('CSDL recognizes the reverse intersection even when only the second role names its partner', () => {
+  const peers = {
+    schemaName: 'widget_peer',
+    entity: 'widget',
+    many: true,
+    from: 'widgetid',
+    to: 'widgetid',
+    intersect: { entity: 'widget_peer', from: 'firstid', to: 'secondid' },
+  };
+  const inverse = { ...peers, partner: 'peers', intersect: { entity: 'widget_peer', from: 'secondid', to: 'firstid' } };
+  const widget = { logicalName: 'widget', entitySet: 'widgets', idColumn: 'widgetid', fields: {} };
+  const service = createMetadataService({ organizationId: ORG, mappings: () => ({ widget }) });
+  for (const relationships of [
+    { peers, widget_peer: inverse },
+    { widget_peer: inverse, peers },
+  ]) {
+    widget.relationships = relationships;
+    const xml = service.csdl(null, { webApi: true });
+    const type = block(xml, 'widget');
+    assert.match(type, /Name="peers" Type="Collection\(mscrm\.widget\)" Partner="widget_peer"/);
+    assert.match(type, /Name="widget_peer" Type="Collection\(mscrm\.widget\)" Partner="peers"/);
+    assert.match(xml, /<NavigationPropertyBinding Path="widget_peer" Target="widgets"/);
+    assert.doesNotMatch(type, /peers_referenced/);
+  }
+});
+
+// @test-kind compatibility: custom table companion definitions remain independent across metadata reads.
+test('generated custom columns retain their own mutable definitions per table', () => {
+  const service = createMetadataService({
+    organizationId: ORG,
+    mappings: { x_one: { fields: {} }, x_two: { fields: {} } },
+  });
+  const first = service.recordFields('x_one');
+  first.createdonbehalfby.targets.push('x_one');
+  first.importsequencenumber.validForUpdate = true;
+  for (const logical of ['x_one', 'x_two']) {
+    const fresh = service.recordFields(logical);
+    assert.deepEqual(fresh.createdonbehalfby.targets, ['systemuser']);
+    assert.equal(fresh.importsequencenumber.validForUpdate, false);
+  }
+});
+
+// @test-kind contract: The inverse route uses the same implicit system and owner columns as the CSDL declaration.
+test('a self inverse yields only to system columns the table actually declares', () => {
+  for (const [partner, options, hasProperty] of [
+    ['createdon', {}, true],
+    ['_createdby_value', {}, true],
+    ['statecode', {}, true],
+    ['_ownerid_value', { ownership: 'UserOwned' }, true],
+    ['_ownerid_value', { ownership: 'OrganizationOwned' }, false],
+    ['_owningteam_value', { ownership: 1 }, true],
+    ['createdon', { isVirtual: true }, false],
+    ['_createdby_value', { metadataAttributes: 'declared' }, false],
+    ['timezoneruleversionnumber', {}, true],
+    ['_createdonbehalfby_value', { tableType: 'Elastic' }, false],
+  ]) {
+    const peers = {
+      entity: 'x_widget',
+      schemaName: 'peers',
+      many: true,
+      from: 'x_widgetid',
+      to: 'x_widgetid',
+      intersect: { entity: 'x_peer', from: 'firstid', to: 'secondid' },
+      partner,
+    };
+    const mapping = {
+      logicalName: 'x_widget',
+      idColumn: 'x_widgetid',
+      entitySet: 'x_widgets',
+      fields: {},
+      relationships: { peers },
+      ...options,
+    };
+    const mappings = { x_widget: mapping };
+    const service = createMetadataService({ organizationId: ORG, mappings });
+    const type = block(service.csdl(null, { webApi: true }), 'x_widget');
+    assert.equal(type.includes(`<Property Name="${partner}"`), hasProperty, partner);
+    assert.equal(type.includes(`<NavigationProperty Name="${partner}"`), !hasProperty, partner);
+    const inverse = standardNavigation({ state: { mappings } }, 'x_widget', partner, mapping.relationships);
+    assert.equal(Boolean(inverse), !hasProperty, partner);
+  }
 });
 
 // @test-kind contract: An inferred self-relationship inverse must not shadow a mapped navigation or advertise an unavailable role.
@@ -2117,8 +2202,78 @@ test('CSDL preserves explicit inverse names and skips unsupported self-relations
   assert.doesNotMatch(type, /Name="peers" [^>]*Partner="peers_referenced"/);
   assert.match(xml, /<NavigationPropertyBinding Path="peers_referenced" Target="parts"/);
   assert.doesNotMatch(xml, /<NavigationPropertyBinding Path="peers_referenced" Target="widgets"/);
+  relationships.parts = relationships.peers_referenced;
   delete relationships.peers_referenced;
+  for (const [schemaName, partner] of [
+    ['peers', 'parts'],
+    ['parts', null],
+  ]) {
+    Object.assign(peers, { schemaName, partner });
+    const conflict = csdl();
+    assert.equal(block(conflict, 'widget').match(/<NavigationProperty Name="parts"/g)?.length, 1);
+    assert.match(conflict, /<NavigationPropertyBinding Path="parts" Target="parts"/);
+    assert.doesNotMatch(conflict, /<NavigationPropertyBinding Path="parts" Target="widgets"/);
+  }
+  delete relationships.parts;
+  mappings.widget.fields = {
+    name: { dataverseType: 'nvarchar' },
+    parentid: { dataverseType: 'lookup', targets: ['widget'] },
+  };
+  for (const partner of ['name', 'widgetid', '_parentid_value', 'matches.list', 'two-ways', '2nodes']) {
+    peers.partner = partner;
+    const conflict = csdl();
+    assert.ok(!block(conflict, 'widget').includes(`<NavigationProperty Name="${partner}"`));
+    const [set] = conflict.match(/<EntitySet Name="widgets"[\s\S]*?<\/EntitySet>/);
+    assert.ok(!set.includes(`<NavigationPropertyBinding Path="${partner}"`));
+  }
+  peers.partner = 'peers';
   delete peers.schemaName;
   assert.match(block(csdl(), 'widget'), /Name="peers" Type="Collection\(mscrm\.widget\)"/);
   assert.doesNotMatch(csdl(), /peers_referenced/);
+});
+
+// @test-kind observation: Direct metadata and empty-result selects on 2026-12-15 covered the standard columns with all three access flags false.
+test('unavailable attributes stay discoverable in the attribute API but are omitted from OData', () => {
+  const hidden = { validForCreate: false, validForRead: false, validForUpdate: false };
+  const service = createMetadataService({
+    organizationId: ORG,
+    mappings: {
+      x_item: {
+        idColumn: 'x_itemid',
+        entitySet: 'x_items',
+        fields: {
+          x_retired: { dataverseType: 'nvarchar', ...hidden },
+          x_removedfile: { dataverseType: 'file', ...hidden },
+          x_input: { dataverseType: 'nvarchar', ...hidden, validForCreate: true },
+          x_custom: { dataverseType: 'nvarchar', ...hidden, dataverseMetadata: { IsValidODataAttribute: true } },
+          x_unknown: { dataverseType: 'nvarchar' },
+        },
+      },
+      account: { idColumn: 'accountid', entitySet: 'accounts', fields: {} },
+      appmodule: { idColumn: 'appmoduleid', entitySet: 'appmodules', fields: {} },
+      appointment: { idColumn: 'activityid', entitySet: 'appointments', fields: {} },
+      email: { idColumn: 'activityid', entitySet: 'emails', fields: {} },
+      organization: { idColumn: 'organizationid', entitySet: 'organizations', fields: {} },
+    },
+  });
+  const column = (table, name) => service.attributes(table).find((attr) => attr.LogicalName === name);
+  assert.equal(column('x_item', 'x_retired').IsValidODataAttribute, false);
+  for (const name of ['x_input', 'x_custom', 'x_unknown'])
+    assert.equal(column('x_item', name).IsValidODataAttribute, true);
+  assert.equal(column('x_item', 'x_removedfile').IsValidODataAttribute, false);
+  assert.equal(column('x_item', 'x_removedfile_name'), undefined);
+  assert.equal(column('account', 'isprivate').IsValidODataAttribute, false);
+  assert.equal(column('appointment', 'subscriptionid').IsValidForUpdate, false);
+  assert.equal(column('email', 'messageiddupcheck').IsValidODataAttribute, false);
+  assert.equal(column('organization', 'tokenkey').IsValidForCreate, false);
+  assert.equal(column('account', 'accountid').IsValidForUpdate, false);
+  assert.equal(column('appmodule', 'appmoduleid').IsValidForUpdate, true);
+  const activity = column('appointment', 'activityid');
+  assert.equal(activity.IsValidODataAttribute, false);
+  assert.equal(activity.IsPrimaryId, true);
+  const xml = service.csdl(null, { webApi: true });
+  assert.doesNotMatch(xml, /<Property Name="x_retired"/);
+  assert.match(xml, /<Property Name="x_input"/);
+  assert.match(xml, /<Property Name="x_custom"/);
+  assert.match(xml, /<Property Name="activityid"/);
 });

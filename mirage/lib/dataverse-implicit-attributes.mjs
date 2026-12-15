@@ -1,15 +1,8 @@
 // Platform metadata companions inferred from declared column kinds. These are metadata-only facts:
 // this helper does not introduce row values, persistence or permission bypasses.
-import { standardFields } from './dataverse-standard.mjs';
+import { customColumns, readOnlyColumn as readOnly, standardFields } from './dataverse-standard.mjs';
 
 const kind = (field) => String(field?.columnMetadata?.type ?? field?.dataverseType ?? '').toLowerCase();
-const readOnly = (dataverseType, extra = {}) => ({
-  dataverseType,
-  validForCreate: false,
-  validForUpdate: false,
-  validForRead: true,
-  ...extra,
-});
 const shadow = (dataverseType, parent, extra = {}) =>
   readOnly(dataverseType, {
     dataverseMetadata: { AttributeOf: parent, IsLogical: true, IsValidODataAttribute: false },
@@ -42,6 +35,8 @@ function addSimpleAttributes(generated, name, field, type) {
     return;
   }
   if (type === 'file') {
+    // A disabled file has no OData file or generated filename property.
+    if (field.validForRead === false && field.validForCreate === false && field.validForUpdate === false) return;
     generated[name] = readOnly('file', {
       dataverseMetadata: { IsLogical: false, AttributeOf: null, IsValidODataAttribute: true },
     });
@@ -130,35 +125,7 @@ export function implicitAttributes(
   )
     return declared;
   const generated = {};
-  if (regularCustom(source))
-    Object.assign(generated, {
-      createdonbehalfby: readOnly('lookup', { targets: ['systemuser'], schemaName: 'CreatedOnBehalfBy' }),
-      modifiedonbehalfby: readOnly('lookup', { targets: ['systemuser'], schemaName: 'ModifiedOnBehalfBy' }),
-      importsequencenumber: {
-        dataverseType: 'int',
-        validForCreate: true,
-        validForUpdate: false,
-        schemaName: 'ImportSequenceNumber',
-      },
-      overriddencreatedon: {
-        dataverseType: 'datetime',
-        validForCreate: true,
-        validForUpdate: false,
-        schemaName: 'OverriddenCreatedOn',
-      },
-      timezoneruleversionnumber: {
-        dataverseType: 'int',
-        validForCreate: true,
-        validForUpdate: true,
-        schemaName: 'TimeZoneRuleVersionNumber',
-      },
-      utcconversiontimezonecode: {
-        dataverseType: 'int',
-        validForCreate: true,
-        validForUpdate: true,
-        schemaName: 'UTCConversionTimeZoneCode',
-      },
-    });
+  if (regularCustom(source)) Object.assign(generated, customColumns());
   const columns = { ...generated, ...declared };
   for (const name of ['owninguser', 'owningteam'])
     if (columns[name]) generated[name] = { dataverseMetadata: { IsLogical: true, AttributeOf: null } };

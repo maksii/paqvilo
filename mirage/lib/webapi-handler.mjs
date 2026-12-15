@@ -13,7 +13,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { DataError } from './data-error.mjs';
-import { EXPAND_PAGING_MESSAGE } from './dataverse-expand.mjs';
+import { EXPAND_PAGING_MESSAGE, serializeExpand } from './dataverse-expand.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
 import { parseEntityReference, parseKeySegment } from './data.mjs';
 import {
@@ -1197,7 +1197,12 @@ function assertMemberRead(t) {
   )
     throw readDenied(t.store, related.logicalName);
   if (rel?.many === false && sameTable) return;
-  if (rel && rel.many !== false && sameTable)
+  // Following a nested child page still checks read access first. The denial names the navigation.
+  const childPage =
+    t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented' &&
+    t.url.searchParams.has('$expand') &&
+    t.url.searchParams.has('$skiptoken');
+  if (rel && rel.many !== false && (sameTable || childPage))
     throw new DataError(
       `Attribute ${target.segment} in table ${mapping.logicalName} is not enabled for Web Api.`,
       403,
@@ -1852,23 +1857,27 @@ function assertReadExpansion(t, mapping, expand, single) {
   if (t.deps.portal?.observed?.webApiReadResponse !== 'jsonnet-indented') return;
   const invalid = (message) =>
     new DataError(message, 400, 'InvalidQuery', { phase: 'backend', innerCode: '0x80060888' });
+  function checkOptions(spec, many, depth) {
+    if (single && many && depth === 0 && spec.top != null && Number(spec.top) === 0)
+      throw invalid('Invalid value for $top query option.');
+    if (single && many && depth >= 2)
+      throw invalid(
+        `The navigation property '${spec.navigation}' can't be expanded. Only many-to-one relationships are supported for nested expansion.`,
+      );
+    if (single) return;
+    const nested = Boolean(spec.expand?.length);
+    if ((!many || nested) && (spec.top != null || spec.orderby)) throw invalid(EXPAND_PAGING_MESSAGE);
+    if (nested && depth === 0 && many && t.url.searchParams.get('$count') === 'true')
+      throw invalid(
+        'Only $select, $filter and $orderby clauses can be provided at top level while doing $expand on nested one-to-many relationship.',
+      );
+  }
   const visit = (owner, items, depth) => {
     for (const spec of items) {
       const rel = ownRelationship(owner, spec.navigation);
       if (!rel) continue;
-      const many = rel.many !== false;
-      if (single && many && depth >= 2)
-        throw invalid(
-          `The navigation property '${spec.navigation}' can't be expanded. Only many-to-one relationships are supported for nested expansion.`,
-        );
-      const nested = Boolean(spec.expand?.length);
-      if (!single && (!many || nested) && (spec.top != null || spec.orderby)) throw invalid(EXPAND_PAGING_MESSAGE);
-      if (!nested) continue;
-      if (!single && depth === 0 && many && t.url.searchParams.get('$count') === 'true')
-        throw invalid(
-          'Only $select, $filter and $orderby clauses can be provided at top level while doing $expand on nested one-to-many relationship.',
-        );
-      visit(t.store.resolveMapping(rel.entity), spec.expand, depth + 1);
+      checkOptions(spec, rel.many !== false, depth);
+      if (spec.expand?.length) visit(t.store.resolveMapping(rel.entity), spec.expand, depth + 1);
     }
   };
   visit(mapping, specs, 0);
@@ -2026,8 +2035,10 @@ function linkExpandedCollections(t, mapping, row, specs) {
       .filter((key) => spec[key] != null && spec[key] !== '')
       .map((key) => `$${key}=${encodeURIComponent(spec[key])}`);
     const query = options.length ? `?${options.join('&')}` : '';
+    const suffix =
+      t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented' ? query.replaceAll('%2C', ',') : query;
     row[`${spec.navigation}@odata.nextLink`] =
-      `${t.deps.origin}/_api/${mapping.entitySet}(${parentId})/${spec.navigation}${query}`;
+      `${t.deps.origin}/_api/${mapping.entitySet}(${parentId})/${spec.navigation}${suffix}`;
   }
   return row;
 }
@@ -2202,20 +2213,42 @@ function getCount(t) {
   return sendText(t, Math.min(result.value.length, WEBAPI_COUNT_LIMIT));
 }
 
+// A nested child page is scoped to the parent navigation. Keep the portal signature and all access checks on follow-up.
+function linkChildPages(t, mapping, row, specs, moreChildren) {
+  for (const spec of specs) {
+    const children = row[spec.navigation];
+    if (!moreChildren.has(spec.navigation) || !Array.isArray(children) || !children.length) continue;
+    const url = new URL(`/_api/${mapping.entitySet}(${row[mapping.idColumn]})/${spec.navigation}`, t.deps.origin);
+    for (const key of ['select', 'filter', 'orderby', 'top'])
+      if (spec[key] != null) url.searchParams.set('$' + key, spec[key]);
+    url.searchParams.set('$expand', serializeExpand(spec.expand));
+    const paging = prepareODataPage({
+      url,
+      prefer: t.req.headers.prefer ?? '',
+      identity: t.deps.identity,
+      revision: t.store.dataRevision(),
+      secret: pagingKey(t.store),
+    });
+    row[`${spec.navigation}@odata.nextLink`] = paging.nextLink(children.length, true);
+  }
+}
+
 function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjection = false, context = params } = {}) {
+  const expand = parseExpand(params.get('$expand'));
+  const moreChildren =
+    t.method === 'GET' && t.target.kind === 'entity' && nestedCollections(t, mapping, expand) ? new Set() : null;
   const result = t.store.query(
     mapping.logicalName,
     params,
     t.deps.identity,
     undefined,
-    queryOptions(t, { id, portalPrimaryKeyProjection }),
+    queryOptions(t, { id, portalPrimaryKeyProjection, moreChildren }),
   );
   const projected = result.value[0];
   if (!projected) throw readNotFound(t, mapping, id);
-  return {
-    '@odata.context': contextUrl(t, mapping, context, { entity: true }),
-    ...shapeEntity(t, policy, mapping, projected, { fill: !params.has('$select'), expand: params.get('$expand') }),
-  };
+  const row = shapeEntity(t, policy, mapping, projected, { fill: !params.has('$select'), expand });
+  if (moreChildren?.size) linkChildPages(t, mapping, row, expand, moreChildren);
+  return { '@odata.context': contextUrl(t, mapping, context, { entity: true }), ...row };
 }
 
 function entityProjection(t) {

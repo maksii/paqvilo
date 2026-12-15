@@ -9,7 +9,7 @@ import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { parseODataExpression, parseOrderBy } from '../lib/odata-query.mjs';
 const APP = '10000000-0000-4000-8000-000000000001',
   ID = '20000000-0000-4000-8000-000000000001';
-async function queryReader(t) {
+async function queryReader(t, observed) {
   const variable = 'PAQVILO_QUERY_DIAGNOSTIC_TEST_SECRET';
   process.env[variable] = 'Invented native query test secret';
   t.after(() => delete process.env[variable]);
@@ -21,6 +21,14 @@ async function queryReader(t) {
     nameColumn: 'name',
     fields: {
       name: { dataverseType: 'nvarchar' },
+      writeonly: { dataverseType: 'nvarchar', validForRead: false, validForCreate: true },
+      retired: { dataverseType: 'nvarchar', validForRead: false, validForCreate: false, validForUpdate: false },
+      privateinput: {
+        dataverseType: 'nvarchar',
+        validForRead: false,
+        validForCreate: true,
+        dataverseMetadata: { IsValidODataAttribute: false },
+      },
       quantity: { dataverseType: 'int' },
       priority: {
         dataverseType: 'picklist',
@@ -37,6 +45,7 @@ async function queryReader(t) {
       parent: {
         entity: 'sample',
         from: 'parentid',
+        many: false,
         to: 'sampleid',
         type: 'lookup',
       },
@@ -53,6 +62,7 @@ async function queryReader(t) {
   ];
   const store = await new DataStore({ state }).init(),
     server = await startDataverseApi({
+      observed,
       store,
       change: (fn) => fn(),
       settings: dataverseSettings({
@@ -509,4 +519,152 @@ test('invalid adjacent minus chains remain bounded errors rather than recursive 
       }),
     (error) => error.status === 400 && /bounded query complexity/.test(error.message),
   );
+});
+
+// @test-kind observation: Direct Dataverse Web API on 2026-12-15, grouping lookup values, unknown columns, root and linked keys with and without an aggregate order.
+test('HTTP $apply binds group keys before aggregate order expressions', async (t) => {
+  const metadataId = '10000000-0000-4000-8000-000000000020';
+  const { server, token } = await queryReader(
+    t,
+    observedConfig({
+      dataverseAttributeErrorContexts: { sample: { organizationIndex: 4, metadataId } },
+      evidence: 'Invented group key diagnostic context',
+    }),
+  );
+  const aggregate = 'aggregate(quantity with sum as total,$count as n)';
+  async function check(apply, order, status, code, message) {
+    const params = new URLSearchParams({ $apply: 'filter(quantity gt 0)/' + apply });
+    if (order) params.set('$orderby', order);
+    const response = await fetch(server.origin + '/api/data/v9.2/samples?' + params, {
+      headers: { authorization: 'Bearer ' + token },
+    });
+    assert.equal(response.status, status, params.toString());
+    assert.deepEqual(await response.json(), { error: { code, message } }, params.toString());
+  }
+  const aliasError = [501, '0x8006088a', 'The query node SingleValueOpenPropertyAccess is not supported'];
+  const lookupError = [
+    400,
+    '0x80041103',
+    `'sample' entity doesn't contain attribute with Name = '_parentid_value' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).orgIndex: 4, id: ${metadataId}, logicalName: sample`,
+  ];
+  await check('groupby((_parentid_value))', null, ...lookupError);
+  for (const order of [null, 'total desc', 'absent']) {
+    await check(`groupby((_parentid_value),${aggregate})`, order, ...lookupError);
+    await check(
+      `groupby((missing),${aggregate})`,
+      order,
+      400,
+      '0x80060888',
+      "Could not find a property named 'missing' on type 'Microsoft.Dynamics.CRM.sample'.",
+    );
+  }
+  for (const key of ['quantity', 'name', 'parent/name']) {
+    const group = `groupby((${key}),${aggregate})`;
+    await check(group, 'total desc', ...aliasError);
+    await check(group, key, 400, '0x80041134', 'An alias is required for an order clause for an aggregate Query.');
+    await check(
+      group,
+      'absent',
+      400,
+      '0x80060888',
+      "$apply/groupby grouping expression 'absent' must evaluate to a property access value.",
+    );
+  }
+  await check(aggregate, 'total desc', ...aliasError);
+});
+
+// @test-kind observation: Direct Dataverse Web API on 2026-12-15, organization-owned grouping with bare, scalar and related keys and sum and count aliases.
+test('HTTP $apply projects root keys before aggregates and linked keys after them', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  store.tableRows('sample')[0].parentid = { id: ID, logical_name: 'sample' };
+  const headers = { authorization: 'Bearer ' + token };
+  async function read(params) {
+    const response = await fetch(server.origin + '/api/data/v9.2/samples?' + new URLSearchParams(params), { headers });
+    const body = await response.json();
+    assert.equal(response.status, 200, body.error?.message);
+    return body.value;
+  }
+  assert.ok((await read({}))[0]._organizationid_value);
+  assert.deepEqual(await read({ $apply: 'groupby((quantity))' }), [{ quantity: 1 }]);
+  for (const [key, result] of [
+    ['quantity', { quantity: 1, total: 1, n: 1 }],
+    ['name', { name: 'Unchanged', total: 1, n: 1 }],
+    ['parent/name', { total: 1, n: 1, sample_name: 'Unchanged' }],
+  ]) {
+    const rows = await read({
+      $apply: `filter(quantity gt 0)/groupby((${key}),aggregate(quantity with sum as total,$count as n))`,
+    });
+    assert.deepEqual(rows, [result]);
+    assert.deepEqual(Object.keys(rows[0]), Object.keys(result));
+  }
+});
+
+// @test-kind observation: Direct read selection on 2026-12-15 distinguished 17 write-only OData columns from undiscoverable attributes.
+test('a write-only OData column gives the read refusal and stays out of projection', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  store.tableRows('sample')[0].writeonly = 'hidden';
+  const get = (column) =>
+    fetch(server.origin + '/api/data/v9.2/samples?$select=' + column, {
+      headers: { authorization: 'Bearer ' + token },
+    });
+  for (const column of ['writeonly', 'retired', 'privateinput', 'nosuchfield']) {
+    const response = await get(column);
+    assert.equal(response.status, 400);
+    const { error } = await response.json();
+    if (column === 'writeonly') {
+      assert.equal(error.code, '0x80041a08');
+      assert.equal(
+        error.message,
+        'Retrieve can only return columns that are valid for read.  Column : writeonly. Entity : sample',
+      );
+    } else assert.equal(error.code, '0x80060888');
+  }
+  const all = await get('*');
+  assert.equal(all.status, 200);
+  assert.equal((await all.json()).value[0].writeonly, undefined);
+});
+
+// @test-kind observation: Direct Dataverse Web API on 2026-12-15, root and linked sum alias collisions, repeated linked path and distinct alias controls.
+test('HTTP $apply rejects aggregate names that overwrite group keys and duplicate linked keys', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  store.tableRows('sample')[0].parentid = { id: ID, logical_name: 'sample' };
+  const request = (key, alias) =>
+    fetch(
+      server.origin +
+        '/api/data/v9.2/samples?' +
+        new URLSearchParams({
+          $apply: `filter(quantity gt 0)/groupby((${key}),aggregate(quantity with sum as ${alias}))`,
+        }),
+      { headers: { authorization: 'Bearer ' + token } },
+    );
+  for (const [path, alias] of [
+    ['name', 'name'],
+    ['parent/name', 'sample_name'],
+  ]) {
+    const control = await request(path, 'total');
+    assert.equal(control.status, 200);
+    assert.deepEqual((await control.json()).value, [{ [alias]: 'Unchanged', total: 1 }]);
+    const collision = await request(path, alias);
+    assert.equal(collision.status, 400);
+    assert.deepEqual(await collision.json(), {
+      error: { code: '0x80041130', message: `${alias} is not a unique alias` },
+    });
+  }
+  const repeated = await request('parent/name,parent/name', 'total');
+  assert.equal(repeated.status, 400);
+  assert.deepEqual(await repeated.json(), { error: { code: '0x80040216', message: 'An unexpected error occurred.' } });
+});
+
+// @test-kind unproven: Distinct paths can flatten to a single key on a self lookup. The native linked grouping controls have only one lookup hop.
+test('HTTP $apply prevents two different linked paths from silently overwriting one another', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  store.tableRows('sample')[0].parentid = { id: ID, logical_name: 'sample' };
+  const params = new URLSearchParams({ $apply: 'groupby((parent/name,parent/parent/name))' });
+  const result = await fetch(server.origin + '/api/data/v9.2/samples?' + params, {
+    headers: { authorization: 'Bearer ' + token },
+  });
+  assert.equal(result.status, 400);
+  assert.deepEqual(await result.json(), {
+    error: { code: '0x80041130', message: 'sample_name is not a unique alias' },
+  });
 });
