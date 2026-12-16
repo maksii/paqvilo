@@ -1232,6 +1232,32 @@ function addOrganizationPartners(tables, oneToMany) {
   }
 }
 
+// A collection contributes its named partner or the lookup column. A lookup
+// contributes its named partner or the relationship schema. Reject duplicate claims.
+function missingSelfRole(src, roles, name) {
+  const { logical, idColumn } = src;
+  const matches = roles.filter(([nav, rel]) => {
+    if (rel.intersect || rel.entity !== logical || typeof rel.many !== 'boolean') return false;
+    const fallback = rel.many ? rel.to : relationshipSchemaName(logical, nav, rel);
+    return (rel.partner ?? fallback) === name;
+  });
+  if (matches.length > 1 || own(src.m.relationships, name)) return null;
+  const inverse = matches[0]?.[1];
+  if (!inverse) return { column: name, many: false };
+  const many = inverse.many === false;
+  if ((many ? inverse.to : inverse.from) !== idColumn) return null;
+  const column = many ? inverse.from : inverse.to;
+  if ((many || column !== name) && inverseShadowsColumn(src, name)) return null;
+  const schemaName = relationshipSchemaName(logical, ...matches[0]).toLowerCase();
+  if (
+    roles.some(
+      ([nav, rel]) => rel !== inverse && relationshipSchemaName(logical, nav, rel).toLowerCase() === schemaName,
+    )
+  )
+    return null;
+  return { column, many, inverse };
+}
+
 // changeLog: the metadataLog array (or a function returning it), see the entry shape above. extraCsdl: CSDL text appended to $metadata
 // (the registry's csdlFragments()). clock: ms epoch; the seeded stamp (seq 0) is dated at creation, and expiry is measured from it.
 // revision: optional key that changes whenever the tables may have changed; with it, $metadata is built once per revision.
@@ -2460,32 +2486,6 @@ export function createMetadataService({
     return many && !targets.length && !field.targets && !field.lookupTargets && field.target === src.logical
       ? attribute
       : null;
-  }
-
-  // A collection contributes its named partner or the lookup column. A lookup
-  // contributes its named partner or the relationship schema. Reject duplicate claims.
-  function missingSelfRole(src, roles, name) {
-    const { logical, idColumn } = src;
-    const matches = roles.filter(([nav, rel]) => {
-      if (rel.intersect || rel.entity !== logical || typeof rel.many !== 'boolean') return false;
-      const fallback = rel.many ? rel.to : relationshipSchemaName(logical, nav, rel);
-      return (rel.partner ?? fallback) === name;
-    });
-    if (matches.length > 1 || own(src.m.relationships, name)) return null;
-    const inverse = matches[0]?.[1];
-    if (!inverse) return { column: name, many: false };
-    const many = inverse.many === false;
-    if ((many ? inverse.to : inverse.from) !== idColumn) return null;
-    const column = many ? inverse.from : inverse.to;
-    if ((many || column !== name) && inverseShadowsColumn(src, name)) return null;
-    const schemaName = relationshipSchemaName(logical, ...matches[0]).toLowerCase();
-    if (
-      roles.some(
-        ([nav, rel]) => rel !== inverse && relationshipSchemaName(logical, nav, rel).toLowerCase() === schemaName,
-      )
-    )
-      return null;
-    return { column, many, inverse };
   }
 
   // Only partial, mapping-only self lookups need this read fallback. Declared relationships
