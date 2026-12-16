@@ -5202,6 +5202,7 @@ export class DataStore {
     return {
       dialect: options.dialect ?? 'extended',
       odataNullEquality: options.odataNullEquality === true,
+      readLookup: options.readLookup,
       // A portal Web API text `ne` also matches a stored null (odata-query.mjs compare), not one that a computed column
       // or Dataverse field security produced.
       textInequalityMatchesNull:
@@ -5335,7 +5336,8 @@ export class DataStore {
   /** Compile nested $expand options once per query. */
   prepareExpand(ctx, mapping, specs, query, portalPrimaryOrder = false) {
     return specs.map((spec) => {
-      const rel = this.relationshipsFor(mapping, ctx.identity)[spec.navigation];
+      const rel =
+        this.relationshipsFor(mapping, ctx.identity)[spec.navigation] ?? ctx.readLookup?.(mapping, spec.navigation);
       if (!rel)
         throw new DataError(
           `No relationship mapping for ${mapping.logicalName}.${spec.navigation}`,
@@ -8730,6 +8732,7 @@ export class DataStore {
           }
         : undefined,
       sortable: (logical, attribute) => this.sortableColumn(logical, attribute),
+      allowAggregateNameOrder: options.allowAggregateNameOrder,
       lookupName: ctx.lookupName,
       identity: applicationUser ? { ...identity, portalApplicationUser: applicationUser } : identity,
       settings: options.noBackendAdmission ? { ...ctx.settings, fetchAllWithoutFilter: undefined } : ctx.settings,

@@ -15,6 +15,7 @@ import {
 } from '../lib/dataverse-security.mjs';
 import { dataverseError, encodeSkipToken, parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-records.mjs';
+import { createMetadataService } from '../lib/dataverse-metadata.mjs';
 import { fieldSecurity } from '../lib/dataverse-fls.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
@@ -2493,6 +2494,73 @@ test('direct Dataverse aggregate aliases precede groups and scalar groups respec
   );
 });
 
+async function primaryNameGroups(t) {
+  const runtime = await securedSetup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const ids = [
+    '40000000-0000-4000-8000-000000000001',
+    '10000000-0000-4000-8000-000000000002',
+    '30000000-0000-4000-8000-000000000003',
+  ];
+  for (const i of [2, 0, 1])
+    await create(
+      runtime,
+      'widgets',
+      { widgetid: ids[i], name: ['Mike', 'Alpha', 'Zulu'][i], code: ['B', 'C', 'A'][i] },
+      runtime.basic,
+    );
+  const read = async (extra = '', user = runtime.basic) => {
+    const xml =
+      '<fetch aggregate="true"><entity name="widget"><attribute name="widgetid" alias="grouped" groupby="true"/>' +
+      extra +
+      '</entity></fetch>';
+    const result = await runtime.send('GET', '/api/data/' + VERSION + '/widgets?fetchXml=' + encodeURIComponent(xml), {
+      user,
+      dataverseHttpReader: true,
+    });
+    assert.equal(result.status, 200);
+    for (const row of result.body.value) assert.ok(Object.keys(row).every((key) => key === 'grouped' || key === 'n'));
+    return result.body.value.map((row) => row.grouped);
+  };
+  return { runtime, read, ids };
+}
+
+// @test-kind observation: Dataverse 2026-12-15 two permuted direct aggregate cohorts, one.2 and key.0 controls distinguish name, GUID, insertion order and counted fields.
+test('implicit primary name ordering is limited to direct key groups with matching count columns', async (t) => {
+  const { read, ids } = await primaryNameGroups(t);
+  const byName = [ids[1], ids[0], ids[2]];
+  const count = (column) => '<attribute name="' + column + '" alias="n" aggregate="countcolumn"/>';
+  assert.deepEqual(await read(), byName);
+  assert.deepEqual(await read(count('widgetid')), byName);
+  assert.deepEqual(await read(count('name')), byName);
+  assert.deepEqual(await read(count('code')), ids);
+  assert.deepEqual(await read('<order alias="grouped" descending="true"/>'), ids.toReversed());
+});
+
+// @test-kind security: Unselected secured and unreadable names may not influence key ordering, including for administrators.
+test('implicit primary name ordering skips secured or unreadable columns', async (t) => {
+  const { read, runtime, ids } = await primaryNameGroups(t);
+  const fields = runtime.store.state.mappings.widget.fields;
+  fields.name = { ...fields.name, columnMetadata: { isSecured: true } };
+  assert.deepEqual(await read(), ids);
+  assert.deepEqual(await read('', runtime.admin), ids);
+  for (const hidden of [
+    { validForRead: false },
+    { dataverseMetadata: { IsValidForRead: false } },
+    { columnMetadata: { validForRead: false } },
+  ]) {
+    fields.name = { dataverseType: 'nvarchar', ...hidden };
+    assert.deepEqual(await read(), ids);
+    assert.deepEqual(await read('', runtime.admin), ids);
+  }
+  fields.name = { dataverseType: 'nvarchar' };
+  const mapping = runtime.store.state.mappings.widget;
+  mapping.fieldMetadata = { name: { dataverseMetadata: { IsSecured: { Value: true } } } };
+  assert.deepEqual(await read('', runtime.admin), ids);
+  mapping.fieldMetadata = {};
+  assert.deepEqual(await read(), [ids[1], ids[0], ids[2]]);
+});
+
 // @test-kind observation: Dataverse 2026-12-15 four missing aliases on direct grouped and aggregate attributes including an unaliased linked attribute.
 test('direct Dataverse aggregate attributes require aliases and identify the offending XML node', async () => {
   const t = await setup();
@@ -2648,10 +2716,10 @@ test('$apply aggregate aliases carry a formatted value when annotations are requ
 
 // Column-level security over the record handlers: the handlers read api.fieldSecurity through the getter.
 // The widget and gadget secret columns are secured; BASIC has no field permissions, the admin bypasses them.
-async function securedSetup() {
+async function securedSetup(options = {}) {
   let api;
   const hooks = createRecordHooks();
-  const t = await setup({ fieldSecurity: () => api?.fieldSecurity, hooks });
+  const t = await setup({ ...options, fieldSecurity: () => api?.fieldSecurity, hooks });
   api = {
     store: t.store,
     principals: t.principals,
@@ -3917,4 +3985,83 @@ test('an intersect collection has no row ETag and the related records keep their
   const widgets = await read('widgets');
   assert.equal(widgets.length, 2);
   for (const widget of widgets) assert.match(widget['@odata.etag'], /^W\//);
+});
+
+// @test-kind security: Inferred self navigation must not expose hidden related rows, linked fields, or either end of a secured lookup.
+test('HTTP self lookup reads apply row and field security before exposing a link', async (t) => {
+  let state;
+  const runtime = await securedSetup({
+    configure: (value) => {
+      state = value;
+    },
+    metadata: createMetadataService({ organizationId: ORG, mappings: () => state.mappings }),
+  });
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const parent = await securedRow(runtime, 'widgets', { name: 'Parent', secret: 'Hidden' });
+  const child = await securedRow(runtime, 'widgets', { name: 'Child', secret: 'Hidden' });
+  const other = await securedRow(runtime, 'widgets', { name: 'Other' }, runtime.admin);
+  const mapping = runtime.store.state.mappings.widget;
+  mapping.fields.parentid = { dataverseType: 'lookup', target: 'widget' };
+  mapping.fields.peerid = { dataverseType: 'lookup', targets: ['widget'] };
+  mapping.relationships.parent = { entity: 'widget', many: false, from: 'parentid', to: 'widgetid' };
+  const row = (id) => runtime.store.tableRows('widget').find((item) => lowerId(item.widgetid) === id.toLowerCase());
+  row(child).parentid = parent;
+  row(other).parentid = parent;
+  row(child).peerid = other;
+  const get = (id, path, user = runtime.basic) =>
+    runtime.send('GET', '/api/data/' + VERSION + '/widgets(' + id + ')' + path, { user, dataverseHttpReader: true });
+  const query = '?$select=name&$expand=widget_parent($select=name,secret;$expand=peerid($select=name))';
+  const expanded = (await get(parent, query)).body.widget_parent;
+  assert.deepEqual(
+    expanded.map((item) => [item.name, item.secret, item.peerid]),
+    [['Child', null, null]],
+  );
+  assert.equal((await get(parent, '/widget_parent/$count')).body, '1');
+  assert.equal((await get(parent, '/widget_parent/$ref')).body.value.length, 1);
+  assert.equal((await get(child, '/peerid')).status, 204);
+  assert.equal((await get(child, '/peerid/$ref')).status, 204);
+  assert.equal((await get(parent, query, runtime.admin)).body.widget_parent.length, 2);
+  for (const name of ['parentid', 'peerid']) mapping.fields[name].columnMetadata = { isSecured: true };
+  for (const path of [
+    '/widget_parent',
+    '/widget_parent/$ref',
+    '/widget_parent/$count',
+    '?$expand=widget_parent',
+    '/peerid/$ref',
+    '?$expand=peerid',
+  ]) {
+    const error = await failure(get(path.includes('peerid') ? child : parent, path));
+    assert.ok([400, 404].includes(error.status), path);
+  }
+  assert.equal((await get(parent, '/widget_parent/$count', runtime.admin)).body, '2');
+  mapping.relationships.peers = { entity: 'widget', many: true, from: 'widgetid', to: 'peerid', partner: 'peer' };
+  for (const path of ['/peer', '/peer/$ref', '?$expand=peer($select=name)']) {
+    const error = await failure(get(child, path));
+    assert.ok([400, 404].includes(error.status), path);
+  }
+  assert.equal((await get(child, '/peer?$select=name', runtime.admin)).body.name, 'Other');
+});
+
+// @test-kind security: A duplicate row must not bypass validation of authorized values or disclose the type of a secured field.
+test('bulk validation respects row-scoped access and field security before duplicate suppression', async (t) => {
+  const runtime = await securedSetup();
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const user = runtime.basic;
+  const id = await create(runtime, 'widgets', { name: 'before' }, user);
+  const row = { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: id, name: 'changed' };
+  for (const action of ['UpdateMultiple', 'UpsertMultiple']) {
+    const post = (data) =>
+      runtime.send('POST', `/api/data/${VERSION}/widgets/Microsoft.Dynamics.CRM.${action}`, {
+        user,
+        body: { Targets: [row, { ...row, ...data }] },
+        dataverseHttpReader: { method: 'POST', entitySet: 'widgets' },
+      });
+    const denied = await failure(post({ secret: 42 }));
+    assert.equal(denied.status, 403);
+    assert.equal(denied.details.innerCode, '0x8004f507');
+    const invalid = await failure(post({ name: 42 }));
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.details.innerCode, '0x80048d19');
+    assert.equal(runtime.store.tableRows('widget')[0].name, 'before');
+  }
 });

@@ -69,6 +69,49 @@ describe('standard tables through the Dataverse Web API', () => {
   });
   after(() => dv?.close());
 
+  // @test-kind observation: On 2026-12-15 the direct v9.2 empty selection succeeded. CSDL declares fileid only as a navigation.
+  it('accepts a file navigation selection without requiring a readable scalar file column', async () => {
+    const response = await dv.call('solutions?$select=fileid&$filter=solutionid%20eq%20null&$top=1');
+    assert.equal(response.status, 200);
+    const context = new URL('$metadata#solutions(fileid)', response.url).href;
+    assert.equal(await response.text(), JSON.stringify({ '@odata.context': context, value: [] }));
+  });
+
+  // @test-kind security: Naming the file navigation must never return the disabled scalar or make it a query operand.
+  it('keeps hidden standard file values and annotations out of populated projections', async () => {
+    const id = '913aa8d7-b0f0-42ef-81fe-b3aad8832384';
+    const row = { solutionid: id, uniquename: 'fixture', fileid: 'hidden-file-value' };
+    const rows = dv.store.tableRows('solution');
+    rows.push(row);
+    try {
+      for (const path of [
+        `solutions?$select=fileid,uniquename&$filter=solutionid eq ${id}`,
+        `solutions(${id})?$select=fileid,uniquename`,
+      ]) {
+        const response = await dv.call(path, { headers: { Prefer: 'odata.include-annotations="*"' } });
+        assert.equal(response.status, 200, path);
+        const body = await response.json();
+        const result = body.value?.[0] ?? body;
+        assert.equal(result.solutionid, id);
+        assert.equal(result.uniquename, 'fixture');
+        assert.equal(
+          Object.keys(result).some((key) => key.includes('fileid')),
+          false,
+        );
+        assert.doesNotMatch(JSON.stringify(body), /hidden-file-value/);
+      }
+      for (const query of ['$select=fileid_name', '$filter=fileid eq null', '$orderby=fileid']) {
+        const response = await dv.call('solutions?' + query);
+        assert.equal(response.status, 400, query);
+        assert.equal((await response.json()).error.code, '0x80060888');
+      }
+      assert.equal((await dv.call(`solutions(${id})/fileid`)).status, 404);
+    } finally {
+      const index = rows.indexOf(row);
+      if (index >= 0) rows.splice(index, 1);
+    }
+  });
+
   // @test-kind observation: Two empty direct selection controls and keyed GETs on 2026-12-15 exercised seeded standard read refusals.
   it('rejects unsupported standard reads without replacing a count parser error', async () => {
     for (const table of ['calendarrule', 'postregarding', 'sourcecontrolcomponentpayload']) {
@@ -231,6 +274,24 @@ describe('standard tables through the Dataverse Web API', () => {
     assert.equal(row.statecode, 0);
     assert.equal(row.statuscode, 1);
   });
+});
+
+// @test-kind security: A disabled custom file does not establish the existence of a platform navigation.
+it('still rejects a disabled file on a user mapping', async () => {
+  const mapping = {
+    logicalName: 'solution',
+    entitySet: 'invented_solutions',
+    idColumn: 'solutionid',
+    fields: { fileid: { dataverseType: 'file', validForRead: false, validForCreate: false, validForUpdate: false } },
+  };
+  const local = await start({ ...emptyState(), mappings: { solution: mapping }, tables: { solution: [] } });
+  try {
+    const response = await local.call('invented_solutions?$select=fileid');
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, '0x80060888');
+  } finally {
+    await local.close();
+  }
 });
 
 for (const site of [false, true]) {

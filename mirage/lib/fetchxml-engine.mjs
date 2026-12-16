@@ -1915,6 +1915,40 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return entity;
   }
 
+  // Direct key-only groups with optional counts of the key or primary
+  // name follow name order. Sort only already-filtered buckets. The name
+  // must never be added to the selected columns or serialized rows.
+  function orderKeyGroups(buckets, groups, aggregates) {
+    if (
+      !plan.dataverseWebApi ||
+      plan.datasource !== 'default' ||
+      plan.distinct ||
+      orderSpecs.length ||
+      plan.links.length ||
+      groups.length !== 1 ||
+      groups[0].attribute !== pk
+    )
+      return buckets;
+    const name = primaryNameColumn(rootMapping);
+    if (
+      !aggregates.every(
+        (column) => column.aggregate === 'countcolumn' && !column.distinct && [pk, name].includes(column.attribute),
+      ) ||
+      ctx.allowAggregateNameOrder?.(name) !== true
+    )
+      return buckets;
+    const field = definition(root, name);
+    const keyed = [];
+    for (const bucket of buckets) {
+      if (bucket.rows.length !== 1) return buckets;
+      const label = bucket.rows[0].base[name];
+      if (typeof label !== 'string') return buckets;
+      keyed.push({ bucket, key: sortKeyOf(label, field) });
+    }
+    keyed.sort((a, b) => compareSortKeys(a.key, b.key, collation));
+    return keyed.map((entry) => entry.bucket);
+  }
+
   function implicitAggregateOrder(groups) {
     if (!plan.dataverseWebApi || !groups.length) return;
     // A direct query limited to the root key and primary name follows the
@@ -2007,7 +2041,8 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       buckets.get(signature).rows.push(row);
     }
     if (!groups.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
-    const out = [...buckets.values()].map((bucket) => aggregateBucket(bucket, groups, aggregates, read));
+    const ordered = orderKeyGroups([...buckets.values()], groups, aggregates);
+    const out = ordered.map((bucket) => aggregateBucket(bucket, groups, aggregates, read));
     sortAggregateRows(out, groups);
     return { entities: out, keys: [] };
   }

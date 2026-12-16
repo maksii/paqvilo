@@ -267,7 +267,7 @@ test('bulk upsert classifies repeated primary IDs before applying create or upda
   }
 });
 
-// @test-kind contract: require an explicit observation to replace local bulk target type inference.
+// @test-kind contract: bulk target type overrides must include evidence.
 test('bulk target typing is a scoped observation', () => {
   assert.throws(() => observedConfig({ dataverseBulkTargetType: 'required' }), /evidence/);
   assert.throws(
@@ -324,4 +324,209 @@ test('required target types validate every item before any bulk write', async (t
     store.tableRows('widget').map((w) => w.name),
     ['accepted'],
   );
+});
+
+// @test-kind observation: Dataverse v9.2 December 2026 untyped create, update, upsert and delete, including an untyped second update, with individual GETs after each request.
+test('standard HTTP bulk writes reject untyped targets by default and leave all rows unchanged', async (t) => {
+  const { mappings, tables } = fixtureState();
+  const existing = '10000000-0000-4000-8000-0000000000ab';
+  const { request, json } = await contractModuleFixture(t, {
+    mappings,
+    tables,
+    extension: { name: 'invented-bulk', install() {} },
+  });
+  const write = (name, ...Targets) => request('POST', `/widgets/Microsoft.Dynamics.CRM.${name}Multiple`, { Targets });
+  const first = { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: existing, name: 'original' };
+  const second = { ...first, widgetid: MISSING, name: 'second' };
+  const read = async () =>
+    (await json(await request('GET', '/widgets?$select=widgetid,name&$orderby=name'), 200)).value;
+  await json(await write('Create', first, second), 200);
+  const before = await read();
+  assert.deepEqual(
+    before.map((row) => row.name),
+    ['original', 'second'],
+  );
+  for (const [action, targets] of [
+    ['Create', [{ name: 'new' }]],
+    [
+      'Update',
+      [
+        { ...first, name: 'partial' },
+        { widgetid: MISSING, name: 'invalid' },
+      ],
+    ],
+    ['Upsert', [{ widgetid: existing, name: 'changed' }]],
+    ['Upsert', [{ name: 'new' }]],
+    ['Delete', [{ widgetid: existing }]],
+  ]) {
+    const { error } = await json(await write(action, ...targets), 400);
+    assert.equal(error.code, '0x80048d19');
+    assert.deepEqual(await read(), before, action);
+  }
+});
+
+// @test-kind contract: projects can explicitly keep the legacy untyped Web API target behaviour.
+test('inferred mode accepts untyped standard HTTP bulk writes', async (t) => {
+  const { mappings, tables } = fixtureState();
+  const { request, json, store } = await contractModuleFixture(t, {
+    mappings,
+    tables,
+    observed: observedConfig({ dataverseBulkTargetType: 'inferred', evidence: 'Invented legacy fixture' }),
+    extension: { name: 'invented-bulk', install() {} },
+  });
+  await json(
+    await request('POST', '/widgets/Microsoft.Dynamics.CRM.CreateMultiple', { Targets: [{ name: 'legacy' }] }),
+    200,
+  );
+  assert.deepEqual(
+    store.tableRows('widget').map((row) => row.name),
+    ['legacy'],
+  );
+});
+
+// @test-kind observation: December 16 2026 v9.2 standard table bulk actions, unknown parameter before and after Targets, selection of the affected record after each request.
+test('unexpected bulk parameters fail before the operation and preserve the existing row', async (t) => {
+  const { mappings, tables } = fixtureState();
+  const { request, json } = await contractModuleFixture(t, {
+    mappings,
+    tables,
+    extension: { name: 'invented-bulk', install() {} },
+  });
+  const post = (action, body) => request('POST', '/widgets/Microsoft.Dynamics.CRM.' + action, body);
+  const target = { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: MISSING, name: 'original' };
+  await json(await post('CreateMultiple', { Targets: [target] }), 200);
+  const read = async () => json(await request('GET', `/widgets(${MISSING})?$select=name`), 200);
+  const before = await read();
+  assert.equal(before.name, 'original');
+  const Targets = [{ ...target, name: 'updated' }];
+  for (const action of ['UpdateMultiple', 'UpsertMultiple', 'CreateMultiple', 'DeleteMultiple']) {
+    for (const body of [
+      { Targets, Other: true },
+      { Other: true, Targets },
+      { Targets, targets: Targets },
+      { targets: Targets },
+      { TARGETS: Targets },
+    ]) {
+      const name = Object.keys(body).find((key) => key !== 'Targets');
+      const { error } = await json(await post(action, body), 400);
+      assert.equal(error.code, '0x80048d19');
+      assert.ok(
+        error.message.includes(
+          `The parameter '${name}' in the request payload is not a valid parameter for the operation '${action}'.`,
+        ),
+      );
+      assert.deepEqual(await read(), before, action);
+    }
+  }
+});
+
+// @test-kind observation: December 16 2026 v9.2 malformed collection, resource and scalar controls on a standard table.
+test('bulk payload reader reports malformed collections and items before message dispatch', async (t) => {
+  const { mappings, tables } = fixtureState();
+  mappings.widget.fields.quantity = { dataverseType: 'int' };
+  const { request, json, store } = await contractModuleFixture(t, {
+    mappings,
+    tables,
+    extension: { name: 'invented-bulk', install() {} },
+  });
+  const type = 'Microsoft.Dynamics.CRM.widget';
+  const target = { '@odata.type': type, widgetid: MISSING, name: 'original', quantity: 1 };
+  const post = (action, Targets) => request('POST', '/widgets/Microsoft.Dynamics.CRM.' + action, { Targets });
+  await json(await post('CreateMultiple', [target]), 200);
+  for (const action of ['CreateMultiple', 'UpdateMultiple', 'UpsertMultiple', 'DeleteMultiple']) {
+    for (const [input, detail] of [
+      [target, /StartObject.*StartArray/],
+      ['one', /PrimitiveValue.*'one'/],
+      [[{ ...target, '@odata.type': '' }], /type named '' could not be resolved/],
+      [
+        [{ ...target, '@odata.type': 'Collection(' + type + ')' }],
+        /kind 'Collection' instead of the expected kind 'Entity'/,
+      ],
+      [[{ ...target, quantity: 'xyz' }], /Cannot convert the literal 'xyz' to the expected type 'Edm.Int32'/],
+    ]) {
+      const { error } = await json(await post(action, input), 400);
+      assert.equal(error.code, '0x80048d19', action);
+      assert.match(error.message, detail);
+    }
+  }
+  for (const [item, code, detail] of [
+    [null, '0x80048d19', /PrimitiveValue.*StartObject/],
+    [[], '0x80048d19', /InvalidCastException/],
+    [{}, '0x80040216', /Custom state is not set for entity type crmbaseentity/],
+    [true, '0x80060888', /segment 'True'/],
+    [1, '0x80060888', /segment '1'/],
+    ['one', '0x80060888', /segment 'one'/],
+  ]) {
+    const { error } = await json(await post('UpdateMultiple', [item]), 400);
+    assert.equal(error.code, code);
+    assert.match(error.message, detail);
+  }
+  assert.deepEqual(
+    store.tableRows('widget').map((row) => row.quantity),
+    [1],
+  );
+});
+
+// @test-kind observation: December 16 2026 v9.2 repeated and missing keys with invalid integers, choices, lengths, annotations and follow-up reads.
+test('bulk reader validates every typed row before eliminating duplicates or looking up missing IDs', async (t) => {
+  const { mappings, tables } = fixtureState();
+  Object.assign(mappings.widget.fields, {
+    quantity: { dataverseType: 'int', minValue: -100, maxValue: 100 },
+    color: {
+      dataverseType: 'picklist',
+      options: [
+        { value: 1, label: 'Red' },
+        { value: 2, label: 'Blue' },
+      ],
+    },
+    code: { dataverseType: 'nvarchar', maxLength: 4 },
+  });
+  const { request, json } = await contractModuleFixture(t, {
+    mappings,
+    tables,
+    extension: { name: 'invented-bulk', install() {} },
+  });
+  const post = (action, Targets, extra) =>
+    request('POST', '/widgets/Microsoft.Dynamics.CRM.' + action, { Targets, ...extra });
+  const id = '10000000-0000-4000-8000-0000000000ab';
+  const valid = { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: id, quantity: 1 };
+  await json(await post('CreateMultiple', [valid]), 200);
+  const read = async () => json(await request('GET', '/widgets?$select=widgetid,quantity,code,color'), 200);
+  const before = await read();
+  const changed = { ...valid, quantity: 2 };
+  for (const [values, code] of [
+    [{ quantity: 'bad' }, '0x80048d19'],
+    [{ quantity: 1.5 }, '0x80048d19'],
+    [{ quantity: true }, '0x80048d19'],
+    [{ quantity: 2147483648 }, '0x80048d19'],
+    [{ quantity: 101 }, '0x8004432f'],
+    [{ color: 123 }, '0x8004431a'],
+    [{ code: 'abcde' }, '0x80044331'],
+  ]) {
+    const invalid = { ...valid, ...values };
+    for (const action of ['UpdateMultiple', 'UpsertMultiple']) {
+      for (const targets of [[changed, invalid], [{ ...invalid, widgetid: MISSING }]]) {
+        const { error } = await json(await post(action, targets), 400);
+        assert.equal(error.code, code, action);
+        assert.deepEqual(await read(), before);
+      }
+    }
+  }
+  for (const action of ['CreateMultiple', 'DeleteMultiple', 'UpdateMultiple', 'UpsertMultiple']) {
+    const { error } = await json(await post(action, [changed, { ...valid, quantity: 'bad' }]), 400);
+    assert.equal(error.code, '0x80048d19');
+    assert.match(error.message, /Cannot convert the literal 'bad'/);
+    assert.deepEqual(await read(), before);
+  }
+  for (const annotation of ['Targets@odata.type', 'Other@odata.type']) {
+    const { error } = await json(await post('UpdateMultiple', [changed], { [annotation]: 'String' }), 400);
+    assert.equal(error.code, '0x80048d19');
+    assert.match(error.message, /parameter payloads do not support OData property annotations/);
+  }
+  const badGuid = await json(await post('UpdateMultiple', [{ ...changed, widgetid: 'not-a-guid' }]), 400);
+  assert.equal(badGuid.error.code, '0x80048d19');
+  assert.match(badGuid.error.message, /Edm.Guid/);
+  assert.deepEqual(await read(), before);
+  await json(await post('UpdateMultiple', [changed, valid], { '@test.annotation': 'label' }), 204);
+  assert.equal((await read()).value[0].quantity, 2);
 });

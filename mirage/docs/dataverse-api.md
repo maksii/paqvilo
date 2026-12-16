@@ -419,10 +419,10 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
   not, the body's key values win and only missing ones are copied from the URL.
 - For standard-table Web API `CreateMultiple`, `UpdateMultiple`, `UpsertMultiple` and `DeleteMultiple` requests,
   include `"@odata.type": "Microsoft.Dynamics.CRM.<logical name>"` on each target. A leading `#` also works.
-  Set [`observed.dataverseBulkTargetType`](../../docs/configuration.md) to `required` with evidence to reproduce
-  the Dataverse v9.2 reader's 400 `0x80048d19` for a missing or unresolved type before any writes. The default
-  `inferred` accepts untyped targets for compatibility with existing local plug-in simulations. This setting leaves
-  SDK calls and elastic tables unchanged.
+  By default (`required`), a row with data but no type, an unresolved type or an unexpected action parameter
+  returns 400 `0x80048d19` before any target is written. An empty object in `UpdateMultiple` returns 400 `0x80040216`.
+  For legacy local clients that omit the type, set [`observed.dataverseBulkTargetType`](../../docs/configuration.md)
+  to `inferred` with evidence. This setting leaves SDK calls and elastic tables unchanged.
 - When `UpsertMultiple` repeats a primary ID on a standard table, the first update to an existing record wins.
   Repeating a new primary ID fails the request with 412 `0x80040237` and leaves all records unchanged.
 - `DeleteMultiple` deletes on elastic tables. On a standard table it validates `Targets` (an empty array returns

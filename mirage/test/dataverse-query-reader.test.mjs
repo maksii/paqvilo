@@ -731,3 +731,223 @@ test('HTTP metadata declares the navigable side of a mapped self lookup', async 
   assert.equal(row.parent.name, 'Parent');
   assert.equal((await (await read(key + '/parent?$select=name')).json()).name, 'Parent');
 });
+
+// @test-kind contract: A mapped self lookup's CSDL collection and a single-target field's CSDL navigation must both reach the related rows over HTTP.
+test('HTTP reads follow the declared self lookup and its one-sided collection without adding write routes', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const { sample: mapping } = store.state.mappings;
+  mapping.fields.mentorid = { dataverseType: 'lookup', targets: ['sample'] };
+  const rows = store.tableRows('sample'),
+    child = ID.slice(0, -1) + '2',
+    unrelated = ID.slice(0, -1) + '3';
+  rows.push(
+    {
+      sampleid: child,
+      name: 'Child',
+      parentid: { id: ID, logical_name: 'sample' },
+      mentorid: { id: ID, logical_name: 'sample' },
+    },
+    { sampleid: unrelated, name: 'Unrelated' },
+  );
+  const initial = structuredClone({ rows, mapping });
+  const base = server.origin + '/api/data/v9.2/';
+  const request = (path, method = 'GET', body) =>
+    fetch(base + path, {
+      method,
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const read = async (path) => {
+    const res = await request(path);
+    assert.equal(res.status, 200, path);
+    return res.json();
+  };
+  const metadata = await (await request('$metadata')).text();
+  for (const name of ['mentorid', 'sample_parent'])
+    assert.ok(metadata.includes('<NavigationPropertyBinding Path="' + name + '" Target="samples" />'));
+  const parent = 'samples(' + ID + ')',
+    leaf = 'samples(' + child + ')';
+  const nested = await read(
+    parent + '?$select=name&$expand=sample_parent($select=name;$expand=mentorid($select=name))',
+  );
+  assert.deepEqual(
+    nested.sample_parent.map((row) => [row.name, row.mentorid.name]),
+    [['Child', 'Unchanged']],
+  );
+  assert.deepEqual(
+    (await read(parent + '/sample_parent?$select=name')).value.map((row) => row.name),
+    ['Child'],
+  );
+  assert.equal(await read(parent + '/sample_parent/$count'), 1);
+  assert.deepEqual((await read(parent + '/sample_parent/$ref')).value, [{ '@odata.id': base + leaf }]);
+  const linked = await read(leaf + '?$select=_mentorid_value&$expand=mentorid($select=name)');
+  assert.equal(linked._mentorid_value, ID);
+  assert.equal(linked.mentorid.name, 'Unchanged');
+  assert.equal((await read(leaf + '/mentorid?$select=name')).name, 'Unchanged');
+  assert.equal((await read(leaf + '/mentorid/$ref'))['@odata.id'], base + parent);
+  for (const nav of ['parent', 'mentorid'])
+    assert.equal((await request(leaf + '/' + nav + '/$value')).status, 405, nav);
+  assert.equal((await request(parent + '/mentorid')).status, 204);
+  assert.deepEqual((await read(leaf + '/sample_parent')).value, []);
+  for (const [status, path, method, body] of [
+    [400, parent + '/sample_parent/$ref', 'POST', { '@odata.id': base + 'samples(' + unrelated + ')' }],
+    [404, leaf + '/mentorid/$ref', 'DELETE'],
+    [404, leaf + '/mentorid/$ref', 'PUT', { '@odata.id': base + 'samples(' + unrelated + ')' }],
+    [400, parent, 'PATCH', { sample_parent: [{ name: 'Unexpected' }] }],
+  ])
+    assert.equal((await request(path, method, body)).status, status, method + ' ' + path);
+  for (const identity of [{}, { dataverse: true }, { dataverse: true, dataverseWebApi: true }])
+    assert.deepEqual(store.relationshipsFor(mapping, identity), initial.mapping.relationships);
+  assert.deepEqual({ rows: store.tableRows('sample'), mapping: store.state.mappings.sample }, initial);
+});
+
+// @test-kind contract: Explicit roles win over generated names. Conflicting partners, scalar collisions and multiple targets stay unresolved.
+test('HTTP inferred self lookup reads refuse ambiguous declarations', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const mapping = store.state.mappings.sample;
+  const parent = mapping.relationships.parent;
+  mapping.fields.otherid = { dataverseType: 'lookup', targets: ['sample'] };
+  mapping.fields.conflicting = { dataverseType: 'lookup', targets: ['sample', 'contact'] };
+  mapping.fields.unreadable = { ...mapping.fields.otherid, validForRead: false };
+  mapping.fields.unpublished = { ...mapping.fields.otherid, dataverseMetadata: { IsValidODataAttribute: false } };
+  mapping.fields.unmapped = { dataverseType: 'lookup', target: 'sample' };
+  mapping.relationships.other = { ...parent, from: 'otherid', partner: 'sample_parent' };
+  const read = async (nav) => {
+    const response = await fetch(
+      server.origin + '/api/data/v9.2/samples(' + ID + ')?$expand=' + nav + '($select=name)',
+      { headers: { authorization: 'Bearer ' + token } },
+    );
+    return [response.status, await response.json()];
+  };
+  for (const nav of ['sample_parent', 'conflicting', 'otherid', 'unreadable', 'unpublished', 'unmapped'])
+    assert.equal((await read(nav))[0], 400, nav);
+  Object.assign(mapping.relationships.other, { partner: 'second', schemaName: 'Sample_Parent' });
+  assert.equal((await read('second'))[0], 400);
+  assert.equal((await read('sample_parent'))[0], 400);
+  delete mapping.relationships.other;
+  mapping.fields.sample_parent = { dataverseType: 'nvarchar' };
+  assert.equal((await read('sample_parent'))[0], 400);
+  delete mapping.fields.sample_parent;
+  mapping.relationships.sample_parent = { ...parent, from: 'otherid' };
+  const [status, result] = await read('sample_parent');
+  assert.equal(status, 200);
+  assert.equal(result.sample_parent, null);
+});
+
+// @test-kind contract: Collection-only mappings expose their single lookup under the exact CSDL partner or column name.
+test('HTTP reads follow a self collection back to its owner by the advertised lookup', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const mapping = store.state.mappings.sample;
+  const role = { entity: 'sample', many: true, from: 'sampleid', to: 'mentorid', partner: 'mentor' };
+  mapping.fields.mentorid = { dataverseType: 'lookup', targets: ['sample'] };
+  mapping.fields.tutorid = { dataverseType: 'lookup', targets: ['sample'] };
+  mapping.relationships.mentees = role;
+  mapping.relationships.students = { entity: 'sample', many: true, from: 'sampleid', to: 'tutorid' };
+  const child = ID.slice(0, -1) + '2',
+    parent = { id: ID, logical_name: 'sample' };
+  store.tableRows('sample').push({ sampleid: child, name: 'Child', mentorid: parent, tutorid: parent });
+  const initial = structuredClone({ mapping, rows: store.tableRows('sample') });
+  const base = server.origin + '/api/data/v9.2/';
+  const fetchPath = (path, method = 'GET') =>
+    fetch(base + path, {
+      method,
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    });
+  const leaf = 'samples(' + child + ')';
+  const read = async (suffix) => {
+    const response = await fetchPath(leaf + suffix);
+    assert.equal(response.status, 200, suffix);
+    return response.json();
+  };
+  const xml = await (await fetchPath('$metadata')).text();
+  for (const [nav, column] of [
+    ['mentor', 'mentorid'],
+    ['tutorid', 'tutorid'],
+  ]) {
+    assert.ok(xml.includes('<NavigationPropertyBinding Path="' + nav + '" Target="samples" />'));
+    assert.equal((await read('/' + nav + '?$select=name')).name, 'Unchanged');
+    assert.equal((await read('/' + nav + '/$ref'))['@odata.id'], base + 'samples(' + ID + ')');
+    const row = await read('?$select=_' + column + '_value&$expand=' + nav + '($select=name)');
+    assert.equal(row[nav].name, 'Unchanged');
+    assert.equal(row['_' + column + '_value'], ID);
+    for (const segment of ['$value', 'name', 'mentor'])
+      assert.equal((await fetchPath(leaf + '/' + nav + '/' + segment)).status, 405);
+    assert.equal((await fetchPath(leaf + '/' + nav + '/unknown')).status, 404);
+    assert.equal((await fetchPath(leaf + '/' + nav + '/$ref', 'DELETE')).status, 404);
+  }
+  const expand = async (name) => (await fetchPath(leaf + '?$expand=' + name + '($select=name)')).status;
+  assert.equal(await expand('mentorid'), 400);
+  assert.deepEqual({ mapping: store.state.mappings.sample, rows: store.tableRows('sample') }, initial);
+  mapping.relationships.duplicate = { ...role, to: 'tutorid' };
+  assert.equal(await expand('mentor'), 400);
+  assert.equal(await expand('tutorid'), 400);
+  delete mapping.relationships.duplicate;
+  role.from = 'name';
+  assert.equal(await expand('mentor'), 400);
+  role.from = 'sampleid';
+  mapping.fields.mentor = { dataverseType: 'nvarchar' };
+  assert.equal(await expand('mentor'), 400);
+});
+
+// @test-kind security: Nested read exclusions must protect normal and raw reads, query operands and aggregates.
+test('HTTP enforces nested read exclusions and preserves explicit visibility overrides', async (t) => {
+  const { server, store, token } = await queryReader(t);
+  const { fields } = store.state.mappings.sample;
+  const hidden = { validForRead: false };
+  const visible = { IsValidForRead: true };
+  fields.first = { dataverseType: 'nvarchar', columnMetadata: hidden };
+  fields.second = { dataverseType: 'nvarchar', validForRead: true, dataverseMetadata: { IsValidForRead: false } };
+  fields.allowed = { dataverseType: 'nvarchar', columnMetadata: hidden, dataverseMetadata: visible };
+  fields.denied = { dataverseType: 'nvarchar', validForRead: false, dataverseMetadata: visible };
+  fields.visibleid = { dataverseType: 'lookup', targets: ['sample'] };
+  fields.hiddenid = { ...fields.visibleid, dataverseMetadata: { IsValidForRead: false } };
+  const pointer = { id: ID, logical_name: 'sample' };
+  Object.assign(store.tableRows('sample')[0], {
+    first: 'concealed',
+    second: 'concealed',
+    allowed: 'Visible',
+    denied: 'concealed',
+    visibleid: pointer,
+    hiddenid: pointer,
+  });
+  const read = (path) =>
+    fetch(server.origin + '/api/data/v9.2/samples' + path, {
+      headers: { authorization: 'Bearer ' + token, prefer: 'odata.include-annotations="*"' },
+    });
+  for (const column of ['first', 'second', 'denied', '_hiddenid_value']) {
+    for (const path of [
+      '?$select=' + column,
+      '(' + ID + ')?$select=' + column,
+      '?$orderby=' + column,
+      '?$filter=' + column + ' eq null',
+    ]) {
+      const response = await read(path);
+      assert.equal(response.status, 400, path);
+      assert.equal((await response.json()).error.code, '0x80060888', path);
+    }
+  }
+  for (const path of [
+    '(' + ID + ')/first',
+    '(' + ID + ')/second/$value',
+    '?$expand=hiddenid',
+    '?$apply=groupby((first))',
+  ]) {
+    const response = await read(path);
+    assert.equal(response.status, path.endsWith('/first') ? 404 : 400, path);
+    assert.doesNotMatch(await response.text(), /concealed/);
+  }
+  const xml =
+    '<fetch aggregate="true"><entity name="sample"><attribute name="second" alias="g" groupby="true"/></entity></fetch>';
+  assert.equal((await read('?fetchXml=' + encodeURIComponent(xml))).status, 400);
+  for (const path of ['?$select=*', '?$select=sampleid,allowed,_visibleid_value']) {
+    const response = await read(path);
+    assert.equal(response.status, 200);
+    const {
+      value: [row],
+    } = await response.json();
+    assert.equal(row.sampleid, ID);
+    assert.equal(row._visibleid_value, ID);
+    assert.equal(row.allowed, 'Visible');
+    assert.doesNotMatch(JSON.stringify(row), /concealed|hiddenid|"(?:first|second|denied)"/);
+  }
+});

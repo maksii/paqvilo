@@ -1100,6 +1100,16 @@ function applyStandardWriteFlags(src, name, meta) {
   }
 }
 
+// Preserve existing local read exclusions. For nested facts use attributeOf's precedence:
+// a Dataverse override wins over exported facts, and compact attributes use synthesized flags.
+export function unreadableField(field) {
+  if (field?.validForRead === false) return true;
+  const override = field?.dataverseMetadata?.IsValidForRead;
+  if (typeof override === 'boolean') return !override;
+  if (field?.columnMetadata?.validForRead !== false) return false;
+  return !COMPACT_TYPES.has(String(field.columnMetadata.type ?? field.dataverseType ?? '').toLowerCase());
+}
+
 // Exported access flags can describe a retired attribute. Explicit OData facts take precedence.
 function applyAttributeVisibility(src, name, facts, meta) {
   if (src.def?.primaryIdAttribute === name && src.idColumn === name) {
@@ -2434,9 +2444,76 @@ export function createMetadataService({
       typeof witnessedVersion === 'string' && /^\d+$/.test(witnessedVersion) ? metadataDigest() : undefined;
   }
 
+  function selfLookupAttribute(src, column, many) {
+    const field = own(src.fields, column);
+    if (!field || field.validForRead === false || (field.target != null && field.target !== src.logical)) return null;
+    const attribute = attributeOf(src, column, field);
+    if (
+      attribute.AttributeType !== 'Lookup' ||
+      attribute.IsValidODataAttribute === false ||
+      attribute.IsValidForRead === false
+    )
+      return null;
+    const targets = attribute.Targets ?? [];
+    if (targets.length === 1 && targets[0] === src.logical) return attribute;
+    // Only the mapped role supplies an inverse for the legacy singular target.
+    return many && !targets.length && !field.targets && !field.lookupTargets && field.target === src.logical
+      ? attribute
+      : null;
+  }
+
+  // A collection contributes its named partner or the lookup column. A lookup
+  // contributes its named partner or the relationship schema. Reject duplicate claims.
+  function missingSelfRole(src, roles, name) {
+    const { logical, idColumn } = src;
+    const matches = roles.filter(([nav, rel]) => {
+      if (rel.intersect || rel.entity !== logical || typeof rel.many !== 'boolean') return false;
+      const fallback = rel.many ? rel.to : relationshipSchemaName(logical, nav, rel);
+      return (rel.partner ?? fallback) === name;
+    });
+    if (matches.length > 1 || own(src.m.relationships, name)) return null;
+    const inverse = matches[0]?.[1];
+    if (!inverse) return { column: name, many: false };
+    const many = inverse.many === false;
+    if ((many ? inverse.to : inverse.from) !== idColumn) return null;
+    const column = many ? inverse.from : inverse.to;
+    if ((many || column !== name) && inverseShadowsColumn(src, name)) return null;
+    const schemaName = relationshipSchemaName(logical, ...matches[0]).toLowerCase();
+    if (
+      roles.some(
+        ([nav, rel]) => rel !== inverse && relationshipSchemaName(logical, nav, rel).toLowerCase() === schemaName,
+      )
+    )
+      return null;
+    return { column, many, inverse };
+  }
+
+  // Only partial, mapping-only self lookups need this read fallback. Declared relationships
+  // and source-backed tables have their own routing.
+  function httpSelfLookup(logical, name) {
+    if (!/^[A-Za-z_]\w*$/.test(name) || Object.hasOwn(Object.prototype, name) || name === 'prototype') return null;
+    const src = source(logical);
+    if (!src?.m || src.def || src.s || src.isVirtual || src.m.intersect) return null;
+    if ((src.m.tableType ?? src.m.dataverseMetadata?.TableType) === 'Elastic') return null;
+    const roles = Object.entries(src.m.relationships ?? {});
+    const role = missingSelfRole(src, roles, name);
+    if (!role) return null;
+    const { column, many, inverse } = role;
+    const attribute = selfLookupAttribute(src, column, many);
+    if (!attribute) return null;
+    const secured = attribute.IsSecured === true;
+    if (many) return { entity: logical, from: src.idColumn, to: column, many: true, secured };
+    if (
+      roles.some(([, rel]) => rel !== inverse && (rel.from === column || (rel.entity === logical && rel.to === column)))
+    )
+      return null;
+    return { entity: logical, from: column, to: src.idColumn, many: false, secured };
+  }
+
   return {
     metadataId: metadataIdOf,
     captureObservedVersion,
+    httpSelfLookup,
     httpPropertyOrder(logical) {
       const src = source(logical);
       if (!src) return undefined;

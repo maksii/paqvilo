@@ -1271,7 +1271,7 @@ async function recordCall(d, route, common) {
     bypassStepIds: common.bypassStepIds,
     systemParameters: common.systemParameters,
     collectionActions: d.operations?.collectionActions,
-    dataverseBulkTargetType: d.observed?.dataverseBulkTargetType,
+    dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
     dataverseHttpReader: dataverseHttpReaderContext({
       method: common.method,
       route,
