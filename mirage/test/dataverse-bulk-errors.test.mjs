@@ -530,3 +530,45 @@ test('bulk reader validates every typed row before eliminating duplicates or loo
   await json(await post('UpdateMultiple', [changed, valid], { '@test.annotation': 'label' }), 204);
   assert.equal((await read()).value[0].quantity, 2);
 });
+
+// @test-kind observation: December 16 2026 v9.2 UpdateMultiple and UpsertMultiple with alternate GUID spellings, followed by reads of the canonical ID.
+test('standard HTTP bulk actions resolve alternate GUID spellings to the same row', async (t) => {
+  const { mappings, tables } = fixtureState();
+  const { request, json, store } = await contractModuleFixture(t, {
+    mappings,
+    tables,
+    extension: { name: 'invented-bulk', install() {} },
+  });
+  const id = 'aa123456-0123-4567-89ab-123456789abc';
+  const post = (action, widgetid, name) =>
+    request('POST', '/widgets/Microsoft.Dynamics.CRM.' + action, {
+      Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid, name }],
+    });
+  await json(await post('CreateMultiple', id, 'first'), 200);
+  let sequence = 0;
+  for (const action of ['UpdateMultiple', 'UpsertMultiple']) {
+    for (const key of [
+      id,
+      id.toUpperCase(),
+      '{' + id + '}',
+      '{' + id.toUpperCase() + '}',
+      id.replaceAll('-', ''),
+      ' ' + id + ' ',
+      '(' + id + ')',
+    ]) {
+      const next = String(++sequence);
+      await json(await post(action, key, next), 204);
+      const read = await json(await request('GET', '/widgets(' + id + ')?$select=name'), 200);
+      assert.equal(read.name, next);
+      assert.equal(store.tableRows('widget').length, 1);
+    }
+  }
+  for (const invalid of [1, true, [id], { id }, '', 'bad']) {
+    const { error } = await json(await post('UpdateMultiple', invalid, 'changed'), 400);
+    assert.equal(error.code, '0x80048d19');
+  }
+  assert.deepEqual(
+    store.tableRows('widget').map((row) => row.name),
+    [String(sequence)],
+  );
+});

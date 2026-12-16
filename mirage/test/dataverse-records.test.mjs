@@ -4065,3 +4065,60 @@ test('bulk validation respects row-scoped access and field security before dupli
     assert.equal(runtime.store.tableRows('widget')[0].name, 'before');
   }
 });
+
+// @test-kind security: Explicit navigation reads must not join on a hidden lookup, even for administrators.
+test('direct navigation, counts and references respect the visibility of the mapped join column', async (t) => {
+  let state;
+  const runtime = await securedSetup({
+    configure: (value) => {
+      state = value;
+    },
+    metadata: createMetadataService({ organizationId: ORG, mappings: () => state.mappings }),
+  });
+  ownedFixture(t).add(() => runtime.handlers.close());
+  const parent = await securedRow(runtime, 'widgets', { name: 'Parent' });
+  const child = await securedRow(runtime, 'widgets', { name: 'Child' });
+  const other = await securedRow(runtime, 'widgets', { name: 'Other' }, runtime.admin);
+  const mapping = runtime.store.state.mappings.widget;
+  const key = { dataverseType: 'lookup', targets: ['widget'] };
+  mapping.relationships.parent = { entity: 'widget', many: false, from: 'parentid', to: 'widgetid' };
+  mapping.relationships.children = { entity: 'widget', many: true, from: 'widgetid', to: 'parentid' };
+  for (const id of [child, other])
+    runtime.store.tableRows('widget').find((row) => lowerId(row.widgetid) === id.toLowerCase()).parentid = parent;
+  const base = '/api/data/' + VERSION + '/widgets(';
+  const up = base + child + ')/parent';
+  const down = base + parent + ')/children';
+  for (const user of [runtime.basic, runtime.admin]) {
+    const read = (path) => runtime.send('GET', path, { user, dataverseHttpReader: true });
+    for (const hidden of [
+      { validForRead: false },
+      { dataverseMetadata: { IsValidForRead: false } },
+      { columnMetadata: { validForRead: false } },
+    ]) {
+      mapping.fields.parentid = { ...key, ...hidden };
+      assert.equal((await read(up)).status, 204);
+      assert.equal((await read(up + '/$ref')).status, 204);
+      assert.deepEqual((await read(down)).body.value, []);
+      assert.deepEqual((await read(down + '/$ref')).body.value, []);
+      assert.equal((await read(down + '/$count')).body, '0');
+      assert.deepEqual((await read(base + parent + ')?$expand=children')).body.children, []);
+    }
+    mapping.fields.parentid = {
+      ...key,
+      columnMetadata: { validForRead: false },
+      dataverseMetadata: { IsValidForRead: true },
+    };
+    const visible = user === runtime.basic ? [child] : [child, other];
+    assert.equal((await read(up + '?$select=name')).body.name, 'Parent');
+    assert.equal((await read(up + '/$ref')).body['@odata.id'], ORIGIN + base + parent + ')');
+    assert.deepEqual(
+      (await read(down + '?$select=name')).body.value.map((row) => row.widgetid).sort(),
+      [...visible].sort(),
+    );
+    assert.deepEqual(
+      (await read(down + '/$ref')).body.value.map((row) => row['@odata.id']).sort(),
+      visible.map((id) => ORIGIN + base + id + ')').sort(),
+    );
+    assert.equal((await read(down + '/$count')).body, String(visible.length));
+  }
+});

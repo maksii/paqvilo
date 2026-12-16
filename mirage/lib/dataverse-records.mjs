@@ -691,6 +691,15 @@ function isBulkObject(target) {
   return target !== null && typeof target === 'object' && !Array.isArray(target);
 }
 
+// The Web API accepts compact, parenthesized and braced GUIDs in the primary key.
+function bulkPrimaryKey(target, column) {
+  const raw = target[column];
+  if (typeof raw !== 'string') return target;
+  const id = raw.trim().replace(/^([\da-f]{8})([\da-f]{4})([\da-f]{4})([\da-f]{4})([\da-f]{12})$/i, '$1-$2-$3-$4-$5');
+  const canonical = guidKey(id);
+  return canonical && canonical !== raw.toLowerCase() ? { ...target, [column]: canonical } : target;
+}
+
 function missingTargets(name) {
   return invalid(
     name === 'UpsertMultiple'
@@ -3516,9 +3525,13 @@ export function createRecordHandlers({
   function relatedRows(c, mapping, row, rel, segmentKey) {
     const target = store.resolveMapping(rel.entity);
     const wanted = segmentKey ? parseKey(segmentKey)?.id : null;
+    // Resolve both ends of a direct HTTP join under the same column masks as $expand.
+    // The parent came from the key lookup, outside queryContext's masked readRows.
+    const options = c.dataverseHttpReader && !c.portal ? rowsOptionsOf(c) : { backendRowsFilter: rowsFilterOf(c) };
+    const parent = options.backendRowsMask?.(mapping.logicalName)?.(row) ?? row;
     const rows = store
-      .queryContext(c.identity, { metadata: readFieldsOf, backendRowsFilter: rowsFilterOf(c) })
-      .related(row, rel, mapping.logicalName)
+      .queryContext(c.identity, { metadata: readFieldsOf, ...options })
+      .related(parent, rel, mapping.logicalName)
       .filter((item) => !wanted || sameId(item[target.idColumn], wanted));
     return { target, rows };
   }
@@ -4102,7 +4115,8 @@ export function createRecordHandlers({
     return (target) => {
       const data = payload(mapping, target, operations.includes('update'));
       for (const key of Object.keys(data)) {
-        if (key.endsWith(BIND) || !writable(key)) delete data[key];
+        if (key.endsWith(BIND)) delete data[key];
+        else if (!writable(key)) return;
       }
       store.coerceRecord(mapping, data, options);
     };
@@ -4130,7 +4144,7 @@ export function createRecordHandlers({
     if (c.dataverseHttpReader && !c.portal) {
       for (const key of Object.keys(c.body ?? {})) {
         if (key === 'Targets') {
-          targets = targetsOf(c);
+          targets = targetsOf(c).map((target) => bulkPrimaryKey(target, c.mapping.idColumn));
           readBulkRows(c, targets);
         } else assertBulkParameter(key, c.mapping, c.route.name);
       }
