@@ -125,6 +125,12 @@ validation and CI run `scripts/check-test-tags.mjs` on changed test files.
   user request naming the exact change, recorded as a retirement entry in `scripts/parity-retirements.json`.
 - Hand-written tests cannot be newly tagged `parity`. Evidence linked by hand, or a single capture, is `observation`; a
   local model without proof is `unproven` and is never presented as parity.
-- Never weaken a `security` test without explicit user approval. Documentation, memory, another tool, a forum post or an
-  assumption is not proof.
+- Agents may and should correct a `security` test without asking for approval when a live recording conclusively
+  disproves its expected behaviour. Verify the same request, configuration, permissions and starting state. Confirm
+  the exact response and independently check any claimed data change. Cite the redacted evidence, replace the false
+  expectation with the precise observed result and retain every other protection. Run the relevant regressions.
+- Obtain explicit human approval before changing the expected security behaviour only when the live evidence is
+  missing, ambiguous or does not cover the proposed change. Documentation, a local result or a guess cannot establish
+  live behaviour. A live response alone cannot establish what a separate local safeguard should permit. For tests
+  also tagged `parity`, follow the recorded-case rules above.
 - Do not tag a whole file `parity` because one test is; split or tag per test.

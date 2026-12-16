@@ -54,7 +54,7 @@ proof region ends with the subtest body; the surrounding fixture setup and diagn
 | `compatibility` | A published contract such as OData, HTTP or an SDK wire format                           | Cite the contract in the tag. Update when it changes or native evidence contradicts it.   |
 | `unproven`      | A local model without native or documentary evidence                                     | State the assumption and revise as evidence arrives.                                      |
 | `contract`      | A Paqvilo design decision, such as CLI or admin API behaviour                            | Explain the decision. Update tests and docs together when the design changes.             |
-| `security`      | A guarantee such as keeping secrets private, path confinement or privilege checks        | State the guarantee. Never weaken it without explicit user approval.                      |
+| `security`      | A guarantee such as keeping secrets private, path confinement or privilege checks        | State the guarantee. Correct disproved expectations using the evidence rules below.       |
 | `tooling`       | CI, hooks, release scripts, harnesses or generators                                      | Update with the tool.                                                                     |
 
 If native behaviour contradicts a published contract, cite the capture as `observation`. For `parity`, use
@@ -63,8 +63,15 @@ memory, another tool, a forum post or an assumption cannot establish parity.
 
 ## Rules
 
-- For a failing `parity` or `security` assertion, fix the code. Do not edit the assertion or add a known gap
-  to make a recorded case pass.
+- For a failing `parity` assertion, fix the code. Do not edit the assertion or add a known gap to make it pass.
+- Agents should correct a false `security` expectation without approval when a recorded live request conclusively
+  demonstrates the correct behaviour under the same configuration, permissions and starting state. Verify the exact
+  response and independently confirm any claimed data changes. Cite redacted evidence, assert the precise result and
+  preserve the other protections. For example, correct a disproved refusal code while still checking that the response
+  contains no secret. Run the relevant regressions.
+- Only changes to expected security behaviour without conclusive live evidence require explicit human approval.
+  Evidence about the host cannot determine a separate local policy. When the expectation is correct, fix the code.
+  The recorded-case rules still apply to tests also tagged `parity`.
 - Retire or retag an existing parity assertion only on explicit user request naming the exact change.
   Record that authorization in the [retirement file](#retirements).
 - A hand-written test cannot be newly tagged `parity`. The checker accepts a new `parity` tag only as the file-level tag
