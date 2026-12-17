@@ -80,7 +80,7 @@ function negotiatedBody(body, metadata, layoutOf) {
   const context = body['@odata.context'];
   const responseType =
     metadata === 'full' && typeof context === 'string' && /#Microsoft\.Dynamics\.CRM\.\w+Response$/.test(context);
-  if (metadata === 'none' && Array.isArray(body.value) && context.endsWith('/$metadata')) return absoluteSets(body);
+  if (metadata === 'none' && Array.isArray(body.value) && context?.endsWith('/$metadata')) return absoluteSets(body);
   return responseType ? typedResponse(body, context.slice(context.lastIndexOf('#')), layoutOf) : body;
 }
 

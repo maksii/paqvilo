@@ -173,6 +173,46 @@ test('create table: 204 with OData-EntityId and a dataverseOnly mapping flagged 
   assert.equal(entity.OwnershipType, 'UserOwned');
 });
 
+// @test-kind observation: recorded live on 2026-12-17 (dec17 run open54 table.create, column.*, key.*, choice.create), on an invented table.
+test('a created definition is named in OData-EntityId and Location, below its table as the caller wrote it', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  const named = async (path, body) => {
+    const { status, headers } = await send(api, 'POST', path, { body });
+    assert.equal(status, 204);
+    assert.equal(headers.Location, headers['OData-EntityId']);
+    return headers.Location.slice(ORIGIN.length);
+  };
+  const table = await named(ENTITIES, tableBody());
+  assert.match(table, /\/EntityDefinitions\([0-9a-f-]{36}\)$/);
+  const byName = entityPath('new_bankaccount');
+  const below = (path, part) => (url) => assert.ok(url.startsWith(`${path}/${part}(`), url);
+  below(byName, 'Attributes')(await named(`${byName}/Attributes`, column('String', 'new_One', { MaxLength: 50 })));
+  below(table, 'Attributes')(await named(`${table}/Attributes`, column('String', 'new_Two', { MaxLength: 50 })));
+  const encoded = byName.replaceAll("'", '%27');
+  below(byName, 'Attributes')(await named(`${encoded}/Attributes`, column('String', 'new_Three', { MaxLength: 50 })));
+  const key = (schema, name) => ({ SchemaName: schema, DisplayName: label(schema), KeyAttributes: [name] });
+  below(byName, 'Keys')(await named(`${byName}/Keys`, key('new_KeyOne', 'new_one')));
+  below(table, 'Keys')(await named(`${table}/Keys`, key('new_KeyTwo', 'new_two')));
+  const choice = await createGlobalSet(api, 'new_tones');
+  assert.equal(choice.headers.Location, choice.headers['OData-EntityId']);
+});
+
+// @test-kind observation: recorded live on 2026-12-17 (dec17 run open54 relationship.table), on an invented table.
+test('a relationship cannot be created below a table', async () => {
+  const api = fakeApi(await fixtureStore());
+  await assert.rejects(send(api, 'POST', `${entityPath('widget')}/ManyToOneRelationships`, { body: {} }), (error) => {
+    assert.equal(error.message, 'Post on Navigation Property is only supported on Contained Entities.');
+    assert.equal(error.status, 405);
+    assert.deepEqual(error.details, {
+      innerCode: '0x80060888',
+      httpStatus: 405,
+      allow: 'GET,OPTIONS,GET,HEAD,POST',
+    });
+    return true;
+  });
+});
+
 test('create table rejects a missing prefix, a quote in the name, a taken entity set and a non-string primary name', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);

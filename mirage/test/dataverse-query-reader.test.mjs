@@ -7,6 +7,7 @@ import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { parseODataExpression, parseOrderBy } from '../lib/odata-query.mjs';
+import { WIDGET, queryRulesApi } from './support/dataverse-query-rules.mjs';
 const APP = '10000000-0000-4000-8000-000000000001',
   ID = '20000000-0000-4000-8000-000000000001';
 async function queryReader(t, observed) {
@@ -951,4 +952,25 @@ test('HTTP enforces nested read exclusions and preserves explicit visibility ove
     assert.equal(row.allowed, 'Visible');
     assert.doesNotMatch(JSON.stringify(row), /concealed|hiddenid|"(?:first|second|denied)"/);
   }
+});
+
+// @test-kind observation: recorded live on 2026-12-17 (dec17 run q17w-s7 s.grammar.filter.73, .75, p.single.148), on an invented schema.
+test('a literal with an OData 3 prefix is refused, and links are answered without metadata', async (t) => {
+  const { get } = await queryRulesApi(t);
+  for (const [column, literal, at] of [
+    ['widgetid', `guid'${WIDGET(1)}'`, 12],
+    ['stamp', "datetime'2026-12-17T10:00:00'", 9],
+  ]) {
+    const filter = `${column} eq ${literal}`;
+    const { status, json } = await get(`widgets?$select=name&$filter=${encodeURIComponent(filter)}`);
+    assert.equal(status, 400);
+    assert.equal(json.error.code, '0x80060888');
+    assert.equal(json.error.message, `Unrecognized 'Edm.String' literal '${literal}' at '${at}' in '${filter}'.`);
+  }
+  const links = await get(`widgets(${WIDGET(1)})/widget_parts/$ref`, {
+    Accept: 'application/json;odata.metadata=none',
+  });
+  assert.equal(links.status, 200);
+  assert.deepEqual(Object.keys(links.json), ['value']);
+  for (const link of links.json.value) assert.match(link['@odata.id'], /\/parts\([0-9a-f-]{36}\)$/);
 });

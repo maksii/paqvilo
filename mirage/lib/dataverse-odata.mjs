@@ -917,7 +917,7 @@ function pluginFaultDetails(
   const table = logical ?? /^Entity '([a-z_][a-z0-9_]*)' With Id = /i.exec(message)?.[1]?.toLowerCase();
   // The store of file columns answers for a column without a file (live open27 annotated.032).
   const fileStore =
-    code === '0x80040217' && message.startsWith('No file attachment found for attribute: ') ? FILE_STORE_PLUGIN : null;
+    code === '0x80040217' && message?.startsWith('No file attachment found for attribute: ') ? FILE_STORE_PLUGIN : null;
   const serviceMethod = query ? 'QUERY' : method;
   const step = validation ? validationStep('POST') : faultStep(details, fileStore ?? table, serviceMethod, code);
   const plugin =
@@ -1086,7 +1086,7 @@ function dataverseErrorMessage(message, details, { status, code, keyViolation, l
 }
 
 function routedErrorDetails(given, status, message) {
-  if (status === 405 && message.startsWith('The requested resource does not support http method '))
+  if (status === 405 && message?.startsWith('The requested resource does not support http method '))
     return { ...given, route: true };
   if (/^Resource not found for the segment '.*'$/s.test(message)) return { repeatRequestId: true, ...given };
   return given;

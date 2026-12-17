@@ -306,9 +306,9 @@ export function expressionReader(
     const edm = QUOTED_TYPES[prefix.toLowerCase()];
     if (edm === 'Edm.Duration' && isDuration(value)) return { type: 'literal', kind: 'duration', value, edm };
     if (edm === 'Edm.Binary' && /^[\w+/-]*={0,2}$/.test(value)) return { type: 'literal', kind: 'binary', value, edm };
-    const shape = edm.startsWith('Edm.Geo') ? shapeName(value) : null;
+    const shape = edm?.startsWith('Edm.Geo') ? shapeName(value) : null;
     if (shape) return { type: 'literal', kind: 'geo', value, edm: edm + SHAPES.get(shape.toLowerCase()) };
-    const tag = edm.startsWith('Edm.Geo') ? ` with reason 'Unknown Tagged Text "${/^\w*/.exec(value)[0]}".'` : '';
+    const tag = edm?.startsWith('Edm.Geo') ? ` with reason 'Unknown Tagged Text "${/^\w*/.exec(value)[0]}".'` : '';
     return refuse(`Unrecognized '${edm ?? 'Edm.String'}' literal '${raw}' at '${at}' in '${text}'${tag}.`);
   };
   const aliasNode = () => {

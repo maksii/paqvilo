@@ -410,12 +410,14 @@ function assertCustomizable(api, kind, logical, name, label) {
   );
 }
 
-const entityIdUrl = (c, logical) => urlOf(c, `EntityDefinitions(${ids(c.api).metadataId('entity', logical)})`);
-const attributeIdUrl = (c, logical, name) =>
-  urlOf(
-    c,
-    `EntityDefinitions(${ids(c.api).metadataId('entity', logical)})/Attributes(${ids(c.api).metadataId('attribute', logical, name)})`,
-  );
+// A created definition is named in both headers (live open52, open54). Its table stays as the caller wrote it, by id or name.
+const createdDefinition = (c, path) => {
+  const url = urlOf(c, path);
+  return { status: 204, headers: { 'OData-EntityId': url, Location: url } };
+};
+const writtenTable = (c, logical) =>
+  /\/(EntityDefinitions\([^/]+\))\/\w+$/.exec(decodeURIComponent(c.url?.pathname ?? ''))?.[1] ??
+  `EntityDefinitions(${ids(c.api).metadataId('entity', logical)})`;
 
 function tableAttributes(body) {
   const attributes = body.Attributes;
@@ -505,7 +507,7 @@ export function createTable(c, body) {
   api.store.state.tables[logical] ??= [];
   grantTablePrivileges(api.store, api.settings.organizationId, logical); // Dataverse creates the table's privileges with it
   resyncMessageFilters(api); // and its sdkmessagefilter rows (native: a custom table's filters come with it)
-  return { status: 204, headers: { 'OData-EntityId': entityIdUrl(c, logical) } };
+  return createdDefinition(c, `EntityDefinitions(${ids(api).metadataId('entity', logical)})`);
 }
 
 export function updateTable(c, key, body) {
@@ -568,14 +570,10 @@ function createColumn(c, key, body, options = {}) {
     primary: options.primary === true,
     imported: c.imported === true,
   });
-  const url = attributeIdUrl(c, logical, name);
-  return {
-    status: 204,
-    headers: {
-      'OData-EntityId': url,
-      ...(mapping.fields[name].columnMetadata.type === 'file' ? { Location: url } : {}),
-    },
-  }; // Location on a File column is a guess
+  return createdDefinition(
+    c,
+    `${writtenTable(c, logical)}/Attributes(${ids(c.api).metadataId('attribute', logical, name)})`,
+  );
 }
 
 /** Writes a column over the one of its name, if there is one; the stored values stay. */
@@ -709,12 +707,7 @@ export function createKey(c, key, body) {
   ];
   logMetadataChange(api, 'change', 'entity', logical);
   const keyId = ids(api).metadataId('key', logical, name);
-  return {
-    status: 204,
-    headers: {
-      'OData-EntityId': urlOf(c, `EntityDefinitions(${ids(api).metadataId('entity', logical)})/Keys(${keyId})`),
-    },
-  };
+  return createdDefinition(c, `${writtenTable(c, logical)}/Keys(${keyId})`);
 }
 
 function deleteKey(c, key, keyId) {
@@ -960,6 +953,14 @@ export async function handleMetadataWrite(c) {
     await activateKey(api, tableNameOf(api, key), lower(body.SchemaName).trim(), c.caller?.systemuserid ?? null);
     return result;
   }
+  // A relationship is created at the service root, not below a table (live open54 relationship.table).
+  if (method === 'POST' && key && !segmentKey && /^(?:OneToMany|ManyToOne|ManyToMany)Relationships$/.test(segment))
+    throw new DataError(
+      'Post on Navigation Property is only supported on Contained Entities.',
+      405,
+      'MethodNotAllowed',
+      { innerCode: '0x80060888', httpStatus: 405, allow: 'GET,OPTIONS,GET,HEAD,POST' },
+    );
   const segmentPath = segment ? '/' + segment : '';
   throw fail(`${method} is not supported for ${route.set}${segmentPath}.`, 405, 'MethodNotAllowed'); // the answer to PATCH on definitions is a guess
 }

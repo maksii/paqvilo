@@ -392,7 +392,11 @@ const hasField = (table, name) => name === table.idColumn || Object.hasOwn(table
 const navTaken = (api, table, nav) =>
   Object.hasOwn(relationshipsOf(api.store, table.logicalName, table.relationships), nav);
 const pathOf = (c) => new URL(String(c.url), c.origin).pathname;
-const location = (c, set, id) => entityUrl(c.origin, c.version, set, id);
+// A created definition is named in both headers (live open54).
+const createdDefinition = (c, set, id) => {
+  const url = entityUrl(c.origin, c.version, set, id);
+  return { status: 204, headers: { 'OData-EntityId': url, Location: url } };
+};
 // The schema name of a relationship entry; entries without one use the metadata default (dataverse-metadata.mjs).
 const schemaOf = (logical, nav, rel) => rel.schemaName ?? (rel.intersect ? rel.intersect.entity : `${logical}_${nav}`);
 
@@ -1267,10 +1271,7 @@ export function metadataWriteRoutes(api) {
     },
     {
       match: is('GlobalOptionSetDefinitions', false),
-      handle: run((c) => ({
-        status: 204,
-        headers: { 'OData-EntityId': location(c, 'GlobalOptionSetDefinitions', createGlobalSet(api, c.body ?? {})) },
-      })),
+      handle: run((c) => createdDefinition(c, 'GlobalOptionSetDefinitions', createGlobalSet(api, c.body ?? {}))),
     },
     {
       match: is('GlobalOptionSetDefinitions', true),
@@ -1289,10 +1290,7 @@ function relationshipCreate(api, c) {
     throw bad(
       'RelationshipDefinitions needs a OneToManyRelationshipMetadata or ManyToManyRelationshipMetadata @odata.type.',
     );
-  return {
-    status: 204,
-    headers: { 'OData-EntityId': location(c, 'RelationshipDefinitions', relationshipId(api, schemaName)) },
-  };
+  return createdDefinition(c, 'RelationshipDefinitions', relationshipId(api, schemaName));
 }
 
 /** Operations for the registry: unbound actions. Each checks its privilege, then runs in one store transaction. */
