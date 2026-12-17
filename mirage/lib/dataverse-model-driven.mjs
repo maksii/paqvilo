@@ -9,7 +9,7 @@ import { isSecuredField } from './dataverse-fls.mjs';
 import { plainDataObject } from './state-clone.mjs';
 import { immutableFieldRights } from './field-rights.mjs';
 import { Readable } from 'node:stream';
-import { gunzipSync } from 'node:zlib';
+import { decodeContent } from './http-content-encoding.mjs';
 
 function recordCapabilityRights(permits, storage, id) {
   const canRead = permits('read'),
@@ -213,8 +213,8 @@ export function createModelDrivenWebApi({ organization }) {
         handlerFor(runtime, hostname)(req, res).catch(reject);
       });
       let payload = Buffer.concat(out.chunks);
-      if (out.headers['content-encoding'] === 'gzip') {
-        payload = gunzipSync(payload);
+      if (out.headers['content-encoding']) {
+        payload = decodeContent(payload, out.headers['content-encoding']);
         delete out.headers['content-encoding'];
       }
       return { status: out.status, headers: out.headers, body: payload.toString('utf8') };

@@ -1,6 +1,7 @@
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { canonicalTagVariables } from './plugin-request-tag.mjs';
 import { dataverseScalarCause } from './dataverse-scalar-reader.mjs';
+import { createPayloadReader, payloadEntitySet } from './dataverse-payload-reader.mjs';
 // Simulated Dataverse custom APIs: the customapi tables, unpacked solution parsing, and registry
 // operations for unbound, entity-bound and collection-bound functions and actions. A pack handler answers an API; without
 // one, responses carry each response property at its type default.
@@ -25,7 +26,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DataError } from './data-error.mjs';
 import { stampMs } from './runtime-clock.mjs';
-import { isExactNumeric } from './exact-numeric.mjs';
+import { isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
@@ -133,7 +134,8 @@ const httpOutputDefault = (type) => (type === 'StringArray' || type === 'EntityC
 // SDK DateTime roundtrip strings retain Kind/ticks internally. Native declared
 // DateTime HTTP outputs omit fractional seconds, unlike String outputs of the
 // same CLR value; never round the input or the internal SDK representation.
-function httpOutputValue(type, value) {
+function httpOutputValue(type, value, scales) {
+  if ((type === 'Decimal' || type === 'Money') && scales?.has(value)) return lexicalNumeric(value, scales.get(value));
   if (type !== 'DateTime' || typeof value !== 'string') return value;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z)?$/.exec(value);
   if (!match || Number.isNaN(Date.parse(value))) return value;
@@ -468,10 +470,33 @@ function checkParameterNames(input, params, row, context) {
   }
 }
 
+// The body of an action, its values converted to the declared parameter types as it is read.
+function actionInput(row, params, c, now) {
+  if (!c.payload || !c.dataverseHttpReader) return c.body ?? {};
+  const reader = createPayloadReader(null, {
+    set: c.route.kind === 'boundAction' ? payloadEntitySet(c.method, c.route) : '',
+    ieee754Compatible: c.dataverseHttpReader.ieee754Compatible,
+    now,
+  });
+  const specs = params.map((p) => {
+    const type = typeOf(p.type);
+    const collection = type === 'StringArray';
+    return { name: p.uniquename, type: collection ? 'String' : EDM[type]?.slice('Edm.'.length), collection };
+  });
+  // A decimal keeps the scale it was written with, also when a handler returns it.
+  const decimals = new Set(specs.filter((spec) => spec.type === 'Decimal').map((spec) => spec.name));
+  c.decimalScales = new Map(
+    (c.payload.root?.properties ?? [])
+      .filter(([name, node]) => decimals.has(name) && node.type === 'number' && /^-?\d+\.0+$/.test(node.text))
+      .map(([, node]) => [Number(node.text), node.text]),
+  );
+  return reader.parameters(c.payload, row.uniquename, specs);
+}
+
 // Parameter values come from the URL for functions and the JSON body for actions. Returns the typed values by name.
 function checkParameters(store, row, c) {
-  const input = c.method === 'POST' ? (c.body ?? {}) : (c.params ?? {});
   const params = parametersOf(store, row);
+  const input = c.method === 'POST' ? actionInput(row, params, c, stampMs(store, store.clock)) : (c.params ?? {});
   checkParameterNames(input, params, row, c);
   const typed = {};
   for (const p of params) {
@@ -494,6 +519,7 @@ function checkParameters(store, row, c) {
           'InvalidRequest',
           {
             innerCode: '0x80060888',
+            route: true,
           },
         );
       throw payloadError(conversionFailure(type, value, c, p.uniquename), c);
@@ -519,7 +545,7 @@ function responseBody(c, row, properties, outputs = {}) {
       properties.map((p) => [
         p.uniquename,
         outputs[p.uniquename] !== undefined
-          ? httpOutputValue(typeOf(p.type), outputs[p.uniquename])
+          ? httpOutputValue(typeOf(p.type), outputs[p.uniquename], c.decimalScales)
           : httpOutputDefault(typeOf(p.type)),
       ]),
     ),

@@ -34,6 +34,7 @@ import { mimeOfName } from './dataverse-files.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
 import { portalRecordWrites } from './form-service.mjs';
 import { readRawBody } from './http-body.mjs';
+import { platformErrorDocument } from './page-error-presentation.mjs';
 import { siteSetting } from './redirects.mjs';
 import { contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, webApiErrorResponse } from './webapi-handler.mjs';
@@ -154,7 +155,12 @@ export async function handlePortalFileApi(req, res, url, deps) {
   if (!route) return false;
   try {
     await sweep(deps);
-    if (!settingTrue(deps.portal, 'Site/FileManagement/EnableWebAPI')) throw fu('FU0009');
+    if (!settingTrue(deps.portal, 'Site/FileManagement/EnableWebAPI')) {
+      // While the API is off, InitializeUpload answers the platform's generic 500 error document (dec17-portal
+      // azure-file-initialize-disabled, four demo runs); the block, download and delete routes answer FU0009.
+      if (route.kind === 'initialize') return disabledInitialize(res, deps);
+      throw fu('FU0009');
+    }
     // The read URL also answers HEAD, as Azure Get Blob Properties does.
     const headRead = route.kind === 'sas' && req.method === 'HEAD';
     if (req.method !== route.method && !headRead)
@@ -164,11 +170,7 @@ export async function handlePortalFileApi(req, res, url, deps) {
         'MethodNotAllowed',
       );
     if (route.method !== 'GET') assertRequestToken(req, deps.csrf, deps.tokenRefusal);
-    if (route.kind === 'initialize') await initializeUpload(route, req, res, deps);
-    else if (route.kind === 'upload') await uploadBlock(req, res, url, deps);
-    else if (route.kind === 'download') await download(route, res, deps);
-    else if (route.kind === 'sas') await blobRead(route.table, req, res, url, deps, { head: headRead });
-    else await remove(route, res, deps);
+    await answerRoute(route, req, res, url, deps, headRead);
   } catch (error) {
     if (res.headersSent) {
       // A download the client left, or a failure after its headers: end the response without another answer.
@@ -177,6 +179,26 @@ export async function handlePortalFileApi(req, res, url, deps) {
     }
     respondError(error, req, url, res, deps);
   }
+  return true;
+}
+
+async function answerRoute(route, req, res, url, deps, headRead) {
+  if (route.kind === 'initialize') await initializeUpload(route, req, res, deps);
+  else if (route.kind === 'upload') await uploadBlock(req, res, url, deps);
+  else if (route.kind === 'download') await download(route, res, deps);
+  else if (route.kind === 'sas') await blobRead(route.table, req, res, url, deps, { head: headRead });
+  else await remove(route, res, deps);
+}
+
+function disabledInitialize(res, deps) {
+  res.writeHead(500, {
+    ...siteHeaders(deps.portal ?? {}),
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-cache, no-store, must-revalidate',
+    pragma: 'no-cache',
+    expires: '-1',
+  });
+  res.end(platformErrorDocument());
   return true;
 }
 

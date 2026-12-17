@@ -85,6 +85,12 @@ async function runOperationMessage(store, op, context) {
   return response;
 }
 
+// A row's operations list its actions before its functions, each kind in registration order.
+const actionsFirst = (a, b) => {
+  if (a.kind === b.kind) return 0;
+  return a.kind === 'action' ? -1 : 1;
+};
+
 export function createOperationRegistry({ store } = {}) {
   const operations = [];
   const providers = new Map();
@@ -183,6 +189,15 @@ export function createOperationRegistry({ store } = {}) {
       current()
         .filter((op) => op.kind === 'action' && op.binding === 'collection' && op.entity === entity && op.csdl)
         .map((op) => op.name),
+    collectionFunctions: (entity) =>
+      current()
+        .filter((op) => op.kind === 'function' && op.binding === 'collection' && op.entity === entity && op.csdl)
+        .map((op) => op.name),
+    rowOperations: (entity) =>
+      current()
+        .filter((op) => op.binding === 'entity' && op.entity === entity && op.csdl)
+        .map((op) => ({ name: op.name, parameters: [], shared: false, kind: op.kind }))
+        .sort(actionsFirst),
     // True for a name registered under any kind, binding or entity.
     has: (name) => current().some((op) => op.name === name),
     // Every distinct registered name (plug-in registration seeds one sdkmessage row per name).

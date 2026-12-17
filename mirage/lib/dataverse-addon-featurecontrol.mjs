@@ -5,6 +5,7 @@
 // ponytail: GetFeatureControlStringSettingsForNamespaceWithUserContext ignores its setting names and additional filters.
 import { DataError } from './data-error.mjs';
 import { argsOf, featureNotEnabled, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
+import { stampMs } from './runtime-clock.mjs';
 
 const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
@@ -30,36 +31,123 @@ function copyOf(store, logical, row) {
   );
 }
 
-// Feature control setting: a featurecontrolsetting row's uniquename is the namespace, its content the JSON object { "<name>": value }.
-// Only active rows (statecode 0) count.
-function settingsOf(store) {
+// A featurecontrolsetting row's content holds its settings in one of two forms: the solution form, base64 of
+// "[FeatureControlSetting]" text with one "<Kind>Type&namespace:<ns>&key:<name>[&<qualifier>:<value>...]=<value>" line per
+// setting, or a JSON object { "<name>": value } whose namespace is the row's uniquename. Only active rows (statecode 0)
+// count. A qualified line (organizationId, CS_ClusterCategory) applies only to an organization it names, and the line with
+// the most matching qualifiers wins; among equals the first row naming the setting does.
+const SETTING_LINE = /^(Boolean|Integer|String)Type&namespace:([^&\r\n]*)&key:([^&=\r\n]*)((?:&[^&=\r\n]*)*)=(.*)$/;
+const QUALIFIERS = { organizationId: 'organizationId', CS_ClusterCategory: 'clusterCategory' };
+function solutionSettings(content) {
+  let text = String(content).trim();
+  if (!text.startsWith('[')) {
+    text = Buffer.from(text, 'base64')
+      .toString('utf8')
+      .replace(/^\uFEFF/, '');
+    if (!text.startsWith('[FeatureControlSetting]')) return null;
+  }
   const settings = [];
-  for (const row of store.state.tables.featurecontrolsetting ?? []) {
-    if (row.statecode !== 0) continue;
-    let values;
-    try {
-      values = JSON.parse(row.content || '{}');
-    } catch {
-      continue;
-    }
-    if (!values || typeof values !== 'object' || Array.isArray(values)) continue;
-    for (const [name, value] of Object.entries(values)) settings.push({ namespace: row.uniquename, name, value });
+  for (const line of text.split(/\r?\n/)) {
+    const match = SETTING_LINE.exec(line.trim());
+    if (!match) continue;
+    const [, kind, namespace, name, qualified, raw] = match;
+    const qualifiers = qualified
+      .split('&')
+      .filter(Boolean)
+      .map((part) => [part.slice(0, part.indexOf(':')), part.slice(part.indexOf(':') + 1)]);
+    settings.push({ namespace, name, value: settingValue(kind, raw), qualifiers });
   }
   return settings;
 }
 
-// Type names are ours: the native mscrm.Type is an empty complex type.
-function typeOf(value) {
-  if (typeof value === 'boolean') return 'Boolean';
-  if (typeof value === 'number') return Number.isInteger(value) ? 'Integer' : 'Decimal';
-  return 'String';
+/** A setting line's raw value as its declared kind: a Boolean, an Integer or the text itself. */
+function settingValue(kind, raw) {
+  if (kind === 'Boolean') return raw.trim().toLowerCase() === 'true';
+  return kind === 'Integer' ? Number(raw) : raw;
 }
 
-// The CSDL declares Value as Edm.String (mscrm.Object is not expressible), so every value is sent as a string.
-const asSetting = (s) => ({ Type: typeOf(s.value), Value: String(s.value), Name: s.name, NamespaceValue: s.namespace });
+function jsonSettings(row) {
+  let values;
+  try {
+    values = JSON.parse(row.content || '{}');
+  } catch {
+    return null;
+  }
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return null;
+  return Object.entries(values).map(([name, value]) => ({ namespace: row.uniquename, name, value, qualifiers: [] }));
+}
+
+// The qualifiers a line names that this organization matches; null when one of them does not match.
+function matched(qualifiers, organization) {
+  for (const [name, value] of qualifiers) {
+    const own = organization[QUALIFIERS[name]];
+    if (own == null || String(own).toLowerCase() !== value.toLowerCase()) return null;
+  }
+  return qualifiers.length;
+}
+
+/** The organization's feature-control settings; organization names its organizationId and clusterCategory. */
+export function featureControlSettings(store, organization = {}) {
+  const settings = new Map();
+  for (const row of store.state.tables.featurecontrolsetting ?? []) {
+    if (row.statecode !== 0) continue;
+    for (const setting of jsonSettings(row) ?? solutionSettings(row.content ?? '') ?? []) {
+      const rank = matched(setting.qualifiers, organization);
+      if (rank === null) continue;
+      const id = `${setting.namespace}\u0000${setting.name}`;
+      const held = settings.get(id);
+      if (!held) settings.set(id, { ...setting, rank });
+      else if (rank > held.rank) Object.assign(held, { value: setting.value, rank });
+    }
+  }
+  return [...settings.values()].map(({ namespace, name, value }) => ({ namespace, name, value }));
+}
+
+function typeOf(value) {
+  if (typeof value === 'boolean') return 'System.Boolean';
+  if (typeof value === 'number') return Number.isInteger(value) ? 'System.Int32' : 'System.Double';
+  return 'System.String';
+}
+
+// The Power BI plug-in's fault for a report row that does not exist: the organization service fault text, whose detail .NET
+// cuts to 1024 characters, with the time of the call to the second.
+const FAULT = 'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]';
+const cut = (text) => (text.length > 1024 ? `${text.slice(0, 1021)}...` : text);
+function reportNotFound(id, at) {
+  const detail =
+    'Request validation failed for API ReportRefreshStatus. Details: The PowerBI report cannot be retrieved. You may not have ' +
+    `access to the report, or the report has been deleted. Details: Entity 'report' With Id = ${id} Does Not Exist`;
+  const time = `${at.toISOString().slice(0, 19)}.0000000Z`;
+  const fault = (inner) =>
+    `${FAULT}: ${detail} (Fault Detail is equal to ${cut(
+      `Exception details: \r\nErrorCode: 0x80097007\r\nMessage: ${detail}\r\nTimeStamp: ${time}\r\nOriginalException: ${inner}`,
+    )}).`;
+  return new DataError(
+    `GetPBIReportRefreshStatusPlugin failed with Exception:${detail}. ${fault(fault(''))}`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80040265' },
+  );
+}
+
+// RetrieveFeatureControlSetting and RetrieveBoolFeatureControlSetting for a name the organization does not have.
+const unknownSetting = () =>
+  new DataError('FeatureControlSetting namespacevalue or featurecontrolname is not valid', 400, 'InvalidRequest', {
+    innerCode: '0x80040216',
+  });
+
+// A setting as FeatureControlSettingData: its System.Type (an empty object) and its value as an Object of that type;
+// the string form writes the value as JSON (operations-actions RetrieveFeatureControlSettings.absent and
+// RetrieveFeatureControlStringSettings.empty).
+const asSetting = (s) => ({
+  Name: s.name,
+  NamespaceValue: s.namespace,
+  Type: {},
+  Value: { Type: typeOf(s.value), Value: s.value },
+});
 const asStringSetting = (s) => ({
   TypeName: typeOf(s.value),
-  Value: String(s.value),
+  Value: JSON.stringify(s.value),
   Name: s.name,
   NamespaceValue: s.namespace,
 });
@@ -76,12 +164,18 @@ function operations(api) {
   const tableOf = (logical) => (store.state.tables[logical] ??= []);
   const rowIn = (logical, pk, id) => tableOf(logical).find((row) => sameId(row[pk], id)) ?? null;
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
+  const stamp = () => new Date(stampMs(store, api.clock));
   const cardOf = (id) => {
     const row = rowIn('card', 'cardid', id);
     if (!row) throw notFound('card', id);
     return row;
   };
-  const namespaceOf = (name) => settingsOf(store).filter((s) => s.namespace === name);
+  const organization = () => ({
+    organizationId: api.settings?.organizationId,
+    clusterCategory: api.settings?.clusterCategory ?? 'prod',
+  });
+  const settingsOf = () => featureControlSettings(store, organization());
+  const namespaceOf = (name) => settingsOf().filter((s) => s.namespace === name);
   // The privilege and row check of the CRUD path for one operation, made before any read or write.
   const requireAccess = (c, logical, operation, row) =>
     api.principals.authorize({ user: c.user, entity: logical, operation, row, mapping: store.resolveMapping(logical) });
@@ -170,14 +264,16 @@ function operations(api) {
       handle: async (c) => {
         const { NamespaceValue, FeatureControlName } = argsOf(c);
         const found = namespaceOf(NamespaceValue).find((s) => s.name === FeatureControlName);
-        return { FeatureControlSetting: found ? asSetting(found) : null };
+        if (!found) throw unknownSetting();
+        return { FeatureControlSetting: asSetting(found) };
       },
     },
     {
       name: 'RetrieveFeatureControlSettings',
       kind: 'action',
       binding: 'unbound',
-      // The native name filter is not known; here the name matches exactly, so the collection has one entry or none.
+      // Every setting of the organization, whatever namespace and name are named (operations-actions
+      // RetrieveFeatureControlSettings.absent names neither an existing namespace nor name).
       signature: {
         params: [
           ['NamespaceValue', 'Edm.String'],
@@ -185,14 +281,7 @@ function operations(api) {
         ],
         response: [['FeatureControlSettingCollection', 'Collection(mscrm.FeatureControlSettingData)']],
       },
-      handle: async (c) => {
-        const { NamespaceValue, FeatureControlName } = argsOf(c);
-        return {
-          FeatureControlSettingCollection: namespaceOf(NamespaceValue)
-            .filter((s) => s.name === FeatureControlName)
-            .map(asSetting),
-        };
-      },
+      handle: async () => ({ FeatureControlSettingCollection: settingsOf().map(asSetting) }),
     },
     {
       name: 'RetrieveFeatureControlSettingsByNamespace',
@@ -218,7 +307,8 @@ function operations(api) {
       handle: async (c) => {
         const { NamespaceValue, FeatureControlName } = argsOf(c);
         const found = namespaceOf(NamespaceValue).find((s) => s.name === FeatureControlName);
-        return { IsEnabled: found?.value === true };
+        if (!found) throw unknownSetting();
+        return { IsEnabled: found.value === true };
       },
     },
     {
@@ -229,7 +319,7 @@ function operations(api) {
         params: [],
         response: [['FeatureControlStringSettingCollection', 'Collection(mscrm.FeatureControlStringSettingData)']],
       },
-      handle: async () => ({ FeatureControlStringSettingCollection: settingsOf(store).map(asStringSetting) }),
+      handle: async () => ({ FeatureControlStringSettingCollection: settingsOf().map(asStringSetting) }),
     },
     {
       name: 'RetrieveFeatureControlStringSettingsForNamespace',
@@ -372,7 +462,10 @@ function operations(api) {
           ['ReportRefreshStatusEndTime', 'Edm.String'],
         ],
       },
-      fallback: featureNotEnabled,
+      fallback: (c) => {
+        const id = argsOf(c).ReportId;
+        return rowIn('report', 'reportid', id) ? featureNotEnabled() : reportNotFound(id, stamp());
+      },
     },
     {
       name: 'PBIAutoRefreshDataset',
@@ -454,7 +547,11 @@ function operations(api) {
           ['OrgLifecycleStatus', 'Edm.String'],
         ],
       },
-      handle: async () => ({ IsUnifiedDatabase: false, Id: null, TenantId: null, Url: null, OrgLifecycleStatus: null }),
+      // An environment without a Finance and Operations link; a pack handler answers for a linked one. The typo is native.
+      fallback: () =>
+        new DataError('Dataverse enviornment is not integrated with FinanceAndOperations', 400, 'InvalidRequest', {
+          innerCode: '0x80048d0b',
+        }),
     },
   ];
 }

@@ -31,6 +31,11 @@ const TOP_KEYS = [
   'organizationId',
   'uniqueName',
   'friendlyName',
+  'organizationUniqueName',
+  'environmentId',
+  'datacenterId',
+  'geo',
+  'clusterCategory',
   'version',
   'applications',
   'users',
@@ -335,6 +340,19 @@ export function dataverseSettings(value, label = 'dataverse') {
     organizationId: guid(input.organizationId, `${label}.organizationId`),
     uniqueName: text(input.uniqueName, `${label}.uniqueName`, 'orgsim', /^[a-z][a-z0-9]{1,23}$/),
     friendlyName: text(input.friendlyName, `${label}.friendlyName`, 'Simulated environment'),
+    // The organization's facts RetrieveCurrentOrganization names: its UniqueName (the URL name when unset), environment
+    // (Default-<tenantId> when unset), datacenter (the empty GUID when unset) and geography (NA when unset).
+    organizationUniqueName: optionalText(input.organizationUniqueName, `${label}.organizationUniqueName`),
+    environmentId: optionalText(input.environmentId, `${label}.environmentId`),
+    datacenterId: guid(input.datacenterId, `${label}.datacenterId`),
+    geo: optionalText(input.geo, `${label}.geo`),
+    // The service cluster the organization runs in (feature-control settings and RetrieveConnectorSettings name it; prod
+    // when unset).
+    clusterCategory: optionalText(
+      input.clusterCategory,
+      `${label}.clusterCategory`,
+      /^(dev|test|preprod|gov|high|dod|mooncake|local|exp|prv|firstrelease|prod|ex|rx)$/,
+    ),
     version: text(input.version, `${label}.version`, '9.2.25041.00000', /^\d+\.\d+\.\d+\.\d+$/),
     applications: list(input.applications, 'applications').map((item, index) =>
       application(item, `${label}.applications[${index}]`),

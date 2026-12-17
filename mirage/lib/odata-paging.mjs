@@ -81,13 +81,15 @@ export function prepareODataPage({ url, prefer = '', identity, revision, secret,
           ...(childPage || relatedTop ? { relatedTop: true } : {}),
         }),
       ).toString('base64url');
-      // Dataverse next links keep OData punctuation literal ($select=...&$skiptoken=...).
-      const encode = (value) =>
-        encodeURIComponent(value).replace(/%(24|28|29|27|2C|3A|2F|40)/gi, (_all, hex) =>
-          String.fromCodePoint(Number.parseInt(hex, 16)),
-        );
+      // Next links write the comma of a list of columns as it is and encode any other (portal capture
+      // paging-skiptoken-success-global, and the Dataverse Web API's links).
+      const listed = new Set(['$select', '$orderby', '$expand']);
+      const encode = (value, key) => {
+        const text = encodeURIComponent(value).replaceAll('%24', '$');
+        return listed.has(key) ? text.replaceAll('%2C', ',').replaceAll('%2F', '/') : text;
+      };
       const search = [...params.entries(), ['$skiptoken', data + '.' + sign(data)]]
-        .map(([key, value]) => encode(key) + '=' + encode(value))
+        .map(([key, value]) => encode(key) + '=' + encode(value, key))
         .join('&');
       return url.origin + url.pathname + '?' + search;
     },

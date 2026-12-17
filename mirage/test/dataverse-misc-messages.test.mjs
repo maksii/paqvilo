@@ -26,6 +26,19 @@ const PASSWORD = 'Pass!23';
 const NONE_OID = '77777777-7777-7777-7777-777777777777';
 const ART_ONE = 'a1000000-0000-4000-8000-000000000001';
 const ART_TWO = 'a1000000-0000-4000-8000-000000000002';
+// A FullTextSearchKnowledgeArticle body: every declared parameter and the QueryExpression the message requires.
+const articleSearch = (body = {}) => ({
+  SearchText: '',
+  UseInflection: false,
+  RemoveDuplicates: false,
+  StateCode: 1,
+  QueryExpression: {
+    '@odata.type': 'Microsoft.Dynamics.CRM.QueryExpression',
+    EntityName: 'knowledgearticle',
+    ColumnSet: { AllColumns: true },
+  },
+  ...body,
+});
 const ART_THREE = 'a1000000-0000-4000-8000-000000000003';
 const KB_ONE = 'b1000000-0000-4000-8000-000000000001';
 const KB_TWO = 'b1000000-0000-4000-8000-000000000002';
@@ -101,6 +114,17 @@ function fixtureState() {
     },
     relationships: {},
   };
+  // The case table RetrieveByTopIncidentSubjectKbArticle joins; an organization without it answers a SQL error.
+  state.mappings.incident = {
+    logicalName: 'incident',
+    entitySet: 'incidents',
+    idColumn: 'incidentid',
+    nameColumn: 'title',
+    userConfigured: true,
+    fields: { title: { dataverseType: 'nvarchar' } },
+    relationships: {},
+  };
+  state.tables.incident = [];
   state.tables.contoso_widget = [];
   state.tables.new_samplebpf = [];
   // Present at start-up: the virtual table's external event routes are registered from it.
@@ -168,7 +192,7 @@ before(async () => {
         description: '',
         keywords: '',
         content: 'older',
-        statecode: 0,
+        statecode: 1,
         islatestversion: false,
         rootarticleid: ART_ONE,
       },
@@ -310,10 +334,15 @@ async function token(form) {
 // One request. The default token is the System Administrator application.
 const call = (path, options) => bearerCall(origin, () => appToken)(path, options);
 const webApi = (suffix) => `/api/data/v9.2/${suffix}`;
+// A path takes no slash, so the text goes through a parameter alias.
 const fetchXmlToQuery = (xml, token) =>
-  call(webApi(`FetchXmlToQueryExpression(FetchXml='${encodeURIComponent(xml)}')`), { token });
+  call(webApi(`FetchXmlToQueryExpression(FetchXml=@x)?@x='${encodeURIComponent(xml)}'`), { token });
+// The platform reads Query as a QueryBase: the body names the derived type it sends.
 const queryToFetchXml = (query) =>
-  call(webApi('QueryExpressionToFetchXml'), { method: 'POST', body: { Query: query } });
+  call(webApi('QueryExpressionToFetchXml'), {
+    method: 'POST',
+    body: { Query: { '@odata.type': `${CRM}QueryExpression`, ...query } },
+  });
 const encoded = (value) => encodeURIComponent(typeof value === 'string' ? value : JSON.stringify(value));
 const ref = (set, id) => ({ '@odata.id': `${set}(${id})` });
 // The full $metadata document is large to build; the declaration checks share one read.
@@ -335,7 +364,8 @@ describe('query conversion, validation, timestamp and knowledge searches', () =>
     const long = queryJson(parsedFetch(FETCH));
     assert.equal(long.Distinct, true);
     assert.equal(long.Criteria.Conditions[0].Operator, 'Equal');
-    assert.deepEqual(long.Criteria.Conditions[0].Values, ['1']);
+    // A value of a column the conversion is not told about is a System.String.
+    assert.deepEqual(long.Criteria.Conditions[0].Values, [{ Type: 'System.String', Value: '1' }]);
     assert.equal(long.Criteria.Filters[0].FilterOperator, 'Or');
     assert.equal(long.Criteria.Filters[0].Conditions[1].Operator, 'Null');
     assert.equal(long.LinkEntities[0].JoinOperator, 'LeftOuter');
@@ -343,18 +373,24 @@ describe('query conversion, validation, timestamp and knowledge searches', () =>
     assert.equal(long.Orders[0].AttributeName, 'name');
   });
 
-  it('FetchXmlToQueryExpression refuses malformed FetchXML, and an operator with no QueryExpression equivalent', async () => {
-    assert.match(
+  // @test-kind observation: the refusals follow live q17 s.function.validate.raw.bad-root and
+  // s.function.FetchXmlToQueryExpression.89 (an unknown operator is 0x80041120)
+  it('FetchXmlToQueryExpression refuses another root element and an unknown operator', async () => {
+    assert.equal(
       (await errorOf(await fetchXmlToQuery('<entity name="contoso_widget"/>'), 400)).message,
-      /complete fetch element/,
+      'Invalid Element Name: entity. Expecting: fetch',
     );
-    const unsupported = `<fetch><entity name="contoso_widget"><filter><condition attribute="name" operator="in-fiscal-year" value="1"/></filter></entity></fetch>`;
+    const unknown = `<fetch><entity name="contoso_widget"><filter><condition attribute="name" operator="equals" value="1"/></filter></entity></fetch>`;
     assert.throws(
-      () => queryJson(parsedFetch(unsupported)),
-      (error) => error.status === 400 && /no QueryExpression equivalent/.test(error.message),
+      () => queryJson(parsedFetch(unknown, undefined, { convert: true })),
+      (error) =>
+        error.status === 400 &&
+        error.details?.innerCode === '0x80041120' &&
+        error.message === 'Unknown Condition Operator: equals',
     );
   });
 
+  // @test-kind observation: the rendered head (top before mapping) follows live open11 qe.head.topOne (2026-12-17)
   it('QueryExpressionToFetchXml renders a QueryExpression and round trips with FetchXmlToQueryExpression', async () => {
     // Module level: the long query survives a QueryExpression -> FetchXML -> QueryExpression round trip unchanged.
     const first = queryJson(parsedFetch(FETCH));
@@ -364,28 +400,59 @@ describe('query conversion, validation, timestamp and knowledge searches', () =>
     const minimal = { EntityName: 'contoso_widget', ColumnSet: { AllColumns: false, Columns: ['name'] }, TopCount: 5 };
     const rendered = await (await queryToFetchXml(minimal)).json();
     assert.equal(rendered['@odata.context'].endsWith('Microsoft.Dynamics.CRM.QueryExpressionToFetchXmlResponse'), true);
-    assert.equal(rendered.FetchXml, SHORT);
-    const query = await (await fetchXmlToQuery(rendered.FetchXml)).json();
-    const again = await (await queryToFetchXml(query.Query)).json();
+    assert.equal(
+      rendered.FetchXml,
+      '<fetch distinct="false" useraworderby="false" no-lock="false" top="5" mapping="logical"><entity name="contoso_widget"><attribute name="name" /></entity></fetch>',
+    );
+    const converted = await call(
+      webApi(`FetchXmlToQueryExpression(FetchXml=@x)?@x=${encoded(`'${rendered.FetchXml}'`)}`),
+    );
+    const query = JSON.parse(await converted.text());
+    const back = await queryToFetchXml(query.Query);
+    const text = await back.text();
+    assert.equal(back.status, 200, text);
+    const again = JSON.parse(text);
     assert.equal(again.FetchXml, rendered.FetchXml);
   });
 
-  it('QueryExpressionToFetchXml refuses a missing Query, a TopCount with paging, and a sub-query', async () => {
+  // @test-kind observation: the answers follow live operations-actions QueryExpressionToFetchXml.empty and open11
+  // qe.head.topNumber and qe.sub.columns (2026-12-17): a missing Query, a top count with a page, a rendered sub query
+  it('QueryExpressionToFetchXml refuses a missing Query and a TopCount with paging, and renders a sub-query', async () => {
     assert.match(
       (await errorOf(await call(webApi('QueryExpressionToFetchXml'), { method: 'POST', body: {} }), 400)).message,
-      /Query is required/,
+      /^Required field 'Query' is missing for RequestName='QueryExpressionToFetchXml'$/,
     );
     const topAndPaging = { EntityName: 'contoso_widget', TopCount: 5, PageInfo: { Count: 10, PageNumber: 1 } };
-    assert.match((await errorOf(await queryToFetchXml(topAndPaging), 400)).message, /TopCount cannot be combined/);
+    assert.equal(
+      (await errorOf(await queryToFetchXml(topAndPaging), 400)).message,
+      "The Top.Count = 5 can't be specified with pagingInfo",
+    );
     const subQuery = { EntityName: 'contoso_widget', SubQueryExpression: { EntityName: 'contoso_widget' } };
-    assert.match((await errorOf(await queryToFetchXml(subQuery), 501)).message, /not simulated/);
+    const head = '<fetch distinct="false" useraworderby="false" no-lock="false" mapping="logical">';
+    const inner = '<entity name="contoso_widget"><attribute name="contoso_widgetid" />';
+    assert.equal(
+      (await (await queryToFetchXml(subQuery)).json()).FetchXml,
+      `${head}${inner}${head}${inner}</entity></fetch></entity></fetch>`,
+    );
   });
 
-  it("ValidateFetchXmlExpression answers an empty result for valid FetchXML and the parser's 400 for malformed input", async () => {
-    const valid = await call(webApi(`ValidateFetchXmlExpression(FetchXml='${encodeURIComponent(SHORT)}')`));
+  it('ValidateFetchXmlExpression answers no messages for valid FetchXML and an error message for text that is no XML', async () => {
+    const valid = await call(webApi(`ValidateFetchXmlExpression(FetchXml=@x)?@x='${encodeURIComponent(SHORT)}'`));
     assert.equal(valid.status, 200);
-    assert.deepEqual((await valid.json()).ValidationResults.Messages, []);
-    await errorOf(await call(webApi(`ValidateFetchXmlExpression(FetchXml='${encodeURIComponent('<fetch>')}')`)), 400);
+    const { ValidationResults } = await valid.json();
+    assert.deepEqual(ValidationResults, { Helplink: 'https://go.microsoft.com/fwlink/?linkid=2161205', Messages: [] });
+    const text = await call(webApi("ValidateFetchXmlExpression(FetchXml='not xml')"));
+    assert.equal(text.status, 200);
+    assert.deepEqual((await text.json()).ValidationResults.Messages, [
+      {
+        TypeCode: 1,
+        Severity: 3,
+        LocalizedMessageText: 'Error handling FetchXML: Invalid XML.',
+        OptionalPropertyBag: { Count: 0, Keys: [], Values: [] },
+      },
+    ]);
+    const converted = await errorOf(await fetchXmlToQuery('not xml'), 400);
+    assert.equal(converted.message, 'Invalid XML.');
   });
 
   // @test-kind security: validating a saved query requires its read privilege
@@ -401,46 +468,57 @@ describe('query conversion, validation, timestamp and knowledge searches', () =>
     assert.match(denied.message, /prvReadSavedQuery/);
   });
 
-  it('RetrieveTimestamp returns the current server time as an ISO timestamp', async () => {
-    // Sample the configured organization clock: host clock corrections cannot reverse this call bracket.
-    const started = clock.now();
-    const body = await (await call(webApi('RetrieveTimestamp'))).json();
-    const ended = clock.now();
-    assert.match(body.Timestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-    const answered = Date.parse(body.Timestamp);
-    assert.ok(answered >= started && answered <= ended, `${body.Timestamp} outside the call`);
-    assert.equal(body.Timestamp, new Date(started).toISOString());
+  it('RetrieveTimestamp returns the metadata version, the same until the metadata changes', async () => {
+    const first = await (await call(webApi('RetrieveTimestamp'))).json();
+    assert.match(first.Timestamp, /^\d+$/);
+    const second = await (await call(webApi('RetrieveTimestamp'))).json();
+    assert.equal(second.Timestamp, first.Timestamp);
   });
 
-  it('FullTextSearchKnowledgeArticle finds articles by text, filters by state and drops older versions on request', async () => {
+  // @test-kind observation: the request names every declared parameter and the QueryExpression the message requires
+  // (FullTextSearchKnowledgeArticle .empty and .absent, operations-actions 1797468488595)
+  it('FullTextSearchKnowledgeArticle finds articles by text, filters by state and query, and drops older versions on request', async () => {
     const path = webApi('FullTextSearchKnowledgeArticle');
-    const all = await (await call(path, { method: 'POST', body: { SearchText: 'alpha' } })).json();
-    assert.deepEqual(all.value.map((row) => row.knowledgearticleid).sort(), [ART_ONE, ART_TWO, ART_THREE].sort());
-    const active = await (await call(path, { method: 'POST', body: { SearchText: 'alpha', StateCode: 1 } })).json();
-    assert.deepEqual(active.value.map((row) => row.knowledgearticleid).sort(), [ART_ONE, ART_THREE].sort());
-    const latest = await (
-      await call(path, { method: 'POST', body: { SearchText: 'alpha', RemoveDuplicates: true } })
-    ).json();
-    assert.deepEqual(latest.value.map((row) => row.knowledgearticleid).sort(), [ART_ONE, ART_THREE].sort());
+    const ids = async (body) =>
+      (await (await call(path, { method: 'POST', body: articleSearch(body) })).json()).value
+        .map((row) => row.knowledgearticleid)
+        .sort();
+    assert.deepEqual(await ids({ SearchText: 'alpha' }), [ART_ONE, ART_TWO, ART_THREE].sort());
+    assert.deepEqual(await ids({ SearchText: 'alpha', StateCode: 0 }), []);
+    assert.deepEqual(await ids({ SearchText: 'alpha', RemoveDuplicates: true }), [ART_ONE, ART_THREE].sort());
+    const gamma = {
+      ...articleSearch().QueryExpression,
+      Criteria: {
+        FilterOperator: 'And',
+        Conditions: [{ AttributeName: 'title', Operator: 'Equal', Values: ['Gamma'] }],
+      },
+    };
+    assert.deepEqual(await ids({ SearchText: 'alpha', QueryExpression: gamma }), [ART_THREE]);
   });
 
   // @test-kind security: searching articles requires the knowledge article read privilege
   it('FullTextSearchKnowledgeArticle refuses a missing SearchText and needs the knowledge article read privilege', async () => {
     const path = webApi('FullTextSearchKnowledgeArticle');
     assert.match(
-      (await errorOf(await call(path, { method: 'POST', body: {} }), 400)).message,
+      (await errorOf(await call(path, { method: 'POST', body: articleSearch({ SearchText: '' }) }), 400)).message,
       /SearchText is required/,
     );
     const denied = await errorOf(
-      await call(path, { method: 'POST', body: { SearchText: 'alpha' }, token: noneToken }),
+      await call(path, { method: 'POST', body: articleSearch({ SearchText: 'alpha' }), token: noneToken }),
       403,
     );
     assert.match(denied.message, /prvReadKnowledgeArticle/);
   });
 
   it('the kbarticle searches match title, keywords and body, and the subject narrows them', async () => {
+    // A named function call names every parameter the function declares without the OptionalParameter annotation
+    // (UseInflection included); the service answers a call that leaves one out with a 404 for the segment.
     const search = (name, text, subject) =>
-      call(webApi(`kbarticles/${CRM}${name}(SearchText='${text}',Subject=@s)${subject ? `?@s=${subject}` : ''}`));
+      call(
+        webApi(
+          `kbarticles/${CRM}${name}(SearchText='${text}',Subject=@s,UseInflection=false)${subject ? `?@s=${subject}` : ''}`,
+        ),
+      );
     const titles = await (await search('SearchByTitleKbArticle', 'beta')).json();
     assert.deepEqual(titles.value.map((row) => row.kbarticleid).sort(), [KB_ONE, KB_THREE].sort());
     assert.equal((await (await search('SearchByTitleKbArticle', 'beta', SUBJECT_B)).json()).value.length, 0);
@@ -456,7 +534,9 @@ describe('query conversion, validation, timestamp and knowledge searches', () =>
     );
     assert.match((await errorOf(await search('SearchByTitleKbArticle', ''), 400)).message, /SearchText is required/);
     const denied = await errorOf(
-      await call(webApi(`kbarticles/${CRM}SearchByTitleKbArticle(SearchText='beta',Subject=@s)`), { token: noneToken }),
+      await call(webApi(`kbarticles/${CRM}SearchByTitleKbArticle(SearchText='beta',Subject=@s,UseInflection=false)`), {
+        token: noneToken,
+      }),
       403,
     );
     assert.match(denied.message, /prvReadKbArticle/);
@@ -474,6 +554,21 @@ describe('query conversion, validation, timestamp and knowledge searches', () =>
       403,
     );
     assert.match(denied.message, /prvReadKbArticle/);
+  });
+
+  // @test-kind observation: operations-functions RetrieveByTopIncidentSubjectKbArticle.subject.empty.absent of an organization
+  // without the incident table answered the SQL invalid-object error, for a subject that does not exist.
+  it('RetrieveByTopIncidentSubjectKbArticle answers the SQL error in an organization without the incident table', async () => {
+    const incident = store.state.mappings.incident;
+    delete store.state.mappings.incident;
+    try {
+      const res = await call(webApi(`subjects(${UNKNOWN})/${CRM}RetrieveByTopIncidentSubjectKbArticle`));
+      const error = await errorOf(res, 500);
+      assert.equal(JSON.parse(error.text).error.code, '0x80044150');
+      assert.match(error.message, /Sql Number: 208$/);
+    } finally {
+      store.state.mappings.incident = incident;
+    }
   });
 });
 
@@ -638,17 +733,23 @@ describe('knowledge versions, rollup, virtual events, composite data sources, ce
 
   it('undocumented platform contracts remain discoverable with explicit implementation errors', async () => {
     const metadata = await metadataText();
-    for (const name of [
-      '_Downloademailasattachment',
-      '_InvokeHideReserveEntities',
-      '_SyncKnowledgeManagementSettings',
-      'cascadeAsync_SuccessAPI',
-    ]) {
+    // Each body names the parameters the action declares Nullable="false"; the service refuses a body without them
+    // (operations-actions/1797468488595 _Downloademailasattachment.empty: 0x80048d19, the missing parameters listed).
+    const bodies = {
+      _Downloademailasattachment: { emailIdToBeDownloaded: 'invented' },
+      _InvokeHideReserveEntities: {},
+      cascadeAsync_SuccessAPI: { casadeAsync_JobName: 'invented' },
+    };
+    for (const [name, body] of Object.entries(bodies)) {
       assert.ok(metadata.includes(`Action Name="${name}"`), name);
-      const response = await call(webApi(name), { method: 'POST', body: {} });
+      const response = await call(webApi(name), { method: 'POST', body });
       assert.match((await errorOf(response, 501)).text, /no configured local implementation/);
     }
     assert.ok(metadata.includes('Property Name="emailRecordData" Type="Edm.String"'));
+    // Mirage has no knowledge service to synchronise the settings with: nothing changes.
+    assert.ok(metadata.includes('Action Name="_SyncKnowledgeManagementSettings"'));
+    const sync = await call(webApi('_SyncKnowledgeManagementSettings'), { method: 'POST', body: {} });
+    assert.equal(sync.status, 204);
   });
 
   it('UpsertCompositeDataSource links a child and RetrieveAllCompositeDataSources returns both', async () => {
@@ -680,7 +781,12 @@ describe('knowledge versions, rollup, virtual events, composite data sources, ce
     ).json();
     assert.equal(both.value.length, 2);
     const missing = await call(webApi("RetrieveAllCompositeDataSources(ParentSchemaName='new_Nothing')"));
-    assert.match((await errorOf(missing, 404)).text, /0x80095004/);
+    const refused = await errorOf(missing, 400);
+    assert.match(refused.text, /0x80040265/);
+    assert.equal(
+      refused.message,
+      'No environment variable definition with data source type was found with schema name new_Nothing',
+    );
   });
 
   it('certificate credentials are added, listed and removed; a missing one is 0x8005e239', async () => {
@@ -740,8 +846,10 @@ describe('knowledge versions, rollup, virtual events, composite data sources, ce
       path.value.map((row) => row.processstageid),
       [STAGE_THREE, STAGE_ONE, STAGE_TWO],
     );
+    // An id that names no process instance has an empty path.
     const unknown = await call(webApi(`RetrieveActivePath(ProcessInstanceId=${WIDGET_TWO})`));
-    assert.match((await errorOf(unknown, 404)).text, /0x80060370/);
+    assert.equal(unknown.status, 200);
+    assert.deepEqual((await unknown.json()).value, []);
   });
 
   // A wall clock stepped back between two writes (lab night medium-20261119 saw ~1 s steps on WSL) never stamps the later
@@ -773,7 +881,7 @@ describe('knowledge versions, rollup, virtual events, composite data sources, ce
     }
   });
 
-  it('SetProcess is in $metadata and answers 501 0x80040216 by default; the new messages are declared in $metadata', async () => {
+  it('SetProcess is in $metadata, changes nothing without a new process and answers 501 0x80040216 for one; the new messages are declared in $metadata', async () => {
     const metadata = await metadataText();
     for (const name of [
       'IncrementKnowledgeArticleViewCount',
@@ -794,7 +902,10 @@ describe('knowledge versions, rollup, virtual events, composite data sources, ce
     ]) {
       assert.match(metadata, new RegExp(`Name="${name}"`), `${name} is declared`);
     }
-    const set = await call(webApi('SetProcess'), { method: 'POST', body: {} });
+    const Target = { '@odata.type': 'Microsoft.Dynamics.CRM.contoso_widget', contoso_widgetid: WIDGET_ONE };
+    assert.equal((await call(webApi('SetProcess'), { method: 'POST', body: { Target } })).status, 204);
+    const NewProcess = { '@odata.type': 'Microsoft.Dynamics.CRM.workflow', workflowid: WIDGET_ONE };
+    const set = await call(webApi('SetProcess'), { method: 'POST', body: { Target, NewProcess } });
     const error = await errorOf(set, 501);
     assert.match(error.text, /0x80040216/);
     assert.match(error.message, /SetProcess is for internal use only and is not simulated\./);
@@ -933,12 +1044,20 @@ describe('knowledge rows and environment variable definitions follow the caller 
   // @test-kind security: a knowledge search returns only the rows the caller may read, as the Dataverse read filter applies (DV3b-2)
   it('the knowledge searches return only the articles the caller may read', async () => {
     await adminArticle('Vault plan');
-    const found = await basic('POST', 'FullTextSearchKnowledgeArticle', { SearchText: 'vault' });
+    const found = await basic(
+      'POST',
+      'FullTextSearchKnowledgeArticle',
+      articleSearch({ SearchText: 'vault', StateCode: 0 }),
+    );
     assert.equal(found.status, 200);
     assert.deepEqual(found.json.value, []);
     const own = await basic('POST', 'knowledgearticles', { title: 'Vault note', content: 'basic vault' }, PREFER);
     assert.equal(own.status, 201, JSON.stringify(own.json));
-    const mine = await basic('POST', 'FullTextSearchKnowledgeArticle', { SearchText: 'vault' });
+    const mine = await basic(
+      'POST',
+      'FullTextSearchKnowledgeArticle',
+      articleSearch({ SearchText: 'vault', StateCode: 0 }),
+    );
     assert.deepEqual(
       mine.json.value.map((row) => row.knowledgearticleid),
       [own.json.knowledgearticleid],

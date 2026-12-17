@@ -584,11 +584,14 @@ test('DeleteAuditData deletes the audit rows older than EndDate, and a caller wi
   assert.equal(auditRows(api).length, 0);
 });
 
-test('GetAuditStorageDetails answers Completed with the organization and each audited table, and needs the audit read privileges', async () => {
+// The first answer is recorded natively (operations-actions GetAuditStorageDetails.empty): Pending without details.
+test('GetAuditStorageDetails answers Pending first, then Completed with the organization and each audited table, and needs the audit read privileges', async () => {
   const api = await setup();
   await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
   await flush(api);
   const storage = op(api, 'GetAuditStorageDetails');
+  const pending = await storage.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
+  assert.deepEqual(pending.body.Result, { Status: 'Pending', AuditStorageDetails: null });
   const res = await storage.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
   assert.equal(res.body.Result.Status, 'Completed');
   const details = res.body.Result.AuditStorageDetails;
@@ -599,14 +602,72 @@ test('GetAuditStorageDetails answers Completed with the organization and each au
   await assert.rejects(storage.handle({ origin: ORIGIN, version: VERSION, user: allowed() }), (e) => e.status === 403);
 });
 
-test('RetrieveAuditPartitionList lists one synthetic partition and needs the audit read privileges', async () => {
+// No partition without audit rows is recorded natively (operations-functions RetrieveAuditPartitionList.empty).
+test('RetrieveAuditPartitionList lists no partition without audit rows, then one synthetic partition, and needs the audit read privileges', async () => {
   const api = await setup();
   const partitions = op(api, 'RetrieveAuditPartitionList');
+  const none = await partitions.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
+  assert.deepEqual(none.body.AuditPartitionDetailCollection, []);
+  await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
+  await flush(api);
   const res = await partitions.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
   assert.equal(res.body.AuditPartitionDetailCollection.length, 1);
   assert.equal(res.body.AuditPartitionDetailCollection[0].PartitionNumber, 1);
   await assert.rejects(
     partitions.handle({ origin: ORIGIN, version: VERSION, user: allowed() }),
     (e) => e.status === 403,
+  );
+});
+
+// @test-kind observation: RetrieveRecordChangeHistory of a row without history, recorded on the developer environment
+test('an empty record history has an empty cookie and no total', async () => {
+  const api = await setup();
+  await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
+  api.store.state.tables.audit = [];
+  const { body } = await history(api, widgetId(api));
+  assert.deepEqual(body.AuditDetailCollection, {
+    MoreRecords: false,
+    PagingCookie: '',
+    TotalRecordCount: -1,
+    AuditDetails: [],
+  });
+});
+
+// @test-kind observation: operations-functions RetrieveAttributeChangeHistory.absent and .success and
+// RetrieveAuditDetails.audit.empty.absent of the developer environment
+test('an empty attribute history has a null cookie and a total of 0; an unknown attribute and an absent audit row answer the recorded errors', async () => {
+  const api = await setup();
+  await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
+  await flush(api);
+  const id = widgetId(api);
+  const attribute = (AttributeLogicalName) =>
+    op(api, 'RetrieveAttributeChangeHistory').handle({
+      origin: ORIGIN,
+      version: VERSION,
+      user: allowed(...READ),
+      params: {
+        Target: { '@odata.id': `widgets(${id})` },
+        AttributeLogicalName,
+        PagingInfo: { PageNumber: 1, Count: 10 },
+      },
+    });
+  const empty = (await attribute('code')).body.AuditDetailCollection;
+  assert.deepEqual(empty, { MoreRecords: false, PagingCookie: null, TotalRecordCount: 0, AuditDetails: [] });
+  await assert.rejects(
+    attribute('contoso_absent'),
+    (e) => e.status === 400 && e.details?.innerCode === '0x80041103' && e.message === 'Invalid Attribute Specified',
+  );
+  const details = op(api, 'RetrieveAuditDetails');
+  assert.equal(details.acceptsTargetReference, true);
+  const absent = '0d7c1e2b-3a4c-4d5e-8f9a-0b1c2d3e4f5a';
+  await assert.rejects(
+    details.handle({ user: allowed(...READ), target: { id: absent, row: null } }),
+    (e) =>
+      e.status === 404 &&
+      e.details?.innerCode === '0x80048d02' &&
+      e.message.startsWith(
+        'The HTTP status code of the response was not expected (404).\n\nStatus: 404\nResponse: \n',
+      ) &&
+      JSON.parse(e.message.slice(e.message.indexOf('{'))).error.message === `Could not find item '${absent}'.`,
   );
 });

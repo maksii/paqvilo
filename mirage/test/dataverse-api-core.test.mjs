@@ -1,5 +1,6 @@
 // HTTP-level checks for the router core: service protection, identity and impersonation, the request body, changesets
 // (runAtomic) and federated issuers from settings.
+// @test-kind contract: router core behaviour of the simulated Dataverse Web API host; tests tied to recorded native answers say so
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
@@ -239,15 +240,19 @@ describe('identity and impersonation', () => {
     assert.equal(identity.dataverse.callerId, s.appUserId);
   });
 
-  it('answers an empty or malformed CallerId, by either header, with 400 0x80048d1A', async () => {
+  // @test-kind observation: recorded native WhoAmI with an MSCRMCallerID that is not a GUID answers 403 with an empty text/html body; the empty-value 400 is Paqvilo's kept model
+  it('answers an empty CallerId, by either header, with 400 0x80048d1A, and a malformed one with an empty 403', async () => {
     const s = await start();
-    for (const headers of [{ MSCRMCallerID: '' }, { CallerObjectId: '' }, { MSCRMCallerID: 'not-a-guid' }]) {
+    for (const headers of [{ MSCRMCallerID: '' }, { CallerObjectId: '' }]) {
       const res = await s.get('widgets', headers);
       assert.equal(res.status, 400, JSON.stringify(headers));
       const { error } = await res.json();
       assert.equal(error.code, '0x80048d1A');
       assert.equal(error.message, CALLER_MESSAGE);
     }
+    const malformed = await s.get('widgets', { MSCRMCallerID: 'not-a-guid' });
+    assert.equal(malformed.status, 403);
+    assert.equal(await malformed.text(), '');
   });
 });
 
@@ -263,6 +268,7 @@ describe('request body', () => {
     assert.equal(error.message, 'Request message length is too large.');
   });
 
+  // @test-kind observation: recorded native custom action POSTs refuse every Content-Type but JSON with 415 0x80060888, so the received JSON bytes are checked
   it('hands an operation the received bytes unchanged in bodyBuffer', async () => {
     const extension = {
       name: 'bytes',
@@ -278,11 +284,15 @@ describe('request body', () => {
         }),
     };
     const s = await start({ extensions: [extension] });
-    const res = await s.send('POST', `${CRM}PaqBytes`, Buffer.from([0xff, 0x00, 0xfe]), {
+    const sent = Buffer.from('{ }\r\n', 'utf8');
+    const res = await s.send('POST', `${CRM}PaqBytes`, sent, { 'content-type': 'application/json' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { hex: sent.toString('hex'), isBuffer: true });
+    const refused = await s.send('POST', `${CRM}PaqBytes`, Buffer.from([0xff, 0x00, 0xfe]), {
       'content-type': 'application/octet-stream',
     });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { hex: 'ff00fe', isBuffer: true });
+    assert.equal(refused.status, 415);
+    assert.equal((await refused.json()).error.code, '0x80060888');
   });
 });
 

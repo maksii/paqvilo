@@ -242,14 +242,10 @@ export function install(api) {
       );
     }
     const query = savedId != null ? savedQueryOf(api, savedId) : userQueryOf(api, c, userId);
-    // The entity-name mismatch answer (0x80041128) is documented for FetchXML and assumed for this path.
     if (String(query.returned ?? '').toLowerCase() !== mapping.logicalName) {
-      throw new DataError(
-        'The entity name specified in fetchxml does not match the entity name specified in the Entity or Query Expression.',
-        400,
-        'InvalidRequest',
-        { innerCode: '0x80041128' },
-      );
+      throw new DataError('No Query View exists with the Given Query Id on the Entity Set.', 400, 'InvalidRequest', {
+        innerCode: '0x80060888',
+      });
     }
     // Native lists a saved query's context columns in the saved attribute order.
     return {

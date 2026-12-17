@@ -106,7 +106,8 @@ test('WhoAmI and RetrieveTotalRecordCount open a function span named by the mess
   assert.deepEqual(count.output.EntityRecordCountCollection.Keys, ['fx_widget']);
 });
 
-// @test-kind contract+unproven: tracing is local; the Dataverse listener result has no native capture.
+// @test-kind observation: live open26 unbound.000: RetrieveTotalRecordCount with an unknown table answers 400 0x80040203
+// "Entity <name> was not found in the CRM system", an invalid request; the span itself is Paqvilo's local tracing.
 test('a registered function opens its span named by the operation; a failing one carries its error', async () => {
   const echoed = await listener.request('GET', `${API}fx_Echo(Text='invented')`);
   assert.equal(echoed.status, 200);
@@ -120,8 +121,12 @@ test('a registered function opens its span named by the operation; a failing one
 
   const unknown = await listener.request('GET', `${API}RetrieveTotalRecordCount(EntityNames=['fx_unknown'])`);
   assert.equal(unknown.status, 400);
+  assert.deepEqual(unknown.json.error, {
+    code: '0x80040203',
+    message: 'Entity fx_unknown was not found in the CRM system',
+  });
   const failed = spanOf(await listener.tree(unknown.traceId), { kind: 'function' });
-  assert.deepEqual([failed.status, failed.error.code], ['error', 'InvalidKey']);
+  assert.deepEqual([failed.status, failed.error.code], ['error', 'InvalidRequest']);
 });
 
 // @test-kind contract+unproven: tracing is local; the Dataverse listener result has no native capture.

@@ -375,6 +375,7 @@ test('maxpagesize pages through rows with $skiptoken until no nextLink remains',
   assert.deepEqual(seen.sort(), ids.sort());
 });
 
+// @test-kind observation: the recorded native delta-link read sent with Prefer odata.track-changes answers no Preference-Applied
 test('change tracking: a delta link follows the full read, and the delta reports changed and deleted rows', async () => {
   const t = await setup();
   const first = await create(t, 'widgets', { name: 'First' });
@@ -391,7 +392,7 @@ test('change tracking: a delta link follows the full read, and the delta reports
   const nothing = await t.send('GET', link, { headers: { prefer: 'odata.track-changes' } });
   assert.equal(nothing.body['@odata.context'], `${ORIGIN}/api/data/${VERSION}/$metadata#widgets(name)/$delta`);
   assert.deepEqual(nothing.body.value, []);
-  assert.equal(nothing.headers['Preference-Applied'], 'odata.track-changes');
+  assert.equal(nothing.headers['Preference-Applied'], undefined, 'a delta does not echo odata.track-changes');
   await t.send('PATCH', `/api/data/${VERSION}/widgets(${first})`, { body: { name: 'Changed' } });
   await t.send('DELETE', `/api/data/${VERSION}/widgets(${second})`);
   const third = await create(t, 'widgets', { name: 'Third' });
@@ -421,13 +422,16 @@ test('change tracking: a delta link follows the full read, and the delta reports
   );
 });
 
+// @test-kind observation: the recorded native tracked read with $filter answers 501 0x8006088a, and a token that does not parse
+// answers 400 0x80040203 "Unable to parse the data token: <token>"; the other options are assumed to share the $filter answer
 test('change tracking rejects the unsupported query options and a bad token', async () => {
   const t = await setup();
   for (const option of ["$filter=name eq 'x'", '$orderby=name', '$top=1', '$expand=widget_gadgets']) {
     const error = await failure(
       t.send('GET', `/api/data/${VERSION}/widgets?${option}`, { headers: { prefer: 'odata.track-changes' } }),
     );
-    assert.equal(error.status, 400);
+    assert.equal(error.status, 501);
+    assert.equal(error.details.innerCode, '0x8006088a');
     assert.equal(
       error.message,
       `The "${option.split('=')[0]}" query parameter isn't supported when Change Tracking is enabled.`,
@@ -435,7 +439,7 @@ test('change tracking rejects the unsupported query options and a bad token', as
   }
   const bad = await failure(t.send('GET', `/api/data/${VERSION}/widgets?$deltatoken=nope`));
   assert.equal(bad.status, 400);
-  assert.equal(bad.message, 'The $deltatoken is not valid.');
+  assert.equal(bad.message, 'Unable to parse the data token: nope');
   const plain = await t.send('GET', `/api/data/${VERSION}/widgets?$top=1`);
   assert.equal(plain.status, 200, 'without the preference the options still work');
   assert.equal(plain.body['@odata.deltaLink'], undefined);
@@ -1561,7 +1565,8 @@ test('$count with a delta token counts the changed and deleted rows', async () =
   assert.deepEqual(count, { status: 200, body: '2' });
 });
 
-test('a delta never echoes maxpagesize, because it is not paged', async () => {
+// @test-kind observation: the recorded native delta read sent with odata.maxpagesize=2 and odata.track-changes applies only odata.maxpagesize=2
+test('a delta echoes only the page size preference', async () => {
   const t = await setup();
   await create(t, 'widgets', { name: 'a' });
   const full = await t.send('GET', `/api/data/${VERSION}/widgets?$select=name`, {
@@ -1570,7 +1575,7 @@ test('a delta never echoes maxpagesize, because it is not paged', async () => {
   const delta = await t.send('GET', full.body['@odata.deltaLink'], {
     headers: { prefer: 'odata.maxpagesize=2, odata.track-changes' },
   });
-  assert.equal(delta.headers['Preference-Applied'], 'odata.track-changes');
+  assert.equal(delta.headers['Preference-Applied'], 'odata.maxpagesize=2');
 });
 
 test('tables whose metadata disables change tracking refuse it with 0x80072491', async () => {
@@ -2157,13 +2162,26 @@ test('null creator navigation leaves the system stamp intact on create and updat
   assert.equal(row._createdby_value, t.basic.systemuserid);
 });
 
+// @test-kind observation: the recorded native create with _ownerid_value answers 400 0x80060888 "CRM do not support direct update of
+// Entity Reference properties, Use Navigation properties instead."; the plain navigation forms are the local model
 test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing; its bind form is accepted and ignored', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'Plain' }, t.basic);
+  const value = await failure(
+    t.send('POST', `/api/data/${VERSION}/widgets`, {
+      body: { name: 'x', _ownerid_value: t.admin.systemuserid },
+      user: t.basic,
+    }),
+  );
+  assert.equal(value.status, 400);
+  assert.equal(value.details.innerCode, '0x80060888');
+  assert.equal(
+    value.message,
+    'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
+  );
   const refused = [
     { name: 'x', ownerid: { id: t.admin.systemuserid, logical_name: 'systemuser' } },
     { name: 'x', createdby: t.admin.systemuserid },
-    { name: 'x', _ownerid_value: t.admin.systemuserid },
   ];
   for (const body of refused) {
     const create400 = await failure(t.send('POST', `/api/data/${VERSION}/widgets`, { body, user: t.basic }));
@@ -2273,7 +2291,8 @@ test('savedQuery and userQuery answer 501 when no query hook answers them, on co
   assert.equal(nav.status, 501);
 });
 
-test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses a repeated key before writing', async () => {
+// @test-kind observation: live 2026-12-17 (open10 repeat.link): two targets named by one @odata.id answer 0x80060890.
+test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses rows named by @odata.id', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'orig' });
   const res = await t.send('POST', `/api/data/${VERSION}/widgets/Microsoft.Dynamics.CRM.UpdateMultiple`, {
@@ -2297,8 +2316,8 @@ test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses a re
     }),
   );
   assert.equal(dup.status, 400);
-  assert.equal(dup.details.innerCode, '0x80040203');
-  assert.equal(dup.message, 'Duplicate key in Targets.');
+  assert.equal(dup.details.innerCode, '0x80060890');
+  assert.equal(dup.message, 'The specified key attributes are not a defined key for the widget entity');
   assert.equal(t.store.state.tables.widget[0].name, 'first', 'nothing is written');
 });
 
@@ -2647,6 +2666,7 @@ test('direct FetchXML linked columns retain only the root key and requested link
   }
 });
 
+// @test-kind observation: the recorded native FetchXML sum of a money column formats it as money, with the currency symbol
 test('FetchXML aggregates answer a formatted value for count and sum when annotations are requested', async () => {
   const t = await setup();
   await create(t, 'widgets', { name: 'a', price: 1.5 });
@@ -2660,7 +2680,7 @@ test('FetchXML aggregates answer a formatted value for count and sum when annota
   const [row] = res.body.value;
   assert.equal(row.n, 2);
   assert.equal(row['n@OData.Community.Display.V1.FormattedValue'], '2');
-  assert.equal(row['total@OData.Community.Display.V1.FormattedValue'], '3.75');
+  assert.equal(row['total@OData.Community.Display.V1.FormattedValue'], '$3.75');
 });
 
 test('an expanded collection over 5000 rows answers the first page and a nav@odata.nextLink that pages on', async () => {

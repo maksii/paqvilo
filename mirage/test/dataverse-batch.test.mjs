@@ -115,6 +115,7 @@ test('rejects a missing boundary with 0x80048d19', () => {
   assert.throws(() => parseBatch('multipart/mixed', SAMPLE), check);
 });
 
+// @test-kind observation: recorded native POST $batch of a multipart body sent as application/json answers 400 0x80060888 "Invalid JSON. The value '--' is not a valid number."; the requests-document refusals keep the payload message
 test('a JSON batch whose body is not a requests document is rejected with 0x80048d19 and the payload message', () => {
   const check = {
     status: 400,
@@ -122,7 +123,14 @@ test('a JSON batch whose body is not a requests document is rejected with 0x8004
     details: { innerCode: '0x80048d19' },
     message: /^Error identified in Payload provided by the user for Entity :''/,
   };
-  assert.throws(() => parseBatch('application/json', SAMPLE), check);
+  assert.throws(
+    () => parseBatch('application/json', SAMPLE),
+    (error) =>
+      error.status === 400 &&
+      error.code === 'InvalidBatch' &&
+      error.details.innerCode === '0x80060888' &&
+      error.message === "Invalid JSON. The value '--' is not a valid number.",
+  );
   assert.throws(() => parseBatch('application/json', '{"requests":"WhoAmI"}'), check);
   assert.throws(() => parseBatch('application/json', '{"requests":[{"method":"GET"}]}'), check);
 });
@@ -184,7 +192,7 @@ test('a JSON batch requires earlier dependencies, resolves $id references and ru
     calls.map((c) => (c.body.includes('"name":"A"') ? 'root' : 'child')),
     ['root', 'child'],
   );
-  assert.match(calls[1].body, new RegExp(`"parent@odata.bind":"${ODATA}/widgets\\(`));
+  assert.match(calls[1].body, new RegExp(`"parent@odata.bind":"${ORIGIN}${ODATA}/widgets\\(`));
   assert.equal(count(res.body, /^HTTP\/1\.1 204/gm), 2);
   assert.equal(count(res.body, /boundary=changesetresponse_/g), 1);
   assert.deepEqual(
@@ -413,12 +421,19 @@ test('batch delimiters accept mixed line breaks and raw spaces in relative and a
   }
 });
 
+// Dataverse v9.2 answered every multipart batch it refused as a whole with the streaming media type (2026-12-15 batch captures);
+// a refused JSON batch had the plain one.
+const REFUSED_MULTIPART = {
+  innerCode: '0x80060888',
+  contentType: 'application/json; odata.metadata=minimal; odata.streaming=true',
+};
+
 // @test-kind observation: 2026-12-14 native Dataverse v9.2 batch probe returned 400 0x80060888 before dispatch for both malformed lines
 test('a missing HTTP version or unsupported method rejects the batch', () => {
   for (const line of ['GET /widgets', 'GET /widgets?$filter=name ne null', 'BOGUS /widgets HTTP/1.1']) {
     assert.throws(() => parseBatch(ct, batchOf([part(B, undefined, line)])), {
       status: 400,
-      details: { innerCode: '0x80060888' },
+      details: REFUSED_MULTIPART,
     });
   }
 });
@@ -459,7 +474,7 @@ test('rejects GET inside a change set', () => {
   assert.throws(() => parseBatch(ct, batchOf([cs])), {
     status: 400,
     message: /An invalid HTTP method 'GET' was detected for a request in a change set/,
-    details: { innerCode: '0x80060888' },
+    details: REFUSED_MULTIPART,
   });
 });
 
@@ -474,7 +489,7 @@ test('multipart change sets require unique ids and references to earlier request
   ]) {
     assert.throws(() => parseBatch(ct, batchOf([changeset('cs', parts)])), {
       status: 400,
-      details: { innerCode: '0x80060888' },
+      details: REFUSED_MULTIPART,
       message,
     });
   }
@@ -506,8 +521,9 @@ test('a query attached directly to $1 is part of the dependency id during batch 
     assert.doesNotThrow(() => parse('$1'));
     assert.throws(() => parse('$1?$select=name'), {
       status: 400,
-      details: { innerCode: '0x80060888' },
-      message: /effective depends-on-Ids \[1\]/,
+      details: parse === multipart ? REFUSED_MULTIPART : { innerCode: '0x80060888' },
+      message:
+        'Request Id reference [1?$select=name] in Uri [$1?$select=name] is not found in effective depends-on-Ids [1] of the request.',
     });
   }
 });
@@ -582,7 +598,7 @@ test('$1 references resolve in an @odata.bind body value and in a URL', async ()
   ]);
   const res = await run(parseBatch(ct, batchOf([cs])), dispatch);
   assert.equal(res.status, 200);
-  assert.equal(calls[1].body, `{"widgetid@odata.bind": "/api/data/v9.2/widgets(${created[0]})"}`);
+  assert.equal(calls[1].body, `{"widgetid@odata.bind": "${ORIGIN}/api/data/v9.2/widgets(${created[0]})"}`);
   assert.equal(calls[2].url, `${ORIGIN}/api/data/v9.2/widgets(${created[0]})`);
 });
 

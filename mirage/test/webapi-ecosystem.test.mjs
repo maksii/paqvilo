@@ -160,6 +160,7 @@ test('fiscal calendar follows the organisation start and period type, half-open 
     );
 });
 
+// @test-kind observation: the recorded native Web API fiscal operator run (LastX/NextX fiscal periods and years, the period-and-year operators with a period beyond the year)
 test('fiscal operators: relative years from the current fiscal year, X periods as Sql4Cds, out-of-range periods match nothing', () => {
   const calendar = fiscalCalendar({ fiscalCalendarStart: '2025-07-01', fiscalPeriodType: 2002 });
   const window = (operator, values = [], now) => {
@@ -194,24 +195,23 @@ test('fiscal operators: relative years from the current fiscal year, X periods a
     '2026-04-01',
     '2026-06-30',
   ]);
-  // Sql4Cds: last X runs from the start of the period X before the current one up to now; next X
-  // from now to the end of the period X after it.
-  // Current period: Jan-Mar 2026 (FY2025 period 3); two before it starts on 1 July 2025.
+  // Recorded native: last X and next X cover the X whole periods (years) before or after the current one and leave the
+  // current one out. Current period: Jan-Mar 2026 (FY2025 period 3); the two before it run from 1 July 2025.
   assert.deepEqual(
     window('last-x-fiscal-periods', ['2'], spring)(['2025-06-30', '2025-07-01', '2026-02-28', '2026-03-02']),
-    ['2025-07-01', '2026-02-28'],
+    ['2025-07-01'],
   );
   assert.deepEqual(
     window('next-x-fiscal-periods', ['1'], spring)(['2026-02-28', '2026-03-02', '2026-06-30', '2026-07-01']),
-    ['2026-03-02', '2026-06-30'],
+    ['2026-06-30'],
   );
   assert.deepEqual(
     window('last-x-fiscal-years', ['1'], spring)(['2024-06-30', '2024-07-01', '2026-02-28', '2026-03-02']),
-    ['2024-07-01', '2026-02-28'],
+    ['2024-07-01'],
   );
   assert.deepEqual(
     window('next-x-fiscal-years', ['1'], spring)(['2026-02-28', '2026-03-02', '2027-06-30', '2027-07-01']),
-    ['2026-03-02', '2027-06-30'],
+    ['2027-06-30'],
   );
   // Absolute operators: period, then year; a period outside the year matches nothing.
   assert.deepEqual(window('in-fiscal-year', ['2025'])(['2025-06-30', '2025-07-01', '2026-06-30', '2026-07-01']), [
@@ -234,7 +234,10 @@ test('fiscal operators: relative years from the current fiscal year, X periods a
   assert.deepEqual(window('in-or-after-fiscal-period-and-year', ['1', '2026'])(['2026-06-30', '2026-07-01']), [
     '2026-07-01',
   ]);
-  assert.deepEqual(window('in-or-after-fiscal-period-and-year', ['9', '2026'])(['2030-01-01']), []);
+  // Recorded native: a period beyond the year rolls into the following fiscal years (period 9 of FY2026 is period 1 of FY2028).
+  assert.deepEqual(window('in-or-after-fiscal-period-and-year', ['9', '2026'])(['2028-06-30', '2028-07-01']), [
+    '2028-07-01',
+  ]);
   assert.throws(
     () => fiscalOperatorPredicate('in-fiscal-year', ['x'], { calendar }),
     (error) => error.code === 'InvalidQuery',

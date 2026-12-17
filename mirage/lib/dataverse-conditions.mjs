@@ -230,7 +230,8 @@ function compileListPredicate(op, values, equal, options) {
         !isNullValue(x) && ((guids.size && guids.has(guidKey(scalar(x)))) || values.some((value) => equal(x, value)));
     }
     case 'not-in':
-      return (x) => !isNullValue(x) && !values.some((value) => equal(x, value));
+      // A null column is in no list, so it matches as it does for ne.
+      return (x) => isNullValue(x) || !values.some((value) => equal(x, value));
     case 'between':
       return (x) => !isNullValue(x) && options.compare(x, values[0]) >= 0 && options.compare(x, values[1]) <= 0;
     case 'not-between':
@@ -279,7 +280,9 @@ function compileUserPredicate(op, identity, settings, equal) {
       ? (x) => user != null && !isNullValue(x) && equal(x, user)
       : (x) => !isNullValue(x) && (user == null || !equal(x, user));
   }
-  const language = Number(identity.languageCode ?? settings.languageCode ?? 1033);
+  // The organization service has no language for its caller and compares with -1, whatever usersettings holds (live open3
+  // language.integer: uilanguageid 1033, only the row holding -1 answered).
+  const language = Number(identity.languageCode ?? (identity.dataverse ? -1 : (settings.languageCode ?? 1033)));
   return (x) => !isNullValue(x) && Number(scalar(x)) === language;
 }
 
@@ -303,11 +306,12 @@ function compileMaskPredicate(op, first, attribute, operator) {
   };
 }
 
-function compileRelativeDatePredicate(op, values, now, timeZoneOffsetMinutes, settings, operator) {
+function compileRelativeDatePredicate(op, operator, { values, now, timeZoneOffsetMinutes, settings, dateOnly }) {
   const predicate = dateOperatorPredicate(op, values, {
     now,
     timeZoneOffsetMinutes,
     fiscal: settings,
+    dateOnly,
   });
   if (!predicate) throw new DataError(`Unsupported FetchXML operator ${operator}`, 400, 'UnsupportedQuery');
   return (x) => {
@@ -318,8 +322,7 @@ function compileRelativeDatePredicate(op, values, now, timeZoneOffsetMinutes, se
 }
 
 function compileOperatorPredicate(op, operator, context) {
-  const { first, values, equal, compare, collation, attribute, timeZoneOffsetMinutes, identity, settings, now } =
-    context;
+  const { first, values, equal, compare, collation, attribute, timeZoneOffsetMinutes, identity, settings } = context;
   const simple = compileSimplePredicate(op, first, equal, compare);
   if (simple) return simple;
   const list = compileListPredicate(op, values, equal, { compare });
@@ -332,7 +335,7 @@ function compileOperatorPredicate(op, operator, context) {
     return compileUserPredicate(op, identity, settings, equal);
   if (op === 'mask' || op === 'not-mask' || op === 'masks-select')
     return compileMaskPredicate(op, first, attribute, operator);
-  return compileRelativeDatePredicate(op, values, now, timeZoneOffsetMinutes, settings, operator);
+  return compileRelativeDatePredicate(op, operator, context);
 }
 
 const multiValues = (value) => {
@@ -383,9 +386,18 @@ export function compileOperator(
     identity,
     settings,
     now,
+    dateOnly: isDateOnlyField(definition),
   });
 }
 
+/** The refusal of a hierarchical operator on a table without a hierarchical relationship. */
+export const notHierarchicalError = (table) =>
+  new DataError(
+    `This query uses a hierarchical operator, but the ${table} entity doesn't have a hierarchical relationship.`,
+    400,
+    'InvalidQuery',
+    { innerCode: '0x80047020', reason: 'HIERARCHY_NOT_HIERARCHICAL' },
+  );
 const identityKey = (value) => guidKey(scalar(value));
 const identityIds = (items) => new Set([...items].map((item) => guidKey(item) ?? String(item).toLowerCase()));
 
@@ -395,11 +407,7 @@ const identityIds = (items) => new Set([...items].map((item) => guidKey(item) ??
  * answer means the table or user has no hierarchy.
  */
 function compileIdentityOperator(op, { attribute, values, table, identity }) {
-  const hierarchyError = () =>
-    new DataError('The entity does not have a hierarchical relationship.', 400, 'InvalidQuery', {
-      innerCode: '0x80040203',
-      reason: 'HIERARCHY_NOT_HIERARCHICAL',
-    });
+  const hierarchyError = () => notHierarchicalError(table);
   const treeOf = (mode) => {
     const recordId = identityKey(values[0]);
     if (recordId == null) throw new DataError(nullMessage(attribute), 400, 'InvalidQuery');
@@ -487,7 +495,7 @@ export const CRM_FUNCTIONS = {
   EqualUserId: { operator: 'eq-userid', values: 'none' },
   NotEqualUserId: { operator: 'ne-userid', values: 'none' },
   EqualUserLanguage: { operator: 'eq-userlanguage', values: 'none' },
-  EqualUserAuthContext: { operator: 'eq-userauthcontext', values: 'none' },
+  EqualUserAuthContext: { operator: 'eq-userauthcontext', values: 'none', recordFilterOnly: true },
   On: { operator: 'on', values: 'one' },
   OnOrAfter: { operator: 'on-or-after', values: 'one' },
   OnOrBefore: { operator: 'on-or-before', values: 'one' },
@@ -565,6 +573,7 @@ export const CRM_FUNCTIONS = {
   EqualRoleBusinessId: {
     operator: null,
     values: 'none',
+    recordFilterOnly: true,
     unsupported: "the business unit of the portal application user's security roles is not modelled",
   },
 };

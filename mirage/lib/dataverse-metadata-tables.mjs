@@ -24,7 +24,7 @@ import {
   projectManagedFlags,
 } from './dataverse-metadata-relationships.mjs';
 import { grantTablePrivileges, revokeTablePrivileges } from './dataverse-security.mjs';
-import { standardGlobalOptionSets } from './dataverse-standard.mjs';
+import { mergedGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertRollupDefinition } from './dataverse-rollup.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
@@ -121,7 +121,7 @@ const ids = (api) =>
     organizationId: api.settings.organizationId,
     schema: api.schema ?? null,
     mappings: () => api.store.state.mappings,
-    globalOptionSets: () => ({ ...standardGlobalOptionSets(), ...api.store.state.dataverse?.globalOptionSets }),
+    globalOptionSets: () => mergedGlobalOptionSets(api.store.state),
   });
 const urlOf = (c, path) => `${c.origin}/api/data/${c.version}/${path}`;
 // MSCRM.MergeLabels is case-insensitive in the name and the value, as the relationships module reads it.

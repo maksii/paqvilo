@@ -222,7 +222,9 @@ test('every integer Format is written as its IntegerFormat member name', async (
     language: 'Language',
     locale: 'Locale',
   })) {
-    const response = await call(`${ATTRIBUTES}(LogicalName='x_${format}')?$select=Format`);
+    const response = await call(
+      `${ATTRIBUTES}(LogicalName='x_${format}')/Microsoft.Dynamics.CRM.IntegerAttributeMetadata?$select=Format`,
+    );
     assert.equal(response.body.Format, name, format);
   }
 });

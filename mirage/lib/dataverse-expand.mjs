@@ -35,13 +35,64 @@ function countOptions(items) {
  * resolveRelationship(mapping, navigation) returns { many, intersect?, target? } or null, where target is the related
  * mapping. Dataverse reads with a keyed root accept options that collection reads reject.
  */
-export function assertExpand(items, mapping, resolveRelationship, single = false) {
-  if (countOptions(items) > MAX_EXPAND_OPTIONS)
+export function assertExpand(
+  items,
+  mapping,
+  resolveRelationship,
+  single = false,
+  { limited = false, counted = true } = {},
+) {
+  if (counted && countOptions(items) > MAX_EXPAND_OPTIONS)
     throw invalid(`The number of $expand options exceeded the limit of ${MAX_EXPAND_OPTIONS}.`); // native message text not known
   const firstNested = items.find((item) => item.expand?.length)?.expand[0]?.navigation;
   const nested = firstNested !== undefined;
-  checkLevel(items, mapping, resolveRelationship, { nested, single, firstNested });
+  if (limited && nested && !single && joinsCollection(items, mapping, resolveRelationship))
+    throw invalid(
+      'Only $select, $filter and $orderby clauses can be provided at top level while doing $expand on nested one-to-many relationship.',
+    );
+  if (castsReference(items, mapping, resolveRelationship, single))
+    throw new DataError(
+      "Unable to cast object of type 'Microsoft.OData.UriParser.ExpandedReferenceSelectItem' to type 'Microsoft.OData.UriParser.ExpandedNavigationSelectItem'.",
+      500,
+      'InvalidQuery',
+      { innerCode: '0x0' },
+    );
+  const level = { nested, single, firstNested, onlyReferences: items.every((item) => item.ref) };
+  // A many-to-many navigation in the joined query is refused before the options of any level (live q17w nested.1).
+  checkLevel(items, mapping, resolveRelationship, { ...level, peersOnly: true });
+  checkLevel(items, mapping, resolveRelationship, level);
   if (single && nested && items.length > 1) checkPeerKeys(items, mapping, resolveRelationship);
+}
+
+// The joined query of nested navigations has no place for a reference (live open22 ref.*, items.*): a collection reads one
+// only below its own children when they read no row beside it, a row also below its lookups.
+function castsReference(items, mapping, resolveRelationship, single, depth = 1) {
+  return items.some((item) => {
+    const rel = resolveRelationship(mapping, item.navigation);
+    const nested = item.expand ?? [];
+    const joined = nested.some((inner) => !inner.ref);
+    if (nested.some((inner) => inner.ref) && (depth > 1 || (!single && (joined || rel?.many === false)))) return true;
+    return Boolean(rel?.target) && castsReference(nested, rel.target, resolveRelationship, single, depth + 1);
+  });
+}
+
+// A nested expansion with a one-to-many navigation at any level (live open5 nested.*.top, .count); a many-to-many one is
+// refused for itself.
+function joinsCollection(items, mapping, resolveRelationship) {
+  let many = false;
+  const visit = (specs, table) =>
+    specs.every((item) => {
+      const rel = resolveRelationship(table, item.navigation);
+      if (!rel || rel.intersect) return false;
+      many ||= rel.many;
+      return !rel.target || visit(item.expand ?? [], rel.target);
+    });
+  return (
+    visit(
+      items.filter((item) => item.expand?.some((inner) => !inner.ref)),
+      mapping,
+    ) && many
+  );
 }
 
 function inverseRoles(left, right) {
@@ -70,18 +121,41 @@ function checkLevel(items, mapping, resolveRelationship, level) {
   for (const item of items) checkExpandItem(item, mapping, resolveRelationship, level);
 }
 
-function checkExpandItem(item, mapping, resolveRelationship, { nested, single, peer, firstNested }) {
+function checkExpandItem(
+  item,
+  mapping,
+  resolveRelationship,
+  { nested, single, peer, firstNested, onlyReferences, peersOnly },
+) {
   const rel = resolveRelationship(mapping, item.navigation);
+  if (peersOnly && (!rel || item.ref)) return;
   if (!rel)
     throw new DataError(
       `Could not find a navigation property named '${item.navigation}' on ${mapping.logicalName}.`,
       400,
       'InvalidAttribute',
     );
-  if (item.ref && rel.many) throw invalid('Expand with $ref is only supported on lookup type navigation property.');
-  checkOptions(item, mapping, rel, nested && !peer, single);
+  // Beside other rows, and below an expansion, the references of a collection are read as none (live open24 nested.*).
+  if (item.ref && rel.many && (onlyReferences || item.ref !== '$ref'))
+    throw invalid('Expand with $ref is only supported on lookup type navigation property.');
+  if (!peersOnly) checkOptions(item, mapping, rel, nested && !peer, single);
   const hasNested = item.expand?.length > 0;
-  if (!single && (hasNested || nested) && rel.intersect && !inverseRoles(peer, rel.intersect)) {
+  assertNestedJoin(item, mapping, rel, resolveRelationship, { nested, single, peer, firstNested, hasNested });
+  if (hasNested && rel.target)
+    checkLevel(item.expand, rel.target, resolveRelationship, {
+      nested,
+      firstNested: peersOnly ? firstNested : undefined,
+      peersOnly,
+      single: single && !rel.many,
+      // A keyed self-referencing N:N accepts $orderby and $top on its nested 1:N collections.
+      peer: single && rel.target.logicalName === mapping.logicalName && rel.intersect,
+    });
+}
+
+/** Refuse an N:N expansion that joins rows below it, or that sits below another expansion with nothing below it. */
+function assertNestedJoin(item, mapping, rel, resolveRelationship, { nested, single, peer, firstNested, hasNested }) {
+  const joins = item.expand?.some((inner) => !inner.ref);
+  if (!single && (joins || (nested && !hasNested)) && rel.intersect && !inverseRoles(peer, rel.intersect)) {
     const collection =
       rel.target && item.expand?.find((child) => resolveRelationship(rel.target, child.navigation)?.many);
     const name =
@@ -92,16 +166,18 @@ function checkExpandItem(item, mapping, resolveRelationship, { nested, single, p
       `The navigation property '${name}' cannot be expanded. Only many-to-one relationships are supported for nested expansion.`,
     );
   }
-  if (hasNested && rel.target)
-    checkLevel(item.expand, rel.target, resolveRelationship, {
-      nested,
-      single: single && !rel.many,
-      // A keyed self-referencing N:N accepts $orderby and $top on its nested 1:N collections.
-      peer: single && rel.target.logicalName === mapping.logicalName && rel.intersect,
-    });
+}
+
+/** $levels is read with the $expand text; every other refused option is found when the query is translated. */
+export function assertExpandLevels(item, mapping, target) {
+  if (item.levels != null && target && target.logicalName !== mapping.logicalName)
+    throw invalid(
+      `The $level option on navigation property '${item.navigation}' is not allowed, because the related entity type 'Microsoft.Dynamics.CRM.${target.logicalName}' could not be cast to source entity type 'Microsoft.Dynamics.CRM.${mapping.logicalName}'.`,
+    );
 }
 
 function checkOptions(item, mapping, rel, nested, single) {
+  assertExpandLevels(item, mapping, rel.target);
   const extra = item.count != null || item.skip != null || item.search != null || item.levels != null;
   if (!single && (!rel.many || nested) && (extra || item.top != null || item.orderby))
     throw invalid(EXPAND_PAGING_MESSAGE);
@@ -112,24 +188,16 @@ function checkOptions(item, mapping, rel, nested, single) {
   if (item.top != null) {
     if (!/^\+?\d+$/.test(item.top))
       throw invalid(`Top option must be a non-negative integer, it is set to '${item.top}' instead.`);
+    // Live open19 expand.035 and open20 rowexpand.022.
+    if (!single && /^\+?0+$/.test(item.top)) throw invalid(`'${item.top}' is not a valid value for $top query option.`);
     parseDataverseTop(item.top);
   }
-  if (item.levels != null) {
-    if (rel.target && rel.target.logicalName !== mapping.logicalName)
-      throw invalid(
-        `The $level option on navigation property '${item.navigation}' is not allowed, because the related entity type 'Microsoft.Dynamics.CRM.${rel.target.logicalName}' could not be cast to source entity type 'Microsoft.Dynamics.CRM.${mapping.logicalName}'.`,
-      );
-    throw invalid('$levels is not supported inside $expand');
-  }
+  if (item.levels != null) throw invalid('$levels is not supported inside $expand');
 }
 
 // Percent-encodes an option value, keeping the characters the documented nextLinks leave literal.
 const encodeOption = (value) =>
-  encodeURIComponent(String(value))
-    .replaceAll('%24', '$')
-    .replaceAll('%2C', ',')
-    .replaceAll('%3B', ';')
-    .replaceAll('%3D', '=');
+  encodeURIComponent(String(value)).replaceAll('%24', '$').replaceAll('%2C', ',').replaceAll('%3D', '=');
 
 /** The option pairs of one expand item, raw: $select, $filter, $orderby, $top and a nested $expand. */
 function optionPairs(item) {
@@ -138,6 +206,28 @@ function optionPairs(item) {
   );
   if (item.expand?.length) pairs.push(`$expand=${serializeExpand(item.expand)}`);
   return pairs;
+}
+
+const formDecoded = (text) => {
+  const spaced = text.replaceAll('+', ' ');
+  try {
+    return decodeURIComponent(spaced);
+  } catch {
+    return spaced;
+  }
+};
+// The options of a direct request as its link repeats them: read once more as a form, a repeated name once with every
+// value, and only the filter fully encoded (live open24 link.*).
+function writtenQuery(links) {
+  const values = new Map();
+  links.forEach(([name, text], at) => {
+    const key = formDecoded(name);
+    const value = formDecoded(formDecoded(at === links.length - 1 ? text.trimEnd() : text));
+    values.set(key, values.has(key) ? `${values.get(key)},${value}` : value);
+  });
+  return [...values].map(
+    ([name, value]) => `${encodeURI(name)}=${name === '$filter' ? encodeURIComponent(value) : encodeURI(value)}`,
+  );
 }
 
 export function serializeExpand(items) {
@@ -152,13 +242,19 @@ export function serializeExpand(items) {
 /**
  * @odata.nextLink of an expanded collection-valued navigation property: { key: "<nav>@odata.nextLink", url }.
  * options is the parsed expand item. A $skiptoken is added only when nested is true and a token object
- * (encodeSkipToken input, with countOfRecords) is given, which is the nested paging case.
+ * (encodeSkipToken input, with countOfRecords) is given, which is the nested paging case. A navigation a star brought
+ * along links to its row alone (live open20 star.002).
  */
-export function childLinks(origin, version, set, id, nav, options = {}, { nested = false, token } = {}) {
-  const query = optionPairs(options).map((pair) => {
-    const at = pair.indexOf('=');
-    return `${pair.slice(0, at + 1)}${encodeOption(pair.slice(at + 1))}`;
-  });
+export function childLinks(origin, version, set, id, nav, options = {}, { nested = false, token, star = false } = {}) {
+  if (star) return { key: `${nav}@odata.nextLink`, url: `${origin}/api/data/${version}/${set}(${id})` };
+  const query = options.links
+    ? writtenQuery(options.links)
+    : optionPairs(options).map((pair) => {
+        const at = pair.indexOf('=');
+        const text = encodeOption(pair.slice(at + 1));
+        // A nested expansion keeps the semicolons between its options.
+        return `${pair.slice(0, at + 1)}${pair.startsWith('$expand=') ? text.replaceAll('%3B', ';') : text}`;
+      });
   if (nested && token) query.push(`$skiptoken=${skipTokenQueryValue(decodeURIComponent(encodeSkipToken(token)))}`);
   const queryString = query.length ? `?${query.join('&')}` : '';
   return {

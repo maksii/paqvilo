@@ -100,6 +100,12 @@ export function assertAttachmentPolicy(state, entity, row, changes = row) {
     throw new DataError('Attachment MIME type is blocked by the organization.', 400, 'AttachmentTypeBlocked');
   if (typeof body === 'string') assertAttachmentSize(state, Buffer.byteLength(body, 'utf8'));
 }
+/** The platform keeps filesize, the decoded length of the attached file (live gaps notes.annotation-attachment.read: 5). */
+export function stampAttachmentSize(entity, row, changes = row) {
+  const column = { annotation: 'documentbody', activitymimeattachment: 'body' }[entity];
+  if (!column || typeof changes[column] !== 'string' || changes.filesize != null) return;
+  row.filesize = Buffer.byteLength(changes[column], 'base64');
+}
 // The one attachment size rule for annotation documentbody and activitymimeattachment body, whichever path writes them
 // (record writes, block commits, UploadBlock). Learn (attachment-annotation-files#file-size-limits): MaxUploadFileSize
 // applies to the file's Base64 encoding, so the unit is the encoded length; the limit honours /_sim overrides.

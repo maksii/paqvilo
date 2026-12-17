@@ -4,9 +4,18 @@ const copyValue = (value) => (value !== null && typeof value === 'object' ? clon
 // Local FetchXML evaluation with Dataverse semantics. The store supplies
 // permission-filtered rows and metadata; this module never bypasses them.
 import { DataError } from './data-error.mjs';
-import { isExactNumeric, sumNumeric, averageNumeric, decimalParts, parseNumericLiteral } from './exact-numeric.mjs';
+import {
+  isExactNumeric,
+  sumNumeric,
+  averageNumeric,
+  decimalParts,
+  fixedScaleNumeric,
+  lexicalNumeric,
+  parseNumericLiteral,
+} from './exact-numeric.mjs';
 import {
   fieldKind,
+  formattedValue,
   compareSortKeys,
   dateTimeRangeError,
   isDateOnlyField,
@@ -22,6 +31,7 @@ import {
   primaryNameColumn,
   scalar,
   sqlGuidSortKey,
+  imageOfPart,
 } from './dataverse-values.mjs';
 import {
   FETCH_OPERATORS,
@@ -32,6 +42,8 @@ import {
   compileOperator,
 } from './dataverse-conditions.mjs';
 import { fiscalCalendar } from './fiscal-calendar.mjs';
+import { clusteredRows, numericAggregate } from './dataverse-aggregates.mjs';
+import { roundTripDouble } from './dataverse-json-reader.mjs';
 
 const FETCH_LIMITS = Object.freeze({
   links: 15,
@@ -59,6 +71,13 @@ export const FETCH_LINK_TYPES = new Set([
   'matchfirstrowusingcrossapply',
 ]);
 const FILTER_LINK_TYPES = new Set(['any', 'not any', 'all', 'not all']);
+// The file column a `_name` column belongs to.
+const fileOfName = (name, definition) => {
+  const file = name.endsWith('_name') && name.slice(0, -'_name'.length);
+  return file && definition(file)?.dataverseType === 'file' ? file : null;
+};
+// The column a part of an image is named beside: the image's id column, none for the id itself.
+const imageHolder = (image) => (image.part === 'id' ? null : `${image.image}id`);
 export const SEMI_JOIN_TYPES = new Set(['any', 'not any', 'all', 'not all', 'exists', 'in']);
 export const FETCH_AGGREGATES = new Set(['count', 'countcolumn', 'sum', 'avg', 'min', 'max']);
 export const FETCH_DATE_GROUPINGS = new Set([
@@ -303,6 +322,12 @@ function appendXmlToken(token, stack, maxDepth) {
   stack.push(node);
 }
 
+/** The column a paging cookie names for an order: a lookup's or a choice's label column, else the column itself. */
+export function cookieColumnName(name, definition) {
+  if (name === 'owninguser') return name;
+  return ['lookup', 'choice'].includes(fieldKind(definition)) ? `${name}name` : name;
+}
+
 /** Small non-resolving XML parser. Declarations and external entities are rejected. */
 export function parseXmlDocument(source, { root, maxDepth = FETCH_LIMITS.xmlDepth } = {}) {
   if (/<!DOCTYPE|<!ENTITY/i.test(source))
@@ -367,7 +392,7 @@ function selectedRestrictedDescendant(part) {
 
 function validateRestrictedLink(node, type, label) {
   if (children(node, 'order').length)
-    fail(`${label} doesn't support order inside linkentity expression.`, 400, 'InvalidFetchXml', {
+    fail(`${label} doesn't support order clause inside linkentity expression.`, 400, 'InvalidFetchXml', {
       innerCode: '0x80041121',
     });
   const projected = node.children.some((child) => ['attribute', 'all-attributes'].includes(child.name));
@@ -496,8 +521,9 @@ function validateNodeSchema(node, schema, state) {
       message: `The portal FetchXML model ignores the undeclared '${key}' attribute on ${node.name}.`,
     });
   }
+  // A direct Dataverse HTTP read ignores an element the FetchXML schema doesn't define (live: <no-attrs /> answers 200).
   for (const child of node.children)
-    if (!schema.children.includes(child.name))
+    if (!schema.children.includes(child.name) && !state.dataverseWebApi)
       fail(`Unsupported FetchXML ${child.name} inside ${node.name}`, 400, 'UnsupportedQuery');
 }
 
@@ -533,34 +559,10 @@ function validateNodeSchema(node, schema, state) {
   return nextLinkDepth;
 }
 
-/**
- * Validate a parsed <fetch> against the documented schema and query limits.
- * profiles "webapi" and "sdk": Dataverse validates the schema, so undeclared attributes fail.
- * profile "portal" (Liquid, lists, lookups): the portal re-serialises the query
- * through its own object model, which drops unmodelled attributes; they are
- * ignored and reported in plan.diagnostics. The documented Liquid `xml`
- * output shows count="5000" page="1" returntotalrecordcount="true" added
- * when absent, so the portal profile reports total_record_count by default.
- */
-export function planFetch(
-  fetch,
-  {
-    profile = 'portal',
-    limits: overrides = {},
-    generatedAnyAllAliases = [],
-    linkBudgetError = 'documented',
-    dataverseIdentity = false,
-    zeroCountUsesDefault = false,
-    dataverseWebApi = false,
-  } = {},
-) {
-  const limits = { ...FETCH_LIMITS, ...overrides };
-  if (fetch?.name !== 'fetch') fail('FetchXML must contain one complete fetch element', 400, 'InvalidRequest');
-  const strict = profile === 'webapi' || profile === 'sdk';
-  const diagnostics = [];
-  // The portal's OData compiler emits this private annotation. Admit only the
-  // exact compiler-owned filter positions, leaving authored strict FetchXML
-  // validation unchanged. Predicate execution comes from the any/inner links.
+// The portal's OData compiler emits this private annotation. Admit only the
+// exact compiler-owned filter positions, leaving authored strict FetchXML
+// validation unchanged. Predicate execution comes from the any/inner links.
+function generatedAnyAllFilters(fetch, generatedAnyAllAliases) {
   const filters = [],
     gatherFilters = (node) => {
       if (node.name === 'filter') filters.push(node);
@@ -586,6 +588,79 @@ export function planFetch(
       fail('Generated OData filter annotations do not match the execution tree.', 501, 'LocalPluginQueryUnsupported');
     qualifiedFilters.add(filter);
   }
+  return qualifiedFilters;
+}
+
+/**
+ * Validate a parsed <fetch> against the documented schema and query limits.
+ * profiles "webapi" and "sdk": Dataverse validates the schema, so undeclared attributes fail.
+ * profile "portal" (Liquid, lists, lookups): the portal re-serialises the query
+ * through its own object model, which drops unmodelled attributes; they are
+ * ignored and reported in plan.diagnostics. The documented Liquid `xml`
+ * output shows count="5000" page="1" returntotalrecordcount="true" added
+ * when absent, so the portal profile reports total_record_count by default.
+ */
+/**
+ * The link-entity an entityname names among the joined `links`, or null for the root itself: by its exact alias, else by a
+ * table only one of them has. An order takes the root's own table first, which a condition may not name when a link has it
+ * too, and with a preferred page size it goes by the table of the alias (live open45, open46).
+ */
+export function namedTable(name, { root, links, order = false, preferredPage = false }) {
+  const aliased = links.find((link) => link.attrs.alias === name);
+  if (aliased && !(order && preferredPage)) return { link: aliased };
+  const table = aliased?.attrs.name ?? name;
+  const named = links.filter((link) => link.attrs.name === table);
+  if (table === root.attrs.name) return order || !named.length ? { link: null } : { refused: 'ambiguous' };
+  if (named.length > 1) return { refused: 'twice' };
+  return named.length ? { link: named[0] } : { refused: 'missing' };
+}
+// The tables a direct read names, written as the aliases the engine joins them under.
+function nameByAlias({ root, links, aliasOf, filtered, preferredPage }) {
+  const joined = links.filter((link) => !filtered.has(link));
+  const rename = (child) => {
+    const { entityname, ...attrs } = child.attrs;
+    const order = child.name === 'order';
+    if (entityname == null || !(order || child.name === 'condition')) return;
+    // An empty name is none: the order or condition is of the table it is in. A compared column's is the root's.
+    const found = entityname ? namedTable(entityname, { root, links: joined, order, preferredPage }) : {};
+    if (!found.refused) child.attrs = found.link ? { ...attrs, entityname: aliasOf.get(found.link) } : attrs;
+  };
+  const visit = (node) => {
+    for (const child of node.children) {
+      rename(child);
+      if (child.attrs.valueof?.startsWith('.'))
+        child.attrs = { ...child.attrs, valueof: root.attrs.name + child.attrs.valueof };
+      visit(child);
+    }
+  };
+  visit(root);
+}
+
+function assertDatasource(datasource, { dataverseIdentity, dataverseWebApi }) {
+  // Guess: bin (the recycle bin) is a Dataverse-only datasource, so a portal request is refused.
+  let sources = dataverseIdentity ? /^(?:retained|default|bin)$/i : /^(?:retained|default)$/i;
+  if (dataverseWebApi) sources = /^(?:retained|bin)$/i;
+  if (datasource != null && !sources.test(datasource))
+    fail(`Unsupported FetchXML datasource ${datasource}`, 400, 'UnsupportedQuery');
+}
+export function planFetch(
+  fetch,
+  {
+    profile = 'portal',
+    limits: overrides = {},
+    generatedAnyAllAliases = [],
+    linkBudgetError = 'documented',
+    dataverseIdentity = false,
+    zeroCountUsesDefault = false,
+    dataverseWebApi = false,
+    preferredPage = false,
+  } = {},
+) {
+  const limits = { ...FETCH_LIMITS, ...overrides };
+  if (fetch?.name !== 'fetch') fail('FetchXML must contain one complete fetch element', 400, 'InvalidRequest');
+  const strict = profile === 'webapi' || profile === 'sdk';
+  const diagnostics = [];
+  const qualifiedFilters = generatedAnyAllFilters(fetch, generatedAnyAllAliases);
   const links = [];
   // Filter nesting: the entity's (or link-entity's) own filter is level 1.
   const filterLevels = new Map();
@@ -599,6 +674,7 @@ export function planFetch(
     linkBudgetError,
     filterLevels,
     dataverseIdentity,
+    dataverseWebApi,
     conditions: 0,
     ordinaryLinks: 0,
     unionHints: 0,
@@ -608,7 +684,10 @@ export function planFetch(
     if (depth > FETCH_LIMITS.xmlDepth)
       fail(`FetchXML nesting exceeds ${FETCH_LIMITS.xmlDepth} levels`, 400, 'UnsupportedQuery');
     const schema = FETCH_SCHEMA[node.name];
-    if (!schema) fail(`Unsupported FetchXML element ${node.name}`, 400, 'UnsupportedQuery');
+    if (!schema) {
+      if (dataverseWebApi) return;
+      fail(`Unsupported FetchXML element ${node.name}`, 400, 'UnsupportedQuery');
+    }
     validateNodeSchema(node, schema, validationState);
     const nextLinkDepth = validateFetchNode(node, parent, linkDepth, validationState);
     if (validationState.conditions + links.length > limits.conditionsAndLinks)
@@ -619,12 +698,15 @@ export function planFetch(
   };
   visit(fetch, 0, 0, null);
   const entities = children(fetch, 'entity');
-  if (entities.length !== 1) fail('FetchXML requires one entity', 400, 'InvalidFetchXml');
+  // A direct Dataverse HTTP read queries the first of several entity elements (live: two entities answer 200).
+  if (entities.length !== 1 && !(dataverseWebApi && entities.length))
+    fail('FetchXML requires one entity', 400, 'InvalidFetchXml');
   const root = entities[0];
   const aliasOf = new Map(),
     byAlias = new Map(),
     byName = new Map(),
-    parentOf = new Map();
+    parentOf = new Map(),
+    filtered = new Set();
   links.forEach((link, index) => {
     const alias = link.attrs.alias ?? `${link.attrs.name}${index + 1}`;
     if (byAlias.has(alias))
@@ -642,15 +724,20 @@ export function planFetch(
     for (const child of node.children) {
       if (child.name === 'link-entity') {
         parentOf.set(child, owner);
+        if (node.name === 'filter') filtered.add(child);
         indexParents(child, child);
       } else if (child.name === 'filter') indexParents(child, owner);
     }
   };
   indexParents(root, root);
+  if (dataverseWebApi) nameByAlias({ root, links, aliasOf, filtered, preferredPage });
   const aggregate = bool(fetch.attrs.aggregate);
-  const top = integerAttribute(fetch, 'top', { min: 1, max: FETCH_LIMITS.top });
+  // A direct Dataverse HTTP read answers top="0" with no rows.
+  const top = integerAttribute(fetch, 'top', { min: dataverseWebApi ? 0 : 1, max: FETCH_LIMITS.top });
   const count = fetchCount(fetch, top, { dataverseWebApi, zeroCountUsesDefault });
-  const page = integerAttribute(fetch, 'page', { min: 1 });
+  // Over the Web API a page number without a count is not read (live open6 linkOrder.*.zero).
+  const unread = dataverseWebApi && count == null && Number(fetch.attrs.page) < 1;
+  const page = unread ? null : integerAttribute(fetch, 'page', { min: 1 });
   const returnTotal = bool(fetch.attrs.returntotalrecordcount);
   if (top != null && (count != null || page != null || returnTotal))
     fail(
@@ -659,10 +746,7 @@ export function planFetch(
       'InvalidFetchXml',
     );
   const datasource = fetch.attrs.datasource;
-  // Guess: bin (the recycle bin) is a Dataverse-only datasource, so a portal request is refused.
-  const sources = dataverseIdentity ? /^(?:retained|default|bin)$/i : /^(?:retained|default)$/i;
-  if (datasource != null && !sources.test(datasource))
-    fail(`Unsupported FetchXML datasource ${datasource}`, 400, 'UnsupportedQuery');
+  assertDatasource(datasource, { dataverseIdentity, dataverseWebApi });
   const injectedTotal = profile === 'portal' && top == null && !aggregate && fetch.attrs.returntotalrecordcount == null;
   return {
     limits,
@@ -720,14 +804,19 @@ function parsePagingCookie(value) {
     values: new Map(
       node.children.map((child) => [
         child.name,
-        { last: child.attrs.last, first: child.attrs.first, empty: child.attrs.lastempty === '1' },
+        // The Web API writes a null bound as lastnull/firstnull (fetchxml buildCookie); '' is the null marker here.
+        {
+          last: child.attrs.lastnull === '1' ? '' : child.attrs.last,
+          first: child.attrs.firstnull === '1' ? '' : child.attrs.first,
+          empty: child.attrs.lastempty === '1',
+        },
       ]),
     ),
   };
 }
 
-/** Lowercase double percent-encoding, matching documented Dataverse cookie bytes. */
-const cookieEncode = (value) =>
+/** Lowercase percent-encoding of a paging cookie; a key cookie is encoded twice. */
+export const cookieEncode = (value) =>
   encodeURIComponent(value)
     .replace(/[!'()*]/g, (c) => '%' + c.codePointAt(0).toString(16))
     .replace(/%[\dA-F]{2}/g, (escape) => escape.toLowerCase());
@@ -891,7 +980,8 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     attribute == null || node == null || ctx.sortable?.(mappingOf.get(node).logicalName, attribute) !== false;
   const resolveEntityName = (name) => {
     if (plan.byAlias.has(name)) return plan.aliasOf.get(plan.byAlias.get(name));
-    if (plan.byName.has(name)) return plan.aliasOf.get(plan.byName.get(name));
+    // A direct read has the links it names by table under their alias already (nameByAlias).
+    if (!plan.dataverseWebApi && plan.byName.has(name)) return plan.aliasOf.get(plan.byName.get(name));
     if (name === root.attrs.name) return null;
     fail(`The FetchXML entityname '${name}' does not match a link-entity alias or name.`, 400, 'InvalidFetchXml');
   };
@@ -1125,7 +1215,8 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   // primary name or a many-to-one lookup from a sparse mapping without a separate field type.
   const matchesStoredNull = (mapping, attribute, columnDefinition) => {
     const kind = fieldKind(columnDefinition);
-    if (plan.dataverseWebApi && kind === 'datetime') return true;
+    // Live q17 condition.67/105/325/351: a multi-select choice and the negated text patterns match null too.
+    if (plan.dataverseWebApi && (kind === 'datetime' || kind === 'multichoice')) return true;
     if (kind === 'string' || kind === 'lookup') return true;
     if (!ctx.typedNullInequality) return false;
     if (kind) return FETCHXML_TYPED_NULL_INEQUALITY_KINDS.has(kind);
@@ -1161,9 +1252,15 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         definition: columnDefinition,
         settings,
       });
+      // Over the Web API a not-equal comparison with another column takes the rows without the first one (live q17
+      // condition.771: text ne memo).
+      const nullsDiffer = plan.dataverseWebApi && ['ne', 'neq'].includes(condition.attrs.operator);
       return (item) => {
         const other = otherAlias == null ? item.base : item.aliases[otherAlias];
-        return compare(read(item), other == null ? undefined : otherValue(other));
+        const left = read(item),
+          right = other == null ? undefined : otherValue(other);
+        if (nullsDiffer && left == null) return true;
+        return compare(left, right);
       };
     }
     const values = valuesOf(condition);
@@ -1182,7 +1279,8 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     if (
       ctx.canMatchStoredNull &&
       (['ne', 'neq'].includes(condition.attrs.operator) ||
-        (plan.dataverseWebApi && ['not-in', 'not-like'].includes(condition.attrs.operator))) &&
+        (plan.dataverseWebApi &&
+          ['not-in', 'not-like', 'not-begin-with', 'not-end-with'].includes(condition.attrs.operator))) &&
       matchesStoredNull(mappingOf.get(targetNode), attribute, columnDefinition)
     )
       return (item) => {
@@ -1199,7 +1297,8 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   const compileFilterPart = (child, ownerAlias) => {
     if (child.name === 'filter') return compileFilter(child, ownerAlias);
     if (child.name === 'condition') return compileCondition(child, ownerAlias);
-    return compileSemiJoin(child, ownerAlias);
+    // Another element is no condition; a direct Dataverse read refuses it before this (fetchxml-native.mjs).
+    return child.name === 'link-entity' ? compileSemiJoin(child, ownerAlias) : () => true;
   };
   const compileFilter = (filter, ownerAlias) => {
     const parts = filter.children.map((child) => compileFilterPart(child, ownerAlias));
@@ -1486,6 +1585,19 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return keyed;
   }
 
+  // A distinct read sorts the stored value: a choice and not its label (live open6 first.choice.no.distinct), a lookup's
+  // id and not its name (live open7 distinct.linkLookup).
+  const storedOrder = (definition, node, attribute) => {
+    if (definition?.options) return { definition: { dataverseType: 'integer' } };
+    const type = String(definition?.dataverseType ?? definition?.type ?? '').toLowerCase();
+    if (!['lookup', 'owner', 'customer'].includes(type)) return {};
+    const idOf = (row) => {
+      const value = fieldValue(row, attribute);
+      return value?.id ?? value;
+    };
+    return { definition: { dataverseType: 'primarykey' }, read: idOf };
+  };
+
   // ---- evaluate
   // A Dataverse caller's bin and retained datasources read their own rows; portal retained answers none.
   let inputs;
@@ -1493,6 +1605,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     inputs = ctx.datasourceRows?.(plan.datasource, rootMapping.logicalName) ?? [];
   else if (plan.retained) inputs = [];
   else inputs = ctx.readableRows(rootMapping.logicalName, root);
+  if (ctx.rootRowFilter) inputs = inputs.filter((row) => ctx.rootRowFilter(row));
   // Only ANDed root GUID equalities can narrow inputs before the complete predicate.
   // Text/numeric/date comparisons are left to the predicate's collation and coercion rules.
   const narrow = (filter) => {
@@ -1614,12 +1727,25 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     outputKeys.set(key, column);
     return true;
   };
-  const collectAttributeColumn = (node, alias, lm, crossApply, attribute) => {
+  // Over the Web API the named attributes win over <all-attributes/>, and a table that names none holds all its columns
+  // when a table linked below it does (live open32 mix.*, mixLinked.*, all.003, links.004).
+  const selectsAll = (node) => {
+    const stated = children(node, 'all-attributes').length > 0;
+    if (!plan.dataverseWebApi || plan.aggregate) return stated;
+    if (children(node, 'attribute').length || children(node, 'no-attrs').length) return false;
+    return (
+      stated ||
+      children(node, 'link-entity').some(
+        (link) => !SEMI_JOIN_TYPES.has(link.attrs['link-type'] ?? 'inner') && selectsAll(link),
+      )
+    );
+  };
+  const collectAttributeColumn = (node, alias, lm, crossApply, attribute, companion = false) => {
     const name = attribute.attrs.name;
     assertStructural(alias, name, 'attribute');
     const columnDefinition = definition(node, name);
     let aliasKey = name;
-    if (alias != null) aliasKey = crossApply ? (columnDefinition?.schemaName ?? name) : `${alias}.${name}`;
+    if (alias != null) aliasKey = crossApply ? appliedName(node, name) : `${alias}.${linkedName(node, name)}`;
     const key = attribute.attrs.alias ?? aliasKey;
     const column = {
       key,
@@ -1627,6 +1753,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       entity: lm.logicalName,
       attribute: name,
       aliased: attribute.attrs.alias != null,
+      ...(companion ? { companion } : {}),
       aggregate: attribute.attrs.aggregate ?? null,
       groupby: bool(attribute.attrs.groupby),
       dategrouping: attribute.attrs.dategrouping ?? null,
@@ -1647,20 +1774,105 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       fail('Aggregate attributes require <fetch aggregate="true">.', 400, 'InvalidFetchXml');
     if (claim(key, column)) columns.push(column);
   };
+  // Over the Web API the id of an image brings its moment and its address (live open31 fetch.*, linked.*).
+  const collectImageParts = (node, alias, lm, crossApply) => {
+    const named = children(node, 'attribute').map((attribute) => attribute.attrs.name);
+    for (const name of named) {
+      // A file brings its name (live q17w mediafetch.attrs.4).
+      const file = definition(node, name)?.dataverseType === 'file' && `${name}_name`;
+      if (file && !named.includes(file))
+        collectAttributeColumn(node, alias, lm, crossApply, { attrs: { name: file } }, true);
+      const image = imageOfPart(name, (column) => definition(node, column));
+      if (image?.part !== 'id') continue;
+      for (const part of ['_timestamp', '_url'])
+        if (!named.includes(image.image + part))
+          collectAttributeColumn(node, alias, lm, crossApply, { attrs: { name: image.image + part } }, true);
+    }
+  };
+  // Beside the id of the image a linked part is named after both (p.<image>id_<image>_url).
+  // The image is too, and the name of a file beside the file (live q17w linkup.cols.image, .file).
+  const linkedName = (node, name) => {
+    if (!plan.dataverseWebApi || plan.aggregate) return name;
+    const partOf = (column) => definition(node, column);
+    const image = imageOfPart(name, partOf) ?? (partOf(name)?.dataverseType === 'image' ? { image: name } : null);
+    const holder = image ? imageHolder(image) : fileOfName(name, partOf);
+    if (!holder) return name;
+    return selectsAll(node) || children(node, 'attribute').some((attribute) => attribute.attrs.name === holder)
+      ? `${holder}_${name}`
+      : name;
+  };
+  // A cross-applied column goes by its schema name, which the parts of an image and a file have their own form of.
+  const appliedName = (node, name) => {
+    const partOf = (column) => definition(node, column);
+    const image = imageOfPart(name, partOf);
+    if (image) return image.image + { id: 'Id', _timestamp: '_Timestamp', _url: '_URL' }[image.part];
+    const file = fileOfName(name, partOf);
+    if (name === 'transactioncurrencyid') return 'TransactionCurrencyId';
+    return file ? `${file}_Name` : (partOf(name)?.schemaName ?? name);
+  };
+  // Over the Web API a linked money column is read with its currency, as a root one is (live open32 up.009 to up.012).
+  const collectLinkCurrency = (node, alias, lm, crossApply) => {
+    if (!plan.dataverseWebApi || plan.aggregate) return;
+    const attribute = 'transactioncurrencyid';
+    const own = columns.filter((column) => column.alias === alias);
+    if (!own.some((column) => fieldKind(column.definition) === 'money')) return;
+    if (own.some((column) => column.attribute === attribute) || !definition(node, attribute)) return;
+    collectAttributeColumn(node, alias, lm, crossApply, { attrs: { name: attribute } });
+  };
   const collectColumns = (node, alias) => {
     const type = node === root ? 'inner' : (node.attrs['link-type'] ?? 'inner');
     if (SEMI_JOIN_TYPES.has(type)) return;
     const crossApply = type === 'matchfirstrowusingcrossapply';
     const lm = mappingOf.get(node);
     for (const attribute of children(node, 'attribute')) collectAttributeColumn(node, alias, lm, crossApply, attribute);
+    if (plan.dataverseWebApi && !plan.aggregate) collectImageParts(node, alias, lm, crossApply);
+    if (alias != null) collectLinkCurrency(node, alias, lm, crossApply);
     for (const link of children(node, 'link-entity')) collectColumns(link, plan.aliasOf.get(link));
   };
   collectColumns(root, null);
+  // A direct Dataverse HTTP read also returns a root order column the query doesn't select (live q17 order.1/order.5: an
+  // unselected order column is a row property, listed in the context only when the first row has it). top, distinct, an
+  // order inside a link-entity and one that names a link leave the order columns out (live q17: 31 rows, open45), and a lookup order, which sorts by the
+  // name, adds nothing.
+  const linkOrders = (node) =>
+    children(node, 'link-entity').some((link) => children(link, 'order').length || linkOrders(link));
+  const namesLink = children(root, 'order').some((order) => order.attrs.entityname != null);
+  if (
+    plan.dataverseWebApi &&
+    !plan.aggregate &&
+    !plan.distinct &&
+    plan.top == null &&
+    (columns.length || children(root, 'no-attrs').length) &&
+    !linkOrders(root) &&
+    !namesLink
+  )
+    for (const order of children(root, 'order')) {
+      const name = order.attrs.attribute;
+      if (name == null) continue;
+      if (columns.some((column) => column.alias == null && column.attribute === name)) continue;
+      if (['lookup', 'customer', 'owner'].includes(fieldKind(definition(root, name)))) continue;
+      const column = {
+        key: name,
+        alias: null,
+        entity: rootMapping.logicalName,
+        attribute: name,
+        aliased: false,
+        aggregate: null,
+        groupby: false,
+        dategrouping: null,
+        distinct: false,
+        usertimezone: true,
+        orderAdded: true,
+        definition: definition(root, name),
+        read: readColumn(root, name),
+      };
+      if (claim(name, column)) columns.push(column);
+    }
   const allAttributeAliases = [];
   const collectAll = (node, alias) => {
     const type = node === root ? 'inner' : (node.attrs['link-type'] ?? 'inner');
     if (SEMI_JOIN_TYPES.has(type)) return;
-    if (children(node, 'all-attributes').length) {
+    if (selectsAll(node)) {
       assertStructural(alias, '*', 'attribute');
       allAttributeAliases.push(alias);
     }
@@ -1669,9 +1881,11 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   collectAll(root, null);
   // Selecting only linked attributes over direct HTTP leaves just the
   // implicit root key. Explicit all-attributes still selects the entire root.
+  // <no-attrs /> selects only the key there (live q17 attrs.1: the key and the order column).
   const rootAll =
     allAttributeAliases.includes(null) ||
-    (!children(root, 'attribute').length && !(plan.dataverseWebApi && columns.length));
+    (!children(root, 'attribute').length &&
+      !(plan.dataverseWebApi && (columns.length || children(root, 'no-attrs').length)));
 
   // ---- ordering
   const orderSpecs = [];
@@ -1692,8 +1906,16 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   collectLinkOrders(root);
 
   const pk = rootMapping.idColumn;
+  // A distinct Web API read of every column holds the primary key among them. An entity that names none reads every column
+  // unless a link names some (live open6 first.bare.*, open7 distinct.linkLookup.*).
+  const everyColumn = (node) =>
+    plan.dataverseWebApi &&
+    !children(node, 'attribute').length &&
+    (children(node, 'all-attributes').length > 0 || !columns.length);
   const hasPagingKey =
-    !plan.distinct || columns.some((column) => column.alias == null && column.attribute === pk && !column.aliased);
+    !plan.distinct ||
+    everyColumn(root) ||
+    columns.some((column) => column.alias == null && column.attribute === pk && !column.aliased);
   const total = { value: 0 };
   let entities,
     keys,
@@ -1725,7 +1947,21 @@ function validatePortalDateOnlyIn(operator, definition, values) {
           read: readColumn(node, order.attrs.attribute),
         };
       });
-    const keyed = sortedRows(rows, specs, hasPagingKey);
+    // SQL Server sorts a distinct Web API read by its selected columns after its orders (live q17 p.fetch.531).
+    const sorts = [...specs];
+    if (plan.distinct && plan.dataverseWebApi)
+      // SQL Server compares no images, so they leave the order alone (live open31 distinct.000).
+      for (const column of columns.filter((item) => item.definition?.dataverseType !== 'image'))
+        sorts.push({
+          ...column,
+          descending: false,
+          read: column.read ?? readColumn(aliasNode(column.alias), column.attribute),
+          ...storedOrder(column.definition, aliasNode(column.alias), column.attribute),
+        });
+    const keyed = sortedRows(rows, sorts, hasPagingKey).map((entry) => ({
+      ...entry,
+      keys: entry.keys.slice(0, specs.length),
+    }));
     // Distinct needs every projected value to form equality buckets. Ordinary
     // pages need only their returned values; copying every off-page payload
     // made a 50-row grid allocate an entire large table again.
@@ -1757,9 +1993,12 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     }
     entities = projected.map((item) => item.entity);
     keys = projected.map((item) => ({ ...item.entry, specs }));
-    // A distinct cookie cannot identify a row when several projected rows share its root key.
+    // A distinct cookie cannot identify a row when several projected rows share its root key; the Web API writes it all the
+    // same (live open45 *.star.distinctCount).
     cookieSupported =
-      hasPagingKey && !specs.some((spec) => spec.alias != null) && (!plan.distinct || hasUniquePagingKeys(keys));
+      hasPagingKey &&
+      !specs.some((spec) => spec.alias != null) &&
+      (!plan.distinct || plan.dataverseWebApi || hasUniquePagingKeys(keys));
   }
   total.value = entities.length;
 
@@ -1771,7 +2010,16 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   if (plan.top != null) end = Math.min(plan.top, entities.length);
   else {
     start = (plan.page - 1) * plan.pageSize;
-    const cookie = plan.pagingCookie ? parsePagingCookie(plan.pagingCookie) : null;
+    // Over the Web API the conversion has already refused a cookie the query reads (fetchxml-native.mjs); one it ignores
+    // pages by offset.
+    let cookie = null;
+    if (plan.pagingCookie && plan.dataverseWebApi) {
+      try {
+        cookie = parsePagingCookie(plan.pagingCookie);
+      } catch {
+        cookie = null;
+      }
+    } else if (plan.pagingCookie) cookie = parsePagingCookie(plan.pagingCookie);
     if (cookie && cookieSupported && cookie.page === plan.page - 1 && keys.length) {
       const seek = seekIndex(cookie, keys);
       if (seek != null) start = seek;
@@ -1786,6 +2034,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     const omitted = columns.filter(({ entity, attribute }) => ctx.lookupDisplayField(ctx.mapping(entity), attribute));
     for (const row of pageEntities) for (const { key } of omitted) delete row[key];
   }
+  if (plan.dataverseWebApi && plan.aggregate) assertDatePartExtremes(pageEntities);
   if (plan.top == null && cookieSupported && pageEntities.length)
     pagingCookie = buildCookie(plan.page, keys.slice(start, end));
   else if (
@@ -1814,6 +2063,7 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       idColumn: rootMapping.idColumn,
       aggregate: plan.aggregate,
       distinct: plan.distinct,
+      allAttributes: rootAll,
       page: plan.page,
       columns: columns.map(({ definition: _definition, read: _read, ...column }) => column),
       aliases: Object.fromEntries(plan.links.map((link) => [plan.aliasOf.get(link), mappingOf.get(link).logicalName])),
@@ -1828,9 +2078,35 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   Object.defineProperty(result, 'stats', { value: stats, enumerable: false });
   return result;
 
-  function copyProjectedAttributes(out, source, prefix = '') {
-    for (const [key, value] of Object.entries(source))
-      if (!isEmpty(value) && !key.includes('@')) out[`${prefix}${key}`] = copyValue(value);
+  // A date column grouped by a date part reads as that part for every aggregate of the same column, so a min or a max with a
+  // value cannot be written as a date (live q17 p.aggregate.46, .57; open5 part.*: not for a null one).
+  function assertDatePartExtremes(page) {
+    for (const column of columns) {
+      if (column.aggregate !== 'min' && column.aggregate !== 'max') continue;
+      if (fieldKind(column.definition) !== 'datetime') continue;
+      const part = columns.find(
+        (other) =>
+          other.dategrouping &&
+          (other.alias ?? null) === (column.alias ?? null) &&
+          other.attribute === column.attribute,
+      );
+      if (part && page.some((row) => row[column.key] != null))
+        fail(
+          `The property provided was of type ${part.dategrouping === 'fiscal-period' ? 'System.String' : 'System.Int32'}, when the expected was of type System.DateTime`,
+          400,
+          'InvalidFetchXml',
+          { innerCode: '0x80060888' },
+        );
+    }
+  }
+
+  function copyProjectedAttributes(out, source, prefix = '', node = root) {
+    for (const [key, value] of Object.entries(source)) {
+      if (isEmpty(value) || key.includes('@')) continue;
+      // Every column of a table holds the parts of an image without the image itself (live open31 shape.000, linked.003).
+      if (plan.dataverseWebApi && definition(node, key)?.dataverseType === 'image') continue;
+      out[`${prefix}${prefix ? linkedName(node, key) : key}`] = copyValue(value);
+    }
   }
 
   function project(row) {
@@ -1840,7 +2116,9 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     if (rootAll) copyProjectedAttributes(out, row.base);
     for (const alias of allAttributeAliases) {
       if (alias == null) continue;
-      copyProjectedAttributes(out, row.aliases[alias] ?? {}, `${alias}.`);
+      copyProjectedAttributes(out, row.aliases[alias] ?? {}, `${alias}.`, aliasNode(alias));
+      // Over the Web API every column of a linked table leaves out its row version (live open32 all.*, links.*).
+      if (plan.dataverseWebApi) delete out[`${alias}.versionnumber`];
     }
     // Distinct queries don't add the primary key implicitly; an explicitly
     // selected key (attribute element or all-attributes) is an ordinary column.
@@ -1896,6 +2174,19 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     }
   }
 
+  // SQL Server's result scale and order of addition (dataverse-aggregates.mjs), a double as .NET writes it.
+  function clusteredSumOrAverage(column, values) {
+    const kind = fieldKind(column.definition);
+    let value = numericAggregate(column.aggregate === 'avg' ? 'average' : 'sum', values, column.definition);
+    // An integer sum of no values is 0 (live q17 p.aggregate.26, r.1.219: the null date group); others are absent.
+    if (value == null && kind === 'integer' && column.aggregate === 'sum') value = 0;
+    if (typeof value === 'number' && kind === 'double')
+      value = Number.isSafeInteger(value)
+        ? fixedScaleNumeric(value, 1, 'Literal')
+        : lexicalNumeric(value, roundTripDouble(value));
+    return value;
+  }
+
   function aggregateBucket(bucket, groups, aggregates, read) {
     const entity = {};
     const projectGroups = () =>
@@ -1905,10 +2196,16 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     // Direct HTTP writes the aggregate aliases first, then the grouping aliases.
     if (!plan.dataverseWebApi) projectGroups();
     for (const column of aggregates) {
-      let values = bucket.rows.map((row) => read(row, column)).filter((value) => !isEmpty(value));
+      const source = bucket.clustered ?? bucket.rows;
+      let values = source.map((row) => read(row, column)).filter((value) => !isEmpty(value));
       if (column.distinct) values = uniqueAggregateValues(values);
-      const exact = values.some(isExactNumeric) || ['decimal', 'money'].includes(fieldKind(column.definition));
-      const value = calculateAggregate(column, values, bucket.rows.length, exact);
+      let value;
+      if (bucket.clustered && (column.aggregate === 'sum' || column.aggregate === 'avg'))
+        value = clusteredSumOrAverage(column, values);
+      else {
+        const exact = values.some(isExactNumeric) || ['decimal', 'money'].includes(fieldKind(column.definition));
+        value = calculateAggregate(column, values, bucket.rows.length, exact);
+      }
       if (value != null) entity[column.key] = value;
     }
     if (plan.dataverseWebApi) projectGroups();
@@ -1932,7 +2229,10 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     const name = primaryNameColumn(rootMapping);
     if (
       !aggregates.every(
-        (column) => column.aggregate === 'countcolumn' && !column.distinct && [pk, name].includes(column.attribute),
+        (column) =>
+          ['count', 'countcolumn'].includes(column.aggregate) &&
+          !column.distinct &&
+          [pk, name].includes(column.attribute),
       ) ||
       ctx.allowAggregateNameOrder?.(name) !== true
     )
@@ -1961,7 +2261,13 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     // columns. Retain its input order unless grouped by a linked scalar.
     const last = groups.at(-1);
     const simple = (column) => ['string', 'integer'].includes(fieldKind(column.definition));
-    if (groups.every(simple) || (last.alias != null && simple(last))) return last;
+    // Two text or whole number columns order by the second, then the first (live open37).
+    if (groups.every(simple) && groups.length === 2) return [last, groups[0]];
+    if (last.alias != null && simple(last)) return last;
+    if (groups.some((column) => column.alias == null && column.attribute === pk)) return;
+    // Otherwise the groups order the result in turn, ascending with nulls first (live q17 aggregate rows: day, month,
+    // quarter and fiscal-year groupings, choice and boolean pairs, link-entity columns).
+    return groups;
   }
 
   function sortAggregateRows(out, groups) {
@@ -1981,22 +2287,29 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         );
       return { column, descending: bool(order.attrs.descending) };
     });
+    // One choice group orders by its label, several groups by their stored values (live q17 p.aggregate.1 and .45).
+    let rawChoice = plan.rawChoiceOrder;
     if (!specs.length) {
-      const column = implicitAggregateOrder(groups);
-      if (!column) return;
-      specs.push({ column, descending: false });
+      const implicit = implicitAggregateOrder(groups);
+      if (!implicit) return;
+      for (const column of [implicit].flat()) specs.push({ column, descending: false });
+      if (Array.isArray(implicit) && implicit.length > 1) rawChoice = true;
+    } else if (plan.dataverseWebApi && !plan.links.length) {
+      // The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
+      for (const column of groups)
+        if (!specs.some((spec) => spec.column === column)) specs.push({ column, descending: false });
     }
     out.sort((a, b) => {
       for (const spec of specs) {
         const result = compareSortKeys(
           makeSortKey(a[spec.column.key], {
-            definition: spec.column.aggregate ? null : spec.column.definition,
-            rawChoice: plan.rawChoiceOrder,
+            definition: spec.column.aggregate || spec.column.dategrouping ? null : spec.column.definition,
+            rawChoice,
             lookupName,
           }),
           makeSortKey(b[spec.column.key], {
-            definition: spec.column.aggregate ? null : spec.column.definition,
-            rawChoice: plan.rawChoiceOrder,
+            definition: spec.column.aggregate || spec.column.dategrouping ? null : spec.column.definition,
+            rawChoice,
             lookupName,
           }),
           collation,
@@ -2026,10 +2339,15 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         // fiscal-period and fiscal-year follow the organisation fiscal calendar.
         const fiscalGrouping = /^fiscal-/.test(column.dategrouping); // NOSONAR: preserve regex coercion for caller-supplied plans
         if (fiscalGrouping) fiscal ??= fiscalCalendar(settings);
-        return dateGroupValue(value, column.dategrouping, {
-          timeZoneOffsetMinutes: column.usertimezone ? Number(settings.timeZoneOffsetMinutes ?? 0) : 0,
-          fiscal: fiscalGrouping ? fiscal : undefined,
-        });
+        const groupIn = (grouping) =>
+          dateGroupValue(value, grouping, {
+            timeZoneOffsetMinutes: column.usertimezone ? Number(settings.timeZoneOffsetMinutes ?? 0) : 0,
+            fiscal: fiscalGrouping ? fiscal : undefined,
+          });
+        // The Web API groups a fiscal period within its year: "2026-04" (live q17 r.1.292).
+        if (plan.dataverseWebApi && column.dategrouping === 'fiscal-period')
+          return `${groupIn('fiscal-year')}-${String(groupIn('fiscal-period')).padStart(2, '0')}`;
+        return groupIn(column.dategrouping);
       }
       return value;
     };
@@ -2041,6 +2359,29 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       buckets.get(signature).rows.push(row);
     }
     if (!groups.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
+    // Over the Web API a bucket is read in clustered (key) order: a text group shows the last value read, and the sums
+    // add in that order (dataverse-aggregates.mjs; live q17 p.aggregate.4 'cafe', 'ALPHA').
+    // A semi-join shows the first one and a distinct aggregate the one of its least value (live q17 p.aggregate.14, r.2.956).
+    const semiJoined = plan.links.some((link) => SEMI_JOIN_TYPES.has(link.attrs['link-type'] ?? 'inner'));
+    const distinct = aggregates.find((column) => column.distinct);
+    const shownRow = (rows) => {
+      if (semiJoined) return rows[0];
+      if (!distinct) return rows.at(-1);
+      const keyOf = (row) => makeSortKey(read(row, distinct), { definition: distinct.definition });
+      return rows.reduce((least, row) => (compareSortKeys(keyOf(row), keyOf(least), collation) < 0 ? row : least));
+    };
+    if (plan.dataverseWebApi)
+      for (const bucket of buckets.values()) {
+        const byKey = clusteredRows(
+          bucket.rows.map((row, index) => ({ [pk]: row.base[pk], index })),
+          pk,
+        );
+        bucket.clustered = byKey.map(({ index }) => bucket.rows[index]);
+        groups.forEach((column, index) => {
+          if (column.dategrouping || fieldKind(column.definition) !== 'string' || !bucket.clustered.length) return;
+          bucket.values[index] = groupValue(shownRow(bucket.clustered), column);
+        });
+      }
     const ordered = orderKeyGroups([...buckets.values()], groups, aggregates);
     const out = ordered.map((bucket) => aggregateBucket(bucket, groups, aggregates, read));
     sortAggregateRows(out, groups);
@@ -2090,8 +2431,9 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     if (!pkEntry?.last) return null;
     const lastPk = makeSortKey(pkEntry.last, { definition: { dataverseType: 'primarykey' } });
     const related = keyed.filter((item) => compareSortKeys(item.pk, lastPk, collation) === 0);
-    // A join or elastic partition can give several rows the same primary id.
-    if (related.length > 1) return null;
+    // A join or elastic partition can give several rows the same primary id. The Web API still resumes after that id, so
+    // the rest of its rows are skipped (live q17 p.fetch.223).
+    if (related.length > 1 && !plan.dataverseWebApi) return null;
     // The existing cursor row supplies the position for label and lookup orders, whose labels are absent from the cookie.
     if (plan.distinct && related.length === 1 && matchesCookieOrder(related[0], cookie))
       return keyed.indexOf(related[0]) + 1;
@@ -2118,6 +2460,22 @@ function validatePortalDateOnlyIn(operator, definition, values) {
     return next === -1 ? keyed.length : next;
   }
 
+  // The Web API names a lookup order by its name column with the record's name, and a null bound by lastnull/firstnull
+  // (live q17 p.fetch.6 firstnull, p.fetch.44 owneridname).
+  // A choice order is named by its label (live q17-s2, open5 columns.*.choice.count).
+  function webApiCookieColumn(spec, lastValue, firstValue) {
+    const column = cookieColumnName(spec.attribute, spec.definition);
+    const kind = column === spec.attribute ? null : fieldKind(spec.definition);
+    const text = (value) => {
+      if (kind === 'lookup') return lookupName(value) ?? '';
+      if (kind === 'choice') return formattedValue(scalar(value), spec.definition, settings) ?? cookieValue(value);
+      return cookieValue(value);
+    };
+    const bound = (name, value) =>
+      isEmpty(value) ? ` ${name}null="1"` : ` ${name}="${xmlEscapeAttribute(text(value))}"`;
+    return `<${column}${bound('last', lastValue)}${bound('first', firstValue)} />`;
+  }
+
   function buildCookie(page, keyed) {
     const first = keyed[0],
       last = keyed.at(-1);
@@ -2129,6 +2487,10 @@ function validatePortalDateOnlyIn(operator, definition, values) {
       if (spec.alias != null || seen.has(spec.attribute) || spec.attribute === pk) continue;
       seen.add(spec.attribute);
       const read = (item) => spec.read(item.row.base);
+      if (plan.dataverseWebApi) {
+        parts.push(webApiCookieColumn(spec, read(last), read(first)));
+        continue;
+      }
       parts.push(
         `<${spec.attribute} last="${xmlEscapeAttribute(cookieValue(read(last)))}" first="${xmlEscapeAttribute(cookieValue(read(first)))}"${read(last) === '' ? ' lastempty="1"' : ''} />`,
       );

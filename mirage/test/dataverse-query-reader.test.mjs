@@ -293,6 +293,7 @@ test('FetchXML context lists populated attributes first, including the implicit 
   }
 });
 
+// @test-kind observation: the native $filter answers recorded on 2026-12-17: not over a comparison selects rows, not over a bare Boolean column is refused
 test('HTTP native query reader retains qualified parser positions and unary Negate statuses without changing rows', async (t) => {
   const { server, store, token } = await queryReader(t);
   const initial = JSON.stringify(store.state.tables.sample),
@@ -315,6 +316,7 @@ test('HTTP native query reader retains qualified parser positions and unary Nega
       400,
       "')' or operator expected at position 36 in '((quantity eq 1) and (quantity eq 2)'.",
     ],
+    ['$filter', 'not enabled', 400, 'The expression is invalid'],
     ['$filter', 'sampleid eq not-a-guid', 400, "Syntax error at position 18 in 'sampleid eq not-a-guid'."],
     ['$filter', 'sampleid eq bad-guid', 400, "Syntax error at position 16 in 'sampleid eq bad-guid'."],
     ['$orderby', 'name sideways', 400, "Syntax error at position 13 in 'name sideways'."],
@@ -424,7 +426,6 @@ test('HTTP native query reader retains qualified parser positions and unary Nega
     ['quantity ne -1', {}, [ID]],
     ['quantity gt -2', {}, [ID]],
     ['quantity eq null', {}, []],
-    ['not enabled', {}, []],
     ['not (quantity eq -1)', {}, [ID]],
   ]) {
     const response = await request({ $filter: filter, ...aliases });
@@ -438,11 +439,11 @@ test('HTTP native query reader retains qualified parser positions and unary Nega
   for (const rows of [store.state.tables.sample, []]) {
     store.state.tables.sample = rows;
     for (const [filter, aliases, expectedStatus, cause] of [
-      ['quantity eq -parent/quantity', {}, 400, /Unsupported OData (?:expression negate|filter near -)/],
-      ["quantity eq -contains(name,'x')", {}, 400, /Unsupported OData (?:expression negate|filter near -)/],
+      ['quantity eq -parent/quantity', {}, 501, /Negate.*isn't supported/],
+      ["quantity eq -contains(name,'x')", {}, 400, /Found operand type 'Edm.Boolean' for operator kind 'Negate'/],
       ['quantity eq -@v', { '@v': '1' }, 501, /Negate.*isn't supported/],
       ['quantity eq -missing', {}, 400, /Could not find a property named 'missing'/],
-      ['quantity eq -@v', { '@v': 'missing' }, 400, /Parameter alias @v must be a literal value/],
+      ['quantity eq -@v', { '@v': 'missing' }, 400, /Could not find a property named 'missing'/],
     ]) {
       const response = await request({ $filter: filter, ...aliases });
       assert.equal(response.status, expectedStatus, filter);
@@ -510,7 +511,7 @@ test('invalid adjacent minus chains remain bounded errors rather than recursive 
         strictEdm: true,
         columnDefinition: () => ({ dataverseType: 'int' }),
       }),
-    (error) => error.status === 400 && error.message.startsWith("Unrecognized 'Edm.Int32' literal "),
+    (error) => error.status === 400 && error.message === 'Recursion depth exceeded allowed limit.',
   );
   assert.throws(
     () =>
@@ -519,7 +520,7 @@ test('invalid adjacent minus chains remain bounded errors rather than recursive 
         strictEdm: true,
         columnDefinition: () => ({ dataverseType: 'int' }),
       }),
-    (error) => error.status === 400 && /bounded query complexity/.test(error.message),
+    (error) => error.status === 400 && error.message === 'Recursion depth exceeded allowed limit.',
   );
 });
 
@@ -691,17 +692,17 @@ test('HTTP $apply rejects aggregate names that overwrite group keys and duplicat
   assert.deepEqual(await repeated.json(), { error: { code: '0x80040216', message: 'An unexpected error occurred.' } });
 });
 
-// @test-kind unproven: Distinct paths can flatten to a single key on a self lookup. The native linked grouping controls have only one lookup hop.
-test('HTTP $apply prevents two different linked paths from silently overwriting one another', async (t) => {
+// @test-kind observation: Direct Dataverse Web API on 2026-12-17, a group key two lookups away beside one or alone answers the platform's null reference.
+test('HTTP $apply refuses a group key behind two lookups', async (t) => {
   const { server, store, token } = await queryReader(t);
   store.tableRows('sample')[0].parentid = { id: ID, logical_name: 'sample' };
   const params = new URLSearchParams({ $apply: 'groupby((parent/name,parent/parent/name))' });
   const result = await fetch(server.origin + '/api/data/v9.2/samples?' + params, {
     headers: { authorization: 'Bearer ' + token },
   });
-  assert.equal(result.status, 400);
+  assert.equal(result.status, 500);
   assert.deepEqual(await result.json(), {
-    error: { code: '0x80041130', message: 'sample_name is not a unique alias' },
+    error: { code: '0x0', message: 'Object reference not set to an instance of an object.' },
   });
 });
 

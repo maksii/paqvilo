@@ -1246,8 +1246,8 @@ export async function install(
     },
   });
 
-  // Cascades run synchronously here, so no cascade job row exists and the answer is the empty id.
-  // The response property name and the empty-id answer are a guess.
+  // Cascades run synchronously here, so no cascade job row exists: the answer is an empty job name and id (recorded
+  // native operations-functions RetrieveCascade*AsyncJobId).
   const NO_CASCADE_JOB = '00000000-0000-0000-0000-000000000000';
   const requiredGuid = (value, name) => {
     if (value == null || value === '') throw invalid(`${name} is required.`); // Native message text not known.
@@ -1257,21 +1257,21 @@ export async function install(
     name: 'RetrieveCascadeAssignAsyncJobId',
     kind: 'function',
     binding: 'unbound',
-    csdl: `<ComplexType Name="RetrieveCascadeAssignAsyncJobIdResponse"><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
+    csdl: `<ComplexType Name="RetrieveCascadeAssignAsyncJobIdResponse"><Property Name="AsyncJobName" Type="Edm.String" Unicode="false" /><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
 <Function Name="RetrieveCascadeAssignAsyncJobId">
   <Parameter Name="ParentEntityId" Type="Edm.Guid" Nullable="false" />
   <ReturnType Type="mscrm.RetrieveCascadeAssignAsyncJobIdResponse" Nullable="false" />
 </Function>`,
     async handle(ctx) {
       requiredGuid(ctx.params?.ParentEntityId, 'ParentEntityId');
-      return { status: 200, body: { AsyncJobId: NO_CASCADE_JOB } };
+      return { status: 200, body: { AsyncJobName: '', AsyncJobId: NO_CASCADE_JOB } };
     },
   });
   api.registry.register({
     name: 'RetrieveCascadeDeleteAsyncJobId',
     kind: 'function',
     binding: 'unbound',
-    csdl: `<ComplexType Name="RetrieveCascadeDeleteAsyncJobIdResponse"><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
+    csdl: `<ComplexType Name="RetrieveCascadeDeleteAsyncJobIdResponse"><Property Name="AsyncJobName" Type="Edm.String" Unicode="false" /><Property Name="AsyncJobId" Type="Edm.Guid" /></ComplexType>
 <Function Name="RetrieveCascadeDeleteAsyncJobId">
   <Parameter Name="ParentEntityIds" Type="Collection(Edm.Guid)" Nullable="false" />
   <ReturnType Type="mscrm.RetrieveCascadeDeleteAsyncJobIdResponse" Nullable="false" />
@@ -1279,7 +1279,7 @@ export async function install(
     async handle(ctx) {
       const ids = ctx.params?.ParentEntityIds;
       if (!Array.isArray(ids)) throw invalid('ParentEntityIds must be a collection of ids.'); // Native message text not known.
-      return { status: 200, body: { AsyncJobId: NO_CASCADE_JOB } };
+      return { status: 200, body: { AsyncJobName: '', AsyncJobId: NO_CASCADE_JOB } };
     },
   });
   // A business event the platform raises when a background operation completes; the docs say not to call it directly.
@@ -1453,7 +1453,18 @@ export async function install(
         'Preference-Applied': callback === null ? 'respond-async' : 'callback',
       };
       return callback === null
-        ? { status: 202, headers }
+        ? {
+            status: 202,
+            // The operation answers for the service, without the Web API's own headers (live gaps headers.prefer-respond-async).
+            headers: {
+              ...headers,
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'private',
+              Expires: null,
+              'OData-Version': null,
+              'X-Content-Type-Options': null,
+            },
+          }
         : { status: 202, headers, body: { backgroundOperationId: id, location } };
     },
   };

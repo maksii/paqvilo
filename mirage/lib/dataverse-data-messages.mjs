@@ -4,6 +4,7 @@ import { cloneStateData } from './state-clone.mjs';
 // privilege names, and the asyncoperation operationtype values chosen below.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
+import { unsupportedTable } from './dataverse-operation-signatures.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { guidKey } from './dataverse-values.mjs';
@@ -30,6 +31,8 @@ const bodyOf = (c) => {
     throw invalid('Request body is not valid JSON.');
   }
 };
+/** Whether a value reads as a number of at least one; an absent or non-numeric value does not. */
+const isAtLeastOne = (value) => Number(value) >= 1;
 const reply = (c, name, fields) => ({
   status: 200,
   body: { '@odata.context': contextUrl(c.origin, c.version, `${CRM}${name}Response`), ...fields },
@@ -260,6 +263,9 @@ function restore(api) {
     const { store } = api;
     const input = bodyOf(c);
     const target = targetRef(store, input.Target);
+    // A table the recycle bin does not keep has no Restore processor (recorded native gaps ops.restore-recycle-bin).
+    if (target.mapping.logicalName !== REFERENCE && !recycleBinEnabled(store, target.mapping.logicalName))
+      throw unsupportedTable('Restore', target.mapping.logicalName);
     const references = store.state.tables[REFERENCE] ?? [];
     const ref = references.find((r) =>
       target.mapping.logicalName === REFERENCE
@@ -558,6 +564,8 @@ function importedRowRequest(api, c, mapping, data) {
   return api.records.handle({
     ...c,
     method: 'POST',
+    // The row below is the request body; the action's own payload is not read again.
+    payload: undefined,
     url,
     route: parseDataverseRoute(url.pathname),
     body: data,
@@ -883,6 +891,8 @@ function installImportMessages(api) {
     kind: 'function',
     binding: 'entity',
     entity: 'importfile',
+    // The page arguments are read before the row (recorded native GetDistinctValuesImportFile.importfile.absent).
+    acceptsTargetReference: true,
     signature: {
       params: [
         ['columnNumber', 'Edm.Int32'],
@@ -892,8 +902,10 @@ function installImportMessages(api) {
       response: [['Values', 'Collection(Edm.String)']],
     },
     handle: (c) => {
-      const args = argsOf(c),
-        parsed = parsedRows(rowById(api, c, 'importfile', c.target.id)),
+      const args = argsOf(c);
+      if (['columnNumber', 'pageNumber', 'recordsPerPage'].some((name) => !isAtLeastOne(args[name])))
+        throw invalid('Invalid argument.');
+      const parsed = parsedRows(rowById(api, c, 'importfile', c.target.id)),
         column = Number(args.columnNumber);
       if (!Number.isInteger(column) || column < 1 || column > parsed.columns.length)
         throw invalid('columnNumber is outside the parsed columns.');
@@ -971,11 +983,21 @@ function installRetentionMessages(api) {
       ['EntityCountCollection', 'mscrm.EntityRecordCountCollection'],
     ];
   };
+  // ValidateRetentionConfig runs under the table its FetchXML (or Target) names; with none, no processor takes it.
+  const validateRetention = async (c) => {
+    const fetchTable = /<entity\s+name\s*=\s*["']([^"']+)["']/i.exec(String(c.body?.FetchXml ?? ''))?.[1];
+    const targetTable = String(c.body?.Target?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
+    const table = fetchTable ?? (targetTable || 'none');
+    if (table === 'none') throw unsupportedTable('ValidateRetentionConfig', table);
+    api.store.resolveMapping(table);
+    return { IsValidationSuccessful: true, ErrorMessage: null };
+  };
   for (const [name, values] of Object.entries(params))
     registerInternalMessage(api, {
       name,
       kind: 'action',
       binding: 'unbound',
+      ...(name === 'ValidateRetentionConfig' ? { handle: validateRetention } : {}),
       signature: {
         params: values,
         response: responseOf(name),
@@ -1067,15 +1089,28 @@ export function install(api) {
     kind: 'action',
     binding: 'unbound',
     signature: { response: [['Result', 'Edm.String']] },
-    handle: (c) =>
-      reply(c, 'GetEntitiesEligibleForRecycleBin', {
+    handle: (c) => {
+      // Recorded native GetEntitiesEligibleForRecycleBin.empty: an organization without an active recycle bin refuses.
+      if (
+        !(store.state.tables.recyclebinconfig ?? []).some(
+          (r) => Number(r.statecode) === 0 && r.isreadyforrecyclebin === true,
+        )
+      )
+        throw new DataError(
+          "This operation couldn't be completed because this feature isn't enabled for your organization.",
+          400,
+          'InvalidRequest',
+          { innerCode: '0x80061113' },
+        );
+      return reply(c, 'GetEntitiesEligibleForRecycleBin', {
         Result: JSON.stringify(
           Object.entries(store.state.mappings)
             .filter(([name, mapping]) => eligible({ logicalName: name, ...mapping }))
             .map(([name]) => name)
             .sort(/* NOSONAR: preserve default string coercion */),
         ),
-      }),
+      });
+    },
   });
   installImportMessages(api);
   installRetentionMessages(api);

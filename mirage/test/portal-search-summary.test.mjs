@@ -310,7 +310,7 @@ test('the request filters refuse before the provider as the hosted API does', as
   const anonymous = await request({ headers: { 'x-requested-with': '' } });
   assert.equal(anonymous.status, 500);
   assert.match(anonymous.headers.get('content-type'), /^text\/html/);
-  assert.match(await anonymous.text(), /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(await anonymous.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/);
   const signedIn = await request({
     headers: { ...signInHeaders(sim, alice, { roles: ['Member'] }), 'x-requested-with': '' },
   });

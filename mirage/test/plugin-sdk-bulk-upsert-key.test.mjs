@@ -124,7 +124,7 @@ test('a step SDK Upsert by alternate key creates the row with the key value', as
   );
 });
 
-// @test-kind unproven: the update path of an SDK Upsert by alternate key follows the Web API upsert (Learn: the server drops the Target values of the key columns); native sdkSurface records only the create path
+// @test-kind unproven: the update path of an SDK Upsert by alternate key follows the Web API upsert, which writes a key value the body carries (live December 2026 open36); native sdkSurface records only the create path
 test('a step SDK Upsert by an existing alternate key updates that row', async (t) => {
   const { answers, outcome, store } = await step(t, [
     execute('Upsert', { Target: entity('x_thing', { x_name: 'updated', x_code: 'C9' }, EMPTY, { x_code: 'C2' }) }),
@@ -133,7 +133,7 @@ test('a step SDK Upsert by an existing alternate key updates that row', async (t
   assert.equal(answers[0].results.Target.id, ROW(2));
   assert.deepEqual(things(store), [
     ['C1', 'thing 1'],
-    ['C2', 'updated'],
+    ['C9', 'updated'],
   ]);
   assert.equal(outcome, 'committed');
 });

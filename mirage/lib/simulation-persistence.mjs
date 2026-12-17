@@ -37,6 +37,9 @@ const runtimeTables = new Set([
   'teamprofiles',
   'transactioncurrency',
   'usersettings',
+  // The working hours of the organization and its users come with the installation.
+  'calendar',
+  'calendarrule',
   'audit',
   'plugintracelog',
   'asyncoperation',

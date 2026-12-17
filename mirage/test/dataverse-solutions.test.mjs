@@ -19,6 +19,26 @@ import { componentObjectId } from '../lib/dataverse-metadata-relationships.mjs';
 import { dataverseOrganizationId } from '../lib/dataverse-organization.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { signedInRequester } from './support/web-api.mjs';
+import { randomUUID } from 'node:crypto';
+
+// The parameters each message declares Nullable="false" in the service $metadata. The service refuses a body that omits
+// one with 0x80048d19 ("One or more parameters of the operation ... are missing from the request payload."), so every
+// request names them; an explicit value in the body overrides these.
+const IMPORT_FLAGS = () => ({ OverwriteUnmanagedCustomizations: false, PublishWorkflows: false });
+const REQUIRED_PARAMETERS = {
+  ImportSolution: () => ({ ...IMPORT_FLAGS(), ImportJobId: randomUUID() }),
+  StageAndUpgrade: () => ({ ...IMPORT_FLAGS(), ImportJobId: randomUUID() }),
+  ImportSolutionAsync: IMPORT_FLAGS,
+  StageAndUpgradeAsync: IMPORT_FLAGS,
+  ExportSolution: () => ({ Managed: false }),
+  ExportSolutionAsync: () => ({ Managed: false }),
+  AddSolutionComponent: () => ({ AddRequiredComponents: false }),
+  AddComponentToSolutionAsync: () => ({ AddRequiredComponents: false }),
+};
+const requiredParameters = (name) => REQUIRED_PARAMETERS[name]?.() ?? {};
+// An Edm.Binary function parameter is an OData binary literal (base64url); a quoted string is refused as Edm.String
+// (RetrieveMissingComponents.absent, operations-functions 1797468188669).
+const binaryLiteral = (bytes) => encodeURIComponent(`binary'${Buffer.from(bytes).toString('base64url')}'`);
 
 const APP_ID = '55555555-5555-4555-8555-555555555555';
 const CLERK_APP_ID = '66666666-6666-4666-8666-666666666666';
@@ -242,7 +262,11 @@ describe('Solution export and import', { concurrency: false }, () => {
   before(async () => {
     source = await startServer();
     await buildSourceSolution(source);
-    const exported = await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION, Managed: false });
+    const exported = await source.request('POST', '/ExportSolution', {
+      ...requiredParameters('ExportSolution'),
+      SolutionName: SOLUTION,
+      Managed: false,
+    });
     assert.equal(exported.status, 200, JSON.stringify(exported.json));
     archive = exportedArchive(exported.json);
   });
@@ -271,6 +295,7 @@ describe('Solution export and import', { concurrency: false }, () => {
   it('imports into a fresh simulator: table, columns, option set, relationship, and a row can be created', async () => {
     target = await startServer();
     const imported = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
       CustomizationFile: archive.toString('base64'),
       OverwriteUnmanagedCustomizations: false,
       PublishWorkflows: true,
@@ -324,7 +349,10 @@ describe('Solution export and import', { concurrency: false }, () => {
       { name: 'solution.xml', data: Buffer.from(docs.find((doc) => doc.name === 'solution.xml').xml, 'utf8') },
       { name: 'customizations.xml', data: Buffer.from(broken, 'utf8') },
     ]);
-    const failed = await fresh.request('POST', '/ImportSolution', { CustomizationFile: zip.toString('base64') });
+    const failed = await fresh.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: zip.toString('base64'),
+    });
     assert.equal(failed.status, 400, JSON.stringify(failed.json));
     assert.equal(fresh.store.state.mappings.new_widget, undefined);
     assert.equal(fresh.store.state.mappings.new_category, undefined);
@@ -338,6 +366,7 @@ describe('Solution export and import', { concurrency: false }, () => {
     const asyncTarget = await startServer();
     try {
       const started = await asyncTarget.request('POST', '/ImportSolutionAsync', {
+        ...requiredParameters('ImportSolutionAsync'),
         CustomizationFile: archive.toString('base64'),
       });
       assert.equal(started.status, 200, JSON.stringify(started.json));
@@ -408,10 +437,14 @@ describe('Solution export and import', { concurrency: false }, () => {
     const clerk = await startServer({ roles: ['Basic User'], appId: CLERK_APP_ID });
     try {
       const imported = await clerk.request('POST', '/ImportSolution', {
+        ...requiredParameters('ImportSolution'),
         CustomizationFile: archive.toString('base64'),
       });
       assert.equal(imported.status, 403, JSON.stringify(imported.json));
-      const exported = await clerk.request('POST', '/ExportSolution', { SolutionName: SOLUTION });
+      const exported = await clerk.request('POST', '/ExportSolution', {
+        ...requiredParameters('ExportSolution'),
+        SolutionName: SOLUTION,
+      });
       assert.equal(exported.status, 403, JSON.stringify(exported.json));
     } finally {
       await clerk.close();
@@ -424,7 +457,7 @@ describe('Solution export and import', { concurrency: false }, () => {
     try {
       const missing = await clerk.request(
         'GET',
-        `/RetrieveMissingComponents(CustomizationFile=@zip)?@zip=${encodeURIComponent(archive.toString('base64'))}`,
+        `/RetrieveMissingComponents(CustomizationFile=@zip)?@zip=${binaryLiteral(archive)}`,
       );
       assert.equal(missing.status, 403, JSON.stringify(missing.json));
     } finally {
@@ -447,7 +480,10 @@ describe('Solution export and import', { concurrency: false }, () => {
   });
 
   it('refuses to export an unknown solution', async () => {
-    const response = await source.request('POST', '/ExportSolution', { SolutionName: 'new_nosuchsolution' });
+    const response = await source.request('POST', '/ExportSolution', {
+      ...requiredParameters('ExportSolution'),
+      SolutionName: 'new_nosuchsolution',
+    });
     assert.equal(response.status, 404, JSON.stringify(response.json));
   });
 
@@ -476,6 +512,7 @@ describe('Solution component messages', { concurrency: false }, () => {
   it('AddSolutionComponent adds a table to the solution, and RemoveSolutionComponent takes it out again', async () => {
     const id = componentId('entity', 'new_loose');
     const added = await source.request('POST', '/AddSolutionComponent', {
+      ...requiredParameters('AddSolutionComponent'),
       ComponentId: id,
       ComponentType: 1,
       SolutionUniqueName: SOLUTION,
@@ -498,7 +535,14 @@ describe('Solution component messages', { concurrency: false }, () => {
       'AddSolutionComponent does not add the Default solution',
     );
     const exported = readSolutionZip(
-      exportedArchive((await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION })).json),
+      exportedArchive(
+        (
+          await source.request('POST', '/ExportSolution', {
+            ...requiredParameters('ExportSolution'),
+            SolutionName: SOLUTION,
+          })
+        ).json,
+      ),
     );
     assert.match(exported.find((doc) => doc.name === 'customizations.xml').xml, /<entity Name="new_loose">/);
 
@@ -522,12 +566,14 @@ describe('Solution component messages', { concurrency: false }, () => {
 
   it('AddSolutionComponent refuses an unknown component and an unknown solution', async () => {
     const unknown = await source.request('POST', '/AddSolutionComponent', {
+      ...requiredParameters('AddSolutionComponent'),
       ComponentId: '00000000-0000-4000-8000-000000000001',
       ComponentType: 1,
       SolutionUniqueName: SOLUTION,
     });
     assert.equal(unknown.status, 404, JSON.stringify(unknown.json));
     const noSolution = await source.request('POST', '/AddSolutionComponent', {
+      ...requiredParameters('AddSolutionComponent'),
       ComponentId: componentId('entity', 'new_widget'),
       ComponentType: 1,
       SolutionUniqueName: 'new_nosuchsolution',
@@ -549,6 +595,7 @@ describe('Solution component messages', { concurrency: false }, () => {
       'publisherid@odata.bind': `/publishers(${publisherId})`,
     });
     const added = await source.request('POST', '/AddSolutionComponent', {
+      ...requiredParameters('AddSolutionComponent'),
       ComponentId: metadataId,
       ComponentType: 1,
       SolutionUniqueName: 'new_idsolution',
@@ -571,6 +618,7 @@ describe('Solution component messages', { concurrency: false }, () => {
     const generated = uuidV5('3f0a9c4e-7b21-4d6e-9a58-1c2e8f0b7d13', 'entity|new_loose|');
     assert.notEqual(generated, metadataId);
     const legacy = await source.request('POST', '/AddSolutionComponent', {
+      ...requiredParameters('AddSolutionComponent'),
       ComponentId: generated,
       ComponentType: 1,
       SolutionUniqueName: 'new_idsolution',
@@ -629,7 +677,10 @@ describe('Solution component messages', { concurrency: false }, () => {
       'GET',
       '/RetrieveDependentComponents(ObjectId=00000000-0000-4000-8000-000000000002,ComponentType=1)',
     );
-    assert.equal(unknown.status, 404, JSON.stringify(unknown.json));
+    // An unknown component has no dependents: the platform answers an empty collection (recorded native
+    // RetrieveDependentComponents.absent).
+    assert.equal(unknown.status, 200, JSON.stringify(unknown.json));
+    assert.deepEqual(dependencyRows(unknown.json), []);
   });
 
   it('RetrieveRequiredComponents lists what a relationship needs: both tables and its lookup column', async () => {
@@ -707,16 +758,28 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   const baseRow = (store) =>
     rowsOf(store, 'solution').find((s) => s.uniquename === SOLUTION && s.parentsolutionid == null);
   const operationOf = (store, asyncId) => rowsOf(store, 'asyncoperation').find((r) => r.asyncoperationid === asyncId);
-  let source, v1, managedV1, v2, managedV2, patchId;
+  let source, v1, managedV1, v2, managedV2, patchId, patchName;
 
   before(async () => {
     source = await open();
     await buildSourceSolution(source);
     v1 = exportedArchive(
-      (await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION, Managed: false })).json,
+      (
+        await source.request('POST', '/ExportSolution', {
+          ...requiredParameters('ExportSolution'),
+          SolutionName: SOLUTION,
+          Managed: false,
+        })
+      ).json,
     );
     managedV1 = exportedArchive(
-      (await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION, Managed: true })).json,
+      (
+        await source.request('POST', '/ExportSolution', {
+          ...requiredParameters('ExportSolution'),
+          SolutionName: SOLUTION,
+          Managed: true,
+        })
+      ).json,
     );
   });
   // Each test's own organizations end with it; only the shared source one lives for the whole suite.
@@ -736,7 +799,9 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     assert.equal(response.status, 200, JSON.stringify(response.json));
     patchId = response.json.SolutionId;
     const row = rowsOf(source.store, 'solution').find((s) => s.solutionid === patchId);
-    assert.equal(row.uniquename, SOLUTION);
+    // A patch has its own unique name: no live patch row shares its parent's (read of solutions with a parent, 2026-12-17).
+    assert.match(row.uniquename, new RegExp(`^${SOLUTION}_Patch_[0-9a-f]{8}$`));
+    patchName = row.uniquename;
     assert.equal(row.parentsolutionid, baseRow(source.store).solutionid);
     assert.equal(row.version, '1.0.1.0');
     assert.equal(row.friendlyname, PATCH_NAME);
@@ -784,9 +849,10 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
 
   it('a component added to a patch belongs to the patch; CloneAsSolution rolls the patch into the base solution', async () => {
     const added = await source.request('POST', '/AddComponentToSolutionAsync', {
+      ...requiredParameters('AddComponentToSolutionAsync'),
       LogicalName: 'new_loose',
       Id: LOOSE,
-      SolutionId: patchId,
+      SolutionUniqueName: patchName,
       AddRequiredComponents: false,
     });
     assert.equal(added.status, 200, JSON.stringify(added.json));
@@ -797,7 +863,10 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       rowsOf(source.store, 'solutioncomponent').some((r) => r.solutionid === patchId && r.objectid === LOOSE),
       'the patch holds the table',
     );
-    const blockedExport = await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION });
+    const blockedExport = await source.request('POST', '/ExportSolution', {
+      ...requiredParameters('ExportSolution'),
+      SolutionName: SOLUTION,
+    });
     assert.equal(blockedExport.status, 400, JSON.stringify(blockedExport.json));
     assert.equal(blockedExport.json.error.code, '0x80048538', 'a base solution cannot be exported while patches exist');
     const beforeRollUp = readSolutionZip(v1);
@@ -833,15 +902,34 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       'the base holds the table now',
     );
     const afterRollUp = readSolutionZip(
-      exportedArchive((await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION })).json),
+      exportedArchive(
+        (
+          await source.request('POST', '/ExportSolution', {
+            ...requiredParameters('ExportSolution'),
+            SolutionName: SOLUTION,
+          })
+        ).json,
+      ),
     );
     assert.match(afterRollUp.find((d) => d.name === 'customizations.xml').xml, /<entity Name="new_loose">/);
     assert.match(afterRollUp.find((d) => d.name === 'solution.xml').xml, /<Version>1\.1\.0\.0<\/Version>/);
     v2 = exportedArchive(
-      (await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION, Managed: false })).json,
+      (
+        await source.request('POST', '/ExportSolution', {
+          ...requiredParameters('ExportSolution'),
+          SolutionName: SOLUTION,
+          Managed: false,
+        })
+      ).json,
     );
     managedV2 = exportedArchive(
-      (await source.request('POST', '/ExportSolution', { SolutionName: SOLUTION, Managed: true })).json,
+      (
+        await source.request('POST', '/ExportSolution', {
+          ...requiredParameters('ExportSolution'),
+          SolutionName: SOLUTION,
+          Managed: true,
+        })
+      ).json,
     );
   });
 
@@ -880,7 +968,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const target = await open();
     const missing = await target.request(
       'GET',
-      `/RetrieveMissingComponents(CustomizationFile=@zip)?@zip=${encodeURIComponent(base64(zip))}`,
+      `/RetrieveMissingComponents(CustomizationFile=@zip)?@zip=${binaryLiteral(zip)}`,
     );
     assert.equal(missing.status, 200, JSON.stringify(missing.json));
     const schemas = missing.json.MissingComponents.map((m) => m.RequiredComponent.SchemaName).sort();
@@ -888,7 +976,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     assert.equal(missing.json.MissingComponents[0].DependentComponent.SchemaName, 'new_widget_category');
     const complete = await target.request(
       'GET',
-      `/RetrieveMissingComponents(CustomizationFile=@zip)?@zip=${encodeURIComponent(base64(v2))}`,
+      `/RetrieveMissingComponents(CustomizationFile=@zip)?@zip=${binaryLiteral(v2)}`,
     );
     assert.deepEqual(complete.json.MissingComponents, [], 'a zip that brings its tables is complete');
   });
@@ -896,6 +984,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   // Imports the upgrade without applying it; answers the id of the solution that holds it.
   const stageUpgrade = async (target) => {
     const staged = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
       CustomizationFile: base64(managedV2),
       HoldingSolution: true,
       OverwriteUnmanagedCustomizations: false,
@@ -911,8 +1000,19 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       const target = await open();
       const base = solutionArchive({ managed: true, entities: [tableXml('new_alpha'), tableXml('new_beta')] });
       const next = solutionArchive({ managed: true, version: '2.0.0.0', entities: [tableXml('new_beta')] });
-      assert.equal((await target.request('POST', '/ImportSolution', { CustomizationFile: base })).status, 204);
-      const upgraded = await target.request('POST', `/${operation}`, { CustomizationFile: next });
+      assert.equal(
+        (
+          await target.request('POST', '/ImportSolution', {
+            ...requiredParameters('ImportSolution'),
+            CustomizationFile: base,
+          })
+        ).status,
+        204,
+      );
+      const upgraded = await target.request('POST', `/${operation}`, {
+        ...requiredParameters(operation),
+        CustomizationFile: next,
+      });
       assert.equal(upgraded.status, 200, JSON.stringify(upgraded.json));
       if (upgraded.json.AsyncOperationId) {
         const job = await solutionImportJob(target.api, upgraded.json.AsyncOperationId);
@@ -933,7 +1033,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('a holding import stages a solution beside the base; DeleteAndPromote applies it and removes the base', async () => {
     const target = await open();
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const holdingId = await stageUpgrade(target);
@@ -966,13 +1071,19 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('a holding ImportSolutionAsync and DeleteAndPromoteAsync return an AsyncOperationId and complete', async () => {
     const target = await open();
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const early = await target.request('POST', '/DeleteAndPromoteAsync', { UniqueName: SOLUTION });
     assert.equal(early.status, 400, 'no holding solution to promote');
     assert.equal(early.json.error.code, '0x8004853b');
     const staged = await target.request('POST', '/ImportSolutionAsync', {
+      ...requiredParameters('ImportSolutionAsync'),
       CustomizationFile: base64(managedV2),
       HoldingSolution: true,
       OverwriteUnmanagedCustomizations: false,
@@ -996,12 +1107,23 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const target = await open();
     const base = solutionArchive({ version: '1.0.0.0', entities: [tableXml('new_alpha'), tableXml('new_beta')] });
     const next = solutionArchive({ version: '2.0.0.0', entities: [tableXml('new_beta')] });
-    assert.equal((await target.request('POST', '/ImportSolution', { CustomizationFile: base })).status, 204);
+    assert.equal(
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base,
+        })
+      ).status,
+      204,
+    );
     const row = await target.request('POST', `/${target.store.state.mappings.new_alpha.entitySet}`, {
       new_alpha_name: 'precious row',
     });
     assert.ok(row.status < 300, JSON.stringify(row.json));
-    const staged = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: next });
+    const staged = await target.request('POST', '/StageAndUpgrade', {
+      ...requiredParameters('StageAndUpgrade'),
+      CustomizationFile: next,
+    });
     assert.equal(staged.status, 400, JSON.stringify(staged.json));
     assert.equal(
       staged.json.error.message,
@@ -1016,10 +1138,18 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('StageAndUpgradeAsync refuses an unmanaged archive over a managed base', async () => {
     const target = await open();
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
-    const staged = await target.request('POST', '/StageAndUpgradeAsync', { CustomizationFile: base64(v2) });
+    const staged = await target.request('POST', '/StageAndUpgradeAsync', {
+      ...requiredParameters('StageAndUpgradeAsync'),
+      CustomizationFile: base64(v2),
+    });
     assert.equal(staged.status, 400, JSON.stringify(staged.json));
     assert.equal(
       rowsOf(target.store, 'solution').some((s) => s.uniquename === `${SOLUTION}_Upgrade`),
@@ -1031,8 +1161,20 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const target = await open();
     const base = solutionArchive({ managed: true, entities: [tableXml('new_alpha'), tableXml('new_beta')] });
     const next = solutionArchive({ managed: true, version: '2.0.0.0', entities: [tableXml('new_beta')] });
-    assert.equal((await target.request('POST', '/ImportSolution', { CustomizationFile: base })).status, 204);
-    const staged = await target.request('POST', '/ImportSolution', { CustomizationFile: next, HoldingSolution: true });
+    assert.equal(
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base,
+        })
+      ).status,
+      204,
+    );
+    const staged = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: next,
+      HoldingSolution: true,
+    });
     assert.equal(staged.status, 204, JSON.stringify(staged.json));
     const promoted = await target.request('POST', '/DeleteAndPromote', { UniqueName: SOLUTION });
     assert.equal(promoted.status, 200, JSON.stringify(promoted.json));
@@ -1043,7 +1185,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   // Imports the managed base solution, then an ordinary solution named like the holding solution of that base.
   const importBaseWithOrdinaryUpgrade = async (target) => {
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const publisherId = rowsOf(target.store, 'publisher').find((p) => p.uniquename === PUBLISHER).publisherid;
@@ -1080,7 +1227,10 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
         target.store.state.dataverse?.holdingSolutions ?? null,
       ]);
     const before = snapshot();
-    const staged = await target.request('POST', '/StageAndUpgrade', { CustomizationFile: base64(managedV2) });
+    const staged = await target.request('POST', '/StageAndUpgrade', {
+      ...requiredParameters('StageAndUpgrade'),
+      CustomizationFile: base64(managedV2),
+    });
     assert.equal(staged.status, 400, JSON.stringify(staged.json));
     assert.ok(staged.json.error.message.includes(`${SOLUTION}_Upgrade`), JSON.stringify(staged.json));
     assert.equal(snapshot(), before, 'the ordinary solution, its components and the base solution are unchanged');
@@ -1089,7 +1239,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('a state saved before the holding marker existed still promotes its staged upgrade once it is loaded', async () => {
     const saving = await open();
     assert.equal(
-      (await saving.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await saving.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const holdingId = await stageUpgrade(saving);
@@ -1121,10 +1276,18 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const scheduler = createScheduler({ clock: fixedClock(), manual: true });
     const target = await open({ scheduler });
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
-    const staged = await target.request('POST', '/StageAndUpgradeAsync', { CustomizationFile: base64(managedV2) });
+    const staged = await target.request('POST', '/StageAndUpgradeAsync', {
+      ...requiredParameters('StageAndUpgradeAsync'),
+      CustomizationFile: base64(managedV2),
+    });
     assert.equal(staged.status, 200, JSON.stringify(staged.json));
     const solutions = rowsOf(target.store, 'solution');
     solutions.splice(solutions.indexOf(baseRow(target.store)), 1);
@@ -1141,7 +1304,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('uninstalling a staged holding solution removes its marker, and the upgrade can be staged again', async () => {
     const target = await open();
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const holdingId = await stageUpgrade(target);
@@ -1168,7 +1336,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('a generic DELETE of the holding solution drops its marker, and the upgrade can be staged again', async () => {
     const target = await open();
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const holdingId = await stageUpgrade(target);
@@ -1191,7 +1364,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('a generic DELETE of the base while a holding solution is pending drops the marker and keeps the holding row', async () => {
     const target = await open();
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const holdingId = await stageUpgrade(target);
@@ -1214,7 +1392,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('a generic DELETE inside a changeset that commits drops the marker, and one inside a failing changeset keeps it', async () => {
     const target = await open();
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const holdingId = await stageUpgrade(target);
@@ -1262,12 +1445,18 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const scheduler = createScheduler({ clock: fixedClock(), manual: true });
     const target = await open({ scheduler });
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const jobId = '4d2e1f00-7a6b-4c5d-8e9f-0a1b2c3d4e5f';
     const unhandled = await unhandledDuring(async () => {
       const staged = await target.request('POST', '/StageAndUpgradeAsync', {
+        ...requiredParameters('StageAndUpgradeAsync'),
         CustomizationFile: base64(managedV2),
         ImportJobId: jobId,
       });
@@ -1278,6 +1467,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       assert.equal(cancelled.status, 204, JSON.stringify(cancelled.json));
       assert.equal(operationOf(target.store, staged.json.AsyncOperationId).statuscode, 32, 'the job is Canceled');
       const later = await target.request('POST', '/StageAndUpgradeAsync', {
+        ...requiredParameters('StageAndUpgradeAsync'),
         CustomizationFile: base64(managedV2),
         ImportJobId: jobId,
       });
@@ -1291,13 +1481,19 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const scheduler = createScheduler({ clock: fixedClock(), manual: true });
     const target = await open({ scheduler });
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const failedId = '5e3f2a11-8b7c-4d6e-9f0a-1b2c3d4e5f60';
     const completedId = '6f4a3b22-9c8d-4e7f-8a1b-2c3d4e5f6a71';
     const unhandled = await unhandledDuring(async () => {
       const failing = await target.request('POST', '/StageAndUpgradeAsync', {
+        ...requiredParameters('StageAndUpgradeAsync'),
         CustomizationFile: base64(managedV2),
         ImportJobId: failedId,
       });
@@ -1308,12 +1504,14 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       await scheduler.runDue();
       assert.equal(operationOf(target.store, failing.json.AsyncOperationId).statuscode, 31, 'the job failed');
       const refusedAfterFailure = await target.request('POST', '/ImportSolution', {
+        ...requiredParameters('ImportSolution'),
         CustomizationFile: base64(managedV1),
         ImportJobId: failedId,
       });
       assert.equal(refusedAfterFailure.status, 400, JSON.stringify(refusedAfterFailure.json));
       assert.match(refusedAfterFailure.json.error.message, /already used by an import job/);
       const completing = await target.request('POST', '/ImportSolutionAsync', {
+        ...requiredParameters('ImportSolutionAsync'),
         CustomizationFile: base64(managedV1),
         ImportJobId: completedId,
       });
@@ -1321,6 +1519,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       await scheduler.runDue();
       assert.equal(operationOf(target.store, completing.json.AsyncOperationId).statuscode, 30, 'the job completed');
       const refusedAfterCompletion = await target.request('POST', '/ImportSolution', {
+        ...requiredParameters('ImportSolution'),
         CustomizationFile: base64(managedV1),
         ImportJobId: completedId,
       });
@@ -1334,12 +1533,18 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const scheduler = createScheduler({ clock: fixedClock(), manual: true });
     const target = await open({ scheduler });
     assert.equal(
-      (await target.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await target.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const jobId = '7a5b4c33-0d9e-4f80-9b2c-3d4e5f6a7b82';
     const unhandled = await unhandledDuring(async () => {
       const held = await target.request('POST', '/StageAndUpgradeAsync', {
+        ...requiredParameters('StageAndUpgradeAsync'),
         CustomizationFile: base64(managedV2),
         ImportJobId: jobId,
       });
@@ -1354,6 +1559,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       delete target.store.state.tables.asyncoperation;
       await resetAsyncJobs(target.api);
       const later = await target.request('POST', '/ImportSolution', {
+        ...requiredParameters('ImportSolution'),
         CustomizationFile: base64(managedV2),
         ImportJobId: jobId,
       });
@@ -1374,7 +1580,11 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     };
     const target = await open({ change });
     gate.armed = true;
-    const body = { CustomizationFile: base64(v1), ImportJobId: '3c9e1f2a-5b7d-4e8f-9a0b-1c2d3e4f5a6b' };
+    const body = {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: base64(v1),
+      ImportJobId: '3c9e1f2a-5b7d-4e8f-9a0b-1c2d3e4f5a6b',
+    };
     const runs = [target.request('POST', '/ImportSolution', body), target.request('POST', '/ImportSolution', body)];
     // The refused duplicate answers while the admitted request still waits for the store.
     await Promise.race(runs);
@@ -1406,12 +1616,17 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       { name: 'customizations.xml', data: Buffer.from(broken, 'utf8') },
     ]);
     const failed = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
       CustomizationFile: failing.toString('base64'),
       ImportJobId: job,
     });
     assert.equal(failed.status, 400, JSON.stringify(failed.json));
     assert.match(rowsOf(target.store, 'importjob').find((r) => r.importjobid === job).data, /result="failed"/);
-    const reused = await target.request('POST', '/ImportSolution', { CustomizationFile: base64(v1), ImportJobId: job });
+    const reused = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: base64(v1),
+      ImportJobId: job,
+    });
     assert.equal(reused.status, 400, JSON.stringify(reused.json));
     assert.match(reused.json.error.message, /already used by an import job/);
     // The failed request released its reservation: only the job row keeps the id taken.
@@ -1420,14 +1635,29 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       jobs.findIndex((r) => r.importjobid === job),
       1,
     );
-    const retry = await target.request('POST', '/ImportSolution', { CustomizationFile: base64(v1), ImportJobId: job });
+    const retry = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: base64(v1),
+      ImportJobId: job,
+    });
     assert.equal(retry.status, 204, JSON.stringify(retry.json));
   });
 
   it('ImportSolution and ImportSolutionAsync refuse a mode change over an installed solution, both ways, with 0x80048041', async () => {
     const unmanaged = await open();
-    assert.equal((await unmanaged.request('POST', '/ImportSolution', { CustomizationFile: base64(v1) })).status, 204);
-    const flipped = await unmanaged.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) });
+    assert.equal(
+      (
+        await unmanaged.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(v1),
+        })
+      ).status,
+      204,
+    );
+    const flipped = await unmanaged.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: base64(managedV1),
+    });
     assert.equal(flipped.status, 400, JSON.stringify(flipped.json));
     assert.equal(flipped.json.error.code, '0x80048041');
     assert.equal(
@@ -1435,6 +1665,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       'Import can only update solutions when the modes match. Uninstall the current solution and try again.',
     );
     const asyncFlipped = await unmanaged.request('POST', '/ImportSolutionAsync', {
+      ...requiredParameters('ImportSolutionAsync'),
       CustomizationFile: base64(managedV1),
     });
     assert.equal(asyncFlipped.status, 400, JSON.stringify(asyncFlipped.json));
@@ -1442,10 +1673,18 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
 
     const managed = await open();
     assert.equal(
-      (await managed.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await managed.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
-    const reversed = await managed.request('POST', '/ImportSolution', { CustomizationFile: base64(v1) });
+    const reversed = await managed.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: base64(v1),
+    });
     assert.equal(reversed.status, 400, JSON.stringify(reversed.json));
     assert.equal(reversed.json.error.code, '0x80048041');
     assert.equal(baseRow(managed.store).ismanaged, true, 'the installed solution stays managed');
@@ -1455,6 +1694,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     const target = await open();
     const job = '7f0c0a4e-3d5b-4c2a-9e1f-2b6d8a9c0e11';
     const notGuid = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
       CustomizationFile: base64(v1),
       ImportJobId: 'not-a-guid',
     });
@@ -1463,10 +1703,18 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       rowsOf(target.store, 'importjob').some((r) => r.importjobid === 'not-a-guid'),
       false,
     );
-    const first = await target.request('POST', '/ImportSolution', { CustomizationFile: base64(v1), ImportJobId: job });
+    const first = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: base64(v1),
+      ImportJobId: job,
+    });
     assert.equal(first.status, 204, JSON.stringify(first.json));
     const logBefore = rowsOf(target.store, 'importjob').find((r) => r.importjobid === job).data;
-    const reused = await target.request('POST', '/ImportSolution', { CustomizationFile: base64(v2), ImportJobId: job });
+    const reused = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
+      CustomizationFile: base64(v2),
+      ImportJobId: job,
+    });
     assert.equal(reused.status, 400, JSON.stringify(reused.json));
     assert.equal(rowsOf(target.store, 'importjob').find((r) => r.importjobid === job).data, logBefore);
   });
@@ -1475,6 +1723,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   it('an archive whose PrimaryIdAttribute is not an identifier fails the import and leaves no table behind', async () => {
     const target = await open();
     const hostile = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
       CustomizationFile: solutionArchive({ entities: [tableXml('new_evil', 'new_evilid"x')] }),
     });
     assert.equal(hostile.status, 400, JSON.stringify(hostile.json));
@@ -1485,6 +1734,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       'and no solution row',
     );
     const valid = await target.request('POST', '/ImportSolution', {
+      ...requiredParameters('ImportSolution'),
       CustomizationFile: solutionArchive({ entities: [tableXml('new_other', 'new_otherkeyid')] }),
     });
     assert.equal(valid.status, 204, JSON.stringify(valid.json));
@@ -1496,7 +1746,11 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
   });
 
   it('ExportSolutionAsync returns both ids and DownloadSolutionExportData returns the finished zip', async () => {
-    const exported = await source.request('POST', '/ExportSolutionAsync', { SolutionName: SOLUTION, Managed: false });
+    const exported = await source.request('POST', '/ExportSolutionAsync', {
+      ...requiredParameters('ExportSolutionAsync'),
+      SolutionName: SOLUTION,
+      Managed: false,
+    });
     assert.equal(exported.status, 200, JSON.stringify(exported.json));
     assert.match(exported.json.ExportJobId, /^[0-9a-f-]{36}$/);
     await solutionImportJob(source.api, exported.json.AsyncOperationId);
@@ -1513,6 +1767,7 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
     });
     assert.equal(unknownJob.status, 404, 'an export job that does not exist (unverified code)');
     const unknownSolution = await source.request('POST', '/ExportSolutionAsync', {
+      ...requiredParameters('ExportSolutionAsync'),
       SolutionName: 'new_nosuchsolution',
     });
     assert.equal(unknownSolution.status, 404, JSON.stringify(unknownSolution.json));
@@ -1563,7 +1818,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
 
     const blocked = await open();
     assert.equal(
-      (await blocked.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await blocked.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     assert.equal(baseRow(blocked.store).ismanaged, true);
@@ -1587,7 +1847,12 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
 
     const removable = await open();
     assert.equal(
-      (await removable.request('POST', '/ImportSolution', { CustomizationFile: base64(managedV1) })).status,
+      (
+        await removable.request('POST', '/ImportSolution', {
+          ...requiredParameters('ImportSolution'),
+          CustomizationFile: base64(managedV1),
+        })
+      ).status,
       204,
     );
     const solutionId = baseRow(removable.store).solutionid;
@@ -1625,6 +1890,44 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       SolutionId: '00000000-0000-4000-8000-00000000000b',
     });
     assert.equal(unknown.status, 404, JSON.stringify(unknown.json));
+  });
+
+  // @test-kind observation: operations-functions GetPreferredSolution.empty answered the Common Data Services Default Solution
+  // without its null columns, with its publisher's columns linked as publisher_x002e_<column>.
+  it('the preferred solution of a user who set none is the Common Data Services Default Solution, with its publisher linked', async () => {
+    const fresh = await open();
+    const publisherid = '00000001-0000-0000-0000-00000000005a';
+    await fresh.store.transact(() => {
+      rowsOf(fresh.store, 'publisher').push({
+        publisherid,
+        uniquename: 'Cdsdefault',
+        friendlyname: 'CDS Default Publisher',
+        customizationprefix: 'cr1',
+      });
+      rowsOf(fresh.store, 'solution').push({
+        solutionid: '00000001-0000-0000-0001-00000000009b',
+        uniquename: 'Cdsdefaultsolution',
+        friendlyname: 'Common Data Services Default Solution',
+        version: '1.0.0.0',
+        ismanaged: false,
+        publisherid: { id: publisherid, logical_name: 'publisher' },
+      });
+    });
+    const res = await fresh.request('GET', '/GetPreferredSolution()');
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const names = Object.keys(res.json);
+    assert.equal(names[1], '@odata.type');
+    assert.equal(res.json.uniquename, 'Cdsdefaultsolution');
+    assert.equal('versionnumber' in res.json, false);
+    assert.deepEqual(
+      Object.entries(res.json).filter(([, value]) => value === null),
+      [],
+    );
+    const linked = names.filter((name) => name.startsWith('publisher_x002e_'));
+    const at = (name) => linked.indexOf(`publisher_x002e_${name}`);
+    assert.equal(at('friendlyname'), 0, linked.join());
+    assert.ok(at('customizationprefix') < at('publisherid') && at('publisherid') < at('uniquename'), linked.join());
+    assert.equal(res.json.publisher_x002e_uniquename, 'Cdsdefault');
   });
 });
 

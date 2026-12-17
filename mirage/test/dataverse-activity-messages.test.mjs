@@ -83,16 +83,37 @@ describe('activity, email and queue messages', () => {
   }
   // Unbound action (POST), bound action or function on a path, as the admin application unless a token is given.
   const act = (path, body, token = appToken) => request('POST', path, token, body);
+  // The parameters the e-mail delivery actions declare Nullable="false" besides the ones a test sets. The service refuses a
+  // body without them: the payload reader lists the missing scalars (0x80048d19) and the message names a missing
+  // Attachments collection (0x80040203 "Required field 'Attachments' is missing for RequestName='DeliverIncomingEmail'").
+  const DELIVERY = {
+    Cc: '',
+    Bcc: '',
+    SubmittedBy: 'pat@fabrikam.test',
+    Importance: '1',
+    Body: '',
+    ReceivedOn: '2026-10-19T09:00:00Z',
+  };
+  const delivery = (body) => ({ ...DELIVERY, Attachments: [], ...body });
+  const immediateDelivery = (body) => ({ ...DELIVERY, ...body });
+  // A named CheckIncomingEmail call names every parameter without the OptionalParameter annotation (only Subject has it);
+  // a call that leaves one out is a 404 for the segment.
+  // A named call names every parameter not annotated optional: without ExtraProperties the service finds no function
+  // (CheckIncomingEmail.absent, operations-functions 1797468188669).
+  const checkIncoming = (messageId) =>
+    fn(
+      `CheckIncomingEmail(MessageId='${messageId}',From='',To='',Cc='',Bcc='',ExtraProperties=@x)?@x=${encodeURIComponent('{"@odata.type":"Microsoft.Dynamics.CRM.email"}')}`,
+    );
   const fn = (path, token = appToken) => request('GET', path, token);
   const rows = (logical) => store.tableRows(logical);
   const rowOf = (logical, column, id) =>
     rows(logical).find((r) => String(r[column]).toLowerCase() === String(id).toLowerCase());
   const refIdOf = (value) => (value && typeof value === 'object' ? value.id : value);
   const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
-  const refused = (response, status, text) => {
+  function refused(response, status, text) {
     assert.equal(response.status, status, response.text);
     if (text) assert.match(response.text, text);
-  };
+  }
   const draft = async (subject) => idIn(await act('emails', { subject, description: 'Draft body' }));
   const queueItem = async () =>
     (await act(`queues(${queueId})/Microsoft.Dynamics.CRM.AddToQueue`, { Target: ref('accounts', accountId) })).json
@@ -283,45 +304,51 @@ describe('activity, email and queue messages', () => {
   });
 
   it('CheckIncomingEmail reports a new message as deliverable', async () => {
-    const response = await fn("CheckIncomingEmail(MessageId='msg-new')");
+    const response = await checkIncoming('msg-new');
     assert.equal(response.status, 200, response.text);
-    assert.deepEqual([response.json.ShouldDeliver, response.json.ReasonCode], [true, 0]);
+    assert.deepEqual([response.json.ShouldDeliver, response.json.ReasonCode], [true, 1]);
   });
 
   it('DeliverIncomingEmail creates a received email, and CheckIncomingEmail then sees it', async () => {
-    const response = await act('emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail', {
-      MessageId: 'msg-1',
-      From: 'pat@fabrikam.test',
-      To: 'ops@contoso.test',
-      Cc: '',
-      Bcc: '',
-      SubmittedBy: 'pat@fabrikam.test',
-      Importance: '1',
-      Body: 'Received body',
-      Subject: 'Incoming',
-      ReceivedOn: '2026-10-19T10:00:00Z',
-      ValidateBeforeCreate: true,
-    });
+    const response = await act(
+      'emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail',
+      delivery({
+        MessageId: 'msg-1',
+        From: 'pat@fabrikam.test',
+        To: 'ops@contoso.test',
+        Cc: '',
+        Bcc: '',
+        SubmittedBy: 'pat@fabrikam.test',
+        Importance: '1',
+        Body: 'Received body',
+        Subject: 'Incoming',
+        ReceivedOn: '2026-10-19T10:00:00Z',
+        ValidateBeforeCreate: true,
+      }),
+    );
     assert.equal(response.status, 200, response.text);
     assert.equal(response.json.subject, 'Incoming');
     assert.equal(rows('email').find((r) => r.messageid === 'msg-1').statuscode, RECEIVED);
-    const check = await fn("CheckIncomingEmail(MessageId='msg-1')");
+    const check = await checkIncoming('msg-1');
     assert.equal(check.json.ShouldDeliver, false);
   });
 
   it('DeliverIncomingEmail stores its Attachments as activitymimeattachment rows of the email, and BackgroundSendEmail reports them', async () => {
-    const response = await act('emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail', {
-      MessageId: 'msg-att',
-      From: 'pat@fabrikam.test',
-      To: 'ops@contoso.test',
-      Subject: 'With files',
-      Body: 'See attached',
-      ReceivedOn: '2026-10-19T11:00:00Z',
-      Attachments: [
-        { filename: 'a.txt', mimetype: 'text/plain', subject: 'A', body: Buffer.from('hello').toString('base64') },
-        { filename: 'b.bin', mimetype: 'application/octet-stream', body: null },
-      ],
-    });
+    const response = await act(
+      'emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail',
+      delivery({
+        MessageId: 'msg-att',
+        From: 'pat@fabrikam.test',
+        To: 'ops@contoso.test',
+        Subject: 'With files',
+        Body: 'See attached',
+        ReceivedOn: '2026-10-19T11:00:00Z',
+        Attachments: [
+          { filename: 'a.txt', mimetype: 'text/plain', subject: 'A', body: Buffer.from('hello').toString('base64') },
+          { filename: 'b.bin', mimetype: 'application/octet-stream', body: null },
+        ],
+      }),
+    );
     assert.equal(response.status, 200, response.text);
     const id = response.json.activityid;
     const attached = rows('activitymimeattachment')
@@ -351,7 +378,9 @@ describe('activity, email and queue messages', () => {
   it('CheckPromoteEmail reports a new message as promotable', async () => {
     const response = await fn("CheckPromoteEmail(MessageId='msg-2',DirectionCode=1)");
     assert.equal(response.status, 200, response.text);
-    assert.deepEqual([response.json.ShouldPromote, response.json.ReasonCode], [true, 0]);
+    // Recorded natively (operations-functions CheckPromoteEmail.absent): the flag first, ReasonCode 1.
+    assert.deepEqual(Object.keys(response.json).slice(1), ['ShouldPromote', 'ReasonCode']);
+    assert.deepEqual([response.json.ShouldPromote, response.json.ReasonCode], [true, 1]);
   });
 
   for (const [message, messageId] of [
@@ -360,13 +389,17 @@ describe('activity, email and queue messages', () => {
   ]) {
     it(`${message} promotes the bound email as received`, async () => {
       const id = await draft(`To promote through ${message}`);
-      const response = await act(`emails(${id})/Microsoft.Dynamics.CRM.${message}`, {
-        MessageId: messageId,
-        From: 'pat@fabrikam.test',
-        To: 'ops@contoso.test',
-        Body: 'Promoted',
-        Subject: 'Promoted one',
-      });
+      const complete = message === 'DeliverPromoteEmail' ? delivery : immediateDelivery;
+      const response = await act(
+        `emails(${id})/Microsoft.Dynamics.CRM.${message}`,
+        complete({
+          MessageId: messageId,
+          From: 'pat@fabrikam.test',
+          To: 'ops@contoso.test',
+          Body: 'Promoted',
+          Subject: 'Promoted one',
+        }),
+      );
       assert.equal(response.status, 200, response.text);
       const row = rowOf('email', 'activityid', id);
       assert.deepEqual([row.messageid, row.subject, row.statuscode], [messageId, 'Promoted one', RECEIVED]);
@@ -410,9 +443,18 @@ describe('activity, email and queue messages', () => {
   });
 
   it('RetrieveMailboxTrackingFolders answers the mappings of a mailbox', async () => {
-    const response = await fn("RetrieveMailboxTrackingFolders(MailboxId='mbx-1')");
+    const response = await fn(`RetrieveMailboxTrackingFolders(MailboxId='${MISSING}')`);
     assert.equal(response.status, 200, response.text);
     assert.deepEqual(response.json.MailboxTrackingFolderMappings, []);
+  });
+
+  // @test-kind observation: operations-functions RetrieveMailboxTrackingFolders.absent, a MailboxId that is no GUID
+  it('RetrieveMailboxTrackingFolders refuses a MailboxId that is no GUID with the column conversion error', async () => {
+    refused(
+      await fn("RetrieveMailboxTrackingFolders(MailboxId='mbx-1')"),
+      400,
+      /convert input value '\[REDACTED\]' to attribute 'mailboxtrackingfolder\.mailboxid'\. Expected type of attribute value: System\.Guid/,
+    );
   });
 
   it("SendEmailFromTemplate drafts an email to the target's address and leaves it Pending Send", async () => {
@@ -588,8 +630,9 @@ describe('activity, email and queue messages', () => {
   });
 
   it('POST queues/queuemembership_association/$ref associates a user as a queuemembership row', async () => {
+    // An entity reference link names an absolute URI: the OData reader refuses a relative one without @odata.context.
     const response = await act(`queues(${queueId})/queuemembership_association/$ref`, {
-      '@odata.id': `systemusers(${appUserId})`,
+      '@odata.id': `${origin}${API}systemusers(${appUserId})`,
     });
     assert.equal(response.status, 204, response.text);
     assert.ok(
@@ -657,17 +700,19 @@ describe('activity, email and queue messages', () => {
   // ---- Refused calls: the message names the parameter or record it refuses.
 
   const REFUSALS = [
+    // Recorded natively (operations-actions AppendRelatedParty.absent): 405 0x8004023b for a table that is no activity.
     [
       'AppendRelatedParty refuses a non-activity Activity',
       () => act('AppendRelatedParty', { Activity: ref('accounts', accountId), Party: ref('accounts', accountId) }),
-      400,
-      /activity record/,
+      405,
+      /unsupported activity type 'account'/,
     ],
+    // Recorded natively (operations-actions RemoveParent.absent): another table's reference is read as a systemuser id.
     [
-      'RemoveParent refuses a target that is not a systemuser',
+      'RemoveParent reads the Target id as a systemuser id',
       () => act('RemoveParent', { Target: ref('accounts', accountId) }),
-      400,
-      /systemuser record/,
+      404,
+      /Entity 'systemuser' With Id = [0-9a-f-]{36} Does Not Exist/,
     ],
     [
       'SendEmail refuses a call without IssueSend',
@@ -679,7 +724,7 @@ describe('activity, email and queue messages', () => {
       'BackgroundSendEmail refuses a Query that is not an object',
       () => act('BackgroundSendEmail', { Query: 'text' }),
       400,
-      /QueryBase/,
+      /Resource not found for the segment 'text'/,
     ],
     [
       'BackgroundSendEmail refuses a Query over another table',
@@ -693,21 +738,31 @@ describe('activity, email and queue messages', () => {
     ['CheckIncomingEmail refuses a call without MessageId', () => fn('CheckIncomingEmail()'), 400, /MessageId/],
     [
       'DeliverIncomingEmail refuses a ReceivedOn that is not a date',
-      () => act('emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail', { MessageId: 'msg-9', ReceivedOn: 'not a date' }),
+      () =>
+        act(
+          'emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail',
+          delivery({ MessageId: 'msg-9', From: '', To: '', ReceivedOn: 'not a date' }),
+        ),
       400,
       /ReceivedOn/,
     ],
     [
       'DeliverIncomingEmail refuses an Attachments value that is not a collection of attachment objects',
-      () => act('emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail', { MessageId: 'msg-att-2', Attachments: 'a.txt' }),
+      () =>
+        act(
+          'emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail',
+          delivery({ MessageId: 'msg-att-2', From: '', To: '', Attachments: 'a.txt' }),
+        ),
       400,
       /attachment objects/,
     ],
     [
       'CheckPromoteEmail refuses a DirectionCode that is not an integer',
+      // The URI parser refuses the quoted literal before the message reads it, as operations-functions/1797468188669
+      // RetrieveMissingComponents.absent answers for an Edm.Binary parameter (400 0x80060888).
       () => fn("CheckPromoteEmail(MessageId='msg-2',DirectionCode='x')"),
       400,
-      /DirectionCode/,
+      /"code":"0x80060888","message":"Expression of type 'Edm\.String' cannot be converted to type 'Edm\.Int32'\."/,
     ],
     [
       'DeliverPromoteEmail refuses a call without MessageId',
@@ -729,15 +784,18 @@ describe('activity, email and queue messages', () => {
     ],
     [
       'GetTrackingTokenEmail refuses a Subject that is not a string',
+      // The payload reader converts the parameter to its declared type first: the ODL conversion answer of the recorded
+      // reader templates (dataverse-error-templates.mjs), which names the literal, not the parameter.
       () => act('GetTrackingTokenEmail', { Subject: 5 }),
       400,
-      /Subject/,
+      /"code":"0x80048d19".*Cannot convert the literal '5' to the expected type 'Edm\.String'\./,
     ],
     [
       'InstantiateTemplate refuses a TemplateId that is not a GUID',
+      // As above: the reader's Edm.Guid conversion answer names the literal, not the parameter.
       () => act('InstantiateTemplate', { TemplateId: 'not-a-guid', ObjectType: 'account', ObjectId: accountId }),
       400,
-      /TemplateId/,
+      /"code":"0x80048d19".*Cannot convert the literal 'not-a-guid' to the expected type 'Edm\.Guid'\./,
     ],
     [
       'RetrieveMailboxTrackingFolders refuses a call without MailboxId',
@@ -791,11 +849,12 @@ describe('activity, email and queue messages', () => {
       () => act(`queueitems(${MISSING})/Microsoft.Dynamics.CRM.ReleaseToQueue`, {}),
       404,
     ],
+    // Recorded natively (operations-functions RetrieveUserQueues.systemuser.empty.self): no overload without IncludePublic.
     [
-      'RetrieveUserQueues refuses a call without IncludePublic',
+      'RetrieveUserQueues has no overload without IncludePublic',
       () => fn(`systemusers(${appUserId})/Microsoft.Dynamics.CRM.RetrieveUserQueues()`),
-      400,
-      /IncludePublic/,
+      404,
+      /Resource not found for the segment 'Microsoft\.Dynamics\.CRM\.RetrieveUserQueues\(\)'/,
     ],
     [
       'RouteTo refuses a call without QueueItem',

@@ -1,6 +1,7 @@
 // AI Builder, AI function, Copilot and process-mining messages (lib/dataverse-addon-ai.mjs) over HTTP: every message is in
 // $metadata, the default errors, the capability probes, the feedback-loop row and a trusted pack override. The message and
 // table names are the platform's.
+// @test-kind contract: Paqvilo's designed AI add-on messages (default errors, capability probes, feedback-loop row, pack override); the probe answers are guesses listed in the module.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -177,11 +178,12 @@ describe('AI add-on messages over HTTP', () => {
     assert.equal(response.body.templates, '[]');
   });
 
+  // @test-kind contract: Paqvilo's store-backed feedback loop writes one msdyn_aibfeedbackloop row for the bound model
   it('feedback loop inserts a row for the model', async () => {
     const response = await plain.call(`msdyn_aimodels(${MODEL})/Microsoft.Dynamics.CRM.AddToFeedbackLoop`, {
       body: { inputName: 'Invented input', source: 'invented', predictionOutput: '{}', predictionInput: {} },
     });
-    assert.equal(response.status, 204);
+    assert.equal(response.status, 204, JSON.stringify(response.body));
     const rows = plain.store.state.tables.msdyn_aibfeedbackloop.filter(
       (row) => (row.msdyn_aimodelid?.id ?? row.msdyn_aimodelid) === MODEL,
     );
@@ -204,11 +206,14 @@ describe('AI add-on messages over HTTP', () => {
     assert.equal((await withPack.call('AIModelPublish', { body })).status, 204);
   });
 
+  // @test-kind security: the feedback loop refuses a caller without append-to on the model and create on the feedback table, and writes no row
   it('feedback loop requires model append-to and feedback create privileges', async () => {
     const basic = await start([], ['Basic User']);
     try {
       const response = await basic.call(`msdyn_aimodels(${MODEL})/Microsoft.Dynamics.CRM.AddToFeedbackLoop`, {
-        body: { inputName: 'Denied' },
+        // predictionInput is declared Nullable="false"; without it the request is refused before the privileges are read
+        // (operations-actions/1797468488595 AddToFeedbackLoop.msdyn_aimodel.empty: 0x80048d19).
+        body: { inputName: 'Denied', predictionInput: {} },
       });
       assert.equal(response.status, 403);
       assert.equal((basic.store.state.tables.msdyn_aibfeedbackloop ?? []).length, 0);

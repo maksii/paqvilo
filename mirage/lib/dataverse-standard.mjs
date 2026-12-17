@@ -242,6 +242,13 @@ function addManyToManyRelationships(out, rel, name, exists, pk) {
   }
 }
 
+/** The standard global choices and those of the state. Choices supplied with their definitions keep their order. */
+export function mergedGlobalOptionSets(state) {
+  const held = state.dataverse?.globalOptionSets ?? {};
+  const supplied = Object.values(held).some((set) => set?.definition);
+  return { ...(supplied ? held : {}), ...standardGlobalOptionSets(), ...held };
+}
+
 /** Global option sets of the standard file, keyed by Name, in the shape state.dataverse.globalOptionSets uses. Read-only. */
 export function standardGlobalOptionSets() {
   if (!globalSets) {

@@ -6,7 +6,8 @@ import { organizationRecord } from './organization-context.mjs';
 // Registered from dataverse-extensions.mjs. The response shapes follow the documented complex types.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { registerInternalMessage } from './dataverse-addon-common.mjs';
+import { registerAddon, registerInternalMessage } from './dataverse-addon-common.mjs';
+import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
@@ -24,13 +25,15 @@ import {
   teamsOfUser,
   uuidV5,
 } from './dataverse-security.mjs';
-import { relationshipsOf } from './dataverse-standard.mjs';
+import { relationshipsOf, standardFields } from './dataverse-standard.mjs';
 import {
   body,
   callerWriteOptions,
   csdlOf,
   entriesOf,
+  inKeyOrder,
   invalid,
+  assertPrivilegesExist,
   key,
   listOf,
   notFound,
@@ -43,9 +46,41 @@ import {
   targetRef,
 } from './dataverse-security-messages.mjs';
 
+// Columns of a stored privilege row that RetrievePrivilegeSet does not answer.
+const PRIVILEGE_SET_HIDDEN = new Set(['versionnumber', 'overwritetime', 'localonly']);
 const OWNER_TEAM = 0,
   ACCESS_TEAM = 1;
 const ADMIN_ROLE = 'System Administrator';
+const ALL_RIGHTS_TEXT = Object.keys(ACCESS_RIGHTS)
+  .map((right) => `${right}Access`)
+  .join(', ');
+// OwnershipTypes: UserOwned 1, BusinessOwned 4, OrganizationOwned 8.
+const OWNERSHIP_MASK = { user: 1, business: 4, org: 8 };
+// The depth a principal needs on a row: its own row (or a row of a team it is in) at user level, else its business unit,
+// a child unit, or the organization.
+function depthOf(store, subject, row, isUser) {
+  const owner = key(refId(row.ownerid));
+  const own = isUser
+    ? owner === key(subject?.systemuserid) || teamsOfUser(store, subject?.systemuserid).map(key).includes(owner)
+    : owner === key(subject?.teamid);
+  if (own) return { code: 0, name: 'UserLevel' };
+  const unit = key(refId(row.owningbusinessunit));
+  const mine = key(refId(subject?.businessunitid));
+  if (unit === mine) return { code: 1, name: 'BusinessUnitLevel' };
+  return { code: 3, name: 'OrganizationLevel' };
+}
+// The access document's depth lines: the rights the user level gives, then, for a row the principal does not own, the rights
+// that need the deeper level (live gaps ops.retrieve-principal-access-info, a user owning the row; live operations-functions
+// RetrievePrincipalAccessInfo.team.success, a team in the row's business unit not owning it).
+function depthMessages(depth, granted) {
+  if (depth.name === 'UserLevel')
+    return [`UserLevelMinimumPrivilegeDepthRequired = ${granted}`, 'EntityUserGroupRights = None'];
+  return [
+    'UserLevelMinimumPrivilegeDepthRequired = None',
+    'EntityUserGroupRights = None',
+    `${depth.name}MinimumPrivilegeDepthRequiredRights = ${ALL_RIGHTS_TEXT}`,
+  ];
+}
 const RESET_ROLES = new Set([ADMIN_ROLE, 'System Customizer']);
 // The owner rights of a shared authorization (owneraccess): every right but Create.
 const OWNER_RIGHTS = ['Read', 'Write', 'Append', 'AppendTo', 'Delete', 'Share', 'Assign'].reduce(
@@ -202,8 +237,9 @@ export function install(api) {
     return { mapping, id, row };
   };
   // The privilege-derived rights of an Entra object id: privileges through its systemuser's roles, filtered by `keep`.
-  const aadPrivileges = (c, name, keep) => {
+  const aadPrivileges = (c, name, keep, requested) => {
     need(c, 'prvReadUser', 'systemuser');
+    assertPrivilegesExist(store, ...requested);
     const user = systemuserByAad(store, c.params?.DirectoryObjectId);
     return respond(c, name, { RolePrivileges: entriesOf(store, roleIdsOfUser(store, user.systemuserid)).filter(keep) });
   };
@@ -279,24 +315,92 @@ export function install(api) {
     });
     return tableOf(store, 'connectioninstance').find((r) => sameId(r.connectioninstanceid, id));
   };
-  // RetrievePrincipalAccessInfo, bound to systemuser and to team: the rights the principal holds on one row.
-  // The AccessInfo format is a guess: the rights string wrapped as JSON.
+  // RetrievePrincipalAccessInfo, bound to systemuser and to team: the rights the principal holds on one row, as the
+  // platform's access document (live gaps ops.retrieve-principal-access-info, a user owning the row). The depth names
+  // of a principal that does not own the row are a guess.
+  const accessInfo = ({ isUser, principal, logical, row, mapping, caller }) => {
+    const subject = isUser ? systemuserOf(store, principal) : teamOf(store, principal);
+    const rights = (shares) =>
+      isUser
+        ? api.principals.principalAccess({ user: subject, entity: logical, row, shares })
+        : api.principals.teamAccess({ team: subject, entity: logical, row, shares });
+    const role = rights(false);
+    const granted = rights(true);
+    const holders = new Set([key(principal), ...(isUser ? teamsOfUser(store, principal).map(key) : [])]);
+    let shared = 0;
+    for (const share of tableOf(store, 'principalobjectaccess'))
+      if (sameId(refId(share.objectid), row[mapping.idColumn]) && holders.has(key(refId(share.principalid))))
+        shared |= Number(share.accessrightsmask ?? 0);
+    const sharedText = Object.entries(ACCESS_RIGHTS)
+      .filter(([, mask]) => shared & mask)
+      .map(([right]) => `${right}Access`)
+      .join(', ');
+    const owner = row.ownerid;
+    const ownerType = owner?.logical_name === 'team' ? 9 : 8;
+    const ownership = ownershipOf(logical, null, mapping);
+    const depth = depthOf(store, subject, row, isUser);
+    // CallerInfo describes the calling user, whatever principal is asked about (live operations-functions
+    // RetrievePrincipalAccessInfo.team.success: an administrator asking about a team).
+    const callerRow = caller ?? (isUser ? subject : null);
+    const roles = callerRow ? api.principals.roles(callerRow) : [];
+    return {
+      CallerPrincipal: { PrincipalId: key(principal), Type: isUser ? 8 : 9, IsUserPrincipal: isUser },
+      OwnerPrincipal: owner
+        ? { PrincipalId: key(refId(owner)), Type: ownerType, IsUserPrincipal: ownerType === 8 }
+        : null,
+      ObjectId: key(row[mapping.idColumn]),
+      ObjectTypeCode: mapping.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(logical),
+      EntityName: logical,
+      ObjectBusinessUnitId: refId(row.owningbusinessunit) == null ? null : key(refId(row.owningbusinessunit)),
+      RightsToCheck: ALL_RIGHTS_TEXT,
+      RoleAccessRights: role,
+      PoaAccessRights: sharedText || 'None',
+      HsmAccessRights: 'None',
+      GrantedAccessRights: granted,
+      RecordFilterAccessRights: 'None',
+      RecordFilterAccessInfo: null,
+      MinimumDepth: depth.code,
+      Messages: depthMessages(depth, granted),
+      EntityOwnershipTypeMask: OWNERSHIP_MASK[ownership] ?? 0,
+      CallerInfo: {
+        IsSystemUser: false,
+        IsSupportUser: false,
+        IsAdministrator: roles.some((r) => r.name === ADMIN_ROLE),
+        IsCustomizer: false,
+        IsDisabled: callerRow?.isdisabled === true,
+        IsIntegrationUser: false,
+        Teams: null,
+        Roles: null,
+      },
+      ReadOnlyState: 'UserAndOrgFullAccess',
+      IsHsmEnabled: false,
+      HsmInfo: null,
+      AccessOrigin: null,
+    };
+  };
   const principalAccessInfo = (entity) => ({
     name: 'RetrievePrincipalAccessInfo',
     kind: 'function',
     binding: 'entity',
     entity,
+    // The table name is resolved before the principal is read (recorded native RetrievePrincipalAccessInfo.absent).
+    acceptsTargetReference: true,
     handle: async (c) => {
       const isUser = entity === 'systemuser';
       need(c, isUser ? 'prvReadUser' : 'prvReadTeam', entity);
-      const logical = store.resolveMapping(String(c.params?.EntityName ?? '')).logicalName;
+      const name = String(c.params?.EntityName ?? '');
+      let logical;
+      try {
+        logical = store.resolveMapping(name).logicalName;
+      } catch {
+        throw metadataCacheMiss(store, name, { mapping: 'Logical', lazy: true });
+      }
       const id = c.params?.ObjectId;
       const row = store.get(logical, id, c.identity);
       if (!row) throw notFound(logical, id);
-      const AccessRights = isUser
-        ? api.principals.principalAccess({ user: systemuserOf(store, c.target.id), entity: logical, row })
-        : api.principals.teamAccess({ team: teamOf(store, c.target.id), entity: logical, row });
-      return respond(c, 'RetrievePrincipalAccessInfo', { AccessInfo: JSON.stringify({ AccessRights }) });
+      const mapping = store.resolveMapping(logical);
+      const info = accessInfo({ isUser, principal: c.target.id, logical, row, mapping, caller: c.user });
+      return respond(c, 'RetrievePrincipalAccessInfo', { AccessInfo: JSON.stringify(info) });
     },
     csdl: csdlOf('function', 'RetrievePrincipalAccessInfo', {
       bound: entity,
@@ -513,8 +617,12 @@ export function install(api) {
       kind: 'function',
       binding: 'unbound',
       handle: async (c) => {
-        const ids = new Set(listOf(c.params?.PrivilegeIds).map(key));
-        return aadPrivileges(c, 'RetrieveAadUserSetOfPrivilegesByIds', (p) => ids.has(key(p.PrivilegeId)));
+        const requested = listOf(c.params?.PrivilegeIds);
+        const ids = new Set(requested.map(key));
+        return aadPrivileges(c, 'RetrieveAadUserSetOfPrivilegesByIds', (p) => ids.has(key(p.PrivilegeId)), [
+          requested,
+          'id',
+        ]);
       },
       csdl: csdlOf('function', 'RetrieveAadUserSetOfPrivilegesByIds', {
         params: [
@@ -530,7 +638,10 @@ export function install(api) {
       binding: 'unbound',
       handle: async (c) => {
         const names = listOf(c.params?.PrivilegeNames);
-        return aadPrivileges(c, 'RetrieveAadUserSetOfPrivilegesByNames', (p) => names.includes(p.PrivilegeName));
+        return aadPrivileges(c, 'RetrieveAadUserSetOfPrivilegesByNames', (p) => names.includes(p.PrivilegeName), [
+          names,
+          'name',
+        ]);
       },
       csdl: csdlOf('function', 'RetrieveAadUserSetOfPrivilegesByNames', {
         params: [
@@ -545,8 +656,11 @@ export function install(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'systemuser',
+      // An absent manager has no child users (recorded native RetrieveAllChildUsersSystemUser).
+      acceptsTargetReference: true,
       handle: async (c) => {
         need(c, 'prvReadUser', 'systemuser');
+        if (!c.target.row) return collectionOf(c, 'systemuser', []);
         const user = systemuserOf(store, c.target.id);
         // Every user under the manager, at any depth; the user itself is not listed.
         return collectionOf(c, 'systemuser', [...dataverseIdentity(store, user).userHierarchy(user.systemuserid)]);
@@ -563,6 +677,9 @@ export function install(api) {
       handle: async (c) => {
         const logical = String(c.params?.EntityLogicalName ?? '');
         if (!logical) throw invalid('EntityLogicalName is required.');
+        // A table that does not exist is the platform's object-not-found (recorded native RetrieveMaskedAttributesForEntity).
+        if (!Object.hasOwn(store.state.mappings ?? {}, logical) && !store.virtualTable?.(logical))
+          throw new DataError('The specified object was not found.', 404, 'NotFound', { innerCode: '0x80040217' });
         // ponytail: the masking rules are listed whatever the caller's privileges; the platform filters by them.
         const names = tableOf(store, 'attributemaskingrule')
           .filter((r) => sameId(r.entityname, logical))
@@ -608,12 +725,23 @@ export function install(api) {
       kind: 'function',
       binding: 'collection',
       entity: 'privilege',
-      // Projected from the privilege mapping without the records layer: the seeded roles hold no read grant on the privilege table,
-      // so a formatted read would be refused for every caller. ponytail: lookup columns are not formatted.
+      // Projected from the stored rows without the records layer: the seeded roles hold no read grant on the privilege table,
+      // so a formatted read would be refused for every caller. ponytail: lookup columns are not formatted. The organization's
+      // privileges only, in clustered key order, each with its version as etag and its set columns in stored order, without
+      // the version and overwrite time (live operations-functions RetrievePrivilegeSet.privilege.empty).
       handle: async (c) => {
-        const mapping = store.resolveMapping('privilege'),
-          fields = Object.keys(mapping.fields ?? {});
-        const value = tableOf(store, 'privilege').map((p) => Object.fromEntries(fields.map((f) => [f, p[f] ?? null])));
+        const mapping = store.resolveMapping('privilege');
+        const rows = new Map(tableOf(store, 'privilege').map((p) => [key(p.privilegeid), p]));
+        const entries = inKeyOrder(
+          [...rows.values()].filter((p) => !p.localonly).map((p) => ({ PrivilegeId: p.privilegeid })),
+        );
+        const value = entries.map(({ PrivilegeId }) => {
+          const row = rows.get(key(PrivilegeId));
+          const out = row.versionnumber == null ? {} : { '@odata.etag': `W/"${row.versionnumber}"` };
+          for (const [name, item] of Object.entries(row))
+            if (item != null && !PRIVILEGE_SET_HIDDEN.has(name) && !name.includes('@')) out[name] = item;
+          return out;
+        });
         return { status: 200, body: { '@odata.context': contextUrl(c.origin, c.version, mapping.entitySet), value } };
       },
       csdl: '<Function Name="RetrievePrivilegeSet" IsBound="true">\n  <Parameter Name="entity" Type="Collection(mscrm.privilege)" Nullable="false" />\n  <ReturnType Type="Collection(mscrm.privilege)" Nullable="false" />\n</Function>',
@@ -792,7 +920,8 @@ export function install(api) {
         return {
           status: 200,
           body: {
-            '@odata.context': contextUrl(c.origin, c.version, 'Collection(Microsoft.Dynamics.CRM.crmbaseentity)'),
+            // The apps are expando entities (recorded native RetrieveAppsWithDelegatedAccessPermissions).
+            '@odata.context': contextUrl(c.origin, c.version, 'expando'),
             value: [],
           },
         };
@@ -866,8 +995,11 @@ export function install(api) {
       kind: 'action',
       binding: 'entity',
       entity: 'connectioninstance',
+      // The redirect url is validated before the connection instance is read (recorded native GetConsentLink).
+      acceptsTargetReference: true,
       handle: async (c) => {
         const redirectUrl = String(body(c).redirectUrl ?? '');
+        if (!URL.canParse(redirectUrl)) throw invalid('Redirect url is invalid: ', '0x80040265');
         connectionOf(c);
         // The link shape and the property values are guesses. No request leaves the simulator; the link names this loopback origin.
         return respond(c, 'GetConsentLink', {
@@ -929,18 +1061,57 @@ export function install(api) {
     name: 'RetrieveChannelAccessProfilePrivileges',
     kind: 'function',
     binding: 'unbound',
+    // The profile is read before the internal message runs.
+    precheck: (c) => {
+      const id = c.params?.ChannelAccessProfileId;
+      const row = api.store.state.mappings?.channelaccessprofile
+        ? api.store.get('channelaccessprofile', id, c.identity)
+        : null;
+      if (row) return undefined;
+      return new DataError(`Entity 'channelaccessprofile' With Id = ${id} Does Not Exist`, 404, 'NotFound', {
+        innerCode: '0x80040217',
+      });
+    },
     csdl: csdlOf('function', 'RetrieveChannelAccessProfilePrivileges', {
       params: [['ChannelAccessProfileId', 'Edm.Guid']],
       response: ['ChannelAccessProfile', 'mscrm.ChannelAccessProfileWithPrivileges'],
     }),
   });
   // https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/retrieveprincipalsyncattributemappings
+  // The organization's server-side synchronization attribute mappings (syncattributemapping rows), by id. The principal is
+  // not read: an absent one answers the same list (live operations-functions RetrievePrincipalSyncAttributeMappings.*).
+  const syncMappings = () =>
+    [...(api.store.state.tables.syncattributemapping ?? [])]
+      .sort((a, b) => String(a.syncattributemappingid).localeCompare(String(b.syncattributemappingid)))
+      .map((row) => {
+        const logical = typeof row.entitytypecode === 'string' ? row.entitytypecode : null;
+        const label = (name) => (logical && name ? (standardFields(logical)[name]?.label ?? '') : '');
+        return {
+          AttributeMappingId: row.syncattributemappingid,
+          MappingName: row.mappingname ?? null,
+          AttributeCrmName: row.attributecrmname ?? null,
+          AttributeExchangeName: row.attributeexchangename ?? null,
+          SyncDirection: row.syncdirection ?? 0,
+          DefaultSyncDirection: row.defaultsyncdirection ?? 0,
+          AllowedSyncDirection: row.allowedsyncdirection ?? 0,
+          IsComputed: row.iscomputed === true,
+          EntityTypeCode: logical ? objectTypeCode(logical) : (row.entitytypecode ?? 0),
+          ComputedProperties: String(row.computedproperties ?? '')
+            .split(',')
+            .map((name) => name.trim())
+            .filter(Boolean),
+          AttributeCrmDisplayName: label(row.attributecrmname),
+          AttributeExchangeDisplayName: row.attributeexchangedisplayname ?? '',
+        };
+      });
   for (const entity of ['systemuser', 'team']) {
-    registerInternalMessage(api, {
+    registerAddon(api, {
       name: 'RetrievePrincipalSyncAttributeMappings',
       kind: 'function',
       binding: 'entity',
       entity,
+      acceptsTargetReference: true,
+      handle: async () => ({ AttributeMappings: syncMappings() }),
       csdl: csdlOf('function', 'RetrievePrincipalSyncAttributeMappings', {
         bound: entity,
         response: ['AttributeMappings', 'Collection(mscrm.AttributeMapping)'],

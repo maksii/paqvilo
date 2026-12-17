@@ -160,7 +160,8 @@ describe('feature-control and default messages over HTTP', () => {
     assert.match(metadata, /Name="FeatureControlSettingData"/);
   });
 
-  it('a bool setting reads the seeded row; a missing or inactive one is false', async () => {
+  // @test-kind observation: the refusal of an unknown setting follows one native capture (operations-actions/1797468488595).
+  it('a bool setting reads the seeded row; a missing or inactive one is refused', async () => {
     const enabled = await act('Microsoft.Dynamics.CRM.RetrieveBoolFeatureControlSetting', {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Enabled',
@@ -171,14 +172,17 @@ describe('feature-control and default messages over HTTP', () => {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Nope',
     });
-    assert.equal(missing.body.IsEnabled, false);
+    assert.equal(missing.status, 400);
+    assert.equal(missing.body.error.code, '0x80040216');
+    assert.equal(missing.body.error.message, 'FeatureControlSetting namespacevalue or featurecontrolname is not valid');
     const inactive = await act('Microsoft.Dynamics.CRM.RetrieveBoolFeatureControlSetting', {
       NamespaceValue: 'contoso_off',
       FeatureControlName: 'Enabled',
     });
-    assert.equal(inactive.body.IsEnabled, false);
+    assert.equal(inactive.body.error.code, '0x80040216');
   });
 
+  // @test-kind observation: the setting shape (Type {}, Value { Type, typed Value }) follows RetrieveFeatureControlSettings.absent (operations-actions/1797468488595), the type all three messages share.
   it('a namespace returns all its active settings with their types and string values', async () => {
     const result = await act('Microsoft.Dynamics.CRM.RetrieveFeatureControlSettingsByNamespace', {
       NamespaceName: 'contoso_ns',
@@ -186,8 +190,13 @@ describe('feature-control and default messages over HTTP', () => {
     assert.equal(result.status, 200);
     const byName = Object.fromEntries(result.body.FeatureControlSettingCollection.map((s) => [s.Name, s]));
     assert.deepEqual(Object.keys(byName).sort(), ['Enabled', 'Label', 'Limit']);
-    assert.deepEqual(byName.Limit, { Type: 'Integer', Value: '5', Name: 'Limit', NamespaceValue: 'contoso_ns' });
-    assert.equal(byName.Enabled.Type, 'Boolean');
+    assert.deepEqual(byName.Limit, {
+      Name: 'Limit',
+      NamespaceValue: 'contoso_ns',
+      Type: {},
+      Value: { Type: 'System.Int32', Value: 5 },
+    });
+    assert.equal(byName.Enabled.Value.Type, 'System.Boolean');
     const strings = await act('Microsoft.Dynamics.CRM.GetFeatureControlStringSettingsForNamespaceWithUserContext', {
       NamespaceName: 'contoso_ns',
       FeatureControlSettingNames: [],
@@ -198,22 +207,23 @@ describe('feature-control and default messages over HTTP', () => {
     assert.equal(strings.body.FeatureControlStringSettingCollection.find((s) => s.Name === 'Enabled').Value, 'true');
   });
 
-  it('a single setting that is missing answers null', async () => {
+  // @test-kind observation: the refusal of an unknown setting follows one native capture, the found setting's shape RetrieveFeatureControlSettings.absent (operations-actions/1797468488595).
+  it('a single setting that is missing is refused', async () => {
     const result = await act('Microsoft.Dynamics.CRM.RetrieveFeatureControlSetting', {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Nope',
     });
-    assert.equal(result.status, 200);
-    assert.equal(result.body.FeatureControlSetting, null);
+    assert.equal(result.status, 400);
+    assert.equal(result.body.error.code, '0x80040216');
     const found = await act('Microsoft.Dynamics.CRM.RetrieveFeatureControlSetting', {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Label',
     });
     assert.deepEqual(found.body.FeatureControlSetting, {
-      Type: 'String',
-      Value: 'Invented',
       Name: 'Label',
       NamespaceValue: 'contoso_ns',
+      Type: {},
+      Value: { Type: 'System.String', Value: 'Invented' },
     });
   });
 
@@ -291,11 +301,25 @@ describe('feature-control and default messages over HTTP', () => {
     assert.equal(store.state.dataverse.featureConfig[3], '{"on":true}');
   });
 
-  it('a Power BI message with no pack handler answers FeatureNotEnabled', async () => {
+  // @test-kind observation: the report-not-found fault follows one native capture (operations-actions/1797468488595).
+  it('a Power BI message with no pack handler answers the plug-in fault for a missing report, else FeatureNotEnabled', async () => {
     const result = await act('Microsoft.Dynamics.CRM.GetPBIReportRefreshStatus', { ReportId: REPORT });
     assert.equal(result.status, 400);
-    assert.equal(result.body.error.code, '0x80061113');
-    assert.match(result.body.error.message, /isn’t enabled for your organization/);
+    assert.equal(result.body.error.code, '0x80040265');
+    const message = result.body.error.message;
+    assert.ok(
+      message.startsWith(`GetPBIReportRefreshStatusPlugin failed with Exception:Request validation failed for API`),
+    );
+    assert.match(message, new RegExp(`Entity 'report' With Id = ${REPORT} Does Not Exist\\. System\\.ServiceModel`));
+    assert.match(message, /\r\nTimeStamp: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.0000000Z\r\n/);
+    // .NET cuts the fault detail to 1024 characters.
+    const detail = message.slice(message.indexOf('(Fault Detail is equal to ') + 26, -2);
+    assert.equal(detail.length, 1024);
+    assert.ok(detail.endsWith('...'));
+    store.state.tables.report = [{ reportid: REPORT, name: 'Invented report' }];
+    const stored = await act('Microsoft.Dynamics.CRM.GetPBIReportRefreshStatus', { ReportId: REPORT });
+    delete store.state.tables.report;
+    assert.equal(stored.body.error.code, '0x80061113');
     assert.equal(
       (await act('Microsoft.Dynamics.CRM.ImportCardTypeSchema', { ImportCardTypeSchema: '{}' })).body.error.code,
       '0x80061113',
@@ -330,12 +354,15 @@ describe('feature-control and default messages over HTTP', () => {
     }
   });
 
+  // @test-kind observation: the not-integrated refusal follows one native capture (operations-functions/1797468188669).
   it('analytics and Finance and Operations probes answer their documented defaults', async () => {
     const analytics = await send('GET', 'Microsoft.Dynamics.CRM.RetrieveAnalyticsStoreDetails()');
     assert.equal(analytics.status, 200);
     assert.deepEqual(analytics.body.AnalyticsStoreDetails, { Endpoint: null });
     const fo = await send('GET', 'Microsoft.Dynamics.CRM.RetrieveFinanceAndOperationsIntegrationDetails()');
-    assert.equal(fo.body.IsUnifiedDatabase, false);
+    assert.equal(fo.status, 400);
+    assert.equal(fo.body.error.code, '0x80048d0b');
+    assert.equal(fo.body.error.message, 'Dataverse enviornment is not integrated with FinanceAndOperations');
   });
 });
 

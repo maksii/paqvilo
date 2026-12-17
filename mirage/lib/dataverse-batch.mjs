@@ -3,7 +3,8 @@
 // dispatch function, so the router stays the single place that answers requests.
 import { randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
-import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
+import { stringifyExactJson } from './exact-numeric.mjs';
+import { ODataJsonError, multipleRoots, nodeName, nodeValue, readODataJson } from './dataverse-json-reader.mjs';
 import { recordHttpError } from './trace-store.mjs';
 
 const MAX_REQUESTS = 1000;
@@ -16,13 +17,34 @@ const JSON_BATCH =
 const MAX_URL = 65536; // assumed to count the path and query only, not the absolute URL
 const URL_CODE = '0x80060888';
 const ROLLBACK = Symbol('rollback');
-// Matches "name@odata.bind": "$1" and "name@odata.id": "$1" values; group 3 is the Content-ID.
-const REFERENCE = /("[^"\n]*@odata\.(bind|id)"\s*:\s*)"\$([^"/\s]+)"/g;
+// Matches "name@odata.bind": "$1" and "name@odata.id": "$1" values; group 2 is the Content-ID.
+const REFERENCE = /("[^"\n]*@odata\.(?:bind|id)"\s*:\s*)"\$([^"/\s]+)"/g;
 
 export const reasonPhrase = (status) => STATUS_CODES[status] ?? 'Unknown';
 
 function invalid(message, innerCode = FRAME_CODE) {
   return Object.assign(new Error(message), { status: 400, code: 'InvalidBatch', details: { innerCode } });
+}
+
+const unreadableJson = (message) => invalid(message, URL_CODE);
+
+// A request the batch reader does not take is answered before the service (live open3 batch.type.*).
+const REFUSED_TYPE = {
+  type: `The batch request must have 'multipart/mixed' or 'application/json' as the media type.`,
+  boundary: 'The batch request must have a boundary specification in the "Content-Type" header.',
+  header: 'The batch request must have a "Content-Type" header.',
+};
+/** The message a $batch with this Content-Type is refused with, or null. */
+export function refusedBatchType(contentType) {
+  const [type, ...parameters] = String(contentType ?? '')
+    .split(';')
+    .map((part) => part.trim());
+  if (/^application\/json$/i.test(type)) return null;
+  const boundary = parameters.find((part) => /^boundary\s*=/i.test(part));
+  // A header value that does not parse counts as no header.
+  if (!type || (boundary && !boundary.split('=')[1].trim())) return REFUSED_TYPE.header;
+  if (!/^multipart\/mixed$/i.test(type)) return REFUSED_TYPE.type;
+  return boundary ? null : REFUSED_TYPE.boundary;
 }
 
 function boundaryOf(contentType) {
@@ -106,7 +128,7 @@ function httpRequest(text) {
   const match = /^([A-Za-z]+)[ \t]+(\S[^\r\n\t]*)[ \t]HTTP\/1\.\d$/.exec(start);
   if (!match)
     throw invalid(
-      "The request line '[REDACTED]' is invalid. The request line at the start of each operation must be of the format 'HttpMethod RequestUrl HttpVersion'.",
+      `The request line '${start}' is invalid. The request line at the start of each operation must be of the format 'HttpMethod RequestUrl HttpVersion'.`,
       URL_CODE,
     );
   const method = match[1].toUpperCase();
@@ -136,9 +158,8 @@ function validateReference(url, dependencies) {
   // Dataverse v9.2 includes an attached query in the first segment when checking dependencies, even for $1?$select=name.
   const id = url.slice(1).split('/', 1)[0];
   if (dependencies?.has(id)) return;
-  const display = url.includes('?') ? '[REDACTED]' : url;
   throw invalid(
-    `Request Id reference [${id.includes('?') ? '[REDACTED]' : id}] in Uri [${display}] is not found in effective depends-on-Ids [${dependencies ? [...dependencies].join(',') : 'null'}] of the request.`,
+    `Request Id reference [${id}] in Uri [${url}] is not found in effective depends-on-Ids [${dependencies ? [...dependencies].join(',') : 'null'}] of the request.`,
     URL_CODE,
   );
 }
@@ -211,15 +232,25 @@ function validateJsonItem(item, id, seen) {
 }
 
 function jsonRequests(rawBody) {
-  const text = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody ?? '');
+  const text = (Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody ?? '')).replace(/^\uFEFF/, '');
   let payload;
   try {
-    payload = parseExactJson(text);
+    const { root, trailing } = readODataJson(text);
+    if (root?.type !== 'object')
+      throw new ODataJsonError(
+        `An unexpected '${nodeName(root)}' node was found when reading from the JSON reader. A 'StartObject' node was expected.`,
+      );
+    payload = nodeValue(root);
+    if (trailing && payload.requests !== undefined) throw multipleRoots();
   } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    throw invalid(JSON_BATCH);
+    if (!(error instanceof ODataJsonError)) throw error;
+    throw unreadableJson(error.message);
   }
-  if (!Array.isArray(payload?.requests)) throw invalid(JSON_BATCH);
+  if (payload.requests === undefined)
+    throw unreadableJson(
+      "JsonLight batch format requires top level property name 'requests' or 'response' but it is missing.",
+    );
+  if (!Array.isArray(payload.requests)) throw invalid(JSON_BATCH);
   return payload.requests;
 }
 
@@ -263,9 +294,8 @@ function parseJsonBatch(rawBody) {
 export function parseBatch(contentType, rawBody) {
   const checked = (parsed) => {
     if (!parsed.json && parsed.parts.length > MAX_REQUESTS)
-      throw invalid(
+      throw unreadableJson(
         `The current batch message contains too many parts. A maximum number of '${MAX_REQUESTS}' query operations and change sets are allowed in a batch message.`,
-        URL_CODE,
       );
     const count = parsed.parts.reduce((n, part) => n + (part.kind === 'changeset' ? part.requests.length : 1), 0);
     if (count > MAX_REQUESTS) throw invalid(`The batch contains more than ${MAX_REQUESTS} requests.`);
@@ -276,7 +306,13 @@ export function parseBatch(contentType, rawBody) {
   const bytes = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody ?? ''));
   const text = bytes.toString('latin1');
   const boundary = boundaryOf(contentType);
-  return checked({ boundary, parts: sections(text, boundary).map((s) => parseSection(s)) });
+  try {
+    return checked({ boundary, parts: sections(text, boundary).map((s) => parseSection(s)) });
+  } catch (error) {
+    // A multipart batch the reader refuses as a whole answers with the batch's own streaming media type; a JSON batch does not.
+    if (error?.details?.innerCode === URL_CODE) error.details.contentType = JSON_TYPE;
+    throw error;
+  }
 }
 
 const headerOf = (headers, name) => Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1];
@@ -344,13 +380,13 @@ async function executeRequest(request, { dispatch, origin, base, requestId }, re
   let body = request.body;
   if (typeof body === 'string') {
     let missing;
-    body = body.replace(REFERENCE, (match, prefix, kind, contentId) => {
+    body = body.replace(REFERENCE, (match, prefix, contentId) => {
       const target = refs.get(contentId);
       if (!target) {
         missing ??= contentId;
         return match;
       }
-      return `${prefix}"${kind === 'bind' ? pathOf(target) : target}"`;
+      return `${prefix}"${target}"`;
     });
     if (missing !== undefined) return badReference(missing, requestId);
   }
@@ -468,17 +504,18 @@ function copyPartHeaders(response, set) {
       /^(?:x-ms-(?:file-size|file-name|chunk-size)|access-control-expose-headers)$/i.test(name);
     if (PART_ENVELOPE.test(name) && !fileHeader) continue;
     if (response.status >= 400 && /^cache-control$/i.test(name)) continue;
-    set(name, value);
+    // Inside a MIME body the exposed names are a list without blanks.
+    set(name, /^access-control-expose-headers$/i.test(name) ? String(value).replace(/,\s+/g, ',') : value);
   }
 }
 
-function addSuccessfulPartHeaders(headers, set) {
+function addSuccessfulPartHeaders(headers, set, kept) {
   // Native answers each successful part with nosniff. An entity read (one with an ETag) also carries the no-cache pair.
   if (headers.has('etag')) {
     if (!headers.has('cache-control')) set('Cache-Control', 'no-cache');
     if (!headers.has('pragma')) set('Pragma', 'no-cache');
   }
-  if (!headers.has('x-content-type-options')) set('X-Content-Type-Options', 'nosniff');
+  if (!kept && !headers.has('x-content-type-options')) set('X-Content-Type-Options', 'nosniff');
 }
 
 // Header order and casing are part of the bytes inside the MIME body.
@@ -512,18 +549,28 @@ function partHeaders(response, streaming, content) {
   copyPartHeaders(response, set);
   const binary = Buffer.isBuffer(content);
   const type = headers.get('content-type')?.[1];
-  if (binary && !type) set('Content-Type', response.contentType ?? 'application/octet-stream');
+  // An image answers with its own media type, but a part of a batch names every file as a byte stream.
+  if (binary && (!type || /^image\//i.test(type))) set('Content-Type', 'application/octet-stream');
   else if (content && (!type || type === PART_JSON_TYPE)) set('Content-Type', streaming ? JSON_TYPE : PART_JSON_TYPE);
-  if (!headers.has('odata-version') && !(binary && response.status === 200 && headers.has('x-ms-file-size')))
+  // A kept table definition answers without the service's own headers (dataverse-definition-reads.mjs).
+  if (
+    !response.kept &&
+    !headers.has('odata-version') &&
+    !(binary && response.status === 200 && headers.has('x-ms-file-size'))
+  )
     set('OData-Version', '4.0');
-  if (response.status < 400) addSuccessfulPartHeaders(headers, set);
+  if (response.status < 400) addSuccessfulPartHeaders(headers, set, response.kept);
   const entity = headers.get('odata-entityid')?.[1];
   if (response.status === 204 && entity && !headers.has('location')) set('Location', entity);
   return headers;
 }
 
+// A collection names the applied preferences last, as a plain comma list.
+const COLLECTION_HEADERS = [...BODY_HEADERS.filter((name) => name !== 'Preference-Applied'), 'Preference-Applied'];
+const isCollection = (response) => response.collection === true;
 function headerOrder(response) {
   if (response.chunkedUpload) return UPLOAD_HEADERS;
+  if (isCollection(response)) return COLLECTION_HEADERS;
   return response.status === 204 ? WRITE_HEADERS : BODY_HEADERS;
 }
 
@@ -531,6 +578,8 @@ function httpBlock(response, streaming = false) {
   const body = response.body ?? '';
   const content = Buffer.isBuffer(body) || typeof body === 'string' ? body : stringifyExactJson(body);
   const headers = partHeaders(response, streaming, content);
+  const applied = isCollection(response) && headers.get('preference-applied');
+  if (applied) applied[1] = applied[1].replaceAll(', ', ',');
   const lines = [`HTTP/1.1 ${response.status} ${reasonPhrase(response.status)}`];
   for (const name of headerOrder(response)) {
     const key = name.toLowerCase();

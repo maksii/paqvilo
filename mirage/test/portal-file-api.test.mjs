@@ -275,13 +275,12 @@ test('an overlapping, resized or mis-sized chunk is refused and the upload conti
   assert.equal(await (await owner.download(token)).text(), '0123456789');
 });
 
-// @test-kind observation: hosted session F2 fileapi runs a and b (azure-download-fetch, nav:azure-download) answer 501 {"ErrorCode":"FU0009","Message":"Azure webapi is not enabled for use"} with the page cache headers while the Azure file API is off; the other routes are assumed to share the check
-test('the API answers FU0009 on every route while Site/FileManagement/EnableWebAPI is not true', async (t) => {
+// @test-kind observation: hosted session F2 fileapi runs a and b (azure-download-fetch, nav:azure-download) answer 501 {"ErrorCode":"FU0009","Message":"Azure webapi is not enabled for use"} with the page cache headers while the Azure file API is off, and paqvilo-developer dec17-portal demo runs (azure-file-initialize-disabled block and delete, four runs) answered the same; the download route is assumed to share the check
+test('the API answers FU0009 on every route but InitializeUpload while Site/FileManagement/EnableWebAPI is not true', async (t) => {
   const { 'Site/FileManagement/EnableWebAPI': _enabled, ...rest } = SETTINGS; // NOSONAR: binding is excluded from the rest object
   const sim = await fileApiFixture(t, { settings: rest });
   const owner = browser(sim, OWNER);
   for (const response of [
-    await owner.initialize(),
     await owner.block(guid(40), 0, '012345'),
     await owner.download(PLAIN_NOTE),
     await owner.remove(PLAIN_NOTE),
@@ -293,6 +292,21 @@ test('the API answers FU0009 on every route while Site/FileManagement/EnableWebA
     assert.equal(response.headers.get('x-sim-error-code'), null);
   }
   assert.ok(note(sim, PLAIN_NOTE));
+  assert.equal(sim.store.tableRows('annotation').length, 1);
+});
+
+// @test-kind observation: paqvilo-developer dec17-portal azure-file-initialize-disabled:initialize, four demo runs on 2026-12-17: with the Azure file API off, POST /_api/file/InitializeUpload/... answered 500 with the platform's generic text/html error page and created no note
+test('InitializeUpload answers the platform error document while Site/FileManagement/EnableWebAPI is not true', async (t) => {
+  const { 'Site/FileManagement/EnableWebAPI': _enabled, ...rest } = SETTINGS; // NOSONAR: binding is excluded from the rest object
+  const sim = await fileApiFixture(t, { settings: rest });
+  const response = await browser(sim, OWNER).initialize();
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.equal(response.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+  assert.match(
+    await response.text(),
+    /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>|<title>We're sorry, but something went wrong \(500\)<\/title>/,
+  );
   assert.equal(sim.store.tableRows('annotation').length, 1);
 });
 

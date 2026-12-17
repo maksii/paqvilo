@@ -12,6 +12,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 // through, the Dataverse Web API.
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
+import { parseDataverseTop, topNumber } from './dataverse-top.mjs';
 import { DataError } from './data-error.mjs';
 import { EXPAND_PAGING_MESSAGE, serializeExpand } from './dataverse-expand.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
@@ -73,6 +74,20 @@ const ROUTE = new RegExp(
 );
 const WRITE_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 const UNSUPPORTED_OPTIONS = new Set(['$skip', '$search', '$compute', 'savedQuery', 'userQuery']);
+// The OData system query options in their canonical (lower) case.
+const SYSTEM_OPTIONS = new Set([
+  '$select',
+  '$filter',
+  '$orderby',
+  '$top',
+  '$expand',
+  '$count',
+  '$skiptoken',
+  '$apply',
+  '$skip',
+  '$search',
+  '$compute',
+]);
 const unsupportedRoute = (segment) =>
   new DataError(`The portal Web API does not serve GET ${segment}.`, 400, 'UnsupportedQuery', { segment });
 // The local /_api response contract omits
@@ -139,13 +154,26 @@ const unknownSet = (segment) =>
     segment,
     phase: 'query',
   });
-const methodNotAllowed = (method, target) =>
-  new DataError(`The HTTP method '${method}' is not allowed for ${target}.`, 405, 'MethodNotAllowed');
+const methodNotAllowed = (method, target, platform) =>
+  new DataError(
+    `The HTTP method '${method}' is not allowed for ${target}.`,
+    405,
+    'MethodNotAllowed',
+    platform ? { platform } : {},
+  );
+// The platform's own refusal of an unmapped method, sent in the CDS envelope on a site whose errors carry the OData
+// wrapper (observed webApiErrorDetails=odata-wrapper; dec17-portal method-put-entity, method-delete-collection, method-post-entity-key, two runs).
+const platformMethodRefusal = (t, method, kind) => {
+  if (kind === 'collection')
+    return { code: '', message: `The requested resource does not support http method '${method}'.` };
+  if (method === 'PUT') return { code: '0x80060888', message: `Operation not supported on ${t.mapping.logicalName}` };
+  return { code: '0x80060888', message: `Unmapped Request found, PathTemplate:~/entityset/key, HttpVerb:${method}` };
+};
 const badRequest = (message, code = 'InvalidRequest', innerCode = '0x80040203') =>
   new DataError(message, 400, code, { innerCode });
 
 /** Parse the path after /_api/ into a Web API resource description. */
-export function parseWebApiRoute(pathname) {
+export function parseWebApiRoute(pathname, { trailingSlash = false } = {}) {
   let path;
   try {
     path = decodeURIComponent(String(pathname).replace(/^\/_api\//, ''));
@@ -153,6 +181,13 @@ export function parseWebApiRoute(pathname) {
     throw badRequest('The request URI is not valid.', 'InvalidRoute', '0x0');
   }
   if (/^cloudflow(?:\/|$)/i.test(path)) return { kind: 'cloudflow', path };
+  // A JSON.NET portal routes a trailing slash to the same resource: /_api/accounts/ and /_api/accounts(<id>)/ answer as
+  // without it (dec17-portal route-trailing-slash, two runs). The bare /_api/ root keeps its own answer.
+  if (trailingSlash) {
+    let end = path.length;
+    while (end > 0 && path[end - 1] === '/') end--;
+    if (end > 0) path = path.slice(0, end);
+  }
   const match = ROUTE.exec(path);
   if (!match) throw notFound(path.split(/[/(]/)[0] || path);
   const [, set, rawKey, segment, navigationKey, tail] = match;
@@ -427,6 +462,8 @@ const UNEXPECTED_FAILURES = new Set([
   'WebApiInvalidReference',
   'WebApiChunkedUploadUnsupported',
   'WebApiFileRangeReversed',
+  'WebApiRoutePrefixCase',
+  'WebApiScopeRelationshipMissing',
 ]);
 const unexpectedFailure = (internal, details) =>
   UNEXPECTED_FAILURES.has(internal) ||
@@ -498,32 +535,20 @@ function associationErrorResponse(details, table, respond) {
   return null;
 }
 
-function permissionErrorResponse({ internal, details, respond, selfNnPermissionErrors, mutationPermissionText }) {
-  if (internal !== 'PermissionDenied') return null;
-  const plain = undefined;
-  const operation = String(details.operation ?? '').toLowerCase(),
-    table = details.table ?? '';
+// A self-referencing N:N association whose relationship answers the classic refusal.
+function isClassicSelfNn(details, operation, table, selfNnPermissionErrors) {
   const selfNn = details.portalSelfNnAssociation;
-  if (
+  return (
     ['append', 'appendto'].includes(operation) &&
     selfNn?.table === table &&
     details.related === table &&
     selfNnPermissionErrors?.[String(selfNn.schema).toLowerCase()] === 'native-classic'
-  ) {
-    const response = respond(
-      403,
-      '90040106',
-      `You don’t have permission to associate or disassociate table ${table} to ${table}`,
-      plain,
-    );
-    if (response.body.error.innererror)
-      response.body.error.innererror.type = 'EntityPermissionAppendToIsMissingDuringAssociationChange';
-    return response;
-  }
-  const association = associationErrorResponse(details, table, respond);
-  if (association) return association;
-  if (operation === 'create')
-    return respond(403, '90040103', `You don't have permission to create ${table} entity.`, plain);
+  );
+}
+
+// The refusal of an update or delete, in the table or the entity wording; null for another operation.
+function mutationErrorResponse(operation, table, respond, mutationPermissionText) {
+  const plain = undefined;
   if (operation === 'update' || operation === 'write')
     return respond(
       403,
@@ -542,6 +567,37 @@ function permissionErrorResponse({ internal, details, respond, selfNnPermissionE
         : `You don't have permission to delete ${table} entity.`,
       plain,
     );
+  return null;
+}
+
+function permissionErrorResponse({ internal, details, respond, selfNnPermissionErrors, mutationPermissionText }) {
+  if (internal !== 'PermissionDenied') return null;
+  const plain = undefined;
+  const operation = String(details.operation ?? '').toLowerCase(),
+    table = details.table ?? '';
+  if (isClassicSelfNn(details, operation, table, selfNnPermissionErrors)) {
+    const response = respond(
+      403,
+      '90040106',
+      `You don’t have permission to associate or disassociate table ${table} to ${table}`,
+      plain,
+    );
+    if (response.body.error.innererror)
+      response.body.error.innererror.type = 'EntityPermissionAppendToIsMissingDuringAssociationChange';
+    return response;
+  }
+  const association = associationErrorResponse(details, table, respond);
+  if (association) return association;
+  if (operation === 'create' && mutationPermissionText === 'table') {
+    // The table wording of the create refusal carries its own inner type (dec17-portal activity-create-regarding-bind, two runs).
+    const response = respond(403, '90040103', `You don’t have permission to create records for ${table} table.`, plain);
+    if (response.body.error.innererror) response.body.error.innererror.type = 'EntityPermissionCreateIsMissing';
+    return response;
+  }
+  if (operation === 'create')
+    return respond(403, '90040103', `You don't have permission to create ${table} entity.`, plain);
+  const mutation = mutationErrorResponse(operation, table, respond, mutationPermissionText);
+  if (mutation) return mutation;
   if (operation === 'append')
     return respond(
       403,
@@ -618,6 +674,13 @@ function standardErrorResponse(options) {
   const plain = undefined;
   if (internal === 'NoAttributesForTableCreate')
     return respond(400, '900400FF', 'No attributes for Create Table action.', plain);
+  if (internal === 'MethodNotAllowed' && details.platform && options.errorDetails === 'odata-wrapper') {
+    const response = options.respond(status, '9004010D', options.cdsErrorMessage, details.platform);
+    const { innererror, ...base } = response.body.error;
+    response.body.error = { ...base, cdscode: details.platform.code, ...(innererror ? { innererror } : {}) };
+    if (innererror) delete innererror.type;
+    return response;
+  }
   if (internal === 'MethodNotAllowed') return respond(405, 'InvalidOperation', error.message, plain);
   if (internal === 'NotImplemented') return respond(501, 'NotImplemented', error.message, plain);
   // Every envelope carries a code: the Dataverse code when the error has one, else the local classification.
@@ -670,7 +733,8 @@ function observedDataverseMessage(error, errorDetails, errorStacks, errorTemplat
   const observed = observedODataInnerMessage(error, errorDetails, { method: errorMethod, entitySet: errorEntitySet });
   if (
     observed === null &&
-    !(errorDetails === 'odata-wrapper' && errorMethod === 'GET' && error?.code === 'InvalidQuery')
+    !(errorDetails === 'odata-wrapper' && errorMethod === 'GET' && error?.code === 'InvalidQuery') &&
+    error?.code !== 'WebApiReferenceOutsideService'
   )
     return error?.message ?? '';
   return appendObservedWebApiErrorTemplate(error, observed ?? error?.message ?? '', {
@@ -680,6 +744,25 @@ function observedDataverseMessage(error, errorDetails, errorStacks, errorTemplat
   });
 }
 
+/** The error formatting options of a portal Web API request (the site settings and observations in deps). */
+export function webApiErrorOptions(req, url, deps) {
+  return {
+    innerError: settingTrue(deps.portal?.settings, 'Webapi/error/innererror'),
+    innerErrorScope: deps.portal?.observed?.webApiInnerError,
+    cdsErrorMessage: deps.portal?.observed?.webApiCdsErrorMessage,
+    cdsErrorCode: deps.portal?.observed?.webApiCdsErrorCode,
+    antiForgery: deps.portal?.observed?.webApiAntiForgery,
+    invalidDate: deps.portal?.observed?.webApiInvalidDate,
+    errorDetails: deps.portal?.observed?.webApiErrorDetails,
+    errorStacks: deps.portal?.observed?.webApiErrorStacks,
+    errorTemplates: deps.webApiErrorTemplates,
+    errorMethod: req.method,
+    errorEntitySet: diagnosticEntitySet(url.pathname),
+    mutationPermissionText: deps.portal?.observed?.webApiMutationPermissionText,
+    selfNnPermissionErrors: deps.portal?.observed?.webApiSelfNnPermissionErrors,
+  };
+}
+
 /**
  * Handle one /_api request locally. deps: { store, portal, identity, csrf,
  * origin, origins, metadata, json, jsonBody, change, onError }.
@@ -687,31 +770,20 @@ function observedDataverseMessage(error, errorDetails, errorStacks, errorTemplat
 export async function handleWebApi(req, res, url, deps) {
   const cache = readCache(req, url, deps);
   if (cache?.hit) {
-    const { status, body, headers } = cache.hit;
-    return deps.json(res, status, structuredClone(body), {
-      ...headers,
-      ...correlationHeaders(status, { method: req.method }),
-    });
+    const { status, body, headers, wireText } = cache.hit;
+    return deps.json(
+      res,
+      status,
+      structuredClone(body),
+      { ...headers, ...correlationHeaders(status, { method: req.method }) },
+      ...(wireText === undefined ? [] : [{ wireText }]),
+    );
   }
   try {
     await route(req, res, url, cache ? { ...deps, json: cache.capture(deps.json) } : deps);
   } catch (cause) {
     if (res.headersSent) throw cause;
-    const response = webApiErrorResponse(cause, {
-      innerError: settingTrue(deps.portal?.settings, 'Webapi/error/innererror'),
-      innerErrorScope: deps.portal?.observed?.webApiInnerError,
-      cdsErrorMessage: deps.portal?.observed?.webApiCdsErrorMessage,
-      cdsErrorCode: deps.portal?.observed?.webApiCdsErrorCode,
-      antiForgery: deps.portal?.observed?.webApiAntiForgery,
-      invalidDate: deps.portal?.observed?.webApiInvalidDate,
-      errorDetails: deps.portal?.observed?.webApiErrorDetails,
-      errorStacks: deps.portal?.observed?.webApiErrorStacks,
-      errorTemplates: deps.webApiErrorTemplates,
-      errorMethod: req.method,
-      errorEntitySet: diagnosticEntitySet(url.pathname),
-      mutationPermissionText: deps.portal?.observed?.webApiMutationPermissionText,
-      selfNnPermissionErrors: deps.portal?.observed?.webApiSelfNnPermissionErrors,
-    });
+    const response = webApiErrorResponse(cause, webApiErrorOptions(req, url, deps));
     deps.onError?.(cause, response);
     // An observed file download refusal is sent with its length, as hosted session F1 captured it (API-04g).
     const wireText = cause?.details?.exactLength ? stringifyExactJson(response.body) : undefined;
@@ -739,6 +811,16 @@ export async function handleWebApi(req, res, url, deps) {
 // unless observed.
 const readCaches = new WeakMap();
 const READ_CACHE_LIMIT = 500;
+function cachedPreference(header) {
+  if (header == null) return null;
+  // A quoted annotation list may hold commas: drop the whole directive, then the empty items it leaves.
+  const kept = String(header)
+    .replaceAll(/odata\.include-annotations\s*=\s*(?:"[^"]*"|[^,]*)/gi, '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return kept.length ? kept.join(',') : null;
+}
 function readCache(req, url, deps) {
   const seconds = deps.portal?.observed?.webApiReadCache?.seconds;
   const store = deps.store;
@@ -754,7 +836,10 @@ function readCache(req, url, deps) {
     roleIds: sorted(identity.roleIds),
     path: url.pathname,
     query: url.search,
-    prefer: req.headers.prefer ?? null,
+    // The hosted cache ignores odata.include-annotations: a repeated URL answered with the annotations of its first read
+    // whatever the Prefer header asked (dec17-portal prefer-include-annotations-distinct, runs a and b: each URL's first
+    // read honoured its own preference, the later none-again read on the formatted URL returned formatted values only).
+    prefer: cachedPreference(req.headers.prefer),
     accept: req.headers.accept ?? null,
     component: req.headers['pcf-entity-logical-name'] ?? null,
     revision: String(store.dataRevision()),
@@ -772,14 +857,23 @@ function readCache(req, url, deps) {
     capture:
       (json) =>
       (out, status, body, headers = {}, options) => {
-        if (status === 200 && body && typeof body === 'object' && !options) {
+        // An answer written as its own text (an indented JSON.NET portal) is kept with that text; other options are not.
+        const wireText =
+          options && Object.keys(options).every((name) => name === 'wireText') ? options.wireText : undefined;
+        if (status === 200 && body && typeof body === 'object' && (!options || typeof wireText === 'string')) {
           const kept = Object.fromEntries(
             Object.entries(headers).filter(
               ([name]) => !['x-ms-request-id', 'server-timing'].includes(name.toLowerCase()),
             ),
           );
           if (entries.size >= READ_CACHE_LIMIT) entries.delete(entries.keys().next().value);
-          entries.set(key, { status, body: structuredClone(body), headers: kept, expires: now + seconds * 1000 });
+          entries.set(key, {
+            status,
+            body: structuredClone(body),
+            headers: kept,
+            wireText,
+            expires: now + seconds * 1000,
+          });
         }
         return json(out, status, body, headers, options);
       },
@@ -802,8 +896,30 @@ function diagnosticEntitySet(pathname) {
   url,
   deps,
 ) {
+  const jsonNet = deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented';
+  if (jsonNet && !url.pathname.startsWith('/_api/')) {
+    // server.mjs routes these two shapes here on a JSON.NET portal only (dec17-portal, two runs each): the bare /_api
+    // answers as an unknown entity set (400 9004010A), another casing of the prefix 500 9004010A without innererror.
+    if (url.pathname === '/_api') throw unknownSet('_api');
+    throw new DataError('The /_api prefix is case-sensitive.', 500, 'WebApiRoutePrefixCase', { hideInner: true });
+  }
+  // HEAD on a JSON.NET portal answers 406 with no body (dec17-portal method-head-entity, two runs).
+  // A rich text image read reaches this handler from another path (server.mjs) and keeps its HEAD.
+  if (jsonNet && req.method === 'HEAD' && String(req.url).startsWith('/_api/')) {
+    res.writeHead(406, { ...apiHeaders(deps.portal), 'content-length': '0' });
+    return res.end();
+  }
   const method = req.method === 'HEAD' ? 'GET' : req.method;
   const seen = new Set();
+  // A system query option spelled in another case is refused by name: 400 9004010B "The $SELECT query parameter is not
+  // supported" (dec17-portal query-option-casing, two runs; the first such option in the URL is named).
+  const miscased =
+    jsonNet &&
+    [...url.searchParams.keys()].find((key) => SYSTEM_OPTIONS.has(key.toLowerCase()) && !SYSTEM_OPTIONS.has(key));
+  if (miscased)
+    throw new DataError(`The ${miscased} query parameter is not supported`, 400, 'WebApiQueryOptionNotSupported', {
+      option: miscased,
+    });
   for (const key of url.searchParams.keys()) {
     if (seen.has(key))
       throw queryPhase(
@@ -831,7 +947,8 @@ function diagnosticEntitySet(pathname) {
     });
     return deps.json(res, answer.status, answer.body, apiHeaders(deps.portal));
   }
-  const target = parseWebApiRoute(url.pathname);
+  if (jsonNet) assertHostedRouteShape(deps, url.pathname);
+  const target = parseWebApiRoute(url.pathname, { trailingSlash: jsonNet });
   assertWebRoleNavigation(deps, target);
   if (target.kind === 'cloudflow')
     throw new DataError(
@@ -1334,7 +1451,7 @@ function dispatch(t) {
 function dispatchCollection(t, url, method) {
   if (method === 'GET') return url.searchParams.has('fetchXml') ? getFetch(t) : getCollection(t);
   if (method === 'POST') return createEntity(t);
-  throw methodNotAllowed(method, 'an entity set');
+  throw methodNotAllowed(method, 'an entity set', platformMethodRefusal(t, method, 'collection'));
 }
 
 function dispatchCount(t, method) {
@@ -1346,7 +1463,7 @@ function dispatchEntity(t, method) {
   if (method === 'GET') return getEntity(t);
   if (method === 'PATCH') return patchEntity(t);
   if (method === 'DELETE') return deleteEntity(t);
-  throw methodNotAllowed(method, 'an entity');
+  throw methodNotAllowed(method, 'an entity', platformMethodRefusal(t, method, 'entity'));
 }
 
 function refuseKeyedNavigation(t) {
@@ -1359,11 +1476,13 @@ function refuseKeyedNavigation(t) {
 
 function dispatchMember(t, method, target) {
   if (method === 'GET') assertMemberRead(t);
+  // A file or image column also has a FileAttachment relationship of the same name; a write addresses the column
+  // (dec17-portal file-column-delete, PUT and DELETE on pqpcf_file answered 204 in after.a and after.b).
+  if (fileKind(t) && ['PUT', 'PATCH', 'DELETE'].includes(method)) return fileColumnRequest(t);
   if (t.mapping.relationships?.[target.segment]) {
     if (method === 'GET') return getNavigation(t);
     throw methodNotAllowed(method, 'a navigation property; use $ref or @odata.bind');
   }
-  if (fileKind(t) && ['PUT', 'PATCH', 'DELETE'].includes(method)) return fileColumnRequest(t);
   if (method === 'GET') return getProperty(t, false);
   if (method === 'PUT') return putProperty(t);
   if (method === 'DELETE') return deleteProperty(t);
@@ -1426,6 +1545,31 @@ function resolveLogicalSegment(store, set) {
       table: set,
     });
   throw unknownSet(set);
+}
+
+// Route shapes of a JSON.NET portal (dec17-portal, two runs each): an unbound function call such as WhoAmI() answers 404
+// 9004010C naming the function, a bound operation (<set>(<key>)/Microsoft.Dynamics.CRM.<name>) 400 9004010A, and on the
+// enhanced data model an adx_ configuration table the organization does not have is an unknown entity set (400 9004010A).
+function assertHostedRouteShape(deps, pathname) {
+  let path;
+  try {
+    path = decodeURIComponent(pathname.slice('/_api/'.length));
+  } catch {
+    return;
+  }
+  const call = /^([A-Za-z_][\w.]*)\(\s*\)$/.exec(path);
+  if (call && !knownSet(deps.store, call[1])) throw notFound(call[1]);
+  if (/^[^/(]+\([^)]*\)\/Microsoft\.Dynamics\.CRM\.[^/]+$/.test(path)) throw unknownSet(path.split('(')[0]);
+  const set = /^[^/(]+/.exec(path)?.[0];
+  if (deps.portal?.format === 'enhanced' && set && configurationTable(deps.store, set) && !knownSet(deps.store, set))
+    throw unknownSet(set);
+}
+function knownSet(store, set) {
+  try {
+    return resolveSet(store, set)?.entitySet === set;
+  } catch {
+    return false;
+  }
 }
 
 /** The 48 portal configuration tables answer 404 9004010E whether mapped or not. */
@@ -1517,7 +1661,7 @@ function requestContext(req, res, url, deps, target, method) {
     res,
     url: read,
     contextSelect: authoredSelect(url, read, method),
-    deps: { ...deps, json: responseWriter(req, target, deps) },
+    deps: { ...deps, json: responseWriter(req, target, deps, mapping) },
     store,
     target,
     method,
@@ -1536,15 +1680,26 @@ const usesPortalIdentifiers = (deps) =>
 
 // Apply wire encoding only at the final response sink. Buffered reads retain their
 // structured payload through commit, attachment hydration and response tracing.
-function responseWriter(req, target, deps) {
+function responseWriter(req, target, deps, mapping) {
+  // The JSON.NET gateway writes a whole money amount as a double, 1000.0 (dec17-portal prefer-include-annotations-*, demo
+  // runs a and b: creditlimit 1000 answered 1000.0 in all nine reads). Only the read table's own money columns are known.
+  const money = new Map();
+  const isMoney = (key) => {
+    if (!money.has(key))
+      money.set(key, fieldKind(deps.store.fieldDefinition?.(mapping?.logicalName, key, deps.metadata)) === 'money');
+    return money.get(key);
+  };
+  const jsonNetValue = (key, value) => {
+    const exact = isExactNumeric(value);
+    if (!exact && !(typeof value === 'number' && Number.isFinite(value))) return value;
+    const text = exact ? stringifyExactJson(value) : JSON.stringify(value);
+    if (/^-?\d+$/.test(text) && mapping && isMoney(key)) return JSON.rawJSON(text + '.0');
+    return exact ? JSON.rawJSON(text) : value;
+  };
   return (out, status, payload, headers = {}) => {
     if (target.segment == null) {
       if (status === 200 && req.method === 'GET' && deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented') {
-        const text = JSON.stringify(
-          payload,
-          (_key, value) => (isExactNumeric(value) ? JSON.rawJSON(stringifyExactJson(value)) : value),
-          2,
-        ).replaceAll('\n', '\r\n');
+        const text = JSON.stringify(payload, jsonNetValue, 2).replaceAll('\n', '\r\n');
         return deps.json(out, status, payload, headers, { wireText: text });
       }
       if (status === 204 && ['POST', 'PATCH'].includes(req.method) && usesPortalIdentifiers(deps)) {
@@ -1883,9 +2038,20 @@ function assertReadExpansion(t, mapping, expand, single) {
   visit(mapping, specs, 0);
 }
 
+function assertPlatformTop(top) {
+  try {
+    parseDataverseTop(top);
+  } catch (error) {
+    throw new DataError(error.message, 400, 'InvalidQuery', { phase: 'backend', innerCode: error.details.innerCode });
+  }
+}
+
 function assertCollectionQuery(t, mapping, policy, params) {
   policy.assertQuery(params);
   const apply = params.has('$apply');
+  const top = params.get('$top');
+  // A $top that is no whole number is refused before the permissions, one the platform refuses after them (live 2026-12-17).
+  if (top != null && topNumber(top) === null) throw new DataError('Invalid $top query option.', 400, 'InvalidQuery');
   // Table permission is checked before the select-less column rule.
   assertTableReadable(t, mapping);
   if (!apply) assertReadExpansion(t, mapping, params.get('$expand'), false);
@@ -1893,16 +2059,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   // An $apply query has no $select: the portal refuses it as a select-less read (hosted session F1, API-02c, two runs:
   // groupby, aggregate and filter/aggregate named the first listed lookup's _x_value).
   if (apply && !t.summary && !policy.fields.includes('*')) policy.assertSelectLess();
-  const top = params.get('$top');
-  if (top != null) {
-    if (!/^\d+$/.test(top.trim()) || !Number.isSafeInteger(Number(top)))
-      throw new DataError('Invalid $top query option.', 400, 'InvalidQuery');
-    if (Number(top) === 0)
-      throw new DataError('Invalid value for $top query option.', 400, 'InvalidQuery', {
-        phase: 'backend',
-        innerCode: '0x80060888',
-      });
-  }
+  assertPlatformTop(top);
   assertQueryBackend(t, mapping, params);
 }
 
@@ -1913,8 +2070,38 @@ function assertTableReadable(t, mapping) {
     !deps.identity?.admin &&
     store.state.settings?.permissionMode !== 'permissive' &&
     !store.rules(mapping.logicalName, 'read', deps.identity).length
-  )
+  ) {
+    if (unresolvedScopeGrant(store, mapping.logicalName, deps.identity))
+      throw new DataError(
+        'A Contact or Account scope table permission without a relationship cannot build its filter.',
+        500,
+        'WebApiScopeRelationshipMissing',
+        { hideInner: true },
+      );
     throw readDenied(store, mapping.logicalName);
+  }
+}
+
+// The portal fails a read that a Contact or Account scope permission without a relationship name would grant: 500
+// 9004010A without innererror, collection and keyed reads alike (dec17-portal scope-self-and-account, account.a and
+// account.b). Mirage keeps such a rule disabled (permissions.mjs PERMISSION_RELATIONSHIP_UNRESOLVED); it grants nothing.
+function unresolvedScopeGrant(store, table, identity = {}) {
+  const names = new Set([
+    ...(identity.roles ?? []),
+    ...(identity.id || identity.contactId ? ['Authenticated Users'] : []),
+  ]);
+  const ids = new Set((identity.roleIds ?? []).map((id) => String(id).toLowerCase()));
+  return (store.state.permissions ?? []).some(
+    (rule) =>
+      rule.enabled === false &&
+      rule.disabledCode === 'PERMISSION_RELATIONSHIP_UNRESOLVED' &&
+      !rule.relationshipName &&
+      ['contact', 'account'].includes(rule.scope) &&
+      rule.entity === table &&
+      (rule.operations ?? ['read']).includes('read') &&
+      ((rule.roles ?? []).some((role) => names.has(role)) ||
+        (rule.roleIds ?? []).some((id) => ids.has(String(id).toLowerCase()))),
+  );
 }
 
 /**
@@ -2260,6 +2447,9 @@ function entityProjection(t) {
   // API-02c, two runs: no backend query). It then returns the listed columns (fillDeclaredColumns).
   if (!params.has('$select') && !policy.fields.includes('*')) policy.assertSelectLess();
   const { id } = locate(t, mapping, target.key);
+  // A keyed read granted only by a scope permission without a relationship fails as a collection does (dec17-portal
+  // scope-self-and-account account.a and account.b: GET <set>(<id>) answered 500 9004010A).
+  if (unresolvedScopeGrant(t.store, mapping.logicalName, t.deps.identity)) assertTableReadable(t, mapping);
   readRecord(t, mapping, id, target.key);
   assertReadExpansion(t, mapping, params.get('$expand'), true);
   const portalPrimaryKeyProjection =
@@ -2274,7 +2464,9 @@ function entityProjection(t) {
 
 function getEntity(t) {
   const body = entityProjection(t);
-  const match = t.req.headers['if-none-match'];
+  // A gateway that drops record preconditions drops If-None-Match on reads too: 200 with the body for the current ETag
+  // (dec17-portal read-if-none-match-current-etag-304, two runs).
+  const match = ignoresWriteHeaders(t) ? undefined : t.req.headers['if-none-match'];
   if (
     match &&
     body['@odata.etag'] &&
@@ -2478,8 +2670,26 @@ function checkReferenceOrigin(t, value, name) {
   if (!reference) throw failure(`Invalid entity reference in ${name}.`);
   if (observed && !GUID_PATTERN.test(reference.id) && !parseKeySegment(reference.id))
     throw failure(`Invalid entity reference in ${name}.`);
-  if (reference.origin && !t.deps.origins.includes(reference.origin))
+  if (reference.origin && !t.deps.origins.includes(reference.origin)) {
+    // Dataverse reads the payload and refuses an absolute URL outside its service root: 400 with the CDS envelope, inner
+    // 0x80048d19 naming both URLs (dec17-portal bind-absolute-portal-url, two runs). Mirage serves the organization at its
+    // own origin. The CLR stack after the message is an evidenced template only (kind reference-origin).
+    if (observed && t.deps.portal?.observed?.webApiErrorDetails === 'odata-wrapper')
+      throw attachODataReaderDetails(
+        new DataError(
+          "Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.Crm.CrmException: AbsoluteUri - " +
+            String(value) +
+            ' should contain ServiceRouteUri - ' +
+            t.deps.origin +
+            '/api/data/v9.1',
+          400,
+          'WebApiReferenceOutsideService',
+          { innerCode: '0x80048d19', phase: 'payload' },
+        ),
+        { kind: 'reference-origin' },
+      );
     throw failure(`Entity references in ${name} must use this portal origin.`);
+  }
   if (observed) {
     const target = t.store.resolveMapping(reference.set);
     if (!t.store.findByKey(target, reference.id))
@@ -2688,6 +2898,9 @@ async function patchEntity(t) {
   const exists = located.id != null && Boolean(store.findByKey(mapping, String(located.id)));
   const options = writeOptions(t);
   if (!exists && options.ifMatch != null) throw recordNotFound(mapping, target.key);
+  // A gateway that drops the write preconditions does not upsert either: PATCH on an absent key answers the plain
+  // 404 of a missing row, with or without If-Match: * (three sites, two runs each, dec17-portal write-headers-site).
+  if (!exists && ignoresWriteHeaders(t)) throw readNotFound(t, mapping, target.key);
   let write;
   if (exists) {
     const prepared = policy.prepareWrite(body, 'update');
@@ -2897,8 +3110,14 @@ async function fileColumnRequest(t) {
   if (download) policy.assert(target.segment);
   else policy.assertWrite({ [target.segment]: null }, 'update');
   const { id } = locate(t, mapping, target.key);
-  const row = fileColumnRow(t, download, id);
-  if (!row) throw recordNotFound(mapping, target.key);
+  const read = fileColumnRow(t, download, id);
+  if (!read) throw recordNotFound(mapping, target.key);
+  // A column with a FileAttachment relationship of its own name reads as that reference; the stored id is its id.
+  const reference = read[target.segment];
+  const row =
+    reference && typeof reference === 'object' && GUID_PATTERN.test(String(reference.id ?? ''))
+      ? { ...read, [target.segment]: reference.id }
+      : read;
   // A field-security projection may hide an existing file. Never re-read its
   // raw storage ID through the byte seam after the portal reader masked it.
   if (download && !GUID_PATTERN.test(String(row[target.segment] ?? ''))) return emptyFileColumn(t);
@@ -2936,6 +3155,7 @@ async function fileColumnRequest(t) {
       contentType: header('content-type'),
       defaultName: true,
       portalImage: true,
+      caller: { portal: true, identity: deps.identity },
     }),
   );
   recordFileTransfer(t, download, answer, fileName);
@@ -2957,6 +3177,9 @@ function sendFileColumnResponse(t, answer, etag, { thumbnail = false } = {}) {
   if (observed) {
     delete headers.etag;
     delete headers['accept-ranges'];
+    // The hosted download passes the Dataverse cache header through (dec17-portal file-column-delete:value after.a and
+    // after.b, behind the indented JSON.NET gateway): no-cache only.
+    if (t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented') headers['cache-control'] = 'no-cache';
   }
   const expose = [];
   if (partial) expose.push('x-ms-chunk-size', 'content-range');
@@ -3043,7 +3266,9 @@ function membershipLinked(store, id, rel, targetId) {
 // membership checks its association rights first too (assertMembershipRemoval).
 function fieldCheckDeferred({ store, target, method }, rel) {
   if (!rel) return false;
-  if (method === 'DELETE') return membershipIntersect(store, rel);
+  // A DELETE $ref of an N:N link that does not exist answers 204 before the navigation's field check (dec17-portal
+  // ref-nn-associate-disassociate before phase, three runs, navigation not listed); an existing link is still checked.
+  if (method === 'DELETE') return membershipIntersect(store, rel) || Boolean(rel.intersect?.entity);
   return rel.many !== false && target.targetKey == null && method === 'POST';
 }
 
@@ -3139,7 +3364,7 @@ async function reference(t) {
 // A DELETE $ref of a derived web role membership: the association rights, then (when the link exists) the navigation field
 // check reference() deferred. False when there is nothing to remove.
 function assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId }) {
-  if (!membershipIntersect(t.store, rel)) return true;
+  if (!membershipIntersect(t.store, rel) && !rel.intersect?.entity) return true;
   t.store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
     portalRequest: true,
     associationOnly: true,

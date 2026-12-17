@@ -175,7 +175,13 @@ function targetsOf(api, entities, filters) {
   });
 }
 
-const PAGE_PREFER = (prefer) => ({ ...prefer, annotations: null, maxPageSize: null, maxPageSizeInvalid: false });
+const PAGE_PREFER = (prefer) => ({
+  ...prefer,
+  annotations: null,
+  maxPageSize: null,
+  maxPageSizeInvalid: false,
+  maxPageSizeNegative: false,
+});
 
 // One read through the records layer, as a Web API list read. A 403 or 404 means the caller reads none of that table.
 async function callRecords(api, c, pathname, search) {
@@ -654,10 +660,13 @@ const CSDL = {
 };
 
 // GetSearchInformation(Fetchxml): the unbound function's complex response (not wrapped in a JSON string, unlike the search
-// actions). Relevance search applies when search is on and every entity the FetchXML names is an indexed table.
-// It is not documented: the "true"/"false" string format, the leading-wildcard source (always "false" here) and the refusal
-// of a FetchXML with no entity are guesses.
+// actions). Each answer is a JSON string {"Reason","Result"}; with search off the FetchXML is not read, and the leading
+// wildcard answer is true (observed natively). Relevance search applies when search is on and every entity the FetchXML
+// names is an indexed table; the refusal of an unreadable FetchXML with search on is a guess.
+const searchAnswer = (result) => JSON.stringify({ Reason: '', Result: result });
 function searchInformationOf(api, fetchXml) {
+  if (!enabled(api))
+    return { CanAllowLeadingWildCardSearch: searchAnswer(true), CanSupportedByRelevanceSearch: searchAnswer(false) };
   let fetch;
   try {
     fetch = parseXmlDocument(String(fetchXml ?? ''), { root: 'fetch' });
@@ -676,8 +685,8 @@ function searchInformationOf(api, fetchXml) {
   if (!names.length) throw searchInformationInvalid();
   const indexed = new Set(indexedTables(api).map((table) => table.logical));
   return {
-    CanAllowLeadingWildCardSearch: 'false',
-    CanSupportedByRelevanceSearch: String(enabled(api) && names.every((name) => indexed.has(name))),
+    CanAllowLeadingWildCardSearch: searchAnswer(true),
+    CanSupportedByRelevanceSearch: searchAnswer(names.every((name) => indexed.has(name))),
   };
 }
 const searchInformationInvalid = () =>

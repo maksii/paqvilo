@@ -8,7 +8,7 @@ const invalid = (message, innerCode = '0x80040203') => new DataError(message, 40
 
 // [SDK name, FetchXML operator, wildcard wrap]. Array position is the enum value.
 // A null operator means no documented FetchXML equivalent; using it is an error.
-const CONDITION_TABLE = [
+export const CONDITION_TABLE = [
   ['Equal', 'eq'],
   ['NotEqual', 'ne'],
   ['GreaterThan', 'gt'],
@@ -103,7 +103,7 @@ const CONDITION_TABLE = [
 const CONDITIONS = new Map(CONDITION_TABLE.map(([name, op, wrap], value) => [name, { value, op, wrap }]));
 
 // [SDK name, FetchXML link-type]. Array position is the enum value.
-const JOIN_TABLE = [
+export const JOIN_TABLE = [
   ['Inner', 'inner'],
   ['LeftOuter', 'outer'],
   ['Natural', null], // Natural also changes duplicate projected columns; Inner is not equivalent.
@@ -232,19 +232,18 @@ function rootColumnsXml(columnSet, entityName, primaryIdOf) {
  */
 export function toFetchXml(model, { primaryIdOf = () => null } = {}) {
   const page = model.pageInfo ?? {};
-  // "Paging set" means a value is present, matching plugin-sdk-query.mjs; an all-default PageInfo is not paging.
+  // "Paging set" means a value is present, matching plugin-sdk-query.mjs; an all-default PageInfo is not paging. Page 1
+  // with no count is the default the platform writes for an unpaged query (live q17 s.function.FetchXmlToQueryExpression).
   // The SDK refuses a query with both PageInfo and TopCount; the message text is a guess.
-  if (
-    model.topCount != null &&
-    (page.count > 0 || page.pageNumber > 0 || page.pagingCookie || page.returnTotalRecordCount === true)
-  ) {
+  const paged = page.count > 0 || page.pageNumber > 1;
+  if (model.topCount != null && (paged || page.pagingCookie || page.returnTotalRecordCount === true)) {
     throw invalid('TopCount cannot be combined with PageInfo paging in one QueryExpression.');
   }
   const head =
     flag('distinct', model.distinct) +
     flag('no-lock', model.noLock) +
     attr('top', model.topCount > 0 ? model.topCount : null) +
-    attr('page', page.pageNumber > 0 ? page.pageNumber : null) +
+    attr('page', paged && page.pageNumber > 0 ? page.pageNumber : null) +
     attr('count', page.count > 0 ? page.count : null) +
     attr('paging-cookie', page.pagingCookie) +
     flag('returntotalrecordcount', page.returnTotalRecordCount) +

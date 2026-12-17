@@ -271,7 +271,7 @@ function dateAttributeMetadata(metadata, field, facts, formula, ime, format) {
       CanChangeDateTimeBehavior: managed(
         facts.canChangeDateTimeBehavior ?? true,
         facts.canChangeDateTimeBehavior ?? true,
-        'canmodifydatetimebehavior',
+        'canmodifybehavior',
       ),
     },
     formula,

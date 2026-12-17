@@ -26,6 +26,8 @@ import {
 import { AUDIT_ACTION, writeAudit } from './dataverse-audit.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { RECORD_FILTER_DEPTH } from './record-filter.mjs';
+import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
+import { sqlGuidSortKey } from './dataverse-values.mjs';
 
 // PrivilegeDepth enum values: Basic 0, Local 1, Deep 2, Global 3. Accepts the name or the number.
 const DEPTH_ENUM = ['Basic', 'Local', 'Deep', 'Global'];
@@ -95,17 +97,56 @@ function removeWhere(rows, predicate) {
 }
 
 // RolePrivilege entries for a set of lowercase role ids.
+// A privilege Mirage made for its own tables beside the organization's supplied ones (`localonly`) is no privilege the
+// organization lists (live operations-functions RetrieveAadUserPrivileges.success).
 function entriesOf(store, roleIds) {
   const roles = new Map(tableOf(store, 'role').map((r) => [key(r.roleid), r]));
   const privileges = new Map(tableOf(store, 'privilege').map((p) => [key(p.privilegeid), p]));
   return tableOf(store, 'roleprivileges')
-    .filter((g) => roleIds.has(key(refId(g.roleid))))
+    .filter((g) => roleIds.has(key(refId(g.roleid))) && !privileges.get(key(refId(g.privilegeid)))?.localonly)
     .map((g) => ({
       Depth: depthName(g.privilegedepthmask),
       PrivilegeId: refId(g.privilegeid),
       BusinessUnitId: refId(roles.get(key(refId(g.roleid)))?.businessunitid) ?? null,
       PrivilegeName: privileges.get(key(refId(g.privilegeid)))?.name ?? '',
+      ...recordFilterOf(store, refId(g.recordfilterid)),
     }));
+}
+
+// Entries in SQL Server uniqueidentifier order of their PrivilegeId.
+const inKeyOrder = (entries) =>
+  entries
+    .map((entry) => ({ entry, order: sqlGuidSortKey(entry.PrivilegeId) ?? '' }))
+    .sort((a, b) => (a.order < b.order ? -1 : Number(a.order > b.order)))
+    .map(({ entry }) => entry);
+// A RolePrivilege without a record filter carries the empty id and name (recorded native RetrieveAadUserPrivileges).
+const NO_RECORD_FILTER = { RecordFilterId: '00000000-0000-0000-0000-000000000000', RecordFilterUniqueName: '' };
+// The wire RolePrivilege of a security-model entry, whose RecordFilterId is null without a filter.
+// The platform lists a user's privileges by PrivilegeId (live gaps ops.retrieve-user-privileges).
+export const byPrivilegeId = (a, b) => {
+  const [x, y] = [String(a.PrivilegeId).toLowerCase(), String(b.PrivilegeId).toLowerCase()];
+  return x < y ? -1 : Number(x > y);
+};
+export const asRolePrivilege = (p) => ({
+  ...p,
+  RecordFilterId: p.RecordFilterId ?? NO_RECORD_FILTER.RecordFilterId,
+  RecordFilterUniqueName: p.RecordFilterUniqueName ?? NO_RECORD_FILTER.RecordFilterUniqueName,
+});
+function recordFilterOf(store, id) {
+  if (!id) return NO_RECORD_FILTER;
+  const filter = tableOf(store, 'recordfilter').find((row) => sameId(row.recordfilterid, id));
+  return { RecordFilterId: id, RecordFilterUniqueName: filter?.uniquename ?? '' };
+}
+
+// Privileges named by id or name must exist (recorded native RetrieveUserPrivilegeByPrivilege*.absent and
+// RetrieveAadUserSetOfPrivilegesBy*.absent check them before the user; the bound RetrieveUserSetOfPrivilegesBy* read the user first).
+function assertPrivilegesExist(store, values, by) {
+  const rows = tableOf(store, 'privilege');
+  for (const value of values) {
+    const found =
+      by === 'id' ? rows.some((p) => sameId(p.privilegeid, value)) : rows.some((p) => p.name === String(value));
+    if (!found) throw invalid(`The privilege(${value}) does not exist.`);
+  }
 }
 
 // Role ids (lowercase) a user holds directly or through its team memberships.
@@ -127,17 +168,54 @@ function systemuserOf(store, id) {
 }
 
 // The Entra ID object id is the lookup key for the AAD functions; the user must already exist in Dataverse.
-function systemuserByAad(store, directoryObjectId) {
+function systemuserByAad(store, directoryObjectId, { optional = false } = {}) {
   const found = tableOf(store, 'systemuser').find((u) => sameId(u.azureactivedirectoryobjectid, directoryObjectId));
-  if (!found) throw notFound('systemuser', directoryObjectId);
-  return found;
+  if (!found && !optional) throw notFound('systemuser', directoryObjectId);
+  return found ?? null;
 }
 
 // The SYSTEM user (seeded with the System Administrator role, dataverse-security.mjs): the identity of internal reads.
+// The simulator's own SYSTEM user, which holds System Administrator; a supplied row of the same name may hold no role
+// (live operations-functions RetrieveAadUserRoles.success).
 function systemUser(store) {
-  const found = tableOf(store, 'systemuser').find((u) => u.fullname === 'SYSTEM');
+  const organizationId = organizationRecord(store)?.organizationid;
+  const own = organizationId ? uuidV5(organizationId, 'systemuser:SYSTEM') : null;
+  const users = tableOf(store, 'systemuser');
+  const found = users.find((u) => own && sameId(u.systemuserid, own)) ?? users.find((u) => u.fullname === 'SYSTEM');
   if (!found) throw notFound('systemuser', 'SYSTEM');
   return found;
+}
+
+// Whether the caller may read the row of a user.
+function mayReadUser(principals, caller, row) {
+  try {
+    principals.authorize({ user: caller, entity: 'systemuser', operation: 'read', row });
+    return true;
+  } catch (error) {
+    if (error.status === 403) return false;
+    throw error;
+  }
+}
+
+// A role row of RetrieveAadUserRoles: the columns that hold a value, with the user's link columns before the first managed
+// property (or last).
+function linkedRole(row, user) {
+  const linked = {
+    su_x002e_systemuserid: user.systemuserid,
+    su_x002e_azureactivedirectoryobjectid: user.azureactivedirectoryobjectid ?? null,
+    su_x002e_fullname: user.fullname ?? null,
+  };
+  const out = {};
+  let placed = false;
+  for (const [name, value] of Object.entries(row)) {
+    if (value === null) continue;
+    if (!placed && value?.ManagedPropertyLogicalName !== undefined) {
+      Object.assign(out, linked);
+      placed = true;
+    }
+    out[name] = value;
+  }
+  return placed ? out : Object.assign(out, linked);
 }
 
 function privilegeRow(store, privilegeId) {
@@ -293,6 +371,19 @@ function addMember(store, teamId, userId) {
 
 // Entity id from { "@odata.id": "widgets(<guid>)" } or a bare reference string.
 function targetRef(api, value) {
+  // A typed reference: { "@odata.type": "Microsoft.Dynamics.CRM.<table>", "<table>id": "<guid>" }.
+  const typed = /^#?Microsoft\.Dynamics\.CRM\.([a-z_][a-z0-9_]*)$/i.exec(String(value?.['@odata.type'] ?? ''));
+  if (typed && value?.['@odata.id'] == null) {
+    let mapping;
+    try {
+      mapping = api.store.resolveMapping(typed[1]);
+    } catch {
+      throw invalid('Invalid argument.');
+    }
+    const id = /^[0-9a-f-]{36}$/i.exec(String(value[mapping.idColumn] ?? ''))?.[0];
+    if (!id) throw invalid('Invalid argument.');
+    return { mapping, id };
+  }
   const text = String(value?.['@odata.id'] ?? value ?? '');
   const match = /(?<![a-z0-9_])\d*([a-z_][a-z0-9_]*)\(\s*'?([0-9a-f-]{36})'?\s*\)\s*$/i.exec(text);
   if (!match) throw invalid('Invalid argument.');
@@ -422,10 +513,17 @@ function operations(api) {
       { status: 204 },
     );
   };
-  const userPrivileges = (c, name, keep) => {
+  const userPrivileges = (c, name, keep, requested) => {
     need(c, 'prvReadUser', 'systemuser');
+    if (requested) assertPrivilegesExist(store, ...requested);
     if (!api.principals.byId(c.target.id)) throw notFound('systemuser', c.target.id);
-    return respond(c, name, { RolePrivileges: api.principals.retrieveUserPrivileges(c.target.id).filter(keep) });
+    return respond(c, name, {
+      RolePrivileges: api.principals
+        .retrieveUserPrivileges(c.target.id)
+        .filter(keep)
+        .map(asRolePrivilege)
+        .sort(byPrivilegeId),
+    });
   };
   // Checks shared by the record-team actions: the caller's privileges on systemuser and teamtemplate, the record, the template
   // (which must be for the record's table) and the caller's Share access on the record.
@@ -538,8 +636,12 @@ function operations(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'systemuser',
+      acceptsTargetReference: true,
       handle: (c) =>
-        userPrivileges(c, 'RetrieveUserPrivilegeByPrivilegeName', (p) => p.PrivilegeName === c.params?.PrivilegeName),
+        userPrivileges(c, 'RetrieveUserPrivilegeByPrivilegeName', (p) => p.PrivilegeName === c.params?.PrivilegeName, [
+          [c.params?.PrivilegeName],
+          'name',
+        ]),
       csdl: csdlOf('function', 'RetrieveUserPrivilegeByPrivilegeName', {
         bound: 'systemuser',
         params: [['PrivilegeName', 'Edm.String']],
@@ -551,8 +653,12 @@ function operations(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'systemuser',
+      acceptsTargetReference: true,
       handle: (c) =>
-        userPrivileges(c, 'RetrieveUserPrivilegeByPrivilegeId', (p) => sameId(p.PrivilegeId, c.params?.PrivilegeId)),
+        userPrivileges(c, 'RetrieveUserPrivilegeByPrivilegeId', (p) => sameId(p.PrivilegeId, c.params?.PrivilegeId), [
+          [c.params?.PrivilegeId],
+          'id',
+        ]),
       csdl: csdlOf('function', 'RetrieveUserPrivilegeByPrivilegeId', {
         bound: 'systemuser',
         params: [['PrivilegeId', 'Edm.Guid']],
@@ -566,7 +672,10 @@ function operations(api) {
       entity: 'systemuser',
       handle: (c) => {
         const names = listOf(c.params?.PrivilegeNames);
-        return userPrivileges(c, 'RetrieveUserSetOfPrivilegesByNames', (p) => names.includes(p.PrivilegeName));
+        return userPrivileges(c, 'RetrieveUserSetOfPrivilegesByNames', (p) => names.includes(p.PrivilegeName), [
+          names,
+          'name',
+        ]);
       },
       csdl: csdlOf('function', 'RetrieveUserSetOfPrivilegesByNames', {
         bound: 'systemuser',
@@ -580,8 +689,12 @@ function operations(api) {
       binding: 'entity',
       entity: 'systemuser',
       handle: (c) => {
-        const ids = new Set(listOf(c.params?.PrivilegeIds).map(key));
-        return userPrivileges(c, 'RetrieveUserSetOfPrivilegesByIds', (p) => ids.has(key(p.PrivilegeId)));
+        const requested = listOf(c.params?.PrivilegeIds);
+        const ids = new Set(requested.map(key));
+        return userPrivileges(c, 'RetrieveUserSetOfPrivilegesByIds', (p) => ids.has(key(p.PrivilegeId)), [
+          requested,
+          'id',
+        ]);
       },
       csdl: csdlOf('function', 'RetrieveUserSetOfPrivilegesByIds', {
         bound: 'systemuser',
@@ -803,9 +916,17 @@ function operations(api) {
       binding: 'unbound',
       // The roles the user holds directly or through a team. No privilege is required (the reference lists none).
       handle: async (c) => {
-        const ids = roleIdsOfUser(store, systemuserByAad(store, c.params?.DirectoryObjectId).systemuserid);
+        // An object id with no user answers no role (recorded native RetrieveAadUserRoles.absent).
+        const user = systemuserByAad(store, c.params?.DirectoryObjectId, { optional: true });
+        const ids = user ? roleIdsOfUser(store, user.systemuserid) : new Set();
         // The role rows are read as SYSTEM, so the caller needs no prvReadRole; $select and the row formatting still apply.
-        return collectionOf(c, 'role', [...ids], systemUser(store));
+        const res = await collectionOf(c, 'role', [...ids], systemUser(store));
+        // Each row without its null columns, and the user's id, object id and name as the su link columns before the
+        // managed properties (live operations-functions RetrieveAadUserRoles.success). The message needs no privilege, so a
+        // caller who may not read the user gets the roles alone.
+        if (user && Array.isArray(res?.body?.value) && mayReadUser(api.principals, c.user, user))
+          res.body.value = res.body.value.map((row) => linkedRole(row, user));
+        return res;
       },
       csdl: csdlOf('function', 'RetrieveAadUserRoles', {
         params: [['DirectoryObjectId', 'Edm.Guid']],
@@ -817,8 +938,10 @@ function operations(api) {
       kind: 'function',
       binding: 'unbound',
       handle: async (c) => {
-        const ids = roleIdsOfUser(store, systemuserByAad(store, c.params?.DirectoryObjectId).systemuserid);
-        return respond(c, 'RetrieveAadUserPrivileges', { RolePrivileges: entriesOf(store, ids) });
+        const user = systemuserByAad(store, c.params?.DirectoryObjectId, { optional: true });
+        const ids = user ? roleIdsOfUser(store, user.systemuserid) : new Set();
+        // Listed in the clustered order of the privilege ids (live operations-functions RetrieveAadUserPrivileges.success).
+        return respond(c, 'RetrieveAadUserPrivileges', { RolePrivileges: inKeyOrder(entriesOf(store, ids)) });
       },
       csdl: csdlOf('function', 'RetrieveAadUserPrivileges', {
         params: [['DirectoryObjectId', 'Edm.Guid']],
@@ -863,8 +986,13 @@ function operations(api) {
       kind: 'function',
       binding: 'unbound',
       handle: async (c) => {
-        const p = c.params ?? {},
+        const p = c.params ?? {};
+        let logical;
+        try {
           logical = store.resolveMapping(p.LogicalName).logicalName;
+        } catch {
+          throw metadataCacheMiss(store, p.LogicalName, { mapping: 'Platform' });
+        }
         const row = store.get(logical, p.ObjectId, c.identity);
         if (!row) throw notFound(logical, p.ObjectId);
         const teams = teamsOfUser(store, p.PrincipalId);
@@ -929,10 +1057,17 @@ function operations(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'businessunit',
+      // An absent business unit answers an empty hierarchy (recorded native RetrieveBusinessHierarchyBusinessUnit).
+      acceptsTargetReference: true,
       handle: async (c) => {
         need(c, 'prvReadBusinessUnit', 'businessunit');
+        if (!c.target.row) return collectionOf(c, 'businessunit', []);
         const chain = api.principals.businessUnitChain(c.target.id);
-        return collectionOf(c, 'businessunit', [...chain]);
+        // The units answer the columns they hold: an empty column is left out (live operations-functions
+        // RetrieveBusinessHierarchyBusinessUnit.businessunit.success).
+        const result = await collectionOf(c, 'businessunit', [...chain]);
+        const held = (row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+        return { ...result, body: { ...result.body, value: result.body.value.map(held) } };
       },
       csdl: csdlOf('function', 'RetrieveBusinessHierarchyBusinessUnit', {
         bound: 'businessunit',
@@ -991,6 +1126,8 @@ export {
   invalid,
   targetRef,
   entriesOf,
+  inKeyOrder,
+  assertPrivilegesExist,
   roleIdsOfUser,
   systemuserOf,
   systemuserByAad,

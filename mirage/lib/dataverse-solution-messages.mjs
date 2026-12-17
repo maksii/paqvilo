@@ -18,6 +18,7 @@ import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { readMessageRecords } from './dataverse-message-context.mjs';
 import { whenJobSettled } from './dataverse-async.mjs';
 import { SECURITY_LAYERS, uuidV5 } from './dataverse-security.mjs';
 import { organizationRecord } from './organization-context.mjs';
@@ -90,7 +91,7 @@ export function componentsOf(state, organizationId = organizationRecord(state)?.
     out.push({
       ...entry,
       key,
-      id: entry.id ?? componentObjectId(entry, organizationId),
+      id: entry.id ?? componentObjectId(entry, organizationId, state.mappings),
       type: entry.type ?? SOLUTION_COMPONENT_TYPE[entry.kind] ?? PAYLOAD_COMPONENTS[entry.kind],
     });
   };
@@ -152,10 +153,12 @@ function dependencyRow(edge) {
   };
 }
 
+// A collection of dependency rows answers with the dependency entity set (recorded native operations-functions
+// RetrieveMissingDependencies.success and RetrieveRequiredComponents.success), whatever the declared return type.
 const collection = (ctx, rows) => ({
   status: 200,
   body: {
-    '@odata.context': contextUrl(ctx.origin, ctx.version, 'Collection(Microsoft.Dynamics.CRM.dependency)'),
+    '@odata.context': contextUrl(ctx.origin, ctx.version, 'dependencies'),
     value: rows.map(dependencyRow),
   },
 });
@@ -168,6 +171,18 @@ const everyComponent = (api) =>
     [...declaredSets(api).values()].map((set) => set.name),
   );
 
+const COMPONENT_TYPES = new Set([...Object.values(SOLUTION_COMPONENT_TYPE), ...Object.values(PAYLOAD_COMPONENTS)]);
+// A component type the platform has no definition for (recorded native RetrieveDependenciesForDelete.absent, type 0).
+const assertComponentType = (type) => {
+  if (!COMPONENT_TYPES.has(Number(type)))
+    throw new DataError(`No component definition exists for the component type ${type}.`, 400, 'InvalidRequest', {
+      innerCode: '0x8004f019',
+    });
+};
+// The dependency rows of a component the organization does not have are none (recorded native
+// RetrieveDependentComponents.absent and RetrieveRequiredComponents.absent: 200, an empty collection).
+const componentOrNone = (components, id, type) =>
+  components.find((c) => c.id === lower(id) && c.type === Number(type)) ?? null;
 const componentOf = (components, id, type) => {
   const found = components.find((c) => c.id === lower(id) && c.type === Number(type));
   if (!found) throw notFound(`The solution component ${id} of type ${type} does not exist.`, 'NotFound');
@@ -193,9 +208,10 @@ function solutionOrThrow(store, uniquename) {
   if (!row) throw notFound(`Solution with UniqueName '${uniquename}' does not exist.`, 'NotFound');
   return row;
 }
-// Components a solution holds, as component records.
+// Components a solution holds, as component records. The dependency messages refuse an unknown name in their own words.
 function solutionComponents(store, components, uniquename) {
-  const row = solutionOrThrow(store, uniquename);
+  const row = solutionRowOf(store, uniquename);
+  if (!row) throw notFound(`The given solution unique name (${uniquename}) is not valid`, 'NotFound');
   const ids = new Set(membersOf(store, row.solutionid).map((r) => lower(r.objectid)));
   return components.filter((c) => ids.has(c.id));
 }
@@ -215,7 +231,7 @@ function requiredClosure(edges, start) {
 }
 
 // ---- Patches, upgrades, staging, async export and the preferred solution
-// A patch is a solution row whose parentsolutionid is its parent's id and whose uniquename is the parent's. A holding
+// A patch is a solution row whose parentsolutionid is its parent's id and whose uniquename is its own (<parent>_Patch_<id>). A holding
 // solution (the upgrade staged by StageAndUpgrade) is named <uniquename>_Upgrade and is identified by the marker
 // its import records.
 // Membership is the solutioncomponent rows under each solution's own id, so a patch holds its own components.
@@ -339,7 +355,11 @@ function targetOf(store, body) {
     if (!row) throw notFound(`Solution with Id ${body.SolutionId} does not exist.`, 'NotFound');
     return row;
   }
-  return baseOrThrow(store, requireText(body.SolutionUniqueName, 'SolutionUniqueName'));
+  const name = requireText(body.SolutionUniqueName, 'SolutionUniqueName');
+  const patch = rowsOf(store, 'solution').find(
+    (s) => s.parentsolutionid != null && lower(s.uniquename) === lower(name),
+  );
+  return patch ?? baseOrThrow(store, name);
 }
 
 // Preferred solution per user. usersettings has no preferred solution column in the standard tables, so the store keeps
@@ -349,6 +369,46 @@ function callerKey(ctx) {
   if (!id) throw new DataError('A preferred solution needs an authenticated caller.', 403, 'PrivilegeDenied');
   return lower(id);
 }
+// The platform's Common Data Services Default Solution, the preferred solution of a user who set none.
+const CDS_DEFAULT_SOLUTION_ID = '00000001-0000-0000-0001-00000000009b';
+// The publisher's columns as the preferred solution links them, in the order the service wrote them (live
+// operations-functions GetPreferredSolution.empty); a column it did not write there follows in the table's order.
+const PUBLISHER_LINK_ORDER = [
+  'friendlyname',
+  'organizationid',
+  'modifiedby',
+  'createdby',
+  'customizationprefix',
+  'modifiedon',
+  'customizationoptionvalueprefix',
+  'address1_addressid',
+  'publisherid',
+  'createdon',
+  'isreadonly',
+  'uniquename',
+  'address2_addressid',
+];
+// A stored solution as GetPreferredSolution answers it: typed, its columns as a table read writes them without the null ones
+// and the row version, then its publisher's columns that hold a value as publisher_x002e_<column>.
+async function linkedSolution(api, ctx, stored) {
+  const read = async (set, id) =>
+    readMessageRecords(api, ctx, new URL(`${ctx.origin}/api/data/${ctx.version}/${set}(${id})`));
+  const out = { '@odata.type': '#Microsoft.Dynamics.CRM.solution' };
+  const row = await read(api.store.resolveMapping('solution').entitySet, stored.solutionid);
+  for (const [name, value] of Object.entries(row ?? {}))
+    if (value !== null && name !== 'versionnumber' && !name.startsWith('@odata.context')) out[name] = value;
+  const publisherId = row?._publisherid_value;
+  if (!publisherId || !api.store.state.tables.publisher?.some((p) => lower(p.publisherid) === lower(publisherId)))
+    return out;
+  const publisher = await read(api.store.resolveMapping('publisher').entitySet, publisherId);
+  const columns = Object.entries(publisher ?? {})
+    .filter(([name, value]) => value !== null && !name.includes('@') && name !== 'versionnumber')
+    .map(([name, value]) => [/^_(\w+)_value$/.exec(name)?.[1] ?? name, value]);
+  const rank = (name) => (PUBLISHER_LINK_ORDER.includes(name) ? PUBLISHER_LINK_ORDER.indexOf(name) : Infinity);
+  for (const [name, value] of columns.sort(([a], [b]) => rank(a) - rank(b))) out[`publisher_x002e_${name}`] = value;
+  return out;
+}
+
 const solutionEntity = (row) => ({
   solutionid: row.solutionid,
   uniquename: row.uniquename,
@@ -368,6 +428,7 @@ function missingOf(store, archive) {
     Id: componentObjectId(
       { kind: type === 10 ? 'relationship' : 'entity', logical, name: type === 10 ? schemaName : null },
       organizationRecord(store)?.organizationid,
+      store.state.mappings,
     ),
     ParentDisplayName: null,
     ParentId: null,
@@ -879,9 +940,10 @@ function lifecycleOperations(api, tools) {
           throw invalid(`The patch version ${version} must be higher than ${floor}.`);
         let id = null;
         await write(() => {
+          const solutionid = randomUUID();
           const row = {
-            solutionid: randomUUID(),
-            uniquename: parent.uniquename,
+            solutionid,
+            uniquename: `${parent.uniquename}_Patch_${solutionid.slice(0, 8)}`,
             friendlyname: displayName,
             version,
             ismanaged: false,
@@ -1219,7 +1281,8 @@ function lifecycleOperations(api, tools) {
         requireMetadataPrivilege(api, ctx, 'prvExportCustomization', 'solution');
         const id = requireText(ctx.body?.ExportJobId, 'ExportJobId');
         const job = store.state.dataverse?.exportJobs?.[lower(id)];
-        if (!job) throw notFound(`The solution export job ${id} does not exist or has not finished.`, 'NotFound');
+        // The platform keeps a finished export as an ExportSolutionUpload row (recorded native DownloadSolutionExportData.absent).
+        if (!job) throw notFound(`Entity 'ExportSolutionUpload' With Id = ${id} Does Not Exist`, 'NotFound');
         return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.DownloadSolutionExportDataResponse', {
           ExportSolutionFile: job.file,
         });
@@ -1247,7 +1310,7 @@ function lifecycleOperations(api, tools) {
       signature: {
         params: [['CustomizationFile', 'Edm.Binary']],
         response: [['MissingComponents', 'Collection(mscrm.MissingComponent)']],
-      }, // how a binary file travels on a GET is a guess
+      }, // the archive travels as an OData binary literal
       handle(ctx) {
         requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
         const archive = tools.readArchive(ctx.params?.CustomizationFile ?? ctx.body?.CustomizationFile);
@@ -1256,22 +1319,28 @@ function lifecycleOperations(api, tools) {
         });
       },
     },
-    // Preferred solution (GetPreferredSolution, SetPreferredSolution, PreferredSolutionUsedBy). Default: the Default solution.
+    // Preferred solution (GetPreferredSolution, SetPreferredSolution, PreferredSolutionUsedBy). Default: the Common Data
+    // Services Default Solution when the organization has it (live operations-functions GetPreferredSolution.empty), else the
+    // Default solution.
     {
       name: 'GetPreferredSolution',
       kind: 'function',
       binding: 'unbound',
       signature: { returns: 'mscrm.crmbaseentity' },
-      handle(ctx) {
+      async handle(ctx) {
         const preferred = store.state.dataverse?.preferredSolutions?.[callerKey(ctx)];
-        const row = (preferred && rowsOf(store, 'solution').find((s) => lower(s.solutionid) === lower(preferred))) ??
-          rowsOf(store, 'solution').find(isDefaultSolution) ?? {
-            solutionid: null,
-            uniquename: DEFAULT_SOLUTION,
-            friendlyname: 'Default Solution',
-            version: '1.0',
-            ismanaged: false,
-          };
+        const solutions = rowsOf(store, 'solution');
+        const stored =
+          (preferred && solutions.find((s) => lower(s.solutionid) === lower(preferred))) ??
+          solutions.find((s) => lower(s.solutionid) === CDS_DEFAULT_SOLUTION_ID);
+        if (stored) return asyncResponse(ctx, 'solutions/$entity', await linkedSolution(api, ctx, stored));
+        const row = solutions.find(isDefaultSolution) ?? {
+          solutionid: null,
+          uniquename: DEFAULT_SOLUTION,
+          friendlyname: 'Default Solution',
+          version: '1.0',
+          ismanaged: false,
+        };
         return asyncResponse(ctx, 'solutions/$entity', solutionEntity(row));
       },
     },
@@ -1756,7 +1825,11 @@ export function installSolutionMessages(api, tools = {}) {
     const found = edges().filter((e) => e.required.key === component.key);
     if (component.kind !== 'optionset') return found;
     const columns = choiceColumns(api, component.logical).map(([logical, name]) => ({
-      id: componentObjectId({ kind: 'attribute', logical, name }, api.settings.organizationId),
+      id: componentObjectId(
+        { kind: 'attribute', logical, name },
+        api.settings.organizationId,
+        api.store.state.mappings,
+      ),
       type: SOLUTION_COMPONENT_TYPE.attribute,
     }));
     const listed = new Set(found.map((e) => lower(e.dependent.id)));
@@ -1780,12 +1853,12 @@ export function installSolutionMessages(api, tools = {}) {
         returns: 'Collection(mscrm.dependency)',
       },
       handle(ctx) {
-        const component = componentOf(
+        const component = componentOrNone(
           all(),
           requireText(ctx.params?.ObjectId, 'ObjectId'),
           requireText(ctx.params?.ComponentType, 'ComponentType'),
         );
-        return collection(ctx, dependents(component));
+        return collection(ctx, component ? dependents(component) : []);
       },
     },
     {
@@ -1800,15 +1873,12 @@ export function installSolutionMessages(api, tools = {}) {
         returns: 'Collection(mscrm.crmbaseentity)',
       }, // parameters assumed to match RetrieveDependentComponents
       handle(ctx) {
-        const component = componentOf(
+        const component = componentOrNone(
           all(),
           requireText(ctx.params?.ObjectId, 'ObjectId'),
           requireText(ctx.params?.ComponentType, 'ComponentType'),
         );
-        return collection(
-          ctx,
-          edges().filter((e) => e.dependent.key === component.key),
-        );
+        return collection(ctx, component ? edges().filter((e) => e.dependent.key === component.key) : []);
       },
     },
     {
@@ -1823,6 +1893,7 @@ export function installSolutionMessages(api, tools = {}) {
         returns: 'Collection(mscrm.dependency)',
       }, // the components that depend on the component; contract assumed
       handle(ctx) {
+        assertComponentType(requireText(ctx.params?.ComponentType, 'ComponentType'));
         const component = componentOf(
           all(),
           requireText(ctx.params?.ObjectId, 'ObjectId'),

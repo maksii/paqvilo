@@ -78,7 +78,7 @@ function pick(row, select) {
 }
 
 // The caller's Prefer annotations travel to the source reads, so each row carries what a table read would.
-const PAGE_PREFER = (c) => ({ ...c.prefer, maxPageSize: null, maxPageSizeInvalid: false });
+const PAGE_PREFER = (c) => ({ ...c.prefer, maxPageSize: null, maxPageSizeInvalid: false, maxPageSizeNegative: false });
 // The context names the caller's $select list, as the records layer does; $select=* names every column.
 function contextSuffix(c, set) {
   const text = c.url.searchParams.get('$select');
@@ -265,8 +265,13 @@ async function handle(c, api) {
 }
 
 function install(api) {
+  // A function or action bound to the view is a platform operation, which the operation router answers.
+  const OPERATIONS = new Set(['boundFunction', 'boundAction']);
   api.addRoute(
-    (path) => parseDataverseRoute(path)?.set === SET,
+    (path) => {
+      const route = parseDataverseRoute(path);
+      return route?.set === SET && !OPERATIONS.has(route.kind);
+    },
     (c) => handle(c, api),
   );
 }

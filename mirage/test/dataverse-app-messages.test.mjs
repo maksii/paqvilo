@@ -110,6 +110,14 @@ describe('report messages', () => {
     assert.equal(response.json.HistoryLimit, 0);
   });
 
+  // @test-kind observation: operations-functions GetReportHistoryLimit.report.empty.absent names the table by its schema name
+  it('GetReportHistoryLimit refuses an absent report naming the table Report', async () => {
+    const absent = '0f0e0d0c-0b0a-4909-8807-060504030201';
+    const response = await request('admin', 'GET', `reports(${absent})/Microsoft.Dynamics.CRM.GetReportHistoryLimit()`);
+    assert.equal(response.status, 404, response.text);
+    assert.match(response.json.error.message, new RegExp(`^Entity 'Report' With Id = ${absent} Does Not Exist`));
+  });
+
   it('SetReportRelated stores the categories of the report for an admin', async () => {
     const response = await request('admin', 'POST', 'SetReportRelated', {
       ReportId: reportId,

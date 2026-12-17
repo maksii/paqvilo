@@ -390,12 +390,16 @@ test('RetrieveMetadataChanges Query criteria: Or conditions select tables, and A
     ],
   ]);
   assert.deepEqual(entityNamesOf(notOwner), ['invented_widget']);
-  // Properties name only SchemaName, so the entity keeps its base keys and drops the unrequested members.
+  // Properties name only SchemaName, so the entity keeps its base keys and its unrequested members are nil.
   const widget = valueOf(either, 'EntityMetadata').children.find(
     (e) => textOfChild(e, 'LogicalName') === 'invented_widget',
   );
   assert.equal(textOfChild(widget, 'SchemaName'), 'Invented_widget');
-  assert.equal(child(widget, 'DisplayName'), undefined);
+  assert.deepEqual(
+    child(widget, 'DisplayName').attrs.map(({ name, value }) => [name, value]),
+    [['nil', 'true']],
+  );
+  assert.deepEqual(child(widget, 'DisplayName').children, []);
 });
 
 // ---- SOAP typed metadata writes: decoded typed metadata goes through the Web API metadata writers ----

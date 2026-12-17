@@ -1,19 +1,32 @@
 import { assertAttachmentSize } from './platform-settings.mjs';
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_SESSIONS } from './dataverse-settings.mjs';
+import { assertQueryNames } from './dataverse-query-names.mjs';
+import { assertSelectExpandText } from './dataverse-route-options.mjs';
 // Simulated Dataverse file and image columns: single and chunked uploads, ranged
 // downloads, the block messages, and image value rules on record writes.
 // Upload sessions live in memory, so a restart drops in-flight uploads.
 // Bytes: with a storage route (setFileStorage, set by dataverse-storage-routing.mjs) entries keep `key` (files/<fileId>) and the
 // provider holds the bytes; without one they stay in state JSON as base64 `data`.
-import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
+import { randomBytes, createHmac, timingSafeEqual, randomInt } from 'node:crypto';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { DataError } from './data-error.mjs';
-import { contextUrl, JSON_CONTENT_TYPE, parseDataverseRoute, parseKey } from './dataverse-odata.mjs';
-import { guidKey } from './dataverse-values.mjs';
+import {
+  canonicalKey,
+  contextUrl,
+  JSON_CONTENT_TYPE,
+  missingKeyError,
+  parseDataverseRoute,
+  parseKey,
+  preferenceApplied,
+} from './dataverse-odata.mjs';
+import { formattedValue, guidKey } from './dataverse-values.mjs';
 import { contentDisposition, fileNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { denied as fieldDenied } from './dataverse-fls.mjs';
+import { FORMATTED } from './webapi-format.mjs';
 import { jpegThumbnail } from './portal-jpeg.mjs';
+import { base64Fault } from './dataverse-primitive-reader.mjs';
+import { lexicalNumeric } from './exact-numeric.mjs';
 import { pngThumbnail } from './portal-png.mjs';
 import { bmpThumbnail, gifThumbnail } from './portal-image-formats.mjs';
 
@@ -26,6 +39,10 @@ const FILE_SIZE_INNER = '0x80044a02';
 const IMAGE_INNER = '0x80072553';
 const NON_PRIMARY_INNER = '0x80090487';
 const MISSING_INNER = '0x80040217';
+// The table name a block download's missing row names (live operations-actions *BlocksDownload.absent).
+const NOT_FOUND_NAMES = { annotation: 'Annotation' };
+// A file id that names no file (live operations-actions DeleteFile.absent).
+const missingFile = (id) => missing(`Entity 'fileattachment' With Id = ${id} Does Not Exist`);
 const RANGE_INNER = '0x80090000';
 const BASE64_INNER = '0x80048d19';
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -233,14 +250,18 @@ const kindOf = (def) => {
  * API-created columns in mapping.fields (which wins for a column in both).
  */
 export const columnsOf = (mapping) => ({ ...mapping?.fieldMetadata, ...mapping?.fields });
+const NOTE_TABLES = new Set(['annotation', 'activitymimeattachment']);
 const fileColumn = (mapping, column) => {
   const def = columnsOf(mapping)[column],
     kind = kindOf(def);
   return kind ? { column, kind, def } : null;
 };
 const imageColumns = (mapping) => Object.entries(columnsOf(mapping)).filter(([, def]) => kindOf(def) === 'image');
-// Without an isPrimary flag, the column named entityimage is taken as the primary image.
-const isPrimary = (column, def) => def?.isPrimary === true || column === 'entityimage';
+// Without an isPrimary flag, the column named entityimage or a table's only image is the primary one (live open30 row).
+const isPrimary = (mapping, column, def) =>
+  def?.isPrimary === true ||
+  column === 'entityimage' ||
+  (def?.isPrimary == null && def?.columnMetadata?.isPrimaryImage !== false && imageColumns(mapping).length === 1);
 // The column limit as each writer stores it: a project mapping's MaxSizeInKB, the metadata API's and a Solution's
 // columnMetadata.maxSizeInKB (solution-schema reads it from the exported MaxValue).
 const maxBytes = (kind, def) =>
@@ -276,8 +297,12 @@ function prepared({ logical, id = null, column, kind, def, name, size, head, mim
     mimeType: detected ?? mimeOfName(name) ?? mimeType ?? 'application/octet-stream',
     size,
     createdOn: new Date(now).toISOString(),
+    ticks: imageTicks(now),
   };
 }
+// The moment of an image in .NET ticks: 100 ns steps, below the millisecond too (live q17w-s7 s.mediaapply.apply.7).
+const imageTicks = (ms) =>
+  String((BigInt(Math.floor(ms)) + EPOCH_TICKS) * 10_000n + ((process.hrtime.bigint() / 100n) % 10_000n));
 
 const filesOf = (store) => {
   store.state.dataverse ??= {};
@@ -376,6 +401,60 @@ export async function readStoredBytes(api, entry, range) {
 // api.records.handle replaces each marker in the response with the loaded base64 before it answers; the records layer copies
 // rows after projection, so only a value survives. A caller that bypasses the handler gets null for the column.
 const PENDING = Symbol('pendingBytes');
+const THUMBNAILS = {
+  'image/png': pngThumbnail,
+  'image/jpeg': jpegThumbnail,
+  'image/gif': gifThumbnail,
+  'image/bmp': bmpThumbnail,
+};
+/** The thumbnail the platform makes of an image, or null for a type it keeps as it is. */
+const thumbnailOf = (type, bytes) => (Object.hasOwn(THUMBNAILS, type) ? THUMBNAILS[type](bytes) : null);
+/** True when an image as a row answers it and one in base64 read the same. */
+export async function sameImage(c, held, b) {
+  const load = c?.[PENDING]?.loads.get(held);
+  const a = load ? await load() : held;
+  if (a == null) return false;
+  const [one, two] = [a, b].map((text) => {
+    const bytes = Buffer.from(text, 'base64');
+    return thumbnailOf(sniffImage(bytes), bytes) ?? bytes;
+  });
+  return one.equals(two);
+}
+// The ticks of 0001-01-01 to 1970-01-01 in milliseconds: an image is stamped in .NET ticks.
+const EPOCH_TICKS = 62_135_596_800_000n;
+// The parts of one image as Dataverse answers them.
+function partsOf(mapping, column, fileId, entry, rowId) {
+  const ticks = entry.ticks ?? String((BigInt(Date.parse(entry.createdOn)) + EPOCH_TICKS) * 10_000n);
+  return {
+    [`${column}id`]: entry.imageId ?? fileId,
+    [`${column}_timestamp`]: lexicalNumeric(Number(ticks), ticks),
+    [`${column}_url`]: `/Image/download.aspx?Entity=${mapping.logicalName}&Attribute=${column}&Id=${rowId}&Timestamp=${ticks}`,
+  };
+}
+/** A write of a file or an image takes no column list; an image's own text is read first (live open44 write.*.image.*). */
+export function assertUploadOptions(c, kind) {
+  const option = ['$select', '$expand'].find((name) => c.url.searchParams.has(name));
+  if (!option) return;
+  const fault = kind === 'image' && typeof c.body?.value === 'string' ? base64Fault(c.body.value) : null;
+  if (fault) throw new DataError(fault, 500, 'InternalError', { innerCode: '0x0' });
+  throw new DataError(`Invalid parameter [${option}] provided in request URL.`, 400, 'InvalidRequest', {
+    innerCode: '0x80090003',
+  });
+}
+/** Adds the parts of its images to a row a direct query reads; null for a table without images (live open31). */
+export function imageParts(store, mapping) {
+  const images = imageColumns(mapping);
+  if (!images.length) return null;
+  const files = filesRead(store);
+  return (row) => {
+    let out = row;
+    for (const [column] of images) {
+      const entry = files[row[column]];
+      if (entry) out = { ...out, ...partsOf(mapping, column, row[column], entry, row[mapping.idColumn]) };
+    }
+    return out;
+  };
+}
 export function deferBytes(c, target, column, load) {
   const pending = c?.[PENDING];
   if (!pending) {
@@ -511,8 +590,14 @@ function release(store, row, column, kind, released = []) {
   if (kind === 'file') row[`${column}_name`] = null;
 }
 
+// The image that replaces another one keeps its id; one set on an empty column gets a new id (live open31 id.*).
+function keepImageId(store, entry, replaced) {
+  if (replaced) entry.imageId = filesRead(store)[replaced]?.imageId ?? replaced;
+}
+
 // Puts a new file on a row, releasing the one it replaces. Returns the new file id.
 function place(store, row, column, kind, entry, fileId, released) {
+  if (kind === 'image') keepImageId(store, entry, row[column]);
   release(store, row, column, kind, released);
   filesOf(store)[fileId] = entry;
   row[column] = fileId;
@@ -549,6 +634,16 @@ export function install(api) {
   const sasSecret = randomBytes(32);
   const clock = () => api.clock?.() ?? (api.store?.clock ?? systemClock).now();
   const uuid = () => (api.ids ?? api.store?.ids ?? systemIds).uuid();
+  // File and image ids are sequential, as newsequentialid() makes them: one tail per run and a first group that counts up in
+  // SQL Server's uniqueidentifier order, so ordering by the column follows the uploads (live q17w-s7 s.media.orderby.3.file,
+  // p.mediafetch.0). The count starts at the clock's second, so a restarted simulator keeps counting up.
+  const sequence = { tail: null, last: 0 };
+  const fileUuid = () => {
+    sequence.tail ??= uuid().slice(8);
+    sequence.last = Math.max(sequence.last + 1, Math.floor(clock() / 1000)) % 2 ** 32;
+    // The first group is compared from its last byte to its first: the count's high byte is written last.
+    return sequence.last.toString(16).padStart(8, '0').match(/../g).reverse().join('') + sequence.tail;
+  };
   const sasSignature = (key, expiry, permission) =>
     createHmac('sha256', sasSecret).update(`${key}\n${expiry}\n${permission}`).digest('base64url');
   const sasUrl = (c, key, permission) => {
@@ -637,6 +732,13 @@ export function install(api) {
       if (released.length) storage()?.released(released);
     }
   };
+  // Puts a file on its row. The column's own routes advance the row like any update (native: a new row version and modifiedon).
+  const placeOn = (c, mapping, { id, column, kind, entry, fileId }) =>
+    writeFiles((released) => {
+      const row = recordOf(store, mapping, id);
+      place(store, row, column, kind, entry, fileId, released);
+      api.records.touchInternal(c, mapping.logicalName, row);
+    });
   // Stores a prepared entry's bytes: provider put under files/<fileId>, or base64 on the entry.
   const keep = async (entry, fileId, bytes) => {
     if (!routed(fileKey(fileId))) entry.data = bytes.toString('base64');
@@ -652,7 +754,8 @@ export function install(api) {
   const sizeOf = (block) => (typeof block === 'number' ? block : (block?.length ?? 0));
   // A routed upload session stages its blocks in the provider under the key its bytes will have; in memory otherwise.
   // The memory caps above still count a routed session's bytes, so open sessions bound the provider's staging area too.
-  // ponytail: blocks of a session that expires or is reset stay in the provider's staging area; clear staging by age in
+  // ponytail: blocks of a session that expires or is reset stay in the provider's staging area, and the joined bytes of a
+  // refused commit under their own key, which no row names; clear staging by age in
   // the provider if abandoned uploads pile up.
   const stageBlock = async (session, blockId, body) => {
     if (!routed(session.key)) return session.blocks.set(blockId, body);
@@ -717,28 +820,61 @@ export function install(api) {
     body: { '@odata.context': contextUrl(c.origin, c.version, `${CRM}${name}Response`), ...fields },
   });
 
+  // A row named by an alternate key takes the same requests; the records layer answers for one it does not find.
+  const streamRowId = (mapping, key, named) =>
+    named?.id ?? (named && store.findByKey(mapping, key)?.[mapping.idColumn]);
+
   async function stream(c) {
     const route = c.route;
     if (route?.kind !== 'property' && route?.kind !== 'value') return undefined;
     const mapping = mappingOfSet(store, route.set);
     const found = mapping && fileColumn(mapping, route.segment);
-    const id = found ? parseKey(route.key)?.id : undefined;
+    const named = found ? parseKey(route.key) : undefined;
+    const id = streamRowId(mapping, route.key, named);
+    const direct = c.dataverseHttpReader && !c.portal;
+    if (direct && named?.alternate && !id && c.method === 'PATCH' && route.kind === 'property')
+      throw missingKeyError(mapping, named.alternate);
     if (!found || !id) return undefined;
+    if (route.kind === 'property' && c.method === 'GET' && found.kind === 'file' && direct)
+      return fileProperty(c, { mapping, id, ...found });
     if (route.kind === 'value') return c.method === 'GET' ? download(c, { mapping, id, ...found }) : undefined;
     if (c.method === 'PATCH') return upload(c, { mapping, id, ...found });
     if (c.method === 'DELETE') return clear(c, { mapping, id, ...found });
     return undefined;
   }
 
+  // A file column read as a property answers its content as text, with the headers of its raw value (live open41
+  // *.file.property); the records layer answers for an empty one.
+  async function fileProperty(c, target) {
+    const { mapping, id, column } = target;
+    if (!filesRead(store)[recordOf(store, mapping, id)[column]]) return undefined;
+    const { headers: given, body } = await download(c, target, { whole: true });
+    const headers = { ...given };
+    delete headers['OData-Version'];
+    return {
+      status: 200,
+      headers,
+      body: {
+        '@odata.context': contextUrl(
+          c.origin,
+          c.version,
+          `${mapping.entitySet}(${canonicalKey(mapping, c.route.key)})/${column}`,
+        ),
+        value: Buffer.from(body).toString('base64'),
+      },
+    };
+  }
+
   async function upload(c, { mapping, id, column, kind, def }) {
     authorize(c, mapping, 'update', recordOf(store, mapping, id));
     authorizeColumn(c, mapping, column, 'update', id);
+    if (c.dataverseHttpReader && !c.portal) assertUploadOptions(c, kind);
     const token = c.url.searchParams.get('sessiontoken');
     if (token) return chunk(c, { mapping, id, column, kind, def, token });
     const name = fileName(c);
     if (String(header(c, 'x-ms-transfer-mode') ?? '').toLowerCase() === 'chunked') {
       const continuation = uuid();
-      const fileId = uuid();
+      const fileId = fileUuid();
       openSession(continuation, {
         mode: 'range',
         entity: mapping.logicalName,
@@ -748,12 +884,13 @@ export function install(api) {
         def,
         name,
         received: 0,
-        total: null,
         chunks: [],
         fileId,
         key: fileKey(fileId),
       });
-      const location = `${c.origin}/api/data/${c.version}/${c.route.set}(${c.route.key})/${column}?sessiontoken=${continuation}`;
+      // The request's own options come first (live gaps file.chunked-patch-upload).
+      const sent = c.url.search.slice(1);
+      const location = `${c.origin}/api/data/${c.version}/${c.route.set}(${c.route.key})/${column}?${sent ? sent + '&' : ''}sessiontoken=${continuation}`;
       return {
         status: 200,
         chunkedUpload: true,
@@ -769,7 +906,15 @@ export function install(api) {
     const error = fileUploadError(c, kind);
     if (error) return error;
     const bytes = Buffer.from(c.bodyBuffer ?? []),
-      fileId = uuid();
+      fileId = fileUuid();
+    if (kind === 'image' && c.dataverseHttpReader && !c.portal) {
+      const row = recordOf(store, mapping, id);
+      const held = filesRead(store)[row[column]];
+      if (held && bytes.equals(Buffer.from(await readStoredBytes(api, held)))) {
+        await write(() => restampImage(recordOf(store, mapping, id), column));
+        return { status: 204 };
+      }
+    }
     const unhold = hold(fileKey(fileId));
     try {
       const entry = await keep(
@@ -788,7 +933,7 @@ export function install(api) {
         fileId,
         bytes,
       );
-      await writeFiles((released) => place(store, recordOf(store, mapping, id), column, kind, entry, fileId, released));
+      await placeOn(c, mapping, { id, column, kind, entry, fileId });
     } finally {
       unhold();
     }
@@ -806,29 +951,31 @@ export function install(api) {
       throw invalid('The file upload session is not valid.');
     }
     const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(header(c, 'content-range') ?? '').trim());
-    if (!match) throw invalid('Content-Range must be bytes start-end/size.');
-    const [start, end, total] = match.slice(1).map(Number);
+    const [start, end, total] = match?.slice(1).map(Number) ?? [];
     const bytes = Buffer.from(c.bodyBuffer ?? []);
-    if (start !== session.received || end < start || end >= total || bytes.length !== end - start + 1) {
-      throw invalid('Content-Range does not continue the upload.'); // Native wording not known.
-    }
-    if (session.total === null) {
-      assertSize(kind, maxBytes(kind, def), total);
-      session.total = total;
-    } else if (session.total !== total) {
-      throw invalid('Content-Range size changed during the upload.');
-    }
-    reserve(session, end + 1);
+    const last = end + 1 === total;
+    // Every chunk but the last one has the announced size. A refused chunk is not stored and leaves the upload open; the
+    // last one completes the file with the chunks stored until then, wherever it starts.
+    if (!match || bytes.length !== end - start + 1 || (!last && bytes.length !== CHUNK_SIZE))
+      throw new DataError(
+        `Content range is either not valid or size of the payload [${bytes.length}] doesn't match with the chunk size provided.`,
+        416,
+        'InvalidRequest',
+        { httpStatus: 416, innerCode: '0x80090005', repeatRequestId: true },
+      );
+    assertSize(kind, maxBytes(kind, def), total);
+    const block = `r${session.received}`;
+    reserve(session, session.received + bytes.length);
     if (routed(session.key)) {
       await awaitStored(
-        () => storage().files.put(session.key, bytes, { blockId: `r${start}` }),
+        () => storage().files.put(session.key, bytes, { blockId: block }),
         () => failedWrite(mapping.logicalName, id, session.key),
       );
-      session.chunks.push(`r${start}`);
+      session.chunks.push(block);
     } else session.chunks.push(bytes);
-    if (start === 0) session.head = bytes.subarray(0, 16);
-    session.received = end + 1;
-    if (session.received < total) return { status: 206, headers: { 'OData-Version': '4.0' } };
+    if (session.received === 0) session.head = bytes.subarray(0, 16);
+    session.received += bytes.length;
+    if (!last) return { status: 206, headers: { 'OData-Version': '4.0' } };
     sessions.delete(token);
     const data = routed(session.key) ? null : Buffer.concat(session.chunks);
     const entry = prepared({
@@ -838,7 +985,7 @@ export function install(api) {
       kind,
       def,
       name: session.name,
-      size: total,
+      size: session.received,
       head: session.head ?? Buffer.alloc(0),
       mimeType: mimeOf(c),
       now: clock(),
@@ -853,9 +1000,7 @@ export function install(api) {
           () => failedWrite(mapping.logicalName, id, session.key),
         );
       }
-      await writeFiles((released) =>
-        place(store, recordOf(store, mapping, id), column, kind, entry, session.fileId, released),
-      );
+      await placeOn(c, mapping, { id, column, kind, entry, fileId: session.fileId });
     } finally {
       unhold();
     }
@@ -865,13 +1010,20 @@ export function install(api) {
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function download(
     c,
     { mapping, id, column, kind, def },
+    { whole: unranged = false } = {},
   ) {
-    const row = recordOf(store, mapping, id);
+    // Native answers the download route's own errors (404 and 416 observed) as plain application/json, not the OData minimal type,
+    // a missing row too (live open27 raw.006, raw.032).
+    const plain = (error) => Object.assign(error, { details: { ...error.details, contentType: 'application/json' } });
+    let row;
+    try {
+      row = recordOf(store, mapping, id);
+    } catch (error) {
+      throw error instanceof DataError && error.status === 404 ? plain(error) : error;
+    }
     authorize(c, mapping, 'read', row);
     authorizeColumn(c, mapping, column, 'read', id);
     const entry = row[column] ? filesRead(store)[row[column]] : null;
-    // Native answers the download route's own errors (404 and 416 observed) as plain application/json, not the OData minimal type.
-    const plain = (error) => Object.assign(error, { details: { ...error.details, contentType: 'application/json' } });
     // A file column answers an empty value with 404 (native); an image column answers 204.
     if (!entry) {
       if (kind === 'file') throw plain(missing(`No file attachment found for attribute: ${column} EntityId: ${id}.`));
@@ -885,18 +1037,10 @@ export function install(api) {
     // file seam reads the stored bytes unless it asks for the portal image.
     const thumbnail = kind === 'image' && c.url.searchParams.get('size') !== 'full';
     const shrinks = c.portalImage || c.route?.kind === 'value';
-    const shrink = {
-      'image/png': pngThumbnail,
-      'image/jpeg': jpegThumbnail,
-      'image/gif': gifThumbnail,
-      'image/bmp': bmpThumbnail,
-    };
-    const preview =
-      shrinks && thumbnail && Object.hasOwn(shrink, entry.mimeType)
-        ? shrink[entry.mimeType](await readStoredBytes(api, entry))
-        : null;
-    // A portal thumbnail read ignores Range and answers the whole thumbnail (hosted session F1 files runs a and b).
-    const range = c.portalImage && thumbnail ? undefined : header(c, 'range');
+    const preview = shrinks && thumbnail ? thumbnailOf(entry.mimeType, await readStoredBytes(api, entry)) : null;
+    // A thumbnail read ignores Range and answers the whole thumbnail (hosted session F1 files runs a and b, live open41
+    // *.image.range).
+    const range = unranged || (shrinks && thumbnail) ? undefined : header(c, 'range');
     const whole = preview ?? (range === undefined && entry.data != null ? await readStoredBytes(api, entry) : null);
     const size = whole?.length ?? storedSize(entry);
     // The type of the bytes served: a thumbnail keeps its source format (hosted session F2), so it is the stored type,
@@ -952,7 +1096,13 @@ export function install(api) {
   async function clear(c, { mapping, id, column, kind }) {
     authorize(c, mapping, 'update', recordOf(store, mapping, id));
     authorizeColumn(c, mapping, column, 'update', id);
-    await writeFiles((released) => release(store, recordOf(store, mapping, id), column, kind, released));
+    await writeFiles((released) => {
+      const row = recordOf(store, mapping, id);
+      // Native advances the row for every image DELETE, an empty column's too, and leaves it alone for an empty file column.
+      const touches = kind === 'image' || row[column] != null;
+      release(store, row, column, kind, released);
+      if (touches) api.records.touchInternal(c, mapping.logicalName, row);
+    });
     return { status: 204 };
   }
 
@@ -967,7 +1117,7 @@ export function install(api) {
    * The connector's exact response shapes for these two actions are a guess.
    */
   // The portal Web API (webapi-handler.mjs fileColumnRequest) also calls it, with operation 'delete' (the column's DELETE)
-  // and contentType (the upload's Content-Type); fileContentInternal.kindOf(entity, column) answers 'file', 'image' or null.
+  // and contentType (the upload's Content-Type), and caller ({ portal, identity }: who the change is stamped for); fileContentInternal.kindOf(entity, column) answers 'file', 'image' or null.
 
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function fileContentInternal({
     principal,
@@ -982,6 +1132,7 @@ export function install(api) {
     contentType = null,
     defaultName = false,
     portalImage = false,
+    caller = null,
   } = {}) {
     validateServiceProfile(principal);
     const mapping = store.resolveMapping(entity);
@@ -994,7 +1145,7 @@ export function install(api) {
       throw invalid('The file operation must be download, upload or delete.');
     authorizeGrant(store, principal, mapping.logicalName, download ? 'read' : 'update', row);
     if (operation === 'delete')
-      return { statusCode: (await clear({ authorized: true }, { mapping, id, ...found })).status, body: {} };
+      return { statusCode: (await clear({ ...caller, authorized: true }, { mapping, id, ...found })).status, body: {} };
     const url = new URL(`http://localhost/${download && size === 'full' ? '?size=full' : ''}`);
     if (download) {
       const headers = typeof range === 'string' ? { range } : {};
@@ -1034,6 +1185,7 @@ export function install(api) {
     const type = shaped ? content['$content-type'] : contentType;
     const answer = await upload(
       {
+        ...caller,
         authorized: true,
         url,
         headers: { 'x-ms-file-name': name, ...(type ? { 'content-type': type } : {}) },
@@ -1048,10 +1200,16 @@ export function install(api) {
   api.records.fileContentInternal = fileContentInternal;
 
   // Synchronous without a storage route; a routed write returns the provider puts' promise (awaited inside the write).
-  function beforeWriteImage({ mapping, operation, data, existing, files, puts, column, def }) {
+  function beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def }) {
     if (!data || !Object.hasOwn(data, column)) return;
-    const value = data[column];
-    if (operation === 'create' && value != null && !isPrimary(column, def)) {
+    // Text without a character clears the image.
+    const value = typeof data[column] === 'string' && !data[column].trim() ? null : data[column];
+    // Bytes of no supported format are refused before anything else is.
+    if (typeof value === 'string' && BASE64.test(value) && !sniffImage(Buffer.from(value, 'base64')))
+      throw c?.route?.kind === 'property'
+        ? imageFailure(mapping.logicalName, existing?.[mapping.idColumn], column)
+        : invalid('Invalid argument.');
+    if (operation === 'create' && value != null && !isPrimary(mapping, column, def)) {
       throw invalid(
         `Non-primary image attribute ${column} of entity ${mapping.logicalName} is not allowed to upload during Create operation.`,
         NON_PRIMARY_INNER,
@@ -1075,9 +1233,7 @@ export function install(api) {
       );
     }
     const bytes = Buffer.from(value, 'base64');
-    // A guess: a record write with bytes that are not a supported image answers "Invalid argument." (0x80040203), not the $value wording.
-    if (!sniffImage(bytes)) throw invalid('Invalid argument.');
-    const fileId = uuid();
+    const fileId = fileUuid();
     const entry = (files[fileId] = prepared({
       logical: mapping.logicalName,
       id,
@@ -1093,6 +1249,7 @@ export function install(api) {
       storage().holdWrite?.(fileKey(fileId));
       puts.push(keep(entry, fileId, bytes));
     } else entry.data = bytes.toString('base64');
+    keepImageId(store, entry, existing?.[column]);
     data[column] = fileId;
   }
 
@@ -1101,7 +1258,7 @@ export function install(api) {
     const files = filesOf(store),
       puts = [];
     for (const [column, def] of imageColumns(mapping)) {
-      beforeWriteImage({ mapping, operation, data, existing, files, puts, column, def });
+      beforeWriteImage(c, { mapping, operation, data, existing, files, puts, column, def });
     }
     return puts.length ? Promise.all(puts).then(() => undefined) : undefined;
   }
@@ -1135,31 +1292,92 @@ export function install(api) {
   }
 
   // Read returns image columns as base64 with the companion columns Dataverse adds.
-  function projectImage(c, mapping, row, column, raw, files, key) {
-    if (!Object.hasOwn(row, column)) return;
+  function projectImage(c, mapping, row, column, raw, files, { key, whole, leads, ordered }) {
+    const direct = Boolean(c.dataverseHttpReader) && !c.portal;
+    const parts = [`${column}id`, `${column}_timestamp`, `${column}_url`];
+    if (!Object.hasOwn(row, column) && !(direct && parts.some((name) => Object.hasOwn(row, name)))) return;
+    const asked = Object.hasOwn(row, column);
     const fileId = raw?.[column] ?? null;
     const entry = fileId ? files[fileId] : null;
-    const stamp = entry ? Date.parse(entry.createdOn) : null; // The native _timestamp format is a guess.
-    if (entry?.data == null && entry?.key)
-      deferBytes(c, row, column, async () => {
+    if (asked) writeImage(c, mapping, row, column, entry, key);
+    // An id the rows are only ordered by comes alone (live open44 order.imageiddesc.*).
+    const together = leads && !ordered?.includes(parts[0]);
+    if (direct) return projectDirectImageParts(c, mapping, row, column, { raw, fileId, entry, parts, whole, together });
+    projectPortalImageParts(mapping, row, column, fileId, entry);
+  }
+
+  // A direct read answers the parts of an image column it names, or all of them for a whole row.
+  function projectDirectImageParts(c, mapping, row, column, { raw, fileId, entry, parts, whole, together }) {
+    const held = entry ? partsOf(mapping, column, fileId, entry, raw[mapping.idColumn]) : {};
+    const named = whole ? parts : parts.filter((name) => Object.hasOwn(row, name));
+    // The id comes with the other parts when the row, or the first one of its list, holds an image (live open31 list.*,
+    // item.*, q17w media.select.1).
+    const answered = named.includes(parts[0]) && together ? parts : named;
+    for (const name of parts) {
+      if (answered.includes(name)) row[name] = held[name] ?? raw?.[name] ?? null;
+      else delete row[name];
+    }
+    const stamp = held[parts[1]];
+    if (stamp && answered.includes(parts[1]) && c.include?.(FORMATTED.slice(1)))
+      row[`${parts[1]}${FORMATTED}`] = formattedValue(stamp, { dataverseType: 'bigint' }, store.state.settings);
+  }
+
+  // A portal read answers the image's id, moment and download address.
+  function projectPortalImageParts(mapping, row, column, fileId, entry) {
+    const moment = entry ? Date.parse(entry.createdOn) : null;
+    Object.assign(row, {
+      [`${column}id`]: fileId,
+      [`${column}_timestamp`]: moment,
+      [`${column}_url`]: entry
+        ? `/Image/download.aspx?Entity=${mapping.logicalName}&Attribute=${column}&Id=${fileId}&Timestamp=${moment}`
+        : null,
+    });
+  }
+
+  // An image as a row answers it: its base64 under `name`, read before the response leaves when a provider holds it.
+  function writeImage(c, mapping, row, name, entry, key) {
+    const direct = Boolean(c.dataverseHttpReader) && !c.portal;
+    // A direct read answers the thumbnail, as the raw value does (live open27 property.006).
+    const shown = async () => {
+      const bytes = await readStoredBytes(api, entry);
+      return (direct && thumbnailOf(entry.mimeType, bytes)) || bytes;
+    };
+    if (entry && direct && entry.data != null) {
+      const bytes = Buffer.from(entry.data, 'base64');
+      row[name] = Buffer.from(thumbnailOf(entry.mimeType, bytes) ?? bytes).toString('base64');
+    } else if (entry?.data == null && entry?.key)
+      deferBytes(c, row, name, async () => {
         // A blob the provider no longer has reads as null with a diagnostic, like storage routing (STORAGE_OBJECT_MISSING).
         try {
-          return (await readStoredBytes(api, entry)).toString('base64');
+          return Buffer.from(await shown()).toString('base64');
         } catch (error) {
           if (error?.code !== 'NotFound') throw error;
           storageByApi.get(api)?.missing?.(mapping.logicalName, key, entry.key);
           return null;
         }
       });
-    else row[column] = entry ? entry.data : null;
-    row[`${column}id`] = fileId;
-    row[`${column}_timestamp`] = stamp;
-    row[`${column}_url`] = entry
-      ? `/Image/download.aspx?Entity=${mapping.logicalName}&Attribute=${column}&Id=${fileId}&Timestamp=${stamp}`
-      : null;
+    else row[name] = entry ? entry.data : null;
   }
+  // The images a FetchXML row names hold their file's id until here.
+  function projectFetchedImages(c, row, columns) {
+    const files = filesRead(store);
+    for (const { key, entity } of columns) {
+      if (row[key] == null) continue;
+      const entry = files[row[key]];
+      writeImage(c, store.resolveMapping(entity), row, key, entry, entry?.recordId);
+      if (row[key] == null) delete row[key];
+    }
+  }
+  // An image written as it already is gets a new moment and nothing else (live open31 id.propertyAgain, id.uploadAgain).
+  const restampImage = (row, column) => {
+    const entry = filesOf(store)[row[column]];
+    if (!entry) return;
+    const now = clock();
+    entry.createdOn = new Date(now).toISOString();
+    entry.ticks = imageTicks(now);
+  };
 
-  function project(c, mapping, formatted) {
+  function project(c, mapping, formatted, { whole = false, lead = null, ordered = [] } = {}) {
     const images = imageColumns(mapping);
     if (!images.length) return;
     const files = filesRead(store);
@@ -1172,20 +1390,29 @@ export function install(api) {
       if (!row || typeof row !== 'object') continue;
       const key = guidKey(row[mapping.idColumn]);
       const raw = key ? stored.get(key) : undefined;
-      for (const [column] of images) projectImage(c, mapping, row, column, raw, files, key);
+      const first = lead == null ? raw : stored.get(guidKey(lead));
+      for (const [column] of images)
+        projectImage(c, mapping, row, column, raw, files, {
+          key,
+          whole,
+          leads: files[first?.[column]] != null,
+          ordered,
+        });
     }
   }
 
   // Annotation and attachment block messages. Their size limit is platform-settings assertAttachmentSize (MaxUploadFileSize
   // against the Base64 length, /_sim overrides honoured), checked per block here and again by the record pipeline at commit.
-  // Initialize*BlocksUpload takes Target and answers a continuation token. Upload is create-only, so the
-  // session names the table being created and the Target the new row regards (a guess at the native Target semantics).
+  // Initialize*BlocksUpload takes Target and answers a continuation token. Upload is create-only. A Target of the table
+  // being created is the new row itself, with its id and lookups (live operations-actions CommitAnnotationBlocksUpload.success
+  // answers the Target's annotationid); a Target of another table is the row the new one regards (a guess).
   function initBlocksUpload(c, logical, name) {
     const input = bodyOf(c);
     const { mapping, id } = targetOf(store, input.Target);
     principals.authorize({ user: c.user, entity: logical, operation: 'create' });
+    const own = mapping.logicalName === logical;
     const token = uuid(),
-      rowId = uuid();
+      rowId = own ? id : uuid();
     openSession(token, {
       mode: 'blocks',
       entity: mapping.logicalName,
@@ -1198,7 +1425,9 @@ export function install(api) {
       bytes: 0,
       blocks: new Map(),
       rowId,
-      key: `annotations/${rowId}/1`,
+      own,
+      // A row the caller names may exist: its stored bytes keep their own key until this session creates a row.
+      key: `annotations/${guidKey(rowId)}/${own ? randomInt(2, 2 ** 47) : 1}`,
     });
     return reply(c, name, { FileContinuationToken: token });
   }
@@ -1211,6 +1440,8 @@ export function install(api) {
   async function commitRowBlocks(c, logical, name) {
     const input = bodyOf(c);
     const token = String(input.FileContinuationToken ?? '');
+    // live operations-actions Commit{Annotation,Attachment}BlocksUpload.absent
+    if (liveSession(token)?.mode !== 'blocks') throw invalid('Invalid FileContinuationToken provided', '0x80040216');
     const session = sessionOf(token, 'blocks');
     if (session.role !== logical) throw invalid('The file upload session is not valid.');
     const list = Array.isArray(input.BlockList) ? input.BlockList : [];
@@ -1228,26 +1459,12 @@ export function install(api) {
       const joined = await joinBlocks(session, list, mimetype);
       size = joined.size;
       const body = joined.bytes ? joined.bytes.toString('base64') : null;
-      const id = session.rowId,
-        regarding = { id: session.id, logical_name: session.entity };
       const row = { filesize: size, filename, mimetype, ...(joined.bytes ? {} : { __blobkey: session.key }) };
-      if (logical === 'annotation') {
-        Object.assign(row, {
-          annotationid: id,
-          objectid: regarding,
-          objecttypecode: session.entity,
-          documentbody: body,
-          isdocument: true,
-        });
-        if (target.subject != null) row.subject = target.subject;
-      } else {
-        Object.assign(row, {
-          activitymimeattachmentid: id,
-          objectid: regarding,
-          objecttypecode: session.entity,
-          activityid: regarding,
-          body,
-        });
+      fillBlocksRow(row, logical, session, target, body);
+      if (session.own) {
+        // The caller's own columns: a lookup value takes the same checks as a bind, the owner's assign included.
+        api.records.authorizeLookupValues(c, api.store.resolveMapping(logical), row);
+        api.records.authorizeRowBinds(c, logical, row);
       }
       await write(() => createThroughPipeline(api, c, logical, row));
     } finally {
@@ -1259,13 +1476,49 @@ export function install(api) {
     return reply(c, name, { ...answer, FileSizeInBytes: size });
   }
 
-  // Initialize*BlocksDownload takes Target (the annotation or activitymimeattachment row) and answers the same shape as
-  // InitializeFileBlocksDownload. The answer shape and error wording for a row with no bytes are a guess.
+  // The Target's own columns and lookup binds make the row; the bytes and their facts come from the session.
+  function fillOwnBlocksRow(row, logical, target, id, body) {
+    for (const [key, value] of Object.entries(target)) if (!key.startsWith('@') && !(key in row)) row[key] = value;
+    row[logical === 'annotation' ? 'annotationid' : 'activitymimeattachmentid'] = id;
+    if (logical === 'annotation') Object.assign(row, { documentbody: body, isdocument: true });
+    else row.body = body;
+  }
+
+  // The columns of the row a block commit creates, beside its file facts.
+  function fillBlocksRow(row, logical, session, target, body) {
+    const id = session.rowId,
+      regarding = { id: session.id, logical_name: session.entity };
+    if (session.own) fillOwnBlocksRow(row, logical, target, id, body);
+    else if (logical === 'annotation') {
+      Object.assign(row, {
+        annotationid: id,
+        objectid: regarding,
+        objecttypecode: session.entity,
+        documentbody: body,
+        isdocument: true,
+      });
+      if (target.subject != null) row.subject = target.subject;
+    } else {
+      Object.assign(row, {
+        activitymimeattachmentid: id,
+        objectid: regarding,
+        objecttypecode: session.entity,
+        activityid: regarding,
+        body,
+      });
+    }
+  }
+
+  // Initialize*BlocksDownload takes Target (the annotation or activitymimeattachment row). The error wording for a row with
+  // no bytes is a guess.
   async function initBlocksDownload(c, logical, column, name) {
     const input = bodyOf(c);
-    const { mapping, id } = targetOf(store, input.Target);
-    if (mapping.logicalName !== logical) throw invalid(`Target must be a ${logical} row.`);
-    const row = recordOf(store, mapping, id);
+    const { mapping: given, id } = targetOf(store, input.Target);
+    // The Target's id is read as a row of the message's table, whatever its type (live operations-actions
+    // Initialize{Annotation,Attachment}BlocksDownload.absent name the table as below).
+    const mapping = given.logicalName === logical ? given : store.resolveMapping(logical);
+    const row = store.tableRows(logical).find((r) => sameGuid(r[mapping.idColumn], id));
+    if (!row) throw missing(`Entity '${NOT_FOUND_NAMES[logical] ?? logical}' With Id = ${id} Does Not Exist`);
     authorize(c, mapping, 'read', row);
     const key = row[column] == null ? blobKeyOf(logical, row) : null;
     if (row[column] == null && !key) throw missing(`No file found for ${logical} ${id}.`);
@@ -1281,10 +1534,9 @@ export function install(api) {
       id,
     });
     return reply(c, name, {
+      FileContinuationToken: token,
       FileSizeInBytes: size,
       FileName: row.filename ?? '',
-      FileContinuationToken: token,
-      IsChunkingSupported: true,
     });
   }
 
@@ -1427,11 +1679,12 @@ export function install(api) {
         });
         if (joined.bytes) entry.data = joined.bytes.toString('base64');
         else entry.key = session.key;
-        await writeFiles((released) => {
-          if (mapping)
-            place(store, recordOf(store, mapping, session.id), session.column, session.kind, entry, fileId, released);
-          else filesOf(store)[fileId] = { ...entry, creator: session.creator };
-        });
+        if (mapping)
+          await placeOn(c, mapping, { id: session.id, column: session.column, kind: session.kind, entry, fileId });
+        else
+          await writeFiles(() => {
+            filesOf(store)[fileId] = { ...entry, creator: session.creator };
+          });
       } finally {
         unhold();
       }
@@ -1448,6 +1701,11 @@ export function install(api) {
       authorize(c, mapping, 'read', row);
       authorizeColumn(c, mapping, found.column, 'read', id);
       const entry = row[found.column] ? filesRead(store)[row[found.column]] : null;
+      // A thumbnail-only image column stores no file to download.
+      if (entry && found.kind === 'image' && found.def?.canStoreFullImage !== true)
+        throw missing(
+          `No FileAttachment records found for imagedescriptorId: ${row[found.column]} for image attribute: ${found.column} of ${mapping.logicalName} record with id ${id}`,
+        );
       if (!entry) throw missing(`No file found for ${found.column} of ${mapping.logicalName} record ${id}.`); // Native wording not known.
       const token = uuid();
       openSession(token, {
@@ -1494,9 +1752,9 @@ export function install(api) {
       const input = bodyOf(c);
       const key = guidKey(input.FileId);
       const entry = key && Object.hasOwn(filesRead(store), key) ? filesRead(store)[key] : null;
-      if (!entry) throw missing(`File ${input.FileId} does not exist.`);
+      if (!entry) throw missingFile(input.FileId);
       if (entry.entity == null) {
-        if (entry.creator !== c.user?.systemuserid) throw missing(`File ${input.FileId} does not exist.`);
+        if (entry.creator !== c.user?.systemuserid) throw missingFile(input.FileId);
         await writeFiles((released) => {
           delete filesOf(store)[key];
           released.push(fileKey(key));
@@ -1509,7 +1767,10 @@ export function install(api) {
       const found = fileColumn(mapping, entry.column);
       await writeFiles((released) => {
         const row = recordOf(store, mapping, entry.recordId);
-        if (guidKey(row[entry.column]) === key) release(store, row, entry.column, found?.kind, released);
+        if (guidKey(row[entry.column]) === key) {
+          release(store, row, entry.column, found?.kind, released);
+          api.records.touchInternal(c, mapping.logicalName, row);
+        }
         delete filesOf(store)[key];
         released.push(fileKey(key));
       });
@@ -1526,12 +1787,44 @@ export function install(api) {
       const mapping = mappingOfSet(store, route.set);
       return Boolean(mapping && fileColumn(mapping, route.segment));
     },
-    async (c) => (await stream(c)) ?? api.records.handle(c),
+    async (c) => {
+      assertValueOptions(c);
+      try {
+        return withAnnotations(c, await stream(c)) ?? (await api.records.handle(c));
+      } catch (error) {
+        // A raw value whose row is not found by its key is refused like every other one (live open40 *.get.file).
+        if (error instanceof DataError && error.status === 404 && c.method === 'GET' && c.route?.kind === 'value')
+          error.details = { contentType: 'application/json', ...error.details };
+        throw error;
+      }
+    },
   );
+  // The raw value of a file or an image is read with the options any $value read checks first: a repeated option name and
+  // $select/$expand on a binary (live open26 file.001, .014-.018, image.001, .014-.018), answered as the stream's own errors
+  // are, as plain JSON. Other options are ignored.
+  function assertValueOptions(c) {
+    if (c.method !== 'GET' || c.route?.kind !== 'value' || !c.dataverseHttpReader || c.portal) return;
+    assertQueryNames(c.url);
+    try {
+      assertSelectExpandText(c.url.searchParams, 'Edm.Binary');
+    } catch (error) {
+      if (error instanceof DataError)
+        error.details = { ...error.details, unannotated: true, contentType: 'application/json' };
+      throw error;
+    }
+  }
+  // A read of a file or image names the annotations it was asked for, as every Web API read does (live q17w-s7 p.single.75, .84).
+  function withAnnotations(c, answer) {
+    const read = c.method === 'GET' && answer?.status >= 200 && answer.status < 300;
+    const applied = read && preferenceApplied({ annotations: c.prefer?.annotations });
+    return applied ? { ...answer, headers: { ...answer.headers, 'Preference-Applied': applied } } : answer;
+  }
   recordHooks.add('stream', stream);
   recordHooks.add('beforeWrite', beforeWrite);
   recordHooks.add('afterWrite', afterWrite);
   recordHooks.add('project', project);
+  recordHooks.add('fetchedImages', projectFetchedImages);
+  recordHooks.add('sameImage', restampImage);
   for (const [name, handle] of Object.entries(actions)) {
     registry.register({
       name,
@@ -1635,6 +1928,13 @@ export function install(api) {
       const source = String(input.DataSource ?? 'default').toLowerCase();
       if (!['default', 'bin', 'retained'].includes(source))
         throw invalid('DataSource must be default, bin or retained.');
+      // A column the table does not have is refused before the row is read (live operations-functions GetFileSasUrl.absent).
+      const name = input.FileAttributeName;
+      if (name && !NOTE_TABLES.has(mapping.logicalName) && !columnsOf(mapping)[name])
+        throw invalid(
+          `Unable to retrieve attribute '${name}' for entity '${mapping.logicalName}'. Please provide a valid attribute name.`,
+          '0x80040530',
+        );
       const row =
         source === 'default'
           ? recordOf(store, mapping, id)
@@ -1643,7 +1943,7 @@ export function install(api) {
             );
       if (!row) throw missing(`${mapping.logicalName} With Id = ${id} Does Not Exist`);
       authorize(c, mapping, 'read', row);
-      if (['annotation', 'activitymimeattachment'].includes(mapping.logicalName)) {
+      if (NOTE_TABLES.has(mapping.logicalName)) {
         if (input.FileAttributeName !== '') throw invalid('FileAttributeName must be empty for notes and attachments.');
         return noteSasResponse(c, row, mapping);
       }
@@ -1658,7 +1958,19 @@ export function install(api) {
     binding: 'unbound',
     csdl: `<ComplexType Name="InitializeUploadUsingSasResponse"><Property Name="SasUrl" Type="Edm.String" /><Property Name="FileContinuationToken" Type="Edm.String" /></ComplexType><ComplexType Name="GetFileSasUrlForUploadResponse"><Property Name="Result" Type="mscrm.InitializeUploadUsingSasResponse" /></ComplexType><Function Name="GetFileSasUrlForUpload"><Parameter Name="Target" Type="mscrm.crmbaseentity" Nullable="false" /><Parameter Name="FileAttributeName" Type="Edm.String" Nullable="false" /><Parameter Name="FileName" Type="Edm.String" Nullable="false" /><ReturnType Type="mscrm.GetFileSasUrlForUploadResponse" Nullable="false" /></Function>`,
     handle: async (c) => {
-      const result = await actions.InitializeFileBlocksUpload({ ...c, body: { ...bodyOf(c), ...c.params } });
+      const input = { ...bodyOf(c), ...c.params };
+      // A column the table does not have is named as the platform's attribute lookup names it (live operations-functions
+      // GetFileSasUrlForUpload.absent).
+      const { mapping } = targetOf(store, input.Target);
+      const name = input.FileAttributeName;
+      if (name && !columnsOf(mapping)[name])
+        throw new DataError(
+          `'${mapping.logicalName}' entity doesn't contain attribute with Name = '${name}' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).`,
+          400,
+          'InvalidFetchXml',
+          { innerCode: '0x80041103', entity: mapping.logicalName, attribute: name, unannotated: true },
+        );
+      const result = await actions.InitializeFileBlocksUpload({ ...c, body: input });
       const token = result.body.FileContinuationToken;
       return reply(c, 'GetFileSasUrlForUpload', {
         Result: { SasUrl: sasUrl(c, `upload:${token}`, 'w'), FileContinuationToken: token },

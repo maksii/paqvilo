@@ -51,9 +51,20 @@ function operations(api) {
       row,
       mapping: api.store.resolveMapping('report'),
     });
-  const reportOf = (c, operation) => {
+  // `named` is the table name a message's own refusal uses for an absent report.
+  const reportOf = (c, operation, named = 'report') => {
     const id = c.target?.id;
-    const row = rowOf(store, 'report', 'reportid', id) ?? throwNotFound('report', id);
+    const row =
+      rowOf(store, 'report', 'reportid', id) ??
+      (named === 'report'
+        ? throwNotFound(named, id)
+        : // A schema name is written whole: the refusal wording only rewrites logical names.
+          throwError(
+            new DataError(`Entity '${named}' With Id = ${id} Does Not Exist`, 404, 'NotFound', {
+              id,
+              innerCode: '0x80040217',
+            }),
+          ));
     authorizeReport(c, operation, row);
     return row;
   };
@@ -234,10 +245,14 @@ function operations(api) {
       binding: 'entity',
       entity: 'report',
       signature: { response: [['HistoryLimit', 'Edm.Int32']] },
+      // The message itself refuses an absent report (below), so the route passes the reference on.
+      acceptsTargetReference: true,
       // A fixed stand-in of 0: no snapshot history is kept.
       handle: (c) => {
         need(c, 'report', 'Read');
-        reportOf(c, 'read');
+        // This message names the table by its schema name (live operations-functions GetReportHistoryLimit.report.empty.absent;
+        // DownloadReportDefinition.report.empty.absent keeps the logical name).
+        reportOf(c, 'read', 'Report');
         return respond(c, 'GetReportHistoryLimit', { HistoryLimit: 0 });
       },
     },
@@ -275,6 +290,10 @@ function operations(api) {
 
 function throwNotFound(logical, id) {
   throw notFound(logical, id);
+}
+
+function throwError(error) {
+  throw error;
 }
 
 export function install(api) {

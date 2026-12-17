@@ -320,9 +320,8 @@ export function webApiPolicy(portal, store, entity) {
   // enabled for Web Api." although the table's own list named subject).
   const inherited = customActivityColumns(portal, mapping, wildcardExempt);
   const pointerFields = inherited ? new Set(listedNames(settings['Webapi/activitypointer/fields'])) : null;
-  assertActivityList(listed, mapping, portal, inherited, {
-    fromView: String(settings[prefix + 'UseFieldsFromView'] ?? 'false').toLowerCase() === 'true',
-  });
+  const fromView = String(settings[prefix + 'UseFieldsFromView'] ?? 'false').toLowerCase() === 'true';
+  assertActivityList(listed, mapping, portal, inherited, { fromView });
   const writeFields = new Set(fields);
   // Some sites require the wire property to be explicitly enabled.
   // Keep the usual metadata-derived aliases unless that site observation opts in.
@@ -578,6 +577,27 @@ export function webApiPolicy(portal, store, entity) {
   // A lookup's logical name (a single-valued navigation), not a collection-valued navigation or a private column.
   const singleValuedLookup = (name) =>
     !reserved(name) && lookupColumn(name) && (relation(name) ? relation(name).many === false : true);
+  // A $select names a column by its own name, never a lookup's.
+  const selectedField = (field) => {
+    if (!reserved(field) && lookupColumn(field))
+      throw new DataError(
+        `Select _${field}_value instead of the lookup or navigation property ${field}.`,
+        400,
+        'InvalidAttribute',
+        {
+          attribute: field,
+          table: mapping.logicalName,
+        },
+      );
+    path(field);
+  };
+  const filteredPath = (segments) => {
+    // With the columns taken from the Power Pages Web API Columns view, a $filter on the primary key that neither the
+    // view nor the list names is refused, naming the key (dec17-portal settings-use-fields-from-view, after.a and after.b).
+    const key = segments.length === 1 && String(segments[0]?.name ?? segments[0]) === mapping.idColumn;
+    if (fromView && key && !columnListed(mapping.idColumn)) notEnabled(mapping.idColumn, mapping.logicalName);
+    path(segments, { lambda: true });
+  };
   // Every column a query reads must be enabled, including navigation paths,
   // lambda bodies, Dataverse query function PropertyName values and $apply.
   const query = (params, inheritedAliases) => {
@@ -590,24 +610,12 @@ export function webApiPolicy(portal, store, entity) {
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
-    for (const field of selection) {
-      if (!reserved(field) && lookupColumn(field))
-        throw new DataError(
-          `Select _${field}_value instead of the lookup or navigation property ${field}.`,
-          400,
-          'InvalidAttribute',
-          {
-            attribute: field,
-            table: mapping.logicalName,
-          },
-        );
-      path(field);
-    }
+    for (const field of selection) selectedField(field);
     assertActivityColumns(selection, mapping, portal, inherited);
     for (const spec of parseOrderBy(params.get('$orderby'), { dialect: 'dataverse' })) path(spec.path);
     const filter = params.get('$filter');
     const filterPaths = filter ? expressionPaths(parseODataExpression(filter, { dialect: 'dataverse', aliases })) : [];
-    for (const segments of filterPaths) path(segments, { lambda: true });
+    for (const segments of filterPaths) filteredPath(segments);
     const apply = params.get('$apply');
     if (apply) for (const segments of applyPaths(parseApply(apply, { dialect: 'dataverse', aliases }))) path(segments);
     for (const spec of parseExpand(params.get('$expand'))) expand(spec, aliases);

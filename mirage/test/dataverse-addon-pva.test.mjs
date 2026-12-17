@@ -244,7 +244,8 @@ describe('Copilot Studio and Teams messages over HTTP', () => {
     assert.match(first.body['@odata.context'], /#sharedworkspaces\/\$entity$/);
   });
 
-  it("the bot list is the caller's bots as JSON", async () => {
+  // @test-kind observation: the list of readable bots and its shape follow one native capture (operations-actions/1797468488595).
+  it('the bot list is every bot the caller can read, as JSON', async () => {
     const created = await fetch(`${api.origin}/api/data/${VERSION}/bots`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -253,8 +254,16 @@ describe('Copilot Studio and Teams messages over HTTP', () => {
     assert.equal(created.status, 204, await created.text());
     const result = await call('Microsoft.Dynamics.CRM.PvaGetUserBots', { RoleType: 0 });
     assert.equal(result.status, 200);
-    // The seeded bots belong to another user, so only the bot the caller created (its ownerid a stored reference) is listed.
-    assert.deepEqual(JSON.parse(result.body.Bots), [{ botid: id(4), name: 'Invented own bot' }]);
+    // The administrator reads every bot, whoever owns it; only a bot with a publisher counts as published.
+    const bots = JSON.parse(result.body.Bots);
+    assert.deepEqual(
+      bots.map((bot) => bot.id),
+      store.state.tables.bot.map((row) => row.botid),
+    );
+    assert.deepEqual(
+      bots.find((bot) => bot.id === id(4)),
+      { id: id(4), name: 'Invented own bot', isPublished: false, publishedDate: null },
+    );
   });
 
   it('publish is not simulated (internal-only, GC policy)', async () => {

@@ -6,6 +6,7 @@ import { activatePackRegistries, createPackRegistries, validateEndpoints } from 
 import { snapshotPackExports, validatePackExports } from './pack-exports.mjs';
 import { validateWebApiErrorTemplates } from './webapi-error-templates.mjs';
 import { validateDataverseErrorTemplates } from './dataverse-error-templates.mjs';
+import { collectDataverseMetadataDocument } from './dataverse-metadata-document.mjs';
 import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { configurationPresetReport, experimentId } from './experiment-presets.mjs';
@@ -227,6 +228,7 @@ function validatePackTemplates(pack, fail) {
     validateEndpoints(pack.id, dataProperty(pack, 'endpoints')?.value);
     if (templates?.value !== undefined) validateWebApiErrorTemplates(templates.value);
     if (dataverseTemplates?.value !== undefined) validateDataverseErrorTemplates(dataverseTemplates.value);
+    collectDataverseMetadataDocument([pack]);
   } catch (error) {
     fail(error.message);
   }

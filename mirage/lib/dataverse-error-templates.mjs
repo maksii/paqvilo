@@ -29,6 +29,19 @@ const FIELDS = {
   'unknown-property': [],
 };
 const NODES = new Set(['StartObject', 'StartArray', 'PrimitiveValue', 'EndOfInput']);
+// Version 2 names a fault as the payload reader does: where in the body it stands and what is wrong there. Both are words
+// of the reader's own vocabulary, never text of a request.
+const READER_WORD = /^[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*$/;
+function readerFaultKey(descriptor) {
+  templateDataRecord(descriptor, 'Dataverse reader templates');
+  const { position, reason } = descriptor;
+  if (
+    Object.keys(descriptor).length !== 2 ||
+    ![position, reason].every((word) => typeof word === 'string' && word.length <= 80 && READER_WORD.test(word))
+  )
+    throw new Error('Dataverse reader template version 2 requires a position and a reason');
+  return `${position}:${reason}`;
+}
 /** Finite type/node keys deliberately exclude submitted values, routes and schema identifiers. */
 function dataverseReaderTemplateKey(descriptor) {
   templateDataRecord(descriptor, 'Dataverse reader templates');
@@ -159,19 +172,26 @@ function payloadDescriptor(detail, target) {
 export function validateDataverseErrorTemplates(value) {
   templateDataRecord(value, 'Dataverse reader templates');
   if (
-    value?.version !== 1 ||
+    ![1, 2].includes(value?.version) ||
     typeof value.evidence !== 'string' ||
     !value.evidence.trim() ||
     !Array.isArray(value.templates)
   )
-    throw new Error('dataverseErrorTemplates requires version1, evidence and 1..128 templates');
-  const entries = templateDataArray(value.templates, { maximum: 128, label: 'Dataverse reader templates' });
+    throw new Error('dataverseErrorTemplates requires version 1 or 2, evidence and templates');
+  const current = value.version === 2;
+  const entries = templateDataArray(value.templates, {
+    maximum: current ? 2048 : 128,
+    label: 'Dataverse reader templates',
+  });
   const keys = new Set();
   return entries.map((template) => {
     templateDataRecord(template, 'Dataverse reader templates');
     if (!['POST', 'PATCH', 'PUT'].includes(template?.method))
       throw new Error('Dataverse reader template requires evidenced POST/PATCH/PUT method');
-    const key = template.method + ':' + dataverseReaderTemplateKey(template.descriptor);
+    const key =
+      template.method +
+      ':' +
+      (current ? readerFaultKey(template.descriptor) : dataverseReaderTemplateKey(template.descriptor));
     if (keys.has(key)) throw new Error('Duplicate Dataverse reader template descriptor');
     keys.add(key);
     for (const field of ['capturedSourceSha256', 'qualifiedVariationSha256', 'suffixSha256'])
@@ -215,10 +235,12 @@ export function collectDataverseErrorTemplates(packs = []) {
 
 export function appendObservedDataverseErrorTemplate(
   message,
-  { mode = 'diagnostic', templates, method, target = 'record' } = {},
+  { mode = 'diagnostic', templates, method, target = 'record', reader } = {},
 ) {
   if (mode !== 'response-template' || !(templates instanceof Map) || !['POST', 'PATCH', 'PUT'].includes(method))
     return message;
+  const observed = reader && templates.get(`${method}:${reader.position}:${reader.reason}`)?.suffix;
+  if (observed) return reader.reason === 'boolean-cast' ? message.slice(0, -1) + observed + ']' : message + observed;
   const descriptor = dataverseReaderTemplateDescriptor(message, target);
   if (!descriptor) return message;
   let key;

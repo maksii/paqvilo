@@ -120,7 +120,8 @@ test('RetrieveOrganizationInfo lists the solution rows of the organization', asy
   const res = await invoke(t.api, 'RetrieveOrganizationInfo', { user: t.admin });
   assert.equal(res.status, 200);
   assert.match(res.body['@odata.context'], /RetrieveOrganizationInfoResponse$/);
-  assert.equal(res.body.organizationInfo.InstanceType, 13); // not observed natively: a guess
+  // Recorded natively (operations-functions RetrieveOrganizationInfo.empty): the OrganizationType member name.
+  assert.equal(res.body.organizationInfo.InstanceType, 'Developer');
   assert.deepEqual(
     res.body.organizationInfo.Solutions.map((s) => [s.SolutionUniqueName, s.VersionNumber]),
     [['contosoBase', '1.0.0.0']],
@@ -156,6 +157,24 @@ test('RetrieveOrganizationResources counts the interactive and non-interactive u
   assert.equal(r.CurrentNumberOfCustomEntities, before + 1, 'one custom table added');
 });
 
+// @test-kind observation: operations-functions RetrieveOrganizationResources.empty wrote each count beside its limit.
+test('RetrieveOrganizationResources writes each count beside its limit', async () => {
+  const t = await setup();
+  const res = await invoke(t.api, 'RetrieveOrganizationResources', { user: t.admin });
+  assert.deepEqual(Object.keys(res.body.OrganizationResources), [
+    'CurrentNumberOfActiveUsers',
+    'MaxNumberOfActiveUsers',
+    'CurrentNumberOfNonInteractiveUsers',
+    'MaxNumberOfNonInteractiveUsers',
+    'CurrentNumberOfCustomEntities',
+    'MaxNumberOfCustomEntities',
+    'CurrentNumberOfPublishedWorkflows',
+    'MaxNumberOfPublishedWorkflows',
+    'CurrentStorage',
+    'MaxStorage',
+  ]);
+});
+
 test('IsDataEncryptionActive reports encryption active, as new organizations use it by default', async () => {
   const t = await setup();
   const res = await invoke(t.api, 'IsDataEncryptionActive', { user: t.admin });
@@ -175,7 +194,14 @@ test('RetrieveEnvironmentVariableValue reads the value row, else the default, an
   assert.equal((await valueOf(t, 'NEW_GREETING')).body.Value, 'hello', 'the default until a value is set');
   await upsert(t, { SchemaName: 'new_Greeting', Type: 100000000, Value: 'hi' });
   assert.equal((await valueOf(t, 'new_greeting')).body.Value, 'hi', 'the value row wins over the default');
-  await assert.rejects(valueOf(t, 'new_Missing'), notFound);
+  // Recorded natively (operations-functions RetrieveEnvironmentVariableValue.absent).
+  await assert.rejects(
+    valueOf(t, 'new_Missing'),
+    (e) =>
+      e.status === 400 &&
+      e.details?.innerCode === '0x80040265' &&
+      e.message === 'No environment variable definition was found with schema name new_Missing',
+  );
 });
 
 test('RetrieveEnvironmentVariables returns the definitions with their current values, filtered by SchemaNames', async () => {
@@ -189,9 +215,32 @@ test('RetrieveEnvironmentVariables returns the definitions with their current va
     params: { SchemaNames: ['new_Beta'] },
   });
   assert.deepEqual(
-    one.body.value.map((row) => [row.schemaname, row.value]),
+    one.body.value.map((row) => [row.schemaname, row.environmentvariablevalue1_x002e_value]),
     [['new_Beta', '2']],
   );
+});
+
+// @test-kind observation: operations-functions RetrieveEnvironmentVariables.empty wrote each definition typed, without its null
+// columns, row version and overwrite time but with a null default, and the value row's value before the managed property.
+test('RetrieveEnvironmentVariables writes each definition as the service does, with its value row as a linked column', async () => {
+  const t = await setup();
+  await upsert(t, { SchemaName: 'new_Alpha', Type: 100000000, Value: 'a' });
+  await upsert(t, { SchemaName: 'new_Bare', Type: 100000000 });
+  const { value } = (await invoke(t.api, 'RetrieveEnvironmentVariables', { user: t.admin })).body;
+  const alpha = value.find((row) => row.schemaname === 'new_Alpha');
+  const bare = value.find((row) => row.schemaname === 'new_Bare');
+  assert.equal(Object.keys(alpha)[0], '@odata.type');
+  assert.equal(alpha['@odata.type'], '#Microsoft.Dynamics.CRM.environmentvariabledefinition');
+  assert.equal(alpha.environmentvariablevalue1_x002e_value, 'a');
+  assert.equal('environmentvariablevalue1_x002e_value' in bare, false);
+  for (const row of value) {
+    assert.equal('versionnumber' in row, false);
+    assert.equal('overwritetime' in row, false);
+    assert.deepEqual(
+      Object.entries(row).filter(([name, item]) => item === null && name !== 'defaultvalue'),
+      [],
+    );
+  }
 });
 
 // @test-kind security: a stored variable value is returned only to a caller who may read the value row and its definition row
@@ -204,7 +253,7 @@ test('RetrieveEnvironmentVariableValue and RetrieveEnvironmentVariables withhold
   );
   const listed = await invoke(t.api, 'RetrieveEnvironmentVariables', { user: t.basic });
   assert.equal(
-    listed.body.value.some((row) => row.value === 'internal-value-123'),
+    listed.body.value.some((row) => row.environmentvariablevalue1_x002e_value === 'internal-value-123'),
     false,
     'the list does not carry the stored value',
   );
@@ -315,11 +364,12 @@ test('RetrieveDeploymentLicenseType and RetrieveLicenseInfo answer with the docu
   assert.equal(type.body.licenseType, 'Trial');
   const info = await invoke(t.api, 'RetrieveLicenseInfo', { user: t.admin, params: { AccessMode: 0 } });
   assert.equal(info.body.GrantedLicenseCount, 3, 'the interactive users hold the granted licenses');
-  assert.equal(info.body.AvailableCount, 0);
+  assert.equal(info.body.AvailableCount, 1000000);
   await assert.rejects(invoke(t.api, 'RetrieveLicenseInfo', { user: t.admin, params: { AccessMode: 'all' } }), refused);
 });
 
-test('RetrieveUserLicenseInfo answers for a known systemuser and refuses an unknown one', async () => {
+// Recorded natively (operations-functions RetrieveUserLicenseInfo.systemuser.empty.absent): an absent user gets the same answer.
+test('RetrieveUserLicenseInfo answers the empty plan list for a known and for an absent systemuser', async () => {
   const t = await setup();
   const res = await invoke(t.api, 'RetrieveUserLicenseInfo', {
     kind: 'function',
@@ -330,14 +380,17 @@ test('RetrieveUserLicenseInfo answers for a known systemuser and refuses an unkn
   });
   assert.equal(res.status, 200);
   assert.deepEqual(res.body.licenseInfo.ServicePlans, []);
-  await assert.rejects(
-    invoke(t.api, 'RetrieveUserLicenseInfo', {
-      binding: 'entity',
-      entity: 'systemuser',
-      user: t.admin,
-      target: { id: UNKNOWN },
-    }),
-    notFound,
+  const absent = await invoke(t.api, 'RetrieveUserLicenseInfo', {
+    binding: 'entity',
+    entity: 'systemuser',
+    user: t.admin,
+    target: { id: UNKNOWN },
+  });
+  assert.deepEqual(absent.body.licenseInfo, { ServicePlans: [] });
+  assert.equal(
+    t.api.registry.find({ name: 'RetrieveUserLicenseInfo', kind: 'function', binding: 'entity', entity: 'systemuser' })
+      .acceptsTargetReference,
+    true,
   );
 });
 
@@ -456,13 +509,14 @@ test('SaveSettingValue writes an environment value without AppUniqueName and an 
   await denied(saveSetting(t, { SettingName: 'new_Count', Value: '3' }, t.basic));
 });
 
-test('RetrieveSetting refuses an unknown setting or app', async () => {
+// Recorded natively (operations-functions RetrieveSetting.absent): an unknown setting answers SettingDetail null.
+test('RetrieveSetting answers a null detail for an unknown setting and refuses an unknown app', async () => {
   const t = await setup();
   await seedApp(t);
   await defineSettings(t, [
     { uniquename: 'new_Both', datatype: 1, defaultvalue: 'd', isoverridable: true, overridablelevel: 0 },
   ]);
-  await assert.rejects(readSetting(t, 'new_Missing'), notFound);
+  assert.equal((await readSetting(t, 'new_Missing')).body.SettingDetail, null);
   await assert.rejects(readSetting(t, 'new_Both', 'new_noapp'), notFound);
 });
 
@@ -500,6 +554,24 @@ test('SetDataEncryptionKey stores the key that RetrieveDataEncryptionKey returns
   );
 });
 
+// @test-kind observation: facts-org of the developer environment: sampledataimportid is the empty GUID while the platform's
+// Sample Data import exists, and InstallSampleData.empty (operations-actions) answers already installed.
+test('InstallSampleData reports the sample data import of an organization whose sampledataimportid is the empty GUID', async () => {
+  const t = await setup();
+  await t.store.transact(() => {
+    if (!t.store.state.tables.organization?.length) t.store.state.tables.organization = [{ organizationid: ORG }];
+    t.store.state.tables.organization[0].sampledataimportid = '00000000-0000-0000-0000-000000000000';
+    t.store.state.tables.import = [{ importid: UNKNOWN, name: 'Sample Data', statuscode: 4 }];
+  });
+  await assert.rejects(
+    action(t.api, 'InstallSampleData', { user: t.admin }),
+    (e) => e.status === 400 && e.details?.innerCode === '0x80040216',
+  );
+  assert.equal((await action(t.api, 'UninstallSampleData', { user: t.admin })).status, 204);
+  assert.deepEqual(t.store.state.tables.import, []);
+  assert.equal((await action(t.api, 'InstallSampleData', { user: t.admin })).status, 204);
+});
+
 test('InstallSampleData sets organization.sampledataimportid once and UninstallSampleData clears it, admin only', async () => {
   const t = await setup();
   await t.store.transact(() => {
@@ -513,7 +585,12 @@ test('InstallSampleData sets organization.sampledataimportid once and UninstallS
     /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     'the import id is set',
   );
-  await assert.rejects(action(t.api, 'InstallSampleData', { user: t.admin }), refused);
+  // Recorded natively (operations-actions InstallSampleData.empty).
+  await assert.rejects(
+    action(t.api, 'InstallSampleData', { user: t.admin }),
+    (e) =>
+      e.status === 400 && e.details?.innerCode === '0x80040216' && e.message === 'Sample Data is already Installed',
+  );
   await denied(action(t.api, 'UninstallSampleData', { user: t.basic }));
   assert.equal((await action(t.api, 'UninstallSampleData', { user: t.admin })).status, 204);
   assert.equal(sampleImportId(), null);
@@ -551,6 +628,27 @@ test('RetrieveAbsoluteAndSiteCollectionUrl composes parent and relative URLs and
   const site = await urls('sharepointsite', SITE);
   assert.equal(site.AbsoluteUrl, SITE_URL);
   assert.equal(site.SiteCollectionUrl, '', 'blank without isgridpresent');
+});
+
+// @test-kind observation: operations-functions RetrieveAbsoluteAndSiteCollectionUrl.*.empty.absent of an organization with no
+// SharePoint site (facts-org sharepointsites 0): the gateway's 502 page, whatever the row.
+test('RetrieveAbsoluteAndSiteCollectionUrl answers the gateway 502 page when no SharePoint site exists', async () => {
+  const t = await setup();
+  const res = await invoke(t.api, 'RetrieveAbsoluteAndSiteCollectionUrl', {
+    binding: 'entity',
+    entity: 'sharepointdocumentlocation',
+    user: t.admin,
+    target: { id: UNKNOWN },
+  });
+  assert.equal(res.status, 502);
+  assert.equal(res.headers['content-type'], 'text/html');
+  assert.equal(res.bare, true, 'the gateway page carries none of the service headers');
+  assert.equal(res.unmetered, true);
+  assert.equal(Buffer.byteLength(res.body), 1477);
+  assert.match(
+    res.body,
+    /^<!DOCTYPE html[^]*<h2>502 - Web server received an invalid response while acting as a gateway or proxy server\.<\/h2>[^]*<\/html>\r\n$/,
+  );
 });
 
 test('RetrievePersonalWall returns followed and own posts newest first, paged, with CommentsPerPost comments; RetrieveRecordWall honours SortDirection, Keyword and dates', async () => {
@@ -751,7 +849,9 @@ test('GenerateSocialProfile returns the matching profile or creates one; Execute
   assert.match(fx.body['@odata.context'], /crmbaseentity$/);
 });
 
-test('RetrieveUserApplicationLicenseAccess refuses an unknown application; RetrieveTimelineWallRecords needs FetchXml and a valid RollupType', async () => {
+// Recorded natively (operations-functions RetrieveUserApplicationLicenseAccess.systemuser.success): an application user with an
+// id no app has is an excluded user.
+test('RetrieveUserApplicationLicenseAccess reports an application user as excluded; RetrieveTimelineWallRecords needs FetchXml and a valid RollupType', async () => {
   const t = await setup();
   const access = (ApplicationId) =>
     invoke(t.api, 'RetrieveUserApplicationLicenseAccess', {
@@ -761,10 +861,20 @@ test('RetrieveUserApplicationLicenseAccess refuses an unknown application; Retri
       target: { id: t.basic.systemuserid },
       params: { ApplicationId },
     });
-  await assert.rejects(access(APP), notFound);
-  await seedApp(t);
-  assert.equal((await access(APP)).body.LicenseAccessInfo, '{}');
+  assert.equal((await access(APP)).body.LicenseAccessInfo, '{}', 'an interactive user: no license model');
   await assert.rejects(access('not-a-guid'), refused);
+  await t.store.transact(() => {
+    t.store.state.tables.systemuser.find((u) => u.systemuserid === t.basic.systemuserid).applicationid = APP;
+  });
+  assert.deepEqual(JSON.parse((await access(UNKNOWN)).body.LicenseAccessInfo), {
+    SystemUserId: t.basic.systemuserid,
+    ApplicationId: UNKNOWN,
+    IsLicenseEnforcementOn: true,
+    HasLicenseAccess: true,
+    AccessType: 3,
+    AccessTypeName: 'ExcludedUser',
+    AccessReason: 'ApplicationUser',
+  });
 
   const FetchXml = `<fetch><entity name="activitypointer"><all-attributes /></entity></fetch>`;
   const timeline = (params) =>

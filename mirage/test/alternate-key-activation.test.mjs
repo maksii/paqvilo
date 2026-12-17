@@ -1,9 +1,18 @@
 // Alternate key index jobs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { startAdminApi } from './support/web-api.mjs';
 import { failDuplicateSeededKeys } from '../lib/dataverse-metadata-tables.mjs';
+
+// ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions
+// ImportSolution.empty lists OverwriteUnmanagedCustomizations, PublishWorkflows, CustomizationFile and ImportJobId).
+const importFlags = () => ({
+  OverwriteUnmanagedCustomizations: false,
+  PublishWorkflows: false,
+  ImportJobId: randomUUID(),
+});
 
 const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
 const column = (schema, extra = {}) => ({
@@ -201,9 +210,15 @@ test('an imported key over existing duplicate rows is Failed', async (t) => {
   await createKey(src, H);
   const second = await exportOf();
   const dst = await server(t);
-  assert.equal((await dst.request('POST', '/ImportSolution', { CustomizationFile: first })).status, 204);
+  assert.equal(
+    (await dst.request('POST', '/ImportSolution', { ...importFlags(), CustomizationFile: first })).status,
+    204,
+  );
   for (const code of ['A', 'A']) await dst.request('POST', '/fx_dupes', { fx_name: code, fx_code: code });
-  assert.equal((await dst.request('POST', '/ImportSolution', { CustomizationFile: second })).status, 204);
+  assert.equal(
+    (await dst.request('POST', '/ImportSolution', { ...importFlags(), CustomizationFile: second })).status,
+    204,
+  );
   await settled(dst);
   assert.equal(await status(dst), 'Failed');
 });

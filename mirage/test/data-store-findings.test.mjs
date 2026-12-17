@@ -221,7 +221,8 @@ const lookupTables = () => ({
   })),
 });
 
-for (const order of ['holder', 'holder desc', 'crew', 'crew desc', 'note', 'note desc'])
+// A navigation is no order column (live open19 order.037): its value is.
+for (const order of ['holder', 'holder desc', '_crew_value', '_crew_value desc', 'note', 'note desc'])
   test(`paging by value reads every row once, in the unpaged order: ${order}`, async (t) => {
     const f = await readFixture(t, { mappings: lookupMappings, tables: lookupTables() });
     const url = `/items?$select=label&$orderby=${encodeURIComponent(order)}`;

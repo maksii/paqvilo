@@ -16,6 +16,7 @@ import { createRequestContext, currentRequest, runWithRequest } from './request-
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
+import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
 import { FAILED_STEP_CODE, parseClassicWorkflow, runClassicWorkflow } from './classic-workflow-xaml.mjs';
@@ -83,6 +84,11 @@ const EXECUTE_CSDL = `<Action Name="ExecuteWorkflow" IsBound="true">
   <Parameter Name="InputArguments" Type="mscrm.InputArgumentCollection" />
   <ReturnType Type="mscrm.asyncoperation" />
 </Action>`;
+
+const EXECUTE_PARAMETERS = [
+  { name: 'EntityId', type: 'Guid', required: true },
+  { name: 'InputArguments', required: false },
+];
 
 const bare = (value) =>
   String(value ?? '')
@@ -1951,6 +1957,9 @@ export function workflowExtension(config = {}) {
           method === 'POST' && EXECUTE_ROUTE.test(pathname) && isGuid(bare(EXECUTE_ROUTE.exec(pathname)[1])),
         (c) => {
           const id = bare(EXECUTE_ROUTE.exec(c.url.pathname)[1]);
+          // The OData reader reads the parameters before the workflow is looked up.
+          if (c.payload)
+            createPayloadReader(null, { set: '' }).parameters(c.payload, 'ExecuteWorkflow', EXECUTE_PARAMETERS);
           return executeWorkflow(api, settings, c, id, c.body).then((result) => ({
             ...result,
             headers: { 'content-type': 'application/json; charset=utf-8' },

@@ -3,6 +3,7 @@
 export const METADATA_ENTITY_SETS = Object.freeze([
   'EntityDefinitions',
   'GlobalOptionSetDefinitions',
+  'ManagedPropertyDefinitions',
   'RelationshipDefinitions',
 ]);
 // Internal discovery requires a non-nullable key. HTTP metadata omits the facet.
@@ -267,6 +268,20 @@ export const metadataEntityTypeCsdl = (
   <Property Name="ParentAttributeName" Type="Edm.String" Unicode="false" />
   <Property Name="ValueAttributeTypeCode" Type="mscrm.AttributeTypeCode" Nullable="false" />
 </EntityType>
+<EntityType Name="ManagedPropertyMetadata" BaseType="mscrm.MetadataBase">
+  <Property Name="LogicalName" Type="Edm.String" Unicode="false" />
+  <Property Name="DisplayName" Type="mscrm.Label" />
+  <Property Name="ManagedPropertyType" Type="mscrm.ManagedPropertyType" />
+  <Property Name="Operation" Type="mscrm.ManagedPropertyOperation" />
+  <Property Name="IsGlobalForOperation" Type="Edm.Boolean" />
+  <Property Name="EvaluationPriority" Type="mscrm.ManagedPropertyEvaluationPriority" />
+  <Property Name="IsPrivate" Type="Edm.Boolean" />
+  <Property Name="ErrorCode" Type="Edm.Int32" />
+  <Property Name="EnablesEntityName" Type="Edm.String" Unicode="false" />
+  <Property Name="EnablesAttributeName" Type="Edm.String" Unicode="false" />
+  <Property Name="Description" Type="mscrm.Label" />
+  <Property Name="IntroducedVersion" Type="Edm.String" Unicode="false" />
+</EntityType>
 <EntityType Name="ManyToManyRelationshipMetadata" BaseType="mscrm.RelationshipMetadataBase">
   <Property Name="Entity1AssociatedMenuConfiguration" Type="mscrm.AssociatedMenuConfiguration" />
   <Property Name="Entity2AssociatedMenuConfiguration" Type="mscrm.AssociatedMenuConfiguration" />
@@ -284,6 +299,8 @@ export const metadataEntityTypeCsdl = (
   <Property Name="ImeMode" Type="mscrm.ImeMode" />
   <Property Name="MaxLength" Type="Edm.Int32" />
   <Property Name="IsLocalizable" Type="Edm.Boolean" />
+  <Property Name="FormulaDefinition" Type="Edm.String" Unicode="false" />
+  <Property Name="SourceTypeMask" Type="Edm.Int32" />
 </EntityType>
 <EntityType Name="MetadataBase" BaseType="mscrm.crmmodelbaseentity" Abstract="true">
   <Key>
@@ -393,6 +410,28 @@ export const metadataEntityTypeCsdl = (
   <Member Name="Language" Value="3" />
   <Member Name="Locale" Value="4" />
 </EnumType>
+<EnumType Name="ManagedPropertyEvaluationPriority">
+  <Member Name="None" Value="0" />
+  <Member Name="Low" Value="1" />
+  <Member Name="Normal" Value="2" />
+  <Member Name="High" Value="3" />
+  <Member Name="Essential" Value="4" />
+</EnumType>
+<EnumType Name="ManagedPropertyOperation">
+  <Member Name="None" Value="0" />
+  <Member Name="Create" Value="1" />
+  <Member Name="Update" Value="2" />
+  <Member Name="CreateUpdate" Value="3" />
+  <Member Name="Delete" Value="4" />
+  <Member Name="UpdateDelete" Value="6" />
+  <Member Name="All" Value="7" />
+</EnumType>
+<EnumType Name="ManagedPropertyType">
+  <Member Name="Operation" Value="0" />
+  <Member Name="Attribute" Value="1" />
+  <Member Name="CustomEvaluator" Value="2" />
+  <Member Name="Custom" Value="3" />
+</EnumType>
 <ComplexType Name="MemoFormatName">
   <Property Name="Value" Type="Edm.String" Unicode="false" />
 </ComplexType>
@@ -415,6 +454,14 @@ export const metadataEntityTypeCsdl = (
   <Member Name="Status" Value="2" />
   <Member Name="Boolean" Value="3" />
 </EnumType>
+<ComplexType Name="StateOptionMetadata" BaseType="mscrm.OptionMetadata">
+  <Property Name="DefaultStatus" Type="Edm.Int32" />
+  <Property Name="InvariantName" Type="Edm.String" Unicode="false" />
+</ComplexType>
+<ComplexType Name="StatusOptionMetadata" BaseType="mscrm.OptionMetadata">
+  <Property Name="State" Type="Edm.Int32" />
+  <Property Name="TransitionData" Type="Edm.String" Unicode="false" />
+</ComplexType>
 <EnumType Name="StringFormat">
   <Member Name="Email" Value="0" />
   <Member Name="Text" Value="1" />
@@ -439,4 +486,5 @@ export const METADATA_ENTITY_SET_CSDL = `<EntitySet Name="EntityDefinitions" Ent
   <NavigationPropertyBinding Path="OneToManyRelationships" Target="RelationshipDefinitions" />
 </EntitySet>
 <EntitySet Name="GlobalOptionSetDefinitions" EntityType="Microsoft.Dynamics.CRM.OptionSetMetadataBase" />
+<EntitySet Name="ManagedPropertyDefinitions" EntityType="Microsoft.Dynamics.CRM.ManagedPropertyMetadata" />
 <EntitySet Name="RelationshipDefinitions" EntityType="Microsoft.Dynamics.CRM.RelationshipMetadataBase" />`;

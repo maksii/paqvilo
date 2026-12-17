@@ -4,9 +4,11 @@
 // and fetchxml/select-columns).
 import { mappedODataPropertyOrder, orderODataProperties } from './odata-property-order.mjs';
 import { columnOptions } from './column-options.mjs';
+import { fiscalPeriodName } from './fiscal-calendar.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel } from './solution-xml.mjs';
+import { standardFields } from './dataverse-standard.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -17,6 +19,7 @@ import {
   parseDateValue,
   primaryNameValue,
   scalar,
+  linkedColumnName,
 } from './dataverse-values.mjs';
 
 export const FORMATTED = '@OData.Community.Display.V1.FormattedValue';
@@ -41,6 +44,7 @@ export const multiChoiceText = (value) => value.join(',');
  * Create a formatter bound to one request.
  * options: { store, identity, metadata(logical) -> fields, formatting }
  */
+const fieldTypeOf = (field) => String(field?.dataverseType ?? field?.type ?? '').toLowerCase();
 export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {}, navigationOf }) {
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
   // A choice column created through the metadata API or a Solution import keeps its labels in its option set facts, or
@@ -54,10 +58,18 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     // A Yes/No option without a label of its own formats as Yes or No.
     return options.map(({ value, labels }) => ({ value, label: pickLabel(labels) })).filter((option) => option.label);
   };
+  // The local rows of users and teams keep their choices as numbers; their labels are the platform's own.
+  const choiceOf = (logical, attribute, field) => {
+    if (field?.dataverseType !== 'int') return field;
+    const standard = standardFields(logical)[attribute];
+    return ['picklist', 'state', 'status'].includes(fieldTypeOf(standard))
+      ? { ...standard, options: field.options ?? standard.options }
+      : field;
+  };
   const propertyOrders = new Map();
   const choiceDefinitions = new Map();
   const definition = (logical, attribute) => {
-    const field = store.fieldDefinition(logical, attribute, metadata);
+    const field = choiceOf(logical, attribute, store.fieldDefinition(logical, attribute, metadata));
     if (!field || Array.isArray(field.options)) return field;
     const type = String(field.dataverseType ?? field.type ?? '').toLowerCase();
     if (type !== 'picklist' && type !== 'multiselectpicklist' && type !== 'bit') return field;
@@ -138,6 +150,14 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       chosen = candidates.find((key) => storedRow(target(key), value));
     chosen ??= candidates[0];
     if (chosen != null) return { navigation: chosen, entity: target(chosen).logicalName };
+    // A platform lookup that no relationship of the export declares.
+    const platform = navigationOf?.(mapping, attribute);
+    if (platform && !platform.many && !platform.principal && (!logical || logical === platform.entity))
+      // The service names no navigation for the user and team lookups (createdby, modifiedby, owninguser).
+      return {
+        navigation: platform.entity === 'systemuser' || platform.entity === 'team' ? null : attribute,
+        entity: platform.entity,
+      };
     if (logical) return { navigation: null, entity: logical };
     const targets = definition(mapping.logicalName, attribute)?.targets;
     if (Array.isArray(targets) && targets.length === 1) return { navigation: null, entity: targets[0] };
@@ -243,14 +263,24 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     } else if (key.includes('.')) {
       const alias = key.slice(0, key.indexOf('.'));
       entity = info.aliases[alias] ?? entity;
-      attribute = key.slice(key.indexOf('.') + 1);
+      attribute = linkedColumnName(key.slice(key.indexOf('.') + 1));
     }
-    const rootColumn = !column?.aliased && !key.includes('.');
+    // A cross-applied lookup goes by its schema name and is no lookup of the row (live q17w p.linkup.94).
+    const applied = column?.alias != null && key !== attribute;
+    const rootColumn = !column?.aliased && !key.includes('.') && !applied;
     return { entity, attribute, rootColumn };
   };
 
-  const writeFetchAggregate = (out, key, value) => {
-    if (typeof value === 'number')
+  const writeFetchAggregate = (out, key, value, source, column, authored) => {
+    // A Dataverse caller's aggregate is written with the column's own format: a double average with its precision, a
+    // date as a date; a fiscal period as its name (live q17 p.aggregate.49, .53, .70, r.1.292).
+    const ofColumn = !authored && source && /^(?:sum|avg|min|max)$/.test(column?.aggregate ?? '');
+    const text = ofColumn && typeof value === 'string' && fieldKind(source) === 'datetime';
+    if (!authored && column?.dategrouping === 'fiscal-period' && typeof value === 'string')
+      out[`${key}${FORMATTED}`] = fiscalPeriodName(store.querySettings(), value);
+    else if ((isExactNumeric(value) && source) || (ofColumn && typeof value === 'number') || text)
+      out[`${key}${FORMATTED}`] = formattedValue(value, source, formatting);
+    else if (typeof value === 'number')
       out[`${key}${FORMATTED}`] = formattedValue(
         value,
         { dataverseType: Number.isInteger(value) ? 'int' : 'decimal' },
@@ -262,7 +292,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const { entity, attribute, rootColumn } = fetchColumnInfo(key, column, info);
     if (!rootColumn) out[`${key}${ATTRIBUTE_NAME}`] = attribute;
     if (column?.aggregate || column?.dategrouping) {
-      writeFetchAggregate(out, key, value);
+      writeFetchAggregate(out, key, value, definition(entity, attribute), column, authoredPortalFetchXml);
       out[key] = value;
       return;
     }
@@ -337,5 +367,5 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return out;
   }
 
-  return { formatEntity, formatFetchRow, storedRow, mappingFor, orderEntity };
+  return { formatEntity, formatFetchRow, storedRow, mappingFor, orderEntity, writeLookup };
 }

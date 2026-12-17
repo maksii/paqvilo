@@ -422,6 +422,7 @@ import { formWriteError } from './lib/form-error-presentation.mjs';
 import { assertPortalSource, portalSourceDir } from './lib/source-dialect.mjs';
 import { collectWebApiErrorTemplates } from './lib/webapi-error-templates.mjs';
 import { collectDataverseErrorTemplates } from './lib/dataverse-error-templates.mjs';
+import { collectDataverseMetadataDocument } from './lib/dataverse-metadata-document.mjs';
 import {
   injectRuntime,
   listViewConfiguration,
@@ -489,7 +490,12 @@ import {
   portalWebRoles,
   portalDocumentAccess,
 } from './lib/permissions.mjs';
-import { handleWebApi } from './lib/webapi-handler.mjs';
+import {
+  assertAntiForgeryToken,
+  handleWebApi,
+  webApiErrorOptions,
+  webApiErrorResponse,
+} from './lib/webapi-handler.mjs';
 import { handlePortalFileApi } from './lib/portal-file-api.mjs';
 import { handlePortalFileDownload, isPortalFileDownload } from './lib/portal-file-download.mjs';
 import {
@@ -1551,6 +1557,7 @@ export async function createSimulator(options) {
   };
   const registeredWebApiErrorTemplates = collectWebApiErrorTemplates(projectPacks ?? []);
   const registeredDataverseErrorTemplates = collectDataverseErrorTemplates(projectPacks ?? []);
+  const registeredDataverseMetadataDocument = collectDataverseMetadataDocument(projectPacks ?? []);
   const operationPortal = () => withSolutionOperations(portal, solutionOperations);
   const bootstrapOptions = () => ({ origin, metadata: solutionData, ...(projectPacks ? { packs: projectPacks } : {}) });
   const presetLibraryStarted = performance.now();
@@ -6492,6 +6499,78 @@ export async function createSimulator(options) {
       siteTables.cache = { portal, state: store.state, stored, value: buildSiteTables(portal, store.state) };
     return siteTables.cache.value;
   }
+  // observed.serverLogicResponse "hosted" (dec17-portal serverlogic-*, demo runs a and b): the hosted envelope is
+  // { requestId, success: true, data, serverLogicName } on success; a failure carries error as a string: 404 "Server Logic
+  // not found in Dataverse" for an unknown name, 400 "Exception occurred while processing this request" when the code
+  // has no function for the method or throws, and a refused token sends the Web API's own 401 envelope as that string
+  // without a requestId.
+  const hostedServerLogic = () => (config().observed ?? portal.observed)?.serverLogicResponse === 'hosted';
+  // The hosted envelope writes a quotation mark inside a string as \\u0022 (the captured data and error strings); the
+  // other characters are written as JSON.stringify writes them (no capture had any other character to escape).
+  const hostedEnvelope = (res, status, body, headers) =>
+    json(res, status, body, headers, {
+      wireText: JSON.stringify(body).replaceAll(/\\(.)/g, (all, next) => (next === '"' ? String.raw`\u0022` : all)),
+    });
+  const hostedServerLogicCall = async (req, res, url, name) => {
+    // Every hosted envelope was sent with these cache headers (dec17-portal serverlogic-*, demo runs a and b).
+    const headers = {
+      'x-sim-route': 'server-logic-local',
+      'cache-control': 'no-cache, no-store, must-revalidate',
+      expires: '-1',
+      pragma: 'no-cache',
+    };
+    const record = operationPortal().serverLogics.find((item) => item.name.toLowerCase() === name.toLowerCase());
+    const failure = (status, text, extra = {}) =>
+      hostedEnvelope(
+        res,
+        status,
+        { requestId: randomUUID(), success: false, serverLogicName: record?.name ?? name, error: text, ...extra },
+        headers,
+      );
+    if (!record || config().mode === 'live') return failure(404, 'Server Logic not found in Dataverse');
+    if (isWrite(req.method)) {
+      try {
+        assertAntiForgeryToken(req.headers.__requestverificationtoken, headerToken(req), () => headerTokenRefusal(req));
+      } catch (cause) {
+        const deps = { ...webApiReadDeps(currentIdentity()), webApiErrorTemplates: registeredWebApiErrorTemplates };
+        const answer = webApiErrorResponse(cause, webApiErrorOptions(req, url, deps));
+        return hostedEnvelope(
+          res,
+          answer.status,
+          { success: false, serverLogicName: record.name, error: JSON.stringify(answer.body) },
+          headers,
+        );
+      }
+    }
+    let raw;
+    try {
+      raw = await executeServerLogic({
+        name: record.name,
+        method: req.method,
+        body: isWrite(req.method) ? (await rawBody(req)).toString('utf8') : '',
+        query: Object.fromEntries(url.searchParams),
+        requestUrl: url.href,
+        requestHeaders: redactPayload(req.headers).value,
+      });
+    } catch (cause) {
+      recordDiagnostic({
+        code: cause.code ?? 'SERVER_LOGIC_FAILED',
+        name: record.name,
+        path: url.pathname,
+        message: cause.message,
+      });
+      // A local placeholder, a disabled operation and a web role refusal keep their own answer (no native capture of a
+      // role refusal yet): they are no exception of the code.
+      if ([403, 501, 503].includes(cause.status)) return failure(cause.status, cause.message);
+      return failure(400, 'Exception occurred while processing this request');
+    }
+    return hostedEnvelope(
+      res,
+      200,
+      { requestId: randomUUID(), success: true, data: raw, serverLogicName: record.name },
+      headers,
+    );
+  };
   const webApiReadDeps = (identity) => ({
     store,
     portal: {
@@ -7916,6 +7995,7 @@ export async function createSimulator(options) {
         fail: (status, message) => error(message, status),
       });
     const serverLogic = serverLogicName(url.pathname);
+    if (serverLogic !== null && hostedServerLogic()) return await hostedServerLogicCall(req, res, url, serverLogic);
     if (serverLogic !== null) {
       if (
         operationPortal().serverLogics.some((record) => record.name.toLowerCase() === serverLogic.toLowerCase()) &&
@@ -8268,9 +8348,12 @@ export async function createSimulator(options) {
                 injectedScripts: quickInjected,
               }),
         );
-      } catch (cause) {
-        res.writeHead(cause.status ?? 500, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        return res.end(`<!doctype html><title>Quick view</title><p role="alert">${escaped(cause.message)}</p>`);
+      } catch (error_) {
+        res.writeHead(error_.status ?? 500, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+        });
+        return res.end(`<!doctype html><title>Quick view</title><p role="alert">${escaped(error_.message)}</p>`);
       }
     }
     const previewCookie = requestPublishingPreview(req);
@@ -8607,9 +8690,9 @@ export async function createSimulator(options) {
       });
       try {
         await entry.writing;
-      } catch (cause) {
+      } catch (error_) {
         if (stagedUploads.get(noteId) === entry) stagedUploads.delete(noteId);
-        throw cause;
+        throw error_;
       }
       // Hosted session F2 (attach runs k and l, max1-none:one-file): the upload writes its file into the staged note
       // (Update annotation during UploadFileBlock), so a file that is never submitted stays on the record.
@@ -8678,6 +8761,13 @@ export async function createSimulator(options) {
     const richTextImage = ['GET', 'HEAD'].includes(req.method) && portalRichTextImagePath(url.pathname);
     if (richTextImage) return api(req, res, new URL(richTextImage + url.search, url.origin));
     if (url.pathname.startsWith('/_api/')) return api(req, res, url);
+    // A JSON.NET portal (observed webApiReadResponse=jsonnet-indented) answers /_api without its slash and an /_API/ prefix
+    // in other casing from the Web API, not with a page (dec17-portal route-service-root, route-entity-set-casing).
+    if (
+      (config().observed ?? portal.observed)?.webApiReadResponse === 'jsonnet-indented' &&
+      (url.pathname === '/_api' || /^\/_api\//i.test(url.pathname))
+    )
+      return api(req, res, url);
     if (config().pageMode === 'live') return forward(req, res, url);
     // The file control's download link (lib/portal-file-download.mjs).
     if (isPortalFileDownload(url.pathname) && config().mode !== 'live')
@@ -10602,6 +10692,7 @@ export async function createSimulator(options) {
         host,
         observed: portal.observed,
         errorTemplates: registeredDataverseErrorTemplates,
+        metadataDocument: registeredDataverseMetadataDocument,
         tls: dataverseCertificate ? { key: dataverseCertificate.key, cert: dataverseCertificate.cert } : null,
         beforeListen: () => storageAdapter?.activate(store.state),
         managedIdentities: managedIdentityList,

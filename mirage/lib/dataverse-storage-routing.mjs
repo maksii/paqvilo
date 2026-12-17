@@ -470,6 +470,8 @@ function forgetPut(state, id, put) {
 function linkRow(data, column, key, sync) {
   if (sync) data.__blobkey = null;
   else {
+    // The stored row keeps the size of the body it no longer holds (platform-settings.mjs stampAttachmentSize).
+    data.filesize ??= Buffer.byteLength(data[column], 'base64');
     data[column] = null;
     data.__blobkey = key;
   }

@@ -34,7 +34,8 @@ const missing = (what) => new DataError(`${what} does not exist.`, 404, 'NotFoun
 const orgId = (api) => api.settings.organizationId;
 // Every metadata id is the reader's MetadataId (dataverse-metadata.mjs metadataComponentId).
 const relationshipId = (api, schemaName) => metadataComponentId(orgId(api), 'relationship', schemaName);
-const attributeId = (api, logical, name) => metadataComponentId(orgId(api), 'attribute', logical, name);
+const attributeId = (api, logical, name) =>
+  metadataComponentId(orgId(api), 'attribute', logical, name, api.store.state.mappings);
 const globalId = (api, name) => metadataComponentId(orgId(api), 'optionset', name);
 const mappings = (api) => api.store.state.mappings;
 const globalSets = (api) => {
@@ -74,11 +75,13 @@ export function logMetadataChange(api, op, kind, logical, name = null) {
 // Deleted components leave the solutions they were in.
 export function leaveSolutions(api, entries) {
   const { tables, dataverse } = api.store.state;
-  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api))));
+  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api), mappings(api))));
   const members = dataverse?.solutionComponents ?? {};
   for (const [solution, list] of Object.entries(members))
     members[solution] = list.filter(
-      (item) => SOLUTION_COMPONENT_TYPE[item.kind] === undefined || !gone.has(componentObjectId(item, orgId(api))),
+      (item) =>
+        SOLUTION_COMPONENT_TYPE[item.kind] === undefined ||
+        !gone.has(componentObjectId(item, orgId(api), mappings(api))),
     );
   const rows = tables?.solutioncomponent ?? [];
   for (let at = rows.length - 1; at >= 0; at -= 1) if (gone.has(lower(rows[at].objectid))) rows.splice(at, 1);
@@ -89,7 +92,8 @@ export function leaveSolutions(api, entries) {
 // stack is the ordered managed layers [{ solutionid, version, body, seq }], the last entry on top. A non-empty stack makes the
 // component managed (managedOwner); dataverse-solutions.mjs pushes on a managed import and dataverse-solution-messages.mjs pops on
 // uninstall and promote. A record in the legacy single-layer shape ({ body, solutionid }) reads as a one-entry stack.
-export const managedLayerId = (api, kind, logical, name = null) => metadataComponentId(orgId(api), kind, logical, name);
+export const managedLayerId = (api, kind, logical, name = null) =>
+  metadataComponentId(orgId(api), kind, logical, name, api.store.state.mappings);
 export function layerStack(layer) {
   if (!layer) return [];
   if (!Array.isArray(layer.stack)) {
@@ -230,8 +234,14 @@ export const SOLUTION_COMPONENT_TYPE = { entity: 1, attribute: 2, optionset: 9, 
 export const DEFAULT_SOLUTION = 'Default';
 const DEFAULT_SOLUTION_ID = 'fd140aaf-4df4-11dd-bd17-0019b9312238'; // the Default solution's fixed id
 /** The solution component id (MetadataId) of a metadata component entry { kind, logical, name } in an organization. */
-export const componentObjectId = (entry, organizationId) =>
-  metadataComponentId(organizationId, entry.kind, lower(entry.logical), entry.name == null ? null : lower(entry.name));
+export const componentObjectId = (entry, organizationId, mappings = null) =>
+  metadataComponentId(
+    organizationId,
+    entry.kind,
+    lower(entry.logical),
+    entry.name == null ? null : lower(entry.name),
+    mappings,
+  );
 export function solutionRowOf(store, uniquename, { create = false } = {}) {
   const rows = (store.state.tables.solution ??= []);
   let row = rows.find((s) => lower(s.uniquename) === lower(uniquename));
@@ -264,7 +274,7 @@ function addSolutionComponentRow(api, rows, solution, entry) {
   const metadata = SOLUTION_COMPONENT_TYPE[entry.kind] !== undefined;
   const componenttype = metadata ? SOLUTION_COMPONENT_TYPE[entry.kind] : entry.type;
   if (componenttype === undefined) return;
-  const objectid = metadata ? componentObjectId(entry, orgId(api)) : lower(entry.id);
+  const objectid = metadata ? componentObjectId(entry, orgId(api), mappings(api)) : lower(entry.id);
   if (
     rows.some(
       (r) =>
@@ -358,6 +368,8 @@ const labelsOf = (block) =>
   );
 // MergeLabels keeps the languages the write does not name; without it the write replaces them.
 const mergedLabels = (previous, block, merge) => (merge ? { ...previous, ...labelsOf(block) } : labelsOf(block));
+// The option messages take it as a parameter too.
+const mergesLabels = (c, body) => body.MergeLabels === true || mergeLabelsHeader(c);
 const mergeLabelsHeader = (c) =>
   Object.entries(c.headers ?? {}).some(
     ([name, value]) => lower(name) === 'mscrm.mergelabels' && lower(value) === 'true',
@@ -458,7 +470,7 @@ function assertSingleParent(api, referencingLogical, referencedLogical, lookupNa
     for (const reference of references)
       if (reference.entity === referencingLogical && reference.column !== lookupName && parental(reference.cascade))
         throw new DataError(
-          `Entity: ${referencingLogical} is parented to Entity with id: ${metadataComponentId(orgId(api), 'entity', parent)} and name ${parent}. Cannot create another parental relation with Entity: ${referencedLogical}`,
+          `Entity: ${referencingLogical} is parented to Entity with id: ${metadataComponentId(orgId(api), 'entity', parent, null, mappings(api))} and name ${parent}. Cannot create another parental relation with Entity: ${referencedLogical}`,
           400,
           'MultipleParentsNotSupported',
           { innerCode: '0x80047007' },
@@ -1152,7 +1164,7 @@ function insertOption(api, c) {
 function updateOption(api, c) {
   const body = c.body ?? {};
   const { holder, key } = choiceHolder(api, body, ['picklist']);
-  applyLabels(findOption(holder[key] ?? [], body.Value), body, mergeLabelsHeader(c));
+  applyLabels(findOption(holder[key] ?? [], body.Value), body, mergesLabels(c, body));
   logChoice(api, body);
   return { status: 204 };
 }
@@ -1214,7 +1226,7 @@ function updateState(api, c) {
   const body = c.body ?? {};
   const { holder, key } = choiceHolder(api, body, ['state']);
   const option = findOption(holder[key] ?? [], body.Value);
-  applyLabels(option, body, mergeLabelsHeader(c));
+  applyLabels(option, body, mergesLabels(c, body));
   if (body.DefaultStatusCode != null) option.defaultStatus = Number(body.DefaultStatusCode);
   logChoice(api, body);
   return { status: 204 };

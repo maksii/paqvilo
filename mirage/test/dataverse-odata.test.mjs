@@ -697,12 +697,10 @@ test('orderAnnotations: annotations precede their values, context first, nextLin
     '@odata.count': 5,
     '@Microsoft.Dynamics.CRM.totalrecordcount': 3,
     '@odata.context': 'ctx',
-    '@odata.etag': 'W/"1"',
   });
   assert.deepEqual(Object.keys(ordered), [
     '@odata.context',
     '@odata.count',
-    '@odata.etag',
     '@Microsoft.Dynamics.CRM.totalrecordcount',
     'value',
     'b@odata.type',
@@ -802,7 +800,8 @@ test('OptionSet and GlobalOptionSet sub-paths on an entity attribute', () => {
     route(`EntityDefinitions(${G1})/Attributes/Microsoft.Dynamics.CRM.PicklistAttributeMetadata/OptionSet`).kind,
     'unknown',
   );
-  assert.equal(route(`EntityDefinitions(${G1})/Keys(${G2})/OptionSet`).kind, 'unknown');
+  // The metadata reader refuses a path it knows.
+  assert.equal(route(`EntityDefinitions(${G1})/Keys(${G2})/OptionSet`).kind, 'metadataEntity');
 });
 
 test('entity keys route without a method (parser is method-agnostic)', () => {

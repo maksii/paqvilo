@@ -472,6 +472,7 @@ test('lookup and collection relationships mirror each other', () => {
   assert.deepEqual(mapped.manyToOne('widget'), []);
 });
 
+// @test-kind observation: Dataverse Web API v9.2 RelationshipDefinitions(<id>) without a cast, captured 2026-12-17 (private evidence dec17-metadata), answers the derived shape with its @odata.type.
 test('many-to-many returns the intersect with both sides', () => {
   const [m2m] = mapped.manyToMany('widget');
   assert.equal(m2m['@odata.type'], '#Microsoft.Dynamics.CRM.ManyToManyRelationshipMetadata');
@@ -482,12 +483,12 @@ test('many-to-many returns the intersect with both sides', () => {
   assert.equal(m2m.Entity1NavigationPropertyName, 'tags');
   assert.equal(m2m.Entity2LogicalName, 'tag');
   assert.equal(m2m.Entity2IntersectAttribute, 'tagid');
-  // An uncast single-key lookup is RelationshipMetadataBase, like the uncast list; the derived shape needs the cast.
+  // An uncast single-key lookup is the derived shape, like the uncast list.
   assert.deepEqual(
     mapped.relationship('widget_tags'),
     mapped.relationships().find((r) => r.SchemaName === 'widget_tags'),
   );
-  assert.equal('IntersectEntityName' in mapped.relationship('widget_tags'), false);
+  assert.deepEqual(mapped.relationship('widget_tags'), m2m);
   assert.deepEqual(mapped.relationship('widget_tags', { cast: 'ManyToManyRelationshipMetadata' }), m2m);
   assert.equal(mapped.relationship('widget_tags', { cast: 'OneToManyRelationshipMetadata' }), null);
   assert.equal(mapped.relationship('nope'), null);
@@ -509,7 +510,15 @@ test('service document follows the CSDL entity-set declaration order', async () 
   assert.equal(doc['@odata.context'], 'https://org.example/api/data/v9.2/$metadata');
   assert.deepEqual(
     doc.value.map((v) => v.name),
-    ['gadgets', 'tags', 'widgets', 'EntityDefinitions', 'GlobalOptionSetDefinitions', 'RelationshipDefinitions'],
+    [
+      'gadgets',
+      'tags',
+      'widgets',
+      'EntityDefinitions',
+      'GlobalOptionSetDefinitions',
+      'ManagedPropertyDefinitions',
+      'RelationshipDefinitions',
+    ],
   );
   assert.ok(doc.value.every((value) => value.kind === proof.expected.kind && value.url === value.name));
   const sourceNames = [...mapped.csdl('https://org.example').matchAll(/<EntitySet Name="([^"]+)"/g)].map(
@@ -942,29 +951,34 @@ const WIDGET_QUERY = {
   LabelQuery: { FilterLanguages: [1033], MissingLabelBehavior: 0 },
 };
 
+// @test-kind observation: with a property list the answer writes every property of the complex type, null where not
+// asked, the entity untyped and the attributes by logical name (live gaps ops.retrieve-metadata-changes)
 test('RetrieveMetadataChanges answers the sample query with complex shapes', () => {
   const result = mapped.retrieveMetadataChanges(WIDGET_QUERY);
   assert.match(result.ServerVersionStamp, /^\d+!\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/);
   assert.deepEqual(result.DeletedMetadata, { Count: 0, IsReadOnly: false, Keys: [], Values: [] });
   assert.equal(result.EntityMetadata.length, 1);
   const [widget] = result.EntityMetadata;
-  assert.equal(widget['@odata.type'], '#Microsoft.Dynamics.CRM.ComplexEntityMetadata');
+  assert.equal(widget['@odata.type'], undefined);
   assert.equal(widget.SchemaName, 'Widget');
   assert.equal(widget.MetadataId, mapped.metadataId('entity', 'widget'));
-  assert.equal(widget.DisplayName, undefined, 'unrequested properties are left out');
+  assert.equal(widget.DisplayName, null, 'an unrequested property is null');
+  assert.deepEqual(widget.Keys, [], 'an unrequested collection is empty');
+  assert.equal(widget.HasChanged, null, 'a full read names no change');
   assert.ok(widget.Attributes.length > 0);
-  for (const attribute of widget.Attributes)
-    assert.match(attribute['@odata.type'], /^#Microsoft\.Dynamics\.CRM\.Complex\w+AttributeMetadata$/);
   const attributeNames = widget.Attributes.map((a) => a.LogicalName);
+  assert.deepEqual(attributeNames, [...attributeNames].sort());
   assert.ok(attributeNames.includes('name'));
   assert.ok(attributeNames.includes('widgetid'), 'a primary GUID can be supplied on create');
   assert.ok(!attributeNames.includes('createdon'), 'AttributeQuery criteria filters read-only system attributes');
-  assert.deepEqual(Object.keys(widget.Attributes[0]).sort(), [
-    '@odata.type',
-    'HasChanged',
-    'LogicalName',
-    'MetadataId',
-  ]);
+  const name = widget.Attributes.find((a) => a.LogicalName === 'name');
+  assert.equal(name['@odata.type'], '#Microsoft.Dynamics.CRM.ComplexStringAttributeMetadata');
+  assert.deepEqual(name.AttributeTypeName, { Value: 'StringType' });
+  assert.equal(name.IsValidODataAttribute, false);
+  assert.equal(name.SchemaName, null);
+  const id = widget.Attributes.find((a) => a.LogicalName === 'widgetid');
+  assert.equal(id['@odata.type'], undefined, 'a type with no properties of its own is written as the base type');
+  assert.equal(id.AttributeTypeName, null);
 });
 
 test('RetrieveMetadataChanges: null query returns every table, nested keys included, and an unchanged stamp returns nothing', () => {
@@ -1243,6 +1257,7 @@ test('csdl: OrganizationDetail, RolePrivilege, metadata changes and the role act
   assert.ok(!mapped.csdl('https://org.example').includes('AddPrivilegesRole'), 'the role action needs a role table');
 });
 
+// @test-kind observation: Dataverse Web API v9.2 RelationshipDefinitions(<id>) without a cast, captured 2026-12-17 (private evidence dec17-metadata), carries the derived members, IsHierarchical included.
 test('IsHierarchical: the standard account parent relationship reports true, a custom one-to-many reports false', () => {
   const oneToMany = (service, schemaName) =>
     service.relationship(schemaName, { cast: 'OneToManyRelationshipMetadata' });
@@ -1254,8 +1269,8 @@ test('IsHierarchical: the standard account parent relationship reports true, a c
     STANDARD.relationships({ cast: 'OneToManyRelationshipMetadata' }).filter((r) => r.IsHierarchical).length,
     2,
   );
-  // Uncast RelationshipDefinitions are RelationshipMetadataBase: the flag is a derived property.
-  assert.equal('IsHierarchical' in STANDARD.relationship('account_parent_account'), false);
+  // Uncast RelationshipDefinitions items are their derived type, so the flag is there.
+  assert.equal(STANDARD.relationship('account_parent_account').IsHierarchical, true);
 });
 
 test('attribute option sets: OptionSet and GlobalOptionSet sub-paths, and an unknown global set is absent', () => {
@@ -1365,6 +1380,7 @@ test('file and image columns are Virtual with their own type names, size and ima
   );
 });
 
+// @test-kind observation: Dataverse Web API v9.2 EntityDefinitions of all 1048 tables captured 2026-12-17 (private evidence dec17-metadata org-entities) name IsAuditEnabled's managed property canmodifyauditsettings.
 test('IsSecured, IsAuditEnabled and dataverseMetadata overrides come from the mapping, as booleans or { Value } objects', () => {
   const overridden = createMetadataService({
     organizationId: ORG,
@@ -1396,7 +1412,7 @@ test('IsSecured, IsAuditEnabled and dataverseMetadata overrides come from the ma
   assert.deepEqual(entity.IsAuditEnabled, {
     Value: true,
     CanBeChanged: true,
-    ManagedPropertyLogicalName: 'isauditenabled',
+    ManagedPropertyLogicalName: 'canmodifyauditsettings',
   });
   assert.equal(entity.ObjectTypeCode, 10500);
   assert.equal(entity.MetadataId, overridden.metadataId('entity', 'vault'), 'identity keys are never overridden');
@@ -1604,6 +1620,7 @@ test("privileges: EntityFilters bit 4 gives the rights with security's names and
   assert.ok(!systemuser.Privileges.some((p) => /prv\w+Systemuser$/.test(p.Name)));
 });
 
+// @test-kind observation: DeletedMetadata is null without filters, as ops.retrieve-metadata-changes.stamp (gaps 1797467539082) answers
 test('change log: changed children, containing tables with HasChanged false, deletes behind a filter, expiry', () => {
   const T0 = Date.UTC(2026, 9, 19, 10, 0, 0);
   const log = [];
@@ -1649,9 +1666,10 @@ test('change log: changed children, containing tables with HasChanged false, del
     Keys: ['Attribute'],
     Values: [[tracked.metadataId('attribute', 'widget', 'code')]],
   });
+  // With a stamp and no DeletedMetadataFilters the native answer has DeletedMetadata null.
   assert.equal(
-    tracked.retrieveMetadataChanges(null, { clientVersionStamp: since2 }).DeletedMetadata.Count,
-    0,
+    tracked.retrieveMetadataChanges(null, { clientVersionStamp: since2 }).DeletedMetadata,
+    null,
     'no filter, no deleted items',
   );
 

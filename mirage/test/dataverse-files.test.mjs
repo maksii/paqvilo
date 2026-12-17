@@ -10,6 +10,7 @@ import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { attachmentApi } from './attachment-api-fixture.mjs';
 import { PNG as PNG_CODEC } from 'pngjs';
 import { pngThumbnail } from '../lib/portal-png.mjs';
+import { sqlGuidSortKey } from '../lib/dataverse-values.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -18,7 +19,7 @@ const USER = { systemuserid: 'aaaaaaaa-0000-4000-8000-000000000001' };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const b64 = (text) => Buffer.from(text).toString('base64');
 
-function harness({ denyUpdate = false, denyRead = false, secured = [], permitted = [] } = {}) {
+function harness({ denyUpdate = false, denyRead = false, secured = [], permitted = [], attachmentKB = 64 } = {}) {
   const permittedIds = new Set(permitted);
   const state = emptyState();
   state.mappings.document = {
@@ -28,7 +29,7 @@ function harness({ denyUpdate = false, denyRead = false, secured = [], permitted
     nameColumn: 'name',
     fields: {
       name: { dataverseType: 'nvarchar' },
-      attachment: { dataverseType: 'file', MaxSizeInKB: 64 },
+      attachment: { dataverseType: 'file', MaxSizeInKB: attachmentKB },
       photo: { dataverseType: 'image', canStoreFullImage: true },
       sealed: { dataverseType: 'image', canStoreFullImage: false },
       unflagged: { dataverseType: 'image' },
@@ -61,7 +62,12 @@ function harness({ denyUpdate = false, denyRead = false, secured = [], permitted
     },
     addRoute: (match, handler, options) => routes.push({ match, handler, ...options }),
     // Stands in for the records layer: a route this module declines falls through to it.
-    records: { handle: async (c) => ({ status: 200, body: { fellThrough: c.route.kind } }) },
+    records: {
+      handle: async (c) => ({ status: 200, body: { fellThrough: c.route.kind } }),
+      touchInternal: (c, logical, row) => {
+        row.versionnumber = (row.versionnumber ?? 0) + 1;
+      },
+    },
   };
   install(api);
   // The FLS extension installs after the files module and sets api.fieldSecurity, so files reads it at call time.
@@ -266,8 +272,9 @@ test('single upload stores the bytes, sets the name companion and downloads them
   );
 });
 
+// @test-kind observation: recorded native chunked PATCH upload: every chunk but the last has the announced x-ms-chunk-size, a shorter one answers 416 0x80090005 and is not stored
 test('chunked upload starts with a Location, takes Content-Range chunks and commits on the last one', async () => {
-  const h = harness();
+  const h = harness({ attachmentKB: 8192 });
   const start = await h.hooks.stream(
     request('PATCH', { search: '?x-ms-file-name=query.bin', headers: { 'x-ms-transfer-mode': 'chunked' } }),
   );
@@ -277,43 +284,59 @@ test('chunked upload starts with a Location, takes Content-Range chunks and comm
   assert.equal(location.origin, ORIGIN);
   const token = location.searchParams.get('sessiontoken');
   const chunkSearch = `?sessiontoken=${token}`;
+  const chunk = 4194304;
+  const total = chunk + 4;
+  await assert.rejects(
+    h.hooks.stream(
+      request('PATCH', {
+        search: chunkSearch,
+        headers: { 'content-range': `bytes 0-3/${total}` },
+        bodyBuffer: Buffer.from('abcd'),
+      }),
+    ),
+    (error) => error.status === 416 && error.details.innerCode === '0x80090005',
+  );
+  const head = Buffer.alloc(chunk, 'a');
   const first = await h.hooks.stream(
     request('PATCH', {
       search: chunkSearch,
-      headers: { 'content-range': 'bytes 0-3/8' },
-      bodyBuffer: Buffer.from('abcd'),
+      headers: { 'content-range': `bytes 0-${chunk - 1}/${total}` },
+      bodyBuffer: head,
     }),
   );
   assert.equal(first.status, 206);
   const last = await h.hooks.stream(
     request('PATCH', {
       search: chunkSearch,
-      headers: { 'content-range': 'bytes 4-7/8' },
+      headers: { 'content-range': `bytes ${chunk}-${total - 1}/${total}` },
       bodyBuffer: Buffer.from('efgh'),
     }),
   );
   assert.equal(last.status, 204);
   assert.equal(h.row().attachment_name, 'query.bin');
   const get = await h.hooks.stream(request('GET', { value: true }));
-  assert.equal(get.body.toString(), 'abcdefgh');
+  assert.equal(get.body.length, total);
+  assert.equal(get.body.subarray(chunk).toString(), 'efgh');
+  assert.ok(get.body.subarray(0, chunk).equals(head));
 });
 
+// @test-kind observation: recorded native chunked PATCH upload: a last chunk that does not follow the stored ones still completes the file (204); an unknown session token is refused
 test('chunks out of order and an unknown session token are rejected', async () => {
   const h = harness();
   const start = await h.hooks.stream(
     request('PATCH', { search: '?x-ms-file-name=a.bin', headers: { 'x-ms-transfer-mode': 'chunked' } }),
   );
   const token = new URL(start.headers.Location).searchParams.get('sessiontoken');
-  await assert.rejects(
-    h.hooks.stream(
-      request('PATCH', {
-        search: `?sessiontoken=${token}`,
-        headers: { 'content-range': 'bytes 4-7/8' },
-        bodyBuffer: Buffer.from('efgh'),
-      }),
-    ),
-    (error) => error.status === 400 && error.details.innerCode === '0x80040203',
+  const outOfOrder = await h.hooks.stream(
+    request('PATCH', {
+      search: `?sessiontoken=${token}`,
+      headers: { 'content-range': 'bytes 4-7/8' },
+      bodyBuffer: Buffer.from('efgh'),
+    }),
   );
+  assert.equal(outOfOrder.status, 204);
+  const get = await h.hooks.stream(request('GET', { value: true }));
+  assert.equal(get.body.toString(), 'efgh');
   await assert.rejects(
     h.hooks.stream(
       request('PATCH', {
@@ -671,6 +694,7 @@ test('upload sessions expire fifteen minutes after they start', async (t) => {
   );
 });
 
+// @test-kind observation: the missing-file text follows live operations-actions DeleteFile.absent
 test('DeleteFile takes an uppercase braced FileId and answers 404 for prototype keys', async () => {
   const h = harness();
   await h.hooks.stream(request('PATCH', { headers: { 'x-ms-file-name': 'a.txt' }, bodyBuffer: Buffer.from('x') }));
@@ -679,7 +703,7 @@ test('DeleteFile takes an uppercase braced FileId and answers 404 for prototype 
   assert.equal(h.row().attachment, null);
   await assert.rejects(
     h.handle('DeleteFile')(action({ FileId: '__proto__' })),
-    (error) => error.status === 404 && error.message === 'File __proto__ does not exist.',
+    (error) => error.status === 404 && error.message === "Entity 'fileattachment' With Id = __proto__ Does Not Exist",
   );
 });
 
@@ -920,12 +944,17 @@ test('a block-committed note needs appendTo on the regarding row', async (t) => 
   assert.equal(h.store.tableRows('annotation').length, 0, 'no note is stored');
 });
 
+// @test-kind observation: recorded native DeliverIncomingEmail with an empty payload names Cc, Bcc, SubmittedBy and Importance among the required parameters, so the call sends them
 test("a delivered email attachment row is created with the caller's audit columns and a numeric filesize", async () => {
   const h = await sharedApi();
   const response = await h.send('emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail', {
     MessageId: 'msg-f13',
     From: 'pat@sender.example.test',
     To: 'ops@receiver.example.test',
+    Cc: '',
+    Bcc: '',
+    SubmittedBy: 'pat@sender.example.test',
+    Importance: '1',
     Subject: 'Invented',
     Body: 'Invented body',
     ReceivedOn: '2026-10-19T11:00:00Z',
@@ -1152,4 +1181,31 @@ test('a caller with the field permission on a secured file column still download
   const removed = await h.hooks.stream(request('DELETE', { user: WITH_FIELD }));
   assert.equal(removed.status, 204);
   assert.equal(h.row().attachment, null);
+});
+
+// @test-kind observation: private live run q17w-s7 (2026-12-17): file and image ids are sequential, so ordering by the column
+// follows the uploads (s.media.orderby.3.file); an image moment keeps 100 ns ticks (s.mediaapply.apply.7); a value read echoes
+// the annotations it was asked for (p.single.75, .84).
+test('file ids count up in SQL order, image moments keep sub-millisecond ticks and a value read echoes annotations', async () => {
+  const h = harness();
+  const [{ handler }] = h.routes;
+  const ids = [];
+  for (const name of ['a.txt', 'b.txt', 'c.txt']) {
+    await handler(request('PATCH', { headers: { 'x-ms-file-name': name }, bodyBuffer: Buffer.from(name) }));
+    ids.push(h.row().attachment);
+  }
+  assert.equal(new Set(ids).size, 3);
+  assert.deepEqual(
+    [...ids].sort((x, y) => (sqlGuidSortKey(x) < sqlGuidSortKey(y) ? -1 : 1)),
+    ids,
+  );
+  await handler(request('PATCH', { segment: 'photo', headers: { 'x-ms-file-name': 'p.png' }, bodyBuffer: PNG }));
+  const entry = h.store.state.dataverse.files[h.row().photo];
+  assert.match(entry.ticks, /^\d{18}$/);
+  assert.equal(BigInt(entry.ticks) / 10_000n, BigInt(Date.parse(entry.createdOn)) + 62_135_596_800_000n);
+  const read = await handler({ ...request('GET', { value: true }), prefer: { annotations: '*' } });
+  assert.equal(read.status, 200);
+  assert.equal(read.headers['Preference-Applied'], 'odata.include-annotations="*"');
+  const plain = await handler(request('GET', { value: true }));
+  assert.equal(plain.headers?.['Preference-Applied'], undefined);
 });

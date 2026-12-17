@@ -6,6 +6,7 @@
 // facts under columnMetadata. Secured columns pass through api.fieldSecurity?.mask.
 import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './data.mjs';
+import { LINKED_JSON_TYPE } from './dataverse-json-response.mjs';
 import { contextUrl, preferenceApplied } from './dataverse-odata.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
 import {
@@ -16,6 +17,7 @@ import {
   writeMerge,
 } from './plugin-platform-messages.mjs';
 import { recordToSdkEntity } from './plugin-clr.mjs';
+import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 
 // Only account and contact are documented for Merge; lead and incident are assumed to merge too.
 const MERGE_TABLES = new Set(['account', 'contact', 'lead', 'incident']);
@@ -61,7 +63,7 @@ const maskRow = (api, ctx, logical, row) =>
 function typedRef(api, value, allowed = null) {
   const logical = logicalOf(value?.['@odata.type']);
   if (!logical) throw invalid(EDM_OBJECT);
-  if (allowed && !allowed.has(logical)) throw invalid(`Merge does not support the ${logical} table.`);
+  if (allowed && !allowed.has(logical)) throw unsupportedTable('Merge', logical);
   const mapping = api.store.resolveMapping(logical);
   if (value[mapping.idColumn] == null) throw invalid(EDM_OBJECT);
   return { mapping, id: String(value[mapping.idColumn]) };
@@ -225,8 +227,16 @@ async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) =>
 // A stored lookup on the source becomes its navigation bind on the target. Synchronous: a plug-in's SDK Execute calls it too.
 function initializeFrom(api, ctx) {
   const params = ctx.params ?? {};
+  // The target table is looked up in the metadata cache before the source row (recorded native InitializeFrom.absent).
+  const targetName = String(params.TargetEntityName ?? '');
+  let target;
+  try {
+    target = api.store.resolveMapping(targetName);
+  } catch (error) {
+    if (error?.code !== 'UnknownEntity') throw error;
+    throw metadataCacheMiss(api.store, targetName);
+  }
   const source = referenceOf(api, params.EntityMoniker, 'EntityMoniker');
-  const target = api.store.resolveMapping(String(params.TargetEntityName ?? ''));
   const fieldType = fieldTypeOf(params.TargetFieldType);
   const sourceRow = rowOf(api, source.mapping, source.id);
   authorize(api, ctx, source.mapping, 'read', sourceRow);
@@ -249,11 +259,13 @@ function initializeFrom(api, ctx) {
       data[to] = value;
     }
   }
-  // Preference-Applied echoes the Prefer the request sent; none when it sent none.
-  const applied = preferenceApplied(ctx.prefer);
   return {
     status: 200,
-    headers: applied ? { 'Preference-Applied': applied } : {},
+    // The row is answered as a created row's representation, whatever the request prefers (live InitializeFrom.success).
+    headers: {
+      'Content-Type': LINKED_JSON_TYPE,
+      'Preference-Applied': preferenceApplied({ ...ctx.prefer, representation: true }),
+    },
     body: {
       '@odata.context': contextFor(ctx, `${target.entitySet}/$entity`),
       '@odata.type': `#Microsoft.Dynamics.CRM.${target.logicalName}`,
@@ -271,6 +283,14 @@ async function calculateRollupField(api, ctx) {
   const target = referenceOf(api, params.Target, 'Target');
   const name = String(params.FieldName ?? '');
   const { mapping } = target;
+  // An unknown column is the metadata cache's refusal, before the row is read (recorded native CalculateRollupField.absent).
+  if (!Object.hasOwn(mapping.fields ?? {}, name) && name !== mapping.idColumn)
+    throw new DataError(
+      `'${mapping.logicalName}' entity doesn't contain attribute with Name = '${name}' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).`,
+      400,
+      'InvalidFetchXml',
+      { innerCode: '0x80041103', entity: mapping.logicalName, attribute: name },
+    );
   const row = rowOf(api, mapping, target.id);
   const definition = fieldOf(api, mapping, name);
   if (Number(enumValue(definition.sourceType)) !== ROLLUP_SOURCE_TYPE || !definition.formulaDefinition)
@@ -314,9 +334,34 @@ async function calculateRollupField(api, ctx) {
 // value as a string, or the invariant name or label of that statecode option.
 // TransitionData is assumed to be an array of allowed status values; the exported metadata carries it as null.
 // Exported: dataverse-state-transitions.mjs calls this evaluator for its enforced-table answer.
-export async function isValidStateTransition(api, ctx) {
+// NewState names a statecode option; an unknown one is state -1, refused before the row is read. A table that does not
+// enforce state transitions refuses the message (405) for any valid state (recorded native IsValidStateTransition.absent
+// and .success). The enforced option overrides the table's metadata flag (dataverse-state-transitions.mjs).
+export async function isValidStateTransition(api, ctx, { enforced: enforcedOption } = {}) {
   const params = ctx.params ?? {};
   const entity = referenceOf(api, params.Entity, 'Entity');
+  const states = fieldOf(api, entity.mapping, 'statecode').options ?? [];
+  const named = String(params.NewState ?? '').toLowerCase();
+  const proposed = states.find(
+    (option) =>
+      String(option.value) === named ||
+      [option.invariantName, option.label].some((name) => name != null && String(name).toLowerCase() === named),
+  );
+  if (!proposed)
+    throw new DataError(
+      `-1 is not a valid state code on ${entity.mapping.logicalName} with Id ${entity.id}.`,
+      400,
+      'InvalidValue',
+      { innerCode: '0x80048408' },
+    );
+  const enforced = enforcedOption ?? entity.mapping.dataverseMetadata?.EnforceStateTransitions === true;
+  if (!enforced)
+    throw new DataError(
+      `This message can not be used to check the state transition of ${entity.mapping.logicalName} to ${proposed.value}.`,
+      405,
+      'InvalidRequest',
+      { innerCode: '0x8004023b' },
+    );
   const row = rowOf(api, entity.mapping, entity.id);
   authorize(api, ctx, entity.mapping, 'read', row);
 
@@ -353,8 +398,13 @@ export async function isValidStateTransition(api, ctx) {
   };
 }
 
-// ponytail: US layout only; per-country formats need a table.
-// The layout (street, city and state, postal code, country on separate lines) is a guess.
+// The address layout by country name: recorded native FormatAddress answers give the US layout (street; city, state and
+// postal code; country) for an unknown country and the postal code before the city for Norway.
+// ponytail: other countries the platform formats in their own way take the US layout here.
+const ADDRESS_LAYOUTS = {
+  norway: (line1, city, _state, postal, country) => `${line1}\r\n${postal} ${city}\r\n${country}`,
+};
+const usLayout = (line1, city, state, postal, country) => `${line1}\r\n${city}, ${state} ${postal}\r\n${country}`;
 async function formatAddress(api, ctx) {
   const params = ctx.params ?? {};
   const [line1, city, state, postal, country] = ['Line1', 'City', 'StateOrProvince', 'PostalCode', 'Country'].map(
@@ -367,7 +417,7 @@ async function formatAddress(api, ctx) {
     status: 200,
     body: {
       '@odata.context': contextFor(ctx, 'Microsoft.Dynamics.CRM.FormatAddressResponse'),
-      Address: `${line1}\r\n${city}, ${state} ${postal}\r\n${country}`,
+      Address: (ADDRESS_LAYOUTS[country.trim().toLowerCase()] ?? usLayout)(line1, city, state, postal, country),
     },
   };
 }
@@ -470,7 +520,7 @@ function describe() {
       {
         name: 'FormatAddress',
         level: 'contract',
-        reason: 'US layout only; the line layout is a guess.',
+        reason: 'US layout, and Norway as recorded; other countries take the US layout.',
       },
     ],
     requires: [],

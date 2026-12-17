@@ -130,7 +130,7 @@ function ensureKnownPrivilege(context, id, logical) {
   if (known.has(id) || !logical) return;
   try {
     for (const added of grantTablePrivileges(store, organizationId, logical))
-      known.add(privilegeId(organizationId, added));
+      known.add(privilegeId(organizationId, added, store));
   } catch {
     /* reported by the caller when the required privilege is still unknown */
   }
@@ -177,7 +177,7 @@ function syncDerivedRole(context) {
   const grants = [],
     filters = [];
   for (const [name, grant] of role.grants) {
-    const id = privilegeId(organizationId, name);
+    const id = privilegeId(organizationId, name, store);
     if (!grant.implicit) ensureKnownPrivilege({ known, store, organizationId }, id, grant.logical);
     if (known.has(id)) {
       if (grant.mask !== RECORD_FILTER_DEPTH) {
@@ -551,7 +551,7 @@ export function createPortalAuthorization({
         new Set(
           [...(derived.get(roleId)?.grants ?? [])]
             .filter(([, grant]) => grant.mask > 0)
-            .map(([name]) => privilegeId(organizationId, name))
+            .map(([name]) => privilegeId(organizationId, name, store))
             .filter((id) => known.has(id)),
         ),
     };
@@ -590,7 +590,7 @@ export function createPortalAuthorization({
       if (!user && !preview) return [];
       const roles = webRoles(),
         holds = preview ? preview.roles : new Set(principals.roles(user).map((role) => key(role.roleid)));
-      const privilege = privilegeId(organizationId, privilegeName(RIGHT[operation], noun(entity)));
+      const privilege = privilegeId(organizationId, privilegeName(RIGHT[operation], noun(entity)), store);
       // ponytail: Dataverse-level checks (records.mjs) still name a custom activity's own privilege; only the portal
       // mapping uses the shared activity privileges.
       return granted.filter((rule) =>

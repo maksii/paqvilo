@@ -14,6 +14,8 @@ const TYPES = new Set([
 const NODES = new Set(['StartObject', 'StartArray', 'PrimitiveValue', 'EndOfInput']);
 const FIELDS = {
   'count-select': [],
+  // An @odata.bind URL outside the organization's service root (the portal passes the payload to Dataverse).
+  'reference-origin': [],
   'unreadable-stream': [],
   'decimal-string': ['expectedType'],
   'property-node': ['actualNode', 'expectedNode'],

@@ -179,6 +179,11 @@ function updateBaseAmounts(api, mapping, money, currency, rate, row) {
   }
 }
 
+/** The rate a CreateMultiple request already retrieved for currency `id` (bulkRates), or null. */
+function presetRate(options, id) {
+  return options?.currencyRates && Object.hasOwn(options.currencyRates, id) ? options.currencyRates[id] : null;
+}
+
 // The main operation derives the exchange rate and base amounts from the row as PreOperation left it (native Create:
 // they first appear in the PostOperation Target). An update re-derives them only when it writes a money column or the
 // currency; clearing a money value clears its base amount.
@@ -189,12 +194,14 @@ function settle(api, mapping, { operation, row, previous, target, identity, opti
   for (const [name] of money)
     if (touched?.has(name) && empty(row[name]) && row[`${name}_base`] != null) row[`${name}_base`] = null;
   const id = bare(refId(row.transactioncurrencyid));
+  // A row without a currency has no rate (live open27 putHeader.000).
+  if (!id && touched?.has('transactioncurrencyid') && row.exchangerate != null) row.exchangerate = null;
   if (!id || (touched && !touched.has('transactioncurrencyid') && !money.some(([name]) => touched.has(name)))) return;
   const currency = currencyById(api, id);
   if (!currency) throw notFound(id);
   let rate = rateOf(currency, baseCurrencyOf(api));
   // A CreateMultiple record's rate: the request's one RetrieveExchangeRate already ran (bulkRates).
-  const preset = options?.currencyRates && Object.hasOwn(options.currencyRates, id) ? options.currencyRates[id] : null;
+  const preset = presetRate(options, id);
   // The platform's RetrieveExchangeRate sub-operation (internal stage 25) runs with its own plug-in pipeline; its
   // ExchangeRate output prices the base amounts (recorded native crud and currency). An Update that writes a money column
   // runs it also when the value is null (native nullSemantics: an all-null PATCH on a row holding a currency runs it under

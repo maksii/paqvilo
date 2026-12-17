@@ -105,6 +105,8 @@ const OBSERVED_CHOICES = {
   webApiWriteHeaders: ['local', 'ignored'],
   webApiWriteResponse: ['local', 'portal-classic', 'portal-empty-204'],
   webApiReadResponse: ['local', 'jsonnet-indented'],
+  // The server logic response envelope: Mirage's documented one, or the hosted site's (server.mjs hostedServerLogicCall).
+  serverLogicResponse: ['local', 'hosted'],
   webApiFileDownload: ['portal-range'],
   // GET routes below an entity: "refused" (hosted session F1: /<column> and navigations to another table answer 403 All
   // Columns, a collection navigation to the same table names itself; lib/webapi-handler.mjs assertMemberRead) or

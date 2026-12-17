@@ -342,12 +342,12 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
   const overrideDenied = await postChoice(overrideForm, 100000001, 'override');
   assert.equal(overrideDenied.status, 500);
   assert.equal(app.store.tableRows('locale_item')[0].new_status_choice, 100000001);
-  await write(
-    'POST',
-    '/UpdateOptionValue',
-    { OptionSetName: 'new_shared_status', Value: 100000001, Label: label({ 1036: 'Confirmé' }) },
-    { 'MSCRM.MergeLabels': 'true' },
-  );
+  await write('POST', '/UpdateOptionValue', {
+    OptionSetName: 'new_shared_status',
+    Value: 100000001,
+    Label: label({ 1036: 'Confirmé' }),
+    MergeLabels: true,
+  });
   await assertLabels('fr-FR', 100000001, 'Confirmé');
   await assertLabels('en-US', 100000001, 'Accepted');
   assert.deepEqual(await readOptions(), [

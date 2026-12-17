@@ -216,7 +216,7 @@ test('audit reads and writes work on a Solution-imported table that has fieldMet
     `RetrieveAttributeChangeHistory(Target=@t,AttributeLogicalName='fx_missing')?@t=${target}`,
   );
   assert.equal(unknown.status, 400);
-  assert.equal(unknown.json.error.message, 'fx_missing is not a valid attribute of fx_import.');
+  assert.equal(unknown.json.error.message, 'Invalid Attribute Specified');
 });
 
 test('DeleteRecordChangeHistory takes the typed entity reference as well as @odata.id', async (t) => {

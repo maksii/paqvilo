@@ -102,7 +102,9 @@ test('the captured EntityDefinitions shape returns the table metadata with the r
     ],
   );
   assert.ok(body.Attributes.every((attribute) => attribute.MetadataId));
-  assert.ok(body.Attributes[0].OptionSet);
+  // The captured Picklist attribute ends at Settings: an expanded attribute carries no OptionSet navigation
+  // (pcf-parity raw/m1/metadata-ny.json getByIndex0).
+  assert.equal(Object.hasOwn(body.Attributes[0], 'OptionSet'), false);
   assert.deepEqual(
     (await read(captured(['tst_title']))).body.Attributes.map((attribute) => attribute.LogicalName),
     ['tst_title'],

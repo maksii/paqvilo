@@ -33,6 +33,7 @@ import { cascadeAction } from './relationship-cascade.mjs';
 import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { requestMessage } from './dataverse-sdk-message-catalogue.mjs';
 import { ACCESS_RIGHTS, createPrincipals, grantAccessNow, revokeAccessNow } from './dataverse-security.mjs';
+import { nextRowVersion } from './dataverse-changes.mjs';
 
 const EMPTY = '00000000-0000-0000-0000-000000000000';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -701,11 +702,10 @@ function callerDelegation(store) {
         else {
           // By key, as the Web API upsert: a create keeps the Target's values and adds the key values it lacks (native
           // Create Target: the attributes, then the key column, no KeyAttributes); an update addresses the found row and
-          // drops the key columns (Learn: the server removes the data that uses the same keys).
+          // writes what the Target carries, its key columns too.
           const attributes = { ...target.attributes };
           for (const [name, value] of Object.entries(keys))
-            if (!created) delete attributes[name];
-            else if (!Object.hasOwn(attributes, name)) attributes[name] = value;
+            if (created && !Object.hasOwn(attributes, name)) attributes[name] = value;
           const written = invoke(created ? 'Create' : 'Update', [
             { ...target, id: created ? (target.id ?? EMPTY) : found.entities[0].id, keyAttributes: {}, attributes },
           ]);
@@ -741,11 +741,10 @@ function callerDelegation(store) {
               store.get(logical, target.id, { admin: true }, { skipPluginRead: true })) ||
             null;
         if (!keys) return { row, write: target };
-        // By key, as Upsert: an update drops the key columns, a create adds the key values it lacks.
+        // By key, as Upsert: an update writes the columns it carries, a create adds the key values it lacks.
         const attributes = { ...target.attributes };
         for (const [name, value] of Object.entries(keys))
-          if (row) delete attributes[name];
-          else if (!Object.hasOwn(attributes, name)) attributes[name] = value;
+          if (!row && !Object.hasOwn(attributes, name)) attributes[name] = value;
         return {
           row,
           write: { ...target, id: row ? row[mapping.idColumn] : target.id, keyAttributes: {}, attributes },
@@ -1321,6 +1320,11 @@ export function writeMerge(store, { mapping, changes, identity }, { update, move
     });
   if (Object.keys(changes.mergedMark).length) steps.push(() => update(subordinateId, changes.mergedMark));
   for (const child of changes.children) steps.push(() => moveChild(child));
+  // The row that stays holds the newer version of the two (live gaps ops.merge-accounts, both recordings).
+  steps.push(() => {
+    const row = store.tableRows(mapping.logicalName).find((item) => same(item[mapping.idColumn], targetId));
+    if (store.state.rowVersion != null && row?.versionnumber != null) row.versionnumber = nextRowVersion(store);
+  });
   return steps.reduce(
     (previous, step) => (typeof previous?.then === 'function' ? previous.then(step) : step()),
     undefined,

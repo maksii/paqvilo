@@ -84,7 +84,10 @@ differences:
 - This, last and next fiscal year follow the fiscal year that contains today.
 - Period boundaries count from the fiscal year's start date, so a start on the 29th to 31st does not drift, and moving
   by periods steps across years by period index.
-- A period number outside the year (period 5 of a quarterly year) matches nothing, as Learn documents.
+- `last-x-` and `next-x-fiscal-periods` (and `-years`) cover the X whole periods before or after the current one and
+  leave the current one out.
+- `in-fiscal-period` with a period outside the year (period 5 of a quarterly year) matches nothing; the period-and-year
+  operators roll such a period into the following fiscal years.
 - `in-fiscal-period` is evaluated per value.
 - The last days of a 28-day-period year stay in period 13; a 29 February start falls on 28 February in other years.
 
@@ -690,8 +693,10 @@ throwing:
   returned 404 at 305 seconds. The cache key, lifetime and invalidation rules can vary. Check the stored row directly
   in Dataverse when verifying a change.
   Mirage does not cache by default. `observed.webApiReadCache: { seconds }` (195 to 414, with `evidence`) enables a cache
-  keyed conservatively by the visitor (identity, roles and web role ids), the exact request (path, query, `Prefer`,
-  `Accept` and the code component header `pcf-entity-logical-name`) and the local data revision: it keeps only 200 JSON
+  keyed conservatively by the visitor (identity, roles and web role ids), the exact request (path, query, `Prefer`
+  without `odata.include-annotations`, `Accept` and the code component header `pcf-entity-logical-name`) and the local
+  data revision: a hosted site answered a repeated URL with the annotations of its first read whatever the later
+  `Prefer` asked; it keeps only 200 JSON
   answers, never answers a conditional request, and a local write or permission change (both move the data revision)
   reads afresh, so only provider data can be served stale. A cached answer is replayed as it was: it opens no trace span
   and raises no provider-column diagnostic.

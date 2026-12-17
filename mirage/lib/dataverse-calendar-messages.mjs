@@ -10,6 +10,8 @@ import { idOf, argsOf, rowOf } from './dataverse-message-context.mjs';
 // one on the same span, and Book on a series validates attendees against the first occurrence only.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
+import { fixedScaleNumeric } from './exact-numeric.mjs';
+import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 import { privilegeName, uuidV5 } from './dataverse-security.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
@@ -20,6 +22,8 @@ const DAY = 86400000;
 const UTC_CODE = 92;
 const LOCALE_EN_US = 1033;
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
+// Activity tables the scheduling messages process; another activity table has no Validate processor.
+const SCHEDULED_TABLES = new Set(['appointment', 'recurringappointmentmaster', 'serviceappointment']);
 const MAX_DAYS = 366 * 100;
 // RecurrencePatternType 0 Daily, 1 Weekly, 2 Monthly, 3 Yearly. PatternEndType 1 No End Date, 2 Occurrences, 3 Pattern End Date.
 const PATTERN = { daily: 0, weekly: 1, monthly: 2, yearly: 3 };
@@ -53,6 +57,8 @@ const ZONE_BY_CODE = new Map(ZONES.map((zone) => [zone.code, zone]));
 
 const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
+/** Whether a value reads as a number above zero; an absent or non-numeric value does not. */
+const isPositive = (value) => Number(value) > 0;
 // A GUID from a string, an object's id or @odata.id, or the first GUID-valued property of a reference object.
 
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
@@ -76,6 +82,27 @@ const integerOf = (value, name) => {
   return number;
 };
 const iso = (ms) => new Date(ms).toISOString();
+const wholeSeconds = (ms) => iso(ms).replace(/\.000Z$/, 'Z');
+// An Edm.Double member: a whole number keeps its decimal point (1.0).
+const double = (value) => (Number.isInteger(value) ? fixedScaleNumeric(value, 1, 'Decimal') : value);
+const CALENDAR_RULE_OTC = 4004;
+const TIME_CODE_NAMES = ['Available', 'Busy', 'Unavailable', 'Filter'];
+// Microsoft.Crm.Sdk.SubCode, by value.
+const SUBCODE_NAMES = [
+  'Unspecified',
+  'Schedulable',
+  'Committed',
+  'Uncommitted',
+  'Break',
+  'Holiday',
+  'Vacation',
+  'Appointment',
+  'ResourceStartTime',
+  'ResourceServiceRestriction',
+  'ResourceCapacity',
+  'ServiceRestriction',
+  'ServiceCost',
+];
 
 // ---- time zones ----
 
@@ -130,16 +157,19 @@ function utcFromWall(iana, wallMs) {
   return wallMs - offsetMinutes(iana, wallMs - first * MIN) * MIN;
 }
 
-const offsetText = (minutes) => {
-  const sign = minutes < 0 ? '-' : '+';
-  const abs = Math.abs(minutes);
-  return `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
-};
-
 function zoneOf(code) {
   const zone = ZONE_BY_CODE.get(Number(code));
   if (!zone) throw invalid(`TimeZoneCode ${code} is not a supported time zone.`); // Native wording not known.
   return zone;
+}
+
+// Bias is minutes west of UTC: the smallest offset of 2026 (sampled on the 15th of each month), negated. The organization's
+// rows may hold an older bias; GetAllTimeZonesWithDisplayName answers this one (live operations-functions: Asuncion 180,
+// Casablanca 0 against the rows' 240 and 0).
+function currentBias(zone) {
+  if (!zone?.iana) return null;
+  const offsets = Array.from({ length: 12 }, (_, month) => offsetMinutes(zone.iana, Date.UTC(2026, month, 15)));
+  return -Math.min(...offsets) || 0;
 }
 
 // Seeds the timezonedefinition and timezonelocalizedname rows for the seeded subset. The rule table is deprecated, so
@@ -148,27 +178,40 @@ function seedTimeZones(store) {
   const organizationId = organizationRecord(store)?.organizationid ?? ZERO_GUID;
   const definitions = tableOf(store, 'timezonedefinition');
   const localized = tableOf(store, 'timezonelocalizedname');
+  // A supplied definition keeps its id, row version, names, bias and retired order, and a supplied code the platform list
+  // lacks is kept (live operations-functions GetAllTimeZonesWithDisplayName.timezonedefinition.success answers the
+  // organization's rows).
+  const supplied = new Map(definitions.map((row) => [Number(row.timezonecode), row]));
   definitions.length = 0;
   localized.length = 0;
-  for (const zone of ZONES) {
-    const timezonedefinitionid = uuidV5(organizationId, `timezonedefinition:${zone.code}`);
-    // Bias is minutes west of UTC (the sign is a guess): the smaller of the January and July 2026 offsets, negated.
-    const bias =
-      -Math.min(offsetMinutes(zone.iana, Date.UTC(2026, 0, 15)), offsetMinutes(zone.iana, Date.UTC(2026, 6, 15))) || 0;
+  const known = new Set(ZONES.map((zone) => zone.code));
+  const extra = [...supplied.values()]
+    .filter((row) => !known.has(Number(row.timezonecode)) && row.standardname)
+    .map((row) => ({ code: Number(row.timezonecode), standardName: row.standardname, iana: null }));
+  for (const zone of [...ZONES, ...extra].sort((a, b) => a.code - b.code)) {
+    const own = supplied.get(zone.code);
+    const timezonedefinitionid = own?.timezonedefinitionid ?? uuidV5(organizationId, `timezonedefinition:${zone.code}`);
+    const standardname = own?.standardname ?? zone.standardName;
+    // The row keeps the organization's name; the function answers the localized display name.
+    const userinterfacename = own?.userinterfacename ?? zone.userInterfaceName ?? standardname;
+    const displayName = zone.userInterfaceName ?? userinterfacename;
+    // The row keeps the organization's bias; the function answers the zone's current one (currentBias).
+    const bias = Number.isInteger(own?.bias) ? own.bias : (currentBias(zone) ?? 0);
     definitions.push({
       timezonedefinitionid,
       timezonecode: zone.code,
-      standardname: zone.standardName,
-      userinterfacename: zone.userInterfaceName,
+      standardname,
+      userinterfacename,
       bias,
-      retiredorder: 0,
+      retiredorder: Number(own?.retiredorder) || 0,
+      ...(own?.versionnumber == null ? {} : { versionnumber: Number(own.versionnumber) }),
     });
     localized.push({
       timezonelocalizednameid: uuidV5(organizationId, `timezonelocalizedname:${zone.code}:${LOCALE_EN_US}`),
       timezonedefinitionid,
       cultureid: LOCALE_EN_US,
-      standardname: zone.standardName,
-      userinterfacename: zone.userInterfaceName,
+      standardname,
+      userinterfacename: displayName,
     });
   }
 }
@@ -775,9 +818,9 @@ function operations(api) {
         const utc = instantOf(args.UtcTime, 'UtcTime');
         const wall = wallOf(zone.iana, utc);
         const localMs = utc + wall.offset * MIN;
-        return respond(c, 'LocalTimeFromUtcTime', {
-          LocalTime: `${iso(localMs).slice(0, 19)}${offsetText(wall.offset)}`,
-        });
+        // The platform answers the zone's wall time with a Z designator, not an offset (recorded native
+        // LocalTimeFromUtcTime: code 0 turns 2020-01-01T00:00:00Z into 2019-12-31T12:00:00Z).
+        return respond(c, 'LocalTimeFromUtcTime', { LocalTime: `${iso(localMs).slice(0, 19)}Z` });
       },
       csdl: null,
     },
@@ -785,20 +828,16 @@ function operations(api) {
       name: 'GetTimeZoneCodeByLocalizedName',
       kind: 'function',
       binding: 'unbound',
-      // Matches the standard or display name, case-insensitive. The native not-found wording and code are not known.
+      // Matches the localized standard name, case-insensitive; any other name, a display name included, answers -1
+      // (recorded native GetTimeZoneCodeByLocalizedName.absent and .success with a display name).
       handle: (c) => {
         const args = argsOf(c);
         const name = String(args.LocalizedStandardName ?? '');
         if (!name.trim()) throw invalid('LocalizedStandardName is required.');
-        const row = tableOf(store, 'timezonelocalizedname').find(
-          (entry) => sameId(entry.standardname, name) || sameId(entry.userinterfacename, name),
-        );
-        if (!row) throw new DataError(`No time zone is named ${name}.`, 404, 'NotFound', { innerCode: '0x80040217' });
-        return respond(c, 'GetTimeZoneCodeByLocalizedName', {
-          TimeZoneCode:
-            rowOf(store, 'timezonedefinition', 'timezonedefinitionid', idOf(row.timezonedefinitionid))?.timezonecode ??
-            null,
-        });
+        const row = tableOf(store, 'timezonelocalizedname').find((entry) => sameId(entry.standardname, name));
+        const definition =
+          row && rowOf(store, 'timezonedefinition', 'timezonedefinitionid', idOf(row.timezonedefinitionid));
+        return respond(c, 'GetTimeZoneCodeByLocalizedName', { TimeZoneCode: definition?.timezonecode ?? -1 });
       },
       csdl: null,
     },
@@ -807,12 +846,28 @@ function operations(api) {
       kind: 'function',
       binding: 'collection',
       entity: 'timezonedefinition',
-      // Returns the display name attribute only, in store order (the native order is not known).
+      // Each definition with its code, version, display name, bias and id, in store order (recorded native
+      // GetAllTimeZonesWithDisplayName.success lists them in that column order, by code).
       handle: (c) => ({
         status: 200,
         body: {
           '@odata.context': contextUrl(c.origin, c.version, 'timezonedefinitions'),
-          value: tableOf(store, 'timezonedefinition').map((row) => ({ userinterfacename: row.userinterfacename })),
+          // Every definition names its row version, the number its etag carries (live operations-functions
+          // GetAllTimeZonesWithDisplayName.timezonedefinition.success).
+          // A retired definition is not listed (the five the organization holds with a retiredorder are absent).
+          value: tableOf(store, 'timezonedefinition')
+            .filter((row) => !isPositive(row.retiredorder))
+            .map((row) => ({
+              '@odata.etag': store.etag(row),
+              timezonecode: row.timezonecode,
+              versionnumber: row.versionnumber ?? Number(/\d+/.exec(store.etag(row))[0]),
+              userinterfacename:
+                tableOf(store, 'timezonelocalizedname').find(
+                  (name) => name.timezonedefinitionid === row.timezonedefinitionid && name.cultureid === LOCALE_EN_US,
+                )?.userinterfacename ?? row.userinterfacename,
+              bias: currentBias(ZONE_BY_CODE.get(Number(row.timezonecode))) ?? row.bias,
+              timezonedefinitionid: row.timezonedefinitionid,
+            })),
         },
       }),
       csdl: null,
@@ -830,18 +885,20 @@ function operations(api) {
         if (!rowOf(store, 'calendar', 'calendarid', calendarId)) throw notFound('calendar', calendarId);
         const fromMs = instantOf(args.Start, 'Start');
         const toMs = instantOf(args.End, 'End');
+        // Each block in the platform's TimeInfo member order, named by the leaf rule and the calendar that holds it, the
+        // codes by their enum member names (live operations-functions ExpandCalendar.calendar.success).
         const result = calendarBlocks(store, calendarId, fromMs, toMs).map(({ startMs, endMs, rule }) => ({
-          ActivityStatusCode: 0,
-          CalendarId: calendarId,
-          DisplayText: rule.name ?? '',
-          Effort: Number(rule.effort ?? 0),
-          End: iso(endMs),
-          IsActivity: false,
+          Start: wholeSeconds(startMs),
+          End: wholeSeconds(endMs),
+          TimeCode: TIME_CODE_NAMES[rule.timecode ?? 0] ?? rule.timecode,
+          SubCode: SUBCODE_NAMES[rule.subcode ?? 0] ?? rule.subcode,
           SourceId: rule.calendarruleid,
-          SourceTypeCode: 0,
-          Start: iso(startMs),
-          SubCode: rule.subcode ?? 0,
-          TimeCode: rule.timecode ?? 0,
+          CalendarId: idOf(rule.calendarid) ?? calendarId,
+          SourceTypeCode: CALENDAR_RULE_OTC,
+          IsActivity: false,
+          ActivityStatusCode: -1,
+          Effort: double(Number(rule.effort ?? 0)),
+          DisplayText: rule.name ?? '',
         }));
         return respond(c, 'ExpandCalendar', { result });
       },
@@ -855,6 +912,8 @@ function operations(api) {
       // Unavailable is the window minus Available. A resource with no calendar has Busy blocks only.
       // Whether native splits Available around Busy is a guess.
       handle: (c) => {
+        // The schedule is read from the commitment table: an organization without it refuses every call.
+        if (!store.state.mappings?.commitment) throw metadataCacheMiss(store, 'commitment', { mapping: 'Platform' });
         need(c, 'appointment', 'Read');
         const args = argsOf(c);
         const resourceId = idOf(args.ResourceId);
@@ -994,8 +1053,8 @@ function operations(api) {
       name: 'RetrieveExchangeAppointments',
       kind: 'function',
       binding: 'unbound',
-      // The caller's appointments overlapping [StartDate, EndDate). ponytail: the store stands in for Exchange.
-      // The response shape, and whether activityid is present on each row, are a guess.
+      // The platform no longer answers it: any complete request is refused with 405 (recorded native
+      // RetrieveExchangeAppointments.absent and .success); a missing parameter is still the required-field refusal.
       signature: {
         params: [
           ['StartDate', 'Edm.DateTimeOffset'],
@@ -1003,24 +1062,9 @@ function operations(api) {
         ],
         response: [['BusinessEntityCollection', 'Edm.String']],
       },
-      handle: (c) => {
-        need(c, 'appointment', 'Read');
-        const args = argsOf(c);
-        const fromMs = instantOf(args.StartDate, 'StartDate');
-        const toMs = instantOf(args.EndDate, 'EndDate');
-        const mine = new Set(
-          tableOf(store, 'activityparty')
-            .filter((row) => sameId(idOf(row.partyid), c.user?.systemuserid))
-            .map((row) => key(idOf(row.activityid))),
-        );
-        const BusinessEntities = tableOf(store, 'appointment').filter(
-          (row) =>
-            mine.has(key(row.activityid)) &&
-            Date.parse(row.scheduledstart) < toMs &&
-            fromMs < Date.parse(row.scheduledend),
-        );
-        return respond(c, 'RetrieveExchangeAppointments', {
-          BusinessEntityCollection: { BusinessEntities, EntityName: 'appointment' },
+      handle: () => {
+        throw new DataError('RetrieveExchangeAppointments is no longer supported.', 405, 'InvalidRequest', {
+          innerCode: '0x80040315',
         });
       },
     },
@@ -1115,6 +1159,10 @@ function operations(api) {
         const activities = argsOf(c).Activities;
         if (!Array.isArray(activities)) throw invalid('Activities must be a collection.');
         const Result = activities.map((activity) => {
+          // A typed activity of a table without a scheduling processor is refused before any row is read (recorded
+          // native Validate.absent with activitypointer).
+          const typed = /^#?Microsoft\.Dynamics\.CRM\.(\w+)$/.exec(String(activity?.['@odata.type'] ?? ''))?.[1];
+          if (typed && !SCHEDULED_TABLES.has(typed)) throw unsupportedTable('Validate', typed);
           const activityId = idOf(activity);
           const row = rowOf(store, 'appointment', 'activityid', activityId);
           if (!row) throw notFound('activitypointer', activityId);
@@ -1270,6 +1318,9 @@ function operations(api) {
       handle: (c) => {
         const target = argsOf(c).Target;
         const stored = rowOf(store, 'recurrencerule', 'ruleid', idOf(target));
+        // A Target that names its ruleid is read from the table (recorded native ValidateRecurrenceRule.absent).
+        const named = target && typeof target === 'object' ? idOf(target.ruleid) : idOf(target);
+        if (named && !stored) throw notFound('recurrencerule', named);
         const rule = stored ?? target;
         if (!rule || typeof rule !== 'object') throw invalid('Target must be a recurrence rule.');
         return respond(c, 'ValidateRecurrenceRule', { Description: describeRule(rule) });
@@ -1355,8 +1406,8 @@ function describe() {
       },
       {
         name: 'RetrieveExchangeAppointments',
-        level: 'contract',
-        reason: 'The store stands in for Exchange.',
+        level: 'behaviour',
+        reason: 'Refused as no longer supported, as the platform answers it.',
       },
     ],
     requires: [],

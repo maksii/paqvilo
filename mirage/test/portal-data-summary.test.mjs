@@ -542,7 +542,7 @@ test('data summarization answers the captured texts, gates and optional instruct
   const anonymous = await request({ headers: withoutAjax({}) });
   assert.equal(anonymous.status, 500);
   assert.match(anonymous.headers.get('content-type'), /^text\/html/);
-  assert.match(await anonymous.text(), /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(await anonymous.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/);
   const signedIn = await request({ headers: withoutAjax(ownerHeaders) });
   assert.equal(signedIn.status, 401);
   assert.equal(await signedIn.text(), '');

@@ -129,7 +129,8 @@ describe('dataverse Web API routing and admission errors', () => {
     assert.equal(response.text, '');
   });
 
-  it('answers an authenticated OPTIONS that is not a preflight with 405, and keeps CORS preflight and anonymous OPTIONS at 204', async () => {
+  // @test-kind observation: recorded native Web API CORS preflight answers 200 with Access-Control-Allow-Origin * and an hour's Access-Control-Max-Age
+  it('answers an authenticated OPTIONS that is not a preflight with 405, a CORS preflight with 200 and an anonymous OPTIONS with 204', async () => {
     const refused = await send('OPTIONS', record());
     assert.equal(refused.status, 405);
     assert.deepEqual(await error(refused), {
@@ -141,8 +142,9 @@ describe('dataverse Web API routing and admission errors', () => {
       auth: false,
       headers: { origin: 'https://app.example.test', 'access-control-request-method': 'PATCH' },
     });
-    assert.equal(preflight.status, 204);
+    assert.equal(preflight.status, 200);
     assert.equal(preflight.headers['access-control-allow-origin'], '*');
+    assert.equal(preflight.headers['access-control-max-age'], '3600');
     assert.equal((await send('OPTIONS', record(), { auth: false })).status, 204);
   });
 

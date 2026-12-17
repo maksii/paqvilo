@@ -11,6 +11,7 @@ import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
 import { zipOf } from './dataverse-solutions.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
+import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
 
 const DEFAULT_LCID = 1033;
 const LABEL_LIMIT = 500; // translated text over 500 characters fails the import
@@ -48,6 +49,16 @@ const lcidOf = (value, name) => {
 };
 const baseOf = (api) => Number(api.settings?.localeId ?? DEFAULT_LCID);
 const tableOf = (api, name) => api.store.resolveMapping(lower(required(name, 'EntityName')));
+// A table the message looks up in the metadata cache: an unknown name is the cache's refusal, worded as the message's
+// lookup words it (by logical or platform name, through the lazy cache or not).
+function cachedTableOf(api, name, miss) {
+  const logical = lower(required(name, 'EntityName'));
+  const mapping = api.store.state.mappings[logical];
+  if (mapping?.logicalName) return mapping;
+  throw metadataCacheMiss(api.store, logical, miss);
+}
+const LOGICAL_LOOKUP = { mapping: 'Logical', lazy: false };
+const PLATFORM_LOOKUP = { mapping: 'Platform', lazy: true };
 const writeState = (api, fn) => api.change(() => api.store.transact(fn));
 
 // ---- Reference checks
@@ -69,11 +80,16 @@ const namesWhere = (api, test) =>
 // ---- Autonumber (default seed 1000)
 // The counter is the next value, kept in settings.autoNumberSequences exactly where the record writer advances it.
 function autoNumberOf(api, c) {
-  const mapping = tableOf(api, argOf(c, 'EntityName'));
+  const mapping = cachedTableOf(api, argOf(c, 'EntityName'), PLATFORM_LOOKUP);
   const attribute = lower(required(argOf(c, 'AttributeName'), 'AttributeName'));
   const definition = api.store.fieldDefinitions(mapping.logicalName)[attribute];
   if (!definition?.autoNumberFormat)
-    throw fail(`The column ${attribute} of ${mapping.logicalName} is not an autonumber column.`);
+    throw fail(
+      `Attribute ${attribute} of entity ${mapping.logicalName} is not an Auto Number attribute. Please confirm the inputs for Attribute and Entity correctly map to an Auto Number attribute.`,
+      400,
+      'InvalidRequest',
+      '0x80060884',
+    );
   const key = `${mapping.logicalName}.${attribute}`;
   const counter = api.store.state.settings?.autoNumberSequences?.[key];
   return {
@@ -91,12 +107,19 @@ function languagesOf(api) {
   const base = baseOf(api);
   return {
     base,
-    installed: saved.installed ?? [...new Set([base, ...(api.settings?.languagePacks ?? [])].map(Number))],
+    installed: [...new Set([base, ...(saved.installed ?? api.settings?.languagePacks ?? [])].map(Number))],
     provisioned: saved.provisioned ?? [],
     deprovisioned: saved.deprovisioned ?? [],
   };
 }
-const provisionedOf = (languages) => [...new Set([languages.base, ...languages.provisioned])].sort((a, b) => a - b);
+// The base language comes first (live open26 function.*).
+const provisionedOf = (languages) => [...new Set([languages.base, ...languages.provisioned])];
+// A language pack's version: the organization version with its revision written in five digits (9.2.26112.00164).
+const packVersionOf = (version) =>
+  String(version ?? '').replace(
+    /^(\d+\.\d+\.\d+)\.(\d+)$/,
+    (_, head, revision) => `${head}.${revision.padStart(5, '0')}`,
+  );
 
 // The refusals of ProvisionLanguage, checked without writing (ProvisionLanguageAsync checks them before its job).
 function checkProvision(api, lcid) {
@@ -150,7 +173,7 @@ function monikerOf(api, value) {
   if (!id) throw fail('EntityMoniker needs a row id.');
   const rows = api.store.state.tables[mapping.logicalName] ?? [];
   if (!rows.some((row) => lower(row[mapping.idColumn]) === id))
-    throw fail(`Could not find item '${id}'.`, 404, 'NotFound');
+    throw fail(`Entity '${mapping.logicalName}' With Id = ${id} Does Not Exist`, 404, 'NotFound', '0x80040217');
   return { mapping, id };
 }
 // A row's localized labels follow access to the row: the caller must be able to read the moniker's row.
@@ -410,6 +433,8 @@ function operations(api) {
     return found;
   };
   const languageArg = (c) => lcidOf(required(argOf(c, 'Language'), 'Language'), 'Language');
+  // A version lookup takes any Edm.Int32; a code that names no language finds nothing.
+  const languageCodeOf = (c) => Number(required(argOf(c, 'Language'), 'Language'));
 
   const ops = [
     // References
@@ -417,19 +442,22 @@ function operations(api) {
       name: 'CanBeReferenced',
       kind: 'action',
       signature: { params: [['EntityName', 'Edm.String']], response: [['CanBeReferenced', 'Edm.Boolean']] },
-      handle: (c) => reply({ CanBeReferenced: canBeReferenced(tableOf(api, argOf(c, 'EntityName'))) }),
+      handle: (c) =>
+        reply({ CanBeReferenced: canBeReferenced(cachedTableOf(api, argOf(c, 'EntityName'), LOGICAL_LOOKUP)) }),
     },
     {
       name: 'CanBeReferencing',
       kind: 'action',
       signature: { params: [['EntityName', 'Edm.String']], response: [['CanBeReferencing', 'Edm.Boolean']] },
-      handle: (c) => reply({ CanBeReferencing: canBeReferencing(tableOf(api, argOf(c, 'EntityName'))) }),
+      handle: (c) =>
+        reply({ CanBeReferencing: canBeReferencing(cachedTableOf(api, argOf(c, 'EntityName'), LOGICAL_LOOKUP)) }),
     },
     {
       name: 'CanManyToMany',
       kind: 'action',
       signature: { params: [['EntityName', 'Edm.String']], response: [['CanManyToMany', 'Edm.Boolean']] },
-      handle: (c) => reply({ CanManyToMany: canManyToMany(tableOf(api, argOf(c, 'EntityName'))) }),
+      handle: (c) =>
+        reply({ CanManyToMany: canManyToMany(cachedTableOf(api, argOf(c, 'EntityName'), LOGICAL_LOOKUP)) }),
     },
     {
       name: 'GetValidManyToMany',
@@ -445,8 +473,11 @@ function operations(api) {
         response: [['EntityNames', 'Collection(Edm.String)']],
       },
       handle: async (c) => {
-        const referencing = tableOf(api, argOf(c, 'ReferencingEntityName'));
-        return reply({ EntityNames: canBeReferencing(referencing) ? namesWhere(api, canBeReferenced) : [] }); // the empty answer is a guess
+        // With no table named the answer lists every table that can be referenced.
+        const name = argOf(c, 'ReferencingEntityName');
+        const referencing = name == null ? null : tableOf(api, name);
+        const listed = !referencing || canBeReferencing(referencing);
+        return reply({ EntityNames: listed ? namesWhere(api, canBeReferenced) : [] }); // the empty answer is a guess
       },
     },
     {
@@ -457,8 +488,11 @@ function operations(api) {
         response: [['EntityNames', 'Collection(Edm.String)']],
       },
       handle: async (c) => {
-        const referenced = tableOf(api, argOf(c, 'ReferencedEntityName'));
-        return reply({ EntityNames: canBeReferenced(referenced) ? namesWhere(api, canBeReferencing) : [] }); // the empty answer is a guess
+        // With no table named the answer lists every table that can reference another.
+        const name = argOf(c, 'ReferencedEntityName');
+        const referenced = name == null ? null : tableOf(api, name);
+        const listed = !referenced || canBeReferenced(referenced);
+        return reply({ EntityNames: listed ? namesWhere(api, canBeReferencing) : [] }); // the empty answer is a guess
       },
     },
     // Keys: indexStatus and asyncJob are read by keysOf (dataverse-metadata.mjs).
@@ -598,9 +632,11 @@ function operations(api) {
       kind: 'function',
       signature: { params: [['Language', 'Edm.Int32']], response: [['Version', 'Edm.String']] },
       handle: async (c) => {
-        const lcid = languageArg(c);
-        if (!languagesOf(api).installed.includes(lcid)) throw fail(`The language pack ${lcid} is not installed.`);
-        return reply({ Version: api.settings?.version ?? '' }); // the pack version string is a guess
+        // A language that is not installed has no version: the answer is an empty Version, not a refusal.
+        const lcid = languageCodeOf(c);
+        return reply({
+          Version: languagesOf(api).installed.includes(lcid) ? packVersionOf(api.settings?.version) : '',
+        });
       },
     },
     {
@@ -608,9 +644,9 @@ function operations(api) {
       kind: 'function',
       signature: { params: [['Language', 'Edm.Int32']], response: [['Version', 'Edm.String']] },
       handle: async (c) => {
-        const lcid = languageArg(c);
-        if (!provisionedOf(languagesOf(api)).includes(lcid)) throw fail(`The language ${lcid} is not provisioned.`);
-        return reply({ Version: api.settings?.version ?? '' }); // the pack version string is a guess
+        const lcid = languageCodeOf(c);
+        const provisioned = provisionedOf(languagesOf(api)).includes(lcid);
+        return reply({ Version: provisioned ? packVersionOf(api.settings?.version) : '' });
       },
     },
     {

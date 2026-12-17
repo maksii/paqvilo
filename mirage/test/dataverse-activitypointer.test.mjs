@@ -195,12 +195,16 @@ describe('activitypointer by-id reads and privilege', () => {
   });
 
   it("answers $expand on a row by id by delegating to the table: the same answer as the table's own read, and a missing id is a 404", async () => {
-    // The fixture has no task navigations, so the table itself refuses createdby (400); the view must give the same answer.
+    // Every table has the implicit createdby navigation; the view must give the table's answer, apart from its context URL.
     const query = '$select=subject&$expand=createdby($select=fullname)';
     const viaView = await dv.admin(`activitypointers(${taskId})?${query}`);
     const viaTable = await dv.admin(`tasks(${taskId})?${query}`);
     assert.equal(viaView.status, viaTable.status);
-    assert.equal((await viaView.json()).error.message, (await viaTable.json()).error.message);
+    const { '@odata.context': viewContext, ...viewBody } = await viaView.json();
+    const { '@odata.context': tableContext, ...tableBody } = await viaTable.json();
+    assert.match(viewContext, /#activitypointers\(subject,createdby\(fullname\)\)\/\$entity$/);
+    assert.match(tableContext, /#tasks\(subject,createdby\(fullname\)\)\/\$entity$/);
+    assert.deepEqual(viewBody, tableBody);
     assert.equal(
       (await dv.admin('activitypointers(00000000-0000-4000-8000-00000000dead)?$expand=createdby')).status,
       404,

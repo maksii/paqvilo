@@ -1044,11 +1044,14 @@ test('the cascade job ids answer the empty id, and a missing or malformed parame
     kind: 'function',
     binding: 'unbound',
   });
+  // Recorded native RetrieveCascade*AsyncJobId answers carry an empty AsyncJobName beside the empty id.
   assert.deepEqual((await assign.handle({ params: { ParentEntityId: BG_ID }, user: t.admin })).body, {
+    AsyncJobName: '',
     AsyncJobId: EMPTY_ID,
   });
   assert.equal((await failure(assign.handle({ params: {}, user: t.admin }))).status, 400);
   assert.deepEqual((await deleted.handle({ params: { ParentEntityIds: [BG_ID] }, user: t.admin })).body, {
+    AsyncJobName: '',
     AsyncJobId: EMPTY_ID,
   });
   assert.equal((await failure(deleted.handle({ params: { ParentEntityIds: BG_ID }, user: t.admin }))).status, 400);

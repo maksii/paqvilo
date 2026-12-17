@@ -28,14 +28,14 @@ export function rowOf(store, logical, primaryKey, id) {
 }
 
 /** Read through the records adapter, preserving caller context even when an operation explicitly chooses SYSTEM. */
-export async function readMessageRecords(api, context, url, effectiveUser = context.user) {
+export async function readMessageRecords(api, context, url, effectiveUser = context.user, { prefer } = {}) {
   const result = await api.records.handle({
     method: 'GET',
     route: parseDataverseRoute(url.pathname),
     url,
     origin: context.origin,
     version: context.version,
-    prefer: parsePrefer(undefined),
+    prefer: prefer ?? parsePrefer(undefined),
     headers: {},
     user: effectiveUser,
     caller: context.caller,

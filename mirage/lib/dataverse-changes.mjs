@@ -74,7 +74,18 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
 
   return {
     /** Token for the current row version and this log's epoch. */
-    token: () => `${rowVersionOf(store)}!${epochStamp()}`,
+    token: (revision = rowVersionOf(store)) => `${revision}!${epochStamp()}`,
+
+    /** Logs a row whose version advanced outside a record write: a file or image column's own route. */
+    note(entity, id) {
+      lastStamp = rowVersionOf(store);
+      entries.push({
+        revision: lastStamp,
+        entity: lower(entity),
+        id: lower(id),
+        deleted: false,
+      });
+    },
 
     /** The current row version: a changeset takes it before it runs, and rewinds to it on rollback. */
     current: () => rowVersionOf(store),

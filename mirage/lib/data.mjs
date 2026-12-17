@@ -1,3 +1,4 @@
+import { floatParameterError } from './dataverse-condition-checks.mjs';
 import { parseDataverseDecimalString } from './dataverse-decimal-input.mjs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve, basename } from 'node:path';
@@ -5,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { cloneStateData } from './state-clone.mjs';
+import { clusteredRows } from './dataverse-aggregates.mjs';
 import fsSync from 'node:fs';
 import { tmpdir } from 'node:os';
 import { RecordPageSession, pagedRecordsOf } from './record-tables.mjs';
@@ -35,6 +37,8 @@ import {
   alternateKeyOf,
   duplicateAlternateKey,
 } from './alternate-key-values.mjs';
+import { organizationRecord } from './organization-context.mjs';
+import { platformTable } from './dataverse-implicit-relationships.mjs';
 import { assertElasticRecord, isElastic, samePartition, recordKey } from './dataverse-elastic.mjs';
 import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
 import {
@@ -67,11 +71,17 @@ import {
 import { jsonChunks, stateDigest } from './state-stream.mjs';
 import { initializationFingerprint, initializationDelta, initializationEntries } from './state-initialization.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
-import { platformValues, validatePlatformOverrides, assertAttachmentPolicy } from './platform-settings.mjs';
+import {
+  platformValues,
+  validatePlatformOverrides,
+  assertAttachmentPolicy,
+  stampAttachmentSize,
+} from './platform-settings.mjs';
 import { platformConfig, applyPlatformConfig } from './platform-config.mjs';
 import { validateExperimentPresets } from './experiment-presets.mjs';
 import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
 import { attachDataverseReaderDetails } from './dataverse-reader-details.mjs';
+import { displayDouble } from './dataverse-json-reader.mjs';
 import {
   isExactNumeric,
   exactNumeric,
@@ -153,6 +163,7 @@ import {
   looksLikeDate,
   guidKey,
   foldText,
+  padless,
   makeSortKey,
   compareSortKeys,
   statusReasonError,
@@ -224,6 +235,7 @@ const requestRowSources = new AsyncLocalStorage();
 const portalZones = new Map();
 // The comparable key of a provider row id (data.mjs providerOrder).
 const providerRowKey = (value) => guidKey(scalar(value)) ?? String(scalar(value) ?? '').toLowerCase();
+const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
 /** Whether $apply steps are filter(<a path through a navigation of `mapping`>)/aggregate($count as <alias>) only. */
 function navigationFilterCount(steps, mapping) {
   if (steps.length !== 2 || steps[0].kind !== 'filter' || steps[1].kind !== 'aggregate') return false;
@@ -231,6 +243,25 @@ function navigationFilterCount(steps, mapping) {
     return false;
   return expressionPaths(steps[0].ast).some(
     (segments) => segments.length > 1 && Object.hasOwn(mapping.relationships ?? {}, segments[0]),
+  );
+}
+/**
+ * Whether $apply groups by the row key, filters by the primary name and reads no other column: the index of the name then
+ * answers the query, by name and key (live open36 group.2, .3 and fetch.key).
+ */
+function readsNameIndex(steps, mapping) {
+  const group = steps.find((step) => step.kind === 'groupby');
+  const filter = steps.find((step) => step.kind === 'filter');
+  const own = (path) => path.length === 1 && [mapping.idColumn, mapping.nameColumn].includes(path[0]);
+  return Boolean(
+    filter &&
+    group?.properties?.some((path) => path[0] === mapping.idColumn) &&
+    expressionPaths(filter.ast).some((path) => path[0] === mapping.nameColumn) &&
+    [
+      ...expressionPaths(filter.ast),
+      ...group.properties,
+      ...(group.aggregates ?? []).flatMap(({ path }) => (path ? [path] : [])),
+    ].every(own),
   );
 }
 const portalZoneOffset = (zone) => {
@@ -349,6 +380,12 @@ function blankTextColumns(store, mapping, input, options, operation) {
 }
 const formattedAnnotation = '@OData.Community.Display.V1.FormattedValue';
 const lookupAnnotation = '@Microsoft.Dynamics.CRM.lookuplogicalname';
+
+// A note written with a body is a document (recorded portal run demo-a, notes-read-documentbody); a body the storage
+// routing moved to its provider leaves the key in its place.
+const markDocument = (row, written) => {
+  if (written.documentbody || written.__blobkey) row.isdocument = true;
+};
 
 function assertPortalUpdateStatus(store, m, previous, changes, options) {
   if (!options.portalRequest || !options.odataErrorDetails || !Number.isInteger(changes.statuscode)) return;
@@ -920,7 +957,8 @@ const keySegmentBucket = (value, collation, kind) => {
     return undefined;
   const guid = guidKey(raw);
   if (guid) return `g${guid}`;
-  const folded = foldText(raw, collation);
+  // Trailing spaces do not tell two texts apart (live open35 patch.space).
+  const folded = foldText(padless(raw), collation);
   // A non-GUID that folds to a GUID can compare equal to a raw GUID via
   // text equality. Keep it wild so a g-bucket cannot hide that match.
   if (guidKey(folded)) return undefined;
@@ -1099,7 +1137,7 @@ function selectPageRows(rows, limit, last, keyed, compare) {
   return { before: rows.length - after, rows: selected };
 }
 /** The text a paging cookie carries for an order-column value: "" for null, a lookup's id, a choice's value, exact digits. */
-function cursorText(value) {
+export function cursorText(value) {
   let raw = value;
   if (isExactNumeric(value)) raw = value.value;
   else if (value !== null && typeof value === 'object') raw = value.id ?? value.value ?? null;
@@ -1686,6 +1724,40 @@ function nativeScalarODataRead(p, paging, options) {
 }
 
 const dataverseFields = (options) => (options.dataverseWebApi ? options.metadata : null);
+
+// The rows of a collection expansion as projectRow writes them.
+function projectedChildren(store, ctx, spec, linked, includeKeys) {
+  // Like the rows of the page, their children carry an unselected order column the first of them holds.
+  // One query reads the children of every row, so the first child of the page decides for all of them.
+  if (spec.orderColumn && spec.select && linked.length) spec.added ??= store.childOrderColumns(linked[0], spec);
+  const columns = spec.added?.length ? [...spec.select, ...spec.added] : spec.select;
+  return linked.map((item) => store.projectRow(ctx, spec.target, item, columns, spec.expand, includeKeys));
+}
+
+// The targets the intersect rows of one row reach, each once, in the order the rows reach them.
+function joinedTargets(edges, targets, targetKey) {
+  const out = [],
+    seen = new Set();
+  for (const edge of edges)
+    for (const item of targets.get(targetKey(edge)) ?? [])
+      if (!seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+  return out;
+}
+
+// A table name with neither a mapping nor local rows: a site's virtual table, the owner of a standard collection name or a
+// platform table ({ platform }).
+function unmappedTable(store, entity) {
+  const site = store.virtualTable(entity);
+  if (site) return { logical: site.mapping.logicalName, mapping: site.mapping };
+  const alias = standardCollectionOwner(store.state.mappings, entity);
+  const platform = alias ? null : platformTable(entity);
+  if (platform) return { platform };
+  if (!alias) throw new DataError(`No mapping or local table for ${entity}`, 404, 'UnknownEntity');
+  return { logical: alias, mapping: store.state.mappings[alias] };
+}
 
 export class DataStore {
   static {
@@ -4137,16 +4209,10 @@ export class DataStore {
       }
     }
     if (!m && !own(this.state.tables, logical)) {
-      const site = this.virtualTable(entity);
-      if (site) {
-        logical = site.mapping.logicalName;
-        m = site.mapping;
-      } else {
-        const alias = standardCollectionOwner(this.state.mappings, entity);
-        if (!alias) throw new DataError(`No mapping or local table for ${entity}`, 404, 'UnknownEntity');
-        logical = alias;
-        m = this.state.mappings[alias];
-      }
+      const found = unmappedTable(this, entity);
+      if (found.platform) return found.platform;
+      logical = found.logical;
+      m = found.mapping;
     }
     const resolved = {
       logicalName: logical,
@@ -5057,7 +5123,9 @@ export class DataStore {
       const kept = options.backendRowsFilter
         ? rows.filter((row) => options.backendRowsFilter(name, row) === true)
         : rows;
-      const computed = this.withComputed(name, kept);
+      let computed = this.withComputed(name, kept);
+      const parts = options.rowParts?.(this.resolveMapping(name));
+      if (parts) computed = computed.map(parts);
       const mask = maskOf(name);
       return mask ? computed.map(mask) : computed;
     };
@@ -5127,6 +5195,16 @@ export class DataStore {
       return indexes.get(cacheKey);
     };
     const related = (row, rel, sourceLogical) => {
+      // The owner navigation is typed as the base of users and teams, which has the key only.
+      if (rel.principal) {
+        const id = scalar(columnValue(row, rel.from));
+        return id == null ? [] : [{ ownerid: id }];
+      }
+      // The table itself belongs to the organization; no row of it holds the key.
+      if (rel.organization)
+        return readRows('organization').filter(
+          (item) => item.organizationid === organizationRecord(this)?.organizationid,
+        );
       const target = this.resolveMapping(rel.entity);
       if (!rel.intersect && !lookupMatchesTable(row, rel.from, target.logicalName)) return [];
       const value = key(columnValue(row, rel.from));
@@ -5143,15 +5221,7 @@ export class DataStore {
         this.tableRows(edgeMapping.logicalName),
         rel.intersect.from,
       );
-      const out = [],
-        seen = new Set();
-      for (const edge of edges.get(value) ?? [])
-        for (const item of targets.get(key(columnValue(edge, rel.intersect.to))) ?? [])
-          if (!seen.has(item)) {
-            seen.add(item);
-            out.push(item);
-          }
-      return out;
+      return joinedTargets(edges.get(value) ?? [], targets, (edge) => key(columnValue(edge, rel.intersect.to)));
     };
     const names = new Map(),
       requestedNames = new Map();
@@ -5202,6 +5272,8 @@ export class DataStore {
     return {
       dialect: options.dialect ?? 'extended',
       odataNullEquality: options.odataNullEquality === true,
+      // A Dataverse Web API read: the filter semantics of the service itself (odata-query.mjs).
+      nativeQuery: options.nativeQuery === true,
       readLookup: options.readLookup,
       // A portal Web API text `ne` also matches a stored null (odata-query.mjs compare), not one that a computed column
       // or Dataverse field security produced.
@@ -5221,7 +5293,9 @@ export class DataStore {
       readRows,
       related,
       navigate: (mapping, row, name) => {
-        const rel = this.relationshipsFor(mapping, identity)[name];
+        const rel =
+          this.relationshipsFor(mapping, identity)[name] ??
+          (options.nativeQuery === true ? options.readLookup?.(mapping, name) : undefined);
         if (!rel) return null;
         const target = this.resolveMapping(rel.entity);
         if (row == null)
@@ -5318,7 +5392,8 @@ export class DataStore {
   pathMapping(ctx, mapping, segments) {
     let currentMapping = mapping;
     for (const segment of segments) {
-      const rel = this.relationshipsFor(currentMapping, ctx.identity)[segment];
+      const rel =
+        this.relationshipsFor(currentMapping, ctx.identity)[segment] ?? ctx.readLookup?.(currentMapping, segment);
       if (!rel)
         throw new DataError(
           `No relationship mapping for ${currentMapping.logicalName}.${segment}`,
@@ -5359,7 +5434,10 @@ export class DataStore {
           !spec.orderby,
         top: spec.top == null ? null : boundedInt(spec.top, '$top'),
         select: spec.ref ? [target.idColumn] : parseSelect(spec.select),
-        expand: this.prepareExpand(ctx, target, spec.expand ?? [], query),
+        // The rows a page's separate query of ordered children starts from, when they are not the page's own.
+        picked: query.pickedParents?.get(spec.navigation) ?? null,
+        orderColumn: query.childOrderColumn ? (name) => query.childOrderColumn(target, name) : null,
+        expand: this.prepareExpand(ctx, target, spec.expand ?? [], { ...query, pickedParents: undefined }),
         providerRows: rel.many !== false && this.portalProviderExpansion(target),
       };
     });
@@ -5373,12 +5451,21 @@ export class DataStore {
         : select,
     );
     for (const spec of expand) {
-      const linked = this.expandedRows(ctx, row, spec, moreChildren);
-      const nested = (item) => this.projectRow(ctx, spec.target, item, spec.select, spec.expand, includeKeys);
-      if (spec.rel.many === false) out[spec.navigation] = linked[0] ? nested(linked[0]) : null;
-      else out[spec.navigation] = linked.map(nested);
+      const linked =
+        spec.picked?.has(row[mapping.idColumn]) === false ? [] : this.expandedRows(ctx, row, spec, moreChildren);
+      if (spec.rel.many === false)
+        out[spec.navigation] = linked[0]
+          ? this.projectRow(ctx, spec.target, linked[0], spec.select, spec.expand, includeKeys)
+          : null;
+      else out[spec.navigation] = projectedChildren(this, ctx, spec, linked, includeKeys);
     }
     return out;
+  }
+  childOrderColumns(first, spec) {
+    return spec.order
+      .filter(({ path }) => path.length === 1 && !spec.select.includes(path[0]) && first[path[0]] != null)
+      .map(({ path }) => path[0])
+      .filter((name) => spec.orderColumn(name));
   }
   /** The rows of one $expand of `row`, after its nested $filter, $orderby and $top. */
   expandedRows(ctx, row, spec, moreChildren) {
@@ -5393,7 +5480,7 @@ export class DataStore {
         definition: (path) => this.pathDefinition(ctx, spec.target, path),
         lookupName: ctx.lookupName,
         collation: ctx.settings.collation,
-        tieBreak: spec.primaryOrder,
+        tieBreak: spec.primaryOrder || Boolean(spec.orderColumn),
       });
     if (spec.top != null) {
       // Only the root projection asks whether a visible filtered child was cut off. A virtual provider owns its own page.
@@ -5881,25 +5968,52 @@ export class DataStore {
     this.assertQueryReadable(entity, m, identity);
     // A table whose platform RetrieveMultiple plug-in refuses some queries (sharepoint-document-table.mjs).
     this.tableReadGuards?.get(m.logicalName)?.({ filter: p.$filter ?? null });
-    const queryOptions = { dialect, aliases, dataverseExpand: options.dataverseExpand === true };
+    const queryOptions = {
+      dialect,
+      aliases,
+      dataverseExpand: options.dataverseExpand === true,
+      childOrderColumn: options.childOrderColumn,
+      pickedParents: options.pickedParents,
+      nativeSyntax: options.nativeQuery === true,
+    };
     const ctx = this.queryContext(identity, { ...options, dialect });
     const rows = this.queryRows(m, p, queryOptions, ctx, options);
     // Ordering on a calculated column over a parent or another calculated column is
     // ignored without an error.
-    const order = parseOrderBy(p.$orderby, queryOptions).filter(
-      (spec) => spec.path.length !== 1 || this.sortableColumn(m.logicalName, spec.path[0]),
-    );
+    const order = parseOrderBy(p.$orderby, queryOptions)
+      .map((spec) => (options.nativeQuery ? this.nativeOrder(ctx, m, spec, p.$expand) : spec))
+      .filter((spec) => spec.path.length !== 1 || this.sortableColumn(m.logicalName, spec.path[0]));
+    // An order through a navigation is kept on the joined link, which the platform applies after the table's own orders.
+    if (options.nativeQuery && order.some((spec) => spec.path.length > 1))
+      order.sort((a, b) => Number(a.path.length > 1) - Number(b.path.length > 1));
     const sortOptions = {
       mapping: m,
       rawChoice: options.dataverseWebApi === true,
       labelCursor: options.dataverseWebApi === true && this.observed?.dataverseChoiceCursor === 'label',
-      valueOf: (row, path) => this.pathValue(ctx, m, row, path),
+      // A direct query orders a lookup property by the related row's name, as an order on the lookup column.
+      valueOf: (row, path) =>
+        this.pathValue(ctx, m, row, ctx.nativeQuery ? [...path.slice(0, -1), lookupColumn(path.at(-1))] : path),
       definition: (path) => this.pathDefinition(ctx, m, path),
       lookupName: ctx.lookupName,
       collation: ctx.settings.collation,
     };
     if (p.$apply) return this.queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options });
     return this.queryPagedCore(m, p, order, sortOptions, ctx, queryOptions, { rows, paging, options });
+  }
+  // An order through a lookup navigation the query does not expand has no link of its own: the platform reads its column on
+  // the table itself, the related key as the lookup's name.
+  nativeOrder(ctx, mapping, spec, expand) {
+    const [navigation, column] = spec.path;
+    // One the table declares reads its own column even when the query expands it (live open24 order.*).
+    const declared = Object.hasOwn(mapping.relationships ?? {}, navigation);
+    const expanded = new RegExp(String.raw`(?:^|[,)])\s*${navigation}\b`).test(expand ?? '');
+    if (spec.path.length !== 2 || (expanded && !(declared && this.pathDefinition(ctx, mapping, [column])))) return spec;
+    const target = this.pathMapping(ctx, mapping, [navigation]);
+    if (column === target.idColumn) {
+      const { from = navigation } = this.relationshipsFor(mapping, ctx.identity)[navigation] ?? {};
+      return { ...spec, path: [from] };
+    }
+    return this.pathDefinition(ctx, mapping, [column]) ? { ...spec, path: [column] } : spec;
   }
   validateQueryOptions(params) {
     for (const key of Object.keys(params)) {
@@ -5940,19 +6054,33 @@ export class DataStore {
       const wanted = new Set([...options.ids].map(comparable));
       rows = rows.filter((row) => wanted.has(comparable(row[mapping.idColumn])));
     }
-    if (p.$filter != null && String(p.$filter).trim() !== '')
+    // The platform reads $apply instead of $filter when a request has both.
+    if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply))
       rows = rows.filter(compileODataPredicate(parseODataExpression(p.$filter, queryOptions), mapping, ctx));
     return rows;
   }
   queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options }) {
-    for (const key of ['$select', '$expand', '$skip'])
+    for (const key of options.nativeQuery === true ? [] : ['$select', '$expand', '$skip'])
       if (own(p, key)) throw new DataError(`OData $apply can't be combined with ${key}`, 400, 'UnsupportedQuery');
-    const steps = parseApply(p.$apply, queryOptions);
+    let steps = parseApply(p.$apply, queryOptions);
+    // Of several filter steps the platform keeps the last (live open5 apply.*.two).
+    if (options.nativeQuery === true) {
+      const last = steps.findLast((step) => step.kind === 'filter');
+      steps = steps.filter((step) => step.kind !== 'filter' || step === last);
+    }
+    if (options.nativeQuery === true) {
+      rows = clusteredRows(rows, m.idColumn);
+      if (readsNameIndex(steps, m)) rows = sortRows(rows, [{ path: [m.nameColumn] }], sortOptions);
+    }
     const applyContext = {
       ...ctx,
       mapping: m,
       pathValue: (row, segments) => this.pathValue(ctx, m, row, segments),
       pathDefinition: (segments) => this.pathDefinition(ctx, m, segments),
+      joins: (row, segments) => {
+        const links = segments.slice(0, -1);
+        return this.pathValue(ctx, m, row, [...links, this.pathMapping(ctx, m, links).idColumn]) != null;
+      },
       targetLogicalName: (segments) => this.pathMapping(ctx, m, segments).logicalName,
     };
     // The portal answers filter(<navigation path>)/aggregate($count as <alias>) with one empty object per matching row
@@ -5987,13 +6115,27 @@ export class DataStore {
     const groupKeys = steps
       .filter((step) => step.kind === 'groupby')
       .flatMap((step) => step.properties ?? [])
-      .filter((path) => path.length === 1)
+      .filter((path) => path.length === 1 || ctx.nativeQuery)
       .map((path) => ({ path, descending: false }));
     if (!groupKeys.length) return values;
+    // Two text or whole number columns order by the second, then the first (live open37).
+    const simple = ({ path }) =>
+      path.length === 1 && ['string', 'integer'].includes(fieldKind(this.pathDefinition(ctx, mapping, path)));
+    if (ctx.nativeQuery && groupKeys.length === 2 && groupKeys.every(simple)) groupKeys.reverse();
+    // Each row is a group of its own beside its key: they keep the order they are read in (live open35 group.3).
+    if (ctx.nativeQuery && groupKeys.some(({ path }) => path.length === 1 && path[0] === mapping.idColumn))
+      return values;
     return sortRows(values, groupKeys, {
       ...sortOptions,
-      valueOf: (row, path) => row[path.join('/')],
-      definition: (path) => ctx.definition(mapping.logicalName, path[0]),
+      // One group column orders by its label, several by their stored values.
+      ...(ctx.nativeQuery ? { rawChoice: groupKeys.length > 1 } : {}),
+      valueOf: (row, path) =>
+        row[
+          path.length === 1
+            ? path[0]
+            : `${this.pathMapping(ctx, mapping, path.slice(0, -1)).logicalName}_${path.at(-1)}`
+        ],
+      definition: (path) => this.pathDefinition(ctx, mapping, path),
       tieBreak: false,
     });
   }
@@ -6069,6 +6211,9 @@ export class DataStore {
                         name: path.join('/'),
                         first: options.dataverseWebApi && first == null ? null : cursorText(first),
                         last: options.dataverseWebApi && last == null ? null : cursorText(last),
+                        ...(options.dataverseWebApi && /^_.+_value$/.test(path.at(-1))
+                          ? { firstName: ctx.lookupName?.(first) ?? null, lastName: ctx.lookupName?.(last) ?? null }
+                          : {}),
                         ...(last === '' ? { lastEmpty: true } : {}),
                       };
                     }),
@@ -6913,6 +7058,8 @@ export class DataStore {
    * rounds decimals to their precision and stores UTC instants.
    */
   coerceRecord(mapping, row, options = {}) {
+    // The service converts an instant it did not recognize to the smallest one, and refuses that after every other value.
+    let belowMinimum;
     for (const [key, value] of Object.entries(row)) {
       if (key.includes('@') || value == null) continue;
       const definition = this.fieldDefinition(mapping.logicalName, key, options.metadata);
@@ -6925,11 +7072,17 @@ export class DataStore {
           );
         continue;
       }
-      row[key] = coerceValue(mapping.logicalName, key, value, this.choiceDefinition(definition), {
-        ...options,
-        numericLexeme: options.odataNumberLexemes?.[key],
-      });
+      try {
+        row[key] = coerceValue(mapping.logicalName, key, value, this.choiceDefinition(definition), {
+          ...options,
+          numericLexeme: options.odataNumberLexemes?.[key],
+        });
+      } catch (error) {
+        if (!options.dataverseHttpReader || !error.details?.dateTimeBelowMinimum) throw error;
+        belowMinimum ??= error;
+      }
     }
+    if (belowMinimum) throw belowMinimum;
     return row;
   }
   /** A choice column the metadata API created keeps its options in its column facts or in a global choice. */
@@ -7061,6 +7214,7 @@ export class DataStore {
         )
           pluginTarget[key] = clone(value);
       }
+    if (m.logicalName === 'annotation') markDocument(row, row);
     const changedAttributes = Object.keys(pluginTarget);
     if (!own(row, 'statuscode')) {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)] ?? m.recordDefaults?.statuscode;
@@ -7198,6 +7352,7 @@ export class DataStore {
     for (const { column } of addresses) row[column] = this.ids.uuid();
     const effects = this.applyPlugins(m.logicalName, 'create', row, null, identity);
     assertAttachmentPolicy(this.state, m.logicalName, row);
+    stampAttachmentSize(m.logicalName, row);
     assertUniqueIdentity();
     this.assertAlternateKeys(m, row, rows, -1);
     options.authorizeEffectiveWrite?.(m.logicalName, 'create', row, null);
@@ -7443,6 +7598,7 @@ export class DataStore {
       [m.idColumn]: rows[index][m.idColumn],
     };
     const row = this.touchRow(rows[index], input, this.systemColumnsFor(options.systemColumns, m, input));
+    if (m.logicalName === 'annotation') markDocument(row, data);
     if (own(data, 'statecode') && !own(data, 'statuscode')) {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)];
       if (status !== undefined) row.statuscode = clone(status);
@@ -7603,6 +7759,7 @@ export class DataStore {
       Object.entries(row).filter(([key, value]) => !isDeepStrictEqual(value, previous[key])),
     );
     assertAttachmentPolicy(this.state, mapping.logicalName, row, { ...target, ...effectiveChanges });
+    stampAttachmentSize(mapping.logicalName, row, effectiveChanges);
     this.assertAlternateKeys(mapping, row, rows, index);
     options.authorizeEffectiveWrite?.(mapping.logicalName, 'update', row, latest);
     this.writeRow(mapping.logicalName, rows, index, row);
@@ -8598,6 +8755,7 @@ export class DataStore {
       profile,
       zeroCountUsesDefault: options.portalRequest === true && options.liquidTag === true && profile !== 'webapi',
       dataverseWebApi: options.dataverseWebApi === true && options.portalRequest !== true,
+      preferredPage: options.preferredPage === true,
       limits: options.noBackendAdmission
         ? {
             ...tableLimits,
@@ -8696,6 +8854,14 @@ export class DataStore {
     };
     return executeFetch(plan, {
       mapping: (name) => this.resolveMapping(name),
+      // A Web API $filter sent with fetchXml is ANDed to the root's rows (dataverse-records.mjs fetchXmlPage).
+      rootRowFilter: options.rootODataFilter
+        ? compileODataPredicate(
+            parseODataExpression(options.rootODataFilter, { dialect: 'dataverse', nativeSyntax: true }),
+            rootMapping,
+            ctx,
+          )
+        : undefined,
       relationships: ctx.relationships,
       nativeGridIntersection: options.nativeGridIntersection,
       readableRows: options.noBackendAdmission ? () => [] : ctx.readRows,
@@ -9185,14 +9351,20 @@ function numericTypeName(kind) {
   return kind === 'double' ? 'System.Double' : 'System.Decimal';
 }
 /** The column's imported MinValue/MaxValue bound a numeric write (Dataverse validation). */
-function assertBounds(value, definition, code, innerCode, { entity, attribute, kind }) {
+// A refused number as the service prints it. A whole decimal written as a fraction or with an exponent keeps one decimal.
+function boundText(value, kind, lexeme) {
+  if (kind === 'double') return displayDouble(Number(isExactNumeric(value) ? value.value : value));
+  const text = String(isExactNumeric(value) ? value.value : value);
+  return kind !== 'integer' && /[.e]/i.test(lexeme ?? '') && /^-?\d+$/.test(text) ? `${text}.0` : text;
+}
+function assertBounds(value, definition, code, innerCode, { entity, attribute, kind, options }) {
   const min = Number(definition.minValue),
     max = Number(definition.maxValue);
   if (
     (definition.minValue != null && Number.isFinite(min) && compareNumeric(value, definition.minValue) < 0) ||
     (definition.maxValue != null && Number.isFinite(max) && compareNumeric(value, definition.maxValue) > 0)
   ) {
-    const text = isExactNumeric(value) ? value.value : value;
+    const text = boundText(value, kind, options?.dataverseHttpReader?.numberLexemeFor?.(attribute, value));
     const message =
       kind === 'integer'
         ? `A validation error occurred. The value ${text} of '${attribute}' on record of type '${entity}' is outside the valid range. Minimum Value: ${definition.minValue ?? ''}, Maximum value: ${definition.maxValue ?? ''}`
@@ -9292,6 +9464,8 @@ function httpExactNumericType(kind, definition) {
 
 function coerceHttpDecimalInput(value, kind, options, conversion) {
   if (!options.dataverseHttpReader || !['decimal', 'money'].includes(kind)) return value;
+  // A body the Web API payload reader converted has had its spellings checked there (dataverse-records.mjs readPayload).
+  if (options.dataverseHttpReader.decimalsRead && typeof value !== 'string') return value;
   const compatible = options.dataverseHttpReader.ieee754Compatible === true;
   if (typeof value === 'string') {
     if (!compatible) throw conversion('Edm.Decimal');
@@ -9329,25 +9503,38 @@ function coerceByKind(kind, entity, attribute, value, definition, options, conve
   }
 }
 
+// The characters XML 1.0 has no place for.
+// eslint-disable-next-line no-control-regex -- Text with these bytes is refused, as the platform does.
+const XML_INVALID = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF]/; // NOSONAR: control characters are what this finds
+/** What the platform's XML writer says of the first character it cannot write, or null. */
+export function xmlCharacterProblem(text) {
+  const found = XML_INVALID.exec(text)?.[0];
+  if (!found) return null;
+  const code = found.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+  return `'${found === '\u0000' ? '.' : found}', hexadecimal value 0x${code}, is an invalid character.`;
+}
 function coerceString(entity, attribute, value, definition, options, conversion) {
   if (typeof value !== 'string') throw conversion('Edm.String');
-  if (options.dataverseWebApi && value.includes('\u0000')) {
-    // A Web API Upsert rejects NUL on its own Target before delegating to Create or Update.
-    if (options.dataverseHttpReader && options.preValidationSourceOperation === 'upsert') {
-      const message = "System.ArgumentException: '.', hexadecimal value 0x00, is an invalid character.";
+  const cause = options.dataverseWebApi && xmlCharacterProblem(value);
+  if (cause) {
+    // An Upsert hands its Target to the RetrieveMultiple steps of its existence check; writing it out for them fails first.
+    // Without such a step the column rule answers (live 2026-12-17, both ways).
+    if (options.upsertReadSteps) {
+      const message = `System.ArgumentException: ${cause}`;
       throw new DataError(message, 400, 'InvalidValue', {
         innerCode: '0x80040216',
         cdsAnnotations: { 'Microsoft.PowerApps.CDS.InnerError.Message': message },
       });
     }
-    throw new DataError(
-      `Invalid character in field '${attribute}': '.', hexadecimal value 0x00, is an invalid character.`,
-      400,
-      'InvalidValue',
-      { innerCode: '0x80040278' },
-    );
+    // The Upsert refuses it before any step of the write (live 2026-12-17 values.text.5.patch).
+    throw new DataError(`Invalid character in field '${attribute}': ${cause}`, 400, 'InvalidValue', {
+      innerCode: '0x80040278',
+      ...(options.preValidationSourceOperation === 'upsert' ? { beforeSteps: true } : {}),
+    });
   }
   if (value === '') return null;
+  // A surrogate without its pair cannot be stored.
+  if (options.dataverseHttpReader) value = value.toWellFormed();
   const max = Number(definition.maxLength);
   if (Number.isFinite(max) && max > 0 && value.length > max)
     throw new DataError(
@@ -9387,7 +9574,7 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
 
 /* NOSONAR */ function coerceDecimal(entity, attribute, value, definition, kind, options, conversion) {
   if (isExactNumeric(value) && kind !== 'double')
-    return coerceExactDecimal(entity, attribute, value, definition, kind, conversion);
+    return coerceExactDecimal(entity, attribute, value, definition, kind, options, conversion);
   if (isExactNumeric(value) && kind === 'double' && value.numericType === 'Literal') value = Number(value.value);
   if (kind === 'double' && options.dataverseWebApi && (value === 'Infinity' || value === '-Infinity'))
     throw new DataError(
@@ -9396,6 +9583,7 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
       'DecimalValueOutOfRange',
       { innerCode: '0x80044330' },
     );
+  if (kind === 'double' && value === 'NaN' && options.dataverseHttpReader) return notANumber(attribute, options);
   if (
     kind === 'double' &&
     typeof value === 'string' &&
@@ -9408,12 +9596,29 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
   if (Number.isInteger(definition.precision)) precision = definition.precision;
   else if (kind === 'double') precision = null;
   let result = value;
-  if (precision != null) result = roundDecimalNumber(value, precision);
-  assertBounds(result, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind });
+  if (precision != null)
+    result = kind === 'double' ? roundDouble(value, precision) : roundDecimalNumber(value, precision);
+  // A decimal is checked and stated as it arrived, before it is rounded to its precision (live open34 decimal.0.direct).
+  const checked = kind === 'double' ? result : value;
+  assertBounds(checked, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind, options });
   return result;
 }
 
-function coerceExactDecimal(entity, attribute, value, definition, kind, conversion) {
+// The reader takes NaN and the database refuses it. `sqlParameter` is the column's place in the statement, 0 in a bulk copy;
+// a pre-check that runs no statement leaves the value to the write.
+function notANumber(attribute, { sqlParameter }) {
+  if (sqlParameter === undefined) return 'NaN';
+  if (sqlParameter === 0)
+    throw new DataError(
+      ' Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: 8043',
+      500,
+      'InvalidValue',
+      { innerCode: '0x80044150', httpStatus: 500 },
+    );
+  throw floatParameterError(`${attribute}0`, sqlParameter);
+}
+
+function coerceExactDecimal(entity, attribute, value, definition, kind, options, conversion) {
   if (!['Literal', kind === 'money' ? 'Money' : 'Decimal'].includes(value.numericType)) throw conversion('Edm.Decimal');
   const parts = decimalParts(value);
   if (
@@ -9428,7 +9633,7 @@ function coerceExactDecimal(entity, attribute, value, definition, kind, conversi
     Number.isInteger(definition.precision) ? definition.precision : 2,
     kind === 'money' ? 'Money' : 'Decimal',
   );
-  assertBounds(result, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind });
+  assertBounds(value, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind, options });
   return result;
 }
 
@@ -9439,10 +9644,11 @@ export function assertRelatedRecords(mapping, name, relationship, value, { updat
   if (!update && Array.isArray(value) && value.every(record)) return;
   throw new DataError(
     update
-      ? `The collection-valued navigation property ${name} cannot be set by an update; create or associate its records instead.`
+      ? 'Deep update of navigation properties is not allowed.'
       : `The collection-valued navigation property ${name} requires an array of records.`,
     400,
     'InvalidRequest',
+    update ? { innerCode: '0x80060888' } : undefined,
   );
 }
 
@@ -9454,6 +9660,16 @@ function roundDecimalNumber(value, precision) {
   if (Number.isNaN(scaled) || scaled >= 1e21) return value;
   const rounded = Number(`${scaled}e-${precision}`);
   return value < 0 ? -rounded : rounded;
+}
+
+// Math.Round of a double: the scaled value goes to the nearest whole number, a tie to the even one.
+function roundDouble(value, precision) {
+  const power = 10 ** precision;
+  const scaled = value * power;
+  if (Math.abs(value) >= 1e16 || !Number.isFinite(scaled)) return value;
+  const floor = Math.floor(scaled);
+  const tie = scaled - floor === 0.5;
+  return (tie && floor % 2 === 0 ? floor : Math.floor(scaled + 0.5)) / power;
 }
 
 function coerceBoolean(value, conversion) {

@@ -4,6 +4,7 @@ import { DataError } from './data-error.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { STAFF_SELECTION_STALE_MESSAGE, STAFF_UNAVAILABLE_MESSAGE } from './dataverse-principal-context.mjs';
 import { TIME_ZONE_IDS } from './platform-time-zones.mjs';
+import { parseSelect } from './odata-query.mjs';
 import { portalLanguage } from './portal-languages.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { missingCsrfToken } from './runtime-admin.mjs';
@@ -185,11 +186,6 @@ const USER_SETTINGS_TEXT = new Set([
   'decimalsymbol',
   'numberseparator',
 ]);
-const userSettingsJson = (status, body) => ({
-  status,
-  headers: { 'content-type': 'application/json; charset=utf-8' },
-  body,
-});
 function installUserSettings(api) {
   const { store } = api;
   api.addRoute(
@@ -203,7 +199,7 @@ function installUserSettings(api) {
         throw new DataError("Only the caller's own usersettings row is available locally.", 403, 'Forbidden');
       const org = store.tableRows('organization')[0] ?? {};
       const rowOf = () => store.tableRows('usersettings').find((row) => bare(row.systemuserid) === id);
-      if (c.method === 'GET') return getUserSettings(c, id, org, rowOf);
+      if (c.method === 'GET') return getUserSettings(c, id, org, rowOf, store);
       const patch = makeUserSettingsPatch(c.body ?? {}, store);
       await api.change(() =>
         store.transact(() => {
@@ -219,21 +215,44 @@ function installUserSettings(api) {
   );
 }
 
-function getUserSettings(c, id, org, rowOf) {
+function getUserSettings(c, id, org, rowOf, store) {
   // A PATCH stores only the properties it sent, so every property it did not send still reads its default.
+  const stored = rowOf();
   const row = {
     uilanguageid: org.languagecode ?? null,
     localeid: org.localeid ?? null,
     timezonecode: UTC_CODE,
-    ...rowOf(),
+    helplanguageid: 0,
+    ...stored,
   };
-  return userSettingsJson(200, {
-    '@odata.context': `${c.origin}/api/data/${c.version}/$metadata#usersettingscollection/$entity`,
-    systemuserid: id,
+  const values = {
     ...Object.fromEntries([...USER_SETTINGS_NUMBERS, ...USER_SETTINGS_TEXT].map((name) => [name, row[name] ?? null])),
+    helplanguageid: row.helplanguageid,
     _transactioncurrencyid_value: row.transactioncurrencyid ? bare(row.transactioncurrencyid) : null,
-  });
+  };
+  const selected = parseSelect(c.url.searchParams.get('$select'));
+  const unknown = selected?.find((name) => name !== 'systemuserid' && !Object.hasOwn(values, propertyOf(name)));
+  if (unknown !== undefined)
+    throw new DataError(
+      `Could not find a property named '${unknown}' on type 'Microsoft.Dynamics.CRM.usersettings'.`,
+      400,
+      'BadRequest',
+      { innerCode: '0x80060888' },
+    );
+  const etag = store.etag({ systemuserid: id, ...stored });
+  const context = `${c.origin}/api/data/${c.version}/$metadata#usersettingscollection`;
+  // The key always comes back, after the selected columns (live open3 usersettings).
+  const body = selected
+    ? {
+        '@odata.context': `${context}(${selected.join(',')})/$entity`,
+        '@odata.etag': etag,
+        ...Object.fromEntries(selected.map((name) => [propertyOf(name), values[propertyOf(name)]])),
+        systemuserid: id,
+      }
+    : { '@odata.context': `${context}/$entity`, '@odata.etag': etag, systemuserid: id, ...values };
+  return { status: 200, headers: { ETag: etag }, body };
 }
+const propertyOf = (name) => (name === 'transactioncurrencyid' ? '_transactioncurrencyid_value' : name);
 
 function makeUserSettingsPatch(body, store) {
   const patch = {};
