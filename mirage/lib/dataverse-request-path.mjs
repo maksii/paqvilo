@@ -229,7 +229,7 @@ export function pathProblem(segments, { isSet, isOperation, isMetadataSet }) {
   if (!isSet(head.name)) return notSetProblem(head, second, isOperation);
   if (!second) return SYNTAX;
   if (second.open) return SYNTAX;
-  if (/^Microsoft\.Dynamics\.CRM\./.test(second.name)) return null;
+  if (second.name.startsWith('Microsoft.Dynamics.CRM.')) return null;
   if (!head.args?.trim()) return collectionProblem(head, second, third);
   if (second.args !== undefined) return null;
   return rowSegmentProblem(second, third);

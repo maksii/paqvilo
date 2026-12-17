@@ -13,8 +13,7 @@ const TABLE_LIMIT = Math.floor(LOAD * PRIMES.at(-1));
 
 const hashOf = (name) => {
   let hash = 5381;
-  for (let index = 0; index < name.length; index++)
-    hash = (Math.imul(hash, 33) ^ name[index].toUpperCase().charCodeAt(0)) | 0;
+  for (const letter of name) hash = Math.imul(hash, 33) ^ letter.toUpperCase().codePointAt(0);
   return hash & 0x7fffffff;
 };
 const place = (buckets, name) => {

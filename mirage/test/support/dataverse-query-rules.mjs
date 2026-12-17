@@ -141,13 +141,16 @@ export async function queryRulesApi(t, { configure } = {}) {
     settings: { tds: { enabled: false } },
   });
   const base = `${api.origin}/api/data/v9.2/`;
-  const get = async (path, headers = {}) => {
-    const response = await fetch(base + path, { headers: { authorization: `Bearer ${token}`, ...headers } });
+  const send = async (path, { headers, ...init } = {}) => {
+    const response = await fetch(base + path, { ...init, headers: { authorization: `Bearer ${token}`, ...headers } });
     const body = await response.text();
     const json = jsonOf(body);
     return { status: response.status, headers: response.headers, text: body.replaceAll(base, ''), json };
   };
-  return { store, api, get, base };
+  const get = (path, headers = {}) => send(path, { headers });
+  const request = (method, path, body) =>
+    send(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return { store, api, get, request, base };
 }
 
 /** The FetchXML query string of an entity body: `widgets?` + fetch(...). */

@@ -625,6 +625,73 @@ export function reset(api) {
   sasInlineByApi.get(api)?.clear();
 }
 
+// A portal read answers the image's id, moment and download address.
+function projectPortalImageParts(mapping, row, column, fileId, entry) {
+  const moment = entry ? Date.parse(entry.createdOn) : null;
+  Object.assign(row, {
+    [`${column}id`]: fileId,
+    [`${column}_timestamp`]: moment,
+    [`${column}_url`]: entry
+      ? `/Image/download.aspx?Entity=${mapping.logicalName}&Attribute=${column}&Id=${fileId}&Timestamp=${moment}`
+      : null,
+  });
+}
+
+// The Target's own columns and lookup binds make the row; the bytes and their facts come from the session.
+function fillOwnBlocksRow(row, logical, target, id, body) {
+  for (const [key, value] of Object.entries(target)) if (!key.startsWith('@') && !(key in row)) row[key] = value;
+  row[logical === 'annotation' ? 'annotationid' : 'activitymimeattachmentid'] = id;
+  if (logical === 'annotation') Object.assign(row, { documentbody: body, isdocument: true });
+  else row.body = body;
+}
+
+// The raw value of a file or an image is read with the options any $value read checks first: a repeated option name and
+// $select/$expand on a binary (live open26 file.001, .014-.018, image.001, .014-.018), answered as the stream's own errors
+// are, as plain JSON. Other options are ignored.
+function assertValueOptions(c) {
+  if (c.method !== 'GET' || c.route?.kind !== 'value' || !c.dataverseHttpReader || c.portal) return;
+  assertQueryNames(c.url);
+  try {
+    assertSelectExpandText(c.url.searchParams, 'Edm.Binary');
+  } catch (error) {
+    if (error instanceof DataError)
+      error.details = { ...error.details, unannotated: true, contentType: 'application/json' };
+    throw error;
+  }
+}
+
+// A read of a file or image names the annotations it was asked for, as every Web API read does (live q17w-s7 p.single.75, .84).
+function withAnnotations(c, answer) {
+  const read = c.method === 'GET' && answer?.status >= 200 && answer.status < 300;
+  const applied = read && preferenceApplied({ annotations: c.prefer?.annotations });
+  return applied ? { ...answer, headers: { ...answer.headers, 'Preference-Applied': applied } } : answer;
+}
+
+// The columns of the row a block commit creates, beside its file facts.
+function fillBlocksRow(row, logical, session, target, body) {
+  const id = session.rowId,
+    regarding = { id: session.id, logical_name: session.entity };
+  if (session.own) fillOwnBlocksRow(row, logical, target, id, body);
+  else if (logical === 'annotation') {
+    Object.assign(row, {
+      annotationid: id,
+      objectid: regarding,
+      objecttypecode: session.entity,
+      documentbody: body,
+      isdocument: true,
+    });
+    if (target.subject != null) row.subject = target.subject;
+  } else {
+    Object.assign(row, {
+      activitymimeattachmentid: id,
+      objectid: regarding,
+      objecttypecode: session.entity,
+      activityid: regarding,
+      body,
+    });
+  }
+}
+
 export function install(api) {
   const { store, change, principals, recordHooks, registry } = api;
   // Upload and download sessions keyed by continuation token.
@@ -1322,18 +1389,6 @@ export function install(api) {
       row[`${parts[1]}${FORMATTED}`] = formattedValue(stamp, { dataverseType: 'bigint' }, store.state.settings);
   }
 
-  // A portal read answers the image's id, moment and download address.
-  function projectPortalImageParts(mapping, row, column, fileId, entry) {
-    const moment = entry ? Date.parse(entry.createdOn) : null;
-    Object.assign(row, {
-      [`${column}id`]: fileId,
-      [`${column}_timestamp`]: moment,
-      [`${column}_url`]: entry
-        ? `/Image/download.aspx?Entity=${mapping.logicalName}&Attribute=${column}&Id=${fileId}&Timestamp=${moment}`
-        : null,
-    });
-  }
-
   // An image as a row answers it: its base64 under `name`, read before the response leaves when a provider holds it.
   function writeImage(c, mapping, row, name, entry, key) {
     const direct = Boolean(c.dataverseHttpReader) && !c.portal;
@@ -1474,39 +1529,6 @@ export function install(api) {
     sessions.delete(token);
     const answer = logical === 'annotation' ? { AnnotationId: id } : { ActivityMimeAttachmentId: id };
     return reply(c, name, { ...answer, FileSizeInBytes: size });
-  }
-
-  // The Target's own columns and lookup binds make the row; the bytes and their facts come from the session.
-  function fillOwnBlocksRow(row, logical, target, id, body) {
-    for (const [key, value] of Object.entries(target)) if (!key.startsWith('@') && !(key in row)) row[key] = value;
-    row[logical === 'annotation' ? 'annotationid' : 'activitymimeattachmentid'] = id;
-    if (logical === 'annotation') Object.assign(row, { documentbody: body, isdocument: true });
-    else row.body = body;
-  }
-
-  // The columns of the row a block commit creates, beside its file facts.
-  function fillBlocksRow(row, logical, session, target, body) {
-    const id = session.rowId,
-      regarding = { id: session.id, logical_name: session.entity };
-    if (session.own) fillOwnBlocksRow(row, logical, target, id, body);
-    else if (logical === 'annotation') {
-      Object.assign(row, {
-        annotationid: id,
-        objectid: regarding,
-        objecttypecode: session.entity,
-        documentbody: body,
-        isdocument: true,
-      });
-      if (target.subject != null) row.subject = target.subject;
-    } else {
-      Object.assign(row, {
-        activitymimeattachmentid: id,
-        objectid: regarding,
-        objecttypecode: session.entity,
-        activityid: regarding,
-        body,
-      });
-    }
   }
 
   // Initialize*BlocksDownload takes Target (the annotation or activitymimeattachment row). The error wording for a row with
@@ -1799,26 +1821,6 @@ export function install(api) {
       }
     },
   );
-  // The raw value of a file or an image is read with the options any $value read checks first: a repeated option name and
-  // $select/$expand on a binary (live open26 file.001, .014-.018, image.001, .014-.018), answered as the stream's own errors
-  // are, as plain JSON. Other options are ignored.
-  function assertValueOptions(c) {
-    if (c.method !== 'GET' || c.route?.kind !== 'value' || !c.dataverseHttpReader || c.portal) return;
-    assertQueryNames(c.url);
-    try {
-      assertSelectExpandText(c.url.searchParams, 'Edm.Binary');
-    } catch (error) {
-      if (error instanceof DataError)
-        error.details = { ...error.details, unannotated: true, contentType: 'application/json' };
-      throw error;
-    }
-  }
-  // A read of a file or image names the annotations it was asked for, as every Web API read does (live q17w-s7 p.single.75, .84).
-  function withAnnotations(c, answer) {
-    const read = c.method === 'GET' && answer?.status >= 200 && answer.status < 300;
-    const applied = read && preferenceApplied({ annotations: c.prefer?.annotations });
-    return applied ? { ...answer, headers: { ...answer.headers, 'Preference-Applied': applied } } : answer;
-  }
   recordHooks.add('stream', stream);
   recordHooks.add('beforeWrite', beforeWrite);
   recordHooks.add('afterWrite', afterWrite);

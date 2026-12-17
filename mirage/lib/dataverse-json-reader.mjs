@@ -135,7 +135,7 @@ class LenientParser {
       if (escape === 'u') {
         const hex = this.text.slice(this.at, this.at + 4);
         if (!/^[\da-f]{4}$/i.test(hex)) this.fail();
-        out += String.fromCharCode(Number.parseInt(hex, 16));
+        out += String.fromCodePoint(Number.parseInt(hex, 16));
         this.at += 4;
       } else if (Object.hasOwn(ESCAPES, escape ?? '')) out += ESCAPES[escape];
       else this.fail();
@@ -370,7 +370,7 @@ class StrictReader {
       const escape = this.text[this.at++];
       const hex = escape === 'u' ? this.text.slice(this.at, this.at + 4) : '';
       if (/^[\da-f]{4}$/i.test(hex)) {
-        out += String.fromCharCode(Number.parseInt(hex, 16));
+        out += String.fromCodePoint(Number.parseInt(hex, 16));
         this.at += 4;
       } else if (Object.hasOwn(ESCAPES, escape ?? '')) out += ESCAPES[escape];
       else

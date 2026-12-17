@@ -1456,6 +1456,56 @@ function missingSelfRole(src, roles, name) {
   return { column, many, inverse };
 }
 
+// File and image columns are built from their type alone (synthesize); the export's audit and CanModify* facts apply.
+function withExportedFlags(attribute, facts = {}) {
+  const flags = [
+    ['canModifySearchSettings', 'IsValidForAdvancedFind'],
+    ['canModifyRequirementLevelSettings', 'RequiredLevel'],
+    ['canModifyIsSortableSettings', 'IsSortableEnabled'],
+    ['canModifyGlobalFilterSettings', 'IsGlobalFilterEnabled'],
+    ['canModifyAdditionalSettings', 'CanModifyAdditionalSettings'],
+    ['isRenameable', 'IsRenameable'],
+  ];
+  for (const [fact, property] of flags)
+    if (typeof facts[fact] === 'boolean' && attribute[property])
+      attribute[property] = { ...attribute[property], CanBeChanged: facts[fact] };
+  if (typeof facts.isAuditEnabled === 'boolean')
+    attribute.IsAuditEnabled = { ...attribute.IsAuditEnabled, Value: facts.isAuditEnabled };
+  return attribute;
+}
+
+function attributeAmong(list, key) {
+  const text = String(key ?? '').trim();
+  const named = keyName(text) ?? (GUID.test(text) ? null : text.toLowerCase());
+  return (
+    list.find((a) => (named ? a.LogicalName === named : String(a.MetadataId).toLowerCase() === text.toLowerCase())) ??
+    null
+  );
+}
+
+// Native base Attributes JSON omits the discriminator for primary ids, generated image ids and generic Virtual
+// companions.
+function genericAttribute(src, attribute) {
+  if (attribute['@odata.type'] === '#Microsoft.Dynamics.CRM.AttributeMetadata' || attribute.IsPrimaryId) return true;
+  if (attribute.AttributeType !== 'Uniqueidentifier') return false;
+  const image = src.fields[attribute.LogicalName.replace(/id$/, '')];
+  return String(image?.columnMetadata?.type ?? image?.dataverseType ?? '').toLowerCase() === 'image';
+}
+
+// An exported column of a custom table, with the facts its kind implies.
+function exportedColumnAttribute(src, attribute, byName) {
+  const name = attribute.LogicalName;
+  const out = { ...attribute };
+  if (out['@odata.type'] === '#Microsoft.Dynamics.CRM.FileAttributeMetadata' || out.IsPrimaryImage != null)
+    withExportedFlags(Object.assign(out, MEDIA_COLUMN), src.fields[name]?.columnMetadata);
+  // A memo column can be a formula source like a text column: SourceType 0 unless the export says otherwise.
+  if (out.AttributeType === 'Memo') out.SourceType ??= src.fields[name]?.columnMetadata?.sourceType ?? 0;
+  out.IntroducedVersion ??= src.fields[name]?.columnMetadata?.introducedVersion ?? null;
+  const base = name.endsWith('_base') ? byName.get(name.slice(0, -'_base'.length)) : null;
+  if (base?.AttributeType === 'Money') Object.assign(out, BASE_CURRENCY, { CalculationOf: base.LogicalName });
+  return out;
+}
+
 // changeLog: the metadataLog array (or a function returning it), see the entry shape above. extraCsdl: CSDL text appended to $metadata
 // (the registry's csdlFragments()). clock: ms epoch; the seeded stamp (seq 0) is dated at creation, and expiry is measured from it.
 // revision: optional key that changes whenever the tables may have changed; with it, $metadata is built once per revision.
@@ -2034,20 +2084,6 @@ export function createMetadataService({
     return out;
   }
 
-  // An exported column of a custom table, with the facts its kind implies.
-  function exportedColumnAttribute(src, attribute, byName) {
-    const name = attribute.LogicalName;
-    const out = { ...attribute };
-    if (out['@odata.type'] === '#Microsoft.Dynamics.CRM.FileAttributeMetadata' || out.IsPrimaryImage != null)
-      withExportedFlags(Object.assign(out, MEDIA_COLUMN), src.fields[name]?.columnMetadata);
-    // A memo column can be a formula source like a text column: SourceType 0 unless the export says otherwise.
-    if (out.AttributeType === 'Memo') out.SourceType ??= src.fields[name]?.columnMetadata?.sourceType ?? 0;
-    out.IntroducedVersion ??= src.fields[name]?.columnMetadata?.introducedVersion ?? null;
-    const base = name.endsWith('_base') ? byName.get(name.slice(0, -'_base'.length)) : null;
-    if (base?.AttributeType === 'Money') Object.assign(out, BASE_CURRENCY, { CalculationOf: base.LogicalName });
-    return out;
-  }
-
   // A custom table's local choice as the Web API writes it: the OptionSetType by member name, a state or status choice
   // labelled and versioned like its column and table, and typed options (a custom table's states are Active (0) and
   // Inactive (1), each defaulting to the first status of that state).
@@ -2098,35 +2134,9 @@ export function createMetadataService({
     });
   }
 
-  // File and image columns are built from their type alone (synthesize); the export's audit and CanModify* facts apply.
-  function withExportedFlags(attribute, facts = {}) {
-    const flags = [
-      ['canModifySearchSettings', 'IsValidForAdvancedFind'],
-      ['canModifyRequirementLevelSettings', 'RequiredLevel'],
-      ['canModifyIsSortableSettings', 'IsSortableEnabled'],
-      ['canModifyGlobalFilterSettings', 'IsGlobalFilterEnabled'],
-      ['canModifyAdditionalSettings', 'CanModifyAdditionalSettings'],
-      ['isRenameable', 'IsRenameable'],
-    ];
-    for (const [fact, property] of flags)
-      if (typeof facts[fact] === 'boolean' && attribute[property])
-        attribute[property] = { ...attribute[property], CanBeChanged: facts[fact] };
-    if (typeof facts.isAuditEnabled === 'boolean')
-      attribute.IsAuditEnabled = { ...attribute.IsAuditEnabled, Value: facts.isAuditEnabled };
-    return attribute;
-  }
-
   // One column by logical name or MetadataId text; null when the table has none.
   const attributeIn = (src, key) => attributeAmong(attributesOf(src), key);
   const httpAttributeIn = (src, key) => attributeAmong(httpAttributesOf(src), key);
-  function attributeAmong(list, key) {
-    const text = String(key ?? '').trim();
-    const named = keyName(text) ?? (GUID.test(text) ? null : text.toLowerCase());
-    return (
-      list.find((a) => (named ? a.LogicalName === named : String(a.MetadataId).toLowerCase() === text.toLowerCase())) ??
-      null
-    );
-  }
 
   function keysOf(src) {
     // The Solution schema keeps a table's keys keyed by name (solution-schema.mjs); mapping alternateKeys are an array.
@@ -2217,15 +2227,6 @@ export function createMetadataService({
     };
     const values = http && httpExpansions[nav] ? httpExpansions[nav]() : EXPANSIONS[nav](src);
     return nav.endsWith('Relationships') ? values.map(({ '@odata.type': _type, ...value }) => value) : values;
-  }
-
-  // Native base Attributes JSON omits the discriminator for primary ids, generated image ids and generic Virtual
-  // companions.
-  function genericAttribute(src, attribute) {
-    if (attribute['@odata.type'] === '#Microsoft.Dynamics.CRM.AttributeMetadata' || attribute.IsPrimaryId) return true;
-    if (attribute.AttributeType !== 'Uniqueidentifier') return false;
-    const image = src.fields[attribute.LogicalName.replace(/id$/, '')];
-    return String(image?.columnMetadata?.type ?? image?.dataverseType ?? '').toLowerCase() === 'image';
   }
 
   // HTTP relationship collections put platform reference templates before source relationships and the file/duplicate

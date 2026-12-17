@@ -15,8 +15,8 @@ const NUMBERS = ['Edm.Int32', 'Edm.Int64', 'Edm.Single', 'Edm.Double', 'Edm.Deci
 const text = (name, count, result) => [
   name,
   {
-    overloads: [`${name}(${Array(count).fill(STRING).join(', ')})`],
-    accepts: [Array(count).fill(['Edm.String'])],
+    overloads: [`${name}(${new Array(count).fill(STRING).join(', ')})`],
+    accepts: [new Array(count).fill(['Edm.String'])],
     result,
   },
 ];
@@ -30,7 +30,7 @@ const round = (name) => one(name, NUMBERS, ([type]) => (type === 'Edm.Decimal' ?
 const integers = ['Edm.Int32', 'Edm.Int32 Nullable=true'];
 const shape = (name, type, count) => {
   const parameter = `${type} Nullable=true`;
-  return `${name}(${Array(count).fill(parameter).join(', ')})`;
+  return `${name}(${new Array(count).fill(parameter).join(', ')})`;
 };
 
 export const FILTER_FUNCTIONS = new Map([

@@ -80,12 +80,11 @@ function negotiatedBody(body, metadata, layoutOf) {
   const context = body['@odata.context'];
   const responseType =
     metadata === 'full' && typeof context === 'string' && /#Microsoft\.Dynamics\.CRM\.\w+Response$/.test(context);
-  if (metadata === 'none' && Array.isArray(body.value) && SERVICE_CONTEXT.test(context)) return absoluteSets(body);
+  if (metadata === 'none' && Array.isArray(body.value) && context.endsWith('/$metadata')) return absoluteSets(body);
   return responseType ? typedResponse(body, context.slice(context.lastIndexOf('#')), layoutOf) : body;
 }
 
 // Without a context to resolve them against, the sets of the service document are written with their whole address.
-const SERVICE_CONTEXT = /\/\$metadata$/;
 const absoluteSets = (body) => ({
   ...body,
   value: body.value.map((item) => ({ ...item, url: body['@odata.context'].replace('$metadata', item.url) })),

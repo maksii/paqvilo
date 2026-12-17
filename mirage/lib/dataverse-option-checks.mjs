@@ -678,8 +678,9 @@ export function translateExpand(items, model, single) {
     }
     const { $filter, $orderby } = item.options;
     if ($filter) {
-      checks.push(convertFilter($filter.tree, item.target, item.inner));
-      checks.push(() => assertOwnColumns($filter.tree, item.target, item.inner));
+      checks.push(convertFilter($filter.tree, item.target, item.inner), () =>
+        assertOwnColumns($filter.tree, item.target, item.inner),
+      );
     }
     if ($orderby)
       checks.push(...orderChildren(item, translateOrder($orderby.items, item.target, item.inner), model, single));

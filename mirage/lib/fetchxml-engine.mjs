@@ -950,6 +950,19 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   if (invalid !== undefined) throw dateTimeRangeError(invalid, null);
 }
 
+// SQL Server's result scale and order of addition (dataverse-aggregates.mjs), a double as .NET writes it.
+function clusteredSumOrAverage(column, values) {
+  const kind = fieldKind(column.definition);
+  let value = numericAggregate(column.aggregate === 'avg' ? 'average' : 'sum', values, column.definition);
+  // An integer sum of no values is 0 (live q17 p.aggregate.26, r.1.219: the null date group); others are absent.
+  if (value == null && kind === 'integer' && column.aggregate === 'sum') value = 0;
+  if (typeof value === 'number' && kind === 'double')
+    value = Number.isSafeInteger(value)
+      ? fixedScaleNumeric(value, 1, 'Literal')
+      : lexicalNumeric(value, roundTripDouble(value));
+  return value;
+}
+
 /**
  * Execute a planned FetchXML query.
  * ctx: { mapping(name), readableRows(logical), tableRows(logical),
@@ -2172,19 +2185,6 @@ function validatePortalDateOnlyIn(operator, definition, values) {
         return typeof chosen === 'string' && date && !date.dateOnly ? isoUtc(date.ms) : copyValue(chosen);
       }
     }
-  }
-
-  // SQL Server's result scale and order of addition (dataverse-aggregates.mjs), a double as .NET writes it.
-  function clusteredSumOrAverage(column, values) {
-    const kind = fieldKind(column.definition);
-    let value = numericAggregate(column.aggregate === 'avg' ? 'average' : 'sum', values, column.definition);
-    // An integer sum of no values is 0 (live q17 p.aggregate.26, r.1.219: the null date group); others are absent.
-    if (value == null && kind === 'integer' && column.aggregate === 'sum') value = 0;
-    if (typeof value === 'number' && kind === 'double')
-      value = Number.isSafeInteger(value)
-        ? fixedScaleNumeric(value, 1, 'Literal')
-        : lexicalNumeric(value, roundTripDouble(value));
-    return value;
   }
 
   function aggregateBucket(bucket, groups, aggregates, read) {

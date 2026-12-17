@@ -119,7 +119,7 @@ function completedValue(property, item, asked, { source, type, own, derived }) {
   if (name === 'AttributeTypeName' && !asked(name)) return own ? { Value: `${derived}Type` } : null;
   if (asked(name)) return value ?? null;
   if (name === 'MetadataId' || ALWAYS[type]?.has(name)) return unasked(name, source[name] ?? null);
-  if (/^Collection\(/.test(property.Type ?? '')) return [];
+  if (property.Type?.startsWith('Collection(')) return [];
   if (property.Type === 'Edm.Boolean' && (property.Nullable === 'false' || REQUIRED_BOOLEANS.has(name))) return false;
   return null;
 }

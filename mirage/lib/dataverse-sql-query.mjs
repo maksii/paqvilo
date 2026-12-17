@@ -181,7 +181,7 @@ function joinOf(join, columnOf, tables) {
 // not, null for any other condition.
 function columnPair(node, columnOf, link) {
   if (node.type !== 'Binary' || [node.left, node.right].some((side) => side.type !== 'ColumnRef')) return null;
-  const sides = [node.left, node.right].map(columnOf);
+  const sides = [node.left, node.right].map((side) => columnOf(side));
   const own = sides.find((side) => side.owner === link);
   const other = sides.find((side) => side.owner !== link);
   return node.operator === '=' && !node.bracketed && own && other ? { own, other } : {};

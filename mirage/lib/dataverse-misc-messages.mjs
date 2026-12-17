@@ -612,7 +612,7 @@ function validateFetchXmlExpression(api, ctx) {
     if (!(error instanceof DataError) || error.status !== 400) throw error;
     // The validation does not check a condition's value count or form (live q17 s.function.ValidateFetchXmlExpression .62,
     // .66, .87, .90); it names an unknown column as the read does, with the table's context.
-    if (!/^Attribute 'value'/.test(error.message)) {
+    if (!error.message.startsWith("Attribute 'value'")) {
       const context = dataverseAttributeErrorContext(error, api.store.observed, api.store);
       const suffix = context
         ? `orgIndex: ${context.organizationIndex}, id: ${context.metadataId}, logicalName: ${context.entity}`

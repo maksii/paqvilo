@@ -749,6 +749,13 @@ function listParamTotals(d, c, route, common) {
 }
 
 function unboundFunction(d, c, route, common) {
+  // A name with no operation at the service root is a segment the service does not know, also when a table has an
+  // operation of that name (live open53). Read without its namespace it may still name a set.
+  const written = pathSegments(c.url.pathname)[0]?.name ?? route.name;
+  const known =
+    BUILT_IN_FUNCTIONS.has(route.name) ||
+    ['function', 'action'].some((kind) => platformSignature({ name: route.name, kind, binding: 'unbound' }));
+  if (!known && (c.method !== 'GET' || written !== route.name)) throw segmentNotFound(written);
   if (c.method !== 'GET') return notFound(c);
   // A name that is not a function reads as an entity set (the default branch), which the record handlers trace.
   if (!BUILT_IN_FUNCTIONS.has(route.name)) return builtInFunction(d, c, route, common);
@@ -1848,6 +1855,26 @@ const limitedEnvelope = (error, requestId) => {
   return result;
 };
 
+// The answer to a verb or a protocol version the Web API does not take; undefined when it takes both.
+function requestRefusal(c, route) {
+  const { req, requestId } = c;
+  // HEAD is not a Web API verb (405, no body); the serve step maps it to GET only for the non-data routes.
+  if (!METHODS.has(req.method) || req.method === 'HEAD') {
+    const refused = methodNotAllowed(c);
+    // On a keyed record Allow lists the record's verbs, POST twice as native does.
+    if (route.kind === 'entity') refused.headers.Allow = 'POST,OPTIONS,GET,HEAD,POST';
+    return refused;
+  }
+  const version = req.headers['odata-version'];
+  if (version === undefined || ODATA_VERSIONS.has(String(version).trim())) return undefined;
+  return envelope(
+    412,
+    '0x80060888',
+    `The value '${version}' of the OData-Version HTTP header is invalid. Only '4.0' and '4.01' are supported as values for the OData-Version header.`,
+    requestId,
+  );
+}
+
 // The answer to a path the service cannot read, as a function the caller's check comes before; null when the route stands.
 function unreadPath(d, c, route) {
   const segments = pathSegments(c.url.pathname);
@@ -1909,27 +1936,10 @@ async function dataApi(d, c, route) {
       ? authenticated(d, c, refused)
       : refused();
   }
-  // HEAD is not a Web API verb (405, no body); the serve step maps it to GET only for the non-data routes.
-  if (!METHODS.has(req.method) || req.method === 'HEAD') {
-    const refused = methodNotAllowed(c);
-    // On a keyed record Allow lists the record's verbs, POST twice as native does.
-    if (route.kind === 'entity') refused.headers.Allow = 'POST,OPTIONS,GET,HEAD,POST';
-    // The verb is refused after the caller is known: the answer carries the caller's remaining limits.
-    return authenticated(d, c, () => refused);
-  }
-  const version = req.headers['odata-version'];
-  if (version !== undefined && !ODATA_VERSIONS.has(String(version).trim())) {
-    // The answer carries the caller's remaining limits.
-    return authenticated(d, c, () =>
-      envelope(
-        412,
-        '0x80060888',
-        `The value '${version}' of the OData-Version HTTP header is invalid. Only '4.0' and '4.01' are supported as values for the OData-Version header.`,
-        requestId,
-      ),
-    );
-  }
-  return authenticated(d, c, ({ user, caller, identity, bodyBuffer }) =>
+  // A refusal comes after the caller is known: its answer carries the caller's remaining limits.
+  const refusal = requestRefusal(c, route);
+  const answer = ({ user, caller, identity, bodyBuffer }) =>
+    refusal ??
     handleDataRequest(d, {
       method: c.method,
       url: c.url,
@@ -1943,8 +1953,8 @@ async function dataApi(d, c, route) {
       prefer: c.prefer,
       origin,
       requestId,
-    }),
-  );
+    });
+  return authenticated(d, c, answer);
 }
 
 // The bearer check, caller resolution and impersonation for every route that acts as a caller (Web API, extension routes, SOAP).
@@ -2417,26 +2427,17 @@ function missingOperation(ops, route, common, { kind, binding, entity }) {
   // no resource.
   // A function of that name bound to the collection posted finds no resource (live operations-functions
   // RetrieveUnpublishedMultiple.savedquery.method).
-  if (
-    kind === 'action' &&
-    route.kind === 'boundAction' &&
-    binding === 'collection' &&
-    !ops.find({ name: route.name, kind: 'function', binding, entity })
-  )
+  const other = () => ops.find({ name: route.name, kind: kind === 'action' ? 'function' : 'action', binding, entity });
+  if (kind === 'action' && route.kind === 'boundAction' && binding === 'collection' && !other())
     return envelope(400, '0x80060888', 'Bad Request - Error in query syntax.', common.requestId);
   // On a row of another table the segment names nothing (live open echo.child); a function bound to this table posted
   // finds no resource (live operations-functions RetrieveTeamPrivileges.team.method).
-  if (
-    kind === 'action' &&
-    route.kind === 'boundAction' &&
-    !ops.find({ name: route.name, kind: 'function', binding, entity })
-  ) {
+  if (kind === 'action' && route.kind === 'boundAction' && !other()) {
     const segment = decodeURIComponent(common.url.pathname.split('/').at(-1));
     return envelope(404, '0x80060888', `Resource not found for the segment '${segment}'`, common.requestId);
   }
   // An operation bound to a table names nothing at the service root (live open29 plain.089).
-  if (binding === 'unbound' && kind === 'function' && !ops.find({ name: route.name, kind: 'action', binding }))
-    throw segmentNotFound(route.name);
+  if (binding === 'unbound' && kind === 'function' && !other()) throw segmentNotFound(route.name);
   return notFound({ url: common.url, requestId: common.requestId });
 }
 
@@ -2476,7 +2477,8 @@ function candidateOperation(d, route, common, kind) {
   const op = d.operations.find({ name: route.candidate.name, kind, binding: 'unbound' });
   if (op) return runOperation(d, op, route, route.candidate.params, common, undefined);
   // A wrong verb on a registered name falls to the set only when an entity set has that name; otherwise there is no route (native: 404, no code).
-  return entitySetNamed(d.store, route.candidate.name) ? null : notFound(common);
+  if (entitySetNamed(d.store, route.candidate.name)) return null;
+  return notFound(common);
 }
 
 function operationTarget(d, op, { binding, entity, id, mapping, keyAttributes }, identity) {

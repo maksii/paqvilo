@@ -8,7 +8,7 @@ import { conditionTree, readNativeFilter } from './dataverse-filter-reader.mjs';
 import { looseDateTime, parameterDateTime, parseGuidText } from './dataverse-filter-values.mjs';
 import { isExactNumeric, parseNumericLiteral, roundNumeric, sumNumeric, averageNumeric } from './exact-numeric.mjs';
 import { distinctValues, emptyAggregate, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
-import { CRM_FUNCTIONS, compileOperator, stringFunctionMatcher } from './dataverse-conditions.mjs';
+import { CRM_FUNCTIONS, choicesEqual, compileOperator, stringFunctionMatcher } from './dataverse-conditions.mjs';
 import {
   compareForFilter,
   compareSortKeys,
@@ -789,6 +789,14 @@ export function compileODataPredicate(ast, mapping, ctx) {
             return leftNull && rightNull;
           if (node.op === 'ne' && (node.left.kind === 'null' || node.right.kind === 'null'))
             return !(leftNull && rightNull);
+          // A multi-select choice is compared with itself, whatever column is named (live open51 filter.7, filter.9).
+          if (
+            ctx.odataNullEquality &&
+            fieldKind(definition) === 'multichoice' &&
+            node.left.type === 'path' &&
+            node.right.type === 'path'
+          )
+            return node.op === 'ne' ? leftNull : !leftNull;
           // Two columns without a value are not equal, as the database compares them, and `ne` takes every row without the
           // first one; an empty second one is unknown (live q17 condition.771, open17 r.127, r.128, r.138, q17w filter.66).
           if (
@@ -816,6 +824,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
           // nor its negation matches.
           if (leftNull || rightNull) return null;
           const opts = options(definition);
+          if (fieldKind(definition) === 'multichoice' && ['eq', 'ne'].includes(node.op))
+            return choicesEqual(x, y) === (node.op === 'eq');
           switch (node.op) {
             case 'eq':
               return valuesEqual(x, y, opts);
@@ -848,11 +858,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
           unsupported(`The second argument of ${node.name} must be a string literal`);
         const matcher = stringFunctionMatcher(node.name, pattern.value, settings.collation ?? 'CI_AI');
         return (row, m, s) => {
-          if (subject.type === 'path' && !joined(resolvePath(subject.segments, row, m, s))) return false;
+          const resolved = subject.type === 'path' ? resolvePath(subject.segments, row, m, s) : null;
+          if (resolved && !joined(resolved)) return false;
           const value = subjectFn(row, m, s);
           // A negated text condition takes the rows without a value.
           if (isEmpty(value)) return ctx.nativeQuery ? false : null;
-          return matcher(value);
+          return matcher(value, resolved?.definition);
         };
       }
       case 'crm': {

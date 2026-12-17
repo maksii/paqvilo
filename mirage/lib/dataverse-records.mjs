@@ -390,7 +390,7 @@ const namesSystemValue = (name) =>
   name === 'timezoneruleversionnumber' || name === 'exchangerate' || name.endsWith('_base');
 const withoutNulls = (row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
 const etagOf = (body) => (body['@odata.etag'] ? { ETag: body['@odata.etag'] } : {});
-const cappedPage = (prefer) => (prefer?.maxPageSize > PAGE_CAP ? PAGE_CAP : prefer?.maxPageSize);
+const cappedPage = (prefer) => prefer?.maxPageSize && Math.min(prefer.maxPageSize, PAGE_CAP);
 // Preference-Applied for the Prefer options a request carried; preferenceApplied owns the wording.
 const writtenHeader = (prefer) => appliedHeader({ ...prefer, maxPageSize: cappedPage(prefer) }, { paged: true });
 const appliedHeader = (prefer, options) => {
@@ -1183,6 +1183,294 @@ function requestPartition(ctx) {
   );
 }
 
+// The page size a direct read of one row, its links or its number echoes although it pages nothing (live open7 place.*),
+// unless the $top asks for no more than a page (live open44 page.*).
+function echoedPage(c) {
+  if (!c.dataverseHttpReader || c.portal) return appliedHeader(c.prefer);
+  const maxPageSize = cappedPage(c.prefer);
+  const top = c.url.searchParams.get('$top');
+  return appliedHeader(
+    { ...c.prefer, maxPageSize, representation: false },
+    { paged: top == null || maxPageSize == null || Number(top) > maxPageSize },
+  );
+}
+
+// The answer states the options as they were written; the query reads their plain text, from c.url.
+function keepOptions(c, { expand, select }, texts) {
+  c.written ??= c.url;
+  c.context = optionContext({ select, expand });
+  c.selectedMembers = select.members;
+  c.bound = readExpansions(expand);
+  c.url = new URL(c.written);
+  const { searchParams } = c.url;
+  if (searchParams.get('$skiptoken') === '') searchParams.delete('$skiptoken');
+  if (searchParams.has('$count')) searchParams.set('$count', searchParams.get('$count').trim());
+  for (const [name, text] of Object.entries(texts)) {
+    if (text) searchParams.set(name, text);
+    else searchParams.delete(name);
+  }
+}
+
+// How the read collection's rows are written; whether the caller's options project them.
+function markCollectionShape(c, select, apply) {
+  // With no column to name, the platform reads every one and writes those that hold a value.
+  // Beside an expanded lookup it names the key.
+  const unnamed = select.named && !select.star && !select.columns.length && c.bound.every((item) => item.many);
+  const projected = c.written.searchParams.has('$select') || c.written.searchParams.has('$expand');
+  // The rows of a navigation are written that way for a star too, with their version.
+  c.valuesOnly = unnamed || Boolean(apply) || (select.star && Boolean(c.navigation));
+  c.valuesByRow = Boolean(apply);
+  c.unversioned = unnamed || Boolean(apply && !projected);
+  // A filter written as $apply reads no expansion.
+  if (apply && !apply.grouped) {
+    c.bound = [];
+    c.url.searchParams.delete('$expand');
+  }
+  return projected;
+}
+
+// A user or team is a principal, whose key the Web API reads with every other column.
+function shapePrincipalKey(c, mapping, formatted) {
+  if (!c.dataverseHttpReader || c.portal || !['systemuser', 'team'].includes(mapping.logicalName)) return;
+  const id = formatted[mapping.idColumn];
+  if (id != null && formatted.ownerid === undefined) formatted.ownerid = id;
+}
+
+// The columns a list is ordered by and does not select.
+function onlyOrdered(c) {
+  const selected = parseSelect(c.url.searchParams.get('$select'));
+  const order = c.url.searchParams.get('$orderby');
+  if (!selected || !order) return [];
+  return order
+    .split(',')
+    .map((term) => term.trim().split(/\s/, 1)[0])
+    .filter((name) => !selected.includes(name));
+}
+
+// A reference to a user or a team is empty, and one to an owner has no key (live open21 ref.*).
+function referenceTo(c, item, target, id) {
+  const principal = target.logicalName === 'systemuser' || target.logicalName === 'team';
+  if (item.navigation === 'ownerid')
+    return {
+      '@odata.type': `#Microsoft.Dynamics.CRM.${target.logicalName}`,
+      '@odata.id': `${c.origin}/api/data/${c.version}/owners()`,
+    };
+  return principal ? null : { '@odata.id': entityUrl(c.origin, c.version, target.entitySet, id) };
+}
+
+// Expansions are written after the columns, each with its link, in the order they were asked for.
+function writtenLast(row, navigation) {
+  const value = row[navigation];
+  for (const key of Object.keys(row)) {
+    if (key.split('@')[0] !== navigation) continue;
+    const member = row[key];
+    delete row[key];
+    row[key] = member;
+  }
+  return value;
+}
+
+// An expanded owner: its version, its key and, when it is linked, its links.
+function expandedOwner(value, target) {
+  const { '@odata.etag': etag, ownerid } = value;
+  const links = Object.entries(value).filter(([name]) => name.includes('@') && name !== '@odata.etag');
+  return {
+    ...(etag ? { '@odata.etag': etag } : {}),
+    ownerid: ownerid ?? value[target.idColumn],
+    ...Object.fromEntries(value['@odata.editLink'] ? links : []),
+  };
+}
+
+function parentOf(mapping, id, rel) {
+  if (!rel || rel.intersect) return undefined;
+  const typeCode = mapping.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(mapping.logicalName);
+  return { id, attribute: rel.to, typeCode };
+}
+
+function heldValues(c, row) {
+  if (!c.valuesOnly) return row;
+  const held = heldColumns(
+    c.valuesByRow ? {} : c,
+    row,
+    (c.bound ?? []).map((item) => item.navigation),
+  );
+  if (c.unversioned) delete held.versionnumber;
+  return held;
+}
+
+// The row a page resumes after: a tracked mark's last version, or a cookie's last row in its order.
+function resumeAfter(mark, cookie, joined) {
+  if (mark)
+    return mark.last
+      ? { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', values: { versionnumber: String(mark.last) } }
+      : null;
+  return cookie && (cookie.countOfRecords === undefined || joined)
+    ? { id: cookie.lastId, values: cookie.orderValues ?? {} }
+    : null;
+}
+
+// The counts of a direct $apply page: of the rows grouped, at most PAGE_CAP of them.
+function writeApplyCounts(c, body, counted, total) {
+  if (counted) body['@odata.count'] = Math.min(total, PAGE_CAP);
+  if (c.include?.(RECORD_COUNT)) body[`@${RECORD_COUNT}`] = counted ? Math.min(total, PAGE_CAP) : -1;
+  if (c.include?.(RECORD_LIMIT)) body[`@${RECORD_LIMIT}`] = counted ? total > PAGE_CAP : false;
+}
+
+// Full metadata states every row's address, which a row without its key has none of (live open32 distinctFull.*).
+function assertDistinctKeys(c, mapping, fetched, nativeColumns) {
+  if (
+    nativeColumns &&
+    fullMetadata(c) &&
+    fetched.columns.distinct &&
+    fetched.entities.some((row) => row[mapping.idColumn] == null)
+  )
+    throw new DataError(
+      `Key property '${mapping.idColumn}' of type 'Microsoft.Dynamics.CRM.${mapping.logicalName}' is null. Key properties cannot have null values.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060888', nosniff: false },
+    );
+}
+
+function dropRowColumn(row, key, dropped) {
+  for (const name of Object.keys(row)) {
+    if (name.split('@')[0] !== key) continue;
+    delete row[name];
+    if (name === key) dropped.set(row, [...(dropped.get(row) ?? []), key]);
+  }
+}
+
+// A decimal column's padded digits are gone once the JSON was parsed: -1000.0000000000 is -1000.0 (live q17 p.fetch.25).
+function reparseNumbers(row) {
+  for (const [key, value] of Object.entries(row)) {
+    if (!isExactNumeric(value) || !/[.]/.test(value.lexeme ?? value.value)) continue;
+    const number = Number(value.value);
+    row[key] = Number.isSafeInteger(number)
+      ? fixedScaleNumeric(number, 1, 'Literal')
+      : lexicalNumeric(number, roundTripDouble(number));
+  }
+}
+
+// The service cannot read back a row created through a navigation.
+function relatedAnswer(c) {
+  if (c.prefer.representation)
+    throw new DataError(
+      "Unable to cast object of type 'Microsoft.Crm.Metadata.EntityMetadata' to type 'Microsoft.Crm.Metadata.XrmMetadataEntityMetadata'.",
+      500,
+      'InternalError',
+      { httpStatus: 500, innerCode: '0x0' },
+    );
+  return { status: 204 };
+}
+
+// The .NET type the service names for a JSON value it read.
+function clrTypeName(value) {
+  if (typeof value === 'string') return 'System.String';
+  if (typeof value === 'boolean') return 'System.Boolean';
+  return Number.isInteger(value) ? 'System.Int32' : 'System.Double';
+}
+
+// The row's own id is never written: every value is refused.
+function writeOwnId(c, key, value) {
+  if (value === null) throw invalid('Invalid type for entity id value');
+  if (!GUID_TEXT.test(String(value)))
+    throw invalid(`Property value '${value}' of attribute '${c.mapping.idColumn}' is not a Guid`, '0x80060888');
+  if (!sameId(value, parseKey(c.route.key)?.id ?? key().row[c.mapping.idColumn]))
+    throw invalid('Entity Id must be the same as the value set in property bag');
+  // The platform reads the id sent as text and cannot convert it (live open44 write.*.key.*).
+  key();
+  const { idColumn, logicalName } = c.mapping;
+  throw invalid(
+    `Error converting attribute value to Property: Attribute [${idColumn}], Attribute type [primarykey] of Entity [${logicalName}] with value of type [System.String]: [System.InvalidCastException: Specified cast is not valid.${KEY_CONVERTER_FRAMES}]`,
+    '0x80044354',
+  );
+}
+
+// A file column is not written as a property.
+function refuseFileWrite(value) {
+  if (value === null) throw invalid('Validate the request.', '0x80060888');
+  throw new DataError('Object reference not set to an instance of an object.', 500, 'InternalError', {
+    innerCode: '0x0',
+  });
+}
+
+function assertUnversionedWrite(c) {
+  if (c.headers['if-match'] || c.headers['if-none-match'])
+    throw new DataError('Versioning is not supported at property level.', 405, 'MethodNotAllowed', {
+      httpStatus: 405,
+      innerCode: '0x80060888',
+    });
+}
+
+// The links of a collection are told apart by $id; a value that is no link is refused whatever the request does.
+function assertLinkOption(c) {
+  const id = c.url.searchParams.get('$id');
+  if (
+    id != null &&
+    !parseEntityReference(
+      id
+        .trim()
+        .replace(/^https?:\/\/[^/]+/i, '')
+        .replace(/^\/?api\/data\/v\d+\.\d+\//i, ''),
+    )
+  )
+    // Refused by routing: one REQ_ID and no nosniff (live open25 refs.006, link.006).
+    throw new DataError(`The value of $id '${id}' is invalid.`, 400, 'InvalidRequest', {
+      innerCode: '0x80060888',
+      route: true,
+    });
+}
+
+// The platform joins every expanded lookup and reads the collections one by one, and bounds both.
+function assertExpandSize(items, starred) {
+  const collections = items.filter((item) => item.many && !item.ref);
+  const named = new Set(items.map((item) => item.navigation));
+  const names = [
+    ...collections.map((item) => item.navigation),
+    ...(starred ?? []).filter((navigation) => !named.has(navigation)),
+  ];
+  if (names.length > 10)
+    throw invalid(
+      `Limit of number of '10' properties allowed for $expand on one-to-many/many-to-many relationship exceeded at property ${names[10]}.`,
+      '0x80060888',
+    );
+  const links = items.length - collections.length;
+  if (links > 15) throw invalid(`Number of link entity: 16 exceed limit 15. isReport=False.`, '0x8004430d');
+}
+
+// The lower-case foreign columns leave every row; the names each row held a value under.
+function dropForeignColumns(rows, foreign) {
+  const dropped = new Map();
+  for (const { key } of foreign)
+    if (key === key.toLowerCase()) for (const row of rows) dropRowColumn(row, key, dropped);
+  return dropped;
+}
+
+// The headers of a FetchXML answer; a Web API answer with linked columns has its numbers read again.
+function fetchHeaders(c, rows, xml, webApi) {
+  // Only a FetchXML with a link-entity answers its JSON type with charset=utf-8; over the Web API only when a row holds a
+  // linked column (live q17: 72 of 72 such answers, none of 1,902 others).
+  const headers = {};
+  const linkedColumns = webApi
+    ? rows.some((row) => Object.keys(row).some((key) => key.includes('.') && !key.includes('@')))
+    : /<link-entity\b/i.test(xml);
+  if (linkedColumns) headers['Content-Type'] = LINKED_JSON_TYPE;
+  // That answer is parsed and written again: its decimals are doubles and its text is not escaped (dataverseJson).
+  if (webApi && linkedColumns) rows.forEach(reparseNumbers);
+  const applied = webApi
+    ? preferenceApplied(
+        {
+          ...c.prefer,
+          representation: false,
+          maxPageSize: cappedPage(c.prefer),
+        },
+        { paged: true },
+      )
+    : c.prefer.annotations && preferenceApplied({ annotations: c.prefer.annotations });
+  if (applied) headers['Preference-Applied'] = applied;
+  return headers;
+}
+
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
 // and an undefined flag keeps tracking allowed.
 // fieldSecurity is a getter for api.fieldSecurity (dataverse-fls): the extension installs after the handlers exist. Absent or
@@ -1403,17 +1691,6 @@ export function createRecordHandlers({
     const field = readDefinition(table, name);
     const imageId = name.endsWith('id') && readDefinition(table, name.slice(0, -2))?.dataverseType === 'image';
     return name !== 'versionnumber' && !isSecuredField(field) && (imageId || ORDER_COLUMNS.has(fieldKind(field)));
-  }
-  // The page size a direct read of one row, its links or its number echoes although it pages nothing (live open7 place.*),
-  // unless the $top asks for no more than a page (live open44 page.*).
-  function echoedPage(c) {
-    if (!c.dataverseHttpReader || c.portal) return appliedHeader(c.prefer);
-    const maxPageSize = cappedPage(c.prefer);
-    const top = c.url.searchParams.get('$top');
-    return appliedHeader(
-      { ...c.prefer, maxPageSize, representation: false },
-      { paged: top == null || maxPageSize == null || Number(top) > maxPageSize },
-    );
   }
   const countAnswer = (c, count) => ({
     status: 200,
@@ -2055,37 +2332,6 @@ export function createRecordHandlers({
     const select = bindSelect(selectTerms, mapping, model);
     return { reading, model, expand, select, checks: translateExpand(expand, model, single) };
   }
-  // The answer states the options as they were written; the query reads their plain text, from c.url.
-  function keepOptions(c, { expand, select }, texts) {
-    c.written ??= c.url;
-    c.context = optionContext({ select, expand });
-    c.selectedMembers = select.members;
-    c.bound = readExpansions(expand);
-    c.url = new URL(c.written);
-    const { searchParams } = c.url;
-    if (searchParams.get('$skiptoken') === '') searchParams.delete('$skiptoken');
-    if (searchParams.has('$count')) searchParams.set('$count', searchParams.get('$count').trim());
-    for (const [name, text] of Object.entries(texts)) {
-      if (text) searchParams.set(name, text);
-      else searchParams.delete(name);
-    }
-  }
-  // The platform joins every expanded lookup and reads the collections one by one, and bounds both.
-  function assertExpandSize(items, starred) {
-    const collections = items.filter((item) => item.many && !item.ref);
-    const named = new Set(items.map((item) => item.navigation));
-    const names = [
-      ...collections.map((item) => item.navigation),
-      ...(starred ?? []).filter((navigation) => !named.has(navigation)),
-    ];
-    if (names.length > 10)
-      throw invalid(
-        `Limit of number of '10' properties allowed for $expand on one-to-many/many-to-many relationship exceeded at property ${names[10]}.`,
-        '0x80060888',
-      );
-    const links = items.length - collections.length;
-    if (links > 15) throw invalid(`Number of link entity: 16 exceed limit 15. isReport=False.`, '0x8004430d');
-  }
   // The checks of a row's options: the service reads every one a collection has, and uses $select and $expand alone. A list
   // that selects no column answers the key.
   function readRowOptions(c, mapping) {
@@ -2214,23 +2460,6 @@ export function createRecordHandlers({
     const projected = markCollectionShape(c, select, apply);
     return { apply, model, keys, projected };
   }
-  // How the read collection's rows are written; whether the caller's options project them.
-  function markCollectionShape(c, select, apply) {
-    // With no column to name, the platform reads every one and writes those that hold a value.
-    // Beside an expanded lookup it names the key.
-    const unnamed = select.named && !select.star && !select.columns.length && c.bound.every((item) => item.many);
-    const projected = c.written.searchParams.has('$select') || c.written.searchParams.has('$expand');
-    // The rows of a navigation are written that way for a star too, with their version.
-    c.valuesOnly = unnamed || Boolean(apply) || (select.star && Boolean(c.navigation));
-    c.valuesByRow = Boolean(apply);
-    c.unversioned = unnamed || Boolean(apply && !projected);
-    // A filter written as $apply reads no expansion.
-    if (apply && !apply.grouped) {
-      c.bound = [];
-      c.url.searchParams.delete('$expand');
-    }
-    return projected;
-  }
   const assertSortable = (mapping, path) => {
     if (path.length === 1 && fieldKind(readDefinition(mapping, path[0])) === 'multichoice')
       throw invalid('GroupBy or OrderBy Query is not supported for MultiSelectPickList Attribute Type.', '0x80050224');
@@ -2338,12 +2567,6 @@ export function createRecordHandlers({
       formatted['_organizationid_value@Microsoft.Dynamics.CRM.lookuplogicalname'] = 'organization';
     }
   }
-  // A user or team is a principal, whose key the Web API reads with every other column.
-  function shapePrincipalKey(c, mapping, formatted) {
-    if (!c.dataverseHttpReader || c.portal || !['systemuser', 'team'].includes(mapping.logicalName)) return;
-    const id = formatted[mapping.idColumn];
-    if (id != null && formatted.ownerid === undefined) formatted.ownerid = id;
-  }
   function shapeChoiceFormatted(mapping, formatted) {
     for (const key of Object.keys(formatted)) {
       if (key.includes('@') || formatted[key] == null) continue;
@@ -2385,16 +2608,6 @@ export function createRecordHandlers({
       !(metadata?.recordFields && parseSelect(c.url.searchParams.get('$select'))?.includes(CURRENCY))
     )
       delete formatted[CURRENCY];
-  }
-  // The columns a list is ordered by and does not select.
-  function onlyOrdered(c) {
-    const selected = parseSelect(c.url.searchParams.get('$select'));
-    const order = c.url.searchParams.get('$orderby');
-    if (!selected || !order) return [];
-    return order
-      .split(',')
-      .map((term) => term.trim().split(/\s/, 1)[0])
-      .filter((name) => !selected.includes(name));
   }
   function formatRow(c, mapping, row, options) {
     const formatted = c.formatter.formatEntity(row, mapping, options);
@@ -2742,27 +2955,6 @@ export function createRecordHandlers({
       );
   }
 
-  // A reference to a user or a team is empty, and one to an owner has no key (live open21 ref.*).
-  function referenceTo(c, item, target, id) {
-    const principal = target.logicalName === 'systemuser' || target.logicalName === 'team';
-    if (item.navigation === 'ownerid')
-      return {
-        '@odata.type': `#Microsoft.Dynamics.CRM.${target.logicalName}`,
-        '@odata.id': `${c.origin}/api/data/${c.version}/owners()`,
-      };
-    return principal ? null : { '@odata.id': entityUrl(c.origin, c.version, target.entitySet, id) };
-  }
-  // Expansions are written after the columns, each with its link, in the order they were asked for.
-  function writtenLast(row, navigation) {
-    const value = row[navigation];
-    for (const key of Object.keys(row)) {
-      if (key.split('@')[0] !== navigation) continue;
-      const member = row[key];
-      delete row[key];
-      row[key] = member;
-    }
-    return value;
-  }
   // Below an expansion the related row hides the lookup column it is read through; a row with all its columns has both.
   function restoreLookup(c, mapping, row, rel, item, whole) {
     const name = `_${rel.from}_value`;
@@ -2820,16 +3012,6 @@ export function createRecordHandlers({
       [target.idColumn]: id,
       __DisplayName__: rowOf(c, target, id)?.[name] ?? null,
       IsReferencedQueryCall: true,
-    };
-  }
-  // An expanded owner: its version, its key and, when it is linked, its links.
-  function expandedOwner(value, target) {
-    const { '@odata.etag': etag, ownerid } = value;
-    const links = Object.entries(value).filter(([name]) => name.includes('@') && name !== '@odata.etag');
-    return {
-      ...(etag ? { '@odata.etag': etag } : {}),
-      ownerid: ownerid ?? value[target.idColumn],
-      ...Object.fromEntries(value['@odata.editLink'] ? links : []),
     };
   }
   // The rows of each expansion as its own $select and $expand read them, after the projection of the columns the caller sees.
@@ -3895,31 +4077,6 @@ export function createRecordHandlers({
     const rel = readNavigation(c, mapping, c.navigation.name);
     return parentOf(mapping, id, rel);
   }
-  function parentOf(mapping, id, rel) {
-    if (!rel || rel.intersect) return undefined;
-    const typeCode = mapping.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(mapping.logicalName);
-    return { id, attribute: rel.to, typeCode };
-  }
-  function heldValues(c, row) {
-    if (!c.valuesOnly) return row;
-    const held = heldColumns(
-      c.valuesByRow ? {} : c,
-      row,
-      (c.bound ?? []).map((item) => item.navigation),
-    );
-    if (c.unversioned) delete held.versionnumber;
-    return held;
-  }
-  // The row a page resumes after: a tracked mark's last version, or a cookie's last row in its order.
-  function resumeAfter(mark, cookie, joined) {
-    if (mark)
-      return mark.last
-        ? { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', values: { versionnumber: String(mark.last) } }
-        : null;
-    return cookie && (cookie.countOfRecords === undefined || joined)
-      ? { id: cookie.lastId, values: cookie.orderValues ?? {} }
-      : null;
-  }
   /* NOSONAR */ function collectionPage(c, mapping, { ids = null, nextBase = null, tracked = false, start = false }) {
     assertCollectionOptions(c);
     // A direct read knows its options before it reads the paging token.
@@ -4152,12 +4309,6 @@ export function createRecordHandlers({
       query.set('$apply', `filter(${query.get('$filter')})/${query.get('$apply')}`);
     }
     return query;
-  }
-  // The counts of a direct $apply page: of the rows grouped, at most PAGE_CAP of them.
-  function writeApplyCounts(c, body, counted, total) {
-    if (counted) body['@odata.count'] = Math.min(total, PAGE_CAP);
-    if (c.include?.(RECORD_COUNT)) body[`@${RECORD_COUNT}`] = counted ? Math.min(total, PAGE_CAP) : -1;
-    if (c.include?.(RECORD_LIMIT)) body[`@${RECORD_LIMIT}`] = counted ? total > PAGE_CAP : false;
   }
   // A direct $apply response: the platform's aggregate query, paged without a paging cookie. `ids` are the related rows
   // it is asked of, below a row; `lookup` says that a lookup leads to them.
@@ -4443,7 +4594,7 @@ export function createRecordHandlers({
     const size = c.prefer.maxPageSize;
     return xml.replace(FETCH_PAGING, (whole, open, attributes) => {
       if (!size && c.prefer.maxPageSizeZero && /\stop\s*=/i.test(attributes)) return whole;
-      const kept = ['count', 'page', 'top'].reduce(withoutAttribute, attributes);
+      const kept = ['count', 'page', 'top'].reduce((text, name) => withoutAttribute(text, name), attributes);
       const count = size ? ` count="${size}"` : '';
       return `${open}${count}${kept}`;
     });
@@ -4514,21 +4665,6 @@ export function createRecordHandlers({
     if (nativeColumns) return nativeFetchOrder(c, mapping, rows, { info, columns, paged, authored });
     if (order !== 'attribute') return [...columns].sort(/* NOSONAR: preserve default string coercion */);
     return columns;
-  }
-  // Full metadata states every row's address, which a row without its key has none of (live open32 distinctFull.*).
-  function assertDistinctKeys(c, mapping, fetched, nativeColumns) {
-    if (
-      nativeColumns &&
-      fullMetadata(c) &&
-      fetched.columns.distinct &&
-      fetched.entities.some((row) => row[mapping.idColumn] == null)
-    )
-      throw new DataError(
-        `Key property '${mapping.idColumn}' of type 'Microsoft.Dynamics.CRM.${mapping.logicalName}' is null. Key properties cannot have null values.`,
-        400,
-        'InvalidRequest',
-        { innerCode: '0x80060888', nosniff: false },
-      );
   }
   // The fetched columns a direct read types itself: those under another name, and the images.
   function fetchedTypedColumns(mapping, info, nativeColumns) {
@@ -4605,55 +4741,6 @@ export function createRecordHandlers({
     }
     for (const row of rows) writeLinkedColumns(c, row, joined(row));
     return ordered;
-  }
-  // The lower-case foreign columns leave every row; the names each row held a value under.
-  function dropForeignColumns(rows, foreign) {
-    const dropped = new Map();
-    for (const { key } of foreign)
-      if (key === key.toLowerCase()) for (const row of rows) dropRowColumn(row, key, dropped);
-    return dropped;
-  }
-  function dropRowColumn(row, key, dropped) {
-    for (const name of Object.keys(row)) {
-      if (name.split('@')[0] !== key) continue;
-      delete row[name];
-      if (name === key) dropped.set(row, [...(dropped.get(row) ?? []), key]);
-    }
-  }
-  // The headers of a FetchXML answer; a Web API answer with linked columns has its numbers read again.
-  function fetchHeaders(c, rows, xml, webApi) {
-    // Only a FetchXML with a link-entity answers its JSON type with charset=utf-8; over the Web API only when a row holds a
-    // linked column (live q17: 72 of 72 such answers, none of 1,902 others).
-    const headers = {};
-    const linkedColumns = webApi
-      ? rows.some((row) => Object.keys(row).some((key) => key.includes('.') && !key.includes('@')))
-      : /<link-entity\b/i.test(xml);
-    if (linkedColumns) headers['Content-Type'] = LINKED_JSON_TYPE;
-    // That answer is parsed and written again: its decimals are doubles and its text is not escaped (dataverseJson).
-    if (webApi && linkedColumns) rows.forEach(reparseNumbers);
-    const applied = webApi
-      ? preferenceApplied(
-          {
-            ...c.prefer,
-            representation: false,
-            maxPageSize: cappedPage(c.prefer),
-          },
-          { paged: true },
-        )
-      : c.prefer.annotations && preferenceApplied({ annotations: c.prefer.annotations });
-    if (applied) headers['Preference-Applied'] = applied;
-    return headers;
-  }
-
-  // A decimal column's padded digits are gone once the JSON was parsed: -1000.0000000000 is -1000.0 (live q17 p.fetch.25).
-  function reparseNumbers(row) {
-    for (const [key, value] of Object.entries(row)) {
-      if (!isExactNumeric(value) || !/[.]/.test(value.lexeme ?? value.value)) continue;
-      const number = Number(value.value);
-      row[key] = Number.isSafeInteger(number)
-        ? fixedScaleNumeric(number, 1, 'Literal')
-        : lexicalNumeric(number, roundTripDouble(number));
-    }
   }
 
   // Every readable column of a table by its attribute name.
@@ -5611,17 +5698,6 @@ export function createRecordHandlers({
     await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
     return relatedAnswer(c);
   }
-  // The service cannot read back a row created through a navigation.
-  function relatedAnswer(c) {
-    if (c.prefer.representation)
-      throw new DataError(
-        "Unable to cast object of type 'Microsoft.Crm.Metadata.EntityMetadata' to type 'Microsoft.Crm.Metadata.XrmMetadataEntityMetadata'.",
-        500,
-        'InternalError',
-        { httpStatus: 500, innerCode: '0x0' },
-      );
-    return { status: 204 };
-  }
 
   async function patchEntity(c) {
     const { mapping } = c;
@@ -5989,34 +6065,6 @@ export function createRecordHandlers({
       );
   }
 
-  // The .NET type the service names for a JSON value it read.
-  function clrTypeName(value) {
-    if (typeof value === 'string') return 'System.String';
-    if (typeof value === 'boolean') return 'System.Boolean';
-    return Number.isInteger(value) ? 'System.Int32' : 'System.Double';
-  }
-  // The row's own id is never written: every value is refused.
-  function writeOwnId(c, key, value) {
-    if (value === null) throw invalid('Invalid type for entity id value');
-    if (!GUID_TEXT.test(String(value)))
-      throw invalid(`Property value '${value}' of attribute '${c.mapping.idColumn}' is not a Guid`, '0x80060888');
-    if (!sameId(value, parseKey(c.route.key)?.id ?? key().row[c.mapping.idColumn]))
-      throw invalid('Entity Id must be the same as the value set in property bag');
-    // The platform reads the id sent as text and cannot convert it (live open44 write.*.key.*).
-    key();
-    const { idColumn, logicalName } = c.mapping;
-    throw invalid(
-      `Error converting attribute value to Property: Attribute [${idColumn}], Attribute type [primarykey] of Entity [${logicalName}] with value of type [System.String]: [System.InvalidCastException: Specified cast is not valid.${KEY_CONVERTER_FRAMES}]`,
-      '0x80044354',
-    );
-  }
-  // A file column is not written as a property.
-  function refuseFileWrite(value) {
-    if (value === null) throw invalid('Validate the request.', '0x80060888');
-    throw new DataError('Object reference not set to an instance of an object.', 500, 'InternalError', {
-      innerCode: '0x0',
-    });
-  }
   // What a direct write of one property does where it is not a plain column write: the change to make, null for none, or
   // undefined for a plain one, and for any write that is not direct. Evidence: live open27 put.*, delete.*.
   // `key` reads the row when the answer needs it: the value is judged first, so a bad value of a missing row is refused as
@@ -6046,13 +6094,6 @@ export function createRecordHandlers({
       ([, rel]) => rel?.many === false && rel.from === column,
     )?.[0];
     return { [`${navigation ?? column}${BIND}`]: null };
-  }
-  function assertUnversionedWrite(c) {
-    if (c.headers['if-match'] || c.headers['if-none-match'])
-      throw new DataError('Versioning is not supported at property level.', 405, 'MethodNotAllowed', {
-        httpStatus: 405,
-        innerCode: '0x80060888',
-      });
   }
   // The value a property write sends, and whether it is an image.
   function sentPropertyValue(c, segment, node) {
@@ -6326,24 +6367,6 @@ export function createRecordHandlers({
     const segment = /(?:^|\/)([^/()?#]+)$/.exec(link)?.[1];
     if (segment && !Object.values(store.state.mappings).some((item) => item.entitySet === segment))
       throw unrecognizedSegment(segment);
-  }
-  // The links of a collection are told apart by $id; a value that is no link is refused whatever the request does.
-  function assertLinkOption(c) {
-    const id = c.url.searchParams.get('$id');
-    if (
-      id != null &&
-      !parseEntityReference(
-        id
-          .trim()
-          .replace(/^https?:\/\/[^/]+/i, '')
-          .replace(/^\/?api\/data\/v\d+\.\d+\//i, ''),
-      )
-    )
-      // Refused by routing: one REQ_ID and no nosniff (live open25 refs.006, link.006).
-      throw new DataError(`The value of $id '${id}' is invalid.`, 400, 'InvalidRequest', {
-        innerCode: '0x80060888',
-        route: true,
-      });
   }
   function writeRef(c) {
     const rel = requiredNavigation(c, '$ref');

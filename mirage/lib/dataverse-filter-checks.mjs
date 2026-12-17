@@ -6,7 +6,8 @@ import {
   assertConditionValue,
   assertPlatformCondition,
   floatParameterError,
-  platformOperatorName,
+  assertChoiceOption,
+  assertChoicesOperator,
 } from './dataverse-condition-checks.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 import { filterFunctionResult, FILTER_FUNCTIONS } from './dataverse-filter-functions.mjs';
@@ -578,6 +579,7 @@ function checkConditions(tree, root, model) {
       assertFlag(node.right.value, { table, column });
     if (node.right.type === 'path') {
       checkColumnTypes(type, node.right.edm);
+      if (fieldKind(model.definition(table, column)) === 'multichoice') assertChoicesOperator(node.op);
       return;
     }
     if (!isLiteral(node.right) || node.right.kind === 'null') return;
@@ -595,18 +597,12 @@ function checkLiteral(node, table, column, type, model) {
   if (node.right.kind === 'binary') platform('Unknown attribute type: System.Byte[]', '0x80040203');
   const kind = fieldKind(model.definition(table, column));
   node.left.money = kind === 'money';
-  if (kind === 'multichoice') checkChoices(node);
+  if (kind === 'multichoice') {
+    assertChoicesOperator(node.op);
+    assertChoiceOption(node.right.value);
+  }
   if (node.right.kind === 'number') checkNumber(node.right, type, `${table.logicalName}.${column}`);
   if (node.right.kind === 'datetime') checkDate(node.right, type);
-}
-function checkChoices(node) {
-  if (['gt', 'ge', 'lt', 'le'].includes(node.op))
-    platform(
-      `The condition operator ${platformOperatorName(node.op)} is not valid for MultiSelectPicklistAttribute type`,
-      '0x80048415',
-    );
-  if (!/^\s*\d+\s*$/.test(String(node.right.value ?? '')))
-    platform('Passed value should be a valid option value', '0x80040203');
 }
 // The statement takes a decimal with ten decimal places, which leaves less room before them: 7922816251426433759 is the
 // last whole number that fits (live 2026-12-17).

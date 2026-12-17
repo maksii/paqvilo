@@ -430,6 +430,15 @@ function coercePair(stored, literal, { kind, collation, timeZoneOffsetMinutes } 
   }
 }
 
+/** The options a multi-select choice column holds, as the database keeps them: each one once, in ascending order. */
+export function choiceOptions(value) {
+  const raw = scalar(value);
+  if (raw == null || raw === '') return [];
+  const items = Array.isArray(raw) ? raw.map((item) => scalar(item)) : String(raw).split(/[,;]/);
+  const numbers = items.filter((item) => String(item).trim() !== '').map(Number);
+  return [...new Set(numbers)].sort((a, b) => a - b);
+}
+
 /** Equality under Dataverse collation, GUID and numeric coercions. */
 export function valuesEqual(stored, literal, options) {
   const pair = coercePair(stored, literal, options);

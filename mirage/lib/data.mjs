@@ -159,6 +159,7 @@ import {
   isoUtc,
   parseDateValue,
   dateTimeRangeError,
+  choiceOptions,
   valuesEqual,
   looksLikeDate,
   guidKey,
@@ -4090,6 +4091,24 @@ export class DataStore {
     Object.assign(row, normalized);
     if (options.coerce) this.assertStateStatus(mapping, row, options);
   }
+  /**
+   * The database keeps each option of a multi-select choice once, in ascending order, whatever the order written (live
+   * 2026-12-17 open52 column.*). A PreValidation Target shows the order written, every later Target, image and read the
+   * stored one (recorded Create contexts of open51 row.3).
+   */
+  orderChoices(mapping, options, ...records) {
+    for (const record of records)
+      for (const [name, value] of Object.entries(record)) {
+        if (
+          !holdsSeveral(value) ||
+          fieldKind(this.fieldDefinition(mapping.logicalName, name, options.metadata)) !== 'multichoice'
+        )
+          continue;
+        const stored = choiceOptions(value);
+        if (!stored.some((option) => Number.isNaN(option)))
+          record[name] = Array.isArray(value) ? stored : stored.join(',');
+      }
+  }
   normalizePluginTarget(mapping, target, options) {
     const normalized = this.normalizeRecord(mapping, target);
     // A plug-in Target carries SDK values, not Web API wire input: a DateOnly column holds a DateTime and a choices
@@ -7288,6 +7307,7 @@ export class DataStore {
     const originalTarget = clone(pluginTarget);
     yield [m, 'create', 10, pluginTarget, row, null, identity, changedAttributes, options];
     options.afterPreValidation?.(m.logicalName, 'create', pluginTarget, null);
+    this.orderChoices(m, options, pluginTarget, row);
     // Showing authored inputs before platform stamps must not change their
     // established stored values when no observer edits that input column.
     for (const [name, value] of Object.entries(systemColumns ?? {}))
@@ -7343,6 +7363,7 @@ export class DataStore {
       };
     }
     yield [m, 'create', 20, pluginTarget, row, null, identity, changedAttributes, options];
+    this.orderChoices(m, options, row);
     options.mainOperation?.(m, 'create', row, null, pluginTarget, { identity, options });
     // The platform's customer address rows of an account or contact: their ids are on the row, never in a Create
     // Target (native mergeAccount). ponytail: the address rows are stored directly, without a pipeline of their own.
@@ -7653,6 +7674,7 @@ export class DataStore {
     if (!options.skipPreValidation)
       yield [mapping, 'update', 10, target, row, previous, identity, changedAttributes, options];
     options.afterPreValidation?.(mapping.logicalName, 'update', target, previous);
+    this.orderChoices(mapping, options, target, row);
     // An owner change (a Web API ownerid bind, the Assign main operation) adds the new owner's business unit to the
     // Target after PreValidation; Assign's Target also names the owning user or team (native ownerAndState,
     // sdkMessages). The platform changes the owner on behalf of the caller: the saved row's modifiedonbehalfby is the
@@ -7703,6 +7725,7 @@ export class DataStore {
     )
       target.timezoneruleversionnumber = clone(row.timezoneruleversionnumber);
     yield [mapping, 'update', 20, target, row, previous, identity, changedAttributes, options];
+    this.orderChoices(mapping, options, row);
     // A nested SDK request may patch or delete this row, or shift its position.
     // The outer update owns its current Target and staged system/default values;
     // untouched saved fields belong to the latest row, not the pre-plugin copy.
@@ -9510,7 +9533,7 @@ const XML_INVALID = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF]/; // NOSONAR: control ch
 export function xmlCharacterProblem(text) {
   const found = XML_INVALID.exec(text)?.[0];
   if (!found) return null;
-  const code = found.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+  const code = found.codePointAt(0).toString(16).toUpperCase().padStart(2, '0');
   return `'${found === '\u0000' ? '.' : found}', hexadecimal value 0x${code}, is an invalid character.`;
 }
 function coerceString(entity, attribute, value, definition, options, conversion) {
@@ -9692,6 +9715,10 @@ function coerceChoice(entity, attribute, value, definition, options, conversion)
   return raw;
 }
 
+// Whether a value may hold more than one option of a multi-select choice, as an array or as comma-separated text.
+const holdsSeveral = (value) =>
+  Array.isArray(value) ? value.length > 1 : typeof value === 'string' && value.includes(',');
+
 function coerceMultiChoice(entity, attribute, value, definition, options, conversion) {
   if (options.dataverseWebApi) return coerceWebApiMultiChoice(entity, attribute, value, definition, conversion);
   if (typeof value === 'string' && /^\s*\[/.test(value)) {
@@ -9714,7 +9741,7 @@ function coerceMultiChoice(entity, attribute, value, definition, options, conver
     assertOption(number, definition, { entity, attribute });
     numbers.add(number);
   }
-  // Portal Web API writes store the Dataverse Web API form: distinct options in first-seen order.
+  // Portal Web API writes take the Dataverse Web API form: distinct options, ordered when they are stored (orderChoices).
   return options.portalRequest === true ? [...numbers].join(',') : value;
 }
 

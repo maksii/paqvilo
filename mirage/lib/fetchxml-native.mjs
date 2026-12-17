@@ -21,6 +21,7 @@ import {
   assertPlatformCondition,
   floatParameterError,
   isNonFiniteDouble,
+  assertChoicesOperator,
   platformOperatorName,
 } from './dataverse-condition-checks.mjs';
 
@@ -72,6 +73,8 @@ const COLUMN_COMPARISON_OPERATORS = new Set(['eq', 'ne', 'neq', 'gt', 'ge', 'lt'
 // The CLR type a column comparison (valueof) reads for each column kind.
 const CLR_TYPES = {
   string: 'System.String',
+  multichoice: 'System.String',
+  choice: 'System.Int32',
   integer: 'System.Int32',
   decimal: 'System.Decimal',
   double: 'System.Double',
@@ -549,6 +552,7 @@ function convertColumnComparison(state, node, logical, definition) {
     right = CLR_TYPES[fieldKind(state.schema.definition(other, column))];
   if (left && right && left !== right)
     throw conversion(`Attributes of types "${left}", "${right}" are not supported for comparison`, '0x80040203');
+  if (fieldKind(definition) === 'multichoice') deferQueryRefusal(state, () => assertChoicesOperator(operator));
 }
 
 function assertRetained(state, fetch) {

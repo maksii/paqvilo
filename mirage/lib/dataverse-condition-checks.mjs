@@ -65,7 +65,6 @@ const CALENDAR_OPERATORS = new Set(['on', 'not-on', 'on-or-before', 'on-or-after
 const LIST_OPERATORS = new Set(['in', 'not-in']);
 const CHOICES_OPERATORS = new Set(['contain-values', 'not-contain-values']);
 const RANGE_OPERATORS = new Set(['between', 'not-between']);
-const ORDER_OPERATORS = new Set(['gt', 'ge', 'lt', 'le']);
 const PERIOD_AND_YEAR_OPERATORS = new Set([
   'in-fiscal-period-and-year',
   'in-or-before-fiscal-period-and-year',
@@ -186,6 +185,37 @@ export function assertConditionValue({ value, definition, attribute, table }) {
   );
 }
 
+// The operators a multi-select choice column takes, beside the null tests (live open49 operator.*, open50 bare.*, valued.*).
+const CHOICES_COLUMN_OPERATORS = new Set(
+  'eq ne neq in not-in like not-like null not-null contain-values not-contain-values'.split(' '),
+);
+/** Refuse an operand that is no option: one Int32, spaces and a sign allowed (live open49 filter.*, fetch.*). */
+export function assertChoiceOption(value, { list = false } = {}) {
+  const text = String(value ?? '');
+  if (text === '')
+    refuse(
+      list ? 'Passed value should be of type System.String. Actual Type: System.DBNull' : 'Expected non-empty string.',
+      '0x80040203',
+    );
+  if (!INTEGER_TEXT.test(text.trim()) || !CLR_RANGES['System.Int32'][1](text.trim()))
+    refuse('Passed value should be a valid option value', '0x80040203');
+}
+export function assertChoicesOperator(operator) {
+  if (!CHOICES_COLUMN_OPERATORS.has(operator))
+    refuse(
+      `The condition operator ${platformOperatorName(operator)} is not valid for MultiSelectPicklistAttribute type`,
+      '0x80048415',
+    );
+}
+// The count of a date operator is read before the column is looked at (live open50 counted.*.x).
+function assertChoicesCondition(operator, name, values) {
+  if (DATE_OPERATORS.has(operator) && !PERIOD_AND_YEAR_OPERATORS.has(operator) && values.length)
+    assertInteger(name, values[0]);
+  assertChoicesOperator(operator);
+  const list = LIST_OPERATORS.has(operator) || CHOICES_OPERATORS.has(operator);
+  if (list || ['eq', 'ne', 'neq'].includes(operator)) for (const value of values) assertChoiceOption(value, { list });
+}
+
 const assertInteger = (name, value) => {
   if (!/^\s*[+-]?\d+\s*$/.test(String(value ?? '')) || Math.abs(Number(value)) > 2147483647)
     refuseOperand(`Attribute 'value' must be a valid integer for condition operator: ${name}`, '0x80041139');
@@ -300,6 +330,10 @@ export function assertPlatformCondition({
 }) {
   const name = platformOperatorName(operator),
     kind = fieldKind(definition);
+  if (kind === 'multichoice') {
+    assertOperandCount({ operator, name, kind, values, definition, attribute, attributeId });
+    return assertChoicesCondition(operator, name, values);
+  }
   if (HIERARCHY_OPERATORS.has(operator)) {
     if (values[0] != null) assertConditionValue({ value: values[0], definition, attribute, table });
     return assertHierarchyCondition(attribute, primaryKey);
@@ -327,6 +361,4 @@ function assertOperandCount({ operator, name, kind, values, definition, attribut
     );
   if (RANGE_OPERATORS.has(operator) && values.length !== 2)
     refuseOperand(`Wrong number of values specified for condition operator: ${name}`, '0x80041106');
-  if (ORDER_OPERATORS.has(operator) && kind === 'multichoice')
-    refuse(`The condition operator ${name} is not valid for MultiSelectPicklistAttribute type`, '0x80048415');
 }

@@ -427,7 +427,7 @@ test('an @odata.bind to another host answers the payload refusal on an OData wra
   assert.match(
     answer.json.error.innererror.message,
     new RegExp(
-      `AbsoluteUri - ${foreign.replace(/[.()/]/g, '\\$&')} should contain ServiceRouteUri - ${app.url.replace(/[.:/]/g, '\\$&')}/api/data/v9\\.1`,
+      `AbsoluteUri - ${RegExp.escape(foreign)} should contain ServiceRouteUri - ${RegExp.escape(app.url)}/api/data/v9\\.1`,
     ),
   );
 });

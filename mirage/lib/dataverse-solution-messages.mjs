@@ -405,7 +405,7 @@ async function linkedSolution(api, ctx, stored) {
     .filter(([name, value]) => value !== null && !name.includes('@') && name !== 'versionnumber')
     .map(([name, value]) => [/^_(\w+)_value$/.exec(name)?.[1] ?? name, value]);
   const rank = (name) => (PUBLISHER_LINK_ORDER.includes(name) ? PUBLISHER_LINK_ORDER.indexOf(name) : Infinity);
-  for (const [name, value] of columns.sort(([a], [b]) => rank(a) - rank(b))) out[`publisher_x002e_${name}`] = value;
+  for (const [name, value] of columns.toSorted(([a], [b]) => rank(a) - rank(b))) out[`publisher_x002e_${name}`] = value;
   return out;
 }
 

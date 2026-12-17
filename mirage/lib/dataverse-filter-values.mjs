@@ -134,8 +134,11 @@ function textItems(body, refuse) {
 function quotedEnd(body, at) {
   const character = body[at];
   let end = at + 1;
-  while (end < body.length && (body[end] !== character || (character === "'" && body[end + 1] === "'")))
-    end += body[end] === character ? 2 : 1;
+  while (end < body.length) {
+    if (body[end] !== character) end += 1;
+    else if (character === "'" && body[end + 1] === "'") end += 2;
+    else break;
+  }
   return end;
 }
 // The unquoted word at `at`, which only null may be.
@@ -212,7 +215,7 @@ const INTEGER_LIMITS = { 'Edm.Int32': 2147483647 };
 // The number an Int32 item names: its value, or its text when that is an integer, NaN otherwise.
 function int32Value(item, text) {
   if (text === undefined) return item.value;
-  return /^\s*-?\d+\s*$/.test(text) ? Number(text) : NaN;
+  return /^\s*-?\d+\s*$/.test(text) ? Number(text) : Number.NaN;
 }
 function itemFits(item, edm) {
   const text = item.text;

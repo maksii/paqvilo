@@ -6,6 +6,7 @@ import { DataError } from './data-error.mjs';
 import {
   DATE_OPERATORS,
   TIME_PRECISION_OPERATORS,
+  choiceOptions,
   compareForFilter,
   dateOperatorPredicate,
   dateTimeBehavior,
@@ -240,8 +241,7 @@ function compileListPredicate(op, values, equal, options) {
     case 'not-contain-values': {
       const wanted = new Set(values.map(Number));
       return (x) => {
-        const present = multiValues(x);
-        const hit = present.some((item) => wanted.has(item));
+        const hit = choiceOptions(x).some((item) => wanted.has(item));
         return op === 'contain-values' ? hit : !hit;
       };
     }
@@ -338,16 +338,32 @@ function compileOperatorPredicate(op, operator, context) {
   return compileRelativeDatePredicate(op, operator, context);
 }
 
-const multiValues = (value) => {
-  const raw = scalar(value);
-  if (raw == null || raw === '') return [];
-  if (Array.isArray(raw)) return raw.map((item) => Number(scalar(item)));
-  return String(raw)
-    .split(/[,;]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map(Number);
-};
+// The database keeps a multi-select choice as one text, which `like` reads (live open51 like.*).
+const choicesText = (numbers) => `[-1,${[...numbers, -1].join(',')}]`;
+const LIKE_OPERATORS = new Set(['like', 'not-like', 'begins-with', 'not-begin-with', 'ends-with', 'not-end-with']);
+
+/**
+ * The conditions that read a multi-select choice as a whole. eq, ne, in and not-in compare the set: the options of `in`
+ * are one set, in any order, and an option named twice is in none (live open51 in.*).
+ */
+function compileChoicesPredicate(op, values, collation) {
+  if (LIKE_OPERATORS.has(op)) {
+    const matches = compilePatternPredicate(op, values[0], collation);
+    return (x) => !isNullValue(x) && matches(choicesText(choiceOptions(x)));
+  }
+  if (!['eq', 'ne', 'in', 'not-in'].includes(op)) return null;
+  const wanted = values
+    .flatMap((value) => String(value ?? '').split(','))
+    .map((item) => (item.trim() === '' ? Number.NaN : Number(item)))
+    .sort((a, b) => a - b);
+  const text = choicesText(wanted);
+  const equal = (x) => choicesText(choiceOptions(x)) === text;
+  if (op === 'eq' || op === 'in') return (x) => !isNullValue(x) && equal(x);
+  return op === 'ne' ? (x) => !isNullValue(x) && !equal(x) : (x) => isNullValue(x) || !equal(x);
+}
+
+/** Whether a multi-select choice column holds exactly the options of a literal. */
+export const choicesEqual = (value, literal) => compileChoicesPredicate('eq', [literal])(value);
 
 /**
  * Compile one operator into a predicate over the stored column value.
@@ -373,6 +389,8 @@ export function compileOperator(
     values = values.map((value) => zonedLiteral(value, timeZoneOffsetMinutes));
   const first = values[0];
   validateOperatorOperands(op, operator, attribute, values, definition);
+  const choices = kind === 'multichoice' ? compileChoicesPredicate(op, values, collation) : null;
+  if (choices) return choices;
   const equal = (x, y) => valuesEqual(x, y, options);
   const compare = (x, y) => compareForFilter(x, y, options);
   return compileOperatorPredicate(op, operator, {
@@ -473,6 +491,8 @@ export function compileColumnComparison(operator, { attribute, definition, setti
     timeZoneOffsetMinutes: Number(settings.timeZoneOffsetMinutes ?? 0),
   };
   return (x, y) => {
+    // A multi-select choice is compared with itself, whatever column is named (live open51 valueof.*, filter.7, open52).
+    if (options.kind === 'multichoice') return op === 'eq' && !isNullValue(x);
     if (isNullValue(x) || isNullValue(y)) return false;
     if (op === 'eq') return valuesEqual(x, y, options);
     if (op === 'ne') return !valuesEqual(x, y, options);
@@ -580,6 +600,11 @@ export const CRM_FUNCTIONS = {
 
 /** Case-insensitive helper used by OData string functions (contains/startswith/endswith). */
 export function stringFunctionMatcher(name, pattern, collation = 'CI_AI') {
+  const matches = stringMatcher(name, pattern, collation);
+  return (value, definition) =>
+    matches(fieldKind(definition) === 'multichoice' ? choicesText(choiceOptions(value)) : value);
+}
+function stringMatcher(name, pattern, collation) {
   const text = String(pattern ?? '');
   let like = `%${text}`;
   if (name === 'contains') like = `%${text}%`;
