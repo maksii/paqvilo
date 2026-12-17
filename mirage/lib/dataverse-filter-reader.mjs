@@ -214,7 +214,7 @@ const COMPARISON = new Set(['eq', 'ne', 'gt', 'ge', 'lt', 'le']);
 const ADDITIVE = new Set(['add', 'sub']);
 const MULTIPLICATIVE = new Set(['mul', 'div', 'mod']);
 const STRING_FUNCTIONS = new Set(['contains', 'startswith', 'endswith']);
-const CRM_NAMESPACE = /^Microsoft\.Dynamics\.CRM\./;
+const CRM_NAMESPACE = 'Microsoft.Dynamics.CRM.';
 
 const numberInRange = (raw, edm) => {
   const digits = raw.replace(/[mdfl]$/i, '');
@@ -373,7 +373,7 @@ export function expressionReader(
     const list = params ? [] : callArguments();
     if (token.kind !== ')') refuse(`')' or ',' expected at position ${token.at} in '${text}'.`);
     advance();
-    if (params) return CRM_NAMESPACE.test(name) ? crmFunction(name, params) : { type: 'unknownFunction', name };
+    if (params) return name.startsWith(CRM_NAMESPACE) ? crmFunction(name, params) : { type: 'unknownFunction', name };
     if (STRING_FUNCTIONS.has(name)) return condition({ type: 'string', name, args: list });
     return { type: 'function', name, args: list };
   };
