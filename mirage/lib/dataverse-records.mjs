@@ -1345,13 +1345,34 @@ function heldValues(c, row) {
   return held;
 }
 
+// A cookie that names the last row's order columns resumes only the order it was written for (live cov-odata-query
+// paging.skiptoken.otherOrder).
+const orderColumnName = (path) => /^_(.+)_value$/i.exec(path)?.[1] ?? path;
+function assertCookieOrder(cookie, orderText) {
+  if (!cookie?.orderValues || !orderText?.trim()) return;
+  const order = parseOrderBy(orderText, { nativeSyntax: true });
+  if (order.some((item) => item.path.length !== 1)) return;
+  const named = Object.keys(cookie.orderValues).map((name) => name.toLowerCase());
+  const id = cookie.idColumn?.toLowerCase();
+  // A lookup, a choice and a yes/no column are named in the cookie by their name column (orderCookieColumn).
+  const ordered = order
+    .flatMap((item) => {
+      const name = orderColumnName(item.path[0]).toLowerCase();
+      return [name, name + 'name'];
+    })
+    .filter((name) => name !== id);
+  // A column the cookie may leave out (a secured one) is no mismatch; one it names that the order does not is.
+  if (named.some((name) => !ordered.includes(name)))
+    throw invalid('Order by columns do not match those in paging cookie.', '0x80041129');
+}
+
 // The row a page resumes after: a tracked mark's last version, or a cookie's last row in its order.
 function resumeAfter(mark, cookie, joined) {
   if (mark)
     return mark.last
       ? { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', values: { versionnumber: String(mark.last) } }
       : null;
-  return cookie && (cookie.countOfRecords === undefined || joined)
+  return cookie?.lastId && (cookie.countOfRecords === undefined || joined)
     ? { id: cookie.lastId, values: cookie.orderValues ?? {} }
     : null;
 }
@@ -4187,6 +4208,7 @@ export function createRecordHandlers({
     const joined = direct && joinsCollection(c, mapping, expand);
     if (joined && cookie?.countOfRecords !== undefined && url.searchParams.get('$orderby')?.trim())
       throw invalid('Paging Cookie And Query Do Not Match. The counts are not equal.', '0x80041129');
+    if (direct) assertCookieOrder(cookie, url.searchParams.get('$orderby'));
     // A tracked cookie resumes after the last row's version; rows without one (seeded rows, version 0) cannot be told
     // apart by it, so such a page keeps the offset.
     const after = resumeAfter(mark, cookie, joined);

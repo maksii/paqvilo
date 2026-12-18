@@ -811,6 +811,9 @@ export function decodeSkipToken(text) {
     raw = decoded;
   }
   const outer = /<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"/.exec(raw);
+  // A cookie that names only its page reads that page by its number (live cov-odata-query paging.skiptoken.pageNumberOnly).
+  const numberOnly = outer ? null : /^<cookie\s+pagenumber="(\d+)"(?:\s+istracking="(?:True|False)")?\s*\/>$/.exec(raw);
+  if (numberOnly) return { pageNumber: Number(numberOnly[1]) };
   if (!outer) return null;
   const inner = decode(decode(outer[2]) ?? '');
   const head = inner && /<cookie\s+page="\d+"([^>]*)>/.exec(inner);
