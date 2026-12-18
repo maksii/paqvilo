@@ -501,3 +501,20 @@ test('RetrieveMetadataChanges writes complete relationships, criteria properties
   );
   assert.ok(!('ExtensionData' in rank.DisplayName));
 });
+
+// Live cov2-operations custom-function-int-literal-for-string, custom-function-boolean-literal-for-string,
+// custom-function-int32-overflow, custom-function-decimal-for-int, custom-action-get-with-parameters.
+test('a custom function literal of another type and an action read with parameters are refused by the URI parser', async (t) => {
+  const { send } = await start(t);
+  const converts = (source, target) => `Expression of type '${source}' cannot be converted to type '${target}'.`;
+  refusal(await send('GET', 'x_Fn(Text=1,Count=1)'), 400, '0x80060888', converts('Edm.Int32', 'Edm.String'));
+  refusal(await send('GET', 'x_Fn(Text=true,Count=1)'), 400, '0x80060888', converts('Edm.Boolean', 'Edm.String'));
+  refusal(await send('GET', "x_Fn(Text='a',Count=2147483648)"), 400, '0x80060888', converts('Edm.Int64', 'Edm.Int32'));
+  refusal(await send('GET', "x_Fn(Text='a',Count=1.5)"), 400, '0x80060888', converts('Edm.Single', 'Edm.Int32'));
+  refusal(
+    await send('GET', "x_Act(Mode='a')"),
+    400,
+    '0x80060888',
+    "The request URI is not valid. The segment 'x_Act' cannot include key predicates, however it may end with empty parenthesis.",
+  );
+});

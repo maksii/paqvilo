@@ -31,6 +31,7 @@ import { isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { splitTopLevel } from './odata-query.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { pluginFailure } from './plugin-fault.mjs';
 import {
@@ -498,11 +499,51 @@ function actionInput(row, params, c, now) {
   return reader.parameters(c.payload, row.uniquename, specs);
 }
 
+// The type the URI parser gives an inline literal: a quoted string, a Boolean, the smallest integer type that holds the
+// number, or Single for a fraction Single holds exactly (Double otherwise); undefined for anything else.
+function inlineLiteralType(raw) {
+  if (/^'(?:[^']|'')*'$/.test(raw)) return 'Edm.String';
+  if (raw === 'true' || raw === 'false') return 'Edm.Boolean';
+  if (/^-?\d+$/.test(raw)) {
+    const value = BigInt(raw);
+    if (value >= -(2n ** 31n) && value < 2n ** 31n) return 'Edm.Int32';
+    return value >= -(2n ** 63n) && value < 2n ** 63n ? 'Edm.Int64' : 'Edm.Decimal';
+  }
+  if (/^-?\d+\.\d+$/.test(raw)) return Math.fround(Number(raw)) === Number(raw) ? 'Edm.Single' : 'Edm.Double';
+  return undefined;
+}
+// The literal types each parameter type takes; another one is refused (live cov2-operations custom-function-*).
+const LITERAL_TARGETS = {
+  'Edm.String': new Set(['Edm.String']),
+  'Edm.Boolean': new Set(['Edm.Boolean']),
+  'Edm.Int32': new Set(['Edm.Int32']),
+};
+// The inline literals of a function call, in the order the URL names them, refused when their type does not convert.
+function assertInlineLiterals(params, paramsText) {
+  for (const piece of splitTopLevel(String(paramsText ?? ''))) {
+    const eq = piece.indexOf('=');
+    const parameter = eq < 0 ? undefined : params.find((p) => p.uniquename === piece.slice(0, eq).trim());
+    const target = parameter && EDM[typeOf(parameter.type)];
+    const source = target && inlineLiteralType(piece.slice(eq + 1).trim());
+    if (source && LITERAL_TARGETS[target] && !LITERAL_TARGETS[target].has(source))
+      throw new DataError(
+        `Expression of type '${source}' cannot be converted to type '${target}'.`,
+        400,
+        'InvalidRequest',
+        {
+          innerCode: '0x80060888',
+          route: true,
+        },
+      );
+  }
+}
+
 // Parameter values come from the URL for functions and the JSON body for actions. Returns the typed values by name.
 function checkParameters(store, row, c) {
   const params = parametersOf(store, row);
   if (row.isfunction && !row.bindingtype)
     assertAliasesGiven(row.uniquename, c.route?.candidate?.params ?? c.route?.params, c.url?.searchParams);
+  if (row.isfunction) assertInlineLiterals(params, c.route?.candidate?.params ?? c.route?.params);
   const input = c.method === 'POST' ? actionInput(row, params, c, stampMs(store, store.clock)) : (c.params ?? {});
   checkParameterNames(input, params, row, c);
   const typed = {};

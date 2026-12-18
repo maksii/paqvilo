@@ -2571,19 +2571,23 @@ function boundNameUnknown(d, route, method) {
 }
 // An action takes its parameters in its body: a read that names one with parameters has a key no action takes (live open30
 // call.001).
+// A publisher-prefixed name parses as a set with a key, which names the operation as its candidate (live cov2-operations
+// custom-action-get-with-parameters).
 function assertActionCall(d, route, method) {
-  if (method !== 'GET' || route.kind !== 'function' || !route.params?.trim()) return;
+  const call = route.kind === 'function' ? route : route.candidate;
+  if (method !== 'GET' || !call?.name || !call.params?.trim()) return;
+  if (route.kind !== 'function' && route.kind === 'invalid') return;
   const find = (kind) =>
-    d.operations?.find({ name: route.name, kind, binding: 'unbound' }) ??
-    platformSignature({ name: route.name, kind, binding: 'unbound' });
+    d.operations?.find({ name: call.name, kind, binding: 'unbound' }) ??
+    platformSignature({ name: call.name, kind, binding: 'unbound' });
   if (
-    BUILT_IN_FUNCTIONS.has(route.name) ||
+    BUILT_IN_FUNCTIONS.has(call.name) ||
     find('function') ||
-    !(Object.hasOwn(SHARE_ACTIONS, route.name) || find('action'))
+    !(Object.hasOwn(SHARE_ACTIONS, call.name) || find('action'))
   )
     return;
   throw new DataError(
-    `The request URI is not valid. The segment '${route.name}' cannot include key predicates, however it may end with empty parenthesis.`,
+    `The request URI is not valid. The segment '${call.name}' cannot include key predicates, however it may end with empty parenthesis.`,
     400,
     'InvalidRequest',
     { innerCode: '0x80060888', route: true },
@@ -2627,7 +2631,12 @@ export async function operationCall(d, route, common) {
   assertPlatformCall(d, route, common);
   // A bound operation written without the Microsoft.Dynamics.CRM. prefix parses as a property of the entity row.
   if ((route.kind === 'property' || route.kind === 'member') && ops.has(route.segment)) {
-    if (common.method === 'POST')
+    // A read of an action's name finds no resource either (live cov2-operations bound-custom-action-unqualified-get).
+    const entity = Object.values(d.store.state.mappings ?? {}).find(
+      (item) => item?.entitySet === route.set,
+    )?.logicalName;
+    const readsFunction = ops.find({ name: route.segment, kind: 'function', binding: 'entity', entity });
+    if (common.method === 'POST' || !readsFunction)
       return envelope(404, '0x80060888', `Resource not found for the segment '${route.segment}'`, common.requestId);
     return envelope(400, '', 'Request message has unresolved parameters', common.requestId);
   }
