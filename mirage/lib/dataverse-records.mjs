@@ -6609,7 +6609,13 @@ export function createRecordHandlers({
         ),
       ),
     );
-    return { status: 204 };
+    // A link asked for with its representation answers the linked row as an update does (live cov-writes/1797629102654
+    // writes.prefer-representation-ref); without the preference it answers 204 (recorder relationsReads).
+    if (!c.prefer?.representation || !readsNatively(c)) return { status: 204 };
+    const linked = { ...c, mapping: target };
+    const params = entityParams(linked, target);
+    const body = withoutNullColumns(entityBody(linked, target, child[target.idColumn], params, { allColumns: true }));
+    return { status: 200, headers: writtenHeader(c.prefer), body };
   }
 
   async function setLookupRef(c, ref) {

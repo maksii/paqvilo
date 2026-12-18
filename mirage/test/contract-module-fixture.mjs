@@ -87,12 +87,15 @@ export async function contractModuleFixture(
       }),
     })
   ).json();
+  // A link is sent as the recorder corpus sends it, without Prefer (dataverse-recorder relationsReads $ref answered 204); a
+  // representation of a link is its own case (live cov-writes/1797629102654 writes.prefer-representation-ref).
+  const preferOf = (path) => (path.split('?')[0].endsWith('/$ref') ? {} : { prefer: 'return=representation' });
   const request = (method, path, body, headers = {}) =>
     loopbackFetch(`${server.origin}/api/data/v9.2${path}`, {
       method,
       headers: {
         authorization: `Bearer ${token.access_token}`,
-        ...(body ? { 'content-type': 'application/json', prefer: 'return=representation' } : {}),
+        ...(body ? { 'content-type': 'application/json', ...preferOf(path) } : {}),
         ...headers,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),

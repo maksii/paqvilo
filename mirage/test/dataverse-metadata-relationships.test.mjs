@@ -543,6 +543,29 @@ test('a custom 1:N to a solution table (account) can be updated and deleted: the
   assert.equal(mappings.sample_bank.fields.sample_accountid, undefined);
 });
 
+// @test-kind observation: live cov-writes-defs/1797629863271 cleanup.relationship: a rollup column over the relationship kept it, 400 0x8004f01f naming one component
+test('a relationship that a rollup formula names cannot be deleted', async () => {
+  const t = await setup();
+  await metadata(t, 'POST', relationshipPath(), oneToMany());
+  const { mappings } = t.store.state;
+  mappings.account.fields.sample_total = {
+    dataverseType: 'decimal',
+    sourceType: 2,
+    formulaDefinition:
+      '<Activity><mxswa:GetEntityProperty Entity="sample_bank" Relationship="sample_bank_account" /></Activity>',
+  };
+  const path = `${relationshipPath()}(${relationshipId('sample_bank_account')})`;
+  await assert.rejects(metadata(t, 'DELETE', path), {
+    status: 400,
+    details: { innerCode: '0x8004f01f' },
+    message:
+      /^The EntityRelationship\([0-9a-f-]{36}\) component cannot be deleted because it is referenced by 1 other components\. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest\.$/,
+  });
+  assert.ok(t.store.state.mappings.account.relationships.sample_bank_account);
+  delete t.store.state.mappings.account.fields.sample_total;
+  assert.equal((await metadata(t, 'DELETE', path)).status, 204);
+});
+
 test('a solution relationship (seeded, no metadata-API origin) cannot be changed or deleted, and keeps its lookup', async () => {
   const t = await setup();
   const { mappings } = t.store.state;

@@ -787,10 +787,29 @@ export function dropRelationship(api, schema) {
   }
 }
 
+// The calculated and rollup columns whose formula names a component (live cov-writes-defs cleanup.relationship: one rollup
+// column over the relationship kept it, 0x8004f01f).
+function formulaUsers(api, name) {
+  const named = new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/[^A-Za-z0-9_]/g, '')}($|[^A-Za-z0-9_])`, 'i');
+  return Object.values(mappings(api)).flatMap((table) =>
+    Object.values(table.fields ?? {}).filter((field) =>
+      named.test(String(field?.formulaDefinition ?? field?.columnMetadata?.formulaDefinition ?? '')),
+    ),
+  );
+}
+
 function deleteRelationship(api, key) {
   const schema = schemaByKey(api, key);
   assertNotManaged(api, 'relationship', null, schema, schema);
   guardHits(api, schema, entriesOf(api, schema));
+  const users = formulaUsers(api, schema);
+  if (users.length)
+    throw new DataError(
+      `The EntityRelationship(${relationshipId(api, schema)}) component cannot be deleted because it is referenced by ${users.length} other components. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x8004f01f' },
+    );
   dropRelationship(api, schema);
   return { status: 204 };
 }

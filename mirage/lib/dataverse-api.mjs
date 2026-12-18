@@ -2059,7 +2059,8 @@ function dataRequest(c, route, { user, caller, identity, bodyBuffer }) {
 // headers control it) resolve it here.
 function impersonatedUser(d, caller, headers, requestId) {
   const callerObjectId = headers.callerobjectid;
-  const callerId = headers.mscrmcallerid;
+  // An empty MSCRMCallerID names nobody: the caller acts as itself (live cov-writes writes.impersonate-empty-header).
+  const callerId = String(headers.mscrmcallerid ?? '').trim() ? headers.mscrmcallerid : undefined;
   if (callerObjectId === undefined && callerId === undefined) return { user: null };
   if (!d.principals.canImpersonate(caller)) throw privilegeDenied(d, caller, 'prvActOnBehalfOfAnotherUser');
   const byObjectId = callerObjectId !== undefined;

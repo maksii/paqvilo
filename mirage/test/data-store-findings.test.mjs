@@ -131,8 +131,10 @@ test('a $ref over the Dataverse Web API links and unlinks the elastic row of the
   });
   const linked = () => f.store.state.tables.event.filter((row) => row.parent).map((row) => row.partitionid ?? 'none');
   const reference = `/api/data/v9.2/events(eventid=${id(9)},partitionid='B')`;
+  // The fixture asks for return=representation: the link answers the linked row (live cov-writes/1797629102654
+  // writes.prefer-representation-ref).
   const added = await f.request('POST', `/parents(${id(1)})/events/$ref`, { '@odata.id': reference });
-  assert.equal(added.status, 204, await added.text());
+  assert.equal(added.status, 200, await added.text());
   assert.deepEqual(linked(), ['B']);
   const removed = await f.request('DELETE', `/parents(${id(1)})/events/$ref?$id=${encodeURIComponent(reference)}`);
   assert.equal(removed.status, 204, await removed.text());

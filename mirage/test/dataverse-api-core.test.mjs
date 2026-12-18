@@ -240,16 +240,18 @@ describe('identity and impersonation', () => {
     assert.equal(identity.dataverse.callerId, s.appUserId);
   });
 
-  // @test-kind observation: recorded native WhoAmI with an MSCRMCallerID that is not a GUID answers 403 with an empty text/html body; the empty-value 400 is Paqvilo's kept model
-  it('answers an empty CallerId, by either header, with 400 0x80048d1A, and a malformed one with an empty 403', async () => {
+  // @test-kind observation: recorded native WhoAmI with an MSCRMCallerID that is not a GUID answers 403 with an empty text/html body; an empty MSCRMCallerID is ignored (live cov-writes/1797629102654 writes.impersonate-empty-header answered 204 as the caller); the empty CallerObjectId 400 is Paqvilo's kept model
+  it('ignores an empty MSCRMCallerID, answers an empty CallerObjectId with 400 0x80048d1A and a malformed one with an empty 403', async () => {
     const s = await start();
-    for (const headers of [{ MSCRMCallerID: '' }, { CallerObjectId: '' }]) {
-      const res = await s.get('widgets', headers);
-      assert.equal(res.status, 400, JSON.stringify(headers));
-      const { error } = await res.json();
-      assert.equal(error.code, '0x80048d1A');
-      assert.equal(error.message, CALLER_MESSAGE);
-    }
+    const empty = await s.get('widgets', { MSCRMCallerID: '' });
+    assert.equal(empty.status, 200);
+    assert.equal(s.calls.at(-1).user.systemuserid, s.appUserId);
+    assert.equal(s.calls.at(-1).user.impersonator, undefined);
+    const res = await s.get('widgets', { CallerObjectId: '' });
+    assert.equal(res.status, 400);
+    const { error } = await res.json();
+    assert.equal(error.code, '0x80048d1A');
+    assert.equal(error.message, CALLER_MESSAGE);
     const malformed = await s.get('widgets', { MSCRMCallerID: 'not-a-guid' });
     assert.equal(malformed.status, 403);
     assert.equal(await malformed.text(), '');

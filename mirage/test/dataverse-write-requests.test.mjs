@@ -430,3 +430,27 @@ test('an update drops the date and state of a rollup column', async (t) => {
   assert.equal(response.status, 204);
   assert.equal((await call(`widgets(${row})?$select=note`)).body.note, 'written');
 });
+
+// @test-kind observation: live cov-writes/1797629102654 writes.prefer-representation-ref answered 200 with the linked row; without Prefer a link answers 204 (recorder relationsReads)
+test('a collection link answers the linked row when its representation is asked for', async (t) => {
+  const { request, call, widget } = await fixture(t);
+  const row = await widget();
+  const part = randomUUID();
+  assert.equal((await call('parts', { method: 'POST', body: { partid: part, name: 'P' } })).status, 204);
+  const { origin } = new URL((await request('WhoAmI')).url);
+  const link = (prefer) =>
+    request(`widgets(${row})/widget_parts/$ref`, {
+      method: 'POST',
+      headers: { ...json, ...prefer },
+      body: JSON.stringify({ '@odata.id': `${origin}/api/data/v9.2/parts(${part})` }),
+    });
+  const linked = await link({ Prefer: 'return=representation' });
+  assert.equal(linked.status, 200);
+  assert.equal(linked.headers.get('preference-applied'), 'return=representation');
+  const body = await linked.json();
+  assert.match(body['@odata.context'], /\$metadata#parts\/\$entity$/);
+  assert.equal(body.partid, part);
+  assert.equal(body._widgetref_value, row);
+  assert.ok(!Object.values(body).includes(null), 'null columns are left out');
+  assert.equal((await link({})).status, 204);
+});
