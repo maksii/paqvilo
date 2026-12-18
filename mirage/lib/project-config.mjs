@@ -188,6 +188,9 @@ const OBSERVED_CHOICES = {
   // the grant needs a readable parent) or "global-chain" (the grant admits it when its active chain ends in a Global
   // root; lib/data.mjs permissionParentChainActive).
   parentScopeUnboundCreate: ['parent-required', 'global-chain'],
+  // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: "contact-required" (default: the row
+  // must name the visitor's contact) or "admit" (the grant admits it; lib/data.mjs contactlessCreate).
+  contactScopeUnboundCreate: ['contact-required', 'admit'],
   // An empty rich text column's hidden value input: "absent" (default: no value attribute, kept empty after load, as
   // hosted RichTextEditorControls rendered it; lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs) or
   // "json-string" (value="&quot;&quot;", the editor's HTML as a JSON string).

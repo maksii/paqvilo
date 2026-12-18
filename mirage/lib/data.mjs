@@ -246,13 +246,15 @@ const portalZones = new Map();
 // The comparable key of a provider row id (data.mjs providerOrder).
 const providerRowKey = (value) => guidKey(scalar(value)) ?? String(scalar(value) ?? '').toLowerCase();
 const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
-/** Whether $apply steps are filter(<a path through a navigation of `mapping`>)/aggregate($count as <alias>) only. */
-function navigationFilterCount(steps, mapping) {
-  if (steps.length !== 2 || steps[0].kind !== 'filter' || steps[1].kind !== 'aggregate') return false;
-  if (!steps[1].aggregates.length || steps[1].aggregates.some((aggregate) => aggregate.method !== '$count'))
-    return false;
-  return expressionPaths(steps[0].ast).some(
-    (segments) => segments.length > 1 && Object.hasOwn(mapping.relationships ?? {}, segments[0]),
+// A filter followed only by groupby or aggregate steps that aggregate (dec17-portal spare-more apply-groupby-aggregate
+// and apply-aggregate-sum, runs a and b); a filter before a plain groupby is not recorded.
+function filteredAggregate(steps) {
+  const rest = steps.slice(1);
+  return (
+    steps.length > 1 &&
+    steps[0].kind === 'filter' &&
+    rest.every((step) => ['groupby', 'aggregate'].includes(step.kind)) &&
+    rest.some((step) => step.kind === 'aggregate' || step.aggregates?.length)
   );
 }
 /**
@@ -1584,19 +1586,40 @@ function concurrencyBehaviorOption(options) {
   if (rule.observedOrphanParent?.field) return field(row, rule.observedOrphanParent.field) != null;
   if (rule.identityRelationship) return permissionIdentityRelationshipAllows(store, rule, row, identity, memo);
   const column = permissionGrantColumn(rule, mapping.idColumn);
+  if (scope === 'contact' && contactlessCreate(store, operation, row, column)) return true;
   if ((scope === 'contact' || scope === 'account') && !lookupMatchesTable(row, column, scope)) return false;
   const value = scalar(field(row, column));
   if (scope === 'self' || scope === 'contact')
     return Boolean(identity.contactId || identity.id) && equal(value, identity.contactId ?? identity.id);
   if (scope === 'account') return Boolean(identity.accountId) && equal(value, identity.accountId);
   if (scope === 'parent')
-    return operation === 'create' &&
+    return creatingRow(store, operation, row) &&
       store.observed?.parentScopeUnboundCreate === 'global-chain' &&
       rule.relationship?.from &&
       field(row, rule.relationship.from) == null
       ? permissionParentChainActive(store, rule)
       : permissionParentAllows(store, rule, row, identity, memo, nextChain);
   throw new DataError(`Unsupported permission scope ${scope}`);
+}
+
+// observed.contactScopeUnboundCreate: admit — a Create whose row leaves a Contact-scope grant's contact lookup empty is
+// admitted by that grant; the scope then limits later reads and writes of the row (dec17-portal scope-item-contact-parent
+// contact.a and contact.b: a Web API POST without the contact bind answered 204, its DELETE 403). By default the new row
+// must name the visitor's contact.
+function contactlessCreate(store, operation, row, column) {
+  return (
+    creatingRow(store, operation, row) &&
+    store.observed?.contactScopeUnboundCreate === 'admit' &&
+    field(row, column) == null
+  );
+}
+
+// The Create of a row, and the Append To its own lookup binds need while that Create validates them: an unbound create
+// admitted by observed.contactScopeUnboundCreate or parentScopeUnboundCreate binds its other lookups too (dec17-portal
+// scope-item-contact-parent, runs a and b: contact.a/b create-parent bound the probe without a contact, contactread.a/b
+// create-contact bound the contact without a probe; both 204).
+function creatingRow(store, operation, row) {
+  return operation === 'create' || (operation === 'appendTo' && row != null && row === store.bindingCreatedRow);
 }
 
 function permissionIdentityRelationshipAllows(store, rule, row, identity, memo) {
@@ -6111,12 +6134,13 @@ export class DataStore {
       },
       targetLogicalName: (segments) => this.pathMapping(ctx, m, segments).logicalName,
     };
-    // The portal answers filter(<navigation path>)/aggregate($count as <alias>) with one empty object per matching row
-    // and no count (hosted session F1 follow-up (2) 2026-11-27, runs a and b, nav-followup-nested
+    // The portal answers filter(...) followed by groupby or aggregate steps with one empty object per matching row and no
+    // aggregate (hosted session F1 follow-up (2) 2026-11-27, runs a and b, nav-followup-nested
     // control:apply-lookup-filter-count and control:apply-collection-any-count: value [{}, {}]; its FetchXML asks for
-    // aggregate="true" with no aggregate attribute). Other aggregates after such a filter were not captured.
-    if (options.portalRequest === true && navigationFilterCount(steps, m))
-      return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})) };
+    // aggregate="true" with no aggregate attribute; dec17-portal spare-more apply-groupby-aggregate and
+    // apply-aggregate-sum, runs a and b: a column filter then groupby/$count or sum and max answered the same).
+    if (options.portalRequest === true && filteredAggregate(steps))
+      return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
     const applied = evaluateApply(steps, rows, applyContext);
     let values = applied.rows;
     if (order.length) values = this.sortAppliedQuery(values, order, steps, sortOptions, ctx, m);
@@ -7463,10 +7487,13 @@ export class DataStore {
     const outerRowBindingChecks = this.deferredRowBindingChecks;
     const rowBindingChecks = scopeAfterPostOperation ? { row, checks: [] } : null;
     this.deferredRowBindingChecks = rowBindingChecks;
+    const outerCreatedRow = this.bindingCreatedRow;
+    this.bindingCreatedRow = row;
     try {
       this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation, options.pendingParent);
     } finally {
       this.deferredRowBindingChecks = outerRowBindingChecks;
+      this.bindingCreatedRow = outerCreatedRow;
     }
     // Deep insert/bind into collection-valued navigation properties.
     for (const item of nested.filter((entry) => entry.rel.many !== false)) {

@@ -2323,7 +2323,9 @@ function clusteredSumOrAverage(column, values) {
   }
 
   function implicitAggregateOrder(groups) {
-    if (!plan.dataverseWebApi || !groups.length) return;
+    // The portal Web API hands the query to Dataverse, whose grouped order it keeps (dec17-portal spare-more
+    // fetchxml-aggregate, runs a and b: the null group first, then 1, 2, 3).
+    if (!(plan.dataverseWebApi || plan.profile === 'webapi') || !groups.length) return;
     // A direct query limited to the root key and primary name follows the
     // primary name when grouped by it. Never read an unprojected name here.
     const name = primaryNameColumn(rootMapping);
