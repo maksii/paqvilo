@@ -440,8 +440,9 @@ test('RetrieveLocLabels writes the label members and refuses a column without tr
   );
 });
 
-// Live metadata-changes-deleted-filters, metadata-changes-relationship-key-query, metadata-changes-attribute-and-label-query.
-test('RetrieveMetadataChanges writes complete relationships, criteria properties and no empty deletions', async (t) => {
+// Live metadata-changes-deleted-filters, metadata-changes-relationship-key-query, metadata-changes-attribute-and-label-query;
+// cov2-operations metadata-changes-not-equals-and-greater-than.
+test('RetrieveMetadataChanges writes complete relationships, attribute types and no empty deletions', async (t) => {
   const { send } = await start(t);
   const changes = async (query, extra = '') =>
     (
@@ -497,7 +498,7 @@ test('RetrieveMetadataChanges writes complete relationships, criteria properties
   assert.deepEqual(
     [rank.LogicalName, rank.AttributeType],
     ['x_rank', 'Integer'],
-    'the property the criteria test is written',
+    'a typed column writes the attribute type of its type unasked',
   );
   assert.ok(!('ExtensionData' in rank.DisplayName));
 });
@@ -517,4 +518,63 @@ test('a custom function literal of another type and an action read with paramete
     '0x80060888',
     "The request URI is not valid. The segment 'x_Act' cannot include key predicates, however it may end with empty parenthesis.",
   );
+});
+
+// Live cov2-operations metadata-changes-untyped-value, metadata-changes-unknown-operator, metadata-changes-query-not-object.
+test('RetrieveMetadataChanges refuses an untyped condition value, an unknown operator and a Query that is no object', async (t) => {
+  const { send } = await start(t);
+  const changes = (query) => send('GET', `RetrieveMetadataChanges(Query=@q)?@q=${encodeURIComponent(query)}`);
+  const condition = (ConditionOperator, Value) =>
+    JSON.stringify({
+      Criteria: { FilterOperator: 'And', Conditions: [{ PropertyName: 'LogicalName', ConditionOperator, Value }] },
+    });
+  refusal(
+    await changes(condition('Equals', 'x_item')),
+    400,
+    '0x80060888',
+    "A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property 'Value'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.",
+  );
+  refusal(
+    await changes(condition('Contains', { Value: 'x', Type: 'System.String' })),
+    500,
+    '0x0',
+    "Requested value 'Contains' was not found.",
+  );
+  refusal(
+    await changes("'x_item'"),
+    400,
+    '0x80060888',
+    "Type verification failed. Expected type 'Microsoft.Dynamics.CRM.EntityQueryExpression' but received the value ''x_item''.",
+  );
+});
+
+// Live cov2-operations metadata-changes-all-properties, metadata-changes-not-equals-and-greater-than.
+test('RetrieveMetadataChanges writes the Web API definitions of a table, its columns and privileges', async (t) => {
+  const { send } = await start(t);
+  const query = {
+    Criteria: {
+      FilterOperator: 'And',
+      Conditions: [
+        { PropertyName: 'LogicalName', ConditionOperator: 'Equals', Value: { Value: 'x_item', Type: 'System.String' } },
+      ],
+    },
+    Properties: { AllProperties: true },
+  };
+  const [changed] = (
+    await send('GET', `RetrieveMetadataChanges(Query=@q)?@q=${encodeURIComponent(JSON.stringify(query))}`)
+  ).json.EntityMetadata;
+  const definition = (
+    await send('GET', "EntityDefinitions(LogicalName='x_item')?$expand=Attributes($select=LogicalName,ColumnNumber)")
+  ).json;
+  for (const name of ['ReportViewName', 'OwnershipType', 'IsAuditEnabled'])
+    assert.deepEqual(changed[name], definition[name], name);
+  const numbers = (attributes) => Object.fromEntries(attributes.map((a) => [a.LogicalName, a.ColumnNumber]));
+  assert.deepEqual(
+    numbers(changed.Attributes),
+    numbers(definition.Attributes),
+    'column numbers as the definitions read them',
+  );
+  assert.equal(typeof changed.Privileges[0].PrivilegeType, 'string', 'privileges are named');
+  const managed = changed.Attributes.find((a) => a.IsAuditEnabled)?.IsAuditEnabled;
+  assert.deepEqual(Object.keys(managed), ['Value', 'CanBeChanged', 'ManagedPropertyLogicalName']);
 });

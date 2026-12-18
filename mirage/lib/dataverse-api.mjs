@@ -858,12 +858,45 @@ function builtInFunction(d, c, route, common) {
   }
 }
 
+// The conditions of a query and of its nested filters, at every level.
+function* queryConditions(filter) {
+  if (!filter || typeof filter !== 'object') return;
+  for (const condition of Array.isArray(filter.Conditions) ? filter.Conditions : []) yield condition;
+  for (const nested of Array.isArray(filter.Filters) ? filter.Filters : []) yield* queryConditions(nested);
+}
+// The Web API reads a condition's Value as a typed object, so a bare primitive is refused (live cov2-operations
+// metadata-changes-untyped-value).
+function assertTypedConditionValues(query) {
+  for (const part of [query, query?.AttributeQuery, query?.RelationshipQuery, query?.KeyQuery])
+    for (const condition of queryConditions(part?.Criteria))
+      if (condition?.Value != null && typeof condition.Value !== 'object')
+        throw new DataError(
+          "A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property 'Value'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.",
+          400,
+          'InvalidRequest',
+          { innerCode: '0x80060888' },
+        );
+}
+
+// The Query argument as the URL writes it: inline, or the value of its alias.
+function queryText(paramsText, searchParams) {
+  const raw = /(?:^|,)\s*Query\s*=\s*([^,]*)/.exec(String(paramsText ?? ''))?.[1]?.trim() ?? '';
+  return raw.startsWith('@') ? (searchParams.get(raw)?.trim() ?? '') : raw;
+}
+
 // RetrieveMetadataChanges(Query=@p1, ClientVersionStamp=@p2, DeletedMetadataFilters=@p3).
 function metadataChanges(d, c, route) {
   const params = parseFunctionParameters(route.params, c.url.searchParams);
   // A value that is not a JSON object is no EntityQueryExpression; reading it as an absent query would answer every table.
+  // The parser names the value as written (live cov2-operations metadata-changes-query-not-object).
   if (params.Query != null && (typeof params.Query !== 'object' || Array.isArray(params.Query)))
-    throw new DataError('The Query parameter must be an EntityQueryExpression.', 400, 'InvalidRequest');
+    throw new DataError(
+      `Type verification failed. Expected type 'Microsoft.Dynamics.CRM.EntityQueryExpression' but received the value '${queryText(route.params, c.url.searchParams)}'.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060888' },
+    );
+  assertTypedConditionValues(params.Query);
   const changes = d.metadata.retrieveMetadataChanges(params.Query ?? null, {
     clientVersionStamp: params.ClientVersionStamp ?? null,
     deletedMetadataFilters: params.DeletedMetadataFilters ?? null,

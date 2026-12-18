@@ -141,20 +141,32 @@ function* conditionsOf(filter) {
 function assertEntityQuery(query) {
   const queries = [query, query?.AttributeQuery, query?.RelationshipQuery, query?.KeyQuery];
   for (const conditions of queries.map((part) => conditionsOf(part?.Criteria)))
-    for (const condition of conditions)
-      if (Array.isArray(condition?.Value?.Value))
-        throw new DataError(
-          "An unexpected 'StartArray' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.",
-          400,
-          'InvalidRequest',
-          { innerCode: '0x80060888' },
-        );
+    for (const condition of conditions) assertCondition(condition);
   const layout = metadataLayout('EntityMetadata');
   for (const { PropertyName: name } of conditionsOf(query?.Criteria))
     if (typeof name === 'string' && layout && !layout.has(name))
       throw new DataError(`The type EntityMetadata does not have a property named ${name}`, 400, 'InvalidRequest', {
         innerCode: '0x80044183',
       });
+}
+
+const CONDITION_OPERATORS = new Set(['Equals', 'NotEquals', 'In', 'NotIn', 'GreaterThan', 'LessThan']);
+// One metadata condition as the service reads it: its Value holds one primitive, and its operator is a
+// MetadataConditionOperator member, else the enumeration parse fails (live cov2-operations metadata-changes-unknown-operator).
+function assertCondition(condition) {
+  const value = condition?.Value;
+  if (typeof condition?.ConditionOperator === 'string' && !CONDITION_OPERATORS.has(condition.ConditionOperator))
+    throw new DataError(`Requested value '${condition.ConditionOperator}' was not found.`, 500, 'InvalidRequest', {
+      innerCode: '0x0',
+      httpStatus: 500,
+    });
+  if (Array.isArray(value?.Value))
+    throw new DataError(
+      "An unexpected 'StartArray' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.",
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060888' },
+    );
 }
 
 /**
@@ -895,38 +907,35 @@ function enumMembers(meta, contracts) {
 }
 
 // One requested item: null when its Criteria fails; else the base keys plus the requested properties (all when none are named).
-const listsProperties = (props) => props != null && props.AllProperties !== true;
-// With a property list the platform writes every property of the complex type, the entity without its type, and the
+// With a property list, or all properties (live cov2-operations metadata-changes-all-properties), the platform writes every property of the complex type, the entity without its type, and the
 // attributes by logical name; HasChanged is null in a full read (live gaps ops.retrieve-metadata-changes).
 function completeChange(entity, query, full, source, rank = () => 0) {
-  const askedIn = (props, criteria) => {
-    const names = [...listOf(props?.PropertyNames), ...criteriaNames(criteria)];
+  const askedIn = (props) => {
+    const names = listOf(props?.PropertyNames);
     return (name) =>
       props?.AllProperties === true ||
       names.includes(name) ||
       (CHANGE_KEYS.has(name) && !(full && name === 'HasChanged'));
   };
   const changed = (item) => (full ? { ...item, HasChanged: null } : item);
-  const out = completeMetadataItem(
-    changed(entity),
-    'ComplexEntityMetadata',
-    askedIn(query.Properties, query.Criteria),
-    {
-      typed: false,
-      source,
-    },
-  );
+  const out = completeMetadataItem(changed(entity), 'ComplexEntityMetadata', askedIn(query.Properties), {
+    typed: false,
+    source,
+  });
   const sources = new Map((source.Attributes ?? []).map((attribute) => [attribute.LogicalName, attribute]));
   if (Array.isArray(entity.Attributes)) {
-    const asked = askedIn(query.AttributeQuery?.Properties ?? { AllProperties: true }, query.AttributeQuery?.Criteria);
+    const asked = askedIn(query.AttributeQuery?.Properties ?? { AllProperties: true });
     out.Attributes = [...entity.Attributes]
       .sort((a, b) => (a.LogicalName < b.LogicalName ? -1 : Number(a.LogicalName > b.LogicalName)))
       .map((attribute) =>
-        completeMetadataItem(
-          changed(attribute),
-          String(attribute['@odata.type'] ?? '').replace('#Microsoft.Dynamics.CRM.', ''),
-          asked,
-          { source: sources.get(attribute.LogicalName) ?? attribute },
+        // Nested values keep the member order of RetrieveEntity (live cov2-operations metadata-changes-all-properties).
+        nestedInPlatformOrder(
+          completeMetadataItem(
+            changed(attribute),
+            String(attribute['@odata.type'] ?? '').replace('#Microsoft.Dynamics.CRM.', ''),
+            asked,
+            { source: sources.get(attribute.LogicalName) ?? attribute },
+          ),
         ),
       );
   }
@@ -934,10 +943,11 @@ function completeChange(entity, query, full, source, rank = () => 0) {
   // duplicate detection relationships come first (live cov-operations metadata-changes-relationship-key-query).
   for (const [name, type, section, id] of CHANGE_CHILDREN) {
     if (!Array.isArray(entity[name])) continue;
-    const asked = askedIn(query[section]?.Properties ?? { AllProperties: true }, query[section]?.Criteria);
+    const asked = askedIn(query[section]?.Properties ?? { AllProperties: true });
     const own = new Map((source[name] ?? []).map((child) => [child[id], child]));
+    // Many-to-one relationships keep the Web API's order of them (live cov2-operations metadata-changes-all-properties).
     const ordered =
-      type === 'ComplexEntityKeyMetadata'
+      name !== 'OneToManyRelationships'
         ? entity[name]
         : leadingFirst(
             [...entity[name]].sort((a, b) => rank(a[id]) - rank(b[id])),
@@ -945,7 +955,10 @@ function completeChange(entity, query, full, source, rank = () => 0) {
             (child) => own.get(child[id]) ?? child,
           );
     out[name] = ordered.map((child) =>
-      completeMetadataItem(changed(child), type, asked, { typed: false, source: own.get(child[id]) ?? child }),
+      inPlatformOrder(
+        completeMetadataItem(changed(child), type, asked, { typed: false, source: own.get(child[id]) ?? child }),
+        type,
+      ),
     );
   }
   return withoutExtensionData(out);
@@ -1078,15 +1091,10 @@ const completeEntityAnswer = (entity) => {
   return out;
 };
 
-function criteriaNames(criteria) {
-  return [...conditionsOf(criteria)].map(({ PropertyName: name }) => ALIASES[name] ?? name).filter(Boolean);
-}
-
 function projectChange(item, section) {
   if (!matchesAll(item, section?.Criteria)) return null;
   const props = section?.Properties ?? { AllProperties: true };
-  // A property the criteria test is written too (live cov-operations metadata-changes-attribute-and-label-query).
-  const names = [...listOf(props.PropertyNames), ...criteriaNames(section?.Criteria)];
+  const names = listOf(props.PropertyNames);
   const out = {};
   for (const [key, value] of Object.entries(item)) {
     if (CHANGE_KEYS.has(key) || props.AllProperties === true || names.includes(key)) out[key] = value;
@@ -2445,9 +2453,10 @@ export function createMetadataService({
 
   // A table's many-to-one relationships over HTTP: the platform lookups of a custom table first, then the others by the
   // column number of their lookup column (unknown numbers last, in registration order).
-  function httpManyToOneRecords(logical) {
+  // all: the relationship records of the request, when it has read them already.
+  function httpManyToOneRecords(logical, all = relationshipRecords()) {
     const src = source(logical);
-    const records = relationshipRecords().filter((r) => r.type === '1:N' && r.referencingEntity === logical);
+    const records = all.filter((r) => r.type === '1:N' && r.referencingEntity === logical);
     if (!src || !customTable(src)) return records;
     const attributes = httpAttributesOf(src);
     const typed = (stem) =>
@@ -3049,9 +3058,23 @@ export function createMetadataService({
     const full = index.full;
     const own = full || index.entities.has(logical);
     const src = source(logical);
-    const entity = { '@odata.type': '#Microsoft.Dynamics.CRM.EntityMetadata', ...entityOf(src), HasChanged: own };
+    // The item is the Web API's definition of the table (live cov2-operations metadata-changes-all-properties): its facts,
+    // the platform's relationships and the named privileges.
+    const entity = {
+      '@odata.type': '#Microsoft.Dynamics.CRM.EntityMetadata',
+      ...httpEntity(src, entityOf(src)),
+      HasChanged: own,
+    };
     if (!criteriaNeedsChildren(query?.Criteria) && !matchesAll(entity, query?.Criteria)) return null;
-    const item = fullEntity(src, entity, getRelationships);
+    // Columns are the Web API's definitions of them (live cov2-operations metadata-changes-not-equals-and-greater-than:
+    // a custom table's column numbers are tested and written as the definitions read them).
+    const item = {
+      ...fullEntity(src, entity, getRelationships),
+      Attributes: httpAttributesOf(src),
+      Keys: httpKeysOf(src),
+      ManyToOneRelationships: manyToOneOf(src.logical, httpManyToOneRecords(src.logical, getRelationships())),
+      Privileges: httpPrivilegesOf(src),
+    };
     const attrChanged = (a) =>
       full ||
       index.attributes.has(`${logical}.${a.LogicalName}`) ||
@@ -3082,7 +3105,7 @@ export function createMetadataService({
       if (Array.isArray(shaped[key]))
         shaped[key] = shaped[key].map((child) => projectChange(child, query?.[section])).filter(Boolean);
     }
-    if (!listsProperties(query?.Properties)) return shaped;
+    if (query?.Properties == null) return shaped;
     // Relationships follow the Web API's order of them, the platform's own ones first.
     const order = new Map(httpRelationshipRecords().map((rel, index) => [rel.schemaName.toLowerCase(), index]));
     const rank = (schema) => order.get(String(schema).toLowerCase()) ?? order.size;

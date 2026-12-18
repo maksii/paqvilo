@@ -125,11 +125,42 @@ export function completeMetadataItem(item, typeName, asked, { typed = true, sour
   return out;
 }
 
+const ATTRIBUTE_TYPE_CODES = new Set([
+  'Boolean',
+  'Customer',
+  'DateTime',
+  'Decimal',
+  'Double',
+  'Integer',
+  'Lookup',
+  'Memo',
+  'Money',
+  'Owner',
+  'PartyList',
+  'Picklist',
+  'State',
+  'Status',
+  'String',
+  'Uniqueidentifier',
+  'CalendarRules',
+  'Virtual',
+  'BigInt',
+  'ManagedProperty',
+  'EntityName',
+]);
+// The AttributeTypeCode member a derived type stands for, else the item's own value.
+const writtenAttributeType = (derived, value) => (ATTRIBUTE_TYPE_CODES.has(derived) ? derived : (value ?? null));
+
 /** One property of a completed item: its asked value, the value its type always writes, or its unasked default. */
 function completedValue(property, item, asked, { source, type, own, derived }) {
   const name = property.Name;
   const value = item[name];
   if (name === 'AttributeTypeName' && !asked(name)) return own ? { Value: `${derived}Type` } : null;
+  // A derived type names the attribute type it is written as (live cov2-operations
+  // metadata-changes-not-equals-and-greater-than: ownerid, a LookupAttributeMetadata, writes Lookup unasked; the untyped
+  // uniqueidentifier image id writes null).
+  if (name === 'AttributeType' && !asked(name))
+    return own ? writtenAttributeType(derived, source[name] ?? value) : null;
   if (asked(name)) return value ?? null;
   if (name === 'MetadataId' || ALWAYS[type]?.has(name)) return unasked(name, source[name] ?? null);
   if (property.Type?.startsWith('Collection(')) return [];
