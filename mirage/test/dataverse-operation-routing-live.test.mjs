@@ -21,6 +21,20 @@ function fixtureState() {
     userConfigured: true,
     fields: { x_name: { dataverseType: 'nvarchar' }, x_rank: { dataverseType: 'int' } },
   };
+  state.mappings.x_item.relationships = {
+    x_children: { entity: 'x_child', many: true, from: 'x_itemid', to: 'x_parentid', schemaName: 'x_item_children' },
+  };
+  state.mappings.x_child = {
+    logicalName: 'x_child',
+    entitySet: 'x_children',
+    idColumn: 'x_childid',
+    nameColumn: 'x_name',
+    userConfigured: true,
+    fields: { x_name: { dataverseType: 'nvarchar' }, x_parentid: { dataverseType: 'lookup', targets: ['x_item'] } },
+    relationships: {
+      x_parent: { entity: 'x_item', many: false, from: 'x_parentid', to: 'x_itemid', schemaName: 'x_item_children' },
+    },
+  };
   state.tables.x_item = [{ x_itemid: ITEM, x_name: 'alpha', x_rank: 3 }];
   // An unbound custom function with two required parameters and one output.
   state.tables.customapi = [
@@ -391,4 +405,66 @@ test('RetrieveLocLabels writes the label members and refuses a column without tr
     '0x80044198',
     'Attribute x_name does not support localized labels.',
   );
+});
+
+// Live metadata-changes-deleted-filters, metadata-changes-relationship-key-query, metadata-changes-attribute-and-label-query.
+test('RetrieveMetadataChanges writes complete relationships, criteria properties and no empty deletions', async (t) => {
+  const { send } = await start(t);
+  const changes = async (query, extra = '') =>
+    (
+      await send(
+        'GET',
+        `RetrieveMetadataChanges(Query=@q${extra ? ',' + extra.split('&')[0] : ''})?@q=${encodeURIComponent(JSON.stringify(query))}${extra ? '&' + extra.split('&').slice(1).join('&') : ''}`,
+      )
+    ).json;
+  const table = {
+    FilterOperator: 'And',
+    Conditions: [
+      { PropertyName: 'LogicalName', ConditionOperator: 'Equals', Value: { Value: 'x_item', Type: 'System.String' } },
+    ],
+  };
+  const named = (...PropertyNames) => ({ AllProperties: false, PropertyNames });
+  const first = await changes({ Criteria: table, Properties: named('LogicalName') });
+  const later = await changes(
+    { Criteria: table, Properties: named('LogicalName') },
+    `ClientVersionStamp=@c,DeletedMetadataFilters=@d&@c='${first.ServerVersionStamp}'&@d=Microsoft.Dynamics.CRM.DeletedMetadataFilters'Default'`,
+  );
+  assert.equal(later.DeletedMetadata, null, 'nothing deleted since the stamp');
+  const children = await changes({
+    Criteria: table,
+    Properties: named('LogicalName', 'OneToManyRelationships', 'Keys'),
+    RelationshipQuery: { Properties: named('SchemaName') },
+  });
+  const relationship = children.EntityMetadata[0].OneToManyRelationships.find(
+    (r) => r.SchemaName === 'x_item_children',
+  );
+  assert.equal(relationship['@odata.type'], undefined);
+  assert.equal(relationship.RelationshipType, 'OneToManyRelationship');
+  assert.equal(relationship.HasChanged, null);
+  assert.deepEqual(Object.keys(relationship).slice(0, 2), ['ReferencedAttribute', 'ReferencedEntity']);
+  assert.equal(relationship.ReferencedEntity, null, 'an unasked member is null');
+  const labelled = await changes({
+    Criteria: table,
+    Properties: named('LogicalName', 'Attributes'),
+    AttributeQuery: {
+      Criteria: {
+        FilterOperator: 'And',
+        Conditions: [
+          {
+            PropertyName: 'AttributeType',
+            ConditionOperator: 'Equals',
+            Value: { Value: 'Integer', Type: 'Microsoft.Xrm.Sdk.Metadata.AttributeTypeCode' },
+          },
+        ],
+      },
+      Properties: named('DisplayName'),
+    },
+  });
+  const rank = labelled.EntityMetadata[0].Attributes.find((a) => a.LogicalName === 'x_rank');
+  assert.deepEqual(
+    [rank.LogicalName, rank.AttributeType],
+    ['x_rank', 'Integer'],
+    'the property the criteria test is written',
+  );
+  assert.ok(!('ExtensionData' in rank.DisplayName));
 });

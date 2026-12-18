@@ -898,22 +898,27 @@ function enumMembers(meta, contracts) {
 const listsProperties = (props) => props != null && props.AllProperties !== true;
 // With a property list the platform writes every property of the complex type, the entity without its type, and the
 // attributes by logical name; HasChanged is null in a full read (live gaps ops.retrieve-metadata-changes).
-function completeChange(entity, query, full, source) {
-  const askedIn = (props) => {
-    const names = listOf(props?.PropertyNames);
+function completeChange(entity, query, full, source, rank = () => 0) {
+  const askedIn = (props, criteria) => {
+    const names = [...listOf(props?.PropertyNames), ...criteriaNames(criteria)];
     return (name) =>
       props?.AllProperties === true ||
       names.includes(name) ||
       (CHANGE_KEYS.has(name) && !(full && name === 'HasChanged'));
   };
   const changed = (item) => (full ? { ...item, HasChanged: null } : item);
-  const out = completeMetadataItem(changed(entity), 'ComplexEntityMetadata', askedIn(query.Properties), {
-    typed: false,
-    source,
-  });
+  const out = completeMetadataItem(
+    changed(entity),
+    'ComplexEntityMetadata',
+    askedIn(query.Properties, query.Criteria),
+    {
+      typed: false,
+      source,
+    },
+  );
   const sources = new Map((source.Attributes ?? []).map((attribute) => [attribute.LogicalName, attribute]));
   if (Array.isArray(entity.Attributes)) {
-    const asked = askedIn(query.AttributeQuery?.Properties ?? { AllProperties: true });
+    const asked = askedIn(query.AttributeQuery?.Properties ?? { AllProperties: true }, query.AttributeQuery?.Criteria);
     out.Attributes = [...entity.Attributes]
       .sort((a, b) => (a.LogicalName < b.LogicalName ? -1 : Number(a.LogicalName > b.LogicalName)))
       .map((attribute) =>
@@ -925,8 +930,33 @@ function completeChange(entity, query, full, source) {
         ),
       );
   }
-  return out;
+  // Keys and relationships are complete items of their complex types too, untyped; the platform's file, image and
+  // duplicate detection relationships come first (live cov-operations metadata-changes-relationship-key-query).
+  for (const [name, type, section, id] of CHANGE_CHILDREN) {
+    if (!Array.isArray(entity[name])) continue;
+    const asked = askedIn(query[section]?.Properties ?? { AllProperties: true }, query[section]?.Criteria);
+    const own = new Map((source[name] ?? []).map((child) => [child[id], child]));
+    const ordered =
+      type === 'ComplexEntityKeyMetadata'
+        ? entity[name]
+        : leadingFirst(
+            [...entity[name]].sort((a, b) => rank(a[id]) - rank(b[id])),
+            name,
+            (child) => own.get(child[id]) ?? child,
+          );
+    out[name] = ordered.map((child) =>
+      completeMetadataItem(changed(child), type, asked, { typed: false, source: own.get(child[id]) ?? child }),
+    );
+  }
+  return withoutExtensionData(out);
 }
+
+const CHANGE_CHILDREN = [
+  ['Keys', 'ComplexEntityKeyMetadata', 'KeyQuery', 'LogicalName'],
+  ['OneToManyRelationships', 'ComplexOneToManyRelationshipMetadata', 'RelationshipQuery', 'SchemaName'],
+  ['ManyToOneRelationships', 'ComplexOneToManyRelationshipMetadata', 'RelationshipQuery', 'SchemaName'],
+  ['ManyToManyRelationships', 'ComplexManyToManyRelationshipMetadata', 'RelationshipQuery', 'SchemaName'],
+];
 
 // A value without the SDK-only ExtensionData members, at any depth.
 function withoutExtensionData(value) {
@@ -986,6 +1016,13 @@ const RELATIONSHIP_LISTS = [
   ['ManyToManyRelationships', 'ComplexManyToManyRelationshipMetadata', 'Entity2LogicalName'],
 ];
 
+/** A relationship list with the platform's file, image and duplicate detection relationships first. */
+function leadingFirst(list, name, sourceOf = (r) => r) {
+  const side = RELATIONSHIP_LISTS.find(([listName]) => listName === name)?.[2];
+  const leading = (r) => LEADING.has(sourceOf(r)[side]);
+  return [...list.filter(leading), ...list.filter((r) => !leading(r))];
+}
+
 /** The object with its members in the order given; members the order does not name take the '*' place. */
 function inMemberOrder(value, order) {
   const rank = (key) => (order.includes(key) ? order.indexOf(key) : order.indexOf('*'));
@@ -1031,12 +1068,8 @@ const completeEntityAnswer = (entity) => {
     });
   // The message lists the platform's file, image and duplicate detection relationships first (live cov-operations
   // retrieve-entity-combined-filters), and writes each item in its complex type's order.
-  for (const [name, type, side] of RELATIONSHIP_LISTS)
-    if (Array.isArray(entity[name]))
-      out[name] = inPlatformOrder(
-        [...entity[name].filter((r) => LEADING.has(r[side])), ...entity[name].filter((r) => !LEADING.has(r[side]))],
-        type,
-      );
+  for (const [name, type] of RELATIONSHIP_LISTS)
+    if (Array.isArray(entity[name])) out[name] = inPlatformOrder(leadingFirst(entity[name], name), type);
   // A key is the complex key type, untyped and without the job id.
   if (Array.isArray(entity.Keys))
     out.Keys = entity.Keys.map((key) =>
@@ -1045,10 +1078,15 @@ const completeEntityAnswer = (entity) => {
   return out;
 };
 
+function criteriaNames(criteria) {
+  return [...conditionsOf(criteria)].map(({ PropertyName: name }) => ALIASES[name] ?? name).filter(Boolean);
+}
+
 function projectChange(item, section) {
   if (!matchesAll(item, section?.Criteria)) return null;
   const props = section?.Properties ?? { AllProperties: true };
-  const names = listOf(props.PropertyNames);
+  // A property the criteria test is written too (live cov-operations metadata-changes-attribute-and-label-query).
+  const names = [...listOf(props.PropertyNames), ...criteriaNames(section?.Criteria)];
   const out = {};
   for (const [key, value] of Object.entries(item)) {
     if (CHANGE_KEYS.has(key) || props.AllProperties === true || names.includes(key)) out[key] = value;
@@ -3044,7 +3082,14 @@ export function createMetadataService({
       if (Array.isArray(shaped[key]))
         shaped[key] = shaped[key].map((child) => projectChange(child, query?.[section])).filter(Boolean);
     }
-    return listsProperties(query?.Properties) ? completeChange(shaped, query, full, out) : shaped;
+    if (!listsProperties(query?.Properties)) return shaped;
+    // Relationships follow the Web API's order of them, the platform's own ones first.
+    const order = new Map(httpRelationshipRecords().map((rel, index) => [rel.schemaName.toLowerCase(), index]));
+    const rank = (schema) => order.get(String(schema).toLowerCase()) ?? order.size;
+    const complete = completeChange(shaped, query, full, out, rank);
+    // A custom table's labels carry their ids, as the Web API writes them (live cov-operations
+    // metadata-changes-attribute-and-label-query).
+    return customTable(src) ? withLabelIds(complete, metadataIdOf('entity', logical)) : complete;
   }
   // The stored entries of the requested kinds as GUIDs, keyed like DeletedMetadataCollection (the docs give Guid values per filter key).
   const idOfChange = (e) => {
@@ -3458,7 +3503,11 @@ export function createMetadataService({
       const languages = labelLanguages ?? query?.LabelQuery?.FilterLanguages ?? null;
       let deletedMetadata = null;
       if (since === null) deletedMetadata = { Count: 0, IsReadOnly: false, Keys: [], Values: [] };
-      else if (deletedMetadataFilters != null) deletedMetadata = deletedOf(index, deletedBits(deletedMetadataFilters));
+      else if (deletedMetadataFilters != null) {
+        // Nothing deleted since the stamp is no collection (live cov-operations metadata-changes-deleted-filters).
+        const deleted = deletedOf(index, deletedBits(deletedMetadataFilters));
+        deletedMetadata = deleted.Count ? deleted : null;
+      }
       return {
         ServerVersionStamp: serverVersionStamp,
         DeletedMetadata: deletedMetadata,

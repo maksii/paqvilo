@@ -64,18 +64,31 @@ function derivedOf(name) {
 
 // Properties a type writes even when not asked: a file column's create and update validity and its required level, the
 // level without the name of its managed property (live gaps ops.retrieve-metadata-changes, a file column).
-const ALWAYS = { ComplexFileAttributeMetadata: new Set(['IsValidForCreate', 'IsValidForUpdate', 'RequiredLevel']) };
+// Members a type writes even when the query does not name them (live cov-operations metadata-changes-relationship-key-query).
+const ALWAYS = {
+  ComplexFileAttributeMetadata: new Set(['IsValidForCreate', 'IsValidForUpdate', 'RequiredLevel']),
+  ComplexOneToManyRelationshipMetadata: new Set(['RelationshipType']),
+  ComplexManyToManyRelationshipMetadata: new Set(['RelationshipType']),
+  ComplexEntityKeyMetadata: new Set(['EntityKeyIndexStatus']),
+};
 const unasked = (name, value) =>
   name === 'RequiredLevel' && value && typeof value === 'object'
     ? { ...value, ManagedPropertyLogicalName: null }
     : value;
 
+const FLAT_TYPES = new Set([
+  'ComplexEntityMetadata',
+  'ComplexAttributeMetadata',
+  'ComplexEntityKeyMetadata',
+  'ComplexOneToManyRelationshipMetadata',
+  'ComplexManyToManyRelationshipMetadata',
+]);
 const orders = new Map();
 /** The property list of a complex metadata type, in the order the platform writes it; null for an unknown type. */
 function complexPropertyOrder(name) {
   if (orders.has(name)) return orders.get(name);
   let order = null;
-  if (name === 'ComplexEntityMetadata' || name === 'ComplexAttributeMetadata' || name === 'ComplexEntityKeyMetadata') {
+  if (FLAT_TYPES.has(name)) {
     const props = PLATFORM.get(name).properties;
     order = [...props.filter((p) => !isComplex(p)), ...props.filter(isComplex)];
   } else if (/^Complex\w+AttributeMetadata$/.test(name)) {
