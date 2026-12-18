@@ -75,7 +75,7 @@ const orders = new Map();
 function complexPropertyOrder(name) {
   if (orders.has(name)) return orders.get(name);
   let order = null;
-  if (name === 'ComplexEntityMetadata' || name === 'ComplexAttributeMetadata') {
+  if (name === 'ComplexEntityMetadata' || name === 'ComplexAttributeMetadata' || name === 'ComplexEntityKeyMetadata') {
     const props = PLATFORM.get(name).properties;
     order = [...props.filter((p) => !isComplex(p)), ...props.filter(isComplex)];
   } else if (/^Complex\w+AttributeMetadata$/.test(name)) {
@@ -122,4 +122,29 @@ function completedValue(property, item, asked, { source, type, own, derived }) {
   if (property.Type?.startsWith('Collection(')) return [];
   if (property.Type === 'Edm.Boolean' && (property.Nullable === 'false' || REQUIRED_BOOLEANS.has(name))) return false;
   return null;
+}
+
+/**
+ * A value of a platform complex type with its members as the platform writes them: the primitive ones in declaration
+ * order, then the complex ones, then members the type does not declare; nested values of a declared complex type follow
+ * the same rule (live cov-operations retrieve-entity-combined-filters relationships).
+ */
+export function inPlatformOrder(value, typeName) {
+  if (Array.isArray(value)) return value.map((item) => inPlatformOrder(item, typeName));
+  const properties = PLATFORM.get(typeName)?.properties;
+  if (!properties || value === null || typeof value !== 'object') return value;
+  const declared = [...properties.filter((p) => !isComplex(p)), ...properties.filter(isComplex)];
+  const out = {};
+  if (value['@odata.type'] !== undefined) out['@odata.type'] = value['@odata.type'];
+  for (const property of declared)
+    if (Object.hasOwn(value, property.Name))
+      out[property.Name] = inPlatformOrder(value[property.Name], elementOf(property.Type).replace(/^mscrm\./, ''));
+  for (const [key, item] of Object.entries(value)) if (!Object.hasOwn(out, key)) out[key] = item;
+  return out;
+}
+
+/** Whether a declared attribute type below AttributeMetadata is the base of other attribute types (EnumAttributeMetadata). */
+export function isIntermediateAttributeType(name) {
+  if (name === 'AttributeMetadata' || DECLARED.get(name)?.base == null) return false;
+  return [...DECLARED.values()].some(({ base }) => base === name);
 }

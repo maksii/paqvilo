@@ -48,7 +48,7 @@ import { ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
 import { withRollupCompanions } from './dataverse-rollup.mjs';
 import { PLATFORM_TYPES, platformCsdl } from './dataverse-operation-contracts.mjs';
 import { implicitAttributes } from './dataverse-implicit-attributes.mjs';
-import { completeMetadataItem } from './dataverse-metadata-shape.mjs';
+import { completeMetadataItem, inPlatformOrder } from './dataverse-metadata-shape.mjs';
 import { managedPropertyDefinitions } from './dataverse-managed-properties.mjs';
 import {
   implicitLookupRelationships,
@@ -125,6 +125,36 @@ function metadataLayout(name) {
     layouts.set(name, new Map(groups.flat().map((property, index) => [property.name, { ...property, index }])));
   }
   return layouts.get(name);
+}
+
+// The conditions of a metadata filter and of the filters it nests.
+function* conditionsOf(filter) {
+  for (const condition of Array.isArray(filter?.Conditions) ? filter.Conditions : []) yield condition;
+  for (const nested of Array.isArray(filter?.Filters) ? filter.Filters : []) yield* conditionsOf(nested);
+}
+
+/**
+ * Refusals of a RetrieveMetadataChanges query before it runs (live cov-operations metadata-changes-in-or,
+ * metadata-changes-unknown-property): a condition value is one primitive, wrapped as Object (an array is refused by the
+ * JSON reader), and a table condition names an EntityMetadata property.
+ */
+function assertEntityQuery(query) {
+  const queries = [query, query?.AttributeQuery, query?.RelationshipQuery, query?.KeyQuery];
+  for (const conditions of queries.map((part) => conditionsOf(part?.Criteria)))
+    for (const condition of conditions)
+      if (Array.isArray(condition?.Value?.Value))
+        throw new DataError(
+          "An unexpected 'StartArray' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.",
+          400,
+          'InvalidRequest',
+          { innerCode: '0x80060888' },
+        );
+  const layout = metadataLayout('EntityMetadata');
+  for (const { PropertyName: name } of conditionsOf(query?.Criteria))
+    if (typeof name === 'string' && layout && !layout.has(name))
+      throw new DataError(`The type EntityMetadata does not have a property named ${name}`, 400, 'InvalidRequest', {
+        innerCode: '0x80044183',
+      });
 }
 
 /**
@@ -667,6 +697,20 @@ const filterNestingError = () =>
     route: true,
   });
 
+// Microsoft.Dynamics.CRM.In and NotIn over metadata name one property and a list of values: the same as a run of eq or ne
+// (live cov-operations md-filter-crm-in).
+const MEMBERSHIP_CALL =
+  /Microsoft\.Dynamics\.CRM\.(In|NotIn)\(\s*PropertyName\s*=\s*'(\w+(?:\/\w+)*)'\s*,\s*PropertyValues\s*=\s*\[([^\]]*)\]\s*\)/g;
+const LIST_VALUE = /'(?:[^']|'')*'|[^,\s]+/g;
+function withMembershipCalls(text) {
+  return text.replace(MEMBERSHIP_CALL, (call, name, property, list) => {
+    const values = list.match(LIST_VALUE) ?? [];
+    if (!values.length) return call;
+    const operator = name === 'In' ? 'eq' : 'ne';
+    return `(${values.map((value) => `${property} ${operator} ${value}`).join(name === 'In' ? ' or ' : ' and ')})`;
+  });
+}
+
 function parseFilter(text) {
   const tokens = tokenize(text);
   let i = 0;
@@ -742,6 +786,17 @@ function equal(a, b) {
 
 // Property names address own properties only: an inherited Object member is never a metadata value.
 const ownProperty = (current, key) => (current == null || !Object.hasOwn(current, key) ? undefined : current[key]);
+
+// A condition on a path through a label is refused (live cov-operations md-filter-label-path).
+function assertNoLabelCondition(node, items) {
+  if (node.a) assertNoLabelCondition(node.a, items);
+  if (node.b) assertNoLabelCondition(node.b, items);
+  const first = node.path?.length > 1 ? node.path[0] : null;
+  if (first && items.some((item) => Array.isArray(item?.[first]?.LocalizedLabels)))
+    throw new DataError(`Conditions based on property ${first} is not supported`, 400, 'InvalidRequest', {
+      innerCode: '0x80044183',
+    });
+}
 
 function evaluate(node, item) {
   if (node.op === 'and') return evaluate(node.a, item) && evaluate(node.b, item);
@@ -873,18 +928,119 @@ function completeChange(entity, query, full, source) {
   return out;
 }
 
-/** The entity of a RetrieveEntity answer over HTTP: every property of the complex type, the collections asked for filled. */
+// A value without the SDK-only ExtensionData members, at any depth.
+function withoutExtensionData(value) {
+  if (Array.isArray(value)) return value.map(withoutExtensionData);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== 'ExtensionData')
+      .map(([key, item]) => [key, withoutExtensionData(item)]),
+  );
+}
+
+// Member order of the nested complex values of a RetrieveEntity attribute (live cov-operations
+// retrieve-entity-by-name-empty-id): a managed property writes its value first; an option and an option set write their
+// primitive members, then the members of a derived type ('*'), then the labels.
+const MANAGED_ORDER = ['Value', 'CanBeChanged', 'ManagedPropertyLogicalName'];
+const OPTION_ORDER = [
+  '@odata.type',
+  'Value',
+  'Color',
+  'IsManaged',
+  'ExternalValue',
+  'ParentValues',
+  'Tag',
+  'IsHidden',
+  'MetadataId',
+  'HasChanged',
+  '*',
+  'Label',
+  'Description',
+];
+const OPTION_SET_ORDER = [
+  '@odata.type',
+  'ParentOptionSetName',
+  'IsCustomOptionSet',
+  'IsGlobal',
+  'IsManaged',
+  'Name',
+  'ExternalTypeName',
+  'OptionSetType',
+  'IntroducedVersion',
+  'MetadataId',
+  'HasChanged',
+  'TrueOption',
+  'FalseOption',
+  'Options',
+  '*',
+  'Description',
+  'DisplayName',
+  'IsCustomizable',
+];
+
+const LEADING = new Set(['fileattachment', 'imagedescriptor', 'duplicaterecord']);
+const RELATIONSHIP_LISTS = [
+  ['OneToManyRelationships', 'ComplexOneToManyRelationshipMetadata', 'ReferencingEntity'],
+  ['ManyToOneRelationships', 'ComplexOneToManyRelationshipMetadata', 'ReferencedEntity'],
+  ['ManyToManyRelationships', 'ComplexManyToManyRelationshipMetadata', 'Entity2LogicalName'],
+];
+
+/** The object with its members in the order given; members the order does not name take the '*' place. */
+function inMemberOrder(value, order) {
+  const rank = (key) => (order.includes(key) ? order.indexOf(key) : order.indexOf('*'));
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => rank(a) - rank(b)));
+}
+
+/** A nested value of a RetrieveEntity attribute with its members in the platform's order, at any depth. */
+function nestedInPlatformOrder(value, key) {
+  if (Array.isArray(value)) return value.map((item) => nestedInPlatformOrder(item, key));
+  if (value === null || typeof value !== 'object') return value;
+  const ordered = Object.fromEntries(
+    Object.entries(value).map(([name, item]) => [name, nestedInPlatformOrder(item, name)]),
+  );
+  if ('ManagedPropertyLogicalName' in value) return inMemberOrder(ordered, MANAGED_ORDER);
+  if (key === 'OptionSet') return inMemberOrder(ordered, OPTION_SET_ORDER);
+  if (key === 'Options' || key === 'TrueOption' || key === 'FalseOption') return inMemberOrder(ordered, OPTION_ORDER);
+  return ordered;
+}
+
+/**
+ * The entity of a RetrieveEntity answer over HTTP: every property of the complex type, the collections asked for filled. An
+ * attribute names its complex type (live cov-operations retrieve-entity-by-name-empty-id).
+ */
 const completeEntityAnswer = (entity) => {
   const out = completeMetadataItem(entity, 'ComplexEntityMetadata', (name) => name in entity, { typed: false });
   if (Array.isArray(entity.Attributes))
-    out.Attributes = entity.Attributes.map((attribute) =>
-      completeMetadataItem(
-        attribute,
+    out.Attributes = entity.Attributes.map((attribute) => {
+      const type =
         String(attribute['@odata.type'] ?? '')
           .replace('#Microsoft.Dynamics.CRM.', 'Complex')
-          .replace('ComplexComplex', 'Complex'),
-        () => true,
-      ),
+          .replace('ComplexComplex', 'Complex') || 'ComplexAttributeMetadata';
+      const item = nestedInPlatformOrder(completeMetadataItem(withoutExtensionData(attribute), type, () => true));
+      if (item['@odata.type'] != null) item['@odata.type'] = CRM_TYPE + type;
+      // Numbers are spelled as their declared Edm type writes them (an integral double keeps its ".0").
+      const layout = metadataLayout(type.replace(/^Complex/, '')) ?? new Map();
+      for (const [name, value] of Object.entries(item)) item[name] = primitiveJson(value, layout.get(name)?.type);
+      // An option set of the declared type is written untyped.
+      if (item.OptionSet?.['@odata.type'] === CRM_TYPE + 'OptionSetMetadata') {
+        const { '@odata.type': _declared, ...optionSet } = item.OptionSet; // NOSONAR: the declared type is left out
+        item.OptionSet = optionSet;
+      }
+      return item;
+    });
+  // The message lists the platform's file, image and duplicate detection relationships first (live cov-operations
+  // retrieve-entity-combined-filters), and writes each item in its complex type's order.
+  for (const [name, type, side] of RELATIONSHIP_LISTS)
+    if (Array.isArray(entity[name]))
+      out[name] = inPlatformOrder(
+        [...entity[name].filter((r) => LEADING.has(r[side])), ...entity[name].filter((r) => !LEADING.has(r[side]))],
+        type,
+      );
+  // A key is the complex key type, untyped and without the job id.
+  if (Array.isArray(entity.Keys))
+    out.Keys = entity.Keys.map((key) =>
+      completeMetadataItem(withoutExtensionData(key), 'ComplexEntityKeyMetadata', () => true, { typed: false }),
     );
   return out;
 };
@@ -2782,16 +2938,21 @@ export function createMetadataService({
   }
 
   // The Web API writes the PrivilegeType enum by member name, as it writes OwnershipType, in the enum's order; the SDK
-  // shapes keep the number. A custom table's privileges cannot be record filters.
+  // shapes keep the number. Every privilege the live recordings show writes CanBeRecordFilter false (live cov-operations
+  // retrieve-entity-privileges-filter, a Solution table's).
   const httpPrivilegesOf = (src) =>
     privilegesOf(src)
       .sort((a, b) => a.PrivilegeType - b.PrivilegeType)
       .map((privilege) => {
+        const { Name, PrivilegeId, PrivilegeType, ...flags } = privilege;
         const out = {
-          ...privilege,
-          PrivilegeType: Object.keys(PRIVILEGE_TYPE).find((right) => PRIVILEGE_TYPE[right] === privilege.PrivilegeType),
+          ...flags,
+          CanBeRecordFilter: privilege.CanBeRecordFilter ?? false,
+          Name,
+          PrivilegeId,
+          PrivilegeType: Object.keys(PRIVILEGE_TYPE).find((right) => PRIVILEGE_TYPE[right] === PrivilegeType),
         };
-        return customTable(src) ? completeMetadata(out, 'SecurityPrivilegeMetadata', PRIVILEGE_DEFAULTS) : out;
+        return completeMetadata(out, 'SecurityPrivilegeMetadata', PRIVILEGE_DEFAULTS);
       });
 
   // Change log -> RetrieveMetadataChanges. The server stamp is the last seq with the UTC time of its entry (seq 0 = the seeded state, dated at creation).
@@ -3157,6 +3318,18 @@ export function createMetadataService({
       const entity = this.entity(key, { expand, http: true });
       if (!entity) return null;
       const item = { ...entity, Privileges: bits & 4 ? (this.privileges(key) ?? []) : [] };
+      // The message writes each choice column's option set, which the Web API writes only when $expand names it (live
+      // cov-operations retrieve-entity-by-name-empty-id).
+      if (Array.isArray(item.Attributes)) {
+        const sets = new Map(
+          (this.attributes(key, { http: true, expand: ['OptionSet'] }) ?? [])
+            .filter((attribute) => attribute.OptionSet !== undefined)
+            .map((attribute) => [attribute.LogicalName, attribute.OptionSet]),
+        );
+        item.Attributes = item.Attributes.map((attribute) =>
+          sets.has(attribute.LogicalName) ? { ...attribute, OptionSet: sets.get(attribute.LogicalName) } : attribute,
+        );
+      }
       return { EntityMetadata: completeEntityAnswer(item) };
     },
 
@@ -3248,7 +3421,8 @@ export function createMetadataService({
           501,
           'UnsupportedQueryFunction',
         );
-      const ast = parseFilter(text);
+      const ast = parseFilter(withMembershipCalls(text));
+      assertNoLabelCondition(ast, items);
       return items.filter((item) => evaluate(ast, item));
     },
 
@@ -3267,6 +3441,7 @@ export function createMetadataService({
       query = null,
       { clientVersionStamp = null, labelLanguages = null, deletedMetadataFilters = null } = {},
     ) {
+      assertEntityQuery(query);
       const serverVersionStamp = stampOf();
       const since =
         clientVersionStamp == null || String(clientVersionStamp) === '' ? null : sinceOf(clientVersionStamp);

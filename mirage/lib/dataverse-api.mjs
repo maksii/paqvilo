@@ -22,6 +22,8 @@ import {
   segmentNotFound,
   unsupportedTable,
 } from './dataverse-operation-signatures.mjs';
+import { assertFunctionReferences, referenceLink } from './dataverse-function-references.mjs';
+import { isIntermediateAttributeType } from './dataverse-metadata-shape.mjs';
 import {
   currentMetadataDocument,
   documentLinkedNavigations,
@@ -388,18 +390,6 @@ function listParam(value) {
 }
 
 // Bound references arrive as a JSON object ({"@odata.id": ...}), a JSON string or a bare path.
-function referenceOf(value) {
-  let parsed = value;
-  if (typeof value === 'string') {
-    try {
-      parsed = JSON.parse(value);
-    } catch {
-      parsed = value;
-    }
-  }
-  return typeof parsed === 'string' ? parsed : parsed?.['@odata.id'];
-}
-
 function referenceRoute(reference, origin, version) {
   if (typeof reference !== 'string') return null;
   const absolute = /^https?:\/\//i.test(reference) ? reference : `${origin}/api/data/${version}/${reference}`;
@@ -839,7 +829,7 @@ function principalTableOf(set) {
 }
 
 async function principalAccess(d, c, route, subjectId, common) {
-  const reference = referenceOf(parseFunctionParameters(route.params, c.url.searchParams).Target);
+  const reference = referenceLink(parseFunctionParameters(route.params, c.url.searchParams).Target, d.store);
   const target = referenceRoute(reference, c.origin, route.version);
   if (target?.kind !== 'entity') throw new DataError('Invalid argument.', 400, 'InvalidKey');
   const logical = d.store.resolveMapping(target.set).logicalName;
@@ -1097,10 +1087,13 @@ const EXPANDABLE_METADATA = new Set([
   'ManyToOneRelationships',
   'ManyToManyRelationships',
 ]);
+// A nested $orderby and $top are read but change nothing: the service writes the whole navigation in its own order (live
+// cov-operations md-expand-attributes-orderby-top).
 const NESTED_OPTIONS = new Map([
   ['$select', 'select'],
   ['$filter', 'filter'],
   ['$top', 'top'],
+  ['$orderby', 'orderby'],
 ]);
 const MAX_METADATA_FILTER_DEPTH = 100;
 
@@ -1170,11 +1163,10 @@ function entityExpandItems(text) {
   return items;
 }
 
-// Nested options shape one expanded collection in OData order: $filter, then $top, then $select.
+// Nested options shape one expanded collection: $filter, then $select.
 function shapeExpanded(metadata, list, option) {
   const filtered = filterItems(metadata, list, option.filter);
-  const limited = option.top === undefined ? filtered : filtered.slice(0, option.top);
-  return option.select ? limited.map((item) => metadata.selectMetadata(item, option.select)) : limited;
+  return option.select ? filtered.map((item) => metadata.selectMetadata(item, option.select)) : filtered;
 }
 
 // A copy of one EntityMetadata item with each expanded navigation shaped by its nested options (the metadata is shared).
@@ -1254,6 +1246,9 @@ export function metadataRead(c, metadata, route) {
       route: true,
     });
   if (ofTable) checkMetadataSelect(select, 'EntityMetadata');
+  // A nested $select names properties of the navigation's declared type (live cov-operations
+  // md-expand-attributes-select-optionset).
+  if (ofTable) checkExpandedSelects(parsedExpand, 'EntityMetadata');
   const context = (suffix) => contextUrl(c.origin, route.version, suffix);
   // Under full metadata each item also has its types, address and links.
   const full = fullMetadata(c);
@@ -1359,6 +1354,18 @@ function globalOptionSetMetadata(c, { set, key, cast, select, metadata, collecti
   const found = reference ? metadata.globalOptionSet(reference) : null;
   if (!found) throw missingChoice(name, name ? null : key);
   const type = crmTypeName(found);
+  // A cast to another kind of choice writes the members they share under the cast's context (live cov-operations
+  // md-global-choice-boolean-cast).
+  if (cast && type && cast !== type) {
+    const shared = metadataPropertyNames('OptionSetMetadataBase');
+    const common = Object.fromEntries(Object.entries(found).filter(([name]) => shared.has(name)));
+    return single(
+      metadata.selectMetadata(common, select),
+      `${set}/Microsoft.Dynamics.CRM.${cast}${selectContext(select)}/$entity`,
+      'OptionSetMetadataBase',
+      false,
+    );
+  }
   return single(
     metadata.selectMetadata(found, select),
     `${set}/Microsoft.Dynamics.CRM.${type}${selectContext(select)}/$entity`,
@@ -1468,6 +1475,12 @@ function attributesSegment({
   full,
 }) {
   checkExpandedSelects(expandItems, cast);
+  // A cast to a base of other column types fails in the service (live cov-operations md-cast-enum-base).
+  if (cast && isIntermediateAttributeType(cast))
+    throw new DataError(`Unexpected attribute type ${cast}`, 500, 'InternalServerError', {
+      innerCode: '0x8006088a',
+      httpStatus: 500,
+    });
   const list = metadata.attributes(key, { cast, key: segmentKey, expand, http: true });
   if (!list) throw missingTable(key, 'Entity');
   // A cast the column does not have is a missing member, before any expansion and any $filter (live q17w-s7 p.metadata.41
@@ -1859,6 +1872,8 @@ const limitedEnvelope = (error, requestId) => {
 function requestRefusal(c, route) {
   const { req, requestId } = c;
   // HEAD is not a Web API verb (405, no body); the serve step maps it to GET only for the non-data routes.
+  // HEAD finds no unbound function: its answer is the router's missing resource (live cov-operations head-function).
+  if (req.method === 'HEAD' && route.kind === 'function') return notFound(c);
   if (!METHODS.has(req.method) || req.method === 'HEAD') {
     const refused = methodNotAllowed(c);
     // On a keyed record Allow lists the record's verbs, POST twice as native does.
@@ -1885,13 +1900,12 @@ function unreadPath(d, c, route) {
   const unresolved = route.kind === 'unknown' || (route.kind === 'invalid' && !route.candidate);
   if (route.message === PLAIN_INVALID_URL || !(unresolved || segments.some((segment) => segment.open))) return null;
   const operation = (name) => {
-    const bare = name.replace(/^Microsoft\.Dynamics\.CRM\./, '');
     const ends = ['function', 'action'];
     return (
-      BUILT_IN_FUNCTIONS.has(bare) ||
-      Object.hasOwn(SHARE_ACTIONS, bare) ||
-      d.operations?.has(bare) ||
-      ends.some((kind) => platformSignature({ name: bare, kind, binding: 'unbound' }))
+      BUILT_IN_FUNCTIONS.has(name) ||
+      Object.hasOwn(SHARE_ACTIONS, name) ||
+      d.operations?.has(name) ||
+      ends.some((kind) => platformSignature({ name, kind, binding: 'unbound' }))
     );
   };
   const problem = pathProblem(segments, {
@@ -2301,6 +2315,9 @@ function dispatchMetadataRoute(d, c, route, { method, origin, url, prefer }) {
         }
       : methodNotAllowed(c);
   }
+  // A POST is read as a request for the document first: a JSON Accept is refused as for GET (live cov-operations
+  // post-metadata-document).
+  if (method === 'POST') assertDocumentType(c.req.headers.accept, url.searchParams);
   if (method !== 'GET') return methodNotAllowed(c);
   assertDocumentType(c.req.headers.accept, url.searchParams);
   const etag = d.metadata.etag();
@@ -2381,6 +2398,7 @@ function assertPlatformCall(d, route, common) {
     model: (d.recordHandlers ?? d.records)?.payloadModel,
     names: Object.keys(common.functionParameters ?? parseFunctionParameters(params, common.url.searchParams)),
     paramsText: params,
+    references: (parameters) => assertFunctionReferences(parameters, params, common.url.searchParams, d.store),
     ieee754Compatible: dataverseHttpReaderContext({
       method: common.method,
       route,
@@ -2528,8 +2546,14 @@ function resolveOperationBinding(d, route, unroutable) {
     // A row addressed by an alternate key binds by its id and keeps the key for the Target (recorded native
     // webApiNamed: a bound custom API by alternate key answers 200 with Target.KeyAttributes).
     const key = parseKey(route.key);
-    id = key?.id;
-    if (!id && key?.alternate) {
+    // A key that is neither an id nor key values does not parse (live cov-operations retrieve-audit-details-own-row).
+    if (!key)
+      throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+        innerCode: '0x80060888',
+        route: true,
+      });
+    id = key.id;
+    if (!id && key.alternate) {
       let keyed;
       try {
         keyed = d.store.findByKey(mapping, route.key);

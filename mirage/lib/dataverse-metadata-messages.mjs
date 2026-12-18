@@ -11,6 +11,7 @@ import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
 import { zipOf } from './dataverse-solutions.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
+import { relativeLink } from './dataverse-function-references.mjs';
 import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
 
 const DEFAULT_LCID = 1033;
@@ -165,7 +166,10 @@ async function deprovisionLanguage(api, lcid, cleanup) {
 function monikerOf(api, value) {
   const body = value ?? {};
   const typeName = String(body['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
-  const logical = lower(body.LogicalName ?? typeName);
+  // A link names its table by its set (live cov-operations retrieve-loc-labels-success).
+  const set = /^(\w+)\(/.exec(relativeLink(body['@odata.id'] ?? ''))?.[1];
+  const linked = set && Object.values(api.store.state.mappings ?? {}).find((mapping) => mapping?.entitySet === set);
+  const logical = lower(body.LogicalName ?? (typeName || linked?.logicalName));
   if (!logical) throw fail('EntityMoniker is required.');
   const mapping = tableOf(api, logical);
   const fromId = /\(([^()]+)\)\s*$/.exec(String(body['@odata.id'] ?? ''))?.[1];
@@ -184,7 +188,7 @@ function authorizeRowRead(api, c, mapping, id) {
 function localizedAttribute(mapping, attribute) {
   const name = lower(required(attribute, 'AttributeName'));
   if (!LOC_ATTRIBUTES[mapping.logicalName]?.includes(name)) {
-    throw fail(`The attribute ${name} of ${mapping.logicalName} does not support localized labels.`);
+    throw fail(`Attribute ${name} does not support localized labels.`, 400, 'InvalidRequest', '0x80044198');
   }
   return name;
 }
@@ -733,7 +737,14 @@ function operations(api) {
         authorizeRowRead(api, c, mapping, id);
         const attribute = localizedAttribute(mapping, argOf(c, 'AttributeName'));
         const entry = api.store.state.dataverse?.locLabels?.[labelKey(mapping, id, attribute)] ?? {};
-        const localized = Object.entries(entry).map(([lcid, text]) => ({ Label: text, LanguageCode: Number(lcid) }));
+        // Each label carries the null metadata members of a LocalizedLabel (live cov-operations retrieve-loc-labels-success).
+        const localized = Object.entries(entry).map(([lcid, text]) => ({
+          Label: text,
+          LanguageCode: Number(lcid),
+          IsManaged: null,
+          MetadataId: null,
+          HasChanged: null,
+        }));
         const base = localized.find((label) => label.LanguageCode === baseOf(api)) ?? null;
         // IncludeUnpublished adds nothing: labels have no unpublished state here.
         return reply({ Label: { LocalizedLabels: localized, UserLocalizedLabel: base } });

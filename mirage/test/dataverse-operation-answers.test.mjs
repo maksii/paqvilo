@@ -86,7 +86,7 @@ describe('platform operation answers over HTTP', () => {
   });
 
   it('RetrieveConnectorSettings answers the cluster category as one expando entity', async () => {
-    const { status, body } = await send('POST', `${CRM}RetrieveConnectorSettings`, {});
+    const { status, body } = await send('POST', 'RetrieveConnectorSettings', {});
     assert.equal(status, 200);
     assert.match(body['@odata.context'], /\$metadata#expando$/);
     assert.deepEqual(body.value, [{ '@odata.type': '#Microsoft.Dynamics.CRM.expando', ClusterCategory: 'test' }]);
@@ -102,7 +102,7 @@ describe('platform operation answers over HTTP', () => {
   });
 
   it('GetHostedRpaCapacity without machine groups fails on the empty In condition', async () => {
-    const { status, body } = await send('GET', `${CRM}GetHostedRpaCapacity()`);
+    const { status, body } = await send('GET', 'GetHostedRpaCapacity()');
     assert.equal(status, 500);
     assert.equal(body.error.code, '0x80048d0a');
     assert.match(JSON.parse(body.error.message).message, /^The value passed for ConditionOperator\.In is empty\./);

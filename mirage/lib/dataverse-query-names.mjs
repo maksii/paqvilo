@@ -33,6 +33,14 @@ const PATH_STACK = [
   '   at Microsoft.AspNet.OData.Routing.ODataPathRouteConstraint.GetODataPath(String oDataPathString, String uriPathString, String queryString, Func`1 requestContainerFactory)',
   ...MATCH_STACK,
 ].join('\r\n');
+// A parameter alias of an unbound function that the query does not give (live cov-operations alias-declared-missing-value).
+const FUNCTION_IMPORT_STACK = [
+  '   at Microsoft.AspNet.OData.Routing.ODataPathSegmentHandler.TranslateNode(Object node, String functionName, String parameterName)',
+  '   at System.Linq.Enumerable.ToDictionary[TSource,TKey,TElement](IEnumerable`1 source, Func`2 keySelector, Func`2 elementSelector, IEqualityComparer`1 comparer)',
+  '   at Microsoft.AspNet.OData.Routing.ODataPathSegmentHandler.Handle(OperationImportSegment segment)',
+  '   at Microsoft.AspNet.OData.Routing.ODataPath..ctor(IEnumerable`1 segments)',
+  ...PATH_STACK.split('\r\n').slice(2),
+].join('\r\n');
 const REPEATED_NAME_STACK = [
   '   at Microsoft.Crm.Extensibility.OData.Extensions.CRMHttpRequestExtensions.QueryParameterDictionary(HttpRequestMessage request)',
   '   at Microsoft.Crm.Extensibility.OData.CrmODataHeaders.ProcessVersioningQueryParameters()',
@@ -43,6 +51,8 @@ const REPEATED_NAME_STACK = [
   '   at Microsoft.AspNet.OData.Routing.ODataPathRouteConstraint.SelectControllerName(ODataPath path, HttpRequestMessage request)',
   ...MATCH_STACK,
 ].join('\r\n');
+
+const STACKS = { functionImport: FUNCTION_IMPORT_STACK };
 
 const decoded = (text) => {
   try {
@@ -80,6 +90,6 @@ export const routingErrorBody = ({ message, details }) => ({
   Message: message,
   ExceptionMessage: message,
   ExceptionType: details.exception ?? 'Microsoft.OData.ODataException',
-  StackTrace: details.exception ? PATH_STACK : REPEATED_NAME_STACK,
+  StackTrace: STACKS[details.stack] ?? (details.exception ? PATH_STACK : REPEATED_NAME_STACK),
   ErrorCode: details.innerCode,
 });

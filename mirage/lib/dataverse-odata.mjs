@@ -7,6 +7,7 @@ import { annotationMatcher } from './webapi-handler.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { routingErrorBody } from './dataverse-query-names.mjs';
+import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 
 export { annotationMatcher };
 export { contextUrl } from './dataverse-url.mjs';
@@ -20,7 +21,8 @@ const DATA_PATH = /^\/api\/data\/(v[\d.]+)(?:\/(.*))?$/;
 const SEGMENT = new RegExp(String.raw`^([^()]+)(?:\(${ROUTE_KEY}\))?$`);
 const IDENT = /^[A-Za-z_]\w*$/;
 // Built-in names are capitalised; publisher-prefixed custom names (Pub_Fn) may contain underscores.
-const FUNCTION_NAME = /^(?:Microsoft\.Dynamics\.CRM\.)?[A-Z]\w*$/;
+// A namespace-qualified first segment names no operation: the service finds no resource for it (live cov-operations ns-unbound-*).
+const FUNCTION_NAME = /^[A-Z]\w*$/;
 const CRM_NAME = /^Microsoft\.Dynamics\.CRM\.([A-Za-z_]\w*)$/;
 const RELATIONSHIP_CAST = /^Microsoft\.Dynamics\.CRM\.((?:OneToMany|ManyToMany)RelationshipMetadata)$/;
 const OPTION_SET_SEGMENTS = new Set(['OptionSet', 'GlobalOptionSet']);
@@ -224,6 +226,14 @@ function finalTypeCast(set, cast) {
   );
 }
 
+let typeNames;
+const metadataTypeNames = () =>
+  (typeNames ??= new Set(
+    [...METADATA_ENTITY_TYPE_CSDL.matchAll(/<(?:EntityType|ComplexType|EnumType) Name="(\w+)"/g)].map(
+      ([, name]) => name,
+    ),
+  ));
+
 // A set named without a key, then a cast or a segment.
 function metadataSetPath(parts, result, unknown) {
   const [head, second] = parts;
@@ -231,6 +241,9 @@ function metadataSetPath(parts, result, unknown) {
   // RelationshipDefinitions/Microsoft.Dynamics.CRM.(OneToMany|ManyToMany)RelationshipMetadata
   if (parts.length === 2 && head.name === 'RelationshipDefinitions' && RELATIONSHIP_CAST.test(second.name))
     return { ...result, cast };
+  // A cast that names no type of the metadata model is a syntax error (live cov-operations md-relationship-cast-nonexistent).
+  if (parts.length === 2 && head.name === 'RelationshipDefinitions' && cast && !metadataTypeNames().has(cast))
+    return invalid(QUERY_SYNTAX);
   if (METADATA_SEGMENTS.has(second.name)) return tableSegmentPath(parts, result, unknown);
   if (!FINAL_TYPES[head.name] || parts.length > 2 || second.args !== undefined) return unknown;
   // A property of a set is no path (live open43 managed.tail.set.LogicalName).
@@ -339,7 +352,7 @@ function singleSpecialResource(head, count) {
   if (count === 1 && head.args === undefined && head.name === '$metadata') return { kind: 'metadata' };
   if (count === 1 && head.args === undefined && head.name === '$batch') return { kind: 'batch' };
   if (count === 1 && FUNCTION_NAME.test(head.name)) {
-    return { kind: 'function', name: head.name.replace(/^Microsoft\.Dynamics\.CRM\./, ''), params: head.args };
+    return { kind: 'function', name: head.name, params: head.args };
   }
   if (count === 1 && head.args === '' && IDENT.test(head.name))
     return withCandidate({ kind: 'function', name: head.name, params: '' }, head.name, '');

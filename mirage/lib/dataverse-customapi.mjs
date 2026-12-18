@@ -25,6 +25,7 @@ import { createPayloadReader, payloadEntitySet } from './dataverse-payload-reade
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DataError } from './data-error.mjs';
+import { assertAliasesGiven, requiredField } from './dataverse-operation-signatures.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -439,6 +440,10 @@ function conversionFailure(type, value, context, property) {
 }
 
 function assignMissingParameter(typed, parameter, type, row, context, value) {
+  // A required function parameter given as null reaches the message, which lacks the field (live cov-operations
+  // custom-function-null-literal); one the URL does not name finds no resource.
+  if (!parameter.isoptional && row.isfunction && value === null)
+    throw requiredField(parameter.uniquename, row.uniquename);
   if (!parameter.isoptional && row.isfunction) throw notFound(row.uniquename);
   if (
     !parameter.isoptional &&
@@ -496,6 +501,8 @@ function actionInput(row, params, c, now) {
 // Parameter values come from the URL for functions and the JSON body for actions. Returns the typed values by name.
 function checkParameters(store, row, c) {
   const params = parametersOf(store, row);
+  if (row.isfunction && !row.bindingtype)
+    assertAliasesGiven(row.uniquename, c.route?.candidate?.params ?? c.route?.params, c.url?.searchParams);
   const input = c.method === 'POST' ? actionInput(row, params, c, stampMs(store, store.clock)) : (c.params ?? {});
   checkParameterNames(input, params, row, c);
   const typed = {};

@@ -74,7 +74,7 @@ export const platformSignature = ({ name, kind, binding, entity }) =>
   ) ?? null;
 
 /** The refusal of a message that lacks a field it needs. */
-const requiredField = (field, message) =>
+export const requiredField = (field, message) =>
   new DataError(
     message === 'UpsertMultiple'
       ? `'${field}' should be one of the parameters for UpsertMultiple.`
@@ -176,6 +176,27 @@ export function assertAliasValues(paramsText, searchParams) {
   }
 }
 
+/**
+ * An alias in an unbound function's parentheses that the query does not give: the routing's path reader refuses the call
+ * before the operation runs, in its own error body (live cov-operations alias-declared-missing-value).
+ */
+export function assertAliasesGiven(operation, paramsText, searchParams) {
+  for (const [, name, alias] of String(paramsText ?? '').matchAll(/([A-Za-z_]\w*)\s*=\s*(@[A-Za-z_]\w*)/g)) {
+    if (searchParams?.get?.(alias) != null) continue;
+    throw new DataError(
+      `Missing the value of the parameter '${name}' in the function '${operation}' calling.`,
+      400,
+      'InvalidRequest',
+      {
+        innerCode: '0x80060888',
+        routing: true,
+        exception: 'System.InvalidOperationException',
+        stack: 'functionImport',
+      },
+    );
+  }
+}
+
 // A quoted literal binds only to a string parameter: the URI parser refuses it for any other primitive type. URI parser
 // errors answer one REQ_ID and no nosniff (live operations-functions RetrieveMissingComponents.absent).
 function assertLiteralTypes(signature, paramsText, searchParams) {
@@ -193,6 +214,34 @@ function assertLiteralTypes(signature, paramsText, searchParams) {
         'InvalidQuery',
         { innerCode: '0x80060888', route: true },
       );
+  }
+}
+
+// An enumeration parameter takes a member of its type: a number or a name the type lacks is refused by the URI parser (live
+// cov-operations current-org-enum-number, current-org-enum-unknown-member).
+function assertEnumLiterals(signature, paramsText, searchParams) {
+  for (const piece of String(paramsText ?? '').split(',')) {
+    const eq = piece.indexOf('=');
+    if (eq < 0) continue;
+    const parameter = signature.parameters.find(({ name }) => name === piece.slice(0, eq).trim());
+    const type = parameter?.type.replace(/^mscrm\./, '');
+    const members = parameter && !parameter.type.startsWith('Edm.') ? structureOf(type).enumeration : undefined;
+    if (!members) continue;
+    const raw = piece.slice(eq + 1).trim();
+    const value = raw.startsWith('@') ? searchParams?.get?.(raw)?.trim() : raw;
+    if (/^-?\d+$/.test(value ?? ''))
+      throw new DataError(
+        `Expression of type 'Edm.Int32' cannot be converted to type 'Microsoft.Dynamics.CRM.${type}'.`,
+        400,
+        'InvalidQuery',
+        { innerCode: '0x80060888', route: true },
+      );
+    const named = /^[\w.]+'(.*)'$/.exec(value ?? '')?.[1];
+    if (named != null && named.split(',').some((member) => !members.has(member.trim())))
+      throw new DataError(`The string '${value}' is not a valid enumeration type constant.`, 400, 'InvalidQuery', {
+        innerCode: '0x80060888',
+        route: true,
+      });
   }
 }
 
@@ -291,6 +340,16 @@ function structureOf(name) {
     },
   };
 }
+// The function parameters that take a row's data rather than a reference to a row: a typed object needs no key (live
+// operations-functions RetrieveDuplicates.success).
+const ROW_DATA = { RetrieveDuplicates: new Set(['BusinessEntity']) };
+// A parameter that names a row: its type is a table, not a structure or an enumeration.
+const rowParameter =
+  (signature) =>
+  ({ name, type }) =>
+    !ROW_DATA[signature.name]?.has(name) &&
+    /^mscrm\./.test(type) &&
+    Boolean(structureOf(type.replace(/^mscrm\./, '')).structure?.table);
 // The messages that take a row as a reference: a row that names no key is no reference.
 const REFERENCE_MESSAGES = new Set(['GrantAccess', 'ModifyAccess', 'RevokeAccess']);
 const namesKey = (value) => Object.keys(value).some((key) => key === '@odata.id' || !key.includes('@'));
@@ -302,7 +361,10 @@ const namesKey = (value) => Object.keys(value).some((key) => key === '@odata.id'
 export function assertOperationParameters(signature, call) {
   if (signature.kind === 'function') {
     assertFunctionNames(signature, call.names, call.url);
-    return assertLiteralTypes(signature, call.paramsText, call.url.searchParams);
+    assertLiteralTypes(signature, call.paramsText, call.url.searchParams);
+    assertEnumLiterals(signature, call.paramsText, call.url.searchParams);
+    // The rows the aliases name are read with the URI (dataverse-function-references.mjs).
+    return call.references?.(signature.parameters.filter(rowParameter(signature)));
   }
   if (!call.payload) return undefined;
   // The rows of a bulk message are read with its table, in the order the body names them (dataverse-payload-reader.mjs).

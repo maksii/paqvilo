@@ -94,7 +94,8 @@ function filteredNames(text) {
   const bare = text
     .replace(/(?<![\w.])[\w.]*'(?:[^']|'')*'/g, ' ')
     .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, ' ');
-  return [...bare.matchAll(/[A-Za-z_]\w*(?:[./]\w+)*(?=(\s*[(:])?)/g)]
+  // A parameter name of a function call (PropertyName=...) is no property (live cov-operations md-filter-crm-in).
+  return [...bare.matchAll(/[A-Za-z_]\w*(?:[./]\w+)*(?=(\s*[(:=])?)/g)]
     .filter(([name, call]) => !call && !FILTER_WORDS.has(name) && !name.includes('.'))
     .map(([name]) => name.split('/')[0]);
 }
@@ -184,6 +185,10 @@ function assertNamedProperties(params, { type, properties, navigations }) {
     throw properties.has(name) ? notNavigation(name, type) : missingProperty(name, type);
   }
   for (const name of namesOf(params.get('$select'))) if (!known(name)) throw missingProperty(name, type);
+  // A lambda is refused before its variable is read as a property (live cov-operations md-filter-lambda).
+  const lambda = /\/(any|all)\s*\(/i.exec((params.get('$filter') ?? '').replace(/'(?:[^']|'')*'/g, ' '));
+  if (lambda)
+    throw refused(`The query node ${lambda[1][0].toUpperCase()}${lambda[1].slice(1).toLowerCase()} is not supported`);
   for (const name of filteredNames(params.get('$filter') ?? '')) if (!known(name)) throw missingProperty(name, type);
   if (DERIVED_PATH.test((params.get('$filter') ?? '').replace(/'(?:[^']|'')*'/g, ' ')))
     throw refused('Unable to evaluate query', 400, { innerCode: '0x80044183' });

@@ -159,7 +159,8 @@ function utcFromWall(iana, wallMs) {
 
 function zoneOf(code) {
   const zone = ZONE_BY_CODE.get(Number(code));
-  if (!zone) throw invalid(`TimeZoneCode ${code} is not a supported time zone.`); // Native wording not known.
+  // Live cov-operations local-time-unknown-zone.
+  if (!zone) throw invalid(`Unable to find TimeZoneDefinition with time zone code ${code}`);
   return zone;
 }
 

@@ -113,6 +113,15 @@ function attributeMaps(api, source, target) {
     .map((row) => [row.sourceattributename, row.targetattributename]);
 }
 
+function hasEntityMap(api, source, target) {
+  return (
+    Boolean(lookupNav(api, target, source)) ||
+    api.store
+      .tableRows('entitymap')
+      .some((row) => row.sourceentityname === source && row.targetentityname === target.logicalName)
+  );
+}
+
 // Assumed: validForUpdate and validForRead follow the validForCreate flag name on metadata definitions.
 function allowedFor(api, mapping, column, fieldType) {
   if (fieldType === 'All') return true;
@@ -238,6 +247,10 @@ function initializeFrom(api, ctx) {
   }
   const source = referenceOf(api, params.EntityMoniker, 'EntityMoniker');
   const fieldType = fieldTypeOf(params.TargetFieldType);
+  // A pair without a map is refused: a one-to-many relationship maps its two tables, as an entitymap row does (live
+  // cov-operations initialize-from-unmapped-target).
+  if (!hasEntityMap(api, source.mapping.logicalName, target))
+    throw invalid('There is no entity map defined for the given entities', '0x80040e01');
   const sourceRow = rowOf(api, source.mapping, source.id);
   authorize(api, ctx, source.mapping, 'read', sourceRow);
   // Secured source columns the caller cannot read are not copied.

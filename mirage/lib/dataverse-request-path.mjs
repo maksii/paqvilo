@@ -198,8 +198,20 @@ export const pathSegments = (pathname) =>
   (/^\/api\/data\/v[\d.]+\/(.*)$/i.exec(pathname)?.[1] ?? '').split('/').filter(Boolean).map(decoded).map(segmentOf);
 
 // A first segment that names no set: an operation, which must be the last one when it takes no composition, or nothing.
+// A JSON object written in an operation's parentheses: its first annotation is read where none is expected (live
+// cov-operations ref-inline-json-in-parens).
+function inlineAnnotation(args) {
+  const annotation = /=\s*\{\s*"@([\w.]+)"\s*:/.exec(args ?? '')?.[1];
+  return annotation
+    ? {
+        status: 400,
+        message: `The annotation '${annotation}' was found. This annotation is either not recognized or not expected at the current position.`,
+      }
+    : null;
+}
+
 function notSetProblem(head, second, isOperation) {
-  if (isOperation(head.name)) return second ? last(head.name, 400) : null;
+  if (isOperation(head.name)) return second ? last(head.name, 400) : inlineAnnotation(head.args);
   return { status: 404, message: `Resource not found for the segment '${head.name}'.` };
 }
 
@@ -231,6 +243,9 @@ export function pathProblem(segments, { isSet, isOperation, isMetadataSet }) {
   if (second.open) return SYNTAX;
   if (second.name.startsWith('Microsoft.Dynamics.CRM.')) return null;
   if (!head.args?.trim()) return collectionProblem(head, second, third);
+  // Empty parentheses after a row name an operation without its namespace, which the service does not find (live
+  // cov-operations unqualified-bound-function).
+  if (second.args === '') return { status: 404, message: `Resource not found for the segment '${second.name}()'` };
   if (second.args !== undefined) return null;
   return rowSegmentProblem(second, third);
 }
