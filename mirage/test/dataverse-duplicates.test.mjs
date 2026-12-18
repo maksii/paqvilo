@@ -120,6 +120,19 @@ const isDuplicate = (error) =>
   error instanceof DataError && error.status === 412 && error.details?.innerCode === '0x80040333';
 const target = (t, id) => ({ id, row: t.rules().find((r) => r.duplicateruleid === id) });
 
+// @test-kind observation: live cov-writes writes.bulk-create-suppress-duplicates-off: CreateMultiple with the gate off created the duplicate
+test('the bulk messages are not checked for duplicates even with the gate off', async () => {
+  const t = await setup();
+  addRule(t, { conditions: [{ base: 'code' }] });
+  t.rows().push({ widgetid: ID(10), code: 'A1', statecode: 0 });
+  const bulk = { headers: GATE, route: { kind: 'boundAction', name: 'CreateMultiple' } };
+  assert.equal(
+    errorOf(() => t.hooks.afterPreValidation(bulk, t.mapping, { operation: 'create', data: { code: 'A1' } })),
+    null,
+  );
+  assert.ok(isDuplicate(errorOf(() => write(t, 'create', { code: 'A1' }))));
+});
+
 // @test-kind contract: Paqvilo install seeds duplicate rule tables as dataverseOnly and leaves mappings it does not own
 test('install seeds the duplicate rule tables as dataverseOnly and leaves a mapping it does not own', async () => {
   const store = new DataStore({ state: emptyState() });

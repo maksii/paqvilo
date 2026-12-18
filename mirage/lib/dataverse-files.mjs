@@ -274,6 +274,16 @@ const fileColumn = (mapping, column) => {
   return kind ? { column, kind, def } : null;
 };
 const imageColumns = (mapping) => Object.entries(columnsOf(mapping)).filter(([, def]) => kindOf(def) === 'image');
+// The columns a read derives from a file or an image column: a write may send them, and the service drops them (live
+// cov-writes writes.post-readonly-file-image-parts).
+const COMPANIONS = { file: ['_name'], image: ['_url', 'id', '_timestamp'] };
+/** The kind (file or image) of a table's column, or null. */
+export const fileColumnKind = (mapping, column) => fileColumn(mapping, column)?.kind ?? null;
+/** Whether name is a read-only companion of one of the table's file or image columns. */
+export const isFileCompanion = (mapping, name) =>
+  Object.entries(columnsOf(mapping)).some(([column, def]) =>
+    (COMPANIONS[kindOf(def)] ?? []).some((suffix) => name === column + suffix),
+  );
 // Without an isPrimary flag, the column named entityimage or a table's only image is the primary one (live open30 row).
 const isPrimary = (mapping, column, def) =>
   def?.isPrimary === true ||
@@ -535,6 +545,15 @@ function targetOf(store, target) {
   return { mapping, id };
 }
 
+// Where the binary reader of a file column stops on a body without a content type (live cov-writes
+// writes.file-upload-no-content-type).
+const BINARY_READ_STACK =
+  '\r\n   at Microsoft.OData.ODataMessageReader.GetContentTypeHeader(ODataPayloadKind[] payloadKinds)' +
+  '\r\n   at Microsoft.OData.ODataMessageReader.ReadFromInput[T](Func`2 readFunc, ODataPayloadKind[] payloadKinds)' +
+  '\r\n   at Microsoft.AspNet.OData.Formatter.Deserialization.ODataPrimitiveDeserializer.Read(ODataMessageReader messageReader, Type type, ODataDeserializerContext readContext)' +
+  '\r\n   at Microsoft.Crm.Extensibility.ODataV4.CrmODataBinaryTypeDeserializer.Read(ODataMessageReader messageReader, Type type, ODataDeserializerContext readContext)' +
+  '\r\n   at Microsoft.AspNet.OData.Formatter.ODataInputFormatterHelper.ReadFromStream(Type type, Object defaultValue, IEdmModel model, ODataVersion version, Uri baseAddress, IWebApiRequestMessage internalRequest, Func`1 getODataRequestMessage, Func`2 getEdmTypeDeserializer, Func`2 getODataPayloadDeserializer, Func`1 getODataDeserializerContext, Action`1 registerForDisposeAction, Action`1 logErrorAction).';
+
 function bodyOf(c) {
   if (typeof c.body !== 'string') return c.body ?? {};
   try {
@@ -572,7 +591,8 @@ function fileUploadError(c, kind) {
   let reason = 'Microsoft.OData.ODataException: An unexpected property was found in the payload.';
   if (!type)
     reason =
-      'Microsoft.OData.ODataContentTypeException: A missing or empty content type header was found when trying to read a message. The content type header is required.';
+      'Microsoft.OData.ODataContentTypeException: A missing or empty content type header was found when trying to read a message. The content type header is required.' +
+      BINARY_READ_STACK;
   else if (Object.keys(c.body ?? {}).some((key) => key.endsWith('@odata.bind')))
     reason =
       "Microsoft.OData.ODataException: An OData property annotation 'odata.bind' was found. This property annotation is either not recognized or not expected at the current position.";

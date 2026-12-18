@@ -294,7 +294,13 @@ async function calculateRollupField(api, ctx) {
   const row = rowOf(api, mapping, target.id);
   const definition = fieldOf(api, mapping, name);
   if (Number(enumValue(definition.sourceType)) !== ROLLUP_SOURCE_TYPE || !definition.formulaDefinition)
-    throw invalid(`The ${name} column has no rollup definition.`);
+    // The column's own type names it (live cov-writes-defs writes.rollup-column-write.calculate-other).
+    throw new DataError(
+      `Field ${name} of type ${definition.dataverseType} does not support Recalculate action. Recalculate action can only be invoked for rollup field.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060554' },
+    );
   authorize(api, ctx, mapping, 'read', row);
 
   // dataverse-rollup.mjs, when installed, owns the evaluation (pack rollups, its subset parser and the state-2 diagnostics).

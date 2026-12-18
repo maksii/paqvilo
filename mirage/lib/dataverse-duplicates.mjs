@@ -225,7 +225,9 @@ function duplicatesUnder(store, rule, base, selfId) {
 }
 
 // Create and update are checked only when the request sends MSCRM.SuppressDuplicateDetection: false (the default suppresses it).
+// The bulk messages never check (live cov-writes writes.bulk-create-suppress-duplicates-off).
 const detectionRequested = (c) =>
+  c.route?.kind !== 'boundAction' &&
   Object.entries(c.headers ?? {}).some(
     ([name, value]) =>
       name.toLowerCase() === 'mscrm.suppressduplicatedetection' && String(value).trim().toLowerCase() === 'false',

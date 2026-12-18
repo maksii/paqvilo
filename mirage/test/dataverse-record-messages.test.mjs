@@ -563,6 +563,7 @@ test('CalculateRollupField returns only the id, the column, its date and state, 
   assert.equal(t.row('account', ACCOUNT_A, 'accountid').contactcount, 1, 'the stored value is still written');
 });
 
+// @test-kind observation: live cov-writes-defs writes.rollup-column-write.calculate-other answered 400 0x80060554 naming the column's type
 test('CalculateRollupField rejects a column without a rollup definition', async () => {
   const t = setup();
   const error = await failure(
@@ -572,7 +573,11 @@ test('CalculateRollupField rejects a column without a rollup definition', async 
     }),
   );
   assert.equal(error.status, 400);
-  assert.equal(error.details.innerCode, '0x80040203');
+  assert.equal(error.details.innerCode, '0x80060554');
+  assert.equal(
+    error.message,
+    'Field name of type nvarchar does not support Recalculate action. Recalculate action can only be invoked for rollup field.',
+  );
 });
 
 test("IsValidStateTransition checks the status option's state, its TransitionData and the statecode name", async () => {

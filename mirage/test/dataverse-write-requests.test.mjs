@@ -16,7 +16,16 @@ async function fixture(t) {
         ['name', 'nvarchar'],
         ['note', 'nvarchar'],
         ['attachment', 'file', '<MaxSizeInKB>64</MaxSizeInKB>'],
+        ['price', 'money'],
+        ['picture', 'image'],
+        ['total', 'decimal', '<SourceType>2</SourceType>'],
       ],
+    }),
+    'Entities/gadget/Entity.xml': entityXml({
+      table: 'gadget',
+      set: 'gadgets',
+      name: 'name',
+      attributes: [['name', 'nvarchar']],
     }),
     'Entities/part/Entity.xml': entityXml({
       table: 'part',
@@ -29,6 +38,13 @@ async function fixture(t) {
     }),
     'Other/Relationships.xml': relationshipsXml([
       { schemaName: 'widget_parts', type: 'OneToMany', referencing: 'part', referenced: 'widget', lookup: 'widgetref' },
+      {
+        schemaName: 'widget_gadgets',
+        type: 'ManyToMany',
+        first: 'widget',
+        second: 'gadget',
+        intersect: 'widget_gadgets',
+      },
     ]),
   });
   t.after(api.close);
@@ -284,4 +300,133 @@ test('a JSON batch with a split atomicity group or more than 1000 parts', async 
     message:
       "The current batch message contains too many parts. A maximum number of '1000' query operations and change sets are allowed in a batch message.",
   });
+});
+
+// @test-kind observation: live cov-writes writes.post-readonly-money-base and post-readonly-file-image-parts created the row without those values
+test('a create drops the exchange rate and the parts of file and image columns it sends', async (t) => {
+  const { call, widget } = await fixture(t);
+  const id = await widget({ exchangerate: 2, attachment_name: 'x.txt', picture_url: '/x', pictureid: randomUUID() });
+  const read = await call(`widgets(${id})?$select=name,attachment_name,picture_url,pictureid`);
+  assert.equal(read.status, 200);
+  assert.deepEqual([read.body.attachment_name, read.body.picture_url, read.body.pictureid], [null, null, null]);
+});
+
+// @test-kind observation: live cov-writes writes.post-file-in-json answered 400 0x80060888 and created nothing
+test('a file column sent with content in place of its id is refused', async (t) => {
+  const { request, call, error } = await fixture(t);
+  const id = randomUUID();
+  const response = await request('widgets', {
+    method: 'POST',
+    headers: json,
+    body: JSON.stringify({ widgetid: id, name: 'W', attachment: 'aGVsbG8=' }),
+  });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await error(response), {
+    code: '0x80060888',
+    message: 'The file attribute value sent aGVsbG8= is not a valid Guid.',
+  });
+  assert.equal((await call(`widgets(${id})`)).status, 404);
+});
+
+// @test-kind observation: live cov-writes writes.assign-null-owner (400 0x80040203) and bind-collection-on-update (400 0x80040216)
+test('an update cannot clear the owner or bind a collection', async (t) => {
+  const { request, widget, error, call } = await fixture(t);
+  const row = await widget();
+  const patch = (body) => request(`widgets(${row})`, { method: 'PATCH', headers: json, body: JSON.stringify(body) });
+  const owner = await patch({ 'ownerid@odata.bind': null });
+  assert.equal(owner.status, 400);
+  assert.deepEqual(await error(owner), { code: '0x80040203', message: 'Attribute: ownerid cannot be set to NULL' });
+  const gadget = randomUUID();
+  assert.equal((await call('gadgets', { method: 'POST', body: { gadgetid: gadget, name: 'G' } })).status, 204);
+  const bound = await patch({ 'widget_gadgets@odata.bind': [`/gadgets(${gadget})`] });
+  assert.equal(bound.status, 400);
+  assert.deepEqual(await error(bound), {
+    code: '0x80040216',
+    message:
+      "System.ArgumentException: Invalid name character in 'Tuple`2'. The '`' character, hexadecimal value 0x60, cannot be included in a name.",
+  });
+  assert.equal((await call(`widgets(${row})/widget_gadgets`)).body.value.length, 0);
+});
+
+// @test-kind observation: live cov-writes writes.deep-insert-nested-bind (204, the child under the new row)
+test('a row deep-inserted into a collection belongs to its new parent whatever it binds itself', async (t) => {
+  const { call, widget } = await fixture(t);
+  const other = await widget();
+  const id = randomUUID();
+  const part = randomUUID();
+  const created = await call('widgets', {
+    method: 'POST',
+    body: {
+      widgetid: id,
+      name: 'W',
+      widget_parts: [{ partid: part, name: 'P', 'widgetref@odata.bind': `/widgets(${other})` }],
+    },
+  });
+  assert.equal(created.status, 204);
+  assert.equal((await call(`parts(${part})?$select=_widgetref_value`)).body._widgetref_value, id);
+});
+
+// @test-kind observation: live cov-writes writes.delete-collection-ref-without-id (400 0x80060888, the link kept)
+test('a collection link cannot be removed without its $id', async (t) => {
+  const { request, call, widget, error } = await fixture(t);
+  const row = await widget();
+  const part = randomUUID();
+  const bind = { partid: part, name: 'P', 'widgetref@odata.bind': `/widgets(${row})` };
+  assert.equal((await call('parts', { method: 'POST', body: bind })).status, 204);
+  const unlinked = await request(`widgets(${row})/widget_parts/$ref`, { method: 'DELETE' });
+  assert.equal(unlinked.status, 400);
+  assert.deepEqual(await error(unlinked), {
+    code: '0x80060888',
+    message: "Unable to get property with name 'widgetref' in entity widget and model version 'Potassium'",
+  });
+  assert.equal((await call(`parts(${part})?$select=_widgetref_value`)).body._widgetref_value, row);
+});
+
+// @test-kind observation: live cov-writes writes.file-upload-no-content-type answered the binary reader's stack trace after its text
+test('a file upload without a content type names where the binary reader stopped', async (t) => {
+  const { request, widget, error } = await fixture(t);
+  const response = await request(`widgets(${await widget()})/attachment`, {
+    method: 'PATCH',
+    headers: { 'x-ms-file-name': 'n.txt' },
+    body: new Uint8Array([1, 2, 3]),
+  });
+  assert.equal(response.status, 400);
+  const { code, message } = await error(response);
+  assert.equal(code, '0x80048d19');
+  assert.match(
+    message,
+    /The content type header is required\.\r\n {3}at Microsoft\.OData\.ODataMessageReader\.GetContentTypeHeader\(/,
+  );
+  assert.match(
+    message,
+    /CrmODataBinaryTypeDeserializer\.Read\(.*\r\n {3}at .*ReadFromStream\(.*Action`1 logErrorAction\)\.$/s,
+  );
+});
+
+// @test-kind observation: live cov-writes-defs writes.mergelabels-temp-column.invalid answered 405 0x80060888 and left the column as it was
+test('a MergeLabels value that is no boolean is refused before the definition is read', async (t) => {
+  const { request, error } = await fixture(t);
+  const response = await request("EntityDefinitions(LogicalName='widget')/Attributes(LogicalName='note')", {
+    method: 'PUT',
+    headers: { ...json, 'MSCRM.MergeLabels': 'maybe' },
+    body: '{}',
+  });
+  assert.equal(response.status, 405);
+  assert.deepEqual(await error(response), {
+    code: '0x80060888',
+    message: 'MergeLabels parameter should be a boolean',
+  });
+});
+
+// @test-kind observation: live cov-writes-defs writes.rollup-column-write.date and .state answered 204 and left both values as they were
+test('an update drops the date and state of a rollup column', async (t) => {
+  const { request, call, widget } = await fixture(t);
+  const row = await widget();
+  const response = await request(`widgets(${row})`, {
+    method: 'PATCH',
+    headers: json,
+    body: JSON.stringify({ total_date: '2001-02-03T04:05:06Z', total_state: 1, note: 'written' }),
+  });
+  assert.equal(response.status, 204);
+  assert.equal((await call(`widgets(${row})?$select=note`)).body.note, 'written');
 });

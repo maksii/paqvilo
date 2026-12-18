@@ -128,7 +128,8 @@ const urlOf = (c, path) => `${c.origin}/api/data/${c.version}/${path}`;
 const mergeHeader = (headers = {}) =>
   Object.entries(headers).some(([name, value]) => lower(name) === 'mscrm.mergelabels' && lower(value) === 'true');
 const mergeLabels = (existing = {}, incoming, merge) => {
-  if (incoming === undefined) return existing;
+  // A label sent without any language keeps the one there is (live cov-writes-defs writes.mergelabels-temp-column.after-false).
+  if (incoming === undefined || !Object.keys(incoming).length) return existing;
   if (merge) return { ...existing, ...incoming };
   return incoming;
 };

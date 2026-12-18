@@ -121,7 +121,7 @@ import {
   MANAGED_TYPE,
   isManagedProperty,
 } from './dataverse-values.mjs';
-import { assertUploadOptions, imageParts, sameImage } from './dataverse-files.mjs';
+import { assertUploadOptions, fileColumnKind, imageParts, isFileCompanion, sameImage } from './dataverse-files.mjs';
 import { checkWriteHeaders } from './dataverse-write-headers.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { USER_LOOKUPS, columnBagOrder, joinedBagOrder } from './dataverse-column-bag.mjs';
@@ -2084,8 +2084,30 @@ export function createRecordHandlers({
     const deepInsert = navigationOf(mapping, key) && body[key] && typeof body[key] === 'object';
     if (LOOKUP_SYSTEM.has(key) || LOOKUP_VALUE.test(key) || (lookup && !deepInsert))
       throw plainLookupError(key, mapping.logicalName, body[key]);
-    if (!isMember(mapping, key)) throw unknownProperty(key, mapping);
+    // A file column holds the id of its file: content sent in its place is refused (live cov-writes writes.post-file-in-json).
+    if (typeof body[key] === 'string' && !GUID_TEXT.test(body[key]) && fileColumnKind(mapping, key) === 'file')
+      throw invalid(`The file attribute value sent ${body[key]} is not a valid Guid.`, '0x80060888');
+    if ((!update && readOnlyCompanion(mapping, key)) || rollupCompanion(mapping, key)) delete body[key];
+    else if (!isMember(mapping, key)) throw unknownProperty(key, mapping);
   }
+  // A column a read derives, the exchange rate of a table with money and the parts of a file or an image, is dropped from a
+  // create (live cov-writes writes.post-readonly-money-base, post-readonly-file-image-parts).
+  // The date and state a rollup column keeps beside its value are the recalculation's: a write of them is dropped (live
+  // cov-writes-defs writes.rollup-column-write.date, .state).
+  const rollupCompanion = (mapping, key) => {
+    const [, column] = /^(.+)_(?:date|state)$/.exec(key) ?? [];
+    if (!column || isMember(mapping, key)) return false;
+    const definition = store.fieldDefinition(mapping.logicalName, column, fieldsOf);
+    const sourceType = definition?.sourceType ?? definition?.columnMetadata?.sourceType;
+    return Number(sourceType?.Value ?? sourceType) === 2;
+  };
+  const readOnlyCompanion = (mapping, key) =>
+    !isMember(mapping, key) &&
+    (isFileCompanion(mapping, key) ||
+      (key === 'exchangerate' &&
+        Object.values(store.fieldDefinitions(mapping.logicalName, fieldsOf)).some(
+          (def) => fieldKind(def) === 'money',
+        )));
   // What the payload reader needs to know of a table: its columns by EDM type and its navigations.
   const EDM_KINDS = {
     string: 'String',
@@ -2185,6 +2207,16 @@ export function createRecordHandlers({
       if (key.endsWith(BIND)) {
         const nav = key.slice(0, -BIND.length);
         if (!isBindable(mapping, nav)) throw undeclared(mapping.entitySet, nav);
+        // A row always has an owner (live cov-writes writes.assign-null-owner).
+        if (update && nav === 'ownerid' && body[key] === null)
+          throw invalid('Attribute: ownerid cannot be set to NULL');
+        // An update cannot bind a collection: the service fails naming its own tuple type (live cov-writes
+        // writes.bind-collection-on-update).
+        if (update && navigationOf(mapping, nav)?.many)
+          throw invalid(
+            "System.ArgumentException: Invalid name character in 'Tuple`2'. The '`' character, hexadecimal value 0x60, cannot be included in a name.",
+            '0x80040216',
+          );
         continue;
       }
       admitColumn(mapping, body, key, update);
@@ -6526,6 +6558,13 @@ export function createRecordHandlers({
       return { status: 204 };
     }
     const target = store.resolveMapping(rel.entity);
+    // A one-to-many link removed without its $id is looked for as a property of this table (live cov-writes
+    // writes.delete-collection-ref-without-id).
+    if (route.kind !== 'navigationRef' && !c.url.searchParams.has('$id') && !rel.intersect && readsNatively(c))
+      throw invalid(
+        `Unable to get property with name '${rel.to}' in entity ${mapping.logicalName} and model version 'Potassium'`,
+        '0x80060888',
+      );
     const ref = route.kind === 'navigationRef' ? null : refOf(c.url.searchParams.get('$id'), { urlKey: true });
     if (ref && ref.set !== target.entitySet)
       throw new DataError(

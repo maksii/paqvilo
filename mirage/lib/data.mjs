@@ -215,6 +215,15 @@ class PromotedBackup {
 }
 // A rollback backup is a whole copy of the state, or a lazy one (state-tracking.mjs) that copied only what the
 // transaction reached.
+// A row deep-inserted into a collection belongs to the row it is inserted under: a bind of its own on that lookup is ignored
+// (live cov-writes writes.deep-insert-nested-bind).
+function withoutParentBind(relationships, value, column) {
+  const navigations = Object.keys(relationships).filter(
+    (name) => relationships[name]?.many === false && relationships[name].from === column,
+  );
+  const binds = new Set([column, ...navigations].map((name) => name + '@odata.bind'));
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !binds.has(key)));
+}
 const lazyBackup = (backup) => backup instanceof LazyBackup || backup instanceof PromotedBackup;
 // Closes the lazy backup a replaced rollback point held (a promoted one closes the backup it wraps); a whole copy has nothing to close.
 const closeBackup = (backup) => {
@@ -7479,7 +7488,7 @@ export class DataStore {
           yield* this.createSteps(
             target.logicalName,
             {
-              ...value,
+              ...withoutParentBind(this.relationshipsFor(target, identity), value, item.rel.to),
               [item.rel.to]: {
                 id: scalar(row[item.rel.from]),
                 logical_name: m.logicalName,

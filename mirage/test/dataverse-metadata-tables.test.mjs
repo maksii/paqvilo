@@ -399,6 +399,19 @@ test('MergeLabels keeps other languages on tables and columns; without it the la
   });
 });
 
+// @test-kind observation: live cov-writes-defs writes.mergelabels-temp-column.after-false: a Description with no labels left the old one
+test('a label sent without any language keeps the label there is, with or without MergeLabels', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  await createBankAccount(api);
+  const path = entityPath('new_bankaccount');
+  const attribute = `${path}/Attributes(${readService(store).metadataId('attribute', 'new_bankaccount', 'new_accountname')})`;
+  await send(api, 'PUT', attribute, { body: { Description: label('kept') } });
+  await send(api, 'PUT', attribute, { body: { DisplayName: label('Renamed'), Description: { LocalizedLabels: [] } } });
+  const facts = store.state.mappings.new_bankaccount.fields.new_accountname.columnMetadata;
+  assert.deepEqual([facts.labels, facts.descriptionLabels], [{ 1033: 'Renamed' }, { 1033: 'kept' }]);
+});
+
 test('column PUT changes the writable properties and refuses a property the column type does not have', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);

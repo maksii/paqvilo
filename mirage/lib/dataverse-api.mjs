@@ -2205,18 +2205,25 @@ const namesNothing = (d, route) =>
   !(route.candidate && d.operations.has(route.candidate.name)) &&
   !Object.values(d.store.state.mappings).some((mapping) => mapping.entitySet === route.set);
 
-function bypassRequestSettings(d, headers, caller) {
-  // MSCRM.BypassCustomPluginExecution: true needs prvBypassCustomPlugins. MSCRM.BypassBusinessLogicExecution (a comma list)
-  // needs prvBypassCustomBusinessLogic; CustomSync also skips the synchronous plug-in phase, as the header asks.
-  const pluginsValue = String(headers['mscrm.bypasscustompluginexecution'] ?? '')
+// A boolean request header's value, lowercased; one that is no boolean is refused before any write (live cov-writes
+// writes.bypass-plugins-invalid, cov-writes-defs writes.mergelabels-temp-column.invalid).
+function booleanHeader(headers, name, parameter) {
+  const value = String(headers[name] ?? '')
     .trim()
     .toLowerCase();
-  // A value that is no boolean is refused before any write (live cov-writes writes.bypass-plugins-invalid).
-  if (pluginsValue && !['true', 'false', '1', '0'].includes(pluginsValue))
-    throw new DataError('BypassCustomPluginExecution parameter should be a boolean', 405, 'MethodNotAllowed', {
+  if (value && !['true', 'false', '1', '0'].includes(value))
+    throw new DataError(`${parameter} parameter should be a boolean`, 405, 'MethodNotAllowed', {
       httpStatus: 405,
       innerCode: '0x80060888',
     });
+  return value;
+}
+
+function bypassRequestSettings(d, headers, caller) {
+  // MSCRM.BypassCustomPluginExecution: true needs prvBypassCustomPlugins. MSCRM.BypassBusinessLogicExecution (a comma list)
+  // needs prvBypassCustomBusinessLogic; CustomSync also skips the synchronous plug-in phase, as the header asks.
+  const pluginsValue = booleanHeader(headers, 'mscrm.bypasscustompluginexecution', 'BypassCustomPluginExecution');
+  booleanHeader(headers, 'mscrm.mergelabels', 'MergeLabels');
   const plugins = ['true', '1'].includes(pluginsValue);
   const logic = String(headers['mscrm.bypassbusinesslogicexecution'] ?? '')
     .split(',')
@@ -2690,6 +2697,7 @@ async function answerBatch(d, c, common) {
     // changeset they run in its transaction, so a metadata change rolls back with the changeset.
     const extension = (d.routes ?? []).find((entry) => !entry.anonymous && entry.match(target.pathname, method));
     if (extension) {
+      booleanHeader(partHeaders, 'mscrm.mergelabels', 'MergeLabels');
       return extension.handler(
         extensionContext(
           {
@@ -2829,7 +2837,10 @@ async function route(d, c) {
   const extension = (d.routes ?? []).find((entry) => entry.match(path, c.method));
   if (extension) {
     c.meta.kind = 'extension';
-    return authenticated(d, c, (caller) => extension.handler(extensionContext(c, caller)));
+    return authenticated(d, c, (caller) => {
+      booleanHeader(c.req.headers, 'mscrm.mergelabels', 'MergeLabels');
+      return extension.handler(extensionContext(c, caller));
+    });
   }
   if (path === '/api/discovery/v2.0' || path === '/api/discovery/v2.0/') {
     c.meta.kind = 'discovery';
