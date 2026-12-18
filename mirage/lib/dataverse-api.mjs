@@ -1993,7 +1993,7 @@ async function dataApi(d, c, route) {
   const problem = unreadPath(d, c, route);
   if (problem) return authenticated(d, c, () => problem());
   // Only a read of a keyed navigation item's member reaches the service; any other request has no route.
-  if (route.kind === 'unknown' || (route.kind === 'navigationMember' && req.method !== 'GET'))
+  if (route.kind === 'unknown' || (route.kind === 'navigationMember' && c.method !== 'GET'))
     return envelope(404, '', route.message, requestId);
   // An invalid single segment with a candidate may still name an operation; operationCall refuses it when none is registered.
   if (route.kind === 'invalid' && !route.candidate) {
@@ -2014,7 +2014,7 @@ async function dataApi(d, c, route) {
   const handle = (caller) => {
     const request = dataRequest(c, route, caller);
     return refusal?.status === 412 && c.method === 'GET'
-      ? versionRefusal(d, request, refusal)
+      ? versionRefusalAfterPath(d, request, refusal)
       : handleDataRequest(d, request);
   };
   const answer = (caller) => (refusal && refusal.status !== 412 ? refusal : handle(caller));
@@ -2024,7 +2024,7 @@ async function dataApi(d, c, route) {
 // The service resolves the URI before it reads OData-Version, so a path it cannot resolve answers its own error first (live
 // cov2-cross odata-version-bad-unknown-route). Mirage resolves a path while it reads, so a read is resolved and only a
 // resolution error is kept; other methods answer the 412 without running.
-async function versionRefusal(d, request, refusal) {
+async function versionRefusalAfterPath(d, request, refusal) {
   try {
     await handleDataRequest(d, request);
   } catch (error) {
@@ -2806,10 +2806,10 @@ async function answerBatch(d, c, common) {
     if (!METHODS.has(method))
       return envelope(405, '', `The requested resource does not support http method '${method}'.`, c.requestId);
     // A part's own OData-Version is checked as a top-level one is (live cov-writes writes.batch-part-odata-version).
-    const version = versionRefusal(headers['odata-version'], c.requestId);
-    if (version) {
-      delete version.headers.REQ_ID;
-      return version;
+    const partVersion = versionRefusal(headers['odata-version'], c.requestId);
+    if (partVersion) {
+      delete partVersion.headers.REQ_ID;
+      return partVersion;
     }
     if (
       parsed.json &&
