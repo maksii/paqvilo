@@ -98,3 +98,60 @@ test('parameter aliases that name each other run out of reader depth', async (t)
     ['w2'],
   );
 });
+
+const VIEW = '60000000-0000-4000-8000-000000000001';
+const VIEW_XML =
+  '<fetch version="1.0" mapping="logical"><entity name="widget"><attribute name="widgetid" /><attribute name="name" />' +
+  '<order attribute="name" descending="false" /></entity></fetch>';
+const withView = (s) => {
+  s.tables.savedquery = [
+    { savedqueryid: VIEW, name: 'Widgets', returnedtypecode: 'widget', fetchxml: VIEW_XML, querytype: 0 },
+  ];
+  s.tables.widget.push({ widgetid: WIDGET(3), name: 'w3', code: 'c-3', note: null, qty: 3 });
+};
+
+test('a stored view takes $top, $orderby and $count as its own and refuses the other options', async (t) => {
+  const { send } = await keyRulesApi(t, { configure: withView });
+  const names = (answer) => answer.json.value.map((row) => row.name);
+  // views.savedQuery.topOrderby: the order replaces the view's.
+  assert.deepEqual(names(await send('GET', `widgets?savedQuery=${VIEW}&$top=1&$orderby=name%20desc`)), ['w3']);
+  // views.savedQuery.count
+  const counted = await send('GET', `widgets?savedQuery=${VIEW}&$count=true`);
+  assert.equal(counted.json['@odata.count'], 3);
+  assert.deepEqual(names(counted), ['w1', 'w2', 'w3']);
+  // views.savedQuery.skip and views.savedQuery.apply
+  const alone = [
+    400,
+    '0x80060888',
+    'Only $select,$top,$orderby,$filter,$skiptoken,$expand,$count,api-version,partitionId,feedRangeId query options are supported when a SavedQuery, UserQuery, or FetchXml parameter is provided',
+  ];
+  assert.deepEqual(fault(await send('GET', `widgets?savedQuery=${VIEW}&$skip=1`)), alone);
+  assert.deepEqual(fault(await send('GET', `widgets?savedQuery=${VIEW}&$apply=aggregate($count%20as%20n)`)), alone);
+  // views.savedQuery.expand
+  assert.deepEqual(fault(await send('GET', `widgets?savedQuery=${VIEW}&$expand=widget_parts($select=name)`)), [
+    400,
+    '0x80060888',
+    'Only many-to-one relationship are supported while passing $expand with saved query,user query or fetchXml.',
+  ]);
+});
+
+test('a stored view is paged by Prefer odata.maxpagesize and linked to its next page', async (t) => {
+  const { send } = await keyRulesApi(t, { configure: withView });
+  const pages = [];
+  let path = `widgets?savedQuery=${VIEW}`;
+  while (path && pages.length < 4) {
+    const answer = await send('GET', path, { headers: { prefer: 'odata.maxpagesize=1' } });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.headers['preference-applied'], 'odata.maxpagesize=1');
+    pages.push(answer.json.value.map((row) => row.name));
+    const next = answer.json['@odata.nextLink'];
+    // views.savedQuery.paged: the link keeps the view and names the next page's cookie.
+    if (next)
+      assert.match(
+        next,
+        /\/widgets\?savedQuery=60000000-0000-4000-8000-000000000001&\$skiptoken=%3Ccookie%20pagenumber=%22\d%22/,
+      );
+    path = next?.slice(next.indexOf('/api/data/v9.2/') + '/api/data/v9.2/'.length);
+  }
+  assert.deepEqual(pages, [['w1'], ['w2'], ['w3']]);
+});

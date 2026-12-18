@@ -44,11 +44,12 @@ const storedQueryAlone = (details = {}) =>
   );
 /**
  * A stored query goes with a fixed list of other options. Below one row (a property, a function bound to the row) the refusal
- * has no nosniff; a count has it (live open26 twoValue.*, open25 access.029-.031 against count.029-.031).
+ * has no nosniff; a count and a collection have it (live open26 twoValue.*, open25 access.029-.031 against count.029-.031,
+ * cov-odata-query views.savedQuery.skip).
  */
-export function assertBesideStoredQuery(params) {
+export function assertBesideStoredQuery(params, details = { nosniff: false }) {
   if (namesStoredQuery(params) && [...params.keys()].some((name) => !BESIDE_STORED.has(name)))
-    throw storedQueryAlone({ nosniff: false });
+    throw storedQueryAlone(details);
 }
 
 /** `$search` or `$levels`, whichever the query names first (live open26 two.039, two.166, open20 pair.032). */

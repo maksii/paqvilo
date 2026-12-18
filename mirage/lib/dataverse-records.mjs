@@ -5001,6 +5001,19 @@ export function createRecordHandlers({
     keepOptions(c, read, { $select: selectText(read.select), $expand: '' });
     return collectionPage(c, mapping, { tracked: true, start: true });
   }
+  // A stored view paged by Prefer odata.maxpagesize: its FetchXML carries the page, and the next one is linked as a
+  // collection's is (live cov-odata-query views.savedQuery.paged).
+  function viewPage(c, mapping, answer) {
+    const read = fetchXmlPage({ ...c, prefer: { ...c.prefer, maxPageSize: null } }, mapping, answer.fetchXml, {
+      order: answer.columnOrder,
+    });
+    const { [`@${PAGING_COOKIE}`]: cookie, ...body } = read.body;
+    if (cookie) {
+      const token = cookie.replace(/(pagingcookie=")([^"]*)/, (_, name, text) => name + decodeURIComponent(text));
+      body['@odata.nextLink'] = linkOf(c, collectionBase(c, mapping), '$skiptoken', skipTokenQueryValue(token));
+    }
+    return { ...read, headers: { ...read.headers, ...writtenHeader(c.prefer) }, body };
+  }
   async function collection(c) {
     const { mapping, url } = c;
     if (isElastic(mapping) && url.searchParams.has('$expand'))
@@ -5010,6 +5023,7 @@ export function createRecordHandlers({
     const readFilter = c.beforeMainRead ? null : filterOf(c, mapping);
     await source(c, mapping, { single: false, id: null });
     const answer = await firstAnswer('query', c, mapping);
+    if (answer?.viewPage) return viewPage(c, mapping, answer);
     if (answer !== undefined)
       return answer.fetchXml != null
         ? fetchXmlPage(c, mapping, answer.fetchXml, { order: answer.columnOrder })
@@ -7964,7 +7978,11 @@ export function createRecordHandlers({
     const reading = method === 'GET';
     switch (route.kind) {
       case 'collection':
-        if (reading && !ordersOwnOptions(c)) checkQuery(url, { nativeSyntax: true, reading: true });
+        if (reading && !ordersOwnOptions(c)) {
+          // A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip).
+          if (readsNatively(c)) assertBesideStoredQuery(params, {});
+          checkQuery(url, { nativeSyntax: true, reading: true });
+        }
         return;
       case 'entity':
         // A write reads the options of the row it answers.

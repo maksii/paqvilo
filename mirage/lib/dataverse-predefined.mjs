@@ -5,6 +5,8 @@ import { DataError } from './data-error.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { ownerColumns } from './dataverse-security.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
+import { parseDataverseTop } from './dataverse-top.mjs';
+import { parseExpand, parseOrderBy } from './odata-query.mjs';
 
 const TEXT = 'nvarchar',
   INT = 'int',
@@ -134,6 +136,55 @@ function withRelationship(api, c, fetchXml) {
   );
 }
 
+// The options a direct read gives beside a stored view: only many-to-one expansions (the records layer checks the list of
+// options). $top, $orderby and $count run as the view's own top, order and total, and Prefer odata.maxpagesize pages it as a
+// collection is paged, from the cookie of its $skiptoken (live cov-odata-query views.savedQuery.*: an order replaces the
+// view's). Answers { xml, paged }.
+const VIEW_COOKIE = /<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"/;
+const attributeText = (value) => String(value).replace(/[&<>"]/g, (ch) => `&#${ch.codePointAt(0)};`);
+function viewPageAttributes(c) {
+  const size = c.prefer?.maxPageSize;
+  if (!(size > 0) || c.url.searchParams.has('$top')) return [];
+  const cookie = VIEW_COOKIE.exec(c.url.searchParams.get('$skiptoken') ?? '');
+  if (!cookie) return [`count="${size}"`];
+  let inner = cookie[2];
+  try {
+    inner = decodeURIComponent(decodeURIComponent(inner));
+  } catch {
+    // A cookie that is no percent-encoding is read as it is.
+  }
+  return [`count="${size}"`, `page="${Number(cookie[1])}"`, `paging-cookie="${attributeText(inner)}"`];
+}
+function withViewOptions(api, c, mapping, fetchXml) {
+  const params = c.url.searchParams;
+  const relationships = relationshipsOf(api.store, mapping.logicalName, mapping.relationships);
+  if (parseExpand(params.get('$expand')).some((item) => relationships[item.navigation]?.many))
+    throw new DataError(
+      'Only many-to-one relationship are supported while passing $expand with saved query,user query or fetchXml.',
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060888' },
+    );
+  const paging = viewPageAttributes(c);
+  const attributes = [...paging];
+  if (params.has('$top')) attributes.push(`top="${parseDataverseTop(params.get('$top'))}"`);
+  if (params.get('$count') === 'true') attributes.push('returntotalrecordcount="true"');
+  let xml = attributes.length ? fetchXml.replace(/<fetch\b/i, (open) => `${open} ${attributes.join(' ')}`) : fetchXml;
+  const order = parseOrderBy(params.get('$orderby'), { nativeSyntax: true });
+  if (order.length && order.every((item) => item.path.length === 1)) {
+    const orders = order
+      .map((item) => `<order attribute="${item.path[0]}" descending="${item.descending}" />`)
+      .join('');
+    xml = xml
+      .replace(/<order\b[^>]*\/>/gi, '')
+      .replace(
+        /<entity\b([^>]*?)(\/?)>/i,
+        (_, attrs, closed) => `<entity${attrs}>${orders}${closed ? '</entity>' : ''}`,
+      );
+  }
+  return { xml, paged: paging.length > 0 };
+}
+
 // RetrieveExchangeRate: the exchangerate of a transactioncurrency row, read under the caller's privileges and row access.
 const CSDL_EXCHANGE_RATE = `<ComplexType Name="RetrieveExchangeRateResponse"><Property Name="ExchangeRate" Type="Edm.Decimal" /></ComplexType>
 <Function Name="RetrieveExchangeRate">
@@ -248,8 +299,11 @@ export function install(api) {
       });
     }
     // Native lists a saved query's context columns in the saved attribute order.
+    const direct = Boolean(c.dataverseHttpReader) && !c.portal;
+    const view = direct ? withViewOptions(api, c, mapping, query.fetchXml) : { xml: query.fetchXml, paged: false };
     return {
-      fetchXml: withRelationship(api, c, query.fetchXml),
+      fetchXml: withRelationship(api, c, view.xml),
+      ...(view.paged ? { viewPage: true } : {}),
       ...(savedId != null ? { columnOrder: 'attribute' } : {}),
     };
   });
