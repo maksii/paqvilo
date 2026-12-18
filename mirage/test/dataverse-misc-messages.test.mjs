@@ -652,8 +652,12 @@ describe('knowledge versions, rollup, virtual events, composite data sources, ce
     assert.equal(relatedResponse.status, 200, await relatedResponse.clone().text());
     const related = await relatedResponse.json();
     assert.deepEqual(related.value.map((row) => row.activityid).sort(), [ACT_A, ACT_B].sort());
-    // activitypointer takes Related or Extended for an account, so None is refused as an invalid type.
-    assert.match((await errorOf(await call(rollupPath('0')), 400)).text, /0x80040234/);
+    // A number is no RollupType member: the URI parser refuses it before the message runs.
+    // Live cov-operations current-org-enum-number refuses an Edm.Int32 for an enumeration parameter.
+    assert.match(
+      (await errorOf(await call(rollupPath('0')), 400)).text,
+      /Expression of type 'Edm\.Int32' cannot be converted to type 'Microsoft\.Dynamics\.CRM\.RollupType'/,
+    );
     assert.match((await errorOf(await call(rollupPath('Bogus')), 400)).text, /0x80040234/);
   });
 

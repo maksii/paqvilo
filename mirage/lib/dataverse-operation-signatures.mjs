@@ -342,7 +342,12 @@ function structureOf(name) {
 }
 // The function parameters that take a row's data rather than a reference to a row: a typed object needs no key (live
 // operations-functions RetrieveDuplicates.success).
-const ROW_DATA = { RetrieveDuplicates: new Set(['BusinessEntity']) };
+// Parameters that carry a row's values (an SDK Entity, not an EntityReference), so they need no key (Microsoft Learn
+// RetrieveDuplicatesRequest.BusinessEntity, CheckIncomingEmailRequest.ExtraProperties).
+const ROW_DATA = {
+  RetrieveDuplicates: new Set(['BusinessEntity']),
+  CheckIncomingEmail: new Set(['ExtraProperties']),
+};
 // A parameter that names a row: its type is a table, not a structure or an enumeration.
 const rowParameter =
   (signature) =>
