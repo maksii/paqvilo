@@ -115,20 +115,25 @@ describe('dataverse API router', () => {
     assert.equal(body.BusinessUnitId, uuidV5(organizationId, 'businessunit:root'));
   });
 
+  // @test-kind observation: live cov2-cross auth-missing-www-authenticate (run 1797632289585) challenges with unquoted values
   it('answers a missing token with a 401 challenge and no body', async () => {
     const response = await fetch(`${origin}${apiPath('WhoAmI')}`);
     assert.equal(response.status, 401);
-    const challenge = response.headers.get('www-authenticate');
-    assert.ok(challenge.includes(`authorization_uri="${origin}/${tenantId}/oauth2/authorize"`));
-    assert.ok(challenge.includes(`resource_id="${origin}/"`));
-    assert.ok(!challenge.includes('invalid_token'));
+    assert.equal(
+      response.headers.get('www-authenticate'),
+      `Bearer authorization_uri=${origin}/${tenantId}/oauth2/authorize, resource_id=${origin}/`,
+    );
     assert.equal(await response.text(), '');
   });
 
-  it('answers a garbage token with a 401 invalid_token challenge', async () => {
+  // @test-kind observation: live cov2-cross auth-malformed-bearer, auth-bad-signature-jwt (run 1797632289585) refuse a bad token with the same challenge as a missing one
+  it('answers a garbage token with a 401 and the challenge a missing token gets', async () => {
     const response = await get(apiPath('WhoAmI'), { authorization: 'Bearer not.a.token' });
     assert.equal(response.status, 401);
-    assert.ok(response.headers.get('www-authenticate').includes('error="invalid_token"'));
+    assert.equal(
+      response.headers.get('www-authenticate'),
+      `Bearer authorization_uri=${origin}/${tenantId}/oauth2/authorize, resource_id=${origin}/`,
+    );
   });
 
   it('returns 404 with an empty code for POST to a function', async () => {
@@ -490,10 +495,14 @@ describe('dataverse API router', () => {
     }
   });
 
-  it('answers an unknown route with 404 0x8006088a', async () => {
-    const response = await get('/api/data/v8.0/widgets');
-    assert.equal(response.status, 404);
-    assert.equal((await response.json()).error.code, '0x8006088a');
+  // @test-kind observation: live cov2-cross version-unknown-v93 (run 1797632289585) answers a version the service does not serve with 501
+  it('answers a version the service does not serve with 501 0x8006088a', async () => {
+    const response = await get('/api/data/v9.3/widgets');
+    assert.equal(response.status, 501);
+    assert.deepEqual((await response.json()).error, {
+      code: '0x8006088a',
+      message: "Requested API Version 'v9.3' is not available",
+    });
   });
 
   it('answers an unauthenticated SOAP POST with a 401 challenge, and an authenticated SOAP WhoAmI with 200', async () => {
@@ -613,9 +622,10 @@ describe('dataverse API router', () => {
     );
   });
 
-  it('sends CORS headers only to a cross-origin caller', async () => {
+  // @test-kind observation: live cov2-cross cors-same-origin (run 1797632289585) answers the service's own Origin with CORS headers
+  it('sends CORS headers to a Web API caller that names an Origin, its own included', async () => {
     assert.equal((await get(apiPath('WhoAmI'))).headers.get('access-control-allow-origin'), null);
-    assert.equal((await get(apiPath('WhoAmI'), { origin })).headers.get('access-control-allow-origin'), null);
+    assert.equal((await get(apiPath('WhoAmI'), { origin })).headers.get('access-control-allow-origin'), '*');
     assert.equal(
       (await get(apiPath('WhoAmI'), { origin: 'http://other.test' })).headers.get('access-control-allow-origin'),
       '*',

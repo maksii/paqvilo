@@ -19,9 +19,9 @@ export function acceptsGzip(req) {
 }
 
 /**
- * The content coding the Dataverse Web API picks (live Accept-Encoding probe): Brotli before gzip among the codings named at full
- * weight, else among those named at any weight, 0 included; a wildcard counts only when neither is named and means gzip.
- * Returns 'br', 'gzip' or null.
+ * The content coding the Dataverse Web API picks (live Accept-Encoding probes): Brotli before gzip among the codings named at
+ * full weight, else the one of them named last at any weight, 0 included (live cov2-cross encoding-weights); a wildcard counts
+ * only when neither is named and means gzip. Returns 'br', 'gzip' or null.
  */
 export function webApiCoding(req) {
   const named = new Map();
@@ -31,11 +31,31 @@ export function webApiCoding(req) {
       .split(';')
       .map((part) => part.trim());
     const weight = parameters.find((part) => /^q\s*=/.test(part));
+    // Deleted first, so the order of the map is the order in which each name was last named.
+    named.delete(name);
     named.set(name, weight === undefined || Number(weight.split('=')[1]) === 1);
   }
   const codings = ['br', 'gzip'].filter((name) => named.has(name));
-  return codings.find((name) => named.get(name)) ?? codings[0] ?? (named.has('*') ? 'gzip' : null);
+  const last = [...named.keys()].filter((name) => codings.includes(name)).at(-1);
+  return codings.find((name) => named.get(name)) ?? last ?? (named.has('*') ? 'gzip' : null);
 }
+
+/**
+ * The character set a JSON answer is written in: 'utf-16' when Accept-Charset names it first (live cov2-cross
+ * accept-charset-utf16), else null for UTF-8, which an answer to iso-8859-1 keeps too (accept-charset-latin1).
+ */
+export function webApiCharset(req) {
+  const first = String(req.headers?.['accept-charset'] ?? '')
+    .split(',')[0]
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  return first === 'utf-16' ? 'utf-16' : null;
+}
+
+/** A JSON text in the charset webApiCharset picked: UTF-16 little-endian after its byte order mark. */
+export const charsetPayload = (text, charset) =>
+  charset === 'utf-16' ? Buffer.from('\uFEFF' + text, 'utf16le') : text;
 
 // Brotli quality 5 reproduces the live wire bytes; the platform's gzip encoder is its own, so only the decoded bytes agree.
 const BROTLI = { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } };

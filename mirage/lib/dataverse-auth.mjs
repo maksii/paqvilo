@@ -243,6 +243,28 @@ const lifetimeProblem = (claims, nowMs) => {
   if (claims.nbf !== undefined && !(numeric(claims.nbf) - SKEW_SECONDS <= nowMs / 1000)) return 'not-yet-valid'; // NOSONAR: operand can be NaN or undefined, the negated test differs
   return null;
 };
+// The en-US general date the token handler writes in its messages: 11/14/2023 10:23:20 PM.
+const handlerDate = (ms) => {
+  const at = new Date(ms);
+  const hours = at.getUTCHours() % 12 || 12;
+  const two = (value) => String(value).padStart(2, '0');
+  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}/${at.getUTCFullYear()} ${hours}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())} ${at.getUTCHours() < 12 ? 'AM' : 'PM'}`;
+};
+/**
+ * The 401_Error_Reason the service's front end names for a refused bearer, or undefined where none was recorded (live
+ * cov2-cross auth-missing-*, auth-malformed-bearer, auth-wrong-scheme-basic, auth-empty-bearer, auth-bad-signature-jwt,
+ * auth-expired-unsigned-jwt). Read from the header the verdict refused, so it never decides whether a token is taken.
+ */
+export function bearerRefusalReason(header, reason, nowMs) {
+  if (reason === 'missing') return 'Authorization header is missing.';
+  if (!/^Bearer\s+[^.\s]+\.[^.\s]*\.[^.\s]*$/i.test(String(header ?? '')))
+    return 'Authorization header value format is incorrect (Expected Format:Bearer access_token).';
+  if (reason === 'audience')
+    return 'IDX10214: Audience validation failed. See https://aka.ms/identitymodel/app-context-switches';
+  if (reason !== 'expired') return undefined;
+  const exp = numeric(fromB64json(String(header).trim().split(/\s+/)[1].split('.')[1]).exp);
+  return `IDX10223: Lifetime validation failed. The token is expired. ValidTo (UTC): '${handlerDate(exp * 1000)}', Current time (UTC): '${handlerDate(nowMs)}'.`;
+}
 const hasToken = (value, token) =>
   String(value ?? '')
     .split(/\s+/)
@@ -1209,14 +1231,16 @@ export function createAuthority({
       return { ok: false, reason: 'malformed' };
     }
     if (jwtHeader.alg !== 'RS256') return { ok: false, reason: 'malformed' };
-    if (!verifies(`${parts[0]}.${parts[1]}`, parts[2], signingKeys().publicKey))
-      return { ok: false, reason: 'signature' };
+    // Every check runs before a token is taken; the first that fails names the refusal, in the service's order: the lifetime
+    // and the audience before the signature (live cov2-cross auth-expired-unsigned-jwt, auth-bad-signature-jwt).
     const problem = lifetimeProblem(claims, clock());
     if (problem) return { ok: false, reason: problem };
     const audienceOk = [claims.aud]
       .flat()
       .some((item) => item === origin || item === `${origin}/` || String(item).toLowerCase() === DATAVERSE_APP_ID);
     if (!audienceOk) return { ok: false, reason: 'audience' };
+    if (!verifies(`${parts[0]}.${parts[1]}`, parts[2], signingKeys().publicKey))
+      return { ok: false, reason: 'signature' };
     if (claims.iss !== `${origin}/${tenant}/`) return { ok: false, reason: 'issuer' };
     if (claims.tid !== tenant) return { ok: false, reason: 'tenant' };
     return { ok: true, claims };

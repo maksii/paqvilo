@@ -170,14 +170,15 @@ export function refusedPath(pathname, invalidUrl) {
 
 /**
  * The path as the service reads it: an escaped slash and a backslash part segments like a slash, empty segments count for
- * nothing, and spaces at the end are dropped (live open39 after.*, open40 path.*). The root keeps its slash.
+ * nothing, and spaces at the end are dropped (live open39 after.*, open40 path.*). The root keeps its slash, and its
+ * /api/data part is read in any letter case (live cov2-cross path-prefix-case).
  */
 export function servicePath(pathname) {
   const match = /^(\/api\/data\/v[\d.]+\/)(.*)$/i.exec(pathname);
   if (!match) return pathname;
   const [, root, rest] = match;
   const path = rest.replace(/%2f|%5c|\\/gi, '/').replace(/(?:%20)+$/, '');
-  return root + path.split('/').filter(Boolean).join('/');
+  return '/api/data/' + root.slice('/api/data/'.length) + path.split('/').filter(Boolean).join('/');
 }
 
 // A name, and the text within the parentheses after it; open when the segment does not end where they close.

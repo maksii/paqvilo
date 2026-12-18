@@ -12,12 +12,14 @@ import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 export { annotationMatcher };
 export { contextUrl } from './dataverse-url.mjs';
 export const BULK_ACTIONS = Object.freeze(['CreateMultiple', 'DeleteMultiple', 'UpdateMultiple', 'UpsertMultiple']);
-export const VERSIONS = ['v9.0', 'v9.1', 'v9.2'];
+// The versions the service answers (Microsoft Learn, Web API versions: v8.0 to v8.2 and v9.0 to v9.2; live cov2-cross version-v82).
+export const VERSIONS = ['v8.0', 'v8.1', 'v8.2', 'v9.0', 'v9.1', 'v9.2'];
 export const JSON_CONTENT_TYPE = 'application/json; odata.metadata=minimal';
 
 const SOAP_PATH = '/XRMServices/2011/Organization.svc/web';
 const DISCOVERY = /^\/api\/discovery\/v2\.0\/Instances(?:\((.*)\))?$/;
-const DATA_PATH = /^\/api\/data\/(v[\d.]+)(?:\/(.*))?$/;
+// The root and the version are read in any letter case; the version is echoed as written (live cov2-cross version-uppercase-v).
+const DATA_PATH = /^\/api\/data\/(v\d+\.\d+)(?:\/(.*))?$/i;
 const SEGMENT = new RegExp(String.raw`^([^()]+)(?:\(${ROUTE_KEY}\))?$`);
 const IDENT = /^[A-Za-z_]\w*$/;
 // Built-in names are capitalised; publisher-prefixed custom names (Pub_Fn) may contain underscores.
@@ -442,7 +444,7 @@ export function parseDataverseRoute(pathname) {
   if (discovery)
     return { kind: 'discovery', key: discovery[1] == null ? null : (decode(discovery[1]) ?? discovery[1]) };
   const data = DATA_PATH.exec(path);
-  if (!data || !VERSIONS.includes(data[1])) return null;
+  if (!data || !VERSIONS.includes(data[1].toLowerCase())) return null;
   const version = data[1];
   if ((data[2] ?? '').split('/').some((part) => part.length > MAX_SEGMENT_LENGTH)) {
     return { version, kind: 'invalid', status: 400, message: 'Bad Request - Invalid URL' };
@@ -1076,19 +1078,19 @@ export function dataverseError(
 }
 
 function unauthorizedDataverseError(details, requestId, origin, tenantId) {
-  const invalidToken =
-    details.reason === 'invalid_token'
-      ? 'error="invalid_token", error_description="Error during token validation!", '
-      : '';
+  // Every bearer refusal is the front end's, before the service: no OData headers, an empty text/html page, the reason it
+  // names and a challenge without error parameters whatever the token (live gaps errors.no-token, cov2-cross auth-*). The
+  // authority is this simulator's own, so authorization_uri names it where the service names login.microsoftonline.com.
+  const errorReason =
+    details.errorReason ?? (details.reason === 'missing' ? 'Authorization header is missing.' : undefined);
   return {
     status: 401,
     body: null,
     headers: {
       ...baseHeaders(requestId),
-      // A request without a token never reaches the service (live gaps errors.no-token).
-      ...(details.reason === 'missing'
+      ...(errorReason ? { '401_Error_Reason': errorReason } : {}),
+      ...(details.reason === 'missing' || details.reason === 'invalid_token'
         ? {
-            '401_Error_Reason': 'Authorization header is missing.',
             'NativeWebSession-Version': '2',
             'Content-Type': 'text/html; charset=utf-8',
             'OData-Version': null,
@@ -1097,7 +1099,9 @@ function unauthorizedDataverseError(details, requestId, origin, tenantId) {
             expires: null,
           }
         : {}),
-      'WWW-Authenticate': `Bearer ${invalidToken}authorization_uri="${origin}/${tenantId}/oauth2/authorize", resource_id="${origin}/"`,
+      ...(details.challenge ? { 'x-content-type-options': 'nosniff' } : {}),
+      'WWW-Authenticate':
+        details.challenge ?? `Bearer authorization_uri=${origin}/${tenantId}/oauth2/authorize, resource_id=${origin}/`,
     },
   };
 }

@@ -61,11 +61,11 @@ import { createOrganizationRuntime, organizationServiceOrigin } from './datavers
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { createModelDrivenRecordService } from './dataverse-model-driven.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
-import { encodeContent, webApiCoding } from './http-content-encoding.mjs';
+import { charsetPayload, encodeContent, webApiCharset, webApiCoding } from './http-content-encoding.mjs';
 import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
-import { createAuthority, verifySecret } from './dataverse-auth.mjs';
+import { bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
 import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mjs';
 import {
   grantAccess,
@@ -110,6 +110,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { pathProblem, pathSegments, refusedPath, servicePath } from './dataverse-request-path.mjs';
+import { apiVersionAnswer, apiVersionProblem, unavailableVersionBody } from './dataverse-api-version.mjs';
 import {
   acceptedType,
   dataverse401Response,
@@ -133,6 +134,13 @@ const STS_PATH = new RegExp(
   String.raw`^/(${TENANT})/(oauth2/v2\.0/token|oauth2/token|oauth2/v2\.0/authorize|oauth2/authorize|oauth2/v2\.0/devicecode|oauth2/v2\.0/logout|v2\.0/\.well-known/openid-configuration|\.well-known/openid-configuration|discovery/v2\.0/keys|discovery/keys)$`,
   'i',
 );
+// The headers a browser may read from an actual Web API answer (live cov2-cross cors-post-create, cors-error-answer,
+// cors-unauthorized, cors-same-origin): the origin and the exposed names, never the preflight's lists.
+const ACTUAL_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Expose-Headers':
+    'Preference-Applied,OData-EntityId,Location,ETag,OData-Version,Content-Encoding,Transfer-Encoding,Content-Length,Retry-After,REQ_ID',
+};
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   // Explicit names first: the Fetch spec does not let "*" cover Authorization.
@@ -227,15 +235,25 @@ const notFound = (c) =>
   envelope(404, '', `No HTTP resource was found that matches the request URI '${c.url.href}'.`, c.requestId);
 
 // The message never reaches the response (a native 401 has no body); it names the refusal on the trace (D-R3-4).
-const unauthorized = (verdict) =>
+// errorReason is the front end's 401_Error_Reason; challenge replaces the WWW-Authenticate value.
+const unauthorized = (verdict, { errorReason, challenge } = {}) =>
   new DataError(
     verdict.reason === 'missing'
       ? 'The request carries no access token.'
       : `The access token was refused (${verdict.reason}).`,
     401,
     'Unauthorized',
-    { reason: verdict.reason === 'missing' ? 'missing' : 'invalid_token', verdict: verdict.reason },
+    {
+      reason: verdict.reason === 'missing' ? 'missing' : 'invalid_token',
+      verdict: verdict.reason,
+      ...(errorReason ? { errorReason } : {}),
+      ...(challenge ? { challenge } : {}),
+    },
   );
+// An anonymous GET of the SOAP endpoint is challenged for WS-Federation (live cov2-cross auth-soap-get-anonymous); one that
+// names SdkClientVersion keeps the Web API challenge, whose authorization_uri the SDK's authority discovery reads.
+const SOAP_GET_CHALLENGE =
+  'Bearer redirect_uri=https%3a%2f%2flogin.microsoftonline.com%2fcommon%2fwsfed, realm=Microsoft.CRM';
 
 const tracesOf = (d) => d.traces ?? d.store?.traces;
 const CLIENT_CLOSED = Object.freeze({
@@ -434,10 +452,12 @@ const preflightAnswer = (req) => {
     },
   };
 };
-// CORS headers answer cross-origin callers only: an Origin other than this server's own, and every preflight.
+// CORS headers answer cross-origin callers: an Origin other than this server's own and every preflight, and on the Web API
+// any Origin, this server's own included (live cov2-cross cors-same-origin).
 const wantsCors = (req, origin) =>
   req.headers.origin !== undefined &&
   (String(req.headers.origin).toLowerCase() !== origin.toLowerCase() ||
+    API_PATH.test(String(req.url ?? '')) ||
     (req.method === 'OPTIONS' && req.headers['access-control-request-method'] !== undefined));
 // A path in NO_CORS_PATH gets no CORS headers whatever the Origin.
 const noCors = (c) => NO_CORS_PATH.test(c.url?.pathname ?? '');
@@ -448,9 +468,11 @@ const LARGEST_BUFFERED = 8_000_000;
 // Every write to res happens here; a throw (for example ERR_INVALID_CHAR from a header value) is the caller's to answer.
 // The fallback answer passes no options: no CORS and no content coding.
 // A header whose value is null is not sent, also when every other answer carries it.
-function send(res, result, requestId, { cors = false, coding = null } = {}) {
+function send(res, result, requestId, { cors = false, coding = null, charset = null } = {}) {
+  let corsHeaders = {};
+  if (cors) corsHeaders = res.req?.method === 'OPTIONS' ? CORS : ACTUAL_CORS;
   const merged = {
-    ...(cors ? CORS : {}),
+    ...corsHeaders,
     ...(result.bare ? {} : baseHeaders(requestId)),
     ...result.headers,
   };
@@ -458,18 +480,20 @@ function send(res, result, requestId, { cors = false, coding = null } = {}) {
   for (const [name, value] of Object.entries(merged))
     if (value !== undefined && value !== null) headers[name.toLowerCase()] = value;
   const status = result.status ?? 200;
-  const { payload, size } = prepareResponsePayload(result.body, headers, status, coding);
+  const { payload, size } = prepareResponsePayload(result.body, headers, status, { coding, charset });
   for (const [name, value] of Object.entries(merged)) if (value === null) delete headers[name.toLowerCase()];
   for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
-  // HEAD names the length of the body it leaves out; the metadata document is streamed without a length.
-  if (res.req?.method === 'HEAD' && payload !== undefined) res.setHeader('content-length', Buffer.byteLength(payload));
+  // HEAD names the length of the body it leaves out, 0 for none (live cov2-cross auth-missing-head); the metadata document is
+  // streamed without a length.
+  if (res.req?.method === 'HEAD')
+    res.setHeader('content-length', payload === undefined ? 0 : Buffer.byteLength(payload));
   else if (status === 200 && (headers['content-type'] === 'application/xml' || size > LARGEST_BUFFERED))
     res.setHeader('transfer-encoding', 'chunked');
   res.statusCode = status;
   res.end(payload);
 }
 
-function prepareResponsePayload(body, headers, status, coding) {
+function prepareResponsePayload(body, headers, status, { coding, charset }) {
   let payload;
   let size = 0;
   if (body !== undefined && body !== null) {
@@ -481,6 +505,18 @@ function prepareResponsePayload(body, headers, status, coding) {
     else if (binary) contentType = 'application/octet-stream';
     headers['content-type'] ??= contentType;
     if (payload.length * 4 > LARGEST_BUFFERED) size = Buffer.byteLength(payload);
+    // A JSON answer in another charset names it after the media type.
+    if (
+      charset &&
+      typeof payload === 'string' &&
+      /^application\/json(?![^;]*;\s*charset=)/i.test(headers['content-type'])
+    ) {
+      payload = charsetPayload(payload, charset);
+      headers['content-type'] = headers['content-type'].replace(
+        /^application\/json/i,
+        `application/json; charset=${charset}`,
+      );
+    }
   }
   if (status === 304) delete headers['odata-version'];
   // Every native 200 that is not an octet-stream download is compressed when the caller accepts it.
@@ -685,7 +721,11 @@ function discoveryCall(d, c) {
 }
 
 function soap(c) {
-  if (c.req.method === 'GET') throw unauthorized({ reason: 'missing' });
+  if (c.req.method === 'GET')
+    throw unauthorized(
+      { reason: 'missing' },
+      c.url.searchParams.has('SdkClientVersion') ? {} : { challenge: SOAP_GET_CHALLENGE },
+    );
   return methodNotAllowed(c);
 }
 
@@ -1887,8 +1927,10 @@ function requestRefusal(c, route) {
   if (req.method === 'HEAD' && route.kind === 'function') return notFound(c);
   if (!METHODS.has(req.method) || req.method === 'HEAD') {
     const refused = methodNotAllowed(c);
-    // On a keyed record Allow lists the record's verbs, POST twice as native does.
-    if (route.kind === 'entity') refused.headers.Allow = 'POST,OPTIONS,GET,HEAD,POST';
+    // On a keyed record Allow lists the record's verbs, POST twice as native does; MERGE, the OData v3 name of PATCH, is
+    // answered with PATCH (live cov2-cross method-merge).
+    if (route.kind === 'entity')
+      refused.headers.Allow = req.method === 'MERGE' ? 'PATCH,OPTIONS,GET,HEAD,POST' : 'POST,OPTIONS,GET,HEAD,POST';
     return refused;
   }
   return versionRefusal(req.headers['odata-version'], requestId);
@@ -1947,7 +1989,7 @@ function unreadPath(d, c, route) {
 }
 
 async function dataApi(d, c, route) {
-  const { req, origin, requestId } = c;
+  const { requestId } = c;
   const problem = unreadPath(d, c, route);
   if (problem) return authenticated(d, c, () => problem());
   // Only a read of a keyed navigation item's member reaches the service; any other request has no route.
@@ -1969,23 +2011,43 @@ async function dataApi(d, c, route) {
   }
   // A refusal comes after the caller is known: its answer carries the caller's remaining limits.
   const refusal = requestRefusal(c, route);
-  const answer = ({ user, caller, identity, bodyBuffer }) =>
-    refusal ??
-    handleDataRequest(d, {
-      method: c.method,
-      url: c.url,
-      path: c.writtenPath,
-      route,
-      headers: req.headers,
-      bodyBuffer,
-      user,
-      caller,
-      identity,
-      prefer: c.prefer,
-      origin,
-      requestId,
-    });
+  const handle = (caller) => {
+    const request = dataRequest(c, route, caller);
+    return refusal?.status === 412 && c.method === 'GET'
+      ? versionRefusal(d, request, refusal)
+      : handleDataRequest(d, request);
+  };
+  const answer = (caller) => (refusal && refusal.status !== 412 ? refusal : handle(caller));
   return authenticated(d, c, answer);
+}
+
+// The service resolves the URI before it reads OData-Version, so a path it cannot resolve answers its own error first (live
+// cov2-cross odata-version-bad-unknown-route). Mirage resolves a path while it reads, so a read is resolved and only a
+// resolution error is kept; other methods answer the 412 without running.
+async function versionRefusal(d, request, refusal) {
+  try {
+    await handleDataRequest(d, request);
+  } catch (error) {
+    if (error?.details?.route) throw error;
+  }
+  return refusal;
+}
+
+function dataRequest(c, route, { user, caller, identity, bodyBuffer }) {
+  return {
+    method: c.method,
+    url: c.url,
+    path: c.writtenPath,
+    route,
+    headers: c.req.headers,
+    bodyBuffer,
+    user,
+    caller,
+    identity,
+    prefer: c.prefer,
+    origin: c.origin,
+    requestId: c.requestId,
+  };
 }
 
 // The bearer check, caller resolution and impersonation for every route that acts as a caller (Web API, extension routes, SOAP).
@@ -2012,10 +2074,19 @@ function impersonatedUser(d, caller, headers, requestId) {
   return { user: d.principals.effectivePrincipal(caller, target) };
 }
 
+// The bearer check alone, for an answer that comes after it but before the caller is resolved.
+function assertBearer(d, c) {
+  const verdict = d.authority.verifyBearer(c.req.headers.authorization, { origin: c.origin, tenantId: d.tenantId });
+  if (!verdict.ok)
+    throw unauthorized(verdict, {
+      errorReason: bearerRefusalReason(c.req.headers.authorization, verdict.reason, d.clock()),
+    });
+  return verdict;
+}
+
 async function authenticated(d, c, handle) {
-  const { req, origin, requestId, meta } = c;
-  const verdict = d.authority.verifyBearer(req.headers.authorization, { origin, tenantId: d.tenantId });
-  if (!verdict.ok) throw unauthorized(verdict);
+  const { req, requestId, meta } = c;
+  const verdict = assertBearer(d, c);
   meta.appId = verdict.claims.appid ?? null;
   const resolved = d.principals.resolve(verdict.claims);
   if (!resolved.user) return envelope(401, '0x80072560', 'The user is not a member of the organization.', requestId);
@@ -2711,6 +2782,15 @@ async function answerBatch(d, c, common) {
   const parsed = parseBatch(c.req.headers['content-type'], common.bodyBuffer);
   const runPart = async ({ method, url, headers, body }) => {
     const target = new URL(url);
+    // A part that names a version the service does not serve is answered by the part (live cov2-cross
+    // version-batch-part-other-version), without REQ_ID.
+    const version = apiVersionProblem(target.pathname);
+    if (version?.problem === 'unavailable')
+      return {
+        status: 501,
+        headers: { 'Content-Type': JSON_CONTENT_TYPE },
+        body: unavailableVersionBody(version.segment),
+      };
     const route = parseDataverseRoute(target.pathname);
     if (!route || route.kind === 'unknown' || (route.kind === 'navigationMember' && method !== 'GET'))
       return envelope(
@@ -2895,6 +2975,9 @@ async function route(d, c) {
     c.meta.kind = 'sts';
     return sts;
   }
+  // Both Prefer refusals below come after the bearer check on the Web API (live cov2-cross auth-missing-empty-maxpagesize,
+  // auth-missing-malformed-prefer).
+  if ((c.prefer.maxPageSizeEmpty || c.prefer.malformed) && API_PATH.test(path)) assertBearer(d, c);
   // An empty odata.maxpagesize fails before the service answers (live open6 size.*, open7 place.*).
   if (c.prefer.maxPageSizeEmpty && DATA_PLANE.test(path)) return emptyPageSize();
   // A malformed Prefer is answered before any routing, as Dataverse does for every Web API request.
@@ -2920,6 +3003,11 @@ async function route(d, c) {
     c.meta.kind = 'soap';
     return soapCall(d, c);
   }
+  const version = apiVersionProblem(path);
+  if (version) {
+    c.meta.kind = 'data';
+    return authenticated(d, c, () => apiVersionAnswer(version));
+  }
   const parsed = parseDataverseRoute(path);
   if (!parsed) {
     const parts = path.split('/').filter(Boolean);
@@ -2944,6 +3032,7 @@ const requestMetadata = (d, fn) =>
       })
     : fn();
 const DATA_PLANE = /^\/api\/data\/v\d+(?:\.\d+)*(?:\/|$)/i;
+const API_PATH = /^\/api\/data(?:\/|$)/i;
 
 function endHttpSpan(span, status, failure, meta) {
   let error;
@@ -3096,7 +3185,7 @@ export function createDataverseHandler(deps) {
           req.headers,
         ),
         requestId,
-        { cors: wantsCors(req, origin) && !noCors(c), coding: webApiCoding(req) },
+        { cors: wantsCors(req, origin) && !noCors(c), coding: webApiCoding(req), charset: webApiCharset(req) },
       );
     let result;
     try {
@@ -3116,11 +3205,15 @@ export function createDataverseHandler(deps) {
         c.writtenPath = c.url.pathname;
         if (DATA_PLANE.test(c.url.pathname) && !refused) c.url.pathname = servicePath(c.url.pathname);
         // A CORS preflight (Origin + Access-Control-Request-Method) and an anonymous OPTIONS answer 204. An authenticated
-        // OPTIONS that is not a preflight is a 405 from the route, as Dataverse refuses it.
+        // OPTIONS that is not a preflight is a 405 from the route, as Dataverse refuses it; an anonymous one without an Origin
+        // is refused by the bearer check on the Web API (live cov2-cross options-anonymous-no-origin).
         const preflight =
           req.headers.origin !== undefined && req.headers['access-control-request-method'] !== undefined;
+        const anonymousOptions =
+          req.headers.authorization === undefined &&
+          (req.headers.origin !== undefined || !API_PATH.test(c.url.pathname));
         if (refused) result = refused;
-        else if (req.method === 'OPTIONS' && (preflight || req.headers.authorization === undefined)) {
+        else if (req.method === 'OPTIONS' && (preflight || anonymousOptions)) {
           meta.kind = 'options';
           // The recorded 200 preflight is the Web API's; the token, discovery and sign-in paths keep the plain 204.
           result = preflight && /^\/api\/data\//i.test(c.url.pathname) ? preflightAnswer(req) : { status: 204 };

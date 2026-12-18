@@ -30,8 +30,9 @@ const G1 = '00000000-0000-0000-0000-000000000001';
 const G2 = '00000000-0000-0000-0000-000000000002';
 const route = (path) => parseDataverseRoute(`/api/data/v9.2/${path}`);
 
+// @test-kind observation: live cov2-cross version-v82 (run 1797632289585) serves v8.2; Microsoft Learn lists v8.0 to v9.2
 test('versions and service, metadata, batch, collection and count routes', () => {
-  assert.deepEqual(VERSIONS, ['v9.0', 'v9.1', 'v9.2']);
+  assert.deepEqual(VERSIONS, ['v8.0', 'v8.1', 'v8.2', 'v9.0', 'v9.1', 'v9.2']);
   assert.deepEqual(parseDataverseRoute('/api/data/v9.2/'), { version: 'v9.2', kind: 'service' });
   assert.deepEqual(parseDataverseRoute('/api/data/v9.2'), { version: 'v9.2', kind: 'service' });
   assert.deepEqual(route('$metadata'), { version: 'v9.2', kind: 'metadata' });
@@ -171,9 +172,19 @@ test('guid literals, parameter aliases in keys and unknown shapes are rejected',
   assert.equal(route('accounts/name/$batch').kind, 'unknown');
 });
 
+// @test-kind observation: live cov2-cross version-unknown-v93, version-v82 and version-uppercase-v (run 1797632289585)
 test('other versions, non-Dataverse paths, SOAP and discovery', () => {
   assert.equal(parseDataverseRoute('/api/data/v9.3/accounts'), null);
-  assert.equal(parseDataverseRoute('/api/data/v8.2/accounts'), null);
+  assert.deepEqual(parseDataverseRoute('/api/data/v8.2/accounts'), {
+    version: 'v8.2',
+    kind: 'collection',
+    set: 'accounts',
+  });
+  assert.deepEqual(parseDataverseRoute('/API/Data/V9.2/accounts'), {
+    version: 'V9.2',
+    kind: 'collection',
+    set: 'accounts',
+  });
   assert.equal(parseDataverseRoute('/_api/accounts'), null);
   assert.deepEqual(parseDataverseRoute('/XRMServices/2011/Organization.svc/web'), { kind: 'soap' });
   assert.deepEqual(parseDataverseRoute('/api/discovery/v2.0/Instances'), { kind: 'discovery', key: null });
@@ -665,22 +676,25 @@ test('baseHeaders carries no x-ms-ratelimit headers, and a limiter message passe
   );
 });
 
+// @test-kind observation: live cov2-cross auth-* (run 1797632289585): every bearer refusal is the front end's text/html 401 with one unquoted challenge
 test('dataverseError: 401 has no body and a WWW-Authenticate challenge; 429 adds Retry-After', () => {
   const options = { requestId: 'req-1', origin: 'https://org.example', tenantId: 't1' };
+  const challenge =
+    'Bearer authorization_uri=https://org.example/t1/oauth2/authorize, resource_id=https://org.example/';
   const unauthorized = dataverseError(new DataError('Missing token', 401, 'Unauthorized'), options);
   assert.equal(unauthorized.status, 401);
   assert.equal(unauthorized.body, null);
-  assert.equal(
-    unauthorized.headers['WWW-Authenticate'],
-    'Bearer authorization_uri="https://org.example/t1/oauth2/authorize", resource_id="https://org.example/"',
-  );
+  assert.equal(unauthorized.headers['WWW-Authenticate'], challenge);
   assert.equal(unauthorized.headers['Content-Type'], undefined);
 
-  const invalid = dataverseError(new DataError('Expired', 401, 'Unauthorized', { reason: 'invalid_token' }), options);
-  assert.match(
-    invalid.headers['WWW-Authenticate'],
-    /^Bearer error="invalid_token", error_description="Error during token validation!", authorization_uri=/,
+  const invalid = dataverseError(
+    new DataError('Expired', 401, 'Unauthorized', { reason: 'invalid_token', errorReason: 'IDX10223: expired' }),
+    options,
   );
+  assert.equal(invalid.headers['WWW-Authenticate'], challenge);
+  assert.equal(invalid.headers['401_Error_Reason'], 'IDX10223: expired');
+  assert.equal(invalid.headers['Content-Type'], 'text/html; charset=utf-8');
+  assert.equal(invalid.headers['OData-Version'], null);
 
   const throttled = dataverseError(new DataError('slow down', 429, 'ServiceProtection'), options);
   assert.equal(throttled.status, 429);
