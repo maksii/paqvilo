@@ -155,3 +155,128 @@ test('a stored view is paged by Prefer odata.maxpagesize and linked to its next 
   }
   assert.deepEqual(pages, [['w1'], ['w2'], ['w3']]);
 });
+
+test('a cast of a set or row to its own type reads it, and one to another type is refused', async (t) => {
+  const { send } = await keyRulesApi(t);
+  // cast.setSelf and cast.entitySelf: the context names the set, as a plain read does.
+  const set = await send('GET', 'widgets/Microsoft.Dynamics.CRM.widget?$select=name&$filter=name%20eq%20%27w1%27');
+  assert.equal(set.status, 200);
+  assert.match(set.json['@odata.context'], /\$metadata#widgets\(name\)$/);
+  assert.deepEqual(
+    set.json.value.map((row) => row.name),
+    ['w1'],
+  );
+  const row = await send('GET', `widgets(${WIDGET(2)})/Microsoft.Dynamics.CRM.widget?$select=name`);
+  assert.equal(row.status, 200);
+  assert.match(row.json['@odata.context'], /\$metadata#widgets\(name\)\/\$entity$/);
+  assert.equal(row.json.name, 'w2');
+  // cast.setBase
+  assert.deepEqual(fault(await send('GET', 'widgets/Microsoft.Dynamics.CRM.crmbaseentity?$top=1')), [
+    400,
+    '0x80040216',
+    'CustomState of ICrmEdmEntityType should be EntityMetadata',
+  ]);
+  // cast.setUnrelated
+  assert.deepEqual(fault(await send('GET', 'widgets/Microsoft.Dynamics.CRM.part?$top=1')), [
+    400,
+    '0x80060888',
+    "The type 'Microsoft.Dynamics.CRM.part' specified in the URI is neither a base type nor a sub-type of the previously-specified type 'Microsoft.Dynamics.CRM.widget'.",
+  ]);
+});
+
+test('a filter through a cast to a derived type and geo.intersects are not supported', async (t) => {
+  const { send } = await keyRulesApi(t);
+  const derived = [501, '0x8006088a', 'Filter clause on derived types property is not supported'];
+  // filter.ownerCast: a user derives from the owner's principal type.
+  assert.deepEqual(
+    fault(await send('GET', 'widgets?$filter=ownerid/Microsoft.Dynamics.CRM.systemuser/fullname%20ne%20null')),
+    derived,
+  );
+  // filter.function.geoIntersects
+  assert.deepEqual(
+    fault(
+      await send(
+        'GET',
+        "widgets?$filter=geo.intersects(geography'POINT(0%200)',geography'POLYGON((0%200,1%200,1%201,0%200))')",
+      ),
+    ),
+    [501, '0x8006088a', 'The "geo.intersects" function isn\'t supported.'],
+  );
+});
+
+test('a paging cookie resumes its own order, and one naming only a page reads that page', async (t) => {
+  const { send } = await keyRulesApi(t, {
+    configure: (s) => s.tables.widget.push({ widgetid: WIDGET(3), name: 'w3', code: 'c-3', note: null, qty: 3 }),
+  });
+  const first = await send('GET', 'widgets?$select=name&$orderby=name', { headers: { prefer: 'odata.maxpagesize=1' } });
+  const next = first.json['@odata.nextLink'];
+  const token = new URL(next).searchParams.get('$skiptoken');
+  // paging.skiptoken.otherOrder
+  assert.deepEqual(
+    fault(
+      await send('GET', `widgets?$select=name&$orderby=qty%20desc&$skiptoken=${encodeURIComponent(token)}`, {
+        headers: { prefer: 'odata.maxpagesize=1' },
+      }),
+    ),
+    [400, '0x80041129', 'Order by columns do not match those in paging cookie.'],
+  );
+  // paging.skiptoken.pageNumberOnly
+  const third = await send(
+    'GET',
+    `widgets?$select=name&$orderby=name&$skiptoken=${encodeURIComponent('<cookie pagenumber="3" istracking="False" />')}`,
+    { headers: { prefer: 'odata.maxpagesize=1' } },
+  );
+  assert.equal(third.status, 200);
+  assert.deepEqual(
+    third.json.value.map((row) => row.name),
+    ['w3'],
+  );
+});
+
+test('a request line and headers longer than the listener reads answer its Request Too Long page', async (t) => {
+  const { send } = await keyRulesApi(t);
+  // url.length.atLimit: the URL is within its own limit, the request head is not.
+  const path = `widgets?$select=name&pad=${'a'.repeat(32716 - 'widgets?$select=name&pad='.length)}`;
+  const answer = await send('GET', path);
+  assert.equal(answer.status, 400);
+  assert.match(answer.headers['content-type'], /^text\/html/);
+  assert.match(answer.text, /<h2>Bad Request - Request Too Long<\/h2>/);
+  assert.match(answer.text, /HTTP Error 400\. The size of the request headers is too long\./);
+});
+
+test('the activity view reads casts to an activity table and refuses its filters as the service does', async (t) => {
+  const { send } = await keyRulesApi(t);
+  assert.equal((await send('POST', 'tasks', { body: { subject: 'call back' } })).status, 204);
+  // activity.castSegment
+  const tasks = await send('GET', 'activitypointers/Microsoft.Dynamics.CRM.task?$select=subject');
+  assert.equal(tasks.status, 200);
+  assert.match(tasks.json['@odata.context'], /\$metadata#activitypointers\/Microsoft\.Dynamics\.CRM\.task\(subject\)$/);
+  assert.deepEqual(
+    tasks.json.value.map((row) => row.subject),
+    ['call back'],
+  );
+  // activity.castSelect
+  const cast = await send('GET', 'activitypointers?$select=activityid,Microsoft.Dynamics.CRM.task/subject');
+  assert.equal(cast.status, 200);
+  assert.match(cast.json['@odata.context'], /#activitypointers\(activityid,Microsoft\.Dynamics\.CRM\.task\/subject\)$/);
+  // activity.castFilter, activity.isof, activity.pointer.unknownProperty
+  assert.deepEqual(
+    fault(await send('GET', "activitypointers?$filter=Microsoft.Dynamics.CRM.task/subject%20eq%20'x'")),
+    [501, '0x8006088a', 'Filter clause on derived types property is not supported'],
+  );
+  assert.deepEqual(fault(await send('GET', 'activitypointers?$filter=isof(Microsoft.Dynamics.CRM.task)')), [
+    400,
+    '0x80060888',
+    'Cast or IsOf Function must have a type in its arguments.',
+  ]);
+  assert.deepEqual(fault(await send('GET', 'activitypointers?$select=name')), [
+    400,
+    '0x80060888',
+    "Could not find a property named 'name' on type 'Microsoft.Dynamics.CRM.activitypointer'.",
+  ]);
+  // activity.pointer.groupby: a group by the type column fails on the platform.
+  assert.deepEqual(
+    fault(await send('GET', 'activitypointers?$apply=groupby((activitytypecode),aggregate($count%20as%20n))')),
+    [500, '0x0', "Unable to cast object of type 'Microsoft.Xrm.Sdk.AliasedValue' to type 'System.String'."],
+  );
+});

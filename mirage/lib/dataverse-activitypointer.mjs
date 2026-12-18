@@ -22,6 +22,7 @@ import {
   sortRows,
 } from './odata-query.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
+import { bindFilter, notSupported } from './dataverse-filter-checks.mjs';
 
 const LOGICAL = 'activitypointer';
 const SET = 'activitypointers';
@@ -47,6 +48,14 @@ const isActivity = (mapping) =>
   mapping.logicalName !== LOGICAL &&
   (mapping.idColumn === 'activityid' || standardTableDef(mapping.logicalName)?.isActivity === true);
 const sourcesOf = (store) => Object.values(store.state.mappings ?? {}).filter(isActivity);
+const NAMESPACE = 'Microsoft.Dynamics.CRM.';
+// The activity table a Microsoft.Dynamics.CRM.<table> cast names, when it is one.
+const castSource = (store, name) => {
+  if (!String(name ?? '').startsWith(NAMESPACE)) return undefined;
+  const mapping = store.state.mappings?.[name.slice(NAMESPACE.length)];
+  return mapping && isActivity(mapping) ? mapping : undefined;
+};
+// A property of a derived type is not filtered on (live cov-odata-query activity.castFilter).
 
 // Keeps @odata.etag and each annotation on an activitypointer column; drops other columns, and names the source table.
 function projectRow(row, source) {
@@ -57,12 +66,33 @@ function projectRow(row, source) {
   return out;
 }
 
-// $select keeps the named columns and always the id; no $select (or *) keeps every activitypointer column.
-function selectOf(text) {
-  const names = parseSelect(text);
+// $select keeps the named columns and always the id; no $select (or *) keeps every activitypointer column. A column of an
+// activity table behind its cast is accepted (live cov-odata-query activity.castSelect).
+const isCastItem = (store, item) => item.includes('/') && Boolean(castSource(store, item.split('/')[0]));
+// The $select list without its casts; the cast items stay in the context.
+const ownSelect = (text, store) =>
+  text == null || !store
+    ? text
+    : String(text)
+        .split(',')
+        .filter((item) => !isCastItem(store, item.trim()))
+        .join(',');
+const unknownProperty = (name) =>
+  invalid(`Could not find a property named '${name}' on type '${NAMESPACE}${LOGICAL}'.`);
+// The binding model of the view: its own columns, no navigations, and the tables a cast may name.
+const viewModel = (store) => ({
+  table: (name) => store.state.mappings?.[name],
+  navigation: () => null,
+  assertColumn: (_mapping, name) => {
+    if (!columns.has(baseName(name))) throw unknownProperty(name);
+  },
+  definition: (_mapping, name) => standardTableDef(LOGICAL).attributes[name],
+  now: new Date(),
+});
+function selectOf(text, store) {
+  const names = parseSelect(ownSelect(text, store));
   if (names == null) return null;
-  for (const name of names)
-    if (!columns.has(baseName(name))) throw invalid(`'${name}' is not a valid property of ${LOGICAL}.`);
+  for (const name of names) if (!columns.has(baseName(name))) throw unknownProperty(name);
   return new Set([...names, 'activityid']);
 }
 
@@ -80,10 +110,19 @@ function pick(row, select) {
 // The caller's Prefer annotations travel to the source reads, so each row carries what a table read would.
 const PAGE_PREFER = (c) => ({ ...c.prefer, maxPageSize: null, maxPageSizeInvalid: false, maxPageSizeNegative: false });
 // The context names the caller's $select list, as the records layer does; $select=* names every column.
-function contextSuffix(c, set) {
+function contextSuffix(c, set, store) {
   const text = c.url.searchParams.get('$select');
   if (text?.trim() === '*') return `${set}(*)`;
-  const names = [...new Set(parseSelect(text) ?? [])];
+  const own = new Set(parseSelect(ownSelect(text, store)) ?? []);
+  const names = store
+    ? [
+        ...new Set(
+          String(text ?? '')
+            .split(',')
+            .map((item) => item.trim()),
+        ),
+      ].filter((item) => own.has(item) || isCastItem(store, item))
+    : [...own];
   return names.length ? `${set}(${names.join(',')})` : set;
 }
 
@@ -133,13 +172,21 @@ async function matchingRows(c, api) {
   const params = c.url.searchParams;
   const aliases = Object.fromEntries([...params].filter(([name]) => name.startsWith('@')));
   const queryOptions = { dialect: 'dataverse', aliases };
+  // The filter is bound to the view's type as the service binds it: a cast to an activity table is a derived type, a type
+  // alone is no argument of isof (live cov-odata-query activity.castFilter, activity.isof).
+  if (params.get('$filter'))
+    bindFilter(
+      parseODataExpression(params.get('$filter'), { ...queryOptions, nativeSyntax: true, boundTree: true }),
+      mapping ?? { logicalName: LOGICAL },
+      viewModel(store),
+    );
   const ast = params.get('$filter') ? parseODataExpression(params.get('$filter'), queryOptions) : null;
   const order = parseOrderBy(params.get('$orderby'), queryOptions);
-  for (const [head] of ast ? expressionPaths(ast) : [])
-    if (head && !head.startsWith('@') && !columns.has(baseName(head)))
-      throw invalid(`'${head}' is not a valid property of ${LOGICAL}.`);
-  for (const spec of order)
-    if (!columns.has(baseName(spec.path[0]))) throw invalid(`'${spec.path[0]}' is not a valid property of ${LOGICAL}.`);
+  for (const [head] of ast ? expressionPaths(ast) : []) {
+    if (castSource(store, head)) notSupported('Filter clause on derived types property is not supported');
+    if (head && !head.startsWith('@') && !columns.has(baseName(head))) throw unknownProperty(head);
+  }
+  for (const spec of order) if (!columns.has(baseName(spec.path[0]))) throw unknownProperty(spec.path[0]);
 
   const rows = [];
   for (const source of sourcesOf(store))
@@ -156,10 +203,27 @@ async function matchingRows(c, api) {
   });
 }
 
+// A group of the view by its type column reads each group's aliased value where the type name is read: the platform fails on
+// the first group (live cov-odata-query activity.pointer.groupby, with activity rows).
+const GROUP_COLUMNS = /groupby\(\(([^)]*)\)/i;
+function assertGroupable(params, rows) {
+  const columns = GROUP_COLUMNS.exec(params.get('$apply') ?? '')?.[1] ?? '';
+  if (rows.length && columns.split(',').some((name) => name.trim() === 'activitytypecode'))
+    throw new DataError(
+      "Unable to cast object of type 'Microsoft.Xrm.Sdk.AliasedValue' to type 'System.String'.",
+      500,
+      'InvalidRequest',
+      {
+        innerCode: '0x0',
+      },
+    );
+}
+
 async function getCollection(c, api) {
   const params = c.url.searchParams;
   const rows = await matchingRows(c, api);
-  const select = selectOf(params.get('$select'));
+  assertGroupable(params, rows);
+  const select = selectOf(params.get('$select'), api.store);
   const top = params.get('$top');
   parseDataverseTop(top, { occurrences: params.getAll('$top').length });
   const cap = top == null ? rows.length : Math.min(rows.length, Number(top));
@@ -173,7 +237,7 @@ async function getCollection(c, api) {
   }
   const end = Math.min(cap, offset + pageSize);
   const page = rows.slice(offset, end);
-  const body = { '@odata.context': contextUrl(c.origin, c.version, contextSuffix(c, SET)) };
+  const body = { '@odata.context': contextUrl(c.origin, c.version, contextSuffix(c, SET, api.store)) };
   if (params.get('$count') === 'true') body['@odata.count'] = rows.length;
   body.value = page.map((row) => pick(row, select));
   if (end < cap) {
@@ -241,12 +305,27 @@ async function delegateById(c, api) {
   throw missingRow(idInKey(c.url.pathname));
 }
 
+// activitypointers/Microsoft.Dynamics.CRM.<activity> reads that activity table, named in the context as the cast of the view
+// (live cov-odata-query activity.castSegment).
+async function getCast(c, api, source) {
+  const result = await callSource(c, api, `/api/data/${c.version}/${source.entitySet}`, c.url.search, c.prefer);
+  const context = result?.body?.['@odata.context'];
+  if (typeof context === 'string')
+    result.body['@odata.context'] = context.replace(
+      `#${source.entitySet}`,
+      `#${SET}/${NAMESPACE}${source.logicalName}`,
+    );
+  return result;
+}
+
 const DELEGATED = new Set(['property', 'value', 'member', 'navigationCount', 'ref', 'navigationRef']);
 async function handle(c, api) {
   if (c.method !== 'GET') throw readOnly();
   // The view is read as the Activity privilege: a caller without it is refused once here, not dropped per source.
   api.principals.authorize({ user: c.user, entity: LOGICAL, operation: 'read' });
   const route = parseDataverseRoute(c.url.pathname);
+  const cast = route?.kind === 'boundAction' && route.key == null && castSource(api.store, NAMESPACE + route.name);
+  if (cast) return getCast(c, api, cast);
   switch (route?.kind) {
     case 'collection':
       return getCollection(c, api);
@@ -268,9 +347,16 @@ function install(api) {
   // A function or action bound to the view is a platform operation, which the operation router answers.
   const OPERATIONS = new Set(['boundFunction', 'boundAction']);
   api.addRoute(
-    (path) => {
+    (path, method) => {
       const route = parseDataverseRoute(path);
-      return route?.set === SET && !OPERATIONS.has(route.kind);
+      if (route?.set !== SET) return false;
+      // A cast to an activity table read with GET is the view's, not an operation.
+      const cast =
+        method === 'GET' &&
+        route.kind === 'boundAction' &&
+        route.key == null &&
+        castSource(api.store, NAMESPACE + route.name);
+      return Boolean(cast) || !OPERATIONS.has(route.kind);
     },
     (c) => handle(c, api),
   );

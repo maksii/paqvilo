@@ -191,6 +191,17 @@ const listenerRefusal = (status, title, heading, text) => ({
 const urlTooLong = () =>
   listenerRefusal(414, 'Request URL Too Long', 'Request URL Too Long', 'The request URL is too long.');
 const invalidUrl = () => listenerRefusal(400, 'Bad Request', PLAIN_INVALID_URL, 'The request URL is invalid.');
+// A URL within its own limit can still make the request line and headers longer than the listener reads (live cov-odata-query
+// url.length.atLimit, .overLimit: a 32716-character path beside the request's headers).
+const requestTooLong = () =>
+  listenerRefusal(400, 'Bad Request', 'Bad Request - Request Too Long', 'The size of the request headers is too long.');
+// The request line and header block as they were sent: method, URL, version, then each header line and the blank line.
+function requestHeadBytes(req) {
+  const raw = req.rawHeaders ?? [];
+  let size = Buffer.byteLength(`${req.method} ${req.url ?? ''} HTTP/${req.httpVersion ?? '1.1'}\r\n`) + 2;
+  for (let at = 0; at + 1 < raw.length; at += 2) size += Buffer.byteLength(`${raw[at]}: ${raw[at + 1]}\r\n`);
+  return size;
+}
 // SuppressDuplicateDetection is handled by record validation; SolutionUniqueName, MergeLabels and Consistency have no local effect.
 // Names a browser or client may use for the listeners: the TLS certificate's subjectAltNames and the listener's own host.
 const TLS_HOST_NAMES = ['localhost', '127.0.0.1', '[::1]'];
@@ -2147,7 +2158,36 @@ function assertBodyMediaType(d, { method, route, headers, bodyBuffer, embedded }
 
 // Answers one Web API request for a caller already authenticated. The HTTP path and $batch parts both come through here,
 // and it returns a result rather than writing to the response.
+// A segment after a set or a row that names an entity type is a cast of it, read as the set or row itself when it names
+// their own type (live cov-odata-query cast.setSelf, cast.entitySelf, cast.setBase, cast.setUnrelated).
+function castRoute(d, route, method) {
+  if (route?.kind !== 'boundAction' || method !== 'GET') return route;
+  if (route.name === 'crmbaseentity')
+    throw new DataError('CustomState of ICrmEdmEntityType should be EntityMetadata', 400, 'InvalidRequest', {
+      innerCode: '0x80040216',
+    });
+  const mappings = d.store.state.mappings ?? {};
+  const own = Object.values(mappings).find((mapping) => mapping?.entitySet === route.set);
+  if (!own || !Object.hasOwn(mappings, route.name) || mappings[route.name].entitySet == null) return route;
+  if (route.name === own.logicalName) {
+    const { name: _name, params: _params, ...rest } = route;
+    return {
+      ...rest,
+      kind: route.key == null ? 'collection' : 'entity',
+      ...(route.key == null ? { key: undefined } : {}),
+    };
+  }
+  // The activity tables derive from activitypointer, whose view answers their casts.
+  if (own.logicalName === 'activitypointer') return route;
+  throw new DataError(
+    `The type 'Microsoft.Dynamics.CRM.${route.name}' specified in the URI is neither a base type nor a sub-type of the previously-specified type 'Microsoft.Dynamics.CRM.${own.logicalName}'.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888', nosniff: false, repeatRequestId: false },
+  );
+}
 function handleDataRequest(d, request) {
+  request = { ...request, route: castRoute(d, request.route, request.method) };
   const { route = {} } = request;
   const unrouted =
     namesNothing(d, route) || (route.key == null && boundNameUnknown(d, route, request.req?.method ?? request.method));
@@ -3068,6 +3108,8 @@ export function createDataverseHandler(deps) {
         };
       } else if (String(req.url ?? '').length > MAX_URL_LENGTH) {
         result = urlTooLong();
+      } else if (requestHeadBytes(req) > MAX_URL_LENGTH) {
+        result = requestTooLong();
       } else {
         c.url = new URL(req.url ?? '/', origin);
         const refused = DATA_PLANE.test(c.url.pathname) ? refusedPath(c.url.pathname, invalidUrl) : null;
