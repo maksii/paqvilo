@@ -1939,7 +1939,9 @@ async function dataApi(d, c, route) {
   const { req, origin, requestId } = c;
   const problem = unreadPath(d, c, route);
   if (problem) return authenticated(d, c, () => problem());
-  if (route.kind === 'unknown') return envelope(404, '', route.message, requestId);
+  // Only a read of a keyed navigation item's member reaches the service; any other request has no route.
+  if (route.kind === 'unknown' || (route.kind === 'navigationMember' && req.method !== 'GET'))
+    return envelope(404, '', route.message, requestId);
   // An invalid single segment with a candidate may still name an operation; operationCall refuses it when none is registered.
   if (route.kind === 'invalid' && !route.candidate) {
     // An over-long path segment never reaches the service; other malformed URIs use the JSON envelope.
@@ -2670,7 +2672,7 @@ async function answerBatch(d, c, common) {
   const runPart = async ({ method, url, headers, body }) => {
     const target = new URL(url);
     const route = parseDataverseRoute(target.pathname);
-    if (!route || route.kind === 'unknown')
+    if (!route || route.kind === 'unknown' || (route.kind === 'navigationMember' && method !== 'GET'))
       return envelope(
         404,
         '',

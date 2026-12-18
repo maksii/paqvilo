@@ -345,6 +345,17 @@ function threeSegmentResource(head, second, third, unknown) {
   }
   if (third.name === '$ref' && second.args !== '' && !keyProblem(second.args))
     return { kind: 'navigationRef', set, key, segment: second.name, targetKey: second.args };
+  // A member of a keyed navigation item, which only metadata reads (live cov-odata-query nav.collection.keyedProperty).
+  if (second.args && !keyProblem(second.args) && IDENT.test(third.name))
+    return {
+      kind: 'navigationMember',
+      set,
+      key,
+      segment: second.name,
+      segmentKey: second.args,
+      property: third.name,
+      message: unknown.message,
+    };
   return unknown;
 }
 

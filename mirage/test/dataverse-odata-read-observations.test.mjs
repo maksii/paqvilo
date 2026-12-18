@@ -69,3 +69,17 @@ test('a named key binds its names in their own case and a text column by a quote
   assert.equal(found.json.name, 'w1');
   assert.equal((await send('GET', `widgets(widgetid=${WIDGET(1)})?$select=name`)).status, 200);
 });
+
+test('a member of a keyed navigation item is refused as the item is', async (t) => {
+  const { send } = await keyRulesApi(t);
+  const keyed = [400, '0x80060888', 'Get with NavigationKey is allowed only on Metadata Entities.'];
+  // nav.collection.keyed and nav.collection.keyedProperty
+  assert.deepEqual(fault(await send('GET', `widgets(${WIDGET(1)})/widget_parts(${PART(1)})?$select=name`)), keyed);
+  assert.deepEqual(fault(await send('GET', `widgets(${WIDGET(1)})/widget_parts(${PART(1)})/name`)), keyed);
+  // A segment that is no navigation, and any other method, still have no route.
+  const route = (path) => `No HTTP resource was found that matches the request URI '/api/data/v9.2/${path}'.`;
+  const other = `widgets(${WIDGET(1)})/nope(${PART(1)})/name`;
+  assert.deepEqual(fault(await send('GET', other)), [404, '', route(other)]);
+  const written = `widgets(${WIDGET(1)})/widget_parts(${PART(1)})/name`;
+  assert.deepEqual(fault(await send('PATCH', written, { body: { value: 'x' } })), [404, '', route(written)]);
+});

@@ -5944,6 +5944,12 @@ export function createRecordHandlers({
     if (related.rowColumns === 'unversioned') delete body.versionnumber;
     return { status: 200, headers: { ...etagOf(body), ...echoedPage(c) }, body };
   }
+  // A member of a keyed navigation item: refused as the keyed item is, and nothing below any other segment.
+  function getNavigationMember(c) {
+    if (readsNatively(c) && readNavigation(c, c.mapping, c.route.segment))
+      throw invalid('Get with NavigationKey is allowed only on Metadata Entities.', '0x80060888');
+    throw new DataError(c.route.message, 404, 'UnknownResource', { innerCode: '' });
+  }
   // Navigation collections reach the query hook with c.mapping as the parent and the related mapping as its argument.
   async function getNavigation(c, rel) {
     const { mapping, route } = c;
@@ -7197,6 +7203,8 @@ export function createRecordHandlers({
         return verbs(c, { GET: getRef, POST: writeRef, PUT: writeRef, DELETE: deleteRef });
       case 'navigationRef':
         return verbs(c, { DELETE: deleteRef });
+      case 'navigationMember':
+        return verbs(c, { GET: getNavigationMember });
       case 'boundAction':
         return verbs(c, { POST: boundAction });
       default:
