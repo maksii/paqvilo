@@ -35,3 +35,20 @@ test('$count after a row is refused as a count of no collection', async (t) => {
     "The request URI is not valid. $count cannot be applied to the segment 'widgets' since $count can only follow an entity set, a collection navigation property, a structural property of collection type, an operation returning collection type or an operation import returning collection type.",
   ]);
 });
+
+test('a row read compares one version and a column read none', async (t) => {
+  const { send } = await keyRulesApi(t);
+  const read = await send('GET', `widgets(${WIDGET(1)})?$select=name`);
+  const etag = read.json['@odata.etag'];
+  // conditional.ifNoneMatchList: a list is refused before it is compared.
+  const list = await send('GET', `widgets(${WIDGET(1)})?$select=name`, {
+    headers: { 'if-none-match': `W/"1", ${etag}` },
+  });
+  assert.deepEqual(fault(list), [405, '0x80060888', 'Only one ETag is allowed.']);
+  // conditional.ifNoneMatchProperty
+  const column = await send('GET', `widgets(${WIDGET(1)})/name`, { headers: { 'if-none-match': etag } });
+  assert.deepEqual(fault(column), [405, '0x80060888', 'Versioning is not supported at property level.']);
+  // One version still answers 304 when it matches.
+  const same = await send('GET', `widgets(${WIDGET(1)})?$select=name`, { headers: { 'if-none-match': etag } });
+  assert.equal(same.status, 304);
+});

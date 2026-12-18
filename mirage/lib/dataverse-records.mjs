@@ -5072,6 +5072,8 @@ export function createRecordHandlers({
     const match = c.headers['if-none-match'];
     if (match === '*')
       throw invalid("The specified If-None-Match condition isn't valid for a GET request.", '0x80060888');
+    // A read compares one version (live cov-odata-query conditional.ifNoneMatchList).
+    if (String(match ?? '').includes(',')) throw notAllowed('Only one ETag is allowed.', false);
     const required = c.headers['if-match'];
     if (etag && required && required !== '*' && !required.split(',').some((item) => item.trim() === etag))
       throw new DataError(
@@ -6050,6 +6052,8 @@ export function createRecordHandlers({
     await sourceKey(c, mapping);
     const rel = propertyNavigation(c, mapping, route.segment);
     if (rel) return getNavigation(c, rel);
+    // A column has no version of its own to compare (live cov-odata-query conditional.ifNoneMatchProperty).
+    if (readsNatively(c)) assertUnversionedWrite(c);
     const key = parentRow(c, mapping, 'read');
     const id = key.row[mapping.idColumn];
     const value = readProperty(c, mapping, id, route.segment);
