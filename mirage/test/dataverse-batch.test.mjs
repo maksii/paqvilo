@@ -438,15 +438,26 @@ test('a missing HTTP version or unsupported method rejects the batch', () => {
   }
 });
 
-test('an absent closing delimiter remains an unreadable stream for both line endings', () => {
-  for (const newline of [CRLF, '\n'])
-    assert.throws(() => parseBatch(ct, SAMPLE.split(`--${B}--`)[0].replaceAll(CRLF, newline)), {
-      status: 400,
-      details: { innerCode: '0x80048d19' },
-      message: 'Stream was not readable.',
-    });
+// @test-kind observation: live cov-writes writes.batch-no-closing-delimiter answered 200 and ran the last part of a batch without its closing delimiter
+test('an absent closing delimiter ends the last part at the end of the body for both line endings', () => {
+  for (const newline of [CRLF, '\n']) {
+    const { parts } = parseBatch(ct, SAMPLE.split(`--${B}--`)[0].replaceAll(CRLF, newline));
+    assert.deepEqual(
+      parts.map((part) => [part.method, part.url, part.body]),
+      [
+        ['POST', '/api/data/v9.2/tasks', parseBatch(ct, SAMPLE).parts[0].body],
+        [
+          'GET',
+          '/api/data/v9.2/accounts(00000000-0000-0000-0000-000000000001)/Account_Tasks?$select=subject',
+          undefined,
+        ],
+      ],
+    );
+  }
+  assert.throws(() => parseBatch(ct, `--${B}${CRLF}`), { status: 400, message: 'Stream was not readable.' });
 });
 
+// @test-kind observation: live cov-writes writes.batch-nested-changeset answered 400 0x80060888 with this text
 test('rejects nested change sets', () => {
   const nested = [
     `--${B}`,
@@ -464,7 +475,8 @@ test('rejects nested change sets', () => {
   ].join(CRLF);
   assert.throws(() => parseBatch(ct, batchOf([nested])), {
     status: 400,
-    message: 'Nested change sets are not allowed.',
+    message: 'Nested change sets in a batch payload are not supported.',
+    details: { innerCode: '0x80060888', contentType: 'application/json; odata.metadata=minimal; odata.streaming=true' },
   });
 });
 

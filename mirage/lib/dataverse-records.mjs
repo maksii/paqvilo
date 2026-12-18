@@ -122,6 +122,7 @@ import {
   isManagedProperty,
 } from './dataverse-values.mjs';
 import { assertUploadOptions, imageParts, sameImage } from './dataverse-files.mjs';
+import { checkWriteHeaders } from './dataverse-write-headers.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { USER_LOOKUPS, columnBagOrder, joinedBagOrder } from './dataverse-column-bag.mjs';
 import {
@@ -417,6 +418,7 @@ const emptyPage = () => ({ value: [], paging: { moreRecords: false, totalCount: 
 
 // A direct Dataverse request: its options are read, bound and checked in the service's order (readCollectionOptions).
 const readsNatively = (c) => Boolean(c.dataverseHttpReader) && !c.portal;
+const UNMAPPED_COUNT = '~/entityset/$count';
 const OTHER_QUERIES = ['fetchXml', 'fetchxml', 'savedQuery', 'userQuery', '$deltatoken'];
 const ordersOwnOptions = (c) =>
   readsNatively(c) &&
@@ -6252,6 +6254,15 @@ export function createRecordHandlers({
   }
 
   function deleteProperty(c) {
+    // A row of a collection named through its parent is not deleted there (live cov-writes writes.delete-via-navigation-item).
+    if (c.route.kind === 'member' && readsNatively(c))
+      throw new DataError(`Operation not supported on ${c.mapping.logicalName}`, 405, 'MethodNotAllowed', {
+        httpStatus: 405,
+        innerCode: '0x80060888',
+        allow: 'NONE,OPTIONS,GET,HEAD,POST',
+        nosniff: false,
+        repeatRequestId: true,
+      });
     if (writesNavigation(c)) throw methodNotAllowed(c.method);
     return writeProperty(c, c.route.segment, null);
   }
@@ -7049,7 +7060,20 @@ export function createRecordHandlers({
         { httpStatus: 405, innerCode: '0x80060888' },
       );
     }
+    // POST on the count of a set or on a column of a record (live cov-writes writes.method-post-count, method-post-property).
+    const template = readsNatively(c) && c.method === 'POST' && unmappedPostTemplate(c);
+    if (template)
+      return new DataError(`Unmapped Request found, PathTemplate:${template}, HttpVerb:POST`, 405, 'MethodNotAllowed', {
+        httpStatus: 405,
+        innerCode: '0x80060888',
+        allow: template === UNMAPPED_COUNT ? 'GET,OPTIONS,GET,HEAD,POST' : RECORD_ALLOW.POST,
+      });
     return methodNotAllowed(c.method);
+  };
+  const unmappedPostTemplate = (c) => {
+    if (c.route.kind === 'count') return UNMAPPED_COUNT;
+    if (c.route.kind === 'property' && !navigationOf(c.mapping, c.route.segment)) return '~/entityset/key/property';
+    return null;
   };
   // Allow on a keyed 405 lists the methods of the record, per attempted method.
   const RECORD_ALLOW = {
@@ -7079,6 +7103,7 @@ export function createRecordHandlers({
 
   async function dispatch(c) {
     readPayload(c);
+    if (c.dataverseHttpReader) checkWriteHeaders(store, c);
     // Direct intersect writes are unavailable. Association and disassociation go through the endpoint's $ref.
     if (c.mapping.intersect) {
       const operation = WEB_API_OPERATION[c.route.kind]?.[c.method];

@@ -1865,7 +1865,11 @@ function requestRefusal(c, route) {
     if (route.kind === 'entity') refused.headers.Allow = 'POST,OPTIONS,GET,HEAD,POST';
     return refused;
   }
-  const version = req.headers['odata-version'];
+  return versionRefusal(req.headers['odata-version'], requestId);
+}
+
+// The 412 for an OData-Version header the service does not take, at top level and in a batch part; undefined otherwise.
+function versionRefusal(version, requestId) {
   if (version === undefined || ODATA_VERSIONS.has(String(version).trim())) return undefined;
   return envelope(
     412,
@@ -2204,11 +2208,16 @@ const namesNothing = (d, route) =>
 function bypassRequestSettings(d, headers, caller) {
   // MSCRM.BypassCustomPluginExecution: true needs prvBypassCustomPlugins. MSCRM.BypassBusinessLogicExecution (a comma list)
   // needs prvBypassCustomBusinessLogic; CustomSync also skips the synchronous plug-in phase, as the header asks.
-  const plugins = ['true', '1'].includes(
-    String(headers['mscrm.bypasscustompluginexecution'] ?? '')
-      .trim()
-      .toLowerCase(),
-  );
+  const pluginsValue = String(headers['mscrm.bypasscustompluginexecution'] ?? '')
+    .trim()
+    .toLowerCase();
+  // A value that is no boolean is refused before any write (live cov-writes writes.bypass-plugins-invalid).
+  if (pluginsValue && !['true', 'false', '1', '0'].includes(pluginsValue))
+    throw new DataError('BypassCustomPluginExecution parameter should be a boolean', 405, 'MethodNotAllowed', {
+      httpStatus: 405,
+      innerCode: '0x80060888',
+    });
+  const plugins = ['true', '1'].includes(pluginsValue);
   const logic = String(headers['mscrm.bypassbusinesslogicexecution'] ?? '')
     .split(',')
     .map((value) => value.trim().toLowerCase())
@@ -2643,6 +2652,12 @@ async function answerBatch(d, c, common) {
     }
     if (!METHODS.has(method))
       return envelope(405, '', `The requested resource does not support http method '${method}'.`, c.requestId);
+    // A part's own OData-Version is checked as a top-level one is (live cov-writes writes.batch-part-odata-version).
+    const version = versionRefusal(headers['odata-version'], c.requestId);
+    if (version) {
+      delete version.headers.REQ_ID;
+      return version;
+    }
     if (
       parsed.json &&
       body !== undefined &&

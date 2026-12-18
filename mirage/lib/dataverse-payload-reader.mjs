@@ -71,6 +71,9 @@ export function readDataverseBody(bytes, contentType, { set, area }) {
 
 // The service lists its media types by class name and cuts the list at 1,024 characters.
 const MEDIA_TYPES = 'Microsoft.OData.ODataMediaType, '.repeat(33).slice(0, 1021) + '...';
+/** The reader's refusal of a media type that matches none it writes, as the service words it. */
+export const unmatchedMediaMessage = (type) =>
+  `A supported MIME type could not be found that matches the content type of the response. None of the supported type(s) '${MEDIA_TYPES}' matches the content type '${type}'.`;
 /** Refuses a body whose media type the service does not read. A property accepts text/json, a record does not. */
 export function assertPayloadMediaType(method, contentType, { set, area, name = '' }) {
   const type = String(contentType ?? '')
@@ -105,11 +108,7 @@ export function assertPayloadMediaType(method, contentType, { set, area, name = 
       `The wildcard '*' was detected in the value '${type}' of the content type header. The value of the content type header cannot contain wildcards.`,
       'wildcard',
     );
-  if (media === 'application/octet-stream')
-    throw contentFault(
-      `A supported MIME type could not be found that matches the content type of the response. None of the supported type(s) '${MEDIA_TYPES}' matches the content type '${type}'.`,
-      'unsupported',
-    );
+  if (media === 'application/octet-stream') throw contentFault(unmatchedMediaMessage(type), 'unsupported');
   throw new DataError(
     `The request entity's media type '${type || 'text/plain'}' is not supported for this resource.`,
     415,

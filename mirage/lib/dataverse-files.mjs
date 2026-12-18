@@ -29,8 +29,20 @@ import { base64Fault } from './dataverse-primitive-reader.mjs';
 import { lexicalNumeric } from './exact-numeric.mjs';
 import { pngThumbnail } from './portal-png.mjs';
 import { bmpThumbnail, gifThumbnail } from './portal-image-formats.mjs';
+import { unmatchedMediaMessage } from './dataverse-payload-reader.mjs';
 
 const CHUNK_SIZE = 4194304;
+const UNNAMED = 'Untitled.txt';
+const UNDECRYPTED_INNER = '0x80040216';
+// A file's $value takes no write: the reader finds no media type for its byte stream (live cov-writes
+// writes.method-patch-file-value and writes.method-delete-file-value), answered as plain JSON with one request id.
+const valueWriteError = () =>
+  new DataError(unmatchedMediaMessage('application/octet-stream'), 400, 'InvalidRequest', {
+    innerCode: '0x80060888',
+    contentType: 'application/json',
+    nosniff: false,
+    repeatRequestId: false,
+  });
 const BLOCK_LIMIT = 4194304; // The docs say a block is under 4 MB; the exact native bound is a guess.
 const BLOCK_ID_LIMIT = 64;
 const DEFAULT_MAX_KB = { file: 32768, image: 10240 };
@@ -57,6 +69,11 @@ const EXPOSE_RANGE = 'x-ms-file-size, x-ms-file-name, x-ms-chunk-size, mimetype'
 // ponytail: the 15-minute idle TTL is a guess; it counts from a session's last use, and expired sessions are
 // dropped on the next session start or lookup.
 const SESSION_TTL_MS = 15 * 60 * 1000;
+// A completed range session takes a new upload of the same column from its first chunk, into a file of its own (its id is
+// drawn when that upload sends a chunk).
+function restartSession(session) {
+  Object.assign(session, { received: 0, chunks: [], head: undefined, fileId: undefined, key: undefined });
+}
 // CSDL for the six actions, so $metadata lists their parameters and response types.
 const CSDL = {
   InitializeTemporaryFileBlocksUpload: `<ComplexType Name="InitializeTemporaryFileBlocksUploadResponse"><Property Name="FileContinuationToken" Type="Edm.String" /><Property Name="RecordId" Type="Edm.Guid" /></ComplexType><Action Name="InitializeTemporaryFileBlocksUpload"><Parameter Name="FileSize" Type="Edm.Int32" Nullable="false" /><Parameter Name="FileName" Type="Edm.String" Nullable="false" /><ReturnType Type="mscrm.InitializeTemporaryFileBlocksUploadResponse" Nullable="false" /></Action>`,
@@ -876,9 +893,12 @@ export function install(api) {
     if (session?.mode !== mode) throw invalid('The file continuation token is not valid.');
     return session;
   };
-  const fileName = (c) => {
+  const namedFile = (c) => {
     const sent = header(c, 'x-ms-file-name');
-    const name = sent != null ? utf8Header(sent) : c.url.searchParams.get('x-ms-file-name');
+    return sent != null ? utf8Header(sent) : c.url.searchParams.get('x-ms-file-name');
+  };
+  const fileName = (c) => {
+    const name = namedFile(c);
     if (!name) throw invalid('x-ms-file-name is required.');
     return name;
   };
@@ -904,6 +924,8 @@ export function install(api) {
     if (!found || !id) return undefined;
     if (route.kind === 'property' && c.method === 'GET' && found.kind === 'file' && direct)
       return fileProperty(c, { mapping, id, ...found });
+    if (route.kind === 'value' && direct && found.kind === 'file' && (c.method === 'PATCH' || c.method === 'DELETE'))
+      throw valueWriteError();
     if (route.kind === 'value') return c.method === 'GET' ? download(c, { mapping, id, ...found }) : undefined;
     if (c.method === 'PATCH') return upload(c, { mapping, id, ...found });
     if (c.method === 'DELETE') return clear(c, { mapping, id, ...found });
@@ -938,8 +960,10 @@ export function install(api) {
     if (c.dataverseHttpReader && !c.portal) assertUploadOptions(c, kind);
     const token = c.url.searchParams.get('sessiontoken');
     if (token) return chunk(c, { mapping, id, column, kind, def, token });
-    const name = fileName(c);
-    if (String(header(c, 'x-ms-transfer-mode') ?? '').toLowerCase() === 'chunked') {
+    const chunked = String(header(c, 'x-ms-transfer-mode') ?? '').toLowerCase() === 'chunked';
+    // A direct single upload without a name stores Untitled.txt (live cov-writes writes.file-upload-no-name).
+    const name = !chunked && c.dataverseHttpReader && !c.portal ? namedFile(c) || UNNAMED : fileName(c);
+    if (chunked) {
       const continuation = uuid();
       const fileId = fileUuid();
       openSession(continuation, {
@@ -1009,8 +1033,11 @@ export function install(api) {
 
   async function chunk(c, { mapping, id, column, kind, def, token }) {
     const session = liveSession(token);
+    // A token the service never issued does not decrypt (live cov-writes writes.chunk-bad-session-token).
+    if (!session)
+      throw invalid(`Unable to decrypt FileContinuationToken. Encrypted token is: ${token}`, UNDECRYPTED_INNER);
     if (
-      session?.mode !== 'range' ||
+      session.mode !== 'range' ||
       session.entity !== mapping.logicalName ||
       session.column !== column ||
       !sameGuid(session.id, id)
@@ -1031,6 +1058,10 @@ export function install(api) {
         { httpStatus: 416, innerCode: '0x80090005', repeatRequestId: true },
       );
     assertSize(kind, maxBytes(kind, def), total);
+    if (!session.fileId) {
+      session.fileId = fileUuid();
+      session.key = fileKey(session.fileId);
+    }
     const block = `r${session.received}`;
     reserve(session, session.received + bytes.length);
     if (routed(session.key)) {
@@ -1043,7 +1074,7 @@ export function install(api) {
     if (session.received === 0) session.head = bytes.subarray(0, 16);
     session.received += bytes.length;
     if (!last) return { status: 206, headers: { 'OData-Version': '4.0' } };
-    sessions.delete(token);
+    // The session stays open: a last chunk sent again replaces the file (live cov-writes writes.chunk-after-complete).
     const data = routed(session.key) ? null : Buffer.concat(session.chunks);
     const entry = prepared({
       logical: mapping.logicalName,
@@ -1071,6 +1102,7 @@ export function install(api) {
     } finally {
       unhold();
     }
+    restartSession(session);
     return { status: 204, headers: { 'OData-Version': '4.0' } };
   }
 
@@ -1130,9 +1162,13 @@ export function install(api) {
         body: whole ?? (await readStoredBytes(api, entry)),
         contentType: servedType,
       };
-    const match = /^bytes=(\d+)-(\d*)$/.exec(String(range).trim());
-    if (!match) throw plain(invalid('The Range header must be bytes=start-end.'));
-    const start = Number(match[1]);
+    // A missing start reads from byte 0 to the given end (live cov-writes writes.range-suffix: bytes=-3 answered 0-3), and a
+    // list of ranges is unsatisfiable (writes.range-multiple).
+    const text = String(range).trim();
+    const match = /^bytes=(\d*)-(\d*)$/.exec(text);
+    if (!match && !/^bytes=[\d-]+(?:,[\d-]+)+$/.test(text))
+      throw plain(invalid('The Range header must be bytes=start-end.'));
+    const start = Number(match?.[1] || 0);
     // A start past the end (or an end before the start) is native's 416 with the chunk-range code, not the generic range error.
     const unsatisfiable = () =>
       plain(
@@ -1143,7 +1179,7 @@ export function install(api) {
           { innerCode: RANGE_INNER },
         ),
       );
-    if (start >= size) throw unsatisfiable();
+    if (!match || start >= size) throw unsatisfiable();
     const end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1);
     if (end < start) throw unsatisfiable();
     return {

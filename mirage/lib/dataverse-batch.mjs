@@ -75,8 +75,14 @@ function sections(text, boundary) {
     const end = found[i].index + found[i][0].length;
     out.push(framed.slice(end + (framed[end] === '\r' ? 2 : 1), found[i + 1].index));
   }
-  if (found.at(-1)[1]) return out;
-  throw invalid(FRAME_ERROR); // no closing delimiter
+  const last = found.at(-1);
+  if (last[1]) return out;
+  // Without a closing delimiter the last part runs to the end of the body (live cov-writes writes.batch-no-closing-delimiter).
+  const end = last.index + last[0].length;
+  const rest = framed.slice(end + (framed[end] === '\r' ? 2 : 1)).replace(/\r?\n$/, '');
+  if (!rest) throw invalid(FRAME_ERROR);
+  out.push(rest);
+  return out;
 }
 
 // A foreign delimiter after a JSON payload must not become part of the operation.
@@ -169,7 +175,7 @@ function parseSection(section, ids) {
   const mime = /^[A-Za-z][\w-]*:/.test(section) ? readHeaders(section) : { headers: {}, rest: section };
   const type = mime.headers['content-type'] ?? '';
   if (/^multipart\/mixed/i.test(type)) {
-    if (ids) throw invalid('Nested change sets are not allowed.');
+    if (ids) throw invalid('Nested change sets in a batch payload are not supported.', URL_CODE);
     const boundary = boundaryOf(type);
     const members = new Set();
     return {
@@ -282,7 +288,11 @@ function parseJsonBatch(rawBody) {
       continue;
     }
     if (!open) {
-      if (seen.has(group)) throw invalid('Atomicity group members must be consecutive.');
+      if (seen.has(group))
+        throw invalid(
+          `Message with id [${request.refId}] is positioned incorrectly: all messages of same groupId [${group}] must be adjacent.`,
+          URL_CODE,
+        );
       open = { group, changeset: { kind: 'changeset', requests: [] } };
       parts.push(open.changeset);
     }
@@ -293,7 +303,7 @@ function parseJsonBatch(rawBody) {
 
 export function parseBatch(contentType, rawBody) {
   const checked = (parsed) => {
-    if (!parsed.json && parsed.parts.length > MAX_REQUESTS)
+    if (parsed.parts.length > MAX_REQUESTS)
       throw unreadableJson(
         `The current batch message contains too many parts. A maximum number of '${MAX_REQUESTS}' query operations and change sets are allowed in a batch message.`,
       );
