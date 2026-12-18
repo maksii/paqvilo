@@ -316,7 +316,10 @@ export function expressionReader(
     if (!Object.hasOwn(aliases, name))
       return { type: 'literal', kind: 'null', value: null, alias: true, parameter: parameters };
     // Every use of a parameter is read anew, also the ones inside other parameters.
-    if (aliasDepth > 8 || ++expansions.count > limits.conditions)
+    // A parameter that names itself, at any remove, is read until the reader's depth runs out (live cov-odata-query
+    // filter.aliasCycle).
+    if (aliasDepth > 8) refuse('Recursion depth exceeded allowed limit.');
+    if (++expansions.count > limits.conditions)
       refuse('OData parameter aliases are nested too deeply', 400, 'UnsupportedQuery');
     const node = readNativeFilter(aliases[name], { aliases, limits, parameters, expansions }, aliasDepth + 1);
     return { ...node, alias: true, aliases: (node.aliases ?? 0) + 1, parameter: parameters };

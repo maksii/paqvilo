@@ -83,3 +83,18 @@ test('a member of a keyed navigation item is refused as the item is', async (t) 
   const written = `widgets(${WIDGET(1)})/widget_parts(${PART(1)})/name`;
   assert.deepEqual(fault(await send('PATCH', written, { body: { value: 'x' } })), [404, '', route(written)]);
 });
+
+test('parameter aliases that name each other run out of reader depth', async (t) => {
+  const { send } = await keyRulesApi(t);
+  // filter.aliasCycle
+  assert.deepEqual(fault(await send('GET', 'widgets?$select=name&$filter=qty%20eq%20@a&@a=@b&@b=@a')), [
+    400,
+    '0x80060888',
+    'Recursion depth exceeded allowed limit.',
+  ]);
+  const chained = await send('GET', 'widgets?$select=name&$filter=qty%20eq%20@a&@a=@b&@b=2');
+  assert.deepEqual(
+    chained.json.value.map((row) => row.name),
+    ['w2'],
+  );
+});
