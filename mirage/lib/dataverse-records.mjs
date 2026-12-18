@@ -6507,11 +6507,15 @@ export function createRecordHandlers({
   }
 
   // A link without a key is still read as a path: its last segment has to name a set. A link that ends in a row id is
-  // taken apart as text, whatever service it names.
+  // taken apart as text, whatever service it names, except that one on this service must name the request's version
+  // (live cov2-cross version-ref-odataid-v90).
   function assertLinkedSet(c, link) {
-    if (/\([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\)$/i.test(link)) return;
-    if (/^https?:\/\//i.test(link) && !link.toLowerCase().startsWith(`${serviceRoot(c)}/`.toLowerCase()))
+    const text = link.toLowerCase();
+    const outside = /^https?:\/\//i.test(link) && !text.startsWith(`${serviceRoot(c)}/`.toLowerCase());
+    const keyed = /\([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\)$/i.test(link);
+    if (outside && (!keyed || text.startsWith(`${c.origin}/`.toLowerCase())))
       throw invalid(`The URI '${link}' is not valid because it is not based on '${serviceRoot(c)}/'.`, '0x80060888');
+    if (keyed) return;
     const segment = /(?:^|\/)([^/()?#]+)$/.exec(link)?.[1];
     if (segment && !Object.values(store.state.mappings).some((item) => item.entitySet === segment))
       throw unrecognizedSegment(segment);
