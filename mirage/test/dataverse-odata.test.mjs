@@ -380,14 +380,21 @@ test('parsePrefer flags a backslash outside a quoted-string and unterminated quo
     detail: 'the quoted-string is not terminated',
     raw: 'odata.maxpagesize=2, odata.include-annotations="*',
   });
-  assert.match(
-    preferMalformedResponse(unterminated.malformed).body.Message,
-    /because the quoted-string is not terminated\.'\.$/,
-  );
 
   assert.equal('malformed' in parsePrefer('odata.include-annotations="*"'), false);
   assert.equal('malformed' in parsePrefer('odata.include-annotations="a\\b"'), false);
   assert.deepEqual(parsePrefer('odata.include-annotations="a\\b"').annotations, ['a\\b']);
+});
+
+// @test-kind observation: live cov2-odata-query/1797632002507 prefer.malformedQuote and prefer.malformedBackslash answer an empty 500 text/html page without OData-Version or REQ_ID
+test('an unterminated quoted-string or a bare backslash in Prefer answers the empty 500 page', () => {
+  for (const raw of ['odata.include-annotations="*', 'odata.maxpagesize=1,odata.include-annotations=a\\b']) {
+    const response = preferMalformedResponse(parsePrefer(raw).malformed);
+    assert.equal(response.status, 500, raw);
+    assert.equal(response.body, '', raw);
+    assert.equal(response.headers['Content-Type'], 'text/html; charset=utf-8', raw);
+    assert.equal(response.headers['OData-Version'], null, raw);
+  }
 });
 
 // @test-kind compatibility: Microsoft Learn, Dataverse Web API: Prefer header values (learn.microsoft.com/power-apps/developer/data-platform/webapi/compose-http-requests-handle-errors#http-headers) and RFC 7240 Preference-Applied

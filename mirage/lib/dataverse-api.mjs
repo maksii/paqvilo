@@ -107,6 +107,7 @@ import {
   pageSizeError,
   parsePrefer,
   preferMalformedResponse,
+  keyNameError,
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { pathProblem, pathSegments, refusedPath, servicePath } from './dataverse-request-path.mjs';
@@ -2259,6 +2260,13 @@ function castRoute(d, route, method) {
 }
 function handleDataRequest(d, request) {
   request = { ...request, route: castRoute(d, request.route, request.method) };
+  // The key of a row an operation is bound to is read before the operation (keyNameError).
+  const bound = request.route?.kind === 'boundFunction' || request.route?.kind === 'boundAction';
+  const named =
+    bound && request.route.key != null && entitySetNamed(d.store, request.route.set)
+      ? keyNameError(request.route.key)
+      : null;
+  if (named) throw named;
   const { route = {} } = request;
   const unrouted =
     namesNothing(d, route) || (route.key == null && boundNameUnknown(d, route, request.req?.method ?? request.method));

@@ -471,6 +471,20 @@ export function assertKeyText(text) {
   }
 }
 
+const KEY_NAME = /^[A-Za-z_]\w*$/;
+const KEY_LITERALS = new Set(['true', 'false', 'null', 'INF', 'NaN']);
+/**
+ * A bare name in a key is no key value: the URI parser refuses it before the row or an operation bound to it is read (live
+ * cov2-odata-query setup.nonAdminUser.roles, .baselineAccess, .traceAccess: systemusers(missing)). Null for any other text.
+ */
+export function keyNameError(text) {
+  const key = String(text ?? '').trim();
+  if (!KEY_NAME.test(key) || KEY_LITERALS.has(key)) return null;
+  return new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+    innerCode: '0x80060888',
+    route: true,
+  });
+}
 /**
  * A key that is GUID-shaped (two or more hyphens) but not a GUID is a syntax error (400 0x80060888), not a missing row.
  * Position: the second hyphen of "(key)". Inferred from one native response ("(not-a-guid)" -> 6); other shapes are a guess.
@@ -478,6 +492,8 @@ export function assertKeyText(text) {
  */
 export function keySyntaxError(text) {
   const key = String(text ?? '').trim();
+  const named = keyNameError(key);
+  if (named) return named;
   if (GUID.test(key) || key.includes('=') || (key.match(/-/g) ?? []).length < 2) return null;
   const wrapped = `(${key})`;
   const position = wrapped.indexOf('-', wrapped.indexOf('-') + 1);
@@ -670,9 +686,25 @@ export const pageSizeError = () =>
     route: true,
   });
 
-/** 400 envelope for a malformed Prefer header (from parsePrefer(...).malformed). */
+/**
+ * The answer to a malformed Prefer header (from parsePrefer(...).malformed). An escaped quote outside a quoted-string is the
+ * documented 400 envelope (Microsoft Learn, Web API client errors); an unterminated quoted-string or another backslash outside
+ * one fails the service with an empty 500 page and no OData headers (live cov2-odata-query prefer.malformedQuote,
+ * prefer.malformedBackslash).
+ */
 export function preferMalformedResponse(malformed) {
   const { preference, position, detail, raw } = malformed;
+  if (raw?.[position] !== '\\' || raw[position + 1] !== '"')
+    return {
+      status: 500,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'OData-Version': null,
+        req_id: null,
+        'x-ms-dop-hint': null,
+      },
+      body: '',
+    };
   return {
     status: 400,
     body: {
