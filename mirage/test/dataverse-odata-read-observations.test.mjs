@@ -52,3 +52,20 @@ test('a row read compares one version and a column read none', async (t) => {
   const same = await send('GET', `widgets(${WIDGET(1)})?$select=name`, { headers: { 'if-none-match': etag } });
   assert.equal(same.status, 304);
 });
+
+test('a named key binds its names in their own case and a text column by a quoted value', async (t) => {
+  const { send } = await keyRulesApi(t);
+  const invalidKey = [
+    400,
+    '0x80060888',
+    "The key in the request URI is not valid for resource 'Microsoft.Dynamics.CRM.widget'. Ensure that the names and number of key properties match the declared or alternate key properties for the resource 'Microsoft.Dynamics.CRM.widget'.",
+  ];
+  // altkey.case
+  assert.deepEqual(fault(await send('GET', "widgets(CODE='c-1')?$select=name")), invalidKey);
+  // altkey.unquotedNumber
+  assert.deepEqual(fault(await send('GET', 'widgets(code=12345)?$select=name')), invalidKey);
+  const found = await send('GET', "widgets(code='c-1')?$select=name");
+  assert.equal(found.status, 200);
+  assert.equal(found.json.name, 'w1');
+  assert.equal((await send('GET', `widgets(widgetid=${WIDGET(1)})?$select=name`)).status, 200);
+});

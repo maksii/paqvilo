@@ -330,6 +330,19 @@ const keyNotDeclared = (mapping) =>
     'InvalidKey',
     { httpStatus: 400, innerCode: '0x80060888', route: true },
   );
+// The service binds a named key as written: each name is a declared key column in its own case, and a text column takes a
+// quoted value (live cov-odata-query altkey.case, altkey.unquotedNumber). `kindOf(name)` answers a column's value kind.
+const KEY_PART = /([A-Za-z_]\w*)\s*=\s*('(?:[^']|'')*'|[^,]*)/g;
+function keyAsDeclared(mapping, text, kindOf) {
+  const declared = new Set([
+    mapping.idColumn,
+    ...(isElastic(mapping) ? ['partitionid'] : []),
+    ...(mapping.alternateKeys ?? []).flatMap((key) => key.attributes ?? key.keyAttributes ?? []),
+  ]);
+  return [...String(text).matchAll(KEY_PART)].every(
+    ([, name, value]) => declared.has(name) && (value.trim().startsWith("'") || kindOf(name) !== 'string'),
+  );
+}
 const notFoundRecord = (logical, id, innerCode = '0x80040217') =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode });
 // A request by an alternate key names the key, one by a named id the row (live open40 code.*, named.*).
@@ -3532,6 +3545,8 @@ export function createRecordHandlers({
         row: rowOf(c, mapping, parsed.id, isElastic(mapping) ? c.partitionId : null),
         alternate: null,
       };
+    if (readsNatively(c) && !keyAsDeclared(mapping, text, (name) => fieldKind(readDefinition(mapping, name))))
+      throw keyNotDeclared(mapping);
     let row;
     try {
       row = store.findByKey(mapping, text) ?? null;
