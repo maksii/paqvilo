@@ -191,6 +191,10 @@ const OBSERVED_CHOICES = {
   // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: "contact-required" (default: the row
   // must name the visitor's contact) or "admit" (the grant admits it; lib/data.mjs contactlessCreate).
   contactScopeUnboundCreate: ['contact-required', 'admit'],
+  // A portal Web API OData collection read of a table with a read grant whose Parent-scope chain passes a many-to-many
+  // relationship: "unexpected-error" answers 400 0x80040216 (lib/webapi-handler.mjs assertChainQueryable); by default
+  // the chain is evaluated.
+  webApiManyToManyParentChain: ['unexpected-error'],
   // An empty rich text column's hidden value input: "absent" (default: no value attribute, kept empty after load, as
   // hosted RichTextEditorControls rendered it; lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs) or
   // "json-string" (value="&quot;&quot;", the editor's HTML as a JSON string).

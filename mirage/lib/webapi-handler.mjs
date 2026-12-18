@@ -133,6 +133,7 @@ const QUERY_CODES = new Set([
   'DuplicateQueryOption',
   'UnknownEntitySet',
   'UnsupportedKeySyntax',
+  'UnreadableRouteSegment',
 ]);
 const queryPhase = (error) => {
   // These are Dataverse execution budgets, including permission-generated
@@ -148,6 +149,8 @@ const queryPhase = (error) => {
   return error;
 };
 
+const unreadableSegment = () =>
+  new DataError('The request URI is not valid.', 400, 'UnreadableRouteSegment', { phase: 'query' });
 const notFound = (segment) =>
   new DataError(`Resource not found for the segment ${segment}.`, 404, 'ResourceNotFound', { segment });
 const unknownSet = (segment) =>
@@ -189,6 +192,9 @@ export function parseWebApiRoute(pathname, { trailingSlash = false } = {}) {
     while (end > 0 && path[end - 1] === '/') end--;
     if (end > 0) path = path.slice(0, end);
   }
+  // A first segment that is no OData identifier is an unreadable request, not a missing resource (dec17-portal lab-more
+  // paging-under-parent-scope:page2, runs a and b: /_api/pqgap-no-next-link answered 400 9004010A).
+  if (/^[^/(]*[^\w./(][^/(]*(?:[/(]|$)/.test(path) && !path.startsWith('$')) throw unreadableSegment();
   const match = ROUTE.exec(path);
   if (!match) throw notFound(path.split(/[/(]/)[0] || path);
   const [, set, rawKey, segment, navigationKey, tail] = match;
@@ -2075,6 +2081,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   if (top != null && topNumber(top) === null) throw new DataError('Invalid $top query option.', 400, 'InvalidQuery');
   // Table permission is checked before the select-less column rule.
   assertTableReadable(t, mapping);
+  assertChainQueryable(t, mapping);
   if (!apply) assertReadExpansion(t, mapping, params.get('$expand'), false);
   if (!apply && !params.has('$select')) assertSelectLessRead(policy);
   // An $apply query has no $select: the portal refuses it as a select-less read (hosted session F1, API-02c, two runs:
@@ -2082,6 +2089,26 @@ function assertCollectionQuery(t, mapping, policy, params) {
   if (apply && !t.summary && !policy.fields.includes('*')) policy.assertSelectLess();
   assertPlatformTop(top);
   assertQueryBackend(t, mapping, params);
+}
+
+// observed.webApiManyToManyParentChain: unexpected-error — an OData collection read of a table one of whose read grants
+// reaches its root through a many-to-many parent relationship answers 400 9004010D with cdscode 0x80040216; FetchXML reads of the same table
+// answer (dec17-portal lab-more, runs a and b: building → site → account → access grant over an N:N relationship).
+function assertChainQueryable({ store, deps }, mapping) {
+  if (store.observed?.webApiManyToManyParentChain !== 'unexpected-error' || deps.identity?.admin) return;
+  if (store.rules(mapping.logicalName, 'read', deps.identity).some((rule) => manyToManyChain(store, rule)))
+    throw new DataError('An unexpected error occurred.', 400, 'ManyToManyParentChain', { innerCode: '0x80040216' });
+}
+
+function manyToManyChain(store, rule) {
+  const seen = new Set();
+  for (let current = rule; current && current.scope === 'parent' && !seen.has(current.id);) {
+    seen.add(current.id);
+    if (current.relationship?.intersect) return true;
+    const parentId = current.parentPermissionId ?? current.parentId;
+    current = store.state.permissions.find((item) => String(item.id).toLowerCase() === String(parentId).toLowerCase());
+  }
+  return false;
 }
 
 /** 403 90040120 when the caller holds no read grant on the table. */
