@@ -14,7 +14,7 @@ import { PRINCIPAL_TABLES, sqlError } from './dataverse-option-checks.mjs';
 import { fieldKind } from './dataverse-values.mjs';
 import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
 import { CRM_FUNCTIONS, HIERARCHY_OPERATORS, notHierarchicalError } from './dataverse-conditions.mjs';
-import { cookieColumnName, namedTable, parseXmlDocument } from './fetchxml-engine.mjs';
+import { cookieColumnName, isNativeAggregate, namedTable, parseXmlDocument } from './fetchxml-engine.mjs';
 import {
   QUERY_FAULTS,
   assertConditionValue,
@@ -108,6 +108,36 @@ const query = (message, innerCode, details = {}) =>
   new DataError(message, 400, 'InvalidFetchXml', { innerCode, ...details });
 
 const isTrue = (text) => /^(?:true|1)$/.test(text?.trim() ?? '');
+const isInt32Text = (text) =>
+  /^[+-]?\d+$/.test(text.trim()) && Number(text) >= -2147483648 && Number(text) <= 2147483647;
+const FORMAT_MESSAGE = 'Input string was not in a correct format.';
+// top is read as a number from 0 to 5000; a text that is no number fails the read itself (live cov-fetchxml attr.top-5001,
+// attr.top-negative, attr.top-text: 500 0x0).
+function assertTop(top) {
+  if (top == null) return;
+  if (!isInt32Text(top)) throw new DataError(FORMAT_MESSAGE, 500, 'InvalidFetchXml', { innerCode: '0x0' });
+  const value = Number(top);
+  if (value < 0 || value > 5000) throw conversion('Expected value between 0 and 5000 inclusive.', '0x80040203');
+}
+function assertSqlParameter(text) {
+  if (!isInt32Text(text))
+    throw conversion(
+      `Parameter with name ${text} is not a valid SQL parameter as it does not begin with '@'`,
+      '0x80040203',
+    );
+}
+// The page of a counted query is a parameter too, and not negative (live cov-fetchxml attr.page-text, attr.page-negative).
+function assertPageText(page) {
+  if (page == null) return;
+  assertSqlParameter(page);
+  if (Number(page) < 0) throw conversion('Value for this parameter must be equal or greater than zero.', '0x80040203');
+}
+// aggregatelimit counts from 1 to 50000 (live cov-fetchxml attr.aggregatelimit-zero, attr.aggregatelimit-over).
+function assertAggregateLimit(limit) {
+  if (limit == null || !isInt32Text(limit)) return;
+  const value = Number(limit);
+  if (value < 1 || value > 50000) throw conversion('Expected value between 1 and 50000 inclusive.', '0x80040203');
+}
 function assertFetchAttributes(fetch) {
   const { distinct, datasource, count, top } = fetch.attrs;
   if (distinct != null && !/^(?:true|false|1|0)$/.test(distinct.trim()))
@@ -117,15 +147,15 @@ function assertFetchAttributes(fetch) {
       `The only valid value for datasource is 'retained' or 'bin' datasource value : ${datasource}`,
       '0x80041108',
     );
+  assertTop(top);
   if (count != null) {
-    const value = Number(count);
-    if (!/^[+-]?\d+$/.test(count.trim()) || value < -2147483648 || value > 2147483647)
-      throw conversion(
-        `Parameter with name ${count} is not a valid SQL parameter as it does not begin with '@'`,
-        '0x80040203',
-      );
+    assertSqlParameter(count);
     if (top != null) throw conversion("The top attribute can't be specified with paging attribute count", '0x80040203');
+    assertPageText(fetch.attrs.page);
   }
+  if (top != null && isTrue(fetch.attrs.returntotalrecordcount))
+    throw conversion("The top attribute can't be specified with paging attribute returntotalrecordcount", '0x80040203');
+  assertAggregateLimit(fetch.attrs.aggregatelimit);
   // A distinct query names its columns (live open5 both.distinctNoAttrs.*: after count, before every other fault).
   if (isTrue(distinct))
     for (const root of children(fetch, 'entity'))
@@ -180,13 +210,17 @@ export function nativeFetchSchema(
 export function assertNativeFetchXml(fetch, schema) {
   if (fetch.name !== 'fetch') throw conversion(`Invalid Element Name: ${fetch.name}. Expecting: fetch`, '0x8004111c');
   assertFetchAttributes(fetch);
+  // A default namespace puts the fetch's elements in it, so it names no entity the platform reads (live cov-fetchxml
+  // xml.namespace).
+  if (fetch.attrs.xmlns) throw conversion('Entity Name was not specified in FetchXml String.', '0x80041102');
   const root = children(fetch, 'entity')[0];
   if (!root?.attrs.name) return;
-  const aggregate = /^(?:true|1)$/i.test(fetch.attrs.aggregate ?? '');
+  const aggregate = isNativeAggregate(fetch);
   const state = { schema, aggregate, root, nodes: new Map(), aliases: [], links: [], attributes: [], parameters: [] };
   const logical = table(state, root.attrs.name);
   state.nodes.set(root, logical);
   convertNode(state, root, logical);
+  assertOrderAliases(state);
   // The query's own checks, in the order the platform makes them (live open5 both.*).
   assertRetained(state, fetch);
   // A preferred page size takes the place of the page asked for, and looks the linked orders up by table before anything
@@ -207,6 +241,17 @@ export function assertNativeFetchXml(fetch, schema) {
   assertNoImageOrder(state, schema);
   // It does not count one either, and the number of files fits no file column (live q17w mediaaggregate.1, .2).
   assertCountedColumns(state, schema);
+}
+
+// An aggregate orders by the aliases of its columns (live cov-fetchxml agg.order-alias-unknown).
+function assertOrderAliases(state) {
+  if (!state.aggregate) return;
+  for (const node of state.nodes.keys())
+    for (const order of children(node, 'order')) {
+      const { alias } = order.attrs;
+      if (alias != null && !state.aliases.includes(alias))
+        throw conversion(`'${alias}' alias specified in order does not exist.`, '0x8004110a');
+    }
 }
 
 function assertNoImageOrder(state, schema) {
@@ -241,9 +286,9 @@ function assertPagingCookie(state, fetch, root, logical) {
   if (state.links.some(({ node }) => children(node, 'order').length)) return;
   let cookie;
   try {
+    // The Web API's annotation wraps the cookie: the platform reads the wrapper, whose columns are none (live cov-fetchxml
+    // cookie.wrapped-from-annotation, cookie.wrapped-single-decoded).
     cookie = parseXmlDocument(text, { root: 'cookie' });
-    if (cookie.attrs.pagingcookie != null)
-      cookie = parseXmlDocument(decodeURIComponent(decodeURIComponent(cookie.attrs.pagingcookie)), { root: 'cookie' });
   } catch {
     throw query('Malformed XML in the Paging Cookie', '0x80040201');
   }
@@ -259,6 +304,14 @@ function assertPagingCookie(state, fetch, root, logical) {
   // The count includes the key the cookie ends with (live open5 both.cookieName.*: one column, one order, no key).
   if (all.length !== orders.length + 1)
     throw query('Paging Cookie And Query Do Not Match. The counts are not equal.', '0x80041129');
+  // The cookie ends with the table's key, which the platform looks up by name (live cov-fetchxml cookie.other-table).
+  const last = all.at(-1);
+  if (last !== key && state.schema.column(logical, last) !== 'known')
+    throw query(
+      `'${logical}' entity doesn't contain attribute with Name = '${last}' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).`,
+      '0x80041103',
+      { entity: logical, attribute: last, unannotated: true },
+    );
   if (columns.some((name, index) => name !== orders[index]))
     throw query('Order by columns do not match those in paging cookie.', '0x80041129');
 }
@@ -289,9 +342,20 @@ function assertColumn(state, logical, attribute) {
   );
 }
 
+const ENTITY_NODES = new Set(['filter', 'order', 'link-entity', 'attribute', 'all-attributes', 'no-attrs']);
+// An element names its column or table (live cov-fetchxml schema.attribute-no-name, schema.link-no-name).
+function assertNamed(node) {
+  if (node.attrs.name == null) throw conversion('Attribute: name not found in XNode: ', '0x8004111e');
+}
 function convertNode(state, node, logical) {
   const deferred = [];
   for (const child of node.children) {
+    // The root entity holds only its own kinds of node (live cov-fetchxml schema.condition-outside-filter).
+    if (node === state.root && !ENTITY_NODES.has(child.name))
+      throw conversion(
+        `Invalid Child Node, valid nodes are filter, order, link-entity, attribute, all-attributes, no-attrs. NodeName = ${child.name} NodeXml = ${nativeNodeXml(child)}`,
+        '0x8004111c',
+      );
     if (child.name === 'attribute') convertAttribute(state, child, logical);
     else if (child.name === 'link-entity') convertLink(state, child, node, logical, false);
     else if (child.name === 'order' || child.name === 'filter') deferred.push(child);
@@ -310,8 +374,15 @@ function convertAttribute(state, node, logical) {
       '0x8004111a',
     );
   if (state.aggregate) assertAggregateAttribute(node);
+  assertNamed(node);
   assertColumn(state, logical, name);
   const definition = state.schema.definition(logical, name);
+  // A multi-select choice neither groups nor orders (live cov-fetchxml agg.groupby-multichoice, order.multichoice).
+  if (state.aggregate && isTrue(groupby) && fieldKind(definition) === 'multichoice')
+    throw conversion(
+      `groupby cannot be specified for attribute type MultiSelectPickList. NodeXml: ${nativeNodeXml(node)}`,
+      '0x80050224',
+    );
   // Column security refuses a column the caller may not read first, whatever its type.
   if (state.aggregate && !state.schema.guarded(logical, name))
     assertAggregateType(aggregate, definition, name === state.schema.primaryKey(logical));
@@ -363,6 +434,7 @@ function convertLink(state, node, parent, parentLogical, inFilter) {
       `Invalid link-type specified, valid values are: 'natural', 'inner', 'in', 'matchfirstrowusingcrossapply','exists' and 'outer'. link-type = ${type} NodeXml = ${node.children.map((child) => nativeNodeXml(child, true)).join('')}`,
       '0x80041117',
     );
+  assertNamed(node);
   const logical = table(state, node.attrs.name);
   assertColumn(state, logical, node.attrs.from);
   assertColumn(state, parentLogical, node.attrs.to);
@@ -387,9 +459,25 @@ function convertOrder(state, node, owner, logical) {
     throw nameFault(
       'The entityname attribute is not a valid attribute for link-entity. Inside link-entity, order cannot reference other entities. Entityname cannot be used.',
     );
+  // A query that is no aggregate orders by a column (live cov-fetchxml schema.order-empty).
+  if (attribute == null && node.attrs.alias == null && !state.aggregate)
+    throw conversion('An attribute is required for an order clause for a non-aggregate Query.', '0x80041133');
+  const { descending } = node.attrs;
+  if (descending != null && !/^(?:true|false|1|0)$/.test(descending))
+    throw conversion(
+      `Invalid descending value specified. Valid values are 'true', 'false', '1', or '0'. Descending Value = ${descending} NodeXml = `,
+      '0x80041119',
+    );
   if (entityname) namedLink(state, entityname, { order: true });
   else assertColumn(state, logical, attribute);
+  if (
+    attribute != null &&
+    fieldKind(state.schema.definition(tableOfOrder(state, node, logical), attribute)) === 'multichoice'
+  )
+    throw query('GroupBy or OrderBy Query is not supported for MultiSelectPickList Attribute Type.', '0x80050224');
 }
+const tableOfOrder = (state, node, logical) =>
+  node.attrs.entityname ? tableOfName(state, node.attrs.entityname, { order: true }) : logical;
 
 const nameFault = (message) => conversion(message, '0x80041108');
 const NAME_FAULTS = {
@@ -449,7 +537,15 @@ function convertCondition(state, node, owner, logical) {
   assertColumn(state, target, node.attrs.attribute);
   const { operator, attribute, valueof } = node.attrs;
   const definition = state.schema.definition(target, attribute);
-  if (valueof != null) return convertColumnComparison(state, node, target, definition);
+  // A value takes the place of a compared column (live cov-fetchxml schema.value-and-valueof).
+  if (valueof != null && node.attrs.value == null) return convertColumnComparison(state, node, target, definition);
+  // FetchXML has no not-on, which only a QueryExpression names (live cov-fetchxml op.not-on).
+  if (operator === 'not-on') {
+    deferQueryRefusal(state, () => {
+      throw query(`Unknown Condition Operator: ${operator}`, '0x80041120');
+    });
+    return;
+  }
   // An image column has no condition type (live q17 condition.37: eq, ne, gt and the other comparisons; null and not-null
   // work, condition.411).
   const declared = String(definition?.dataverseType ?? definition?.type ?? '').toLowerCase();

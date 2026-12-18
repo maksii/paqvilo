@@ -97,7 +97,7 @@ import {
 } from './dataverse-option-checks.mjs';
 import { sqlToFetchXml } from './dataverse-sql-query.mjs';
 import { assertNativeFilter, nativeEdmOfColumn } from './dataverse-filter-checks.mjs';
-import { FORMATTED, NAVIGATION, createWebApiFormatter } from './webapi-format.mjs';
+import { FORMATTED, LOOKUP_LOGICAL, NAVIGATION, createWebApiFormatter } from './webapi-format.mjs';
 import { orderODataProperties } from './odata-property-order.mjs';
 import {
   baseCurrencyRow,
@@ -439,7 +439,9 @@ function checkQuery(url, { nativeSyntax = false, deferSkip = false, single = fal
   if (reading && (hasUnnamedOption(url) || url.searchParams.has('$id'))) throw redactedOption();
   for (const [name, value] of url.searchParams) {
     if (reading && DIRECT_OPTIONS.has(name)) continue;
-    if (!ALLOWED_QUERY.has(name) && !name.startsWith('@') && !(nativeSyntax && name === '' && !value))
+    // A direct request names the query option fetchXml exactly (live cov-fetchxml param.lowercase).
+    const known = ALLOWED_QUERY.has(name) && !(nativeSyntax && name === 'fetchxml');
+    if (!known && !name.startsWith('@') && !(nativeSyntax && name === '' && !value))
       checkUnknownOption(url, name, { nativeSyntax, deferSkip, single });
   }
 }
@@ -981,17 +983,47 @@ function refuseBulkTargets(mapping, message, targets) {
 
 // The more-records annotation (when included) and the paging cookie of a FetchXML page.
 function addFetchPagingAnnotations(c, body, fetched, info) {
-  // The paging cookie is answered without a Prefer header.
-  if (fetched.more_records && fetched.paging_cookie) {
-    body[`@${PAGING_COOKIE}`] = webApiPagingCookie(fetched.paging_cookie, Number(info.page ?? 1));
-  }
+  const cookie = fetchPagingCookie(c, fetched, info);
+  if (cookie != null) body[`@${PAGING_COOKIE}`] = cookie;
+  if (fetched.more_records && c.include?.(MORE_RECORDS)) body[`@${MORE_RECORDS}`] = true;
+}
+// The paging cookie is answered without a Prefer header; a direct read's include list without it leaves it out (live
+// cov-fetchxml annot.totalcount-filter).
+function fetchPagingCookie(c, fetched, info) {
+  const native = Boolean(c.dataverseHttpReader) && !c.portal;
+  if (!fetched.more_records || (native && c.include && !c.include(PAGING_COOKIE))) return null;
+  if (fetched.paging_cookie) return webApiPagingCookie(fetched.paging_cookie, Number(info.page ?? 1));
   // A page the platform cannot resume by cookie (a join or an aggregate) still answers one, empty, naming page 2 for the first
   // page and the requested page after it (live q17 p.fetch.17, .215, r.1.113).
-  else if (fetched.more_records && fetched.paging_cookie == null && c.dataverseHttpReader && !c.portal) {
-    const page = Number(info.page ?? 1);
-    body[`@${PAGING_COOKIE}`] = `<cookie pagenumber="${page > 1 ? page : 2}" pagingcookie="" istracking="False" />`;
+  if (fetched.paging_cookie != null || !native) return null;
+  const page = Number(info.page ?? 1);
+  return `<cookie pagenumber="${page > 1 ? page : 2}" pagingcookie="" istracking="False" />`;
+}
+
+// A lookup a cross-applied link reads goes by its schema name with neither its table nor its name (live cov-fetchxml
+// link.crossapply-annotated): the formatted name leaves, the table is answered null. Only a lookup is written with its
+// table. Returns the keys of those lookups.
+function blankAppliedLookups(read, info) {
+  const keys = [];
+  for (const column of info.columns ?? []) {
+    const applied =
+      column.alias != null && !column.aliased && !column.key.includes('.') && column.key !== column.attribute;
+    if (!applied || !Object.hasOwn(read, `${column.key}${LOOKUP_LOGICAL}`)) continue;
+    delete read[`${column.key}${FORMATTED}`];
+    delete read[`${column.key}${LOOKUP_LOGICAL}`];
+    keys.push(column.key);
   }
-  if (fetched.more_records && c.include?.(MORE_RECORDS)) body[`@${MORE_RECORDS}`] = true;
+  return keys;
+}
+// The null table of those lookups, just before each value.
+function withNullTables(row, keys) {
+  if (!keys.length) return row;
+  const out = {};
+  for (const [name, value] of Object.entries(row)) {
+    if (keys.includes(name)) out[`${name}${LOOKUP_LOGICAL}`] = null;
+    out[name] = value;
+  }
+  return out;
 }
 
 // Only the projected child lookup and its projected target are available here.
@@ -4526,6 +4558,12 @@ export function createRecordHandlers({
     const root = /<entity\b[^>]*?\bname\s*=\s*["']([^"']+)["']/i.exec(xml)?.[1];
     if (root == null) throw invalid('Entity Name was not specified in FetchXml String.', '0x80041102');
     // The query runs on the fetch's table; its rows then lack the key of the addressed collection's type.
+    // Aggregate rows have no key: the serializer then finds rows of another type (live cov-fetchxml agg.minmax-date-on-link).
+    if (root !== logical && native && document.attrs.aggregate === 'true')
+      throw invalid(
+        `A resource of type 'Microsoft.Dynamics.CRM.${root}' was found in a resource set that otherwise has entries of type 'Microsoft.Dynamics.CRM.${logical}'. In OData, all entries in a resource set must have a common base type.`,
+        '0x80060888',
+      );
     if (root !== logical && native)
       throw invalid(
         `Could not find a property named '${store.resolveMapping(root).idColumn}' on type 'Microsoft.Dynamics.CRM.${logical}'.`,
@@ -4547,7 +4585,7 @@ export function createRecordHandlers({
   function addFetchCountAnnotations(c, body, xml, fetched, service) {
     // returntotalrecordcount="true" answers the count (capped like $count) and, when included, the total and its limit flag.
     const counted =
-      /<fetch\b[^>]*?\breturntotalrecordcount\s*=\s*["']true["']/i.test(xml) && fetched.total_record_count >= 0;
+      /<fetch\b[^>]*?\breturntotalrecordcount\s*=\s*["'](?:true|1)["']/i.test(xml) && fetched.total_record_count >= 0;
     if (counted) body['@odata.count'] = Math.min(fetched.total_record_count, PAGE_CAP);
     const includeTotals = counted || service || (c.dataverseHttpReader && !c.portal);
     if (includeTotals && c.include?.(RECORD_COUNT))
@@ -4684,6 +4722,7 @@ export function createRecordHandlers({
   // One fetched row as the answer writes it.
   function fetchedRow(c, mapping, row, { info, images, nativeColumns, simple, renamed }) {
     const read = c.formatter.formatFetchRow(row, info);
+    let applied = [];
     if (images.length) runHooks('fetchedImages', c, read, images);
     if (nativeColumns) {
       shapeOwnerAnnotations(read);
@@ -4692,6 +4731,9 @@ export function createRecordHandlers({
         delete read.versionnumber;
         delete read[`versionnumber${FORMATTED}`];
       }
+      // Intersect rows do not advertise their versions, as in a collection (live cov-fetchxml root.intersect-entity).
+      if (mapping.intersect) delete read['@odata.etag'];
+      if (c.include?.(LOOKUP_LOGICAL.slice(1))) applied = blankAppliedLookups(read, info);
     }
     const formatted = withoutNulls(
       keepAnnotations(
@@ -4705,7 +4747,7 @@ export function createRecordHandlers({
       // A complex value has no other name: its own answers empty beside the flag (live open33 fetch.001).
       if (isManagedProperty(column.definition)) answered[column.name] ??= null;
     }
-    return answered;
+    return withNullTables(answered, applied);
   }
   // The column list of a direct read's context, from its first row; the rows get their links and linked columns.
   function nativeFetchOrder(c, mapping, rows, { info, columns, paged, authored }) {

@@ -202,6 +202,8 @@ const fail = (message, status = 400, code = 'InvalidFetchXml', details) => {
 };
 const children = (node, name) => node.children.filter((child) => child.name === name);
 const bool = (value) => /^(?:true|1)$/i.test(String(value ?? '').trim());
+// Over the Web API a fetch aggregates only for the text true (live cov-fetchxml bool.aggregate-one, bool.aggregate-upper).
+export const isNativeAggregate = (fetch) => fetch.attrs.aggregate === 'true';
 const unsignedInteger = (raw) => {
   const text = String(raw).trim();
   if (!/^\d+$/.test(text)) return null;
@@ -275,11 +277,13 @@ const characterReference = (entity) => {
     fail('Malformed FetchXML character reference', 400, 'InvalidRequest');
   return String.fromCodePoint(code);
 };
+// Only the predefined entities and character references are defined: any other '&' is not well-formed XML.
+const entityReference = (entity) => {
+  if (entity === '&') fail('Undefined XML entity reference', 400, 'InvalidRequest');
+  return XML_ENTITIES[entity.toLowerCase()] ?? characterReference(entity);
+};
 export const xmlDecode = (value) =>
-  String(value).replace(
-    /&(?:amp|lt|gt|quot|apos);|&#(?:x[\da-f]+|\d+);/gi,
-    (entity) => XML_ENTITIES[entity.toLowerCase()] ?? characterReference(entity),
-  );
+  String(value).replace(/&(?:amp|lt|gt|quot|apos);|&#(?:x[\da-f]+|\d+);|&/gi, entityReference);
 export const xmlEscapeAttribute = (value) =>
   String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
@@ -293,16 +297,26 @@ function parseXmlAttributes(attributeText, elementName) {
     attribute.lastIndex = at;
     const parsed = attribute.exec(attributeText);
     if (!parsed) fail(`Malformed attributes on ${elementName}`, 400, 'InvalidRequest');
+    // An attribute named twice is not well-formed XML.
+    if (Object.hasOwn(attrs, parsed[1])) fail(`Duplicate attribute on ${elementName}`, 400, 'InvalidRequest');
     attrs[parsed[1]] = xmlDecode(parsed[2] ?? parsed[3]);
     at = attribute.lastIndex;
   }
   return attrs;
 }
 
+const CDATA_START = '<![CDATA[';
+const CDATA_END = ']]>';
 function appendXmlToken(token, stack, maxDepth) {
   if (token.startsWith('</')) {
     const name = token.slice(2, -1).trim();
     if (stack.length === 1 || stack.pop().name !== name) fail('Malformed FetchXML closing tag', 400, 'InvalidRequest');
+    return;
+  }
+  // A CDATA section is text taken as written.
+  if (token.startsWith(CDATA_START)) {
+    if (stack.length === 1) fail('Unexpected text outside FetchXML', 400, 'InvalidRequest');
+    stack.at(-1).text = (stack.at(-1).text ?? '') + token.slice(CDATA_START.length, -CDATA_END.length);
     return;
   }
   if (!token.startsWith('<')) {
@@ -374,6 +388,10 @@ function scanXmlTag(source, at) {
     if (source[at] !== '<') {
       const next = source.indexOf('<', at);
       at = next < 0 ? source.length : next;
+    } else if (source.startsWith(CDATA_START, at)) {
+      const end = source.indexOf(CDATA_END, at + CDATA_START.length);
+      if (end < 0) fail('Unterminated FetchXML CDATA section', 400, 'InvalidRequest');
+      at = end + CDATA_END.length;
     } else if (source.startsWith('<!--', at) || source.startsWith('<?', at)) {
       const comment = source.startsWith('<!--', at);
       const end = source.indexOf(comment ? '-->' : '?>', at + (comment ? 4 : 2));
@@ -503,9 +521,19 @@ function validateConditionNode(node, state) {
   }
 }
 
+// A direct Dataverse read counts a row's children through the caller's hierarchy lookup (live cov-fetchxml
+// hier.rowaggregate-countchildren); other callers keep the refusal above.
+const countsChildren = (node) => node.name === 'attribute' && node.attrs.rowaggregate === 'CountChildren';
+function childCount(identity, table, attribute, id) {
+  if (id == null) return null;
+  const ids = identity?.dataverse?.hierarchy?.(table, attribute, guidKey(scalar(id)) ?? id, 'under');
+  return ids == null ? null : [...ids].length;
+}
+
 function validateNodeSchema(node, schema, state) {
   for (const [key, reason] of Object.entries(FETCH_UNSUPPORTED_ATTRIBUTES[node.name] ?? {}))
-    if (node.attrs[key] != null) fail(reason, 400, 'UnsupportedQuery');
+    if (node.attrs[key] != null && !(state.dataverseWebApi && countsChildren(node)))
+      fail(reason, 400, 'UnsupportedQuery');
   for (const key of Object.keys(node.attrs)) {
     if (
       schema.attributes.includes(key) ||
@@ -630,6 +658,12 @@ function nameByAlias({ root, links, aliasOf, filtered, preferredPage }) {
       rename(child);
       if (child.attrs.valueof?.startsWith('.'))
         child.attrs = { ...child.attrs, valueof: root.attrs.name + child.attrs.valueof };
+      // A condition with a value compares with it, not with the column it also names (live cov-fetchxml
+      // schema.value-and-valueof).
+      if (child.name === 'condition' && child.attrs.value != null && child.attrs.valueof != null) {
+        child.attrs = { ...child.attrs };
+        delete child.attrs.valueof;
+      }
       visit(child);
     }
   };
@@ -731,7 +765,7 @@ export function planFetch(
   };
   indexParents(root, root);
   if (dataverseWebApi) nameByAlias({ root, links, aliasOf, filtered, preferredPage });
-  const aggregate = bool(fetch.attrs.aggregate);
+  const aggregate = dataverseWebApi ? isNativeAggregate(fetch) : bool(fetch.attrs.aggregate);
   // A direct Dataverse HTTP read answers top="0" with no rows.
   const top = integerAttribute(fetch, 'top', { min: dataverseWebApi ? 0 : 1, max: FETCH_LIMITS.top });
   const count = fetchCount(fetch, top, { dataverseWebApi, zeroCountUsesDefault });
@@ -1790,12 +1824,21 @@ function clusteredSumOrAverage(column, values) {
       ...(companion ? { companion } : {}),
       aggregate: attribute.attrs.aggregate ?? null,
       groupby: bool(attribute.attrs.groupby),
-      dategrouping: attribute.attrs.dategrouping ?? null,
+      // Over the Web API a text column groups by its text whatever date grouping it names (live cov-fetchxml
+      // agg.dategrouping-on-text).
+      dategrouping:
+        plan.dataverseWebApi && fieldKind(columnDefinition) === 'string'
+          ? null
+          : (attribute.attrs.dategrouping ?? null),
       distinct: bool(attribute.attrs.distinct),
       usertimezone: attribute.attrs.usertimezone == null ? true : bool(attribute.attrs.usertimezone),
       definition: columnDefinition,
       read: readColumn(node, name),
     };
+    if (plan.dataverseWebApi && countsChildren(attribute)) {
+      column.definition = null;
+      column.read = (source) => childCount(ctx.identity, lm.logicalName, name, source[lm.idColumn]);
+    }
     if (plan.aggregate) {
       if (!attribute.attrs.alias) missingAggregateAlias(attribute.attrs, plan.dataverseWebApi);
       if (!column.groupby && !column.aggregate)
@@ -2078,6 +2121,8 @@ function clusteredSumOrAverage(column, values) {
   if (plan.dataverseWebApi && plan.aggregate) assertDatePartExtremes(pageEntities);
   if (plan.top == null && cookieSupported && pageEntities.length)
     pagingCookie = buildCookie(plan.page, keys.slice(start, end));
+  else if (plan.dataverseWebApi && plan.aggregate && plan.top == null && orderSpecs.length)
+    pagingCookie = aggregatePagingCookie(plan.page, orderSpecs, columns);
   else if (
     ctx.nativePagingCookies &&
     !plan.aggregate &&
@@ -2315,8 +2360,9 @@ function clusteredSumOrAverage(column, values) {
         );
       return { column, descending: bool(order.attrs.descending) };
     });
-    // One choice group orders by its label, several groups by their stored values (live q17 p.aggregate.1 and .45).
-    let rawChoice = plan.rawChoiceOrder;
+    // One choice group orders by its label, several groups by their stored values (live q17 p.aggregate.1 and .45). Over the
+    // Web API an authored order reads labels whatever useraworderby says (live cov-fetchxml agg.useraworderby-choice-group).
+    let rawChoice = plan.rawChoiceOrder && !(plan.dataverseWebApi && specs.length);
     if (!specs.length) {
       const implicit = implicitAggregateOrder(groups);
       if (!implicit) return;
@@ -2528,6 +2574,17 @@ function clusteredSumOrAverage(column, values) {
     );
     return `<cookie page="${page}">${parts.join('')}</cookie>`;
   }
+}
+
+// A paged aggregate that orders by its groups names each ordered group's cookie column with no bounds, and no key (live
+// cov-fetchxml agg.with-paging); an order of an aggregated value keeps the empty cookie.
+function aggregatePagingCookie(page, orderSpecs, columns) {
+  const groups = orderSpecs.map(({ order }) => columns.find((item) => item.groupby && item.key === order.attrs.alias));
+  if (groups.some((column) => !column)) return null;
+  const parts = groups.map(
+    (column) => `<${cookieColumnName(column.attribute, column.definition)} lastnull="1" firstnull="1" />`,
+  );
+  return `<cookie page="${page}">${parts.join('')}</cookie>`;
 }
 
 function linkBudgetMessage(mode, ordinaryLinks, filterCount, limits) {

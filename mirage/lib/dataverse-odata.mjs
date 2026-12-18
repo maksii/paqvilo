@@ -861,6 +861,8 @@ const QUERY_ERRORS = {
   '0x80041108': ['QueryBuilderInvalid_Value'],
   '0x80041120': ['QueryBuilderInvalidConditionOperator'],
   '0x80041121': ['QueryBuilderInvalidJoinOperator'],
+  // A paging cookie that does not fit the query (live cov-fetchxml cookie.without-page with Prefer *).
+  '0x80041129': ['QueryBuilderPagingOrderBy'],
   '0x8004112f': [
     'QueryBuilderInvalidAggregateAttribute',
     /^Aggregate (.+) is not supported for attribute of type (\w+)\.$/,

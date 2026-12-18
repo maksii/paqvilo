@@ -8789,7 +8789,11 @@ export class DataStore {
           }
         : tableLimits,
       generatedAnyAllAliases: options.permissionQuery?.generatedAnyAllAliases ?? [],
-      linkBudgetError: this.observed?.fetchLinkBudgetError,
+      // A direct Dataverse read reports its counts (live cov-fetchxml link.sixteen, link.filter-links-budget).
+      linkBudgetError:
+        options.dataverseWebApi === true && options.portalRequest !== true
+          ? 'reported-counts'
+          : this.observed?.fetchLinkBudgetError,
       ...(identity?.dataverse ? { dataverseIdentity: true } : {}),
     };
     // observed portalFetchIdentityOperators "application-user" (hosted F1 DATA-02b): the identity operators of a portal
