@@ -47,7 +47,8 @@ const DIACRITICS = /[̀-ͯ]/g;
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
   if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
-  return text.toLowerCase();
+  // The collation expands the sharp s, so 'straße' equals 'strasse' (live cov2-cross collation-sharp-s).
+  return text.toLowerCase().replaceAll('ß', 'ss');
 }
 /**
  * Bucket key for equality under the column collation (groupby, distinct, countdistinct, TDS comparisons): text folds
@@ -68,6 +69,13 @@ export function equalityKey(value, collation = 'CI_AI') {
   if (guid) return `g:${guid}`;
   if (typeof raw === 'string') return `s:${foldText(raw, collation)}`;
   return `j:${JSON.stringify(raw)}`;
+}
+// A word sort: a hyphen or an apostrophe weighs only where the rest of two texts is equal, so 'o-' sorts before 'o_' (live
+// cov2-cross collation-orderby).
+const WORD_SORT_IGNORED = /[-']/g;
+function compareCollated(collation, a, b) {
+  const collator = textCollator(collation);
+  return collator.compare(a.replace(WORD_SORT_IGNORED, ''), b.replace(WORD_SORT_IGNORED, '')) || collator.compare(a, b);
 }
 const collators = new Map();
 function textCollator(collation = 'CI_AI') {
@@ -449,7 +457,7 @@ export function compareForFilter(stored, literal, options = {}) {
   const pair = coercePair(stored, literal, options);
   if (!pair) return Number.NaN;
   if (pair.kind === 'string')
-    return textCollator(options.collation).compare(padless(scalar(stored)), padless(scalar(literal)));
+    return compareCollated(options.collation, padless(scalar(stored)), padless(scalar(literal)));
   if (pair.kind === 'guid') {
     const x = sqlGuidSortKey(pair.x) ?? pair.x,
       y = sqlGuidSortKey(pair.y) ?? pair.y;
@@ -595,7 +603,7 @@ function compareNullSortKeys(a, b) {
 }
 function compareMatchingSortKeys(a, b, collation) {
   // SQL Server pads text before it compares it: 'ALPHA ' sorts with 'alpha' (live q17 order.5).
-  if (a.t === 's') return textCollator(collation).compare(trimTrailingSpaces(a.v), trimTrailingSpaces(b.v));
+  if (a.t === 's') return compareCollated(collation, trimTrailingSpaces(a.v), trimTrailingSpaces(b.v));
   if (a.t === 'n' && (isExactNumeric(a.v) || isExactNumeric(b.v))) return compareNumeric(a.v, b.v);
   if (a.v < b.v) return -1;
   if (a.v > b.v) return 1;
