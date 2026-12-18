@@ -149,12 +149,22 @@ function arithmeticType(op, left, right) {
   return op === 'add' && span(left) && instant(right) ? right : undefined;
 }
 
+// The principal tables derive from mscrm.principal, the type of an owner (as $metadata declares them): a cast of an owner to
+// one is a derived type (live cov-odata-query filter.ownerCast).
+const PRINCIPAL_TYPES = new Set(['systemuser', 'team']);
+// The activity tables derive from activitypointer (live cov-odata-query activity.castFilter).
+const derivesFrom = (table, from) =>
+  (from?.logicalName === 'principal' && PRINCIPAL_TYPES.has(table.logicalName)) ||
+  (from?.logicalName === 'activitypointer' &&
+    table.logicalName !== from.logicalName &&
+    table.idColumn === 'activityid');
 function castTarget(name, from, model) {
   const table = name.startsWith(NAMESPACE) ? model.table(name.slice(NAMESPACE.length)) : null;
   if (!table)
     syntax(`The child type '${name}' in a cast was not an entity type. Casts can only be performed on entity types.`);
-  if (!sameTable(table, from))
+  if (!sameTable(table, from) && !derivesFrom(table, from))
     syntax(`Encountered invalid type cast. '${name}' is not assignable from '${NAMESPACE}${from.logicalName}'.`);
+  return table;
 }
 
 /**
@@ -187,8 +197,10 @@ function pathStep(walk, name, model) {
   if (typeof walk.type === 'string') syntax(`Could not find a property named '${name}' on type '${walk.type}'.`);
   walk.table = walk.type.table;
   if (name.includes('.')) {
-    castTarget(name, walk.table, model);
+    const table = castTarget(name, walk.table, model);
     walk.derived = true;
+    // A cast to a derived type walks on in that type (live cov-odata-query filter.ownerCast).
+    if (table !== walk.table) walk.type = { table };
     return;
   }
   const navigation = model.navigation(walk.table, name);

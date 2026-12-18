@@ -91,6 +91,17 @@ export const FILTER_FUNCTIONS = new Map([
       result: 'Edm.Double',
     },
   ],
+  // A point and a polygon of one kind: named, then refused as unsupported (live cov-odata-query filter.function.geoIntersects).
+  [
+    'geo.intersects',
+    {
+      overloads: ['Geography', 'Geometry'].map(
+        (kind) => `geo.intersects(Edm.${kind}Point Nullable=true, Edm.${kind}Polygon Nullable=true)`,
+      ),
+      accepts: ['Geography', 'Geometry'].map((kind) => [[`Edm.${kind}Point`], [`Edm.${kind}Polygon`]]),
+      result: 'Edm.Boolean',
+    },
+  ],
 ]);
 
 /** The result type of a call with these argument types (null for a null), or undefined when no overload takes them. */
