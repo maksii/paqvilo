@@ -50,6 +50,18 @@ function fixtureState() {
       executeprivilegename: null,
       workflowsdkstepenabled: false,
     },
+    {
+      customapiid: '51000000-0000-4000-8000-0000000000a1',
+      uniquename: 'x_Act',
+      name: 'x_Act',
+      bindingtype: 0,
+      boundentitylogicalname: null,
+      isfunction: false,
+      isprivate: false,
+      allowedcustomprocessingsteptype: 0,
+      executeprivilegename: null,
+      workflowsdkstepenabled: false,
+    },
   ];
   state.tables.customapirequestparameter = [
     {
@@ -112,6 +124,27 @@ const refusal = (answer, status, code, message) => {
   assert.deepEqual([answer.error?.code, answer.error?.message], [code, message]);
 };
 const alias = (value) => encodeURIComponent(JSON.stringify(value));
+
+// Live ns-unbound-custom-action and open53 POST.Microsoft.Dynamics.CRM.CreateMultiple; a qualified platform action has
+// no recording and stays served.
+test('a qualified custom API action or a name with no unbound action finds no resource; a platform action is served', async (t) => {
+  const { send } = await start(t);
+  refusal(
+    await send('POST', 'Microsoft.Dynamics.CRM.x_Act', {}),
+    404,
+    '0x80060888',
+    "Resource not found for the segment 'Microsoft.Dynamics.CRM.x_Act'.",
+  );
+  refusal(
+    await send('POST', 'Microsoft.Dynamics.CRM.CreateMultiple', {}),
+    404,
+    '0x80060888',
+    "Resource not found for the segment 'Microsoft.Dynamics.CRM.CreateMultiple'.",
+  );
+  const served = await send('POST', 'Microsoft.Dynamics.CRM.PublishAllXml', {});
+  assert.equal(served.status, (await send('POST', 'PublishAllXml', {})).status);
+  assert.notEqual(served.status, 404);
+});
 
 // Live ns-unbound-function, ns-unbound-custom-function, unqualified-bound-function, head-function, post-metadata-document.
 test('a qualified root segment, an unqualified bound call, HEAD on a function and POST on $metadata find no resource', async (t) => {

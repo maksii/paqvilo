@@ -2465,6 +2465,7 @@ export function dispatchTaggedRoute(d, c, route, common, body) {
     case 'batch':
       return batchCall(d, c, common);
     case 'function':
+      if (qualifiedUnboundMissing(d, route, method)) throw segmentNotFound(`Microsoft.Dynamics.CRM.${route.name}`);
       assertActionCall(d, route, method);
       // The share actions are routed here; another verb finds no resource, as for every action.
       if (Object.hasOwn(SHARE_ACTIONS, route.name) && method !== 'POST') return notFound(c);
@@ -2487,6 +2488,22 @@ export function dispatchTaggedRoute(d, c, route, common, body) {
     default:
       return recordCall(d, route, common);
   }
+}
+
+// A namespace-qualified unbound function, or custom API action, finds no resource (live cov-operations
+// ns-unbound-function, ns-unbound-custom-function, ns-unbound-custom-action); a qualified platform action has no recording
+// and stays served.
+function qualifiedUnboundMissing(d, route, method) {
+  if (!route.qualified) return false;
+  if (method !== 'POST') return true;
+  const name = route.name.toLowerCase();
+  if (d.store.tableRows('customapi').some((row) => String(row.uniquename).toLowerCase() === name)) return true;
+  // A name with no unbound action finds no resource either (live open53 POST.Microsoft.Dynamics.CRM.CreateMultiple).
+  return !(
+    Object.hasOwn(SHARE_ACTIONS, route.name) ||
+    d.operations?.find({ name: route.name, kind: 'action', binding: 'unbound' }) ||
+    platformSignature({ name: route.name, kind: 'action', binding: 'unbound' })
+  );
 }
 
 // Extension operations (dataverse-operations.mjs) answer before the built-in functions and actions. Returns null on a miss so

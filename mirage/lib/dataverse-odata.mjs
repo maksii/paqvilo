@@ -23,8 +23,8 @@ const DATA_PATH = /^\/api\/data\/(v\d+\.\d+)(?:\/(.*))?$/i;
 const SEGMENT = new RegExp(String.raw`^([^()]+)(?:\(${ROUTE_KEY}\))?$`);
 const IDENT = /^[A-Za-z_]\w*$/;
 // Built-in names are capitalised; publisher-prefixed custom names (Pub_Fn) may contain underscores.
-// A namespace-qualified first segment names no operation: the service finds no resource for it (live cov-operations ns-unbound-*).
-const FUNCTION_NAME = /^[A-Z]\w*$/;
+const FUNCTION_NAME = /^(?:Microsoft\.Dynamics\.CRM\.)?[A-Z]\w*$/;
+const QUALIFIED = 'Microsoft.Dynamics.CRM.';
 const CRM_NAME = /^Microsoft\.Dynamics\.CRM\.([A-Za-z_]\w*)$/;
 const RELATIONSHIP_CAST = /^Microsoft\.Dynamics\.CRM\.((?:OneToMany|ManyToMany)RelationshipMetadata)$/;
 const OPTION_SET_SEGMENTS = new Set(['OptionSet', 'GlobalOptionSet']);
@@ -365,6 +365,9 @@ function singleSpecialResource(head, count) {
   if (count === 1 && head.args === undefined && head.name === '$metadata') return { kind: 'metadata' };
   if (count === 1 && head.args === undefined && head.name === '$batch') return { kind: 'batch' };
   if (count === 1 && FUNCTION_NAME.test(head.name)) {
+    // A namespace-qualified name is marked: the service finds only some of them (dataverse-api.mjs qualifiedUnboundMissing).
+    if (head.name.startsWith(QUALIFIED))
+      return { kind: 'function', name: head.name.slice(QUALIFIED.length), params: head.args, qualified: true };
     return { kind: 'function', name: head.name, params: head.args };
   }
   if (count === 1 && head.args === '' && IDENT.test(head.name))
