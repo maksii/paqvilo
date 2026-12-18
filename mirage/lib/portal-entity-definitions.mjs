@@ -78,9 +78,11 @@ export async function portalEntityDefinition({ method, url, origin, identity, me
   const keyed = KEYED.exec(path);
   if (!keyed) throw unsupported(path);
   const logical = keyed[1];
-  const columns = portalEntityDefinitionColumns(url.searchParams);
   const named = headers['pcf-entity-logical-name'];
+  // Without the host header the keyed read answers 404 whatever its query (dec17-portal spare-more entity-definitions,
+  // runs a and b: ?$select=LogicalName,EntitySetName answered 404 "Resource not found for the segment EntityMetadata.").
   if (named === undefined) throw noEntityMetadata();
+  const columns = portalEntityDefinitionColumns(url.searchParams);
   if (named !== logical)
     throw noEntityMetadata({
       permissionDiagnostic: localAccess('a pcf-entity-logical-name header naming ' + named, logical),

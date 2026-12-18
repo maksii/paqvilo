@@ -1305,8 +1305,12 @@ test('writes: create, representation, update, upsert, preconditions, property PU
     app.store.snapshot().tables.account.some((item) => item.accountid === G(2)),
     false,
   );
-  const empty = await json('/_api/accounts', { method: 'POST', body: {} });
-  assert.deepEqual(empty.body.error, { code: '900400FF', message: 'No attributes for Create Table action.' });
+  // An empty object creates a row with the table's defaults (dec17-portal spare-more create-empty-body, runs a and b: 204
+  // and a row the following DELETE removed).
+  const before = app.store.snapshot().tables.account.length;
+  const empty = await call('/_api/accounts', { method: 'POST', body: {} });
+  assert.equal(empty.status, 204);
+  assert.equal(app.store.snapshot().tables.account.length, before + 1);
   const collection = await json('/_api/accounts', { method: 'PATCH', body: { name: 'x' } });
   assert.equal(collection.status, 405);
 });

@@ -14,6 +14,7 @@ import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-nume
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { parseDataverseTop, topNumber } from './dataverse-top.mjs';
 import { DataError } from './data-error.mjs';
+import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
 import { EXPAND_PAGING_MESSAGE, serializeExpand } from './dataverse-expand.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
 import { parseEntityReference, parseKeySegment } from './data.mjs';
@@ -200,9 +201,10 @@ export function parseWebApiRoute(pathname, { trailingSlash = false } = {}) {
 
 function assertV4RouteKeys(key, navigationKey) {
   // The OData v2/v3 key literal guid'…' isn't OData v4 syntax: the platform rejects it
-  // while parsing the URL, 400 9004010A, before any permission check.
+  // while parsing the URL, 400 9004010A, before any permission check. An integer literal is no key of a GUID-keyed
+  // table either (dec17-portal spare-more key-not-guid and innererror-on, runs a and b: 400 9004010A).
   for (const literal of [key, navigationKey])
-    if (literal != null && /^\s*guid'/i.test(literal))
+    if (literal != null && (/^\s*guid'/i.test(literal) || /^\s*-?\d+\s*$/.test(literal)))
       throw new DataError(
         `The key ${literal.trim()} uses OData v3 syntax; OData v4 GUID keys are bare.`,
         400,
@@ -459,6 +461,7 @@ function transportErrorResponse(context) {
 // file download range (hosted session F1 API-04g) and a provider that fails a keyed read of its own table (hosted session
 // F1 follow-up 2026-11-27).
 const UNEXPECTED_FAILURES = new Set([
+  'WebApiFetchXmlUnreadable',
   'WebApiInvalidReference',
   'WebApiChunkedUploadUnsupported',
   'WebApiFileRangeReversed',
@@ -903,9 +906,10 @@ function diagnosticEntitySet(pathname) {
     if (url.pathname === '/_api') throw unknownSet('_api');
     throw new DataError('The /_api prefix is case-sensitive.', 500, 'WebApiRoutePrefixCase', { hideInner: true });
   }
-  // HEAD on a JSON.NET portal answers 406 with no body (dec17-portal method-head-entity, two runs).
+  // HEAD on a JSON.NET portal answers 406 with no body (dec17-portal method-head-entity, two runs), as OPTIONS does
+  // (dec17-portal spare-more method-options, runs a and b).
   // A rich text image read reaches this handler from another path (server.mjs) and keeps its HEAD.
-  if (jsonNet && req.method === 'HEAD' && String(req.url).startsWith('/_api/')) {
+  if (jsonNet && ['HEAD', 'OPTIONS'].includes(req.method) && String(req.url).startsWith('/_api/')) {
     res.writeHead(406, { ...apiHeaders(deps.portal), 'content-length': '0' });
     return res.end();
   }
@@ -1559,10 +1563,24 @@ function assertHostedRouteShape(deps, pathname) {
   }
   const call = /^([A-Za-z_][\w.]*)\(\s*\)$/.exec(path);
   if (call && !knownSet(deps.store, call[1])) throw notFound(call[1]);
-  if (/^[^/(]+\([^)]*\)\/Microsoft\.Dynamics\.CRM\.[^/]+$/.test(path)) throw unknownSet(path.split('(')[0]);
+  // An unbound platform operation named without parentheses is a segment the portal does not serve (dec17-portal
+  // spare-more unbound-action, runs a and b: POST /_api/RetrieveTotalRecordCount answered 404 9004010C naming it).
+  if (/^[A-Za-z_]\w*$/.test(path) && unboundOperation(path) && !knownSet(deps.store, path)) throw notFound(path);
+  // A bound operation on an entity or on a collection (dec17-portal spare-more unbound-action collection-function, runs a
+  // and b: GET /_api/<set>/Microsoft.Dynamics.CRM.<function>() answered 400 9004010A).
+  if (/^[^/(]+(?:\([^)]*\))?\/Microsoft\.Dynamics\.CRM\.[^/]+$/.test(path)) throw unknownSet(path.split(/[(/]/)[0]);
   const set = /^[^/(]+/.exec(path)?.[0];
   if (deps.portal?.format === 'enhanced' && set && configurationTable(deps.store, set) && !knownSet(deps.store, set))
     throw unknownSet(set);
+}
+let unboundOperations = null;
+function unboundOperation(name) {
+  unboundOperations ??= new Set(
+    PLATFORM_OPERATIONS.filter(
+      ([kind, attrs]) => ['Action', 'Function'].includes(kind) && attrs.IsBound !== 'true',
+    ).map(([, attrs]) => attrs.Name),
+  );
+  return unboundOperations.has(name);
 }
 function knownSet(store, set) {
   try {
@@ -2047,6 +2065,9 @@ function assertPlatformTop(top) {
 }
 
 function assertCollectionQuery(t, mapping, policy, params) {
+  // A table with no listed column checks its read permission before the $select columns (dec17-portal
+  // enabled-false-and-denied after.a and after.b: enabled, no fields setting, no permission answered 403 90040120).
+  if (!policy.fields.length) assertTableReadable(t, mapping);
   policy.assertQuery(params);
   const apply = params.has('$apply');
   const top = params.get('$top');
@@ -2118,6 +2139,46 @@ function selectedUrl(url, policy) {
   return selected;
 }
 
+// A $skiptoken that is neither a continuation nor a paging cookie is read as a paging cookie: 400 9004010D, cdscode
+// 0x80040201 "Malformed XML" (dec17-portal spare-more skiptoken-invalid and innererror-on, runs a and b). A token of the
+// continuation's own shape keeps the continuation's refusal.
+function collectionPage(t, url, predicate) {
+  try {
+    return prepareODataPage({
+      url,
+      prefer: t.req.headers.prefer ?? '',
+      identity: t.deps.identity,
+      revision: t.store.dataRevision(),
+      secret: pagingKey(t.store),
+      pageWithoutTop: predicate !== null,
+    });
+  } catch (error) {
+    const token = url.searchParams.get('$skiptoken') ?? '';
+    if (error?.code === 'InvalidPagingToken' && !token.includes('.') && !token.trimStart().startsWith('<'))
+      throw new DataError('Malformed XML', 400, 'InvalidPagingToken', { innerCode: '0x80040201' });
+    throw error;
+  }
+}
+
+// A column the request orders by is read with the selected ones, as the platform's query adds each order attribute to
+// its columns (dec17-portal spare-more orderby-unlisted-column listed-desc, runs a and b: $select=<a>&$orderby=<b> desc
+// answered <b> and its formatted value on every row; the context URL names <a> only).
+// The paging cursor keeps the request's own parameters; the read gets a copy.
+function withOrderedColumns(params) {
+  const select = params.get('$select');
+  const orderby = params.get('$orderby');
+  if (!select || !orderby || params.has('$apply')) return params;
+  const columns = select.split(',').map((item) => item.trim());
+  for (const part of orderby.split(',')) {
+    const name = part.trim().split(/\s+/)[0];
+    if (/^[A-Za-z_]\w*$/.test(name) && !columns.includes(name)) columns.push(name);
+  }
+  if (columns.length === select.split(',').length) return params;
+  const read = new URLSearchParams(params);
+  read.set('$select', columns.join(','));
+  return read;
+}
+
 function getCollection(t, options) {
   return send(t, 200, collectionPayload(t, options));
 }
@@ -2152,14 +2213,7 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
   // ("(_<lookup>_value eq <contact>)"), so following it is column-checked like any $filter: hosted session F1 (API-02c,
   // two runs) answered 403 90040101 naming _pqf1_contact_value, with and without the Prefer header, while the list held
   // only the logical lookup. Mirage's continuation stays a signed cursor; following it is checked the same way.
-  const paging = prepareODataPage({
-    url,
-    prefer: t.req.headers.prefer ?? '',
-    identity: deps.identity,
-    revision: store.dataRevision(),
-    secret: pagingKey(store),
-    pageWithoutTop: predicate !== null,
-  });
+  const paging = collectionPage(t, url, predicate);
   // A validated cursor reuses the server's permission predicate. An exempt wildcard
   // already admits its readable columns, including a source permission field missing
   // from the exported attributes. Caller-authored filters passed schema checks above.
@@ -2169,7 +2223,7 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
   }
   const result = store.query(
     mapping.logicalName,
-    paging.params,
+    withOrderedColumns(paging.params),
     deps.identity,
     paging,
     queryOptions(t, ids ? { ids } : {}),
@@ -2188,7 +2242,23 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
     nested && result['@odata.count'] === undefined
       ? { ...result, totalRecordCount: result.totalRecordCount ?? 0 }
       : result;
-  return collectionBody(t, mapping, apply ? null : url.searchParams, envelope, value, apply ? null : paging);
+  return collectionBody(
+    t,
+    mapping,
+    apply ? applyContextParams(policy, result) : url.searchParams,
+    envelope,
+    value,
+    apply ? null : paging,
+  );
+}
+
+// The rows of a filtered aggregate answer (data.mjs filteredAggregate) are named by the select-less columns, as a read
+// without $select is (dec17-portal spare-more apply-groupby-aggregate and apply-aggregate-sum, runs a and b:
+// #<set>(<listed columns>) over one empty object per row). Other $apply answers name the set alone.
+function applyContextParams(policy, result) {
+  if (!result.rowsOnly || policy.fields.includes('*')) return null;
+  const columns = policy.selectLessColumns();
+  return columns.length ? new URLSearchParams({ $select: columns.join(',') }) : null;
 }
 
 /**
@@ -2300,17 +2370,13 @@ function fetchContext(t, mapping, info, { empty = false } = {}) {
 async function getFetch(t) {
   const { url, store, deps, mapping } = t;
   const authoredXml = url.searchParams.get('fetchXml');
-  const xml = deps.identity?.admin
-    ? authoredXml
-    : preparePortalFetchXml(authoredXml, {
-        linkTypes: store.observed?.webApiFetchXmlLinkTypes,
-        authoring: store.observed?.portalFetchXmlAuthoring,
-      });
+  const xml = deps.identity?.admin ? authoredXml : authorPortalFetch(store, authoredXml);
   const nativePolicy = !deps.identity?.admin && store.observed?.tablePermissionQueryPipeline === 'native-classic';
+  // Return 403 90040120 when any table the query reads (root or link-entity) has no read permission for the caller,
+  // instead of silently empty joins, before the Web API settings of those tables (dec17-portal spare-more
+  // fetchxml-link-entity-no-permission, runs a and b: a link to a table without settings or permission answered 403).
+  if (!nativePolicy) admitReadableFetchTables(store, xml, deps);
   const project = prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy);
-  // Return 403 90040120 when any table the query reads (root or link-entity)
-  // has no read permission for the caller, instead of silently empty joins.
-  if (!nativePolicy) admitFetchTables(store, xml, deps);
   const counted = url.searchParams.get('$count') === 'true';
   const execute = () =>
     store.fetchXml(authoredXml, deps.identity, {
@@ -2339,6 +2405,35 @@ async function getFetch(t) {
   return send(t, 200, body);
 }
 
+// A FetchXML text that does not parse, or a condition naming an alias the query does not have, is the portal's own
+// failure: 500 9004010A (dec17-portal spare-more fetchxml-malformed and fetchxml-unknown-alias, runs a and b).
+function unreadableFetch(cause) {
+  const malformed = cause?.code === 'InvalidRequest' && /^(?:Malformed|Unterminated) FetchXML/.test(cause.message);
+  const alias = cause?.code === 'InvalidFetchXml' && cause.details?.innerCode === '0x8004110a';
+  if (!malformed && !alias) return cause;
+  return new DataError(cause.message, 500, 'WebApiFetchXmlUnreadable');
+}
+
+// The portal's authoring conversion reads the query first: an unreadable one fails there as it does later.
+function authorPortalFetch(store, xml) {
+  try {
+    return preparePortalFetchXml(xml, {
+      linkTypes: store.observed?.webApiFetchXmlLinkTypes,
+      authoring: store.observed?.portalFetchXmlAuthoring,
+    });
+  } catch (cause) {
+    throw unreadableFetch(cause);
+  }
+}
+
+function admitReadableFetchTables(store, xml, deps) {
+  try {
+    admitFetchTables(store, xml, deps);
+  } catch (cause) {
+    throw unreadableFetch(cause);
+  }
+}
+
 function admitFetchTables(store, xml, deps) {
   if (!deps.identity?.admin && store.state.settings?.permissionMode !== 'permissive')
     for (const logical of fetchTables(store, xml))
@@ -2363,7 +2458,7 @@ function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
         'PortalQueryAdmissionFailure',
         { phase: 'native-api-admission' },
       );
-    throw cause;
+    throw unreadableFetch(cause);
   }
 }
 
@@ -2384,7 +2479,10 @@ function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, sto
   }
   // The final page carries neither morerecords nor the paging cookie (fetchxml/page-results).
   if (!fetched.more_records) return;
-  body['@Microsoft.Dynamics.CRM.morerecords'] = true;
+  // The portal object model's answer (observed portalFetchXmlAuthoring=portal-classic) carries the paging cookie of a page
+  // with more rows but no morerecords annotation (dec17-portal spare-more fetchxml-paging-cookie page1 and page2, runs a
+  // and b).
+  if (store.observed?.portalFetchXmlAuthoring !== 'portal-classic') body['@Microsoft.Dynamics.CRM.morerecords'] = true;
   if (fetched.paging_cookie)
     body['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie'] = webApiPagingCookie(
       fetched.paging_cookie,
@@ -2635,7 +2733,7 @@ function decodePortalClassicBody(t, body) {
 
 const tooLarge = () =>
   new DataError('Request message length is too large.', 413, 'PayloadTooLarge', { innerCode: '0x8004418a' });
-async function readBody(t) {
+async function readBody(t, { arrayRoot = false } = {}) {
   const observed = t.deps.portal?.observed?.webApiErrorDetails === 'odata-wrapper';
   let body;
   try {
@@ -2643,8 +2741,11 @@ async function readBody(t) {
   } catch (error) {
     // The host's body limit answers as the Web API's own request limit does: the envelope with 413 0x8004418a.
     if (error?.status === 413) throw tooLarge();
-    throw error;
+    throw invalidJsonPayload(error);
   }
+  // A create whose body is an array of one object creates that object's row (dec17-portal spare-more create-array-root,
+  // runs a and b: 204 and the row with the element's name).
+  if (arrayRoot && Array.isArray(body) && body.length === 1 && isPlainObject(body[0])) body = body[0];
   if (t.deps.portal?.observed?.webApiRequestBody === 'portal-classic' && typeof body === 'string')
     body = decodePortalClassicBody(t, body);
   // The parsed body is the webapi span's input (captured, redacted, only at level full).
@@ -2656,6 +2757,16 @@ async function readBody(t) {
       observed ? odataRootDetails(body) : null,
     );
   return body;
+}
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// Text that is no JSON is a Dataverse payload error: 400 9004010D with cdscode 0x80048d19 (dec17-portal spare-more
+// create-malformed-json, runs a and b). An empty body keeps its own code.
+function invalidJsonPayload(error) {
+  if (error?.code === 'INVALID_REQUEST' && error.details?.innerCode == null)
+    error.details = { ...error.details, innerCode: '0x80048d19' };
+  return error;
 }
 
 /** @odata.bind and @odata.id references must stay on this portal (or its live origin). */
@@ -2876,9 +2987,9 @@ function writeAndRepresent(t, mapping, params, write) {
 
 async function createEntity(t) {
   const { mapping, policy } = t;
-  const body = await readBody(t);
-  if (!Object.keys(body).length)
-    throw new DataError('No attributes for Create Table action.', 400, 'NoAttributesForTableCreate');
+  // An empty object creates a row with the table's defaults (dec17-portal spare-more create-empty-body, runs a and b: 204
+  // and a row the following DELETE removed).
+  const body = await readBody(t, { arrayRoot: true });
   assertBindOrigins(t, body);
   const prepared = policy.prepareWrite(body, 'create');
   const params = representationParams(t, mapping);
@@ -2963,7 +3074,10 @@ async function deleteEntity(t) {
 async function putProperty(t) {
   const { mapping, policy, target } = t;
   const body = await readBody(t);
-  if (!own(body, 'value')) throw badRequest('A property value is required: { "value": ... }.', 'InvalidRequest', '0x0');
+  // Without "value" the payload names no property of the column (dec17-portal spare-more put-single-property-no-value, runs
+  // a and b: 400 9004010D, cdscode 0x80048d19).
+  if (!own(body, 'value'))
+    throw badRequest('A property value is required: { "value": ... }.', 'InvalidRequest', '0x80048d19');
   const { id } = locate(t, mapping, target.key);
   if (id == null) throw recordNotFound(mapping, target.key);
   const prepared = policy.prepareWrite({ [target.segment]: body.value }, 'update');
@@ -3107,6 +3221,13 @@ function recordFileTransfer(t, download, answer, fileName) {
 async function fileColumnRequest(t) {
   const { mapping, policy, target, method, store, deps, url, req } = t;
   const download = method === 'GET';
+  const header = (name) => (typeof req.headers?.[name] === 'string' ? req.headers[name] : null);
+  // The front end refuses an unparseable Range before the portal reads the column's settings (dec17-portal
+  // probe-fields-more file-range-partial:unparseable before and restored, runs a and b: its 400 page, column not listed).
+  if (download && frontEndRefusesRange(t, header('range'))) return sendFrontEndBadRange(t);
+  // Deleting an empty file or image answers 204 before the column's settings are read (dec17-portal probe-fields-more
+  // delete-file and delete-image before and restored, runs a and b: 204 with the column not listed).
+  if (method === 'DELETE' && emptyFileColumnRow(t)) return sendNoContent(t);
   if (download) policy.assert(target.segment);
   else policy.assertWrite({ [target.segment]: null }, 'update');
   const { id } = locate(t, mapping, target.key);
@@ -3125,7 +3246,6 @@ async function fileColumnRequest(t) {
   store.assertAllowed(mapping.logicalName, operation, row, deps.identity);
   // The table permission check above is the grant; the profile only carries it into the seam's own check.
   const principal = filePrincipal(t, mapping, operation);
-  const header = (name) => (typeof req.headers?.[name] === 'string' ? req.headers[name] : null);
   assertSingleRequestUpload(method, header('x-ms-transfer-mode'));
   assertImageSizeSupported(t, download);
   let range;
@@ -3207,6 +3327,36 @@ function sendFileColumnResponse(t, answer, etag, { thumbnail = false } = {}) {
   return t.res.end(body);
 }
 
+function frontEndRefusesRange(t, range) {
+  if (typeof range !== 'string' || !observedFileRange(t)) return false;
+  try {
+    assertObservedFileRange(range);
+    return false;
+  } catch (error) {
+    return error?.code === 'FrontEndBadRange';
+  }
+}
+
+// The shortcuts for an empty column hold only for a row the caller may update, the only case recorded; any other row
+// keeps the full checks and their refusals.
+function emptyColumnOfWritableRow({ store, mapping, target, deps }, column) {
+  const key = String(target.key ?? '').toLowerCase();
+  const row = store.tableRows(mapping.logicalName).find((item) => String(item[mapping.idColumn]).toLowerCase() === key);
+  if (!row) return false;
+  const value = row[column];
+  if (!(value == null || value === '' || (typeof value === 'object' && value.id == null))) return false;
+  try {
+    store.assertAllowed(mapping.logicalName, 'update', row, deps.identity);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function emptyFileColumnRow(t) {
+  return emptyColumnOfWritableRow(t, t.target.segment);
+}
+
 function fileColumnRow(t, download, id) {
   const { mapping, target, store } = t;
   if (download) return readRecord(t, mapping, id, target.key);
@@ -3224,10 +3374,22 @@ function assertFileName(fileName) {
     throw badRequest('The file name must not contain a path.', 'InvalidRequest', '0x80040203');
 }
 
+// Clearing a property with DELETE needs the table's Delete permission: without Write and Delete the portal names the
+// delete (dec17-portal perm-item-no-write-delete update-without-write:clear after.a and after.b: 403 90040104).
+function assertPropertyDeletable({ store, deps }, mapping) {
+  if (deps.identity?.admin || store.state.settings?.permissionMode === 'permissive') return;
+  if (store.rules(mapping.logicalName, 'delete', deps.identity).length) return;
+  throw new DataError(`Table permission denies delete on ${mapping.logicalName}.`, 403, 'PermissionDenied', {
+    operation: 'delete',
+    table: mapping.logicalName,
+  });
+}
+
 async function deleteProperty(t) {
   const { mapping, policy, target } = t;
   const { id } = locate(t, mapping, target.key);
   if (id == null) throw recordNotFound(mapping, target.key);
+  assertPropertyDeletable(t, mapping);
   const prepared = policy.prepareWrite({ [target.segment]: null }, 'update');
   await portalWrite(t, () => portalUpdate(t, mapping, id, prepared));
   return sendNoContent(t);
@@ -3264,12 +3426,22 @@ function membershipLinked(store, id, rel, targetId) {
 // Native order for a collection-valued POST $ref (captured 2026-11-23): the association's table permissions and Write
 // on the request's row are refused before the navigation's Web API field check. A DELETE of a derived web role
 // membership checks its association rights first too (assertMembershipRemoval).
-function fieldCheckDeferred({ store, target, method }, rel) {
+function fieldCheckDeferred(t, rel) {
+  const { store, target, method } = t;
   if (!rel) return false;
   // A DELETE $ref of an N:N link that does not exist answers 204 before the navigation's field check (dec17-portal
   // ref-nn-associate-disassociate before phase, three runs, navigation not listed); an existing link is still checked.
-  if (method === 'DELETE') return membershipIntersect(store, rel) || Boolean(rel.intersect?.entity);
+  if (method === 'DELETE')
+    return membershipIntersect(store, rel) || Boolean(rel.intersect?.entity) || unsetLookup(t, rel);
   return rel.many !== false && target.targetKey == null && method === 'POST';
+}
+
+// A single-valued DELETE $ref whose lookup is already empty answers 204 before the navigation's field check, as an absent
+// N:N link does (dec17-portal item-probe-lookup ref-single-valued-delete, all six phases of runs a and b, lookup unset and
+// not listed).
+function unsetLookup(t, rel) {
+  if (rel.many !== false || !rel.from || t.target.targetKey != null) return false;
+  return emptyColumnOfWritableRow(t, rel.from);
 }
 
 // Some portals accept a collection DELETE through its underlying lookup even when
@@ -3348,6 +3520,7 @@ async function reference(t) {
   if (single) {
     if (target.targetKey != null || t.url.searchParams.has('$id'))
       throw badRequest('A single-valued navigation reference is removed without $id.', 'InvalidLookup', '0x0');
+    if (unsetLookup(t, rel)) return sendNoContent(t);
     const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update');
     await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
     return sendNoContent(t);

@@ -549,7 +549,10 @@ export function webApiPolicy(portal, store, entity) {
     const lambdaCollection = lambda && rel && rel.many !== false;
     if (rest.length) {
       if (!rel) throw notNavigation(first);
-      if (lambdaCollection) assertNotReserved(first);
+      // A $filter path through a single-valued navigation needs no listing of its lookup either; the related column is
+      // checked on its own table (dec17-portal spare-more filter-navigation-path, item-probe-lookup before, runs a and b:
+      // <lookup>/<column> eq '…' answered 200 while the item list did not name the lookup).
+      if (lambda) assertNotReserved(first);
       else assert(first);
       return webApiPolicy(portal, store, rel.entity).assertPath(rest, { lambda });
     }
@@ -568,9 +571,13 @@ export function webApiPolicy(portal, store, entity) {
     }
     return undefined;
   };
+  // A file or image column is selected by its own name though a FileAttachment relationship carries it (dec17-portal
+  // probe-fields-more file-select-column, runs a and b: the column's id in the row, "Attribute <file> … not enabled" when
+  // unlisted).
   const lookupColumn = (name) =>
     name !== mapping.idColumn &&
     !/^_.+_value$/.test(name) &&
+    !['file', 'image'].includes(String(definitionOf(name)?.dataverseType ?? '').toLowerCase()) &&
     (Boolean(relation(name)) ||
       fieldKind(definitionOf(name)) === 'lookup' ||
       Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === name));
@@ -621,22 +628,39 @@ export function webApiPolicy(portal, store, entity) {
     for (const spec of parseExpand(params.get('$expand'))) expand(spec, aliases);
     return filterPaths;
   };
+  // An expansion into a table that is not enabled names the first column its $select reads, as a column that is not
+  // enabled (dec17-portal scope-item-contact-parent expand-related-read-denied:expand-contact, every phase of runs a and b:
+  // $expand=<lookup to an unenabled table>($select=<column>) answered 403 "Attribute <column> in table <table> …").
+  const expandedTablePolicy = (table, spec) => {
+    try {
+      return webApiPolicy(portal, store, table);
+    } catch (error) {
+      const first = String(spec.select ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .find(Boolean);
+      if (error?.code === 'WebApiTableNotEnabled' && first) notEnabled(first, error.details?.table ?? table);
+      throw error;
+    }
+  };
   const expand = (spec, aliases) => {
     const rel = relation(spec.navigation);
     if (!rel) throw notNavigation(spec.navigation);
-    // A single-valued navigation reads the lookup column, which must be listed.
-    // A collection-valued one has no column on this table: the related table's
-    // settings govern it (Example expands powerpagecomponent_mspp_webrole_contact
-    // without listing it on contact).
-    if (rel.many === false) assert(spec.navigation);
-    else if (reserved(spec.navigation))
+    // Neither a single-valued nor a collection-valued navigation needs a listing on this table: the related table's
+    // settings govern the expansion (dec17-portal spare-more expand-single-valued-unlisted and item-probe-lookup before,
+    // runs a and b: $expand=<lookup>($select=<column>) answered 200 while the list did not name the lookup; Example
+    // expands powerpagecomponent_mspp_webrole_contact without listing it on contact).
+    if (reserved(spec.navigation))
       denied('Private simulator columns are not available through the public Web API.', 'WebApiPrivateField', 403, {
         attribute: spec.navigation,
         table: mapping.logicalName,
       });
+    // A column permission that denies reading the lookup still refuses its single-valued expansion.
+    if (rel.many === false && rel.from && !columnAllowed(rel.from, 'read'))
+      notEnabled(spec.navigation, deniedTable(spec.navigation));
     const nested = new URLSearchParams();
     for (const key of ['select', 'filter', 'orderby', 'top']) if (spec[key] != null) nested.set(`$${key}`, spec[key]);
-    const target = webApiPolicy(portal, store, rel.entity);
+    const target = expandedTablePolicy(rel.entity, spec);
     target.assertQuery(nested, aliases);
     for (const child of spec.expand ?? []) target.assertExpand(child, aliases);
   };
@@ -699,10 +723,18 @@ export function webApiPolicy(portal, store, entity) {
           : null,
       );
   };
+  const listedInAnyCase = (name) => {
+    const lower = name.toLowerCase();
+    return writeFields.has('*') || [...writeFields].some((field) => field.toLowerCase() === lower);
+  };
   const writeEntry = (name, value, operation) => {
     const column = name.replace(/@odata\.bind$/, '');
     if (reserved(column))
       denied('Private simulator columns cannot be written through the public Web API.', 'WebApiPrivateField');
+    // The Web API field listing comes first when no listed name matches in any case: such a navigation in another case
+    // is "not enabled" (dec17-portal item-probe-lookup bind-wrong-case-navigation, runs a and b: 403 90040101 naming
+    // pqpcf_Probe, the lookup not listed).
+    if (!enabled(column, writeFields) && !listedInAnyCase(column)) notEnabled(column, mapping.logicalName);
     if (name.endsWith('@odata.bind')) assertBindNavigation(column);
     if (!enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
     assertExists(column, { write: true });
@@ -798,9 +830,10 @@ export function webApiPolicy(portal, store, entity) {
       }
       const column = name.split('@')[0];
       const rel = relation(column);
-      // An expanded collection-valued navigation is projected by its own table.
-      if (rel && rel.many !== false && name === column && value && typeof value === 'object' && !reserved(column)) {
-        result[name] = relatedPolicy(rel.entity).project(value);
+      // An expanded navigation is projected by its own table; a single-valued one needs no listing of its lookup and
+      // reads null without a related row (dec17-portal spare-more expand-single-valued-unlisted, runs a and b).
+      if (rel && name === column && typeof value === 'object' && !reserved(column)) {
+        result[name] = value === null ? null : relatedPolicy(rel.entity).project(value);
         continue;
       }
       if (!allowedColumn(column)) continue;
@@ -952,7 +985,8 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         "The entity name in the FetchXML query doesn't match the entity set of the request.",
         400,
         'WebApiFetchEntityMismatch',
-        { innerCode: '0x80040203' },
+        // dec17-portal spare-more fetchxml-entity-mismatch, runs a and b: 400 9004010D, cdscode 0x80060888.
+        { innerCode: '0x80060888' },
       );
     // The native lane permits relationship keys to join tables without enabling those keys for projected/filter/order API access.
     // Dataverse column/type validation remains in the query executor.
