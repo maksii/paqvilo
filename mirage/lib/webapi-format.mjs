@@ -161,7 +161,18 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (logical) return { navigation: null, entity: logical };
     const targets = definition(mapping.logicalName, attribute)?.targets;
     if (Array.isArray(targets) && targets.length === 1) return { navigation: null, entity: targets[0] };
-    return null;
+    // A lookup to several tables that no relationship declares names the one holding the row (live cov2-fetchxml
+    // std.contact-customer-lookup: an owner).
+    const holder = Array.isArray(targets) && value != null ? targets.find((entity) => holdsRow(entity, value)) : null;
+    return holder ? { navigation: null, entity: holder } : null;
+  };
+  const holdsRow = (logical, id) => {
+    try {
+      return storedRow(mappingFor(logical), id) != null;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return false;
+    }
   };
   const isLookupColumn = (mapping, attribute, value) =>
     attribute !== mapping.idColumn &&

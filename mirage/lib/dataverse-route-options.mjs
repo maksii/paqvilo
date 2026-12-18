@@ -52,6 +52,15 @@ export function assertBesideStoredQuery(params, details = { nosniff: false }) {
     throw storedQueryAlone(details);
 }
 
+/**
+ * Beside FetchXML a collection refuses the other system query options, with nosniff; the options without a $ are read as
+ * on any collection (live cov2-fetchxml combo.apply-beside-fetch).
+ */
+export function assertSystemOptionsBesideFetch(params) {
+  if ([...params.keys()].some((name) => name.startsWith('$') && name !== '$skip' && !BESIDE_STORED.has(name)))
+    throw storedQueryAlone();
+}
+
 /** `$search` or `$levels`, whichever the query names first (live open26 two.039, two.166, open20 pair.032). */
 const searchOrLevels = (params) => [...params.keys()].find((name) => name === '$search' || name === '$levels');
 /** Refuse `$search` and `$levels`: the first one named for a set, both alike below a row (`segment`). */

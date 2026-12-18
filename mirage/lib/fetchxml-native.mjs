@@ -636,7 +636,8 @@ function convertColumnComparison(state, node, logical, definition) {
   const dot = valueof.indexOf('.');
   const other = dot < 0 ? logical : comparedTable(state, valueof.slice(0, dot));
   const column = dot < 0 ? valueof : valueof.slice(dot + 1);
-  if (dot >= 0 && state.schema.column(other, column) === 'unknown')
+  // A link's column the conversion cannot find is named with the link's table (live cov2-fetchxml valueof.alias-unknown-column).
+  if (dot >= 0 && !SYSTEM_COLUMNS.has(column) && state.schema.column(other, column) !== 'known')
     throw conversion(`${column} not found from linkEntity ${other}!`, '0x80040216');
   assertColumn(state, other, column);
   if (!COLUMN_COMPARISON_OPERATORS.has(operator))

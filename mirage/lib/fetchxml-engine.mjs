@@ -42,7 +42,7 @@ import {
   compileOperator,
 } from './dataverse-conditions.mjs';
 import { fiscalCalendar } from './fiscal-calendar.mjs';
-import { clusteredRows, numericAggregate } from './dataverse-aggregates.mjs';
+import { clusteredRows, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import { roundTripDouble } from './dataverse-json-reader.mjs';
 
 const FETCH_LIMITS = Object.freeze({
@@ -983,6 +983,11 @@ function validatePortalDateOnlyIn(operator, definition, values) {
   const invalid = values.find((value) => /^[+-]?\d{9,}$/.test(String(value).trim()));
   if (invalid !== undefined) throw dateTimeRangeError(invalid, null);
 }
+
+// Over the Web API a grouped, largest or smallest decimal or money value keeps the scale of its SQL column (live
+// cov2-fetchxml agg.extremes-annotated, agg.groupby-money-decimal-double).
+const webApiExtreme = (plan, column, value) =>
+  plan.dataverseWebApi ? extremeAggregate(value, column.definition) : value;
 
 // SQL Server's result scale and order of addition (dataverse-aggregates.mjs), a double as .NET writes it.
 function clusteredSumOrAverage(column, values) {
@@ -2264,7 +2269,8 @@ function clusteredSumOrAverage(column, values) {
     const entity = {};
     const projectGroups = () =>
       groups.forEach((column, index) => {
-        if (bucket.values[index] != null) entity[column.key] = copyValue(bucket.values[index]);
+        if (bucket.values[index] != null)
+          entity[column.key] = webApiExtreme(plan, column, copyValue(bucket.values[index]));
       });
     // Direct HTTP writes the aggregate aliases first, then the grouping aliases.
     if (!plan.dataverseWebApi) projectGroups();
@@ -2278,6 +2284,7 @@ function clusteredSumOrAverage(column, values) {
       else {
         const exact = values.some(isExactNumeric) || ['decimal', 'money'].includes(fieldKind(column.definition));
         value = calculateAggregate(column, values, bucket.rows.length, exact);
+        if (column.aggregate === 'min' || column.aggregate === 'max') value = webApiExtreme(plan, column, value);
       }
       if (value != null) entity[column.key] = value;
     }

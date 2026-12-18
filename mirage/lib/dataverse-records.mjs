@@ -61,6 +61,7 @@ import { assertExpand, assertExpandLevels, assertExpandText, childLinks } from '
 import { hasUnnamedOption } from './dataverse-query-names.mjs';
 import {
   assertBesideStoredQuery,
+  assertSystemOptionsBesideFetch,
   assertCountOptions,
   assertSearchOrLevels,
   assertSelectExpandText,
@@ -431,6 +432,58 @@ function heldColumns(read, row, navigations = []) {
 }
 const emptyPage = () => ({ value: [], paging: { moreRecords: false, totalCount: 0 } });
 
+// The alias of a link that a $expand beside FetchXML joins (live cov2-fetchxml combo.expand-single-valued).
+const EXPAND_ALIAS = '_LinkEntityAliasPrefix';
+const FETCH_OPEN = /^(\s*<fetch\b)([^>]*)/i;
+const countsRows = (c) => /^\s*true\s*$/.test(c.url.searchParams.get('$count') ?? '');
+// $top beside FetchXML keeps that many of its rows (live cov2-fetchxml combo.top-beside-fetch).
+function toppedRows(c, rows, besideFetch) {
+  const top = besideFetch ? c.url.searchParams.get('$top') : null;
+  return top != null && /^\s*\d+\s*$/.test(top) ? rows.slice(0, Number(top)) : rows;
+}
+// $orderby comes before the query's own orders (live cov2-fetchxml combo.orderby-beside-fetch).
+function withOrderBy(xml, text) {
+  if (!text) return xml;
+  const orders = [];
+  for (const spec of splitTopLevel(text)) {
+    const match = /^\s*([A-Za-z_]\w*)(?:\s+(asc|desc))?\s*$/i.exec(spec);
+    if (!match) return xml;
+    const name = /^_(\w+)_value$/.exec(match[1])?.[1] ?? match[1];
+    orders.push(`<order attribute="${name}"${match[2]?.toLowerCase() === 'desc' ? ' descending="true"' : ''} />`);
+  }
+  return xml.replace(/<entity\b[^>]*?(?<!\/)>/i, (open) => open + orders.join(''));
+}
+// $skiptoken names the page and its cookie (live cov2-fetchxml combo.skiptoken-beside-fetch).
+function withSkipToken(xml, text) {
+  let raw = text?.trim();
+  if (!raw) return xml;
+  try {
+    if (!raw.startsWith('<')) raw = decodeURIComponent(raw);
+  } catch {
+    return xml;
+  }
+  const token = /^<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"/.exec(raw);
+  if (!token) return xml;
+  let cookie;
+  try {
+    cookie = decodeURIComponent(decodeURIComponent(token[2]));
+  } catch {
+    return xml;
+  }
+  return xml.replace(FETCH_OPEN, (whole, open, attributes) => {
+    const kept = ['page', 'paging-cookie'].reduce(
+      (text, name) => text.replace(new RegExp(String.raw`\s${name}\s*=\s*(?:"[^"]*"|'[^']*')`, 'i'), ''),
+      attributes,
+    );
+    const paging = cookie ? ` paging-cookie="${xmlAttributeText(cookie)}"` : '';
+    return `${open} page="${token[1]}"${paging}${kept}`;
+  });
+}
+const xmlAttributeText = (text) =>
+  text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+// A lookup to several tables other than the owner.
+const isPolymorphicLookup = (definition) =>
+  definition?.dataverseType !== 'owner' && Array.isArray(definition?.targets) && definition.targets.length > 1;
 // A direct Dataverse request: its options are read, bound and checked in the service's order (readCollectionOptions).
 const readsNatively = (c) => Boolean(c.dataverseHttpReader) && !c.portal;
 const UNMAPPED_COUNT = '~/entityset/$count';
@@ -833,16 +886,18 @@ function assertTopAndCount(url) {
 
 // Change tracking refuses the query options Dataverse refuses; the message is the documented one.
 function assertTrackable(c) {
-  for (const name of TRACKING_REJECTS) {
-    if (c.url.searchParams.has(name))
-      throw new DataError(
-        `The "${name}" query parameter isn't supported when Change Tracking is enabled.`,
-        501,
-        'NotImplemented',
-        { httpStatus: 501, innerCode: '0x8006088a' },
-      );
-  }
+  for (const name of TRACKING_REJECTS) if (c.url.searchParams.has(name)) throw trackingRefusal(name);
 }
+const trackingRefusal = (name) =>
+  new DataError(
+    `The "${name}" query parameter isn't supported when Change Tracking is enabled.`,
+    501,
+    'NotImplemented',
+    {
+      httpStatus: 501,
+      innerCode: '0x8006088a',
+    },
+  );
 
 function collectFetchOperands(child, frame, named) {
   if (child.name !== 'condition' && child.name !== 'order') return;
@@ -1278,6 +1333,12 @@ function markCollectionShape(c, select, apply) {
   return projected;
 }
 
+// The context lists a principal's owner key after the columns (live cov2-fetchxml std.systemuser-team-intersect).
+function withPrincipalKey(names, row) {
+  if (typeof row.ownerid !== 'string' || names.includes('ownerid')) return names;
+  const at = names.findIndex((name) => name.endsWith('()'));
+  return at < 0 ? [...names, 'ownerid'] : [...names.slice(0, at), 'ownerid', ...names.slice(at)];
+}
 // A user or team is a principal, whose key the Web API reads with every other column.
 function shapePrincipalKey(c, mapping, formatted) {
   if (!c.dataverseHttpReader || c.portal || !['systemuser', 'team'].includes(mapping.logicalName)) return;
@@ -4684,11 +4745,13 @@ export function createRecordHandlers({
     assertFetchOperands(c, xml);
   }
   // HTTP FetchXML includes requested totals even without returntotalrecordcount. An uncounted result reports -1.
-  function addFetchCountAnnotations(c, body, xml, fetched, service) {
+  function addFetchCountAnnotations(c, body, xml, fetched, service, { odataCount = false } = {}) {
     // returntotalrecordcount="true" answers the count (capped like $count) and, when included, the total and its limit flag.
     const counted =
       /<fetch\b[^>]*?\breturntotalrecordcount\s*=\s*["'](?:true|1)["']/i.test(xml) && fetched.total_record_count >= 0;
-    if (counted) body['@odata.count'] = Math.min(fetched.total_record_count, PAGE_CAP);
+    // $count beside the query answers the count alone (live cov2-fetchxml combo.count-beside-fetch).
+    if (counted || (odataCount && fetched.total_record_count >= 0))
+      body['@odata.count'] = Math.min(fetched.total_record_count, PAGE_CAP);
     const includeTotals = counted || service || (c.dataverseHttpReader && !c.portal);
     if (includeTotals && c.include?.(RECORD_COUNT))
       body[`@${RECORD_COUNT}`] = counted ? fetched.total_record_count : -1;
@@ -4751,12 +4814,63 @@ export function createRecordHandlers({
     return xml.slice(0, at) + added + xml.slice(at);
   }
 
+  // Beside the fetchXml parameter a direct read takes the stored-query system options alone, and expands only many-to-one
+  // navigations (live cov2-fetchxml combo.apply-beside-fetch, combo.expand-collection-valued).
+  function assertBesideFetch(c, mapping) {
+    assertSystemOptionsBesideFetch(c.url.searchParams);
+    for (const { relationship } of fetchExpansions(c, mapping))
+      if (relationship.many !== false)
+        throw invalid(
+          'Only many-to-one relationship are supported while passing $expand with saved query,user query or fetchXml.',
+          '0x80060888',
+        );
+  }
+  // The navigations of $expand that the table has, with their relationships; a text the parser refuses expands nothing here.
+  function fetchExpansions(c, mapping) {
+    const text = c.url.searchParams.get('$expand');
+    if (!text) return [];
+    let items;
+    try {
+      items = parseODataExpand(text, 0, 'dataverse');
+    } catch {
+      return [];
+    }
+    return items.flatMap((item) => {
+      const relationship = navigationOf(mapping, item.navigation);
+      return relationship ? [{ item, relationship }] : [];
+    });
+  }
+  // The options beside the query change it: $orderby orders first, $skiptoken names the page, $count counts the rows and
+  // a many-to-one $expand joins its table under the alias the service gives it (live cov2-fetchxml combo.*).
+  function withFetchOptions(c, mapping, xml) {
+    const params = c.url.searchParams;
+    xml = withOrderBy(xml, params.get('$orderby'));
+    xml = withSkipToken(xml, params.get('$skiptoken'));
+    if (countsRows(c) && !/<fetch\b[^>]*?\s(?:top|aggregate|returntotalrecordcount)\s*=/i.test(xml))
+      xml = xml.replace(FETCH_OPEN, (whole, open, attributes) => `${open} returntotalrecordcount="true"${attributes}`);
+    const links = fetchExpansions(c, mapping)
+      .filter(({ relationship }) => relationship.many === false && relationship.from)
+      .map(({ item, relationship }) => expandedLink(item, relationship));
+    const at = xml.lastIndexOf('</entity>');
+    return links.length && at >= 0 ? xml.slice(0, at) + links.join('') + xml.slice(at) : xml;
+  }
+  function expandedLink(item, relationship) {
+    const target = store.resolveMapping(relationship.entity);
+    const columns = parseSelect(item.select)?.filter((name) => name !== '*');
+    const attributes = columns?.length
+      ? columns.map((name) => `<attribute name="${name}" />`).join('')
+      : '<all-attributes />';
+    return `<link-entity name="${target.logicalName}" from="${relationship.to ?? target.idColumn}" to="${relationship.from}" link-type="outer" alias="${EXPAND_ALIAS}${item.navigation}">${attributes}</link-entity>`;
+  }
+
   function fetchXmlProjectedPage(c, mapping, xml, { order = 'sorted' } = {}) {
     const webApi = Boolean(c.dataverseHttpReader) && !c.portal;
     validateFetchXmlRequest(c, mapping, xml);
     // A SQL query carries its page in the FetchXML written for it.
     const paged = webApi && preferPaged(c) && !c.url.searchParams.has('sql');
     const authored = xml;
+    const besideFetch = webApi && c.url.searchParams.has('fetchXml');
+    if (besideFetch) xml = withFetchOptions(c, mapping, xml);
     if (webApi) xml = withODataOptions(c, xml);
     const filter = webApi ? c.url.searchParams.get('$filter') : null;
     const fetched = store.fetchXml(xml, c.identity, {
@@ -4775,7 +4889,7 @@ export function createRecordHandlers({
     const simple = !info.aggregate && !info.columns?.some((col) => col.aliased || col.alias != null);
     assertDistinctKeys(c, mapping, fetched, nativeColumns);
     const { renamed, images } = fetchedTypedColumns(mapping, info, nativeColumns);
-    const rows = fetched.entities.map((row) =>
+    const rows = toppedRows(c, fetched.entities, besideFetch).map((row) =>
       fetchedRow(c, mapping, row, { info, images, nativeColumns, simple, renamed }),
     );
     const ordered = fetchColumnOrder(c, mapping, rows, { order, nativeColumns, info, columns, paged, authored });
@@ -4786,7 +4900,7 @@ export function createRecordHandlers({
     const listed = ordered.length && !service ? `(${ordered.join(',')})` : '';
     const body = { '@odata.context': contextFor(c, `${mapping.entitySet}${listed}`) };
     if (nativeColumns) httpCollectionActions(c, mapping, body);
-    addFetchCountAnnotations(c, body, xml, fetched, service);
+    addFetchCountAnnotations(c, body, authored, fetched, service, { odataCount: besideFetch && countsRows(c) });
     body.value = rows;
     if (!paged) addFetchPagingAnnotations(c, body, fetched, info);
     addFetchLinkAnnotations(c, body, info);
@@ -4836,6 +4950,8 @@ export function createRecordHandlers({
       // Intersect rows do not advertise their versions, as in a collection (live cov-fetchxml root.intersect-entity).
       if (mapping.intersect) delete read['@odata.etag'];
       if (c.include?.(LOOKUP_LOGICAL.slice(1))) applied = blankAppliedLookups(read, info);
+      // A principal's rows hold its key as their owner too (live cov2-fetchxml std.systemuser-team-intersect).
+      if (!info.aggregate && !info.distinct) shapePrincipalKey(c, mapping, read);
     }
     const formatted = withoutNulls(
       keepAnnotations(
@@ -4876,7 +4992,7 @@ export function createRecordHandlers({
     const joined = (row) => joinedColumns(mapping, columns, added, row, info, dropped.get(row));
     const contextOf = (row, ofRow) =>
       nativeFetchContext(mapping, columns, added, (name) => holdsColumn(row, name), info, joined(row), ofRow);
-    const ordered = rows.length ? contextOf(rows[0]) : [];
+    const ordered = rows.length ? withPrincipalKey(contextOf(rows[0]), rows[0]) : [];
     // A row links the lookups among its columns, in the order its own column bag keeps them (live open32 mixFull.003).
     // The currency comes before the empty ones when the first row has one (live q17w p.mediafetch.25).
     if (rows[0]?.['@odata.editLink']) {
@@ -4998,6 +5114,9 @@ export function createRecordHandlers({
     // A user lookup's navigation is listed with the columns the row does not hold.
     // Those the id of an image brought along are listed when the first row has them (live open31 distinct.001).
     columns = columns.filter((name) => present(name) || !companions.has(name));
+    // An empty lookup to several tables (not the owner) has no navigation to name: it is left out (live cov2-fetchxml
+    // std.contact-customer-lookup, std.activity-party-link).
+    columns = columns.filter((name) => present(name) || !isPolymorphicLookup(readDefinition(mapping, name)));
     const apart = (name) => !present(name) || USER_LOOKUPS.test(name);
     // The links of a row put the currency of its money columns before the other empty lookups (live open32 mixFull.003).
     const currency = priced ? extra.filter((name) => !present(name) && columns.includes(name)) : [];
@@ -5031,6 +5150,8 @@ export function createRecordHandlers({
 
   // Change tracking answers only a plain collection (or a delta of one): no FetchXml, no $apply, and the query options it refuses.
   function assertTracking(c, mapping, readFilter) {
+    // A direct read refuses FetchXML as the options it cannot have are (live cov2-fetchxml tracking.fetch-with-track-changes).
+    if (readsNatively(c) && c.url.searchParams.has('fetchXml')) throw trackingRefusal('fetchXml');
     for (const name of ['fetchXml', 'fetchxml', '$apply']) {
       if (c.url.searchParams.has(name))
         throw invalid(`The "${name}" query parameter isn't supported when Change Tracking is enabled.`, '0x80060888');
@@ -5089,6 +5210,7 @@ export function createRecordHandlers({
       if (url.searchParams.has('$deltatoken')) return deltaPage(c, mapping);
     }
     const xml = url.searchParams.get('fetchXml') ?? url.searchParams.get('fetchxml');
+    if (xml != null && readsNatively(c)) assertBesideFetch(c, mapping);
     if (xml != null) return fetchXmlPage(c, mapping, xml);
     if (url.searchParams.has('sql')) return sqlPage(c, mapping);
     if (url.searchParams.has('$apply')) return applyPage(c, mapping);
