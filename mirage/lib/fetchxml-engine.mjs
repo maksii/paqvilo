@@ -1575,6 +1575,26 @@ function clusteredSumOrAverage(column, values) {
     return limit;
   }
 
+  /**
+   * The linked table whose clustered key orders a Web API `top` read that names no order, or null. With neither ORDER BY nor
+   * a paging key the plan reads the rows of a single inner one-to-many link that selects columns in the order of that
+   * table's key and seeks each row's parent, so the first rows are the linked rows of least key (live open5
+   * columns.*.innerAttribute.no.top in two recordings; an outer link, a semi-join or a link without columns reads the root
+   * first there).
+   */
+  function linkKeyedTop() {
+    if (!plan.dataverseWebApi || plan.top == null || plan.aggregate || plan.distinct) return null;
+    const links = children(root, 'link-entity');
+    if (children(root, 'order').length || links.length !== 1) return null;
+    const [link] = links;
+    if ((link.attrs['link-type'] ?? 'inner') !== 'inner') return null;
+    if (children(link, 'order').length || children(link, 'link-entity').length) return null;
+    if (!children(link, 'attribute').length && !children(link, 'all-attributes').length) return null;
+    const idColumn = mappingOf.get(link)?.idColumn;
+    if (!idColumn || link.attrs.from === idColumn) return null;
+    return { alias: plan.aliasOf.get(link), idColumn };
+  }
+
   function sortedRows(input, specs, includePk) {
     const keyed = input.map((row, index) => ({
       row,
@@ -1680,7 +1700,8 @@ function clusteredSumOrAverage(column, values) {
   }
   const applyJoinedFilters = (joined) =>
     afterJoin.length ? joined.filter((row) => afterJoin.every((predicate) => predicate(row))) : joined;
-  const limit = earlyLimit();
+  const topByLink = linkKeyedTop();
+  const limit = topByLink ? null : earlyLimit();
   let rootOrder;
   if (limit == null) {
     rows = applyJoinedFilters(joinTree(rows, root));
@@ -1962,6 +1983,13 @@ function clusteredSumOrAverage(column, values) {
       });
     // SQL Server sorts a distinct Web API read by its selected columns after its orders (live q17 p.fetch.531).
     const sorts = [...specs];
+    if (topByLink)
+      sorts.push({
+        alias: topByLink.alias,
+        descending: false,
+        definition: { dataverseType: 'primarykey' },
+        read: (source) => source[topByLink.idColumn],
+      });
     if (plan.distinct && plan.dataverseWebApi)
       // SQL Server compares no images, so they leave the order alone (live open31 distinct.000).
       for (const column of columns.filter((item) => item.definition?.dataverseType !== 'image'))
