@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WIDGET, PART, fault, keyRulesApi } from './support/dataverse-key-rules.mjs';
+import { emptyState } from '../lib/data.mjs';
+import { signedInDataverse } from './support/signed-in-dataverse.mjs';
 
 const primitive = (tail, segment) => [
   404,
@@ -278,5 +280,126 @@ test('the activity view reads casts to an activity table and refuses its filters
   assert.deepEqual(
     fault(await send('GET', 'activitypointers?$apply=groupby((activitytypecode),aggregate($count%20as%20n))')),
     [500, '0x0', "Unable to cast object of type 'Microsoft.Xrm.Sdk.AliasedValue' to type 'System.String'."],
+  );
+});
+
+const GADGET = '70000000-0000-4000-8000-000000000001';
+async function gadgetApi(t) {
+  const s = emptyState();
+  const fields = { x_name: { dataverseType: 'nvarchar' } };
+  s.mappings.x_gadget = {
+    logicalName: 'x_gadget',
+    entitySet: 'x_gadgets',
+    idColumn: 'x_gadgetid',
+    nameColumn: 'x_name',
+    fields,
+  };
+  s.tables.x_gadget = [{ x_gadgetid: GADGET, x_name: 'g1' }];
+  const table = {
+    logicalName: 'x_gadget',
+    primaryIdAttribute: 'x_gadgetid',
+    primaryNameAttribute: 'x_name',
+    attributes: { x_name: { name: 'x_name', type: 'nvarchar' } },
+  };
+  const { api, token } = await signedInDataverse(t, {
+    app: '10000000-0000-4000-8000-0000000000c1',
+    secret: `PAQ_ODATA_READ_GADGET_${process.pid}`,
+    state: s,
+    settings: { tds: { enabled: false } },
+    schema: () => ({ tables: { x_gadget: table }, targets: {}, relationships: {}, optionSets: {} }),
+  });
+  return async (path) => {
+    const response = await fetch(`${api.origin}/api/data/v9.2/${path}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const text = await response.text();
+    return { status: response.status, json: JSON.parse(text), text };
+  };
+}
+
+test('a row expands its platform sync errors by their name column and takes sixteen expand options', async (t) => {
+  const get = await gadgetApi(t);
+  // expand.limit.fifteen: the sync errors of a custom row are read with their name column.
+  const named = await get(`x_gadgets(${GADGET})?$select=x_name&$expand=x_gadget_SyncErrors($select=name)`);
+  assert.equal(named.status, 200);
+  assert.match(named.json['@odata.context'], /#x_gadgets\(x_name,x_gadget_SyncErrors\(name\)\)\/\$entity$/);
+  assert.deepEqual(named.json.x_gadget_SyncErrors, []);
+  assert.deepEqual(fault(await get(`x_gadgets(${GADGET})?$expand=x_gadget_SyncErrors($select=other)`)), [
+    400,
+    '0x80060888',
+    "Could not find a property named 'other' on type 'Microsoft.Dynamics.CRM.syncerror'.",
+  ]);
+  // expand.limit.sixteen: a direct read of a row takes sixteen expand options.
+  const sixteen = Array.from({ length: 16 }, () => 'createdby($select=fullname)').join(',');
+  assert.equal((await get(`x_gadgets(${GADGET})?$select=x_name&$expand=${sixteen}`)).status, 200);
+});
+
+// @test-kind observation: live cov2-odata-query/1797632002507 standard.contactRetrieve, standard.accountRetrieveMoney, standard.partyListSelect: one capture each
+test('a row read names the parts of a selected address and the base amount in the currency precision', async (t) => {
+  const { send } = await keyRulesApi(t, {
+    configure: (s) => {
+      Object.assign(s.mappings.widget.fields, {
+        address1_composite: { dataverseType: 'memo' },
+        address1_line1: { dataverseType: 'nvarchar' },
+        address1_line2: { dataverseType: 'nvarchar' },
+        address1_city: { dataverseType: 'nvarchar' },
+        price: { dataverseType: 'money', precision: 2, precisionSource: 2 },
+        price_base: { dataverseType: 'money', precision: 4, precisionSource: 2 },
+      });
+      Object.assign(s.tables.widget[0], {
+        address1_composite: '1 Main St\r\nTown',
+        address1_line1: '1 Main St',
+        address1_line2: null,
+        address1_city: 'Town',
+        price: 12,
+        price_base: 12,
+      });
+    },
+  });
+  // standard.contactRetrieve: the parts that hold a value come with the composite; the context keeps the caller's list.
+  const address = await send('GET', `widgets(${WIDGET(1)})?$select=name,address1_composite`);
+  assert.equal(address.status, 200);
+  assert.match(address.json['@odata.context'], /#widgets\(name,address1_composite\)\/\$entity$/);
+  assert.equal(address.json.address1_line1, '1 Main St');
+  assert.equal(address.json.address1_city, 'Town');
+  assert.equal('address1_line2' in address.json, false);
+  // standard.accountRetrieveMoney: a _base amount with PrecisionSource 2 is written with the base currency's precision.
+  const money = await send('GET', `widgets(${WIDGET(1)})?$select=price,price_base`, {
+    headers: { prefer: 'odata.include-annotations="*"' },
+  });
+  assert.equal(money.status, 200);
+  const formatted = (name) => money.json[`${name}@OData.Community.Display.V1.FormattedValue`];
+  assert.equal(formatted('price_base').replace(/[^\d.,]/g, ''), formatted('price').replace(/[^\d.,]/g, ''));
+  assert.match(formatted('price_base'), /12\.00$/);
+});
+
+// @test-kind observation: live cov2-odata-query/1797632002507 standard.partyListSelect, standard.regardingFilter and setup.nonAdminUser.roles/.traceAccess (a key of the text missing): one capture each
+test('a party list is no property, the activity view names its counts, and a bare name is no key', async (t) => {
+  const { send } = await keyRulesApi(t);
+  assert.deepEqual(fault(await send('GET', 'emails?$select=subject,to&$top=1')), [
+    400,
+    '0x80060888',
+    "Could not find a property named 'to' on type 'Microsoft.Dynamics.CRM.email'.",
+  ]);
+  const view = await send('GET', 'activitypointers?$select=subject&$top=5', {
+    headers: { prefer: 'odata.include-annotations="*"' },
+  });
+  assert.equal(view.status, 200);
+  assert.equal(view.json['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
+  assert.equal(view.json['@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded'], false);
+  assert.equal(typeof view.json['@Microsoft.Dynamics.CRM.globalmetadataversion'], 'string');
+  const syntax = [400, '0x80060888', 'Bad Request - Error in query syntax.'];
+  assert.deepEqual(
+    fault(await send('GET', 'widgets(missing)?$select=name&$expand=widget_parts($select=name)')),
+    syntax,
+  );
+  assert.deepEqual(
+    fault(
+      await send(
+        'GET',
+        `systemusers(missing)/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t=${encodeURIComponent(JSON.stringify({ '@odata.id': `widgets(${WIDGET(1)})` }))}`,
+      ),
+    ),
+    syntax,
   );
 });

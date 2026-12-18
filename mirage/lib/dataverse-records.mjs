@@ -230,6 +230,8 @@ const RECORD_LIMIT = 'Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded';
 const MORE_RECORDS = 'Microsoft.Dynamics.CRM.morerecords';
 const PAGING_COOKIE = 'Microsoft.Dynamics.CRM.fetchxmlpagingcookie';
 const GLOBAL_VERSION = 'Microsoft.Dynamics.CRM.globalmetadataversion';
+const ADDRESS_COMPOSITE = /^(address\d+)_composite$/;
+const ADDRESS_PARTS = ['line1', 'line2', 'line3', 'city', 'stateorprovince', 'postalcode', 'country'];
 const OVERRIDDEN = 'overriddencreatedon';
 const SYSTEM_INTEGERS = new Set(['importsequencenumber', 'timezoneruleversionnumber', 'utcconversiontimezonecode']);
 // System columns Dataverse rejects on create and update (IsValidForCreate/IsValidForUpdate false): accepted and ignored,
@@ -1834,8 +1836,9 @@ export function createRecordHandlers({
   const readDefinition = (mapping, name) => {
     const fields = metadata?.recordFields ? readFieldsOf(mapping.logicalName) : null;
     const column = /^_(.+)_value$/.exec(name)?.[1] ?? name;
-    if (fields) return Object.hasOwn(fields, column) ? fields[column] : undefined;
-    return store.fieldDefinition(mapping.logicalName, name, fieldsOf);
+    // A platform table no metadata describes declares its own read columns (dataverse-implicit-relationships platformTable).
+    if (fields) return Object.hasOwn(fields, column) ? fields[column] : mapping.platformFields?.[column];
+    return store.fieldDefinition(mapping.logicalName, name, fieldsOf) ?? mapping.platformFields?.[column];
   };
   const queryOptions = (extra = {}) => ({ dialect: 'dataverse', metadata: readFieldsOf, includeKeys: true, ...extra });
   // dataverseWebApi: the Dataverse Web API's stricter value rules (lib/data.mjs coerceValue); the portal /_api never sets it.
@@ -1968,8 +1971,17 @@ export function createRecordHandlers({
 
   // A money value is stated in its row's transaction currency: that currency's symbol and precision (the column keeps its own with PrecisionSource 0).
   // The base currency's text is the formatter's, and so are the _base amounts (always in the base currency).
+  // A _base amount whose precision comes from the currency (PrecisionSource 2) is written with the base currency's precision
+  // (live cov2-odata-query standard.accountRetrieveMoney: revenue_base, precision 4, in a currency of precision 2).
   function restateMoney(mapping, out, own) {
-    if (!own || sameId(own.transactioncurrencyid, baseCurrency()?.transactioncurrencyid)) return;
+    const base = baseCurrency();
+    if (base)
+      for (const key of Object.keys(out)) {
+        if (!key.endsWith('_base') || !isMoney(mapping, key) || out[key] == null) continue;
+        if (Number(readDefinition(mapping, key)?.precisionSource) === 2)
+          out[`${key}${FORMATTED}`] = statedMoneyText(mapping, key, out[key], base);
+      }
+    if (!own || sameId(own.transactioncurrencyid, base?.transactioncurrencyid)) return;
     for (const key of Object.keys(out)) {
       if (key.includes('@') || key.endsWith('_base') || !isMoney(mapping, key) || out[key] == null) continue;
       out[`${key}${FORMATTED}`] = statedMoneyText(mapping, key, out[key], own);
@@ -3668,7 +3680,25 @@ export function createRecordHandlers({
     return projectPage(() => entityProjectedBody(c, mapping, id, params, { allColumns }));
   }
 
-  function entityProjectedBody(c, mapping, id, params, { allColumns }) {
+  // A row read that selects an address composite also answers the parts it is composed of that hold a value (live
+  // cov2-odata-query standard.contactRetrieve: address1_composite brings address1_line1, _city, _stateorprovince, _postalcode
+  // and _country).
+  function compositeParts(c, mapping, params) {
+    if (!readsNatively(c)) return [];
+    const selected = parseSelect(params.get('$select')) ?? [];
+    return selected.flatMap((name) => {
+      const prefix = ADDRESS_COMPOSITE.exec(name)?.[1];
+      if (!prefix || !readDefinition(mapping, name)) return [];
+      return ADDRESS_PARTS.map((part) => `${prefix}_${part}`).filter(
+        (part) => !selected.includes(part) && readDefinition(mapping, part),
+      );
+    });
+  }
+
+  function entityProjectedBody(c, mapping, id, readParams, { allColumns }) {
+    const parts = compositeParts(c, mapping, readParams);
+    const params = new URLSearchParams(readParams);
+    if (parts.length) params.set('$select', [params.get('$select'), ...parts].join(','));
     const options = secured(c, { id, ...(isElastic(mapping) ? { partitionId: c.partitionId ?? null } : {}) });
     const runRetrieve =
       c.method === 'GET' &&
@@ -3733,6 +3763,7 @@ export function createRecordHandlers({
       allColumns,
       single: true,
     });
+    for (const part of parts) if (formatted[part] == null) delete formatted[part];
     return {
       '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$entity`),
       ...keepAnnotations(formatted, c.include),
@@ -6017,9 +6048,12 @@ export function createRecordHandlers({
   const isNoLookup = (mapping, segment) =>
     LOOKUP_VALUE.test(segment) &&
     ![undefined, null, '', 'lookup'].includes(fieldKind(readDefinition(mapping, segment)));
+  // A party list column is no property of the type: its parties are read through the activity parties (live cov2-odata-query
+  // standard.partyListSelect).
   const hasProperty = (mapping, segment) =>
     segment === mapping.idColumn ||
     (Boolean(readDefinition(mapping, segment)) &&
+      fieldKind(readDefinition(mapping, segment)) !== 'partylist' &&
       !isNoLookup(mapping, segment) &&
       !unreadableColumn(mapping.logicalName, segment)) ||
     (segment === CURRENCY && Object.keys(mapping.fields ?? {}).some((key) => isMoney(mapping, key)));
@@ -6028,7 +6062,7 @@ export function createRecordHandlers({
     // A write-only OData property is known but cannot be retrieved. Non-OData fields stay unknown.
     if (selection?.dataverseHttpReader && !selection.portal && !isNoLookup(mapping, segment)) {
       const field = readDefinition(mapping, segment);
-      if (field?.validForCreate === true || field?.validForUpdate === true)
+      if (fieldKind(field) !== 'partylist' && (field?.validForCreate === true || field?.validForUpdate === true))
         throw invalid(
           `Retrieve can only return columns that are valid for read.  Column : ${segment}. Entity : ${mapping.logicalName}`,
           '0x80041a08',

@@ -5,7 +5,9 @@ import { parseDataverseTop } from './dataverse-top.mjs';
 // Every other verb is refused. The route answers before the records layer, which would authorize activitypointer itself.
 // ponytail: every source row is collected before $filter and paging, so memory grows with the whole union; stream per source if that bites.
 import { DataError } from './data-error.mjs';
+import { globalMetadataVersion } from './metadata-version.mjs';
 import {
+  annotationMatcher,
   contextUrl,
   decodeSkipToken,
   encodeSkipToken,
@@ -219,6 +221,19 @@ function assertGroupable(params, rows) {
     );
 }
 
+// The record count and metadata version a page of a table names when Prefer asks for them (live cov2-odata-query
+// standard.regardingFilter: odata.include-annotations="*").
+const RECORD_COUNT = 'Microsoft.Dynamics.CRM.totalrecordcount';
+const RECORD_LIMIT = 'Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded';
+const GLOBAL_VERSION = 'Microsoft.Dynamics.CRM.globalmetadataversion';
+function addPageAnnotations(c, api, body, counted) {
+  if (c.prefer?.annotations == null) return;
+  const include = annotationMatcher(c.prefer.annotations);
+  if (include(RECORD_COUNT)) body[`@${RECORD_COUNT}`] = counted == null ? -1 : Math.min(counted, PAGE_CAP);
+  if (include(RECORD_LIMIT)) body[`@${RECORD_LIMIT}`] = counted == null ? false : counted > PAGE_CAP;
+  if (include(GLOBAL_VERSION)) body[`@${GLOBAL_VERSION}`] = globalMetadataVersion(api.store);
+}
+
 async function getCollection(c, api) {
   const params = c.url.searchParams;
   const rows = await matchingRows(c, api);
@@ -239,6 +254,7 @@ async function getCollection(c, api) {
   const page = rows.slice(offset, end);
   const body = { '@odata.context': contextUrl(c.origin, c.version, contextSuffix(c, SET, api.store)) };
   if (params.get('$count') === 'true') body['@odata.count'] = rows.length;
+  addPageAnnotations(c, api, body, params.get('$count') === 'true' ? rows.length : null);
   body.value = page.map((row) => pick(row, select));
   if (end < cap) {
     const token = encodeSkipToken({

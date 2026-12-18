@@ -12,7 +12,12 @@ const REFERENCES = [
 ];
 // The tables behind those relationships that the standard catalogue does not describe: a direct read finds no row in them.
 const PLATFORM_TABLES = {
-  syncerror: { entitySet: 'syncerrors', idColumn: 'syncerrorid' },
+  // Its name column is read in an expansion (live cov-odata-query expand.limit.fifteen: <table>_SyncErrors($select=name)).
+  syncerror: {
+    entitySet: 'syncerrors',
+    idColumn: 'syncerrorid',
+    platformFields: { name: { dataverseType: 'nvarchar' } },
+  },
   userentityinstancedata: { entitySet: 'userentityinstancedataset', idColumn: 'userentityinstancedataid' },
   fileattachment: { entitySet: 'fileattachments', idColumn: 'fileattachmentid' },
   imagedescriptor: { entitySet: 'imagedescriptors', idColumn: 'imagedescriptorid' },
