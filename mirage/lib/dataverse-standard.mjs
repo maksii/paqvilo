@@ -9,13 +9,8 @@ import { builtInKey } from './dataverse-elastic.mjs';
 const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
 const SET_TYPE = { bit: 'boolean', picklist: 'picklist', state: 'state', status: 'status' };
-// Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical; business units: live cov-fetchxml
-// hier.businessunit-*).
-const HIERARCHICAL_STANDARD = new Set([
-  'account_parent_account',
-  'business_unit_parent_business_unit',
-  'user_parent_user',
-]);
+// Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical).
+const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
 // Standard tables whose definition reports IsCustomizable false; the platform reports true for the others.
 const NOT_CUSTOMIZABLE = new Set(
   `activityparty appmodule appmodulecomponent attributemaskingrule backgroundoperation botcomponent
