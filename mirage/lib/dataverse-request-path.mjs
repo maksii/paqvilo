@@ -247,7 +247,7 @@ export function pathProblem(segments, { isSet, isOperation, isMetadataSet }) {
   // cov-operations unqualified-bound-function).
   if (second.args === '') return { status: 404, message: `Resource not found for the segment '${second.name}()'` };
   if (second.args !== undefined) return null;
-  return rowSegmentProblem(second, third);
+  return rowSegmentProblem(head, second, third);
 }
 
 // A definition set: a part of an item needs the item's key (live 2026-12-17 EntityDefinitions/Attributes, /Nope, /nope(1),
@@ -260,10 +260,16 @@ function metadataProblem(head, second, segments) {
 }
 
 // A segment without parentheses after a row.
-function rowSegmentProblem(second, third) {
+function rowSegmentProblem(head, second, third) {
   if (third)
     return { status: 400, message: `The URI segment '${third.name}' is invalid after the segment '${second.name}'.` };
   if (second.name === '$ref') return NOT_IMPLEMENTED;
   if (second.name === '$value') return { notAllowed: true };
+  // A row is no collection to count (live cov-odata-query path.entityCount).
+  if (second.name === '$count')
+    return {
+      status: 404,
+      message: `The request URI is not valid. $count cannot be applied to the segment '${head.name}' since $count can only follow an entity set, a collection navigation property, a structural property of collection type, an operation returning collection type or an operation import returning collection type.`,
+    };
   return { status: 404, message: `Resource not found for the segment '${second.name}'`, repeated: true };
 }

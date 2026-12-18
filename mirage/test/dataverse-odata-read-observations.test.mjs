@@ -1,0 +1,37 @@
+// @test-kind observation: OData reads of the direct Dataverse Web API over loopback HTTP, checked against the live answers recorded on 2026-12-18 (dec18 run cov-odata-query/1797629021066, steps cited per test); invented schema, not replay cases
+// Paths, headers and query options of record reads that the service refuses, or reads, in its own way.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { WIDGET, PART, fault, keyRulesApi } from './support/dataverse-key-rules.mjs';
+
+const primitive = (tail, segment) => [
+  404,
+  '0x80060888',
+  `The segment '${tail}' in the request URI is not valid. The segment '${segment}' refers to a primitive property, function, or service operation, so the only supported value from the next segment is '$value'.`,
+];
+
+test('a dollar name below a row other than $value, $count and $ref is read as a member', async (t) => {
+  const { send } = await keyRulesApi(t);
+  // case.valueSegment: the suffix names are case-sensitive, so `$VALUE` is no raw value.
+  assert.deepEqual(fault(await send('GET', `widgets(${WIDGET(1)})/name/$VALUE`)), primitive('$VALUE', 'name'));
+  // case.refSegment: below a single-valued navigation it is a property the related table does not have.
+  assert.deepEqual(fault(await send('GET', `parts(${PART(1)})/widgetid/$REF`)), [
+    404,
+    '0x80060888',
+    "Resource not found for the segment '$REF'",
+  ]);
+  // The exact suffix still reads the raw value.
+  const raw = await send('GET', `widgets(${WIDGET(1)})/name/$value`);
+  assert.equal(raw.status, 200);
+  assert.equal(raw.text, '\ufeffw1');
+});
+
+test('$count after a row is refused as a count of no collection', async (t) => {
+  const { send } = await keyRulesApi(t);
+  // path.entityCount
+  assert.deepEqual(fault(await send('GET', `widgets(${WIDGET(1)})/$count`)), [
+    404,
+    '0x80060888',
+    "The request URI is not valid. $count cannot be applied to the segment 'widgets' since $count can only follow an entity set, a collection navigation property, a structural property of collection type, an operation returning collection type or an operation import returning collection type.",
+  ]);
+});

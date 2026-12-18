@@ -359,6 +359,9 @@ function singleSpecialResource(head, count) {
   return null;
 }
 
+// The suffixes a segment below a row ends with; any other `$` name is read as a member the segment does not have
+// (live cov-odata-query case.valueSegment, case.refSegment: `$VALUE`, `$REF`).
+const PATH_SUFFIXES = new Set(['$value', '$count', '$ref']);
 function navigationPropertyPath(parts) {
   const [, second, third, tail] = parts;
   if (parts.length !== 3 && parts.length !== 4) return false;
@@ -366,7 +369,8 @@ function navigationPropertyPath(parts) {
     return false;
   return (
     IDENT.test(second.name) &&
-    !/^(?:\$|Microsoft\.Dynamics\.CRM\.)/.test(third.name) &&
+    !PATH_SUFFIXES.has(third.name) &&
+    !third.name.startsWith('Microsoft.Dynamics.CRM.') &&
     second.args === undefined &&
     third.args === undefined
   );
