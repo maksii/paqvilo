@@ -4777,7 +4777,9 @@ export function createRecordHandlers({
         // The image beside its id is one of the id's parts too (live q17w linkup.cols.image, p.linkup.56 to .58).
         const ofId =
           definition?.dataverseType === 'image' && linked.includes(`${column.key.split('.')[0]}.${column.name}id`);
-        return { ...column, table, definition, part: ofId || (part && part !== 'id') };
+        const fileName =
+          column.name?.endsWith('_name') && readDefinition(table, column.name.slice(0, -5))?.dataverseType === 'file';
+        return { ...column, table, definition, part: ofId || (part && part !== 'id'), fileName };
       });
     });
     if (!tables.some((table) => table.length)) return null;

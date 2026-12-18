@@ -71,16 +71,22 @@ function tableLabels(columns, index, currencies, choices) {
 /**
  * The order of a row that joins tables: every table adds its columns and the labels of its lookups, the root its row
  * version, then come the labels of the linked currencies and those of all choices. `tables` lists the root first, each as
- * its columns ({ key, name, definition }); a linked column's key is `alias.name`. Evidence: 135 of the 148 distinct joined
- * rows of 2026-12-17; ten of the other 13 have more than 33 entries.
+ * its columns ({ key, name, definition, part, fileName }); a linked column's key is `alias.name`. Evidence: 401 of the 439
+ * distinct joined rows of the Dataverse query runs of 2026-12-17; most of the others have more than 16 entries.
  */
 export function joinedBagOrder(tables, { version = true } = {}) {
   const names = [];
   const currencies = [];
   const choices = [];
   for (const [index, columns] of tables.entries()) {
-    // The moments and addresses of the images come after the other columns (live open31 linked.003).
-    const ranked = [...columns.filter(({ part }) => !part), ...columns.filter(({ part }) => part)];
+    // The moments and addresses of the images come after the other columns (live open31 linked.003), and a linked
+    // file's name between them (live q17w-s7 s.linkup.cols.1.all, p.linkup.15; open42 grid.inner.none.distinct.all).
+    const files = index > 0 ? columns.filter(({ part, fileName }) => !part && fileName) : [];
+    const ranked = [
+      ...columns.filter((column) => !column.part && !files.includes(column)),
+      ...files,
+      ...columns.filter(({ part }) => part),
+    ];
     names.push(...ranked.map(({ key }) => key));
     const lookups = tableLabels(columns, index, currencies, choices);
     if (index === 0 && version) names.push('versionnumber');
