@@ -3879,7 +3879,8 @@ export function createRecordHandlers({
     const params = collectionParams(c, mapping);
     const options = secured(c, { ids: changed });
     const rows = changed.length ? store.query(mapping.logicalName, params, c.identity, undefined, options).value : [];
-    const body = addMetadataVersion(c, { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) });
+    // A delta page carries no metadata version (live cov2-operations delta-follow-with-annotations).
+    const body = { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) };
     body.value = [
       ...rows.map((row) => keepAnnotations(formatRow(c, mapping, row, { etag: true, expand: [] }), c.include)),
       ...deleted.map((id) => ({

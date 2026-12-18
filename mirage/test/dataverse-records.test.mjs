@@ -2244,6 +2244,20 @@ test('$expand, navigation $filter and FetchXML link-entity trim rows the caller 
   assert.ok(!JSON.stringify(linked.body).includes('AdminWidget'));
 });
 
+// @test-kind observation: live cov2-operations delta-follow-with-annotations writes no metadata version on a delta page.
+test('a delta page carries no global metadata version, even when all annotations are asked for', async () => {
+  const t = await setup();
+  await create(t, 'widgets', { name: 'a' });
+  const full = await t.send('GET', `/api/data/${VERSION}/widgets?$select=name`, {
+    headers: { prefer: 'odata.track-changes' },
+  });
+  const delta = await t.send('GET', full.body['@odata.deltaLink'], {
+    headers: { prefer: 'odata.track-changes,odata.include-annotations="*"' },
+  });
+  assert.equal(delta.status, 200);
+  assert.equal(delta.body['@Microsoft.Dynamics.CRM.globalmetadataversion'], undefined);
+});
+
 test('collection responses carry the global metadata version after the count, when requested', async () => {
   const t = await setup();
   await create(t, 'widgets', { name: 'a' });
