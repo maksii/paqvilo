@@ -6,6 +6,7 @@
 // table; they are kept in state.dataverse.customColumns and reapplied onto the mapping (reapplyCustomColumns) so a Solution
 // refresh keeps them. Choice storage follows the canonical shape in dataverse-metadata-relationships.mjs.
 import { DataError } from './data-error.mjs';
+import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { calculatedDefinitionError } from './calculated-xaml.mjs';
 import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
@@ -99,13 +100,19 @@ const fail = (message, status = 400, code = 'InvalidRequest', innerCode) =>
   new DataError(message, status, code, innerCode ? { innerCode } : undefined);
 export const schemaNameError = (name, type) =>
   fail(
-    `The schema name ${name} for type ${type} is invalid or missing.Custom attribute, entity, entitykey, option set and relationship names must start with a valid customization prefix.`,
+    `The schema name ${name} for type ${type} is invalid or missing.Custom attribute, entity, entitykey, option set and relationship names must start with a valid customization prefix.The prefix for a solution component should match the prefix that is specified for the publisher of the solution.`,
     400,
     'InvalidRequest',
     '0x80044366',
   );
+// Live cov-operations-defs def-post-column-duplicate.
 const attributeExists = (name, table) =>
-  fail(`Attribute ${name} already exists for entity ${table}.`, 400, 'InvalidRequest', '0x80060304');
+  fail(
+    `An attribute with the specified name ${name} already exists for entity ${table}.`,
+    400,
+    'InvalidRequest',
+    '0x80047013',
+  );
 const entitySetExists = (set) =>
   fail(`An entity with the specified entity set name ${set} already exists.`, 400, 'InvalidRequest', '0x8006089B');
 
@@ -595,11 +602,26 @@ function updateColumn(c, key, attributeId, body) {
   const facts = field.columnMetadata;
   if (body.SchemaName !== undefined && String(body.SchemaName).toLowerCase() !== name)
     throw fail(`The schema name of ${name} cannot change.`);
+  assertSameColumnType(body, name, field);
   const merge = mergeHeader(c.headers);
   updateColumnFacts(body, name, field, facts, merge);
   mapping.fields[name] = structuredClone(field);
   logMetadataChange(c.api, 'change', 'attribute', logical, name);
   return { status: 204 };
+}
+
+// A PUT names the column's own type: another one is refused with both (live cov-operations-defs def-put-column-type-change).
+function assertSameColumnType(body, name, field) {
+  const given = typeOf(body);
+  const existing = ATTRIBUTE_TYPE_NAMES[field.dataverseType]?.[0];
+  const asked = ATTRIBUTE_TYPE_NAMES[COLUMN_TYPES[given]]?.[0];
+  if (!existing || !asked || asked === existing) return;
+  throw fail(
+    `Attribute ${name} is a ${existing}, but a ${given.replace(/AttributeMetadata$/, '')} type was specified.`,
+    400,
+    'InvalidRequest',
+    '0x80041a06',
+  );
 }
 
 function updateColumnFacts(body, name, field, facts, merge) {
@@ -962,8 +984,21 @@ export async function handleMetadataWrite(c) {
       'MethodNotAllowed',
       { innerCode: '0x80060888', httpStatus: 405, allow: 'GET,OPTIONS,GET,HEAD,POST' },
     );
+  // PATCH on a table is refused by the metadata service, on a column by the router (live cov-operations-defs def-patch-*).
+  if (method === 'PATCH' && key && !segment)
+    throw new DataError('Operation not supported on EntityMetadata', 405, 'MethodNotAllowed', {
+      innerCode: '0x80060888',
+      httpStatus: 405,
+      allow: 'GET,PUT,DELETE,OPTIONS,GET,HEAD,POST',
+    });
+  if (method === 'PATCH' && key && segment === 'Attributes' && segmentKey)
+    throw new DataError("The requested resource does not support http method 'PATCH'.", 405, 'MethodNotAllowed', {
+      innerCode: '',
+      httpStatus: 405,
+      allow: 'POST,OPTIONS,GET,HEAD,POST',
+    });
   const segmentPath = segment ? '/' + segment : '';
-  throw fail(`${method} is not supported for ${route.set}${segmentPath}.`, 405, 'MethodNotAllowed'); // the answer to PATCH on definitions is a guess
+  throw fail(`${method} is not supported for ${route.set}${segmentPath}.`, 405, 'MethodNotAllowed'); // other verbs are a guess
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

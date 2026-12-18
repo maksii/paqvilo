@@ -284,8 +284,9 @@ test('columns: each supported type lands in fields with the canonical choice sha
   assert.ok(fields.new_contract_name, 'File adds the name column');
   const read = readService(store).attributes('new_bankaccount');
   assert.equal(read.find((a) => a.LogicalName === 'new_balance')?.AttributeType, 'Money');
+  // The live code of a column name the table already has (cov-operations-defs def-post-column-duplicate).
   await assert.rejects(send(api, 'POST', attributes, { body: column('Memo', 'new_notes') }), {
-    details: { innerCode: '0x80060304' },
+    details: { innerCode: '0x80047013' },
   });
   // A lookup is a relationship: the documented error points at RelationshipDefinitions. The message text is a guess.
   await assert.rejects(send(api, 'POST', attributes, { body: column('Lookup', 'new_owner') }), { status: 400 });
@@ -1026,5 +1027,46 @@ test('an image column honours CanStoreFullImage on create and update, in metadat
   await assert.rejects(
     send(api, 'POST', attributes, { body: column('Image', 'new_logo', { CanStoreFullImage: 'yes' }) }),
     { status: 400 },
+  );
+});
+
+const refused = (status, innerCode, message) => (error) =>
+  error.status === status && error.details.innerCode === innerCode && error.message === message;
+
+// @test-kind observation: table and column write refusals as live cov-operations-defs 1797628619745 answered them (def-patch-table, def-patch-column, def-put-column-type-change, def-post-column-duplicate, def-post-column-bad-prefix)
+test('PATCH on a table or a column, a column type change, a taken name and a missing prefix answer the live refusals', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  await createBankAccount(api);
+  const attributes = `${entityPath('new_bankaccount')}/Attributes`;
+  await send(api, 'POST', attributes, { body: column('String', 'new_code', { MaxLength: 20 }) });
+  const code = `${attributes}(LogicalName='new_code')`;
+  await assert.rejects(
+    send(api, 'PATCH', entityPath('new_bankaccount'), { body: { DisplayName: label('Patched') } }),
+    refused(405, '0x80060888', 'Operation not supported on EntityMetadata'),
+  );
+  await assert.rejects(
+    send(api, 'PATCH', code, {
+      body: { '@odata.type': '#Microsoft.Dynamics.CRM.StringAttributeMetadata', MaxLength: 70 },
+    }),
+    refused(405, '', "The requested resource does not support http method 'PATCH'."),
+  );
+  await assert.rejects(
+    send(api, 'PUT', code, { body: column('Integer', 'new_code') }),
+    refused(400, '0x80041a06', 'Attribute new_code is a String, but a Integer type was specified.'),
+  );
+  assert.equal((await send(api, 'PUT', code, { body: column('String', 'new_code', { MaxLength: 30 }) })).status, 204);
+  await assert.rejects(
+    send(api, 'POST', attributes, { body: column('String', 'new_code') }),
+    refused(
+      400,
+      '0x80047013',
+      'An attribute with the specified name new_code already exists for entity new_bankaccount.',
+    ),
+  );
+  await assert.rejects(send(api, 'POST', attributes, { body: column('String', 'plain') }), (error) =>
+    error.message.endsWith(
+      'The prefix for a solution component should match the prefix that is specified for the publisher of the solution.',
+    ),
   );
 });

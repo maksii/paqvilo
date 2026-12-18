@@ -547,7 +547,9 @@ function writeOneToMany(api, plan, field) {
     isManaged: false,
     isCustomizable: true, // created through the metadata API: a custom component
 
-    ...(plan.cascade ? { cascade: plan.cascade } : {}),
+    // A created relationship archives by removing the link unless the caller names another action (live cov-operations-defs
+    // def-put-relationship.read).
+    cascade: { Archive: 'RemoveLink', ...plan.cascade },
     ...(plan.associatedMenu ? { associatedMenu: plan.associatedMenu } : {}),
     ...(plan.hierarchical ? { hierarchical: true } : {}),
   };
@@ -730,6 +732,14 @@ function schemaByKey(api, key) {
   throw missing(`Relationship ${key}`);
 }
 
+// A PUT replaces the whole configuration: a member it leaves out has no value to take (live cov-operations-defs
+// def-put-relationship).
+const CASCADE_MEMBERS = ['Assign', 'Delete', 'Merge', 'Reparent', 'Share', 'Unshare', 'RollupView', 'Archive'];
+function assertWholeCascade(cascade) {
+  if (cascade && CASCADE_MEMBERS.some((name) => cascade[name] == null))
+    throw new DataError('Nullable object must have a value.', 400, 'InvalidRequest', { innerCode: '0x80060888' });
+}
+
 function updateRelationship(api, c, key) {
   const schema = schemaByKey(api, key);
   const body = c.body ?? {};
@@ -737,6 +747,7 @@ function updateRelationship(api, c, key) {
   if (body.SchemaName && lower(body.SchemaName) !== lower(schema)) throw bad('SchemaName cannot change.');
   const hits = entriesOf(api, schema);
   guardHits(api, schema, hits);
+  assertWholeCascade(body.CascadeConfiguration);
   for (const { rel } of hits) {
     if (body.CascadeConfiguration) rel.cascade = body.CascadeConfiguration;
     if (body.AssociatedMenuConfiguration) rel.associatedMenu = body.AssociatedMenuConfiguration;
