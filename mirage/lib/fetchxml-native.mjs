@@ -294,10 +294,10 @@ export function assertNativeFetchXml(fetch, schema) {
 function assertOrderAliases(state) {
   if (!state.aggregate) return;
   for (const node of state.nodes.keys()) {
-    const own = children(node, 'attribute').map((attribute) => attribute.attrs.alias);
+    const own = new Set(children(node, 'attribute').map((attribute) => attribute.attrs.alias));
     for (const order of children(node, 'order')) {
       const { alias } = order.attrs;
-      if (alias != null && !own.includes(alias))
+      if (alias != null && !own.has(alias))
         throw conversion(`'${alias}' alias specified in order does not exist.`, '0x8004110a');
     }
   }
@@ -601,15 +601,19 @@ const conditionValues = (node) =>
     ? children(node, 'value').map((value) => value.text ?? '')
     : [node.attrs.value];
 const NULL_OPERATORS = new Set(['null', 'not-null']);
-function convertCondition(state, node, owner, logical) {
-  if (node.attrs.attribute == null) throw conversion('Attribute: attribute not found in XNode: ', '0x8004111e');
-  if (node.attrs.operator == null) throw conversion('Attribute: operator not found in XNode: ', '0x8004111e');
+// The table a condition reads: the one its entityname names, which only a condition of the root may name, else its own.
+function conditionTable(state, node, owner, logical) {
   const { entityname } = node.attrs;
   if (entityname && owner !== state.root)
     throw nameFault(
       'The entityname attribute is not a valid attribute for link-entity, inside link entity, not allow define condition referenced other link entity',
     );
-  const target = entityname ? tableOfName(state, entityname) : logical;
+  return entityname ? tableOfName(state, entityname) : logical;
+}
+function convertCondition(state, node, owner, logical) {
+  if (node.attrs.attribute == null) throw conversion('Attribute: attribute not found in XNode: ', '0x8004111e');
+  if (node.attrs.operator == null) throw conversion('Attribute: operator not found in XNode: ', '0x8004111e');
+  const target = conditionTable(state, node, owner, logical);
   assertColumn(state, target, node.attrs.attribute);
   const { operator, attribute, valueof } = node.attrs;
   const definition = state.schema.definition(target, attribute);

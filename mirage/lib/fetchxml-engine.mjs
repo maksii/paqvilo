@@ -318,12 +318,16 @@ const spacingOf = (node) => {
 
 const CDATA_START = '<![CDATA[';
 const CDATA_END = ']]>';
+// A closing tag ends the element it names, which keeps the spacing after its last child.
+function closeXmlElement(token, stack) {
+  const name = token.slice(2, -1).trim();
+  if (stack.length === 1 || stack.at(-1).name !== name) fail('Malformed FetchXML closing tag', 400, 'InvalidRequest');
+  const closed = stack.pop();
+  if (closed.children.length) spacingOf(closed).after = spacingOf(closed).pending;
+}
 function appendXmlToken(token, stack, maxDepth) {
   if (token.startsWith('</')) {
-    const name = token.slice(2, -1).trim();
-    if (stack.length === 1 || stack.at(-1).name !== name) fail('Malformed FetchXML closing tag', 400, 'InvalidRequest');
-    const closed = stack.pop();
-    if (closed.children.length) spacingOf(closed).after = spacingOf(closed).pending;
+    closeXmlElement(token, stack);
     return;
   }
   // A CDATA section is text taken as written.
@@ -1863,6 +1867,19 @@ function clusteredSumOrAverage(column, values) {
       )
     );
   };
+  // A column of an aggregate query is aliased and aggregates or groups; one of another query does neither.
+  const assertAggregateColumn = (attribute, column, name) => {
+    if (plan.aggregate) {
+      if (!attribute.attrs.alias) missingAggregateAlias(attribute.attrs, plan.dataverseWebApi);
+      if (!column.groupby && !column.aggregate)
+        fail(
+          `Attribute ${name} must specify an aggregate function or groupby in an aggregate query.`,
+          400,
+          'InvalidFetchXml',
+        );
+    } else if (column.aggregate || column.groupby)
+      fail('Aggregate attributes require <fetch aggregate="true">.', 400, 'InvalidFetchXml');
+  };
   const collectAttributeColumn = (node, alias, lm, crossApply, attribute, companion = false) => {
     const name = attribute.attrs.name;
     assertStructural(alias, name, 'attribute');
@@ -1894,16 +1911,7 @@ function clusteredSumOrAverage(column, values) {
       column.definition = null;
       column.read = (source) => childCount(ctx.identity, lm.logicalName, name, source[lm.idColumn]);
     }
-    if (plan.aggregate) {
-      if (!attribute.attrs.alias) missingAggregateAlias(attribute.attrs, plan.dataverseWebApi);
-      if (!column.groupby && !column.aggregate)
-        fail(
-          `Attribute ${name} must specify an aggregate function or groupby in an aggregate query.`,
-          400,
-          'InvalidFetchXml',
-        );
-    } else if (column.aggregate || column.groupby)
-      fail('Aggregate attributes require <fetch aggregate="true">.', 400, 'InvalidFetchXml');
+    assertAggregateColumn(attribute, column, name);
     if (claim(key, column)) columns.push(column);
   };
   // Over the Web API the id of an image brings its moment and its address (live open31 fetch.*, linked.*).
@@ -2402,6 +2410,11 @@ function clusteredSumOrAverage(column, values) {
     return groups;
   }
 
+  // The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
+  function addTieGroups(specs, groups) {
+    for (const column of groups)
+      if (!specs.some((spec) => spec.column === column)) specs.push({ column, descending: false });
+  }
   function sortAggregateRows(out, groups) {
     const specs = orderSpecs.map(({ order, alias: table }) => {
       const alias = order.attrs.alias;
@@ -2427,11 +2440,7 @@ function clusteredSumOrAverage(column, values) {
       if (!implicit) return;
       for (const column of [implicit].flat()) specs.push({ column, descending: false });
       if (Array.isArray(implicit) && implicit.length > 1) rawChoice = true;
-    } else if (plan.dataverseWebApi && !plan.links.length) {
-      // The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
-      for (const column of groups)
-        if (!specs.some((spec) => spec.column === column)) specs.push({ column, descending: false });
-    }
+    } else if (plan.dataverseWebApi && !plan.links.length) addTieGroups(specs, groups);
     out.sort((a, b) => {
       for (const spec of specs) {
         const result = compareSortKeys(
@@ -2562,6 +2571,31 @@ function clusteredSumOrAverage(column, values) {
     });
   }
 
+  // Adds the key the cookie resumes a spec after to lastValues; false when the page does not resume by the cookie.
+  function addCursorKey(lastValues, cookie, keyed, spec, index) {
+    const kind = String(spec.definition?.dataverseType ?? '').toLowerCase();
+    // Lookup and choice orders sort by name or label. The Web API's cookie carries that text under the label column, and
+    // resumes after it when the cursor row is gone (live cov5-fetchxml cookie.choice-order-service-cookie.cursor-deleted-page3,
+    // cookie.custom-lookup-order-service-cookie.cursor-deleted-page4); other cookies resume at the page offset.
+    if (LABEL_ORDERS.has(kind) || (plan.dataverseWebApi && fieldKind(spec.definition) === 'boolean')) {
+      const key = plan.dataverseWebApi ? labelCursorKey(cookie, spec) : null;
+      if (key == null || mixesKeyTypes(keyed, index, key)) return false;
+      lastValues.push(key);
+      return true;
+    }
+    const entry = cookie.values.get(spec.attribute);
+    if (entry?.last == null) return false;
+    // An empty last is the null marker (cookieValue(null)) unless the entry says it was an empty text, as the OData skip
+    // token reads it (data.mjs cursorValue):
+    // makeSortKey(null) orders it first ascending, as compareSortKeys orders every null (keysetPage's compare).
+    const key =
+      entry.empty || (plan.dataverseWebApi && entry.blank)
+        ? makeSortKey('', { definition: spec.definition })
+        : cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
+    if (mixesKeyTypes(keyed, index, key)) return false;
+    lastValues.push(key);
+    return true;
+  }
   function seekIndex(cookie, keyed) {
     const specs = keyed[0].specs;
     const pkEntry = cookie.values.get(pk);
@@ -2575,29 +2609,7 @@ function clusteredSumOrAverage(column, values) {
     if (plan.distinct && related.length === 1 && matchesCookieOrder(related[0], cookie))
       return keyed.indexOf(related[0]) + 1;
     const lastValues = [];
-    for (const [index, spec] of specs.entries()) {
-      const kind = String(spec.definition?.dataverseType ?? '').toLowerCase();
-      // Lookup and choice orders sort by name or label. The Web API's cookie carries that text under the label column, and
-      // resumes after it when the cursor row is gone (live cov5-fetchxml cookie.choice-order-service-cookie.cursor-deleted-page3,
-      // cookie.custom-lookup-order-service-cookie.cursor-deleted-page4); other cookies resume at the page offset.
-      if (LABEL_ORDERS.has(kind) || (plan.dataverseWebApi && fieldKind(spec.definition) === 'boolean')) {
-        const key = plan.dataverseWebApi ? labelCursorKey(cookie, spec) : null;
-        if (key == null || mixesKeyTypes(keyed, index, key)) return null;
-        lastValues.push(key);
-        continue;
-      }
-      const entry = cookie.values.get(spec.attribute);
-      if (entry?.last == null) return null;
-      // An empty last is the null marker (cookieValue(null)) unless the entry says it was an empty text, as the OData skip
-      // token reads it (data.mjs cursorValue):
-      // makeSortKey(null) orders it first ascending, as compareSortKeys orders every null (keysetPage's compare).
-      const key =
-        entry.empty || (plan.dataverseWebApi && entry.blank)
-          ? makeSortKey('', { definition: spec.definition })
-          : cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
-      if (mixesKeyTypes(keyed, index, key)) return null;
-      lastValues.push(key);
-    }
+    for (const [index, spec] of specs.entries()) if (!addCursorKey(lastValues, cookie, keyed, spec, index)) return null;
     const next = keyed.findIndex((item) => compareCookiePosition(item, specs, lastValues, lastPk) > 0);
     return next === -1 ? keyed.length : next;
   }
