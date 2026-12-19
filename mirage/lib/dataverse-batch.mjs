@@ -50,11 +50,18 @@ export function refusedBatchType(contentType) {
   return boundary ? null : REFUSED_TYPE.boundary;
 }
 
-function boundaryOf(contentType) {
+function boundaryOf(contentType, refuse = () => invalid('Batch boundary is missing or invalid.')) {
   const match = /^multipart\/mixed\s*;\s*boundary=(?:"([^"]+)"|([^;\s"]+))/i.exec(contentType ?? '');
-  if (!match) throw invalid('Batch boundary is missing or invalid.');
+  if (!match) throw refuse();
   return match[1] ?? match[2];
 }
+
+// A change set whose media type names no boundary (live cov5-cross cross.batch-changeset-without-boundary).
+const changesetWithoutBoundary = () =>
+  invalid(
+    "The content type 'multipart/mixed' specifies a batch payload; however, the payload either does not include a batch boundary or includes more than one boundary. In OData, batch payload content types must specify exactly one batch boundary in the 'boundary' parameter of the content type.",
+    URL_CODE,
+  );
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 // A line that reads as the delimiter of another multipart body (RFC 2046 bchars, optional close). Its text is never executed.
@@ -152,7 +159,9 @@ function httpRequest(text) {
   const body = filePayload(method, url, headers)
     ? Buffer.from(rest, 'latin1')
     : utf8(withoutForeignParts(rest)) || undefined;
-  return { method, url, headers, body };
+  // A part with no headers answers its error as streaming JSON (live cov5-cross
+  // cross.batch-total-over-1000-within-part-limits.control: a header-less DELETE's 404).
+  return { method, url, headers, body, ...(Object.keys(headers).length === 0 ? { bare: true } : {}) };
 }
 
 function duplicateId(id) {
@@ -180,7 +189,7 @@ function parseSection(section, ids) {
   const type = mime.headers['content-type'] ?? '';
   if (/^multipart\/mixed/i.test(type)) {
     if (ids) throw invalid('Nested change sets in a batch payload are not supported.', URL_CODE);
-    const boundary = boundaryOf(type);
+    const boundary = boundaryOf(type, changesetWithoutBoundary);
     const members = new Set();
     return {
       kind: 'changeset',
@@ -222,6 +231,10 @@ function jsonItem(item) {
     ['url', 'URL'],
   ])
     if (item[property] == null) throw unreadableJson(`Request property [${name}] is required but is missing.`);
+  // A number is read as text and refused (live cov5-cross cross.json-batch-method-not-text and -url-not-text).
+  for (const value of [item.method, item.url])
+    if (typeof value === 'number')
+      throw unreadableJson(`Cannot read the value '${value}' as a quoted JSON string value.`);
   if (typeof item.method !== 'string' || typeof item.url !== 'string') throw invalid(JSON_BATCH);
   const headers = {};
   for (const [name, value] of Object.entries(item.headers ?? {})) headers[name.toLowerCase()] = String(value);
@@ -332,7 +345,12 @@ export function parseBatch(contentType, rawBody) {
         `The current change set contains too many operations. A maximum number of '${MAX_REQUESTS}' operations are allowed in a change set.`,
       );
     const count = parsed.parts.reduce((n, part) => n + (part.kind === 'changeset' ? part.requests.length : 1), 0);
-    if (count > MAX_REQUESTS) throw invalid(`The batch contains more than ${MAX_REQUESTS} requests.`);
+    // Operations of every change set count against the batch limit (live cov5-cross
+    // cross.batch-total-over-1000-within-part-limits: a change set of 1,000 and one read).
+    if (count > MAX_REQUESTS)
+      throw unreadableJson(
+        `The current batch message contains too many parts. Only batch messages with a maximum number of '${MAX_REQUESTS}' query operations, including changeset operations, are allowed.`,
+      );
     return parsed;
   };
   if (/^application\/json/i.test(contentType ?? ''))
@@ -520,7 +538,7 @@ const partOf = (boundary, mime, content) => {
 // hint, expires, Allow, Public, the transport headers and CORS. REQ_ID is not here: the dispatch supplies it on entity-engine errors only.
 const PART_ENVELOPE =
   /^(x-ms-|expires$|allow$|public$|strict-transport-security$|access-control-|connection$|keep-alive$|set-cookie$)/i;
-// A JSON batch item with no headers defaults to streaming. Multipart items default to minimal JSON.
+// A JSON batch item with no headers, and a multipart one's error, default to streaming; other items to minimal JSON.
 const PART_JSON_TYPE = 'application/json; odata.metadata=minimal';
 
 // The upload handshake has no body. Only its transfer headers survive inside the MIME part.
@@ -538,8 +556,9 @@ function copyPartHeaders(response, set) {
       /^(?:x-ms-(?:file-size|file-name|chunk-size)|access-control-expose-headers)$/i.test(name);
     if (PART_ENVELOPE.test(name) && !fileHeader) continue;
     if (response.status >= 400 && /^cache-control$/i.test(name)) continue;
-    // Inside a MIME body the exposed names are a list without blanks.
-    set(name, /^access-control-expose-headers$/i.test(name) ? String(value).replace(/,\s+/g, ',') : value);
+    // Inside a MIME body the exposed names are a list without blanks; a file name given as its bytes is text again.
+    if (/^access-control-expose-headers$/i.test(name)) set(name, String(value).replace(/,\s+/g, ','));
+    else set(name, /^x-ms-file-name$/i.test(name) ? utf8(String(value)) : value);
   }
 }
 
@@ -599,23 +618,28 @@ function partHeaders(response, streaming, content) {
   return headers;
 }
 
-// A collection names the applied preferences last, as a plain comma list.
+// A collection names the applied preferences last, as a plain comma list. So does a read that names only its annotations
+// (live cov5-cross cross.batch-part-accept-metadata-and-maxversion); return=representation comes first (live earlier
+// batch1797348023206.033).
 const COLLECTION_HEADERS = [...BODY_HEADERS.filter((name) => name !== 'Preference-Applied'), 'Preference-Applied'];
 const isCollection = (response) => response.collection === true;
-function headerOrder(response) {
+const appliedLast = (headers) => /^(?!.*\breturn=)/.test(headers.get('preference-applied')?.[1] ?? 'return=');
+function headerOrder(response, headers) {
   if (response.chunkedUpload) return UPLOAD_HEADERS;
   if (isCollection(response)) return COLLECTION_HEADERS;
-  return response.status === 204 ? WRITE_HEADERS : BODY_HEADERS;
+  if (response.status === 204) return WRITE_HEADERS;
+  return appliedLast(headers) ? COLLECTION_HEADERS : BODY_HEADERS;
 }
 
-function httpBlock(response, streaming = false) {
+function httpBlock(response, request = {}) {
+  const streaming = request.streaming === true || (request.bare === true && response.status >= 400);
   const body = response.body ?? '';
   const content = Buffer.isBuffer(body) || typeof body === 'string' ? body : stringifyExactJson(body);
   const headers = partHeaders(response, streaming, content);
   const applied = isCollection(response) && headers.get('preference-applied');
   if (applied) applied[1] = applied[1].replaceAll(', ', ',');
   const lines = [`HTTP/1.1 ${response.status} ${reasonPhrase(response.status)}`];
-  for (const name of headerOrder(response)) {
+  for (const name of headerOrder(response, headers)) {
     const key = name.toLowerCase();
     if (headers.has(key)) {
       lines.push(`${name}: ${headers.get(key)[1]}`);
@@ -629,7 +653,7 @@ function httpBlock(response, streaming = false) {
 function changesetPart(boundary, responses) {
   const inner = `changesetresponse_${randomUUID()}`;
   const parts = responses.map(({ request, response }) =>
-    partOf(inner, mimeLines(request.contentId), httpBlock(response, request.streaming)),
+    partOf(inner, mimeLines(request.contentId), httpBlock(response, request)),
   );
   return partOf(boundary, [`Content-Type: multipart/mixed; boundary=${inner}`], joinParts(...parts, `--${inner}--`));
 }
@@ -693,7 +717,7 @@ async function runBatch(parsed, context, continueOnError) {
     if (part.kind === 'request') {
       const response = await execute(part, context, new Map());
       // Native echoes Content-ID only inside a changeset: a top-level part answers without one.
-      const block = partOf(boundary, mimeLines(), httpBlock(response, part.streaming));
+      const block = partOf(boundary, mimeLines(), httpBlock(response, part));
       blocks.push(block);
       if (response.status >= 400 && !continueOnError)
         return failed(result(boundary, response.status, blocks), response);

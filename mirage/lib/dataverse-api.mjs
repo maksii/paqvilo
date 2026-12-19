@@ -3016,13 +3016,11 @@ async function answerBatch(d, c, common) {
       else if (Array.isArray(result.headers?.REQ_ID)) result.headers.REQ_ID = c.requestId;
     }
     const collection = Array.isArray(result.body?.value);
-    result = dataverse401Response(
-      dataverseJsonResponse(
-        encodeDataverseText(parseDataverseRoute(new URL(part.url).pathname), result),
-        part.headers?.accept,
-        d.typeLayout,
-      ),
-      part.headers,
+    // A part that accepts OData 4.01 is still answered in 4.0 (live cov5-cross cross.batch-part-accept-metadata-and-maxversion).
+    result = dataverseJsonResponse(
+      encodeDataverseText(parseDataverseRoute(new URL(part.url).pathname), result),
+      part.headers?.accept,
+      d.typeLayout,
     );
     const body = result.body ?? undefined;
     // The part's error for its span (D-R3-8), read before the body becomes text; the part writer ignores the member.
@@ -3062,8 +3060,16 @@ async function answerBatch(d, c, common) {
   );
   // A failed batch names its failing part's error on the listener root (D-R3-4).
   if (root && result.status >= 400) recordHttpError(root, result.status, result.failure ?? {});
-  const applied = preferenceApplied(common.prefer);
-  return applied ? { ...result, headers: { ...result.headers, 'Preference-Applied': applied } } : result;
+  // The batch answer names only the annotations it applied (live cov5-cross
+  // cross.batch-part-accept-metadata-and-maxversion.top-level); return=representation and continue-on-error are not named
+  // (live cov-writes writes.batch-outer-prefer-representation, cov2-writes writes.json-batch-continue-on-error).
+  const applied = preferenceApplied({ annotations: common.prefer.annotations });
+  // A batch that accepts OData 4.01 states it, while its parts stay 4.0 (live cov5-cross ...maxversion.top-level).
+  const version = String(c.req.headers['odata-maxversion'] ?? '').trim() === '4.01' ? { 'OData-Version': '4.01' } : {};
+  return {
+    ...result,
+    headers: { ...result.headers, ...(applied ? { 'Preference-Applied': applied } : {}), ...version },
+  };
 }
 
 async function route(d, c) {

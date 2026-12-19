@@ -713,9 +713,12 @@ test('a part carries its own headers: no service envelope, and no REQ_ID or nosn
     /ETag: W\/"7"\r\nCache-Control: no-cache\r\nPragma: no-cache\r\nX-Content-Type-Options: nosniff\r\nContent-Type: application\/json; odata\.metadata=minimal\r\nOData-Version: 4\.0\r\n/,
   );
   assert.match(res.body, /Content-Type: application\/json; odata\.metadata=minimal\r\n/);
-  assert.equal(res.body.includes('odata.streaming'), false);
-  // The route failure carries no REQ_ID and no nosniff (native batch.continue-on-error).
   const routePart = res.body.slice(res.body.indexOf('HTTP/1.1 404'));
+  assert.equal(res.body.slice(0, res.body.indexOf('HTTP/1.1 404')).includes('odata.streaming'), false);
+  // The route failure of a part without headers answers streaming JSON (live cov5-cross
+  // cross.batch-total-over-1000-within-part-limits.control).
+  assert.match(routePart, /Content-Type: application\/json; odata\.metadata=minimal; odata\.streaming=true\r\n/);
+  // The route failure carries no REQ_ID and no nosniff (native batch.continue-on-error).
   assert.equal(routePart.includes('REQ_ID'), false);
   assert.doesNotMatch(routePart, /x-content-type-options/i);
   assert.equal(routePart.includes('Cache-Control'), false);
