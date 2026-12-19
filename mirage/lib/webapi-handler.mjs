@@ -2219,7 +2219,8 @@ function manyToManyChain(store, rule) {
 // A single-row read, update or delete the caller's grants cover through an observed unlinked Parent-scope permission
 // (permissions.mjs unlinkedParentReplay) fails: 500 9004010A without innererror (dec17-portal
 // r2-item-parent-ab-1797642739716 norel.a and norel.b: keyed reads of a child and of a parentless row and the lookup bind
-// PATCH). A delete was not recorded; it fails as the recorded single-row operations do rather than reading as Global.
+// PATCH; r9-spare-norel-ab-1797675539190 norel.a and norel.b unlinked-parent-delete-and-create: the delete of a bound child
+// and of a parentless row answered the same 500).
 function assertUnlinkedParentGrant(t, mapping, operation) {
   if (t.deps.identity?.admin) return;
   if (!t.store.rules(mapping.logicalName, operation, t.deps.identity).some((rule) => rule.observedUnlinkedParent))
