@@ -807,7 +807,13 @@ test('a created user-owned table has the platform many-to-one relationships, and
     ],
   );
   const unit = list.json.value.find((r) => r.SchemaName === 'business_unit_new_bin');
-  const cascade = await send('GET', `${table}/ManyToOneRelationships(${unit.MetadataId})?$select=CascadeConfiguration`);
+  // A keyed many-to-one member is never found; RelationshipDefinitions names it by id (live cov11b-operations
+  // 1797708784469 r11-key-name-case-and-foreign-key-names.probe-owner.ManyToOneRelationships.id 404, .definitions.id 200).
+  const cascade = await send(
+    'GET',
+    `RelationshipDefinitions(${unit.MetadataId})/Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata?$select=CascadeConfiguration`,
+  );
+
   assert.deepEqual(
     [cascade.json.CascadeConfiguration.Delete, cascade.json.CascadeConfiguration.Assign],
     ['Restrict', 'NoCascade'],
