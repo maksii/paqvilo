@@ -8,7 +8,7 @@ import { fiscalPeriodName } from './fiscal-calendar.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { standardFields } from './dataverse-standard.mjs';
+import { standardFields, standardTableDef } from './dataverse-standard.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -21,6 +21,19 @@ import {
   scalar,
   linkedColumnName,
 } from './dataverse-values.mjs';
+
+// A row carries an ETag when its table has a row version: a standard table whose pinned definition lists no versionnumber
+// column answers none (live cov6-operations 1797653526063 r6-key-index-job-read.failed and .active, asyncoperation; every
+// recorded plugintracelog read; workflow and account, which list it, carry one).
+const versioned = new Map();
+function rowVersioned(mapping) {
+  const logical = mapping?.logicalName;
+  if (!versioned.has(logical)) {
+    const definition = standardTableDef(logical);
+    versioned.set(logical, !definition?.attributes || Object.hasOwn(definition.attributes, 'versionnumber'));
+  }
+  return versioned.get(logical);
+}
 
 export const FORMATTED = '@OData.Community.Display.V1.FormattedValue';
 const ATTRIBUTE_NAME = '@OData.Community.Display.V1.AttributeName';
@@ -335,7 +348,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (projected == null) return projected;
     const stored = storedRow(mapping, projected[mapping.idColumn]);
     const out = {};
-    if (etag && stored) out['@odata.etag'] = store.etag(stored);
+    if (etag && stored && rowVersioned(mapping)) out['@odata.etag'] = store.etag(stored);
     if (formatting.primaryKeyFirst && !isPrivate(mapping.idColumn) && own(projected, mapping.idColumn))
       formatEntityProperty(out, mapping.idColumn, projected[mapping.idColumn], mapping, stored, new Map());
     // Only navigation properties named in $expand are expanded entities; a
@@ -366,7 +379,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   function formatFetchRow(row, info, { authoredPortalFetchXml = false } = {}) {
     const rootMapping = mappingFor(info.root);
     const out = {};
-    if (!info.aggregate && row[info.idColumn] != null) {
+    if (!info.aggregate && row[info.idColumn] != null && rowVersioned(rootMapping)) {
       const stored = storedRow(rootMapping, row[info.idColumn]);
       if (stored) out['@odata.etag'] = store.etag(stored);
     }

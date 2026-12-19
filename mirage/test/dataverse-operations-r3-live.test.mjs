@@ -815,3 +815,23 @@ test('a created user-owned table has the platform many-to-one relationships, and
     404,
   );
 });
+
+// @test-kind observation: live cov6-operations 1797653526063 r6-key-index-job-read.failed and .active: an asyncoperation row, whose standard definition has no versionnumber, carries no ETag; a row of a versioned table does
+test('a row of a table without a row version carries no ETag', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  created(await send('POST', `${table}/Attributes`, column('String', 'new_code', { MaxLength: 50 })));
+  created(
+    await send('POST', `${table}/Keys`, {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityKeyMetadata',
+      SchemaName: 'new_codekey',
+      DisplayName: label('Code'),
+      KeyAttributes: ['new_code'],
+    }),
+  );
+  const [key] = (await send('GET', `${table}/Keys?$select=AsyncJob`)).json.value;
+  const job = await settledJob(send, key.AsyncJob);
+  assert.equal(Object.hasOwn(job, '@odata.etag'), false);
+  const item = await send('GET', 'x_items(20000000-0000-4000-8000-0000000000f1)?$select=x_name');
+  assert.match(item.json['@odata.etag'], /^W\/"\d+"$/);
+});
