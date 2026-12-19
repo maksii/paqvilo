@@ -835,3 +835,137 @@ test('a row of a table without a row version carries no ETag', async (t) => {
   const item = await send('GET', 'x_items(20000000-0000-4000-8000-0000000000f1)?$select=x_name');
   assert.match(item.json['@odata.etag'], /^W\/"\d+"$/);
 });
+
+const setOf = async (send, table) => (await send('GET', `${table}?$select=EntitySetName,LogicalCollectionName`)).json;
+
+// @test-kind observation: live cov7-operations 1797658618437 r7-table-entity-set-name (.a.*, .upper, .empty, .invalid): a create keeps the EntitySetName it names, lower-cased, while the logical collection name stays the plural that then routes nowhere; an empty name keeps the plural, other characters than letters, digits and underscores are refused
+test('a table created with an EntitySetName is addressed by that name only', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send, 'new_Bin', 'Bin', { EntitySetName: 'new_Crates' });
+  const names = await setOf(send, table);
+  assert.deepEqual([names.EntitySetName, names.LogicalCollectionName], ['new_crates', 'new_bins']);
+  const row = await send(
+    'POST',
+    'new_crates?$select=new_name',
+    { new_name: 'a1' },
+    { Prefer: 'return=representation' },
+  );
+  assert.equal(row.status, 201, row.text);
+  assert.equal((await send('GET', `new_crates(${row.json.new_binid})?$select=new_name`)).json.new_name, 'a1');
+  const plural = await send('GET', 'new_bins?$select=new_name');
+  assert.equal(plural.status, 404, plural.text);
+  assert.equal(plural.json.error.message, "Resource not found for the segment 'new_bins'.");
+  const empty = await definedTable(send, 'new_Box', 'Box', { EntitySetName: '' });
+  const defaulted = await setOf(send, empty);
+  assert.equal(defaulted.EntitySetName, defaulted.LogicalCollectionName);
+  const invalid = await send('POST', 'EntityDefinitions', {
+    '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+    SchemaName: 'new_Tray',
+    DisplayName: label('Tray'),
+    DisplayCollectionName: label('Trays'),
+    OwnershipType: 'UserOwned',
+    HasNotes: false,
+    HasActivities: false,
+    IsActivity: false,
+    EntitySetName: 'new_tray-s!',
+    Attributes: [column('String', 'new_name', { MaxLength: 50, FormatName: { Value: 'Text' }, IsPrimaryName: true })],
+  });
+  assert.equal(invalid.status, 400, invalid.text);
+  assert.equal(invalid.json.error.code, '0x80044371');
+  assert.ok(
+    invalid.json.error.message.endsWith(
+      'Data[0] = "new_tray-s!"\r\nData[1] = "entitysetname"\r\nData[2] = "Entity"\r\nData[3] = "new_tray"\r\nData[4] = "Identifier new_tray-s! for type Entity can only consist of alpha-numeric and underscore characters."',
+    ),
+    invalid.text,
+  );
+  assert.equal((await send('GET', "EntityDefinitions(LogicalName='new_tray')?$select=LogicalName")).status, 404);
+});
+
+// @test-kind observation: live cov7-operations 1797658618437 r7-table-entity-set-name.put (.read, .new, .old, .row.new): a PUT with another EntitySetName renames the set; the old name no longer addresses the table
+test('a PUT renames the entity set of a created table', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send, 'new_Bin', 'Bin', { EntitySetName: 'new_crates' });
+  const row = await send('POST', 'new_crates', { new_name: 'a1' }, { Prefer: 'return=representation' });
+  const { MetadataId } = (await send('GET', `${table}?$select=MetadataId`)).json;
+  const put = await send(
+    'PUT',
+    table,
+    {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+      MetadataId,
+      SchemaName: 'new_Bin',
+      DisplayName: label('Bin'),
+      DisplayCollectionName: label('Bins'),
+      OwnershipType: 'UserOwned',
+      HasNotes: false,
+      HasActivities: false,
+      IsActivity: false,
+      EntitySetName: 'new_chests',
+    },
+    { 'MSCRM.MergeLabels': 'true' },
+  );
+  assert.equal(put.status, 204, put.text);
+  assert.equal((await setOf(send, table)).EntitySetName, 'new_chests');
+  assert.equal((await send('GET', `new_chests(${row.json.new_binid})?$select=new_name`)).json.new_name, 'a1');
+  assert.equal((await send('GET', 'new_crates?$select=new_name')).status, 404);
+});
+
+// @test-kind observation: live cov7-operations 1797658618437 r7-table-entity-set-name.b and .reuse.* (cov2-operations-defs 1797636574826 def-create-table-existing-name.entity-set agrees): a create may reuse another table's set name, and then the set name addresses the newer table for reads by id, lists, change tracking, creates and deletes, while the older table keeps the name in its definition
+test('a set name two created tables share addresses the newer one', async (t) => {
+  const { send } = await start(t);
+  const older = await definedTable(send, 'new_Bin', 'Bin');
+  const kept = await send('POST', 'new_bins', { new_name: 'c1' }, { Prefer: 'return=representation' });
+  const newer = await definedTable(send, 'new_Box', 'Box', { EntitySetName: 'new_bins' });
+  assert.equal((await setOf(send, newer)).EntitySetName, 'new_bins');
+  assert.equal((await setOf(send, older)).EntitySetName, 'new_bins');
+  const byId = await send('GET', `new_bins(${kept.json.new_binid})?$select=new_name`);
+  assert.equal(byId.status, 404, byId.text);
+  assert.equal(byId.json.error.message, `Entity 'new_box' With Id = ${kept.json.new_binid} Does Not Exist`);
+  assert.deepEqual((await send('GET', 'new_bins?$select=new_name')).json.value, []);
+  const tracked = await send('GET', 'new_bins?$select=new_name', undefined, { Prefer: 'odata.track-changes' });
+  assert.equal(tracked.json.error.message, "Entity new_box isn't enabled for change tracking.");
+  created(await send('POST', 'new_bins', { new_name: 'x1' }));
+  const list = (await send('GET', 'new_bins?$select=new_name')).json.value;
+  assert.deepEqual(
+    list.map((r) => [r.new_name, Object.hasOwn(r, 'new_boxid')]),
+    [['x1', true]],
+  );
+  assert.equal((await send('DELETE', `new_bins(${kept.json.new_binid})`)).status, 404);
+  assert.equal((await send('GET', 'new_boxes?$select=new_name')).status, 404);
+});
+
+// @test-kind observation: live cov2-operations-defs 1797636574826 temp-custom-api-bound-function and .missing-row: a function bound to a table whose set name a newer table took is refused for the newer table's type
+test('a function bound to the older table of a shared set name is refused for the newer table', async (t) => {
+  const { send } = await start(t, customApiState());
+  await definedTable(send, 'new_Box', 'Box', { EntitySetName: 'x_items' });
+  const call = await send('GET', 'x_items(20000000-0000-4000-8000-0000000000f1)/Microsoft.Dynamics.CRM.x_RowFn()');
+  refusal(
+    call,
+    400,
+    '0x80040800',
+    "The 'x_RowFn' method does not support entities of type 'new_box'. MessageProcessorCache returned MessageProcessor.Empty. ",
+  );
+});
+
+// @test-kind observation: live cov2-operations-defs 1797636574826 def-create-table-existing-name: a create repeating a table's schema name is refused by the entity service's uniqueness check
+test('a create repeating the schema name of a table is refused as not unique', async (t) => {
+  const { send } = await start(t);
+  await definedTable(send);
+  const again = await send('POST', 'EntityDefinitions', {
+    '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+    SchemaName: 'new_Bin',
+    DisplayName: label('Bin'),
+    DisplayCollectionName: label('Bins'),
+    OwnershipType: 'UserOwned',
+    HasNotes: false,
+    HasActivities: false,
+    IsActivity: false,
+    Attributes: [column('String', 'new_name', { MaxLength: 50, FormatName: { Value: 'Text' }, IsPrimaryName: true })],
+  });
+  refusal(
+    again,
+    400,
+    '0x80044363',
+    'Failed to create entity with logical name new_bin and object type code -1. Exception: Microsoft.Crm.CrmException: The schema name new_bin for type Entity is not unique. An new_bin with same name already exists.',
+  );
+});

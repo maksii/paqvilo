@@ -16,6 +16,22 @@ import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 
 export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
 
+/**
+ * The logical name of the table an entity set name routes to. Tables may share a set name (the metadata Web API accepts a
+ * create that reuses one); the table registered last takes it, for every kind of request (live cov7-operations
+ * 1797658618437 r7-table-entity-set-name.reuse.*: read by id, list, change tracking, create and delete all address the newer
+ * table). undefined when no mapping has it.
+ */
+export function entitySetOwner(mappings, set) {
+  return Object.keys(mappings ?? {}).findLast((name) => mappings[name]?.entitySet === set);
+}
+
+/** The mapping of the table an entity set name routes to (entitySetOwner), or undefined. */
+export function entitySetMapping(mappings, set) {
+  const owner = entitySetOwner(mappings, set);
+  return owner === undefined ? undefined : mappings[owner];
+}
+
 const GUID_BODY = String.raw`[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}`;
 export const GUID_PATTERN = new RegExp(`^${GUID_BODY}$`, 'i');
 const DECORATED_GUID = new RegExp(String.raw`^\s*(?:\{(${GUID_BODY})\}|\((${GUID_BODY})\)|(${GUID_BODY}))\s*$`, 'i');

@@ -47,7 +47,7 @@ import {
   webApiFetchPolicy,
   webApiPolicy,
 } from './webapi-policy.mjs';
-import { fieldKind, GUID_PATTERN, own } from './dataverse-values.mjs';
+import { entitySetOwner, fieldKind, GUID_PATTERN, own } from './dataverse-values.mjs';
 import { contentDisposition, fileNameHeader, siteHeaders } from './response-headers.mjs';
 import { ATTACHMENT_COLUMNS } from './dataverse-files.mjs';
 import {
@@ -1553,8 +1553,8 @@ function resolveSet(store, set, pcfLogicalName) {
   if (pcfLogicalName !== undefined) return resolveLogicalSegment(store, set, pcfLogicalName);
   // The entity set name wins over a table whose logical name happens to equal it (a
   // table named x_products doesn't shadow the x_products set of x_product).
-  const owner = Object.entries(store.state?.mappings ?? {}).find(([, value]) => value?.entitySet === set);
-  if (owner) return store.resolveMapping(owner[0]);
+  const owner = entitySetOwner(store.state?.mappings, set);
+  if (owner) return store.resolveMapping(owner);
   let mapping = null;
   try {
     mapping = store.resolveMapping(set);

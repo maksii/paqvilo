@@ -213,7 +213,7 @@ test('a relationship cannot be created below a table', async () => {
   });
 });
 
-test('create table rejects a missing prefix, a quote in the name, a taken entity set and a non-string primary name', async () => {
+test('create table rejects a missing prefix, a quote in the name and a non-string primary name', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   // The entity service wraps the name check (live cov4-operations 1797644103755 r4-table-create-refusals).
@@ -223,9 +223,6 @@ test('create table rejects a missing prefix, a quote in the name, a taken entity
   await assert.rejects(send(api, 'POST', ENTITIES, { body: tableBody({ SchemaName: "new_bank'account" }) }), {
     details: { innerCode: '0x80044371' },
   });
-  store.state.mappings.other = { logicalName: 'other', entitySet: 'new_bankaccounts', idColumn: 'otherid', fields: {} };
-  await assert.rejects(createBankAccount(api), { details: { innerCode: '0x8006089B' } });
-  delete store.state.mappings.other;
   await assert.rejects(
     send(api, 'POST', ENTITIES, {
       body: tableBody({ Attributes: [column('Memo', 'new_Notes', { IsPrimaryName: true })] }),
@@ -233,6 +230,16 @@ test('create table rejects a missing prefix, a quote in the name, a taken entity
     { status: 400 },
   );
   assert.equal(store.state.mappings.new_bankaccount, undefined);
+});
+
+// @test-kind observation: live cov7-operations 1797658618437 r7-table-entity-set-name.b and .reuse answer 204 to a create whose set name another table has, and the name then addresses the new table
+test('create table takes an entity set name another table has', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  store.state.mappings.other = { logicalName: 'other', entitySet: 'new_bankaccounts', idColumn: 'otherid', fields: {} };
+  await createBankAccount(api);
+  assert.equal(store.state.mappings.new_bankaccount.entitySet, 'new_bankaccounts');
+  assert.equal(store.resolveMapping('new_bankaccounts').logicalName, 'new_bankaccount');
 });
 
 test('columns: each supported type lands in fields with the canonical choice shape; duplicates and lookups are refused', async () => {

@@ -139,8 +139,6 @@ export const attributeExists = (name, table) =>
     'InvalidRequest',
     '0x80047013',
   );
-const entitySetExists = (set) =>
-  fail(`An entity with the specified entity set name ${set} already exists.`, 400, 'InvalidRequest', '0x8006089B');
 
 const requireText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw fail(`${name} is required.`);
@@ -567,12 +565,33 @@ function validateChangeTracking(body) {
 // trace that follows is not reproduced).
 function tableSchemaNameError(schemaName) {
   const logical = schemaName.toLowerCase();
+  return tablePropertyError(logical, 'name', logical, schemaNameError(schemaName, 'Entity').message);
+}
+
+function tablePropertyError(logical, property, value, reason) {
   return fail(
-    `Failed to create entity with logical name ${logical} and object type code -1. Exception: Microsoft.Crm.CrmException: Validation of value '{0}' of property '{1}' of {'2'} component with name '{3}' failed with exception {4}.\r\nData[0] = "${logical}"\r\nData[1] = "name"\r\nData[2] = "Entity"\r\nData[3] = "${logical}"\r\nData[4] = "${schemaNameError(schemaName, 'Entity').message}"`,
+    `Failed to create entity with logical name ${logical} and object type code -1. Exception: Microsoft.Crm.CrmException: Validation of value '{0}' of property '{1}' of {'2'} component with name '{3}' failed with exception {4}.\r\nData[0] = "${value}"\r\nData[1] = "${property}"\r\nData[2] = "Entity"\r\nData[3] = "${logical}"\r\nData[4] = "${reason}"`,
     400,
     'InvalidRequest',
     '0x80044371',
   );
+}
+
+// The EntitySetName a table definition names, or undefined when it names none (absent or empty: live cov7-operations
+// 1797658618437 r7-table-entity-set-name.empty keeps the default plural). The service lower-cases it (.upper) and refuses
+// any character but letters, digits and underscores (.invalid, 0x80044371 on property entitysetname). Whether it checks the
+// publisher prefix is not recorded.
+function entitySetNameOf(body, logical) {
+  const value = body.EntitySetName;
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string' || !/^\w+$/.test(value))
+    throw tablePropertyError(
+      logical,
+      'entitysetname',
+      value,
+      `Identifier ${value} for type Entity can only consist of alpha-numeric and underscore characters.`,
+    );
+  return value.toLowerCase();
 }
 
 export function createTable(c, body) {
@@ -591,13 +610,25 @@ export function createTable(c, body) {
   const tableType = tableTypeOf(body.TableType);
   if (tableType === 'Elastic') assertElasticTable(body);
   const { mappings } = api.store.state;
-  if (Object.hasOwn(mappings, logical)) throw fail(`An entity named ${logical} already exists.`);
-  const entitySet = pluralizeEntitySetName(logical);
-  if (Object.values(mappings).some((m) => m.entitySet === entitySet)) throw entitySetExists(entitySet);
+  // The entity service's uniqueness check (live cov2-operations-defs 1797636574826 def-create-table-existing-name; the stack
+  // trace that follows is not reproduced).
+  if (Object.hasOwn(mappings, logical))
+    throw fail(
+      `Failed to create entity with logical name ${logical} and object type code -1. Exception: Microsoft.Crm.CrmException: The schema name ${logical} for type Entity is not unique. An ${logical} with same name already exists.`,
+      400,
+      'InvalidRequest',
+      '0x80044363',
+    );
+  // A set name another table has is accepted: the new table takes it (live cov7-operations 1797658618437
+  // r7-table-entity-set-name.b and .reuse answer 204; dataverse-values.mjs entitySetOwner). The logical collection name
+  // stays the default plural, which no longer routes (.a.read, .a.default.list 404).
+  const logicalCollectionName = pluralizeEntitySetName(logical);
+  const entitySet = entitySetNameOf(body, logical) ?? logicalCollectionName;
 
   const mapping = {
     logicalName: logical,
     entitySet,
+    logicalCollectionName,
     idColumn: `${logical}id`,
     nameColumn: null,
     ownership: body.OwnershipType,
@@ -645,6 +676,10 @@ export function updateTable(c, key, body) {
     if (body[name] !== undefined) labels[name] = mergeLabels(labels[name], labelMap(body[name]), merge);
   }
   validateChangeTracking(body);
+  // A PUT may rename the set (live cov7-operations 1797658618437 r7-table-entity-set-name.put: the new name addresses the
+  // table's rows, the old one no longer does).
+  const entitySet = entitySetNameOf(body, logical);
+  if (entitySet) mapping.entitySet = entitySet;
   const flags = Object.fromEntries(
     ['IsActivity', 'HasActivities', 'HasNotes', 'ChangeTrackingEnabled']
       .filter((f) => typeof body[f] === 'boolean')

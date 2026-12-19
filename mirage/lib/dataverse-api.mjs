@@ -10,6 +10,7 @@ import {
 } from './plugin-platform-messages.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
 import { parseEntityReference } from './data.mjs';
+import { entitySetMapping } from './dataverse-values.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
 import { assertQueryNames } from './dataverse-query-names.mjs';
 import { assertBesideStoredQuery, assertMetadataOptions } from './dataverse-route-options.mjs';
@@ -2349,7 +2350,7 @@ function castRoute(d, route, method) {
       innerCode: '0x80040216',
     });
   const mappings = d.store.state.mappings ?? {};
-  const own = Object.values(mappings).find((mapping) => mapping?.entitySet === route.set);
+  const own = entitySetMapping(mappings, route.set);
   if (!own || !Object.hasOwn(mappings, route.name) || mappings[route.name].entitySet == null) return route;
   if (route.name === own.logicalName) {
     const { name: _name, params: _params, ...rest } = route;
@@ -2615,7 +2616,7 @@ function assertPlatformCall(d, route, common) {
   if (!unbound) binding = route.key == null ? 'collection' : 'entity';
   let entity;
   if (!unbound) {
-    const mapping = Object.values(d.store.state.mappings ?? {}).find((item) => item?.entitySet === route.set);
+    const mapping = entitySetMapping(d.store.state.mappings, route.set);
     if (!mapping) return;
     entity = mapping.logicalName;
   }
@@ -2647,16 +2648,37 @@ function assertPlatformCall(d, route, common) {
 // exist (live open27 bound, rowBound, userBound).
 function boundNameUnknown(d, route, method) {
   if (method !== 'GET' || (route.kind !== 'boundFunction' && route.kind !== 'boundAction')) return false;
-  const mapping = Object.values(d.store.state.mappings ?? {}).find((item) => item?.entitySet === route.set);
+  const mapping = entitySetMapping(d.store.state.mappings, route.set);
   if (!mapping) return false;
   const binding = route.key == null ? 'collection' : 'entity';
-  const entity = mapping.logicalName;
-  const known = ['function', 'action'].some(
-    (kind) =>
-      platformSignature({ name: route.name, kind, binding, entity }) ||
-      d.operations.find({ name: route.name, kind, binding, entity }),
-  );
+  const known = boundOperationKnown(d, route.name, binding, mapping.logicalName);
+  if (!known && binding === 'entity') assertSharedSetBinding(d, route, mapping.logicalName);
   return !known && !(binding === 'collection' && BULK_ACTIONS.includes(route.name));
+}
+
+const boundOperationKnown = (d, name, binding, entity) =>
+  ['function', 'action'].some(
+    (kind) => platformSignature({ name, kind, binding, entity }) || d.operations.find({ name, kind, binding, entity }),
+  );
+
+// A set name two tables share routes to the newer one (dataverse-values.mjs entitySetOwner), while an operation bound to the
+// older one still names a valid segment: the message is refused for the newer table's type (live cov2-operations-defs
+// 1797636574826 temp-custom-api-bound-function and .missing-row, 400 0x80040800 naming the table created later).
+function assertSharedSetBinding(d, route, entity) {
+  const mappings = d.store.state.mappings ?? {};
+  const shadowed = Object.values(mappings).some(
+    (other) =>
+      other?.entitySet === route.set &&
+      other.logicalName !== entity &&
+      boundOperationKnown(d, route.name, 'entity', other.logicalName),
+  );
+  if (shadowed)
+    throw new DataError(
+      `The '${route.name}' method does not support entities of type '${entity}'. MessageProcessorCache returned MessageProcessor.Empty. `,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80040800' },
+    );
 }
 // An action takes its parameters in its body: a read that names one with parameters has a key no action takes (live open30
 // call.001).
@@ -2729,9 +2751,7 @@ export async function operationCall(d, route, common) {
   // A bound operation written without the Microsoft.Dynamics.CRM. prefix parses as a property of the entity row.
   if ((route.kind === 'property' || route.kind === 'member') && ops.has(route.segment)) {
     // A read of an action's name finds no resource either (live cov2-operations bound-custom-action-unqualified-get).
-    const entity = Object.values(d.store.state.mappings ?? {}).find(
-      (item) => item?.entitySet === route.set,
-    )?.logicalName;
+    const entity = entitySetMapping(d.store.state.mappings, route.set)?.logicalName;
     const readsFunction = ops.find({ name: route.segment, kind: 'function', binding: 'entity', entity });
     if (common.method === 'POST' || !readsFunction)
       return envelope(404, '0x80060888', `Resource not found for the segment '${route.segment}'`, common.requestId);

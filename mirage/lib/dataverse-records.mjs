@@ -122,6 +122,7 @@ import {
   MANAGED_MEMBERS,
   MANAGED_TYPE,
   isManagedProperty,
+  entitySetOwner,
 } from './dataverse-values.mjs';
 import { assertUploadOptions, fileColumnKind, imageParts, isFileCompanion, sameImage } from './dataverse-files.mjs';
 import { checkWriteHeaders } from './dataverse-write-headers.mjs';
@@ -2136,7 +2137,7 @@ export function createRecordHandlers({
 
   // Entity set names are case-sensitive; logical names do not route (Dataverse 404 0x8006088a).
   function mappingForSet(set, missing = unknownSet) {
-    const owner = Object.keys(store.state.mappings).find((name) => store.state.mappings[name]?.entitySet === set);
+    const owner = entitySetOwner(store.state.mappings, set);
     if (owner) return store.resolveMapping(owner);
     const virtual = store.virtualTable(set)?.mapping;
     if (virtual?.entitySet === set) return virtual;

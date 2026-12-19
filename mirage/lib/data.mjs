@@ -4267,8 +4267,9 @@ export class DataStore {
     let logical = entity;
     let m = own(this.state.mappings, entity) ? this.state.mappings[entity] : undefined;
     if (!m) {
-      // The scan reads every mapping; only the one it finds is handed out (state-tracking.mjs).
-      const name = untrackedEntries(this.state.mappings).find(([, value]) => value.entitySet === entity)?.[0];
+      // The scan reads every mapping; only the one it finds is handed out (state-tracking.mjs). Of tables sharing a set name
+      // the last registered takes it (dataverse-values.mjs entitySetOwner).
+      const name = untrackedEntries(this.state.mappings).findLast(([, value]) => value.entitySet === entity)?.[0];
       if (name) {
         logical = name;
         m = this.state.mappings[name];
