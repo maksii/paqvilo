@@ -997,8 +997,14 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       policyFor(other, owner).assertFetch(column);
     }
   };
+  // observed.webApiFetchAllAttributes: refused. <all-attributes/> reads the table as All Columns, which a column list does
+  // not enable (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 fetchxml-all-attributes: 403
+  // 90040101 "Attribute All Columns in table pqpcf_item is not enabled for Web Api."); by default the answer is projected.
+  const allAttributesRefused = store.observed?.webApiFetchAllAttributes === 'refused';
   function walkEntityChildren(node, policy) {
     for (const child of node.children) {
+      if (child.name === 'all-attributes' && allAttributesRefused && policy.fields && !policy.fields.includes('*'))
+        allColumnsDenied(policy.mapping);
       if (child.name === 'attribute') {
         if (!(ignoredNames && policy.virtualName?.(child.attrs.name))) policy.assertFetch(child.attrs.name);
         else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);

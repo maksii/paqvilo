@@ -17,7 +17,7 @@ import { DataError } from './data-error.mjs';
 import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
 import { EXPAND_PAGING_MESSAGE, serializeExpand } from './dataverse-expand.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
-import { parseEntityReference, parseKeySegment } from './data.mjs';
+import { parseEntityReference, parseFetchXml, parseKeySegment } from './data.mjs';
 import {
   parseXmlDocument,
   planFetch,
@@ -2395,9 +2395,32 @@ function fetchContext(t, mapping, info, { empty = false } = {}) {
   return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}(${[...parts, ...lookups].join(',')})`;
 }
 
+// The portal reads the fetch element's paging itself before Dataverse: a top that is no whole number up to 5000, or a
+// count page size with $count=true, fails there with 500 9004010A (dec17-portal spare-more2-a-1797640261018 and
+// spare-more2-b-1797640448536 fetchxml-top-malformed top="abc", fetchxml-top-out-of-range top="5001",
+// fetchxml-with-count count="1" with $count=true).
+function assertPortalFetchPaging(xml, counted) {
+  let fetch;
+  try {
+    fetch = parseFetchXml(xml);
+  } catch {
+    return;
+  }
+  const top = fetch.attrs?.top;
+  if (top != null && (!/^\d+$/.test(String(top).trim()) || Number(top) > 5000))
+    throw new DataError(`The fetch top '${top}' is not a page size the portal reads.`, 500, 'WebApiFetchXmlUnreadable');
+  if (counted && fetch.attrs?.count != null)
+    throw new DataError(
+      'A FetchXML count with $count=true is not read by the portal.',
+      500,
+      'WebApiFetchXmlUnreadable',
+    );
+}
+
 async function getFetch(t) {
   const { url, store, deps, mapping } = t;
   const authoredXml = url.searchParams.get('fetchXml');
+  assertPortalFetchPaging(authoredXml, url.searchParams.get('$count') === 'true');
   const xml = deps.identity?.admin ? authoredXml : authorPortalFetch(store, authoredXml);
   const nativePolicy = !deps.identity?.admin && store.observed?.tablePermissionQueryPipeline === 'native-classic';
   // Return 403 90040120 when any table the query reads (root or link-entity) has no read permission for the caller,
