@@ -1,4 +1,4 @@
-// @test-kind observation: Dataverse Web API v9.2 FetchXML paging cookies and query options beside fetchXml, recorded 2026-12-19 (run cov4-fetchxml 1797645171821; step ids beside each test)
+// @test-kind observation: Dataverse Web API v9.2 FetchXML paging cookies and query options beside fetchXml, recorded 2026-12-19 (runs cov4-fetchxml 1797645171821 and cov4b-fetchxml 1797646748005; step ids beside each test)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queryRulesApi, fetchXml } from './support/dataverse-query-rules.mjs';
@@ -125,4 +125,31 @@ test('a money column brings its currency right after it in the context', async (
     answer.json['@odata.context'],
     /#widgets\(name,price,_transactioncurrencyid_value,transactioncurrencyid,widgetid,transactioncurrencyid\(\)\)$/,
   );
+});
+
+// cov4b-fetchxml cookie.null-boundary-scalar.page2-service-row-a, page2-alt-empty-row-a.
+test('a null cookie bound reads as lastnull, and last="" of a number column is a null argument', async (t) => {
+  const { get } = await queryRulesApi(t);
+  const query = (cookie) =>
+    get(
+      rows(
+        '<attribute name="name"/><order attribute="qty"/>',
+        ` count="1" page="2" paging-cookie="${cookie.replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}"`,
+      ),
+      ALL,
+    );
+  const id = '{40000000-0000-4000-8000-000000000003}';
+  const service = await query(
+    `<cookie page="1"><qty lastnull="1" firstnull="1" /><widgetid last="${id}" first="${id}" /></cookie>`,
+  );
+  assert.equal(service.status, 200, service.text);
+  const empty = await query(
+    `<cookie page="1"><qty last="" first="" /><widgetid last="${id}" first="${id}" /></cookie>`,
+  );
+  assert.deepEqual(refusal(empty), [
+    400,
+    '0x80040203',
+    "Condition for attribute 'widget.qty': expected argument(s) of type 'System.Int32' but received 'System.DBNull'.",
+  ]);
+  assert.equal(empty.json.error['@Microsoft.PowerApps.CDS.ErrorDetails.ApiExceptionMessageName'], 'InvalidArgument');
 });

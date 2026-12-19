@@ -18,6 +18,7 @@ import { cookieColumnName, isNativeAggregate, namedTable, parseXmlDocument } fro
 import {
   QUERY_FAULTS,
   assertConditionValue,
+  conditionClrType,
   assertPlatformCondition,
   floatParameterError,
   isNonFiniteDouble,
@@ -314,6 +315,21 @@ function assertPagingCookie(state, fetch, root, logical) {
     );
   if (columns.some((name, index) => name !== orders[index]))
     throw query('Order by columns do not match those in paging cookie.', '0x80041129');
+  assertCookieBounds(state, cookie, logical, key);
+}
+// A bound written last="" (not lastnull="1") of a column the platform converts is a null argument of its condition (live
+// cov4b-fetchxml cookie.null-boundary-scalar.page2-alt-empty-row-a and -row-b).
+function assertCookieBounds(state, cookie, logical, key) {
+  for (const child of cookie.children) {
+    if (child.name === key || child.attrs.lastnull === '1' || child.attrs.last !== '') continue;
+    const type = conditionClrType(state.schema.definition(logical, child.name));
+    if (type)
+      throw query(
+        `Condition for attribute '${logical}.${child.name}': expected argument(s) of type '${type}' but received 'System.DBNull'.`,
+        '0x80040203',
+        { platformName: 'InvalidArgument' },
+      );
+  }
 }
 
 function table(state, name) {

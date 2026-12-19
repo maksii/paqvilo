@@ -158,6 +158,9 @@ const CONVERSIONS = {
   lookup: ['System.Guid', (text) => guidKey(text) != null, GUID_MESSAGE],
 };
 
+/** The .NET type a condition on the column takes, when the platform converts its value; else null. */
+export const conditionClrType = (definition) => CONVERSIONS[fieldKind(definition)]?.[0] ?? null;
+
 /** Refuse a condition value the column's type cannot hold, as the platform converts it. */
 export function assertConditionValue({ value, definition, attribute, table }) {
   const kind = fieldKind(definition),
