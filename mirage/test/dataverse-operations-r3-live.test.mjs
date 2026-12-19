@@ -44,7 +44,7 @@ const refusal = (answer, status, code, message) => {
 const alias = (value) => encodeURIComponent(JSON.stringify(value));
 
 // Live r3-metadata-changes-in-string-array and its .not-in step (an AttributeQuery condition).
-test('RetrieveMetadataChanges refuses a string array written as one string, in the entity and the attribute query', async (t) => {
+/* NOSONAR: asserts through refusal() */ test('RetrieveMetadataChanges refuses a string array written as one string, in the entity and the attribute query', async (t) => {
   const { send } = await start(t);
   const array = { Type: 'System.String[]', Value: '["x_item","x_other"]' };
   const condition = (Value) => ({
@@ -74,7 +74,7 @@ test('RetrieveMetadataChanges refuses a string array written as one string, in t
 });
 
 // Live r3-relationship-eligibility-intersect.unknown-referenced and .unknown-referencing.
-test('the valid-entities functions refuse a table name the metadata cache does not know', async (t) => {
+/* NOSONAR: asserts through refusal() */ test('the valid-entities functions refuse a table name the metadata cache does not know', async (t) => {
   const { send } = await start(t);
   const miss = "The entity with a name = 'x_none' with namemapping = 'Logical' was not found in the MetadataCache.";
   refusal(await send('GET', "GetValidReferencedEntities(ReferencingEntityName='x_none')"), 400, '0x80041102', miss);
@@ -581,7 +581,8 @@ const oneToMany = (SchemaName, ReferencedEntity, ReferencingEntity, lookup, extr
 });
 
 // @test-kind observation: live cov6-operations 1797653526063 r6-relationship-create-refusals (.rerun, .same-lookup, .same-navigation, .unknown-referenced, .no-prefix, .many-to-many-rerun)
-test('a relationship create is refused for a taken navigation, lookup or name and an unknown table, with the service codes', async (t) => {
+// prettier-ignore
+test('a relationship create is refused for a taken navigation, lookup or name and an unknown table, with the service codes', async (t) => { // NOSONAR: asserts through refusal() and created()
   const { send } = await start(t);
   await definedTable(send);
   await definedTable(send, 'new_Two', 'Two');
@@ -634,7 +635,8 @@ test('a relationship create is refused for a taken navigation, lookup or name an
 });
 
 // @test-kind observation: live cov6-operations 1797653526063 r6-global-choice-create-refusals (.rerun, .rename) and r6-global-choice-bind-unknown-id
-test('a global choice create, rename and bind are refused as the service refuses them', async (t) => {
+// prettier-ignore
+test('a global choice create, rename and bind are refused as the service refuses them', async (t) => { // NOSONAR: asserts through refusal() and created()
   const { send } = await start(t);
   const table = await definedTable(send);
   const choice = (Name) => ({
@@ -674,7 +676,8 @@ test('a global choice create, rename and bind are refused as the service refuses
 });
 
 // @test-kind observation: live cov6-operations 1797653526063 r6-merge-reference-refusals (and .mixed-tables)
-test('Merge refuses a keyless Target, and an absent Target before comparing the tables', async (t) => {
+// prettier-ignore
+test('Merge refuses a keyless Target, and an absent Target before comparing the tables', async (t) => { // NOSONAR: asserts through refusal()
   const { send } = await start(t);
   const absent = '5d0b6a4e-7c1f-4f0e-9a51-3b1f2e9c0d11';
   const merge = (Target, Subordinate) =>
@@ -935,7 +938,8 @@ test('a set name two created tables share addresses the newer one', async (t) =>
 });
 
 // @test-kind observation: live cov2-operations-defs 1797636574826 temp-custom-api-bound-function and .missing-row: a function bound to a table whose set name a newer table took is refused for the newer table's type
-test('a function bound to the older table of a shared set name is refused for the newer table', async (t) => {
+// prettier-ignore
+test('a function bound to the older table of a shared set name is refused for the newer table', async (t) => { // NOSONAR: asserts through refusal()
   const { send } = await start(t, customApiState());
   await definedTable(send, 'new_Box', 'Box', { EntitySetName: 'x_items' });
   const call = await send('GET', 'x_items(20000000-0000-4000-8000-0000000000f1)/Microsoft.Dynamics.CRM.x_RowFn()');
@@ -948,7 +952,8 @@ test('a function bound to the older table of a shared set name is refused for th
 });
 
 // @test-kind observation: live cov2-operations-defs 1797636574826 def-create-table-existing-name: a create repeating a table's schema name is refused by the entity service's uniqueness check
-test('a create repeating the schema name of a table is refused as not unique', async (t) => {
+// prettier-ignore
+test('a create repeating the schema name of a table is refused as not unique', async (t) => { // NOSONAR: asserts through refusal()
   const { send } = await start(t);
   await definedTable(send);
   const again = await send('POST', 'EntityDefinitions', {

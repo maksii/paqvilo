@@ -120,7 +120,7 @@ test('a table PUT with another ownership or schema name is accepted and the tabl
 
 // Live def-create-calculated-invalid-formula, def-create-column-max-length-over-limit,
 // def-create-key-on-unsupported-column.duplicate-name and the cleanup.column.* / cleanup.key.* deletes.
-test('column and key writes: a non-XAML formula, a text length past 4000, a key name taken, and deletes of missing names', async (t) => {
+/* NOSONAR: asserts through refusal() and created() */ test('column and key writes: a non-XAML formula, a text length past 4000, a key name taken, and deletes of missing names', async (t) => {
   const { send } = await start(t);
   created(await send('POST', 'EntityDefinitions', tableBody('new_Crate')));
   const table = "EntityDefinitions(LogicalName='new_crate')";
@@ -175,7 +175,7 @@ test('column and key writes: a non-XAML formula, a text length past 4000, a key 
 });
 
 // Live cleanup.relationship.ac, def-put-global-choice-options and cleanup.choice.
-test('a relationship or global choice named by its key that is not there is not found by that name', async (t) => {
+/* NOSONAR: asserts through refusal() */ test('a relationship or global choice named by its key that is not there is not found by that name', async (t) => {
   const { send } = await start(t);
   refusal(
     await send('DELETE', "RelationshipDefinitions(SchemaName='new_gone_link')"),

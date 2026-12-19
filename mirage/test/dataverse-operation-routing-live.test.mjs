@@ -263,7 +263,7 @@ test('an enumeration parameter refuses a number and a member its type lacks', as
 
 // Live retrieve-audit-details-own-row (an unparsed key), local-time-unknown-zone, calculate-rollup-non-rollup-column,
 // initialize-from-unmapped-target.
-test('message refusals: an unparsed bound key, an unknown zone, a column that is no rollup and a pair without a map', async (t) => {
+/* NOSONAR: asserts through refusal() */ test('message refusals: an unparsed bound key, an unknown zone, a column that is no rollup and a pair without a map', async (t) => {
   const { send } = await start(t);
   refusal(
     await send('GET', 'audits(missing)/Microsoft.Dynamics.CRM.RetrieveAuditDetails()'),
@@ -431,7 +431,7 @@ test('metadata reads: In over names, label and lambda conditions, unknown and ba
 });
 
 // Live retrieve-loc-labels-success, retrieve-loc-labels-unsupported-attribute.
-test('RetrieveLocLabels writes the label members and refuses a column without translations', async (t) => {
+/* NOSONAR: asserts through refusal() */ test('RetrieveLocLabels writes the label members and refuses a column without translations', async (t) => {
   const { send } = await start(t);
   const moniker = alias({ '@odata.id': `x_items(${ITEM})` });
   refusal(
@@ -510,7 +510,7 @@ test('RetrieveMetadataChanges writes complete relationships, attribute types and
 
 // Live cov2-operations custom-function-int-literal-for-string, custom-function-boolean-literal-for-string,
 // custom-function-int32-overflow, custom-function-decimal-for-int, custom-action-get-with-parameters.
-test('a custom function literal of another type and an action read with parameters are refused by the URI parser', async (t) => {
+/* NOSONAR: asserts through refusal() */ test('a custom function literal of another type and an action read with parameters are refused by the URI parser', async (t) => {
   const { send } = await start(t);
   const converts = (source, target) => `Expression of type '${source}' cannot be converted to type '${target}'.`;
   refusal(await send('GET', 'x_Fn(Text=1,Count=1)'), 400, '0x80060888', converts('Edm.Int32', 'Edm.String'));
@@ -526,7 +526,7 @@ test('a custom function literal of another type and an action read with paramete
 });
 
 // Live cov2-operations metadata-changes-untyped-value, metadata-changes-unknown-operator, metadata-changes-query-not-object.
-test('RetrieveMetadataChanges refuses an untyped condition value, an unknown operator and a Query that is no object', async (t) => {
+/* NOSONAR: asserts through refusal() */ test('RetrieveMetadataChanges refuses an untyped condition value, an unknown operator and a Query that is no object', async (t) => {
   const { send } = await start(t);
   const changes = (query) => send('GET', `RetrieveMetadataChanges(Query=@q)?@q=${encodeURIComponent(query)}`);
   const condition = (ConditionOperator, Value) =>
