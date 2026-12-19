@@ -342,6 +342,8 @@ test('uninstalling Solution field security profile and role layers restores the 
 // the table, its columns (the primary name column and its system columns included) and its global choice report IsManaged;
 // the columns and the choice the archive brings carry the solution layer; a column created on top stays unmanaged
 test('every component of an imported managed table reports IsManaged and has its solution layer', async (t) => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const dst = await server(t);
   assert.equal((await importZip(dst, base)).status, 204);
   const table = (await dst.request('GET', "/EntityDefinitions(LogicalName='fx_widget')?$select=IsManaged")).json;
@@ -383,6 +385,7 @@ test('every component of an imported managed table reports IsManaged and has its
   assert.equal(
     (
       await dst.request('PUT', `/EntityDefinitions(LogicalName='fx_widget')/Attributes(${nameId})`, {
+        '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
         MaxLength: 90,
       })
     ).status,

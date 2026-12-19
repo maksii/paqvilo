@@ -2082,7 +2082,14 @@ export function createMetadataService({
         src,
         name,
         compact
-          ? { ...def, labels: def.labels ?? facts.labels, requiredLevel: def.requiredLevel ?? facts.requiredLevel }
+          ? {
+              ...def,
+              labels: def.labels ?? facts.labels,
+              requiredLevel: def.requiredLevel ?? facts.requiredLevel,
+              // A file or image column keeps its SchemaName as sent (live cov10-operations 1797693612364
+              // r10-column-put-full-retrieved-definition.doc.typed.read: pqwp_doc).
+              schemaName: def.schemaName ?? facts.schemaName,
+            }
           : def,
         { attrType, typeName, type, id },
       );

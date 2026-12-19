@@ -424,6 +424,8 @@ test('a label sent without any language keeps the label there is, with or withou
 });
 
 test('column PUT changes the writable properties and refuses a property the column type does not have', async () => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
@@ -437,18 +439,37 @@ test('column PUT changes the writable properties and refuses a property the colu
   const countPath = `${entityPath('new_bankaccount')}/Attributes(${service.metadataId('attribute', 'new_bankaccount', 'new_count')})`;
   const notesPath = `${entityPath('new_bankaccount')}/Attributes(${service.metadataId('attribute', 'new_bankaccount', 'new_notes')})`;
   assert.equal(
-    (await send(api, 'PUT', countPath, { body: { MaxValue: 500, RequiredLevel: { Value: 'ApplicationRequired' } } }))
-      .status,
+    (
+      await send(api, 'PUT', countPath, {
+        body: {
+          '@odata.type': 'Microsoft.Dynamics.CRM.IntegerAttributeMetadata',
+          MaxValue: 500,
+          RequiredLevel: { Value: 'ApplicationRequired' },
+        },
+      })
+    ).status,
     204,
   );
   const count = store.state.mappings.new_bankaccount.fields.new_count.columnMetadata;
   assert.equal(count.maxValue, 500);
   assert.equal(count.minValue, 0, 'an omitted property keeps its value');
   assert.equal(count.requiredLevel, 'applicationrequired');
-  await send(api, 'PUT', notesPath, { body: { MaxLength: 2000 } });
+  await send(api, 'PUT', notesPath, {
+    body: { '@odata.type': 'Microsoft.Dynamics.CRM.MemoAttributeMetadata', MaxLength: 2000 },
+  });
   assert.equal(store.state.mappings.new_bankaccount.fields.new_notes.columnMetadata.maxLength, 2000);
-  await assert.rejects(send(api, 'PUT', countPath, { body: { MaxLength: 10 } }), { status: 400 });
-  await assert.rejects(send(api, 'PUT', notesPath, { body: { MinValue: 1 } }), { status: 400 });
+  await assert.rejects(
+    send(api, 'PUT', countPath, {
+      body: { '@odata.type': 'Microsoft.Dynamics.CRM.IntegerAttributeMetadata', MaxLength: 10 },
+    }),
+    { status: 400 },
+  );
+  await assert.rejects(
+    send(api, 'PUT', notesPath, {
+      body: { '@odata.type': 'Microsoft.Dynamics.CRM.MemoAttributeMetadata', MinValue: 1 },
+    }),
+    { status: 400 },
+  );
 });
 
 test('delete column and table remove the definition and its data', async () => {
@@ -469,6 +490,8 @@ test('delete column and table remove the definition and its data', async () => {
 
 // @test-kind compatibility: Microsoft Learn StringAttributeMetadata MaxSupportedLength is 4000; MemoAttributeMetadata allows 1048576
 test('column MaxLength is a whole number from 1 to the type maximum (text 4000, memo 1048576) when given', async () => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
@@ -492,8 +515,18 @@ test('column MaxLength is a whole number from 1 to the type maximum (text 4000, 
     204,
   );
   const codePath = `${attributes}(${readService(store).metadataId('attribute', 'new_bankaccount', 'new_code')})`;
-  await assert.rejects(send(api, 'PUT', codePath, { body: { MaxLength: 0 } }), { status: 400, message: /new_code/ });
-  await assert.rejects(send(api, 'PUT', codePath, { body: { MaxLength: 'abc' } }), { status: 400 });
+  await assert.rejects(
+    send(api, 'PUT', codePath, {
+      body: { '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata', MaxLength: 0 },
+    }),
+    { status: 400, message: /new_code/ },
+  );
+  await assert.rejects(
+    send(api, 'PUT', codePath, {
+      body: { '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata', MaxLength: 'abc' },
+    }),
+    { status: 400 },
+  );
   assert.equal(store.state.mappings.new_bankaccount.fields.new_code.columnMetadata.maxLength, 4000);
 });
 
@@ -659,6 +692,8 @@ test('seeded security tables: no table-level writes or keys, but a custom column
 });
 
 test('a custom column on a Solution table: written and read through the records API, kept across a Solution refresh, deletable; Solution columns refused', async () => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const store = await fixtureStore();
   const api = fakeApi(store);
   const solutionFields = structuredClone(store.state.mappings.widget.fields);
@@ -720,7 +755,12 @@ test('a custom column on a Solution table: written and read through the records 
 
   // Solution columns (no origin pair, and the bare seeded name) are refused for update and delete.
   await assert.rejects(send(api, 'DELETE', widgetAttribute('code')), { status: 400 });
-  await assert.rejects(send(api, 'PUT', widgetAttribute('code'), { body: { MaxLength: 10 } }), { status: 400 });
+  await assert.rejects(
+    send(api, 'PUT', widgetAttribute('code'), {
+      body: { '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata', MaxLength: 10 },
+    }),
+    { status: 400 },
+  );
   await assert.rejects(send(api, 'DELETE', widgetAttribute('name')), { status: 400 });
   assert.ok(
     store.state.mappings.widget.fields.code && store.state.mappings.widget.fields.name,
@@ -728,7 +768,14 @@ test('a custom column on a Solution table: written and read through the records 
   );
 
   // The custom column itself is changeable and deletable; a delete is not resurrected by a later reapply.
-  assert.equal((await send(api, 'PUT', widgetAttribute('new_code'), { body: { MaxLength: 80 } })).status, 204);
+  assert.equal(
+    (
+      await send(api, 'PUT', widgetAttribute('new_code'), {
+        body: { '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata', MaxLength: 80 },
+      })
+    ).status,
+    204,
+  );
   assert.equal(store.state.mappings.widget.fields.new_code.columnMetadata.maxLength, 80);
   assert.equal((await send(api, 'DELETE', widgetAttribute('new_code'))).status, 204);
   reapplyCustomColumns(store);
@@ -736,6 +783,8 @@ test('a custom column on a Solution table: written and read through the records 
 });
 
 test('metadata log: entity and attribute writes append add, change and delete entries in order; a refused write logs nothing', async () => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const store = await fixtureStore();
   const api = fakeApi(store);
   const log = () =>
@@ -776,7 +825,9 @@ test('metadata log: entity and attribute writes append add, change and delete en
     name: 'new_notes',
   });
   const notesId = readService(store).metadataId('attribute', 'new_bankaccount', 'new_notes');
-  await send(api, 'PUT', `${attributes}(${notesId})`, { body: { MaxLength: 900 } });
+  await send(api, 'PUT', `${attributes}(${notesId})`, {
+    body: { '@odata.type': 'Microsoft.Dynamics.CRM.MemoAttributeMetadata', MaxLength: 900 },
+  });
   assert.deepEqual(log().at(-1), {
     seq: seqBefore + 3,
     op: 'change',
@@ -999,6 +1050,8 @@ test('ChangeTrackingEnabled: off when omitted, set on create and update, reporte
 
 // @test-kind contract: Paqvilo column and key writes accept the LogicalName='x' key form the reads accept, and IsSecured is stored
 test("column PUT and DELETE and key DELETE accept LogicalName='x'; a column POST honours IsSecured", async () => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
@@ -1013,7 +1066,14 @@ test("column PUT and DELETE and key DELETE accept LogicalName='x'; a column POST
     message: /IsSecured/,
   });
   const byName = `${path}/Attributes(LogicalName='new_notes')`;
-  assert.equal((await send(api, 'PUT', byName, { body: { MaxLength: 2000, IsSecured: true } })).status, 204);
+  assert.equal(
+    (
+      await send(api, 'PUT', byName, {
+        body: { '@odata.type': 'Microsoft.Dynamics.CRM.MemoAttributeMetadata', MaxLength: 2000, IsSecured: true },
+      })
+    ).status,
+    204,
+  );
   assert.equal(store.state.mappings.new_bankaccount.fields.new_notes.columnMetadata.maxLength, 2000);
   assert.equal(store.state.mappings.new_bankaccount.fields.new_notes.columnMetadata.isSecured, true);
   await send(api, 'POST', `${path}/Keys`, { body: { SchemaName: 'new_code_key', KeyAttributes: ['new_code'] } });
@@ -1027,6 +1087,8 @@ test("column PUT and DELETE and key DELETE accept LogicalName='x'; a column POST
 
 // @test-kind contract: an image column keeps the CanStoreFullImage it was created or updated with (Learn: ImageAttributeMetadata)
 test('an image column honours CanStoreFullImage on create and update, in metadata and on the column the file seam reads', async () => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
@@ -1043,7 +1105,9 @@ test('an image column honours CanStoreFullImage on create and update, in metadat
   assert.equal(image('new_badge').CanStoreFullImage, false);
   assert.equal(fields().new_badge.canStoreFullImage, false);
   const photoId = readService(store).metadataId('attribute', 'new_bankaccount', 'new_photo');
-  await send(api, 'PUT', `${attributes}(${photoId})`, { body: { CanStoreFullImage: false } });
+  await send(api, 'PUT', `${attributes}(${photoId})`, {
+    body: { '@odata.type': 'Microsoft.Dynamics.CRM.ImageAttributeMetadata', CanStoreFullImage: false },
+  });
   assert.equal(image('new_photo').CanStoreFullImage, false);
   assert.equal(fields().new_photo.canStoreFullImage, false);
   await assert.rejects(

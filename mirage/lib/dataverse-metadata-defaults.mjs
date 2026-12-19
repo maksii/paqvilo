@@ -454,6 +454,11 @@ const SYSTEM = [
   ],
 ];
 const SYSTEM_BY_NAME = new Map(SYSTEM.map((row) => [row[0], row]));
+/** The highest column number of a custom table's system columns: 'user' (or UserOwned) or organization ownership. */
+export const lastSystemColumnNumber = (ownership) => {
+  const user = ownership === USER || ownership === 'UserOwned';
+  return Math.max(...SYSTEM.map((row) => (user ? row[3] : row[4]) ?? 0));
+};
 
 const fill = (text, table) =>
   text == null ? null : text.replaceAll('{schema}', table.schemaName).replaceAll('{label}', table.label ?? '');

@@ -295,12 +295,15 @@ function booleanAttributeMetadata(metadata, facts, formula, custom, lcid, system
   );
 }
 
+// A DefaultFormValue a PUT set reads back as stored, its null as -1 (dataverse-metadata-tables.mjs updateColumnFacts).
 function picklistAttributeMetadata(metadata, facts, formula, custom, lcid, system) {
   const value = Number(facts.appDefaultValue);
+  const exported = Number.isInteger(value) && value !== -1 && facts.appDefaultValue !== undefined ? value : null;
   return Object.assign(metadata, formula, {
     ParentPicklistLogicalName: null,
     ChildPicklistLogicalNames: null,
-    DefaultFormValue: Number.isInteger(value) && value !== -1 && facts.appDefaultValue !== undefined ? value : null,
+    DefaultFormValue: facts.defaultFormValue ?? exported,
+
     OptionSet: facts.optionSet
       ? optionSetMetadata(facts.optionSet, 'picklist', custom || facts.customTable, lcid, system)
       : null,

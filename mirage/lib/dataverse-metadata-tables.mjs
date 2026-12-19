@@ -34,6 +34,7 @@ import { mergedGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertRollupDefinition } from './dataverse-rollup.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
+import { lastSystemColumnNumber } from './dataverse-metadata-defaults.mjs';
 import { alternateKeyOf, alternateKeyValues, alternateKeyKinds } from './alternate-key-values.mjs';
 import {
   assertElasticColumn,
@@ -68,6 +69,23 @@ const typeProperties = (name) =>
     ).matchAll(/<(?:Navigation)?Property Name="(\w+)"/g),
   ].map((match) => match[1]);
 const BASE_COLUMN_PROPERTIES = new Set([...typeProperties('AttributeMetadata'), ...typeProperties('MetadataBase')]);
+// The properties a typed column body may name: its type's own and those of every base type (null for a type the CSDL lacks).
+const typedProperties = new Map();
+function propertiesOfType(name) {
+  if (!typedProperties.has(name)) {
+    const names = [];
+    for (let type = name; type;) {
+      const block = new RegExp(String.raw`<EntityType Name="${type}"(?: BaseType="mscrm\.(\w+)")?`).exec(
+        METADATA_ENTITY_TYPE_CSDL,
+      );
+      if (!block) break;
+      names.push(...typeProperties(type));
+      type = block[1];
+    }
+    typedProperties.set(name, names.length ? new Set(names) : null);
+  }
+  return typedProperties.get(name);
+}
 const MAX_KEYS = 10;
 const MAX_KEY_COLUMNS = 16;
 const MAX_KEY_BYTES = 1700; // the index size limit the service names (live cov4-operations r4-key-size-and-unknown-column)
@@ -282,6 +300,11 @@ function applyCreatedDefaults(facts, attr, table) {
   // A created column is valid for Advanced Find unless the definition says otherwise (live cov8-operations 1797663719365
   // r8-column-put-managed-flags-and-default.create.read).
   facts.isValidForAdvancedFind ??= true;
+  // A created column is audited, and a text column's DatabaseLength is twice its MaxLength (live cov10-operations
+  // 1797693612364 r10-column-put-full-retrieved-definition.*.typed.read: IsAuditEnabled true on every type, pqwp_text 200).
+  facts.isAuditEnabled ??= true;
+  if (facts.type === 'nvarchar' && Number.isInteger(facts.maxLength)) facts.databaseLength ??= 2 * facts.maxLength;
+
   if (facts.type === 'money' && Number.isInteger(attr.PrecisionSource)) facts.precisionSource = attr.PrecisionSource;
   const set = facts.optionSet;
   if (!set || set.isGlobal) return;
@@ -431,13 +454,14 @@ export function reapplyCustomColumns(store) {
   applyCustomColumns(store.state);
 }
 
-// A body without a type is read as AttributeMetadata: its first property that type lacks is refused (live
-// cov4-operations 1797644103755 r4-lookup-column-through-attributes.no-type).
+// A body without a type is read as AttributeMetadata, a typed one as its type: its first property that type lacks is refused
+// (live cov4-operations 1797644103755 r4-lookup-column-through-attributes.no-type; cov10-operations 1797693612364
+// r10-column-put-full-retrieved-definition.*.echo, a PUT of the read it echoes, and r10-column-put-foreign-type-properties).
 function assertTypedColumnProperties(attr, type) {
-  const foreign = type
-    ? undefined
-    : Object.keys(attr ?? {}).find((name) => !name.includes('@') && !BASE_COLUMN_PROPERTIES.has(name));
-  if (foreign) throw unknownColumnProperty(attr, foreign, 'Microsoft.Dynamics.CRM.AttributeMetadata');
+  const known = type ? propertiesOfType(type) : BASE_COLUMN_PROPERTIES;
+  const foreign = known && Object.keys(attr ?? {}).find((name) => !name.includes('@') && !known.has(name));
+  if (foreign)
+    throw unknownColumnProperty(attr, foreign, type ? undefined : 'Microsoft.Dynamics.CRM.AttributeMetadata');
 }
 // A calculated column whose designer XAML the platform refuses (native, hosted creates 2026-11-26: 400 0x80060424).
 // A definition that is no workflow XAML is refused by the workflow runtime (live cov2-operations-defs
@@ -481,14 +505,20 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
   assertCalculatedFormula(attr, name);
   const field = columnField(api, attr, dataverseType, schemaName, primary);
-  if (!system && !imported) applyCreatedDefaults(field.columnMetadata, attr, table);
+  if (!system && !imported) {
+    applyCreatedDefaults(field.columnMetadata, attr, table);
+    createdMediaColumn(mapping, name, field);
+  }
   if (system)
     field.columnMetadata = { ...field.columnMetadata, isCustomField: false, isManaged: true, isCustomizable: false };
   // A column made again starts from its new definition, not from the options changed on the one before.
   delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
-  if (!system && !imported) syncBooleanDefault(mapping, name, field);
+  if (!system && !imported) {
+    syncBooleanDefault(mapping, name, field);
+    stampCreatedColumn(api, mapping, name, dataverseType);
+  }
   if (field.columnMetadata?.isPrimaryImage === true) claimPrimaryImage(api.store.state, table, mapping, name);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
@@ -721,6 +751,9 @@ export function createTable(c, body) {
       HasNotes: body.HasNotes,
       ChangeTrackingEnabled: body.ChangeTrackingEnabled === true,
       ...optionalTableFlags(body),
+      // Created and modified at the second, version 1.0 (live cov10-operations 1797693612364
+      // r10-column-put-full-retrieved-definition.table.typed.read; neither a column create nor a table PUT moves it).
+      ...createdStamps(api),
       createdByMetadataApi: true,
     },
   };
@@ -827,9 +860,11 @@ function updateColumn(c, key, attributeId, body) {
   const { logical, mapping } = anyTable(c.api, key);
   const name = columnNamed(c.api, logical, mapping, attributeId);
   assertCustomizable(c.api, 'attribute', logical, name, `${logical}.${name}`);
+  assertTypedColumnProperties(body, typeOf(body));
   const field = customColumnOf(c.api, logical, mapping, name);
   const facts = field.columnMetadata;
   // Live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.schema-name.
+
   if (body.SchemaName !== undefined && String(body.SchemaName).toLowerCase() !== name)
     throw fail(
       `AttributeInfo.Name(${body.SchemaName}) != AttributeMetadata.PhysicalName(${facts.schemaName ?? name})`,
@@ -843,6 +878,7 @@ function updateColumn(c, key, attributeId, body) {
   const merge = mergeHeader(c.headers);
   updateColumnFacts(body, name, field, facts, merge);
   mapping.fields[name] = structuredClone(field);
+  touchColumn(c.api, mapping, name);
   syncBooleanDefault(mapping, name, field);
   logMetadataChange(c.api, 'change', 'attribute', logical, name);
   return { status: 204 };
@@ -926,6 +962,70 @@ function updateImagePrimary(api, { logical, mapping, name }, body, field) {
   facts.isPrimaryImage = false;
 }
 
+// A created file or image column: its size is held to the create range, a file column made with 0 KB gets the default
+// 32768, and the table's first image column is its primary image whatever IsPrimaryImage says (live cov10-operations
+// 1797693612364 r10-file-image-column-create-size-range: 32768 and 0 refused for an image, 10485761 and -1 for a file,
+// file.zero.read 32768; r10-column-put-full-retrieved-definition.pic.typed.read: pqwp_pic, created false, is primary).
+const MEDIA_TYPES = new Set(['file', 'image']);
+function createdMediaColumn(mapping, name, field) {
+  const facts = field.columnMetadata;
+  const size = facts.maxSizeInKB;
+  // Their search and requirement settings are locked, a file column's sort setting too (live cov10-operations
+  // 1797693612364 r10-column-put-full-retrieved-definition.doc.typed.read and .pic.typed.read: CanBeChanged false).
+  if (MEDIA_TYPES.has(field.dataverseType))
+    Object.assign(facts, { canModifySearchSettings: false, canModifyRequirementLevelSettings: false });
+  if (field.dataverseType === 'file') {
+    facts.canModifyIsSortableSettings = false;
+    const { min, max, refusal } = COLUMN_SIZE_RANGES.file;
+    if (typeof size === 'number' && (size < min || size > max)) throw refusal();
+    if (size === 0) facts.maxSizeInKB = 32768;
+  }
+  if (field.dataverseType !== 'image') return;
+  const { min, max } = COLUMN_SIZE_RANGES.image;
+  if (typeof size === 'number' && (size < min || size > max))
+    throw fail(
+      `MaxValue(MaxSizeInKB) for image attribute ${name} must be between ${min} and ${max}. input value: ${size}`,
+      400,
+      'InvalidArgument',
+      '0x80040216',
+    );
+  const others = Object.entries(mapping.fields ?? {}).filter(
+    ([other, def]) => other !== name && def?.dataverseType === 'image',
+  );
+  const primary =
+    others.some(([, def]) => def.columnMetadata?.isPrimaryImage === true) ||
+    (others.length === 1 && others[0][1].columnMetadata?.isPrimaryImage == null);
+  if (!primary) facts.isPrimaryImage = true;
+}
+
+// What the service stamps on a column it creates (live cov10-operations 1797693612364
+// r10-column-put-full-retrieved-definition.*.typed.read): created and modified at the second, version 1.0, valid for forms
+// and grids, and on a table the Web API created the next column number: a file column takes two (its name column first),
+// an image column five, the column itself the last (35, 36, 37, then 39 and 44 after the primary name's 34).
+const COLUMN_WIDTHS = { file: 2, image: 5 };
+const stampOf = (api) => new Date(api.clock?.() ?? Date.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
+const createdStamps = (api) => {
+  const at = stampOf(api);
+  return { CreatedOn: at, ModifiedOn: at, IntroducedVersion: '1.0' };
+};
+function stampCreatedColumn(api, mapping, name, dataverseType) {
+  const dm = (mapping.dataverseMetadata ??= {});
+
+  const facts = { ...createdStamps(api), IsValidForForm: true, IsValidForGrid: true };
+  if (dm.createdByMetadataApi === true) {
+    facts.ColumnNumber =
+      (dm.lastColumnNumber ?? lastSystemColumnNumber(mapping.ownership)) + (COLUMN_WIDTHS[dataverseType] ?? 1);
+    dm.lastColumnNumber = facts.ColumnNumber;
+  }
+  dm.attributes = { ...dm.attributes, [name]: facts };
+}
+// A PUT the service takes moves the column's ModifiedOn (live cov10-operations 1797693612364
+// r10-column-put-full-retrieved-definition.*.echo.read after the typed PUT).
+function touchColumn(api, mapping, name) {
+  const stamped = mapping.dataverseMetadata?.attributes?.[name];
+  if (stamped?.CreatedOn) stamped.ModifiedOn = stampOf(api);
+}
+
 // A PUT names the column's own type: another one is refused with both (live cov-operations-defs def-put-column-type-change).
 
 function assertSameColumnType(body, name, field) {
@@ -946,6 +1046,10 @@ function updateColumnFacts(body, name, field, facts, merge) {
   updateColumnLimits(body, name, field, facts);
   updateColumnFormat(body, name, field, facts);
   applyManagedColumnFlags(body, facts);
+  // A choice PUT keeps the DefaultFormValue it sends, null as -1 (live cov10-operations 1797693612364
+  // r10-column-put-full-retrieved-definition.choice.echo.read after the typed PUT that echoed null).
+  if (field.dataverseType === 'picklist' && Object.hasOwn(body, 'DefaultFormValue'))
+    facts.defaultFormValue = body.DefaultFormValue ?? -1;
   if (field.dataverseType === 'bit' && typeof body.DefaultValue === 'boolean')
     facts.appDefaultValue = body.DefaultValue ? '1' : '0';
   if (field.dataverseType === 'nvarchar') setAutoNumberFormat(field, facts, body.AutoNumberFormat);

@@ -132,8 +132,12 @@ test('a full image stored while the column kept full images is read after the co
   const table = await definedTable(send, 'new_Pic');
   const image = (CanStoreFullImage) =>
     column('Image', 'new_pic1', { IsPrimaryImage: false, MaxSizeInKB: 10, CanStoreFullImage });
+  // The table's first image column is its primary image (cov10 r10-column-put-full-retrieved-definition.pic.typed.read);
+  // cov9 toggled full images on a column that is not primary (pqwp_img3).
+  ok(await send('POST', `${table}/Attributes`, column('Image', 'new_pic0', { MaxSizeInKB: 10 })));
   ok(await send('POST', `${table}/Attributes`, image(false)));
   ok(await send('PUT', `${table}/Attributes(LogicalName='new_pic1')`, image(true)));
+
   const row = (await send('POST', 'new_pics?$select=new_name', { new_name: 'a' }, { Prefer: 'return=representation' }))
     .json;
   const path = `new_pics(${row.new_picid})/new_pic1`;
