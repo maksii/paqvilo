@@ -4602,6 +4602,11 @@ export function createRecordHandlers({
         )
         .map(({ alias }) => alias),
     );
+    // Each managed property column of the table follows the values of a group or aggregate, without a value (live
+    // cov4-odata-query large.applyGroupbyOverCap, large.applyAggregateCountOverCap).
+    const managed = (propertyOrderOf(c, mapping) ?? []).filter((name) =>
+      isManagedProperty(readDefinition(mapping, name)),
+    );
     const query = nativeApplyQuery(params, projected);
     let rows = store.query(mapping.logicalName, query, c.identity, undefined, secured(c, ids ? { ids } : {})).value;
     const top = params.get('$top');
@@ -4629,6 +4634,7 @@ export function createRecordHandlers({
             ? jsonNumber(item, output.definition)
             : item;
       }
+      for (const name of managed) if (!Object.hasOwn(out, name)) out[name] = null;
       return keepAnnotations(ids ? blankColumns(c, mapping, out) : out, c.include);
     });
     if (lookup)

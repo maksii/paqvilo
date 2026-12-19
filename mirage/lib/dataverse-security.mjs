@@ -2418,8 +2418,20 @@ export function createPrincipals(store, settings = {}) {
       return sameId(caller.systemuserid, user.systemuserid) ? user : { ...user, impersonator: caller };
     },
 
-    /** null when no row filter is needed (Global direct depth or organization-owned table). */
-    readFilter({ user, entity, mapping, schema } = {}) {
+    /**
+     * null when no row filter is needed (Global direct depth or organization-owned table). A privilege Mirage seeds for its own
+     * tables beside the organization's imported list (localonly) is no privilege of the organization: no read lists, counts or
+     * pages by it (live cov4-odata-query large.*: privileges as the organization holds them).
+     */
+    readFilter(options = {}) {
+      const filter = this.tableReadFilter(options);
+      if (!idx().localPrivileges.size || store.resolveMapping(options.entity)?.logicalName !== 'privilege')
+        return filter;
+      return (row) => !row.localonly && (!filter || filter(row));
+    },
+
+    /** The row filter of the caller's read grants on a table; null when none is needed. */
+    tableReadFilter({ user, entity, mapping, schema } = {}) {
       requireSubject(user);
       const { m, grants } = gate(user, entity, 'read', { mapping, schema, filter: true });
       if (FOLLOWS_PARENT.has(m.logicalName)) {

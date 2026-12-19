@@ -192,7 +192,8 @@ function checkOptions(item, mapping, rel, nested, single) {
     if (!single && /^\+?0+$/.test(item.top)) throw invalid(`'${item.top}' is not a valid value for $top query option.`);
     parseDataverseTop(item.top);
   }
-  if (item.levels != null) throw invalid('$levels is not supported inside $expand');
+  // A row read takes $levels on a navigation to its own type and expands one level (live cov4-odata-query
+  // expand.levelsKeyedSameType, .lookupMax).
 }
 
 // Percent-encodes an option value, keeping the characters the documented nextLinks leave literal.
