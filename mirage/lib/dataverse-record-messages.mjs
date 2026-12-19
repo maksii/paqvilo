@@ -356,7 +356,13 @@ async function calculateRollupField(api, ctx) {
     [`${name}_date`]: result.date,
     [`${name}_state`]: result.state,
   });
-  return { status: 200, body: { '@odata.context': contextFor(ctx, `${mapping.entitySet}/$entity`), ...payload } };
+  // The recalculated row is answered as a representation, whatever the request prefers (live cov-writes-defs
+  // writes.rollup-column-write.calculate).
+  return {
+    status: 200,
+    headers: { 'Preference-Applied': preferenceApplied({ ...ctx.prefer, representation: true }) },
+    body: { '@odata.context': contextFor(ctx, `${mapping.entitySet}/$entity`), ...payload },
+  };
 }
 
 // IsValidStateTransition: the new status must exist, carry the proposed state and, when the

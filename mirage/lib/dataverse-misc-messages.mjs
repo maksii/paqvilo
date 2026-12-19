@@ -174,7 +174,7 @@ function typedValue(text, column) {
 }
 
 // An empty value converts to Guid.Empty for a GUID and to a null parameter for another converted type, which the response
-// cannot write (live cov9-fetchxml empty-value-typed-columns.to-query-expression.key, .integer).
+// cannot write: it fails while written (live cov9-fetchxml empty-value-typed-columns.to-query-expression.key, .integer).
 function emptyTypedValue(definition) {
   const kind = fieldKind(definition);
   if (kind === 'guid' || kind === 'lookup') return { Type: 'System.Guid', Value: ZERO_GUID };
@@ -183,7 +183,7 @@ function emptyTypedValue(definition) {
     "An ODataPrimitiveValue was instantiated with a value of type 'System.DBNull'. ODataPrimitiveValue can only wrap values which can be represented as primitive EDM types.",
     400,
     'InvalidRequest',
-    { innerCode: '0x80060888' },
+    { innerCode: '0x80060888', stage: 'writer' },
   );
 }
 

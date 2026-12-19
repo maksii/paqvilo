@@ -38,13 +38,13 @@ const STREAMED_FROM = 1048576;
 const UNNAMED = 'Untitled.txt';
 const UNDECRYPTED_INNER = '0x80040216';
 // A file's $value takes no write: the reader finds no media type for its byte stream (live cov-writes
-// writes.method-patch-file-value and writes.method-delete-file-value), answered as plain JSON with one request id.
+// writes.method-patch-file-value and writes.method-delete-file-value), answered as plain JSON while the answer is written:
+// one request id, no service-protection headers (dataverse-odata.mjs errorStage).
 const valueWriteError = () =>
   new DataError(unmatchedMediaMessage('application/octet-stream'), 400, 'InvalidRequest', {
     innerCode: '0x80060888',
     contentType: 'application/json',
-    nosniff: false,
-    repeatRequestId: false,
+    stage: 'writer',
   });
 const BLOCK_LIMIT = 4194304; // A block of 4 MB is taken, one byte more is not (live cov3-writes writes.blocks-upload-*-4mb).
 const BLOCK_ID_LIMIT = 64;
@@ -69,6 +69,33 @@ const MAGIC = [
 ];
 const EXPOSE = 'x-ms-file-size, x-ms-file-name, mimetype';
 const EXPOSE_RANGE = 'x-ms-file-size, x-ms-file-name, x-ms-chunk-size, mimetype';
+// A full-size image also names its pixel size and colour depth (live cov2-writes-defs writes.tmpimage-full-download and
+// .range, cov9-operations 1797672111399 r9-image-column-put-primary-full-and-size.upload.full).
+const IMAGE_EXPOSE = 'x-ms-image-pixel-height, x-ms-image-pixel-width, x-ms-color-depth-bits';
+const EXPOSE_FULL = `x-ms-file-size, x-ms-file-name, ${IMAGE_EXPOSE}, mimetype`;
+const EXPOSE_FULL_RANGE = `x-ms-file-size, x-ms-file-name, x-ms-chunk-size, ${IMAGE_EXPOSE}, mimetype`;
+const PNG_HEADER_BYTES = 26;
+// Channels per PNG colour type (grey, RGB, palette, grey with alpha, RGBA).
+const PNG_CHANNELS = new Map([
+  [0, 1],
+  [2, 3],
+  [3, 1],
+  [4, 2],
+  [6, 4],
+]);
+// The geometry headers of a PNG from its IHDR chunk: a 1x1 RGBA image is 32 bits deep, an 8x8 RGB one 24 (the recorded
+// uploads above). Another format names none.
+function imageGeometry(bytes) {
+  if (!bytes || bytes.length < PNG_HEADER_BYTES) return {};
+  if (bytes.toString('latin1', 1, 4) !== 'PNG' || bytes.toString('latin1', 12, 16) !== 'IHDR') return {};
+  const channels = PNG_CHANNELS.get(bytes[25]);
+  if (!channels) return {};
+  return {
+    'x-ms-image-pixel-height': String(bytes.readUInt32BE(20)),
+    'x-ms-image-pixel-width': String(bytes.readUInt32BE(16)),
+    'x-ms-color-depth-bits': String(bytes[24] * channels),
+  };
+}
 // A completed range session takes a new upload of the same column from its first chunk, into a file of its own (its id is
 // drawn when that upload sends a chunk).
 // A last chunk commits only a file whose announced total its blocks can hold: fewer blocks than that total takes chunks
@@ -1345,20 +1372,27 @@ export function install(api) {
     // The type of the bytes served: a thumbnail keeps its source format (hosted session F2), so it is the stored type,
     // read from the re-encoded bytes when there are any.
     const servedType = preview ? (sniffImage(preview) ?? entry.mimeType) : entry.mimeType;
+    const fullImage = kind === 'image' && !thumbnail;
+    const geometry =
+      fullImage && size >= PNG_HEADER_BYTES
+        ? imageGeometry(whole ?? (await readStoredBytes(api, entry, { start: 0, end: PNG_HEADER_BYTES - 1 })))
+        : {};
     const base = {
       'x-ms-file-size': String(size),
       'x-ms-file-name': fileColumnNameHeader(entry.name),
       mimetype: servedType,
       'Content-Disposition': fileColumnDisposition('inline', entry.name),
-      'Access-Control-Expose-Headers': EXPOSE,
+      'Access-Control-Expose-Headers': fullImage ? EXPOSE_FULL : EXPOSE,
+      ...geometry,
     };
-    // An image without size=full answers the thumbnail with no file headers at all. A whole file of STREAMED_FROM bytes or more is
-    // sent without its length.
+    // An image without size=full answers the thumbnail with no file headers at all, and with OData-Version; a whole file or
+    // full-size image has none (live cov2-writes-defs writes.tmpimage-full-download). A whole file of STREAMED_FROM bytes or
+    // more is sent without its length.
     if (range === undefined)
       return {
         status: 200,
         ...(kind === 'file' && size >= STREAMED_FROM ? { streamed: true } : {}),
-        headers: { ...(thumbnail ? {} : base), ...(kind === 'file' ? { 'OData-Version': undefined } : {}) },
+        headers: thumbnail ? {} : { ...base, 'OData-Version': undefined },
         body: whole ?? (await readStoredBytes(api, entry)),
         contentType: servedType,
       };
@@ -1388,7 +1422,7 @@ export function install(api) {
       status: 206,
       headers: {
         ...base,
-        'Access-Control-Expose-Headers': EXPOSE_RANGE,
+        'Access-Control-Expose-Headers': fullImage ? EXPOSE_FULL_RANGE : EXPOSE_RANGE,
         'x-ms-chunk-size': String(CHUNK_SIZE),
         'OData-Version': '4.0',
         'Content-Range': `bytes ${start}-${end}/${size}`,

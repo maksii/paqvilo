@@ -86,8 +86,16 @@ function assertTyped(value, store) {
   } catch {
     return;
   }
+  // The service reads the typed object, so its refusal is the service's (live cov-operations operations.ref-type-without-id).
   if (value[mapping.idColumn] == null)
-    throw parserError('EdmEntityObject passed has neither primary or alternate key values set.');
+    throw new DataError(
+      'EdmEntityObject passed has neither primary or alternate key values set.',
+      400,
+      'InvalidRequest',
+      {
+        innerCode: '0x80060888',
+      },
+    );
 }
 
 // A parameter that names a parameter alias: name=@alias.

@@ -339,6 +339,9 @@ export function createRecordHooks() {
 }
 
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
+// The OData reader or writer refuses it: REQ_ID twice, no nosniff (dataverse-odata.mjs errorStage).
+const readerRefusal = (message) =>
+  new DataError(message, 400, 'InvalidRequest', { innerCode: '0x80060888', stage: 'reader' });
 const payloadReaderError = (mapping, detail) =>
   invalid(
     `Error identified in Payload provided by the user for Entity :'${mapping.entitySet}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : ${detail}`,
@@ -5035,9 +5038,8 @@ export function createRecordHandlers({
     // The query runs on the fetch's table; its rows then lack the key of the addressed collection's type.
     // Aggregate rows have no key: the serializer then finds rows of another type (live cov-fetchxml agg.minmax-date-on-link).
     if (root !== logical && native && document.attrs.aggregate === 'true')
-      throw invalid(
+      throw readerRefusal(
         `A resource of type 'Microsoft.Dynamics.CRM.${root}' was found in a resource set that otherwise has entries of type 'Microsoft.Dynamics.CRM.${logical}'. In OData, all entries in a resource set must have a common base type.`,
-        '0x80060888',
       );
     if (root !== logical && native)
       throw invalid(
@@ -6597,13 +6599,13 @@ export function createRecordHandlers({
   // A member of a keyed navigation item: refused as the keyed item is, and nothing below any other segment.
   function getNavigationMember(c) {
     if (readsNatively(c) && readNavigation(c, c.mapping, c.route.segment))
-      throw invalid('Get with NavigationKey is allowed only on Metadata Entities.', '0x80060888');
+      throw readerRefusal('Get with NavigationKey is allowed only on Metadata Entities.');
     throw new DataError(c.route.message, 404, 'UnknownResource', { innerCode: '' });
   }
   // Navigation collections reach the query hook with c.mapping as the parent and the related mapping as its argument.
   async function getNavigation(c, rel) {
     const { mapping, route } = c;
-    if (route.segmentKey) throw invalid('Get with NavigationKey is allowed only on Metadata Entities.', '0x80060888');
+    if (route.segmentKey) throw readerRefusal('Get with NavigationKey is allowed only on Metadata Entities.');
     const key = parentRow(c, mapping, 'read');
     await source(c, store.resolveMapping(rel.entity), { single: false, id: null });
     const { target, rows } = relatedRows(c, mapping, key.row, rel, route.segmentKey);

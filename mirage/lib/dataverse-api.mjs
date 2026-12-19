@@ -907,7 +907,7 @@ function assertTypedConditionValues(query) {
           "A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property 'Value'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.",
           400,
           'InvalidRequest',
-          { innerCode: '0x80060888' },
+          { innerCode: '0x80060888', stage: 'reader' },
         );
       else if (/^System\.String\[\]$/.test(condition?.Value?.Type ?? '') && typeof condition.Value.Value === 'string')
         // A string array is no string (live cov3-operations 1797639396738 r3-metadata-changes-in-string-array).
@@ -932,7 +932,7 @@ function metadataChanges(d, c, route) {
       `Type verification failed. Expected type 'Microsoft.Dynamics.CRM.EntityQueryExpression' but received the value '${queryText(route.params, c.url.searchParams)}'.`,
       400,
       'InvalidRequest',
-      { innerCode: '0x80060888' },
+      { innerCode: '0x80060888', route: true },
     );
   assertTypedConditionValues(params.Query);
   const changes = d.metadata.retrieveMetadataChanges(params.Query ?? null, {
@@ -2012,7 +2012,7 @@ function requestRefusal(c, route) {
   // HEAD finds no unbound function: its answer is the router's missing resource (live cov-operations head-function).
   if (req.method === 'HEAD' && route.kind === 'function') return notFound(c);
   if (!METHODS.has(req.method) || req.method === 'HEAD') {
-    const refused = methodNotAllowed(c);
+    const refused = documentMethodNotAllowed(c, route);
     // On a keyed record Allow lists the record's verbs, POST twice as native does; MERGE, the OData v3 name of PATCH, is
     // answered with PATCH (live cov2-cross method-merge).
     if (route.kind === 'entity')
@@ -2091,10 +2091,10 @@ async function dataApi(d, c, route) {
     // An over-long path segment never reaches the service; other malformed URIs use the JSON envelope.
     if (route.message === PLAIN_INVALID_URL) return invalidUrl();
     const refused = () => envelope(400, '0x80060888', route.message, requestId);
-    // An open key, the key of a metadata item and what follows the managed properties are read by the service itself, for
-    // a caller it knows (live open8 place.invalid, open27 path.011, open43 managed.tail.set.*).
+    // An open key and what follows a metadata set are read by the service itself, for a caller it knows (live open8
+    // place.invalid, open27 path.011, open43 managed.tail.set.*, cov-operations operations.md-relationship-cast-nonexistent).
     return route.unclosed ||
-      /\/(?:(?:EntityDefinitions|RelationshipDefinitions|GlobalOptionSetDefinitions)\(|ManagedPropertyDefinitions[(/])/.test(
+      /\/(?:EntityDefinitions|RelationshipDefinitions|GlobalOptionSetDefinitions|ManagedPropertyDefinitions)[(/]/.test(
         c.url.pathname,
       )
       ? authenticated(d, c, refused)
@@ -2513,6 +2513,7 @@ function booleanHeader(headers, name, parameter) {
     throw new DataError(`${parameter} parameter should be a boolean`, 405, 'MethodNotAllowed', {
       httpStatus: 405,
       innerCode: '0x80060888',
+      route: true,
     });
   return value;
 }
@@ -2584,6 +2585,16 @@ function assertDocumentType(accept, params) {
   );
 }
 
+// The document handlers refuse another verb themselves, with nosniff: the service document always, $metadata for an XML
+// Accept (live cov-odata-query odata-query.method.head.serviceDocument, cov-operations operations.post-service-document and
+// operations.head-metadata-document); without one the route refuses it (odata-query.method.head.metadata).
+function documentMethodNotAllowed(c, route) {
+  const refused = methodNotAllowed(c);
+  const handled = route.kind === 'service' || (route.kind === 'metadata' && /xml/i.test(c.req.headers.accept ?? ''));
+  if (handled) refused.headers['x-content-type-options'] = 'nosniff';
+  return refused;
+}
+
 function dispatchMetadataRoute(d, c, route, { method, origin, url, prefer }) {
   if (route.kind === 'service') {
     // Native omits Expires on the service document and $metadata (see baseHeaders).
@@ -2598,12 +2609,12 @@ function dispatchMetadataRoute(d, c, route, { method, origin, url, prefer }) {
             ? importedServiceDocument(imported, origin, route.version)
             : d.metadata.serviceDocument(origin, route.version),
         }
-      : methodNotAllowed(c);
+      : documentMethodNotAllowed(c, route);
   }
   // A POST is read as a request for the document first: a JSON Accept is refused as for GET (live cov-operations
   // post-metadata-document).
   if (method === 'POST') assertDocumentType(c.req.headers.accept, url.searchParams);
-  if (method !== 'GET') return methodNotAllowed(c);
+  if (method !== 'GET') return documentMethodNotAllowed(c, route);
   assertDocumentType(c.req.headers.accept, url.searchParams);
   const etag = d.metadata.etag();
   if (c.req.headers['if-none-match'] === etag) return metadataNotModified(etag);
@@ -3511,7 +3522,7 @@ export function createDataverseHandler(deps) {
       // What routing refuses itself carries a service request id of its own beside REQ_ID (every such answer recorded, for
       // example live open19 option.054, open27 path.006, q17w-s7 p.options.15), and so does an answer that fails while it
       // is written (live open20 rowexpand.028, open23 expand.036, open29 full.030, open33 select.005).
-      if (error?.details?.routing || error?.details?.unmetered)
+      if (error?.details?.routing || result.unmetered)
         result.headers = { ...result.headers, 'x-ms-service-request-id': randomUUID() };
       log('dataverse request failed', {
         requestId,

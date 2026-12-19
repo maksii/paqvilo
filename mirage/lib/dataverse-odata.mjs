@@ -1220,11 +1220,11 @@ export function dataverseError(
     },
   };
   Object.defineProperty(body.error, KEEP_ORDER, { value: true });
-  // Native sends nosniff on errors from the entity engine, not on payload-reader (0x80048d19) or route-resolution errors.
   const headers = dataverseErrorHeaders(details, { code, status, requestId, message });
   // An answer that fails while it is written has lost its service-protection headers.
-  if (details.unmetered) headers['x-ms-dop-hint'] = undefined;
-  return { status, body, headers, ...(details.unmetered ? { unmetered: true } : {}) };
+  const unmetered = details.unmetered ?? STAGES[errorStage(details, code)].unmetered;
+  if (unmetered) headers['x-ms-dop-hint'] = undefined;
+  return { status, body, headers, ...(unmetered ? { unmetered: true } : {}) };
 }
 
 function unauthorizedDataverseError(details, requestId, origin, tenantId) {
@@ -1279,14 +1279,37 @@ function routedErrorDetails(given, status, message) {
   return given;
 }
 
+// The stage that refuses a request decides the headers of its answer (every error of the 131 recorded dec17 plans: 22,002 of
+// the 22,005 with nosniff repeat REQ_ID, and every error envelope carries the service-protection headers except those that
+// fail while written, live open23 expand.036, open29 full.030, cov-writes writes.method-patch-file-value):
+// - route: the URI, the verb or a request header is refused before the service reads anything: one REQ_ID, no nosniff;
+// - reader: the OData reader refuses the payload or a JSON literal, or the writer the shape of the rows: REQ_ID twice, no
+//   nosniff (0x80048d19 and details.stage 'reader');
+// - writer: the answer fails while it is written: one REQ_ID, no nosniff, no service-protection headers;
+// - engine: the service itself, and every platform code 0x8004xxxx but the reader's 0x80048d19: REQ_ID twice and nosniff.
+// details.nosniff, repeatRequestId and unmetered still override one answer.
+const STAGES = {
+  route: { nosniff: false, repeatRequestId: false, unmetered: false },
+  reader: { nosniff: false, repeatRequestId: true, unmetered: false },
+  writer: { nosniff: false, repeatRequestId: false, unmetered: true },
+  engine: { nosniff: true, repeatRequestId: true, unmetered: false },
+};
+const PLATFORM_CODE = /^0x8004(?!8d19$)[0-9a-f]{4}$/i;
+function errorStage(details, code) {
+  if (STAGES[details.stage]) return details.stage;
+  if (PLATFORM_CODE.test(code ?? '')) return 'engine';
+  if (details.route) return 'route';
+  return code === '0x80048d19' ? 'reader' : 'engine';
+}
+
 function dataverseErrorHeaders(given, { code, status, requestId, message }) {
   const headers = { ...baseHeaders(requestId), 'Content-Type': given.contentType ?? JSON_CONTENT_TYPE };
   // A resource that takes no such method is refused by routing; a segment the service does not know repeats REQ_ID only
   // (live open27 raw, throughLookup, table, rowBound).
   const details = routedErrorDetails(given, status, message);
-  if (details.nosniff ?? (code !== '0x80048d19' && !details.route)) headers['x-content-type-options'] = 'nosniff';
-  // Engine errors and two keyed route failures repeat REQ_ID. Keep route classification for batch and nosniff.
-  if (requestId != null && (details.repeatRequestId ?? !details.route)) headers.REQ_ID = [requestId, requestId];
+  const stage = STAGES[errorStage(details, code)];
+  if (details.nosniff ?? stage.nosniff) headers['x-content-type-options'] = 'nosniff';
+  if (requestId != null && (details.repeatRequestId ?? stage.repeatRequestId)) headers.REQ_ID = [requestId, requestId];
   if (status === 429) headers['Retry-After'] = String(details.retryAfter ?? 300);
   // A keyed 405 names the methods its resource answers; the default Allow list is the collection one.
   if (details.allow) headers.Allow = details.allow;

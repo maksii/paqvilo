@@ -322,13 +322,16 @@ async function getEntity(c, api) {
   for (const source of sourcesOf(api.store)) {
     const result = await callSource(c, api, `/api/data/${c.version}/${source.entitySet}${keyPart}`);
     if (!result?.body) continue;
+    const row = pick(projectRow(result.body, source), select);
+    // A row read by its key names its version in ETag too (live cov9-writes writes.r9-task-create-regarding-contact.pointer).
+    const etag = row['@odata.etag'];
     return {
       status: 200,
-      headers: appliedHeaders(c.prefer),
+      headers: { ...appliedHeaders(c.prefer), ...(etag ? { ETag: etag } : {}) },
       body: {
         // The row's context names its type (live cov-odata-query activity.pointer.missingKey.existing).
         '@odata.context': contextUrl(c.origin, c.version, `${contextSuffix(c, typedSet(source))}/$entity`),
-        ...pick(projectRow(result.body, source), select),
+        ...row,
       },
     };
   }

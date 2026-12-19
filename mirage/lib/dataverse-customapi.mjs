@@ -455,7 +455,10 @@ function assignMissingParameter(typed, parameter, type, row, context, value, abs
   // On a collection the path does not parse (live cov4-operations 1797644103755
   // r4-collection-bound-custom-function.missing-required).
   if (!parameter.isoptional && row.isfunction && row.bindingtype === 2)
-    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', { innerCode: '0x80060888' });
+    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+      innerCode: '0x80060888',
+      route: true,
+    });
   if (!parameter.isoptional && row.isfunction) throw notFound(row.uniquename);
   // An action body names every required parameter: the reader lists all it misses, whatever their types; a null
   // required string is refused as it is read; with no body the message finds the field missing (live cov3-operations-defs
@@ -531,14 +534,15 @@ const LITERAL_TARGETS = {
   'Edm.Int32': new Set(['Edm.Int32']),
 };
 const ENTITY_TYPES = new Set(['Entity', 'EntityReference']);
-// A string where an action body expects an entity is read as an entity URL; one that names no resource fails to parse
-// (live cov2-operations-defs temp-custom-api-wrong-reference-shapes: "Ref":"not-an-object").
+// A string where an action body expects an entity is read as an entity URL; one that names no resource fails to parse,
+// in the service as every such body value does (live cov2-operations-defs temp-custom-api-wrong-reference-shapes:
+// "Ref":"not-an-object", open4 GrantAccess.targetText).
 const unparsedEntityUrl = (value) =>
   new DataError(
     `URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment '${value.split(/[/(?]/)[0]}' provided in the URL.`,
     400,
     'InvalidRequest',
-    { innerCode: '0x80060888', route: true },
+    { innerCode: '0x80060888' },
   );
 // The inline literals of a function call, in the order the URL names them, refused when their type does not convert.
 function assertInlineLiterals(params, paramsText) {
@@ -909,6 +913,7 @@ function resolveApiInvocation(api, name, c, options, handlers, pluginTypes) {
   if (c.method !== (row.isfunction ? 'GET' : 'POST'))
     throw new DataError(`No HTTP resource was found that matches the request URI '${c.url}'.`, 404, 'NotFound', {
       innerCode: '',
+      route: true,
     });
   if (row.executeprivilegename && !api.principals.privileges(c.user).has(row.executeprivilegename))
     throw api.principals.deniedError(c.user, row.executeprivilegename, row.boundentitylogicalname ?? row.uniquename);

@@ -166,7 +166,7 @@ function assertCondition(condition) {
       "An unexpected 'StartArray' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.",
       400,
       'InvalidRequest',
-      { innerCode: '0x80060888' },
+      { innerCode: '0x80060888', stage: 'reader' },
     );
 }
 
