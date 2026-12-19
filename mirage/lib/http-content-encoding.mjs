@@ -36,7 +36,7 @@ export function webApiCoding(req) {
     named.set(name, weight === undefined || Number(weight.split('=')[1]) === 1);
   }
   const codings = ['br', 'gzip'].filter((name) => named.has(name));
-  const last = [...named.keys()].filter((name) => codings.includes(name)).at(-1);
+  const last = [...named.keys()].findLast((name) => codings.includes(name));
   return codings.find((name) => named.get(name)) ?? last ?? (named.has('*') ? 'gzip' : null);
 }
 

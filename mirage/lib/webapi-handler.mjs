@@ -196,7 +196,7 @@ export function parseWebApiRoute(pathname, { trailingSlash = false } = {}) {
   }
   // A first segment that is no OData identifier is an unreadable request, not a missing resource (dec17-portal lab-more
   // paging-under-parent-scope:page2, runs a and b: /_api/pqgap-no-next-link answered 400 9004010A).
-  if (/^[^/(]*[^\w./(][^/(]*(?:[/(]|$)/.test(path) && !path.startsWith('$')) throw unreadableSegment();
+  if (/^[^/(]*[^\w./(]/.test(path) && !path.startsWith('$')) throw unreadableSegment();
   const match = ROUTE.exec(path);
   if (!match) throw notFound(path.split(/[/(]/)[0] || path);
   const [, set, rawKey, segment, navigationKey, tail] = match;
@@ -685,18 +685,21 @@ function authenticationErrorResponse({ internal, error, respond, antiForgery }) 
   return null;
 }
 
+// A method refusal the platform names, in the OData wrapper: its code beside the error, its inner error without a type.
+function wrappedPlatformRefusal(options, status, platform) {
+  const response = options.respond(status, '9004010D', options.cdsErrorMessage, platform);
+  const { innererror, ...base } = response.body.error;
+  response.body.error = { ...base, cdscode: platform.code, ...(innererror ? { innererror } : {}) };
+  if (innererror) delete innererror.type;
+  return response;
+}
 function standardErrorResponse(options) {
   const { internal, status, error, details, respond } = options;
   const plain = undefined;
   if (internal === 'NoAttributesForTableCreate')
     return respond(400, '900400FF', 'No attributes for Create Table action.', plain);
-  if (internal === 'MethodNotAllowed' && details.platform && options.errorDetails === 'odata-wrapper') {
-    const response = options.respond(status, '9004010D', options.cdsErrorMessage, details.platform);
-    const { innererror, ...base } = response.body.error;
-    response.body.error = { ...base, cdscode: details.platform.code, ...(innererror ? { innererror } : {}) };
-    if (innererror) delete innererror.type;
-    return response;
-  }
+  if (internal === 'MethodNotAllowed' && details.platform && options.errorDetails === 'odata-wrapper')
+    return wrappedPlatformRefusal(options, status, details.platform);
   if (internal === 'MethodNotAllowed') return respond(405, 'InvalidOperation', error.message, plain);
   if (internal === 'NotImplemented') return respond(501, 'NotImplemented', error.message, plain);
   // Every envelope carries a code: the Dataverse code when the error has one, else the local classification.
@@ -2184,7 +2187,7 @@ function assertChainQueryable({ store, deps }, mapping) {
 
 function manyToManyChain(store, rule) {
   const seen = new Set();
-  for (let current = rule; current && current.scope === 'parent' && !seen.has(current.id);) {
+  for (let current = rule; current?.scope === 'parent' && !seen.has(current.id);) {
     seen.add(current.id);
     if (current.relationship?.intersect) return true;
     const parentId = current.parentPermissionId ?? current.parentId;
@@ -2577,16 +2580,16 @@ function authorPortalFetch(store, xml) {
       linkTypes: store.observed?.webApiFetchXmlLinkTypes,
       authoring: store.observed?.portalFetchXmlAuthoring,
     });
-  } catch (cause) {
-    throw unreadableFetch(cause);
+  } catch (error) {
+    throw unreadableFetch(error);
   }
 }
 
 function admitReadableFetchTables(store, xml, deps) {
   try {
     admitFetchTables(store, xml, deps);
-  } catch (cause) {
-    throw unreadableFetch(cause);
+  } catch (error) {
+    throw unreadableFetch(error);
   }
 }
 
@@ -3448,6 +3451,22 @@ async function fileColumnRequest(t) {
   }
 }
 
+// A column with a FileAttachment relationship of its own name reads as that reference; the stored id is its id.
+function fileReferenceRow(read, segment) {
+  const reference = read[segment];
+  return reference && typeof reference === 'object' && GUID_PATTERN.test(String(reference.id ?? ''))
+    ? { ...read, [segment]: reference.id }
+    : read;
+}
+// The range a download reads, null for an upload or a delete; a range the front end refuses is answered with its page.
+function transferRange(t, download, rangeHeader) {
+  try {
+    return { range: download ? fileDownloadRange(t, rangeHeader) : null };
+  } catch (error) {
+    if (error?.code === 'FrontEndBadRange') return { refused: sendFrontEndBadRange(t) };
+    throw error;
+  }
+}
 async function fileColumnTransfer(t) {
   const { mapping, policy, target, method, store, deps, url, req } = t;
   const download = method === 'GET';
@@ -3463,12 +3482,7 @@ async function fileColumnTransfer(t) {
   const { id } = locate(t, mapping, target.key);
   const read = fileColumnRow(t, download, id);
   if (!read) throw recordNotFound(mapping, target.key);
-  // A column with a FileAttachment relationship of its own name reads as that reference; the stored id is its id.
-  const reference = read[target.segment];
-  const row =
-    reference && typeof reference === 'object' && GUID_PATTERN.test(String(reference.id ?? ''))
-      ? { ...read, [target.segment]: reference.id }
-      : read;
+  const row = fileReferenceRow(read, target.segment);
   // A field-security projection may hide an existing file. Never re-read its
   // raw storage ID through the byte seam after the portal reader masked it.
   if (download && !GUID_PATTERN.test(String(row[target.segment] ?? ''))) return emptyFileColumn(t);
@@ -3478,13 +3492,9 @@ async function fileColumnTransfer(t) {
   const principal = filePrincipal(t, mapping, operation);
   assertSingleRequestUpload(method, header('x-ms-transfer-mode'));
   assertImageSizeSupported(t, download);
-  let range;
-  try {
-    range = download ? fileDownloadRange(t, header('range')) : null;
-  } catch (error) {
-    if (error?.code === 'FrontEndBadRange') return sendFrontEndBadRange(t);
-    throw error;
-  }
+  const ranged = transferRange(t, download, header('range'));
+  if ('refused' in ranged) return ranged.refused;
+  const { range } = ranged;
   const etag = fileDownloadEtag(row, target.segment, range, observedFileRange(t) ? null : () => header('if-match'));
   const fileName = headerFileName(header('x-ms-file-name')) ?? url.searchParams.get('x-ms-file-name');
   // A NUL, "." or ".." is refused before anything is read or stored; assertFileName cites the recorded answers
@@ -3747,6 +3757,45 @@ async function assertReferenceBody(t) {
 }
 
 /** $ref: POST/DELETE on collection-valued, PUT/DELETE on single-valued navigation properties. */
+// A POST to a collection-valued navigation's $ref associates the row its @odata.id names.
+async function addReference(t, id, referenced) {
+  const { mapping, policy, store, target, method } = t;
+  const navigation = target.segment;
+  if (target.targetKey != null) throw methodNotAllowed(method, 'a single-valued navigation property; use PUT');
+  const body = await readBody(t);
+  const { id: targetId } = referenced(body['@odata.id'], '@odata.id');
+  store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
+    portalRequest: true,
+  });
+  policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, true));
+  return sendNoContent(t);
+}
+// A PUT (or a POST) to a single-valued navigation's $ref sets the lookup to the row its @odata.id names.
+async function setSingleReference(t, id, single, referenced) {
+  const { mapping, policy, target, method } = t;
+  const navigation = target.segment;
+  if (!single || target.targetKey != null)
+    throw methodNotAllowed(method, 'a collection-valued navigation property; use POST');
+  const body = await readBody(t);
+  const ref = referenced(body['@odata.id'], '@odata.id');
+  const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: `/${ref.set}(${ref.id})` }, 'update');
+  await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
+  return sendNoContent(t);
+}
+// A DELETE of a single-valued navigation's $ref clears the lookup.
+async function removeSingleReference(t, id, rel) {
+  const { mapping, policy, target } = t;
+  const navigation = target.segment;
+  // A $id naming the referenced row is accepted and the lookup cleared (dec17-portal spare-more2-a-1797640261018 and
+  // spare-more2-b-1797640448536 method-matrix-405:delete-single-ref-with-id: DELETE <lookup>/$ref?$id=<row URL> 204).
+  if (target.targetKey != null)
+    throw badRequest('A single-valued navigation reference is removed without a key.', 'InvalidLookup', '0x0');
+  if (unsetLookup(t, rel)) return sendNoContent(t);
+  const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
+  return sendNoContent(t);
+}
 async function reference(t) {
   const { mapping, policy, store, target, method } = t;
   const navigation = target.segment;
@@ -3787,36 +3836,9 @@ async function reference(t) {
   // A POST to a single-valued navigation's $ref sets it as PUT does (dec17-portal item-probe-lookup-ab-1797637184112
   // listed and noappend, runs a and b: POST <set>(<id>)/<lookup>/$ref answered 204).
   const setsSingle = method === 'PUT' || (method === 'POST' && single && target.targetKey == null);
-  if (method === 'POST' && !setsSingle) {
-    if (target.targetKey != null) throw methodNotAllowed(method, 'a single-valued navigation property; use PUT');
-    const body = await readBody(t);
-    const { id: targetId } = referenced(body['@odata.id'], '@odata.id');
-    store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
-      portalRequest: true,
-    });
-    policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
-    await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, true));
-    return sendNoContent(t);
-  }
-  if (setsSingle) {
-    if (!single || target.targetKey != null)
-      throw methodNotAllowed(method, 'a collection-valued navigation property; use POST');
-    const body = await readBody(t);
-    const ref = referenced(body['@odata.id'], '@odata.id');
-    const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: `/${ref.set}(${ref.id})` }, 'update');
-    await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
-    return sendNoContent(t);
-  }
-  if (single) {
-    // A $id naming the referenced row is accepted and the lookup cleared (dec17-portal spare-more2-a-1797640261018 and
-    // spare-more2-b-1797640448536 method-matrix-405:delete-single-ref-with-id: DELETE <lookup>/$ref?$id=<row URL> 204).
-    if (target.targetKey != null)
-      throw badRequest('A single-valued navigation reference is removed without a key.', 'InvalidLookup', '0x0');
-    if (unsetLookup(t, rel)) return sendNoContent(t);
-    const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update');
-    await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
-    return sendNoContent(t);
-  }
+  if (method === 'POST' && !setsSingle) return addReference(t, id, referenced);
+  if (setsSingle) return setSingleReference(t, id, single, referenced);
+  if (single) return removeSingleReference(t, id, rel);
   const targetId =
     target.targetKey != null
       ? locate(t, targetMapping, target.targetKey).id

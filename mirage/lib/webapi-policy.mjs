@@ -936,32 +936,34 @@ export function webApiPolicy(portal, store, entity) {
     Object.keys(row).some(
       (key) => !key.includes('@') && fieldKind(definitionOf(key)) === 'money' && allowedColumn(key),
     );
+  // One property of a projected row.
+  const projectEntry = (result, name, value, allowedColumn, currency) => {
+    // Control information (@odata.etag and similar) is not a column.
+    if (name.startsWith('@')) {
+      result[name] = value;
+      return;
+    }
+    const column = name.split('@')[0];
+    if (currency && column === '_transactioncurrencyid_value') {
+      result[name] = value;
+      return;
+    }
+    const rel = relation(column);
+    // An expanded navigation is projected by its own table; a single-valued one needs no listing of its lookup and
+    // reads null without a related row (dec17-portal spare-more expand-single-valued-unlisted, runs a and b).
+    if (rel && name === column && typeof value === 'object' && !reserved(column)) {
+      result[name] = value === null ? null : relatedPolicy(rel.entity).project(value);
+      return;
+    }
+    if (!allowedColumn(column)) return;
+    result[name] = rel && value && typeof value === 'object' ? relatedPolicy(rel.entity).project(value) : value;
+  };
   const project = (row, allowedColumn) => {
     if (Array.isArray(row)) return row.map((item) => project(item, allowedColumn));
     if (!row || typeof row !== 'object') return row;
     const result = {};
     const currency = currencyCompanion(row, allowedColumn);
-    for (const [name, value] of Object.entries(row)) {
-      // Control information (@odata.etag and similar) is not a column.
-      if (name.startsWith('@')) {
-        result[name] = value;
-        continue;
-      }
-      const column = name.split('@')[0];
-      if (currency && column === '_transactioncurrencyid_value') {
-        result[name] = value;
-        continue;
-      }
-      const rel = relation(column);
-      // An expanded navigation is projected by its own table; a single-valued one needs no listing of its lookup and
-      // reads null without a related row (dec17-portal spare-more expand-single-valued-unlisted, runs a and b).
-      if (rel && name === column && typeof value === 'object' && !reserved(column)) {
-        result[name] = value === null ? null : relatedPolicy(rel.entity).project(value);
-        continue;
-      }
-      if (!allowedColumn(column)) continue;
-      result[name] = rel && value && typeof value === 'object' ? relatedPolicy(rel.entity).project(value) : value;
-    }
+    for (const [name, value] of Object.entries(row)) projectEntry(result, name, value, allowedColumn, currency);
     return result;
   };
   return {
@@ -1125,7 +1127,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   // The aggregated attributes of an entity are checked before its other children, whatever their order (dec17-portal
   // spare-more3-a-1797646605273 and spare-more3-b-1797646665599 fetchxml-aggregate-check-order groupby-first and
   // aggregate-first: with the groupby column and the counted key both unlisted, each order named the counted key).
-  function walkEntityChildren(node, policy) {
+  function assertAggregatedChildren(node, policy) {
     if (policy.assertAggregated)
       for (const child of node.children)
         if (
@@ -1134,6 +1136,9 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
           !(ignoredNames && policy.virtualName?.(child.attrs.name))
         )
           policy.assertAggregated(child.attrs.name);
+  }
+  function walkEntityChildren(node, policy) {
+    assertAggregatedChildren(node, policy);
     for (const child of node.children) {
       if (child.name === 'all-attributes' && allAttributesRefused && policy.fields && !policy.fields.includes('*'))
         allColumnsDenied(policy.mapping);
