@@ -2212,6 +2212,10 @@ async function authenticated(d, c, handle) {
   if (!admission.ok) return limitedEnvelope(admission.error, requestId);
   const started = d.clock();
   try {
+    // A ';' parameter on a preference is refused once the caller is admitted, before the request is read: the answer is
+    // metered (live cov8-odata-query prefer.semicolonSeparated and its variants).
+    if (c.prefer.invalid && DATA_PLANE.test(c.url.pathname))
+      return envelope(400, '0x80060888', 'Invalid prefer header', requestId);
     // A groups claim keeps the caller's group teams current before the identity reads them.
     if (Array.isArray(verdict.claims.groups))
       await d.change(() => syncGroupMembership(d.store, caller, verdict.claims.groups));

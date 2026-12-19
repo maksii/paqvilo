@@ -346,9 +346,31 @@ const keyNotDeclared = (mapping) =>
     'InvalidKey',
     { httpStatus: 400, innerCode: '0x80060888', route: true },
   );
-// The service binds a named key as written: each name is a declared key column in its own case, and a text column takes a
-// quoted value (live cov-odata-query altkey.case, altkey.unquotedNumber). `kindOf(name)` answers a column's value kind.
+// The service binds a named key as written: each name is a declared key column in its own case, a text column takes a
+// quoted value and a number column an unquoted one, and no part is null (live cov-odata-query altkey.case,
+// altkey.unquotedNumber; cov8-odata-query key.multiPartAlternateKeyRead.quotedNumber, .nullPart). `kindOf(name)` answers
+// a column's value kind.
 const KEY_PART = /([A-Za-z_]\w*)\s*=\s*('(?:[^']|'')*'|[^,]*)/g;
+const NUMBER_KINDS = new Set(['integer', 'number', 'decimal', 'money', 'double', 'choice']);
+const keyPartBinds = (value, kind) =>
+  value.startsWith("'") ? !NUMBER_KINDS.has(kind) : value !== 'null' && kind !== 'string';
+// A named key repeats a name: the URI parser refuses it before any key is matched (live cov8-odata-query
+// key.multiPartAlternateKeyRead.repeatedPart).
+const repeatsKeyName = (text) => {
+  const names = [...String(text).matchAll(KEY_PART)].map(([, name]) => name);
+  return new Set(names).size < names.length;
+};
+const keyNamesRepeated = () =>
+  new DataError(
+    'Parameter or entity key names must be unique. There is most likely an error in the model.',
+    400,
+    'InvalidKey',
+    {
+      httpStatus: 400,
+      innerCode: '0x80060888',
+      route: true,
+    },
+  );
 function keyAsDeclared(mapping, text, kindOf) {
   const declared = new Set([
     mapping.idColumn,
@@ -356,7 +378,7 @@ function keyAsDeclared(mapping, text, kindOf) {
     ...(mapping.alternateKeys ?? []).flatMap((key) => key.attributes ?? key.keyAttributes ?? []),
   ]);
   return [...String(text).matchAll(KEY_PART)].every(
-    ([, name, value]) => declared.has(name) && (value.trim().startsWith("'") || kindOf(name) !== 'string'),
+    ([, name, value]) => declared.has(name) && keyPartBinds(value.trim(), kindOf(name)),
   );
 }
 const notFoundRecord = (logical, id, innerCode = '0x80040217') =>
@@ -3711,6 +3733,7 @@ export function createRecordHandlers({
     definition?.label ??
     Object.values(definition?.labels ?? {})[0];
   function lookupKey(c, mapping, text) {
+    if (readsNatively(c) && repeatsKeyName(text)) throw keyNamesRepeated();
     const parsed = parseKey(text);
     if (!parsed) throw keySyntaxError(text) ?? invalid('Invalid argument.');
     if (parsed.id)

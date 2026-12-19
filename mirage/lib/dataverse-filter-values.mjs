@@ -184,6 +184,14 @@ function refuseJsonToken(rest, parts, refuse) {
     refuse(parts.length && parts.at(-1) !== ',' ? COMMA_EXPECTED : UNRECOGNISED);
   }
 }
+const JSON_ESCAPES = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+// The text of a JSON string item: either quote ends it, a backslash escapes, and a doubled apostrophe stays two
+// (live cov8-odata-query function.doubleQuotedStringList .jsonEscapes, .doubledApostropheInDoubleQuotes, .singleQuotedDoubled).
+function jsonStringText(inner) {
+  return inner.replace(/\\(u[\da-fA-F]{4}|.)/g, (_, escape) =>
+    escape.length === 5 ? String.fromCodePoint(Number.parseInt(escape.slice(1), 16)) : (JSON_ESCAPES[escape] ?? escape),
+  );
+}
 function jsonItems(body, refuse) {
   const parts = [];
   let at = 0;
@@ -192,12 +200,12 @@ function jsonItems(body, refuse) {
     const space = /^\s+/.exec(rest);
     const number = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(rest)?.[0];
     const word = /^(?:true|false|null)(?![\w$])/.exec(rest)?.[0];
-    const quoted = /^'(?:[^']|'')*'|^"(?:[^"\\]|\\.)*"/.exec(rest)?.[0];
+    const quoted = /^'(?:[^'\\]|\\.)*'|^"(?:[^"\\]|\\.)*"/.exec(rest)?.[0];
     let length = 1;
     if (space) length = space[0].length;
     else if (rest[0] === ',') parts.push(',');
     else if (quoted) {
-      parts.push({ text: quoted.slice(1, -1).replaceAll("''", "'") });
+      parts.push({ text: jsonStringText(quoted.slice(1, -1)) });
       length = quoted.length;
     } else if (word) {
       parts.push({ value: { true: true, false: false, null: null }[word] });

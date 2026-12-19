@@ -686,7 +686,26 @@ export function parsePrefer(header) {
   }
   const malformed = preferMalformed(text);
   if (malformed) prefer.malformed = { ...malformed, raw: text };
+  else if (preferParameterOutsideCallback(text)) prefer.invalid = true;
   return prefer;
+}
+
+/**
+ * Whether a preference other than odata.callback carries a ';' parameter. Dataverse refuses such a header with
+ * 400 0x80060888 'Invalid prefer header', the Microsoft Learn form 'odata.maxpagesize=3; odata.include-annotations="*"'
+ * included (live cov8-odata-query prefer.semicolonSeparated and its variants); odata.callback; url="..." is its own form.
+ */
+function preferParameterOutsideCallback(text) {
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if (ch === ',') start = i + 1;
+    else if (ch === ';' && !/^\s*odata\.callback\s*$/i.test(text.slice(start, i))) return true;
+  }
+  return false;
 }
 
 function applyPreference(prefer, name, value, getReturnSeen, setReturnSeen) {

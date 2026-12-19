@@ -61,6 +61,16 @@ const QUOTED_TYPES = {
  * The tokens of an option text, read one at a time: a malformed token is refused when the reader reaches it. `semicolons`:
  * whether a semicolon is a token, which it is not in a list of columns or navigations.
  */
+const SQUARE = { '[': 1, ']': -1 };
+// The position of the quote that closes the JSON string opened at `at` (a backslash escapes the next character), or -1.
+function jsonStringEnd(text, at) {
+  for (let end = at + 1; end < text.length; end++) {
+    if (text[end] === '\\') end++;
+    else if (text[end] === '"') return end;
+  }
+  return -1;
+}
+
 export function optionLexer(text, { semicolons = true } = {}) {
   const invalidCharacter = (at) =>
     refuse(`Syntax error: character '${text[at]}' is not valid at position ${at} in '${text}'.`);
@@ -85,14 +95,22 @@ export function optionLexer(text, { semicolons = true } = {}) {
   };
   const balanced = (from, open, close) => {
     let depth = 0;
+    let square = 0;
     let at = from;
     while (at < text.length) {
-      // A quoted text is passed over whole.
+      // A quoted text is passed over whole; inside brackets (a JSON list) so is a double-quoted one with its escapes, whose
+      // apostrophes quote nothing (live cov8-odata-query function.doubleQuotedStringList, .inline).
       if (text[at] === "'") {
         at = text.indexOf("'", at + 1);
         if (at < 0) break;
-      } else if (text[at] === open) depth++;
-      else if (text[at] === close && --depth === 0) return at + 1;
+      } else if (text[at] === '"' && square > 0) {
+        at = jsonStringEnd(text, at);
+        if (at < 0) break;
+      } else {
+        square += SQUARE[text[at]] ?? 0;
+        if (text[at] === open) depth++;
+        else if (text[at] === close && --depth === 0) return at + 1;
+      }
       at++;
     }
     return refuse('Found an unbalanced bracket expression.');
