@@ -7,8 +7,8 @@ import { CRM_FUNCTIONS, HIERARCHY_OPERATORS } from './dataverse-conditions.mjs';
 import {
   DATE_OPERATORS,
   TIME_PRECISION_OPERATORS,
+  conditionGuid,
   fieldKind,
-  guidKey,
   isDateOnlyField,
   isManagedProperty,
 } from './dataverse-values.mjs';
@@ -156,8 +156,8 @@ const CONVERSIONS = {
     (text) => /^(?:true|false|0|1)$/i.test(text),
     (text) => `The string '${text}' is not a valid Boolean value.`,
   ],
-  guid: ['System.Guid', (text) => guidKey(text) != null, GUID_MESSAGE],
-  lookup: ['System.Guid', (text) => guidKey(text) != null, GUID_MESSAGE],
+  guid: ['System.Guid', (text) => conditionGuid(text) != null, GUID_MESSAGE],
+  lookup: ['System.Guid', (text) => conditionGuid(text) != null, GUID_MESSAGE],
 };
 
 /** The .NET type a condition on the column takes, when the platform converts its value; else null. */

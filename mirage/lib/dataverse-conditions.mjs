@@ -11,6 +11,7 @@ import {
   dateOperatorPredicate,
   dateTimeBehavior,
   fieldKind,
+  conditionGuid,
   guidKey,
   isDateOnlyField,
   likeMatcher,
@@ -393,6 +394,8 @@ export function compileOperator(
     if (EMPTY_DATE_OPERATORS.has(op) && values[0] === '') return () => false;
     values = values.map((value) => conditionDateLiteral(value, definition, now));
   }
+  // A GUID is compared in the form the platform reads it into (live cov8-fetchxml guid-other-forms.*).
+  if (kind === 'guid' || kind === 'lookup') values = values.map((value) => conditionGuid(value) ?? value);
   if (typeof timeZoneOffsetMinutes === 'function' && kind === 'datetime')
     values = values.map((value) => zonedLiteral(value, timeZoneOffsetMinutes));
   const first = values[0];

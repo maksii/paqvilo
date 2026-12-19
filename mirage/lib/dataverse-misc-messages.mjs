@@ -17,7 +17,7 @@ import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 import { assertNativeFetchXml, nativeFetchSchema, nativeNodeXml } from './fetchxml-native.mjs';
 import { globalMetadataVersion } from './metadata-version.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
-import { dateTimeBehavior, fieldKind, guidKey, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
+import { conditionGuid, dateTimeBehavior, fieldKind, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
 import { assertConditionValue, platformOperatorName } from './dataverse-condition-checks.mjs';
 import { readConditionDate } from './condition-dates.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
@@ -140,7 +140,7 @@ function typedValue(text, column) {
       return { Type: 'System.Boolean', Value: ['1', 'true'].includes(value.toLowerCase()) };
     case 'guid':
     case 'lookup':
-      return { Type: 'System.Guid', Value: guidKey(value) };
+      return { Type: 'System.Guid', Value: conditionGuid(value) };
     case 'double': {
       // The platform writes a Double with its fraction digit (1000.0).
       const number = Number(value);

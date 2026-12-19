@@ -306,12 +306,24 @@ function parseXmlAttributes(attributeText, elementName) {
   return attrs;
 }
 
+/**
+ * The whitespace written between an element's children: `before` each child and `after` the last one (an element's
+ * NodeXml quotes it, live cov8-fetchxml indented-document.refusal.*). Kept beside the node, so the node itself is unchanged.
+ */
+export const xmlSpacing = new WeakMap();
+const spacingOf = (node) => {
+  if (!xmlSpacing.has(node)) xmlSpacing.set(node, { pending: '', after: '' });
+  return xmlSpacing.get(node);
+};
+
 const CDATA_START = '<![CDATA[';
 const CDATA_END = ']]>';
 function appendXmlToken(token, stack, maxDepth) {
   if (token.startsWith('</')) {
     const name = token.slice(2, -1).trim();
-    if (stack.length === 1 || stack.pop().name !== name) fail('Malformed FetchXML closing tag', 400, 'InvalidRequest');
+    if (stack.length === 1 || stack.at(-1).name !== name) fail('Malformed FetchXML closing tag', 400, 'InvalidRequest');
+    const closed = stack.pop();
+    if (closed.children.length) spacingOf(closed).after = spacingOf(closed).pending;
     return;
   }
   // A CDATA section is text taken as written.
@@ -323,6 +335,7 @@ function appendXmlToken(token, stack, maxDepth) {
   if (!token.startsWith('<')) {
     if (stack.length === 1 && token.trim()) fail('Unexpected text outside FetchXML', 400, 'InvalidRequest');
     stack.at(-1).text = (stack.at(-1).text ?? '') + xmlDecode(token);
+    spacingOf(stack.at(-1)).pending += xmlDecode(token);
     return;
   }
   const match = /^<([\w:-]+)/.exec(token);
@@ -331,6 +344,9 @@ function appendXmlToken(token, stack, maxDepth) {
   const selfClosing = content.endsWith('/');
   const attributeText = selfClosing ? content.slice(0, -1) : content;
   const node = { name: match[1], attrs: parseXmlAttributes(attributeText, match[1]), children: [], text: '' };
+  const parent = spacingOf(stack.at(-1));
+  spacingOf(node).before = parent.pending;
+  parent.pending = '';
   stack.at(-1).children.push(node);
   if (selfClosing) return;
   if (stack.length >= maxDepth) fail(`FetchXML nesting exceeds ${maxDepth} levels`, 400, 'UnsupportedQuery');

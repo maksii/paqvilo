@@ -14,7 +14,7 @@ import { PRINCIPAL_TABLES, sqlError } from './dataverse-option-checks.mjs';
 import { fieldKind } from './dataverse-values.mjs';
 import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
 import { CRM_FUNCTIONS, HIERARCHY_OPERATORS, notHierarchicalError } from './dataverse-conditions.mjs';
-import { cookieColumnName, isNativeAggregate, namedTable, parseXmlDocument } from './fetchxml-engine.mjs';
+import { cookieColumnName, isNativeAggregate, namedTable, parseXmlDocument, xmlSpacing } from './fetchxml-engine.mjs';
 import {
   QUERY_FAULTS,
   assertConditionValue,
@@ -92,17 +92,37 @@ const children = (node, name) => node.children.filter((child) => child.name === 
 const escape = (value) =>
   String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
-/** A node as the platform quotes it in NodeXml: attributes in authored order, every value below it redacted. */
-export function nativeNodeXml(node, below = false) {
-  const attributes = Object.entries(node.attrs)
+// The whitespace the document wrote around a child, with its line ends read as XML reads them (CR LF and CR are LF).
+const spacing = (node, side, compact) =>
+  compact
+    ? ''
+    : String(xmlSpacing.get(node)?.[side] ?? '')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n');
+/**
+ * A node as the platform quotes it in NodeXml: attributes in authored order, every value below it redacted, and the
+ * whitespace between its children as written (live cov8-fetchxml indented-document.refusal.*). `compact`: as the platform
+ * writes a query it rebuilt, without that whitespace.
+ */
+export function nativeNodeXml(node, below = false, compact = false) {
+  // A rebuilt filter names its type (live cov8-fetchxml indented-document.refusal.entity-mismatch.*).
+  const written =
+    compact && node.name === 'filter' && node.attrs.type == null ? { type: 'and', ...node.attrs } : node.attrs;
+  const attributes = Object.entries(written)
     .map(([key, value]) => ` ${key}="${key === 'value' ? 'redacted' : escape(value)}"`)
     .join('');
-  let text = node.text ?? '';
+  let text = node.children.length && !String(node.text ?? '').trim() ? '' : (node.text ?? '');
   if (below && node.name === 'value' && text !== '') text = 'redacted';
   else text = escape(text);
-  const inner = node.children.map((child) => nativeNodeXml(child, true)).join('');
+  const inner = nativeInnerXml(node, compact);
   return inner || text ? `<${node.name}${attributes}>${text}${inner}</${node.name}>` : `<${node.name}${attributes} />`;
 }
+/** The children of a node as NodeXml quotes them, with the whitespace between them. */
+const nativeInnerXml = (node, compact = false) =>
+  node.children.length
+    ? node.children.map((child) => spacing(child, 'before', compact) + nativeNodeXml(child, true, compact)).join('') +
+      spacing(node, 'after', compact)
+    : '';
 
 /**
  * A query on a navigation names the navigation's table: another one fails with the query as the platform writes it, in
@@ -121,7 +141,7 @@ export function assertFetchTable(xml, logical, parent) {
   if (name == null || name === logical) return;
   const head = `<fetch distinct="${isTrue(fetch.attrs.distinct)}" useraworderby="false" no-lock="false" mapping="logical">`;
   throw query(
-    `Entity Name specified in FetchXml does not match the entity name in the EntityExpression platformNameFromFetchXml: ${name} platformName: ${logical} fetchxml: ${head}${nativeNodeXml(entity)}</fetch>`,
+    `Entity Name specified in FetchXml does not match the entity name in the EntityExpression platformNameFromFetchXml: ${name} platformName: ${logical} fetchxml: ${head}${nativeNodeXml(entity, false, true)}</fetch>`,
     '0x80041128',
     { platformName: 'QueryBuilderEntitiesDontMatch', logical: parent, serviceMethod: 'GET' },
   );
@@ -480,7 +500,7 @@ function convertLink(state, node, parent, parentLogical, inFilter) {
   } else if (!LINK_TYPES.has(type))
     // NodeXml quotes what the link holds (live open11 fx.join.nothing.filter).
     throw conversion(
-      `Invalid link-type specified, valid values are: 'natural', 'inner', 'in', 'matchfirstrowusingcrossapply','exists' and 'outer'. link-type = ${type} NodeXml = ${node.children.map((child) => nativeNodeXml(child, true)).join('')}`,
+      `Invalid link-type specified, valid values are: 'natural', 'inner', 'in', 'matchfirstrowusingcrossapply','exists' and 'outer'. link-type = ${type} NodeXml = ${nativeInnerXml(node)}`,
       '0x80041117',
     );
   assertNamed(node);
@@ -560,7 +580,7 @@ function convertFilter(state, node, owner, logical) {
   const hint = node.attrs.hint;
   if (hint != null && (hint !== 'union' || type !== 'or'))
     throw conversion(
-      `Invalid filter hint specified. Valid values are 'union' with filterType 'or'. Filter Hint Value = ${hint} NodeXml = ${node.children.map((child) => nativeNodeXml(child, true)).join('')}`,
+      `Invalid filter hint specified. Valid values are 'union' with filterType 'or'. Filter Hint Value = ${hint} NodeXml = ${nativeInnerXml(node)}`,
       '0x80041122',
     );
   for (const child of node.children) {

@@ -58,6 +58,29 @@ export function guidKey(value) {
 }
 const isGuid = (value) => guidKey(value) != null;
 
+const DIGITS_GUID = /^\s*([\da-f]{32})\s*$/i;
+const HEX_GROUP = String.raw`\s*0x([\da-f]{1,%})\s*`;
+const HEX_GUID = new RegExp(
+  String.raw`^\s*\{${HEX_GROUP.replace('%', '8')},${HEX_GROUP.replace('%', '4')},${HEX_GROUP.replace('%', '4')},\s*\{${Array.from({ length: 8 }, () => HEX_GROUP.replace('%', '2')).join(',')}\}\s*\}\s*$`,
+  'i',
+);
+/**
+ * A condition's GUID value as .NET's Guid(string) reads it: the forms guidKey reads, 32 digits without dashes, and the
+ * {0x........,0x....,0x....,{0x..,...}} hex groups (live cov8-fetchxml guid-other-forms.*); null for anything else.
+ */
+export function conditionGuid(value) {
+  const key = guidKey(value);
+  if (key || value == null || typeof value === 'object') return key;
+  const text = String(value);
+  const digits = DIGITS_GUID.exec(text)?.[1];
+  const groups = HEX_GUID.exec(text)?.slice(1);
+  const sizes = [8, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2];
+  const hex = digits ?? groups?.map((group, index) => group.padStart(sizes[index], '0')).join('');
+  if (!hex) return null;
+  const h = hex.toLowerCase();
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 const DIACRITICS = /[̀-ͯ]/g;
 /** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation. */
 export function foldText(value, collation = 'CI_AI') {
