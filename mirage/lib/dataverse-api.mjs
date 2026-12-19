@@ -1321,14 +1321,18 @@ function filterItems(metadata, items, filterText) {
   return metadata.filterMetadata(items, filterText);
 }
 
-const KEY_PROPERTIES = { logicalname: 'LogicalName', schemaname: 'SchemaName', metadataid: 'MetadataId' };
+const KEY_PROPERTIES = ['LogicalName', 'SchemaName', 'MetadataId'];
+// A name is matched exactly, an id in any case (live cov11-operations 1797705449828
+// r11-key-value-case-global-choice-and-relationship.probe-children.OneToManyRelationships.upper: 404).
+const sameKeyValue = (property, actual, value) =>
+  property === 'MetadataId' ? actual.toLowerCase() === value.toLowerCase() : actual === value;
 
 // A keyed metadata segment, Keys(<key>) or a relationship collection's key, names one item by LogicalName, SchemaName or MetadataId.
 function keyedItem(items, segmentKey) {
-  const named = /^(LogicalName|SchemaName|MetadataId)=(.*)$/i.exec(segmentKey);
-  const value = (named ? named[2] : segmentKey).replace(/^'(.*)'$/, '$1').toLowerCase();
-  const properties = named ? [KEY_PROPERTIES[named[1].toLowerCase()]] : Object.values(KEY_PROPERTIES);
-  return items.find((item) => properties.some((name) => String(item[name] ?? '').toLowerCase() === value)) ?? null;
+  const named = /^(LogicalName|SchemaName|MetadataId)=(.*)$/.exec(segmentKey);
+  const value = (named ? named[2] : segmentKey).replace(/^'(.*)'$/, '$1');
+  const properties = named ? [named[1]] : KEY_PROPERTIES;
+  return items.find((item) => properties.some((name) => sameKeyValue(name, String(item[name] ?? ''), value))) ?? null;
 }
 
 // A type the registered document does not declare is read from the metadata contracts.
@@ -1370,6 +1374,7 @@ export function metadataRead(c, metadata, route) {
   const parsedExpand = ofTable ? entityExpandItems(expandText) : expandItems(expandText);
   const expand = parsedExpand.map((item) => item.name);
   assertMetadataKey(set, key);
+  if (route.segmentKey != null) assertMetadataKey(route.segment, route.segmentKey);
   assertPartAfterKey(route, key);
   if (ofTable) checkMetadataSelect(select, 'EntityMetadata');
   // A nested $select names properties of the navigation's declared type (live cov-operations
@@ -1475,8 +1480,12 @@ function globalOptionSetMetadata(c, { set, key, cast, select, metadata, collecti
     );
   if (key == null)
     return collection(shape(metadata.globalOptionSets()), `${set}${selectContext(select)}`, 'OptionSetMetadataBase');
-  const name = /^Name=['"]?([^'")]+)/i.exec(key)?.[1];
-  const reference = name ?? (GUID_TEXT.test(key) ? key : null);
+  // MetadataId= is read as a name, which no choice has (live cov11-operations 1797705449828
+  // r11-key-name-case-and-foreign-key-names.componentstate.metadataid-key: 404 naming the id).
+  const name = /^(?:Name|MetadataId)=['"]?([^'")]+)/.exec(key)?.[1];
+  let reference = GUID_TEXT.test(key) ? key : null;
+  if (key.startsWith('Name=')) reference = name;
+
   const found = reference ? metadata.globalOptionSet(reference) : null;
   if (!found) throw missingChoice(name, name ? null : key);
   const type = crmTypeName(found);

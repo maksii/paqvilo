@@ -434,8 +434,10 @@ const castMatches = (name, attribute) => {
   if (name === 'EnumAttributeMetadata') return ENUM_STEMS.has(stemOf(attribute));
   return attribute['@odata.type'] === `#Microsoft.Dynamics.CRM.${name}`;
 };
-const keyName = (text) =>
-  /^(?:LogicalName|SchemaName)=['"]?([^'")]+)['"]?$/i.exec(String(text))?.[1]?.toLowerCase() ?? null;
+// A named key's value is matched exactly: logical and schema names are case-sensitive keys (live cov11-operations
+// 1797705449828 r11-key-value-case-table .upper/.mixed/.schema and r11-key-value-case-column: 404 for 'CONTACT', 'Contact',
+// 'FIRSTNAME', 'FirstName'). A bare name (an internal caller's) is folded where it is looked up.
+const keyName = (text) => /^(?:LogicalName|SchemaName)=['"]?([^'")]+)['"]?$/.exec(String(text))?.[1] ?? null;
 const unsupported = (message) => Object.assign(new Error(message), { status: 400, code: 'UnsupportedQuery' });
 const xmlEscape = (text) =>
   String(text).replace(
@@ -1853,7 +1855,11 @@ export function createMetadataService({
   function sourceFor(key) {
     const text = String(key ?? '').trim();
     const named = keyName(text);
-    if (named) return source(named);
+    if (named) {
+      const src = source(named);
+      return src?.logical === named ? src : null;
+    }
+
     if (GUID.test(text)) {
       const wanted = text.toLowerCase();
       const hit = logicalNames().find(
@@ -3477,12 +3483,15 @@ export function createMetadataService({
     // writes each item; a cast that names another type finds nothing.
     relationship(key, { cast } = {}) {
       const text = String(key ?? '').trim();
-      const byId = !keyName(text) && GUID.test(text);
-      const wanted = (keyName(text) ?? text).toLowerCase();
+      const named = keyName(text);
+      const byId = !named && GUID.test(text);
+      const wanted = (named ?? text).toLowerCase();
       const records = relationshipRecords();
+      // A relationship is named by its SchemaName as the service spells it (live cov11-operations 1797705449828
+      // r11-key-value-case-global-choice-and-relationship.contact-annotation.definitions.lower: 'contact_annotation' 404).
       const hit = byId
         ? records.find((r) => metadataIdOf('relationship', r.schemaName).toLowerCase() === wanted)
-        : records.find((r) => r.schemaName.toLowerCase() === wanted);
+        : records.find((r) => (named ? r.schemaName === named : r.schemaName.toLowerCase() === wanted));
       if (!hit) return null;
       const shape = relationshipShape(hit);
       if (cast) return shape['@odata.type'] === `#Microsoft.Dynamics.CRM.${castName(cast)}` ? shape : null;
@@ -3500,11 +3509,13 @@ export function createMetadataService({
     // ManagedPropertyDefinitions: the organization's list, else the platform's (dataverse-managed-properties.mjs).
     managedProperties: () => managedPropertyDefinitions(read(managedProperties)),
 
+    // A global choice is named exactly, its id in any case (live cov11-operations 1797705449828
+    // r11-key-value-case-global-choice-and-relationship.componentstate .upper/.mixed/.pascal: 404 0x80040217).
     globalOptionSet(nameOrId, { labelLanguages } = {}) {
-      const wanted = String(nameOrId).toLowerCase();
+      const text = String(nameOrId);
       const hit =
-        globalSets().find((set) => set.Name.toLowerCase() === wanted || set.MetadataId.toLowerCase() === wanted) ??
-        null;
+        globalSets().find((set) => set.Name === text || set.MetadataId.toLowerCase() === text.toLowerCase()) ?? null;
+
       return limitLabels(hit, labelLanguages);
     },
 

@@ -12,18 +12,36 @@ const error = (status, message, code = '0x80060888', extra = {}) =>
   new DataError(message, status, 'InvalidRequest', { httpStatus: status, innerCode: code, route: true, ...extra });
 // What the metadata service refuses after routing: the answer carries what an engine error does, without its annotations.
 const refusal = (status, message, code) => error(status, message, code, { route: false, unannotated: true });
+// The key names of each metadata set and navigation, spelled exactly: a key name in another case, or one of another set,
+// is no key of the type (live cov11-operations 1797705449828 r11-key-name-case-and-foreign-key-names: logicalname= and
+// LOGICALNAME= on EntityDefinitions and Attributes, name=/NAME= and LogicalName= on GlobalOptionSetDefinitions,
+// schemaname=/SCHEMANAME= and LogicalName= on RelationshipDefinitions and OneToManyRelationships, SchemaName= on
+// Attributes, all 400; open30 path.048, open43 managed.key.two). MetadataId= is a key of the choice and managed-property
+// sets only; on the others the service compares it as a string (cov11 *.metadataid-key: 400 0x80044183).
 const KEY_NAMES = {
-  EntityDefinitions: /^(?:LogicalName|MetadataId)$/i,
-  RelationshipDefinitions: /^(?:SchemaName|MetadataId)$/i,
-  GlobalOptionSetDefinitions: /^(?:Name|MetadataId)$/i,
-  ManagedPropertyDefinitions: /^(?:LogicalName|MetadataId)$/i,
+  EntityDefinitions: ['LogicalName'],
+  RelationshipDefinitions: ['SchemaName'],
+  GlobalOptionSetDefinitions: ['Name', 'MetadataId'],
+  ManagedPropertyDefinitions: ['LogicalName', 'MetadataId'],
+  Attributes: ['LogicalName'],
+  Keys: ['LogicalName'],
+  OneToManyRelationships: ['SchemaName'],
+  ManyToOneRelationships: ['SchemaName'],
+  ManyToManyRelationships: ['SchemaName'],
 };
-/** A set is addressed by one key of its type only (live open30 path.048, open43 managed.key.two). */
+/** A set or navigation is addressed by one key of its type only. */
 export function assertMetadataKey(set, key) {
   const name = /^\s*(\w+)\s*=/.exec(key ?? '')?.[1];
   const named = String(key ?? '').match(/(?:^|,)\s*\w+\s*=/g)?.length ?? 0;
-  if (!name || (named === 1 && KEY_NAMES[set].test(name))) return;
+  if (!name || !KEY_NAMES[set] || (named === 1 && KEY_NAMES[set].includes(name))) return;
+  if (named === 1 && name === 'MetadataId')
+    throw error(
+      400,
+      'Property MetadataId of type System.Nullable`1[System.Guid] cannot be compared with a condition value of type System.String',
+      '0x80044183',
+    );
   const type = `${NS}${BASES[set]}`;
+
   throw error(
     400,
     `The key in the request URI is not valid for resource '${type}'. Ensure that the names and number of key properties match the declared or alternate key properties for the resource '${type}'.`,
