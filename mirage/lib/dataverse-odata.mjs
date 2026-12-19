@@ -166,10 +166,13 @@ function segment(text) {
   return match ? { name: match[1], args: match[2] } : null;
 }
 
-/** Key predicates may not use OData v3 guid'' literals, parameter aliases or braces (live open38 form.alias, id.braces). */
+/**
+ * Key predicates may not use OData v3 guid'' literals, parameter aliases or braces, a named key's value included (live open38
+ * form.alias, id.braces; cov9-odata-query filter.uppercaseGuidLiteral.keyed.named.braced).
+ */
 function keyProblem(text) {
   if (/^\s*guid'/i.test(text)) return `The key ${text.trim()} uses OData v3 syntax; OData v4 GUID keys are bare.`;
-  if (/(^|[=,\s])@[A-Za-z_]/.test(text) || /^\s*\{/.test(text)) return QUERY_SYNTAX;
+  if (/(^|[=,\s])@[A-Za-z_]/.test(text) || /(^|[=,])\s*\{/.test(text)) return QUERY_SYNTAX;
   return null;
 }
 

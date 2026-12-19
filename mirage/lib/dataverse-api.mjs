@@ -2809,7 +2809,10 @@ export async function operationCall(d, route, common) {
     if (operated) return operated;
   }
   // A key predicate with a parameter alias is refused when the segment names no operation (the router defers it, see dataverse-odata).
-  if (route.kind === 'invalid' && route.candidate) return envelope(400, '0x80060888', route.message, common.requestId);
+  // The URI parser's refusal: inside a $batch its part has no REQ_ID (live cov9-odata-query
+  // filter.uppercaseGuidLiteral.batch.braced, a braced key).
+  if (route.kind === 'invalid' && route.candidate)
+    throw new DataError(route.message, 400, 'InvalidRequest', { innerCode: '0x80060888', route: true });
   if (!['function', 'boundFunction', 'boundAction'].includes(route.kind) || !ops.has(route.name)) return null;
   // The name is registered, so a bound route the operation cannot serve (unknown set, alternate key) is a 404, not a built-in.
   const unroutable = () => notFound({ url: common.url, requestId: common.requestId });

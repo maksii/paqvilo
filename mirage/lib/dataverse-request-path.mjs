@@ -188,6 +188,7 @@ function segmentOf(text) {
   return text.endsWith(')') ? { name: text.slice(0, at), args: text.slice(at + 1, -1) } : { name: text, open: true };
 }
 const SYNTAX = { status: 400, message: 'Bad Request - Error in query syntax.' };
+const BRACED_KEY = /(?:^|[=,])\s*\{/;
 const NOT_IMPLEMENTED = { notImplemented: true };
 const last = (name, status) => ({
   status,
@@ -244,6 +245,9 @@ export function pathProblem(segments, { isSet, isOperation, isMetadataSet }) {
   if (second.open) return SYNTAX;
   if (second.name.startsWith('Microsoft.Dynamics.CRM.')) return null;
   if (!head.args?.trim()) return collectionProblem(head, second, third);
+  // A key in braces is the URI parser's syntax error, whatever follows it (live cov9-odata-query
+  // filter.uppercaseGuidLiteral.keyed.property.braced).
+  if (BRACED_KEY.test(head.args)) return SYNTAX;
   // Empty parentheses after a row name an operation without its namespace, which the service does not find (live
   // cov-operations unqualified-bound-function).
   if (second.args === '') return { status: 404, message: `Resource not found for the segment '${second.name}()'` };
