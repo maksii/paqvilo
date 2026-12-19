@@ -163,6 +163,15 @@ const CONVERSIONS = {
 /** The .NET type a condition on the column takes, when the platform converts its value; else null. */
 export const conditionClrType = (definition) => CONVERSIONS[fieldKind(definition)]?.[0] ?? null;
 
+// A date condition's value: a year from 1753 to 9999, or an empty value where that is a null parameter.
+function assertConditionDateValue(value, text, emptyDate) {
+  if (emptyDate && value === '') return;
+  const year = value == null ? 0 : (readConditionDate(text)?.year ?? 0);
+  if (year < 1753 || year > 9999) {
+    const shown = value == null ? '' : ` for ${text}`;
+    refuseOperand(`The date-time format${shown} is invalid, or value is outside the supported range.`, '0x80040239');
+  }
+}
 /**
  * Refuse a condition value the column's type cannot hold, as the platform converts it. `emptyDate`: an empty date is a
  * null parameter (a FetchXML comparison, live cov7-fetchxml date-value-forms.*.eq.empty).
@@ -171,12 +180,7 @@ export function assertConditionValue({ value, definition, attribute, table, empt
   const kind = fieldKind(definition),
     text = String(value ?? '').trim();
   if (kind === 'datetime') {
-    if (emptyDate && value === '') return;
-    const year = value == null ? 0 : (readConditionDate(text)?.year ?? 0);
-    if (year < 1753 || year > 9999) {
-      const shown = value == null ? '' : ` for ${text}`;
-      refuseOperand(`The date-time format${shown} is invalid, or value is outside the supported range.`, '0x80040239');
-    }
+    assertConditionDateValue(value, text, emptyDate);
     return;
   }
   const conversion = CONVERSIONS[kind];

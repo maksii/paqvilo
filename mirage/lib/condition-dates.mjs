@@ -19,7 +19,7 @@ const MONTHS = [
 ];
 // The date, an optional time after T or a space (with AM/PM) and an optional zone.
 const SHAPE =
-  /^(.+?)(?:(?:T|\s+)(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,7}))?)?(?:\s*([AP]M))?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i;
+  /^(.+?)(?:(?:T|\s+)(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,7}))?)?(?:\s*([AP]M))?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i; // NOSONAR: anchored and applied to one trimmed condition value; the lazy date part is what the date readers below take apart, so a split would change which values read
 // Year first (2026-01-05, 2026-1-5, 2026.01.05), month first with and without a year (12/17/2026, 05.01.2026, 1/5,
 // 1-5, 1.5) and a month name (Jan 5 2026, 5 January 2026). Day-first (17/12/2026) and digits alone (20260105) are none.
 const YEAR_FIRST = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/;
@@ -69,7 +69,7 @@ export function readConditionDate(value, { year = new Date().getUTCFullYear() } 
   const shape = SHAPE.exec(String(value ?? '').trim());
   if (!shape) return null;
   const date = readDate(shape[1].trim(), year);
-  if (!date || date[1] == null) return null;
+  if (date?.[1] == null) return null;
   const [y, month, day] = date;
   const hour = readHour(+(shape[2] ?? 0), shape[6]);
   const minute = +(shape[3] ?? 0),

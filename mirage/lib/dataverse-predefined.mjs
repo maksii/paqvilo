@@ -116,7 +116,8 @@ function intersectCondition(store, rel, parent) {
     ),
   ];
   if (!from || !values.length) return `<condition attribute="${rel.to}" operator="null" />`;
-  return `<condition attribute="${rel.to}" operator="in">${values.map((value) => `<value>${xmlEscape(value)}</value>`).join('')}</condition>`;
+  const listed = values.map((value) => `<value>${xmlEscape(value)}</value>`).join('');
+  return `<condition attribute="${rel.to}" operator="in">${listed}</condition>`;
 }
 
 // Navigation collection (`parent(<id>)/<relationship>/?savedQuery=`): add the parent's link as a FetchXML condition.
@@ -162,7 +163,7 @@ const VIEW_COOKIE = /<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"/;
 const attributeText = (value) => String(value).replace(/[&<>"]/g, (ch) => `&#${ch.codePointAt(0)};`);
 function viewPageAttributes(c) {
   const size = c.prefer?.maxPageSize;
-  if (!(size > 0) || c.url.searchParams.has('$top')) return [];
+  if (!(size > 0) || c.url.searchParams.has('$top')) return []; // NOSONAR: <= 0 differs when no page size is preferred (undefined)
   const cookie = VIEW_COOKIE.exec(c.url.searchParams.get('$skiptoken') ?? '');
   if (!cookie) return [`count="${size}"`];
   let inner = cookie[2];

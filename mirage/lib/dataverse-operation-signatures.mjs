@@ -176,12 +176,14 @@ export function assertAliasValues(paramsText, searchParams) {
   }
 }
 
+// A parameter that names a parameter alias: name=@alias.
+const ALIASED_PARAMETER = /([A-Za-z_]\w*)\s*=\s*(@[A-Za-z_]\w*)/g; // NOSONAR: one request's parameter text; a lookbehind that kept the leftmost names (a digit may precede one) costs as much
 /**
  * An alias in an unbound function's parentheses that the query does not give: the routing's path reader refuses the call
  * before the operation runs, in its own error body (live cov-operations alias-declared-missing-value).
  */
 export function assertAliasesGiven(operation, paramsText, searchParams) {
-  for (const [, name, alias] of String(paramsText ?? '').matchAll(/([A-Za-z_]\w*)\s*=\s*(@[A-Za-z_]\w*)/g)) {
+  for (const [, name, alias] of String(paramsText ?? '').matchAll(ALIASED_PARAMETER)) {
     if (searchParams?.get?.(alias) != null) continue;
     throw new DataError(
       `Missing the value of the parameter '${name}' in the function '${operation}' calling.`,
@@ -237,7 +239,7 @@ function assertEnumLiterals(signature, paramsText, searchParams) {
         { innerCode: '0x80060888', route: true },
       );
     const named = /^[\w.]+'(.*)'$/.exec(value ?? '')?.[1];
-    if (named != null && named.split(',').some((member) => !members.has(member.trim())))
+    if (named?.split(',').some((member) => !members.has(member.trim())))
       throw new DataError(`The string '${value}' is not a valid enumeration type constant.`, 400, 'InvalidQuery', {
         innerCode: '0x80060888',
         route: true,

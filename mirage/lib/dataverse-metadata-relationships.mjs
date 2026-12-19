@@ -868,7 +868,7 @@ export function dropRelationship(api, schema) {
 // The calculated and rollup columns whose formula names a component (live cov-writes-defs cleanup.relationship: one rollup
 // column over the relationship kept it, 0x8004f01f).
 function formulaUsers(api, name) {
-  const named = new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/[^A-Za-z0-9_]/g, '')}($|[^A-Za-z0-9_])`, 'i');
+  const named = new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/\W/g, '')}($|[^A-Za-z0-9_])`, 'i');
   return Object.values(mappings(api)).flatMap((table) =>
     Object.values(table.fields ?? {}).filter((field) =>
       named.test(String(field?.formulaDefinition ?? field?.columnMetadata?.formulaDefinition ?? '')),

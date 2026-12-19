@@ -179,6 +179,14 @@ async function sourceRows(c, api, source) {
   return rows;
 }
 
+// Every column a $filter or $orderby names is one of the view's; a derived type's is not supported.
+function assertQueryColumns(store, ast, order) {
+  for (const [head] of ast ? expressionPaths(ast) : []) {
+    if (castSource(store, head)) notSupported('Filter clause on derived types property is not supported');
+    if (head && !head.startsWith('@') && !columns.has(baseName(head))) throw unknownProperty(head);
+  }
+  for (const spec of order) if (!columns.has(baseName(spec.path[0]))) throw unknownProperty(spec.path[0]);
+}
 // The union rows that match $filter, in $orderby order (store order when there is none).
 async function matchingRows(c, api) {
   const { store } = api;
@@ -196,11 +204,7 @@ async function matchingRows(c, api) {
     );
   const ast = params.get('$filter') ? parseODataExpression(params.get('$filter'), queryOptions) : null;
   const order = parseOrderBy(params.get('$orderby'), queryOptions);
-  for (const [head] of ast ? expressionPaths(ast) : []) {
-    if (castSource(store, head)) notSupported('Filter clause on derived types property is not supported');
-    if (head && !head.startsWith('@') && !columns.has(baseName(head))) throw unknownProperty(head);
-  }
-  for (const spec of order) if (!columns.has(baseName(spec.path[0]))) throw unknownProperty(spec.path[0]);
+  assertQueryColumns(store, ast, order);
 
   const rows = [];
   for (const source of sourcesOf(store))

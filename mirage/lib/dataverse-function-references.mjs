@@ -90,13 +90,15 @@ function assertTyped(value, store) {
     throw parserError('EdmEntityObject passed has neither primary or alternate key values set.');
 }
 
+// A parameter that names a parameter alias: name=@alias.
+const ALIASED_PARAMETER = /([A-Za-z_]\w*)\s*=\s*(@[A-Za-z_]\w*)/g; // NOSONAR: one request's parameter text; a lookbehind that kept the leftmost names (a digit may precede one) costs as much
 /**
  * Reads each row reference a function's parameter aliases give, as the URI parser does: an unbalanced JSON value, a link to
  * a set the service does not know, an alternate key in a link and a typed object without its key are refused.
  * parameters: the declaration's row-typed parameters, [{ name }].
  */
 export function assertFunctionReferences(parameters, paramsText, searchParams, store) {
-  for (const [, name, alias] of String(paramsText ?? '').matchAll(/([A-Za-z_]\w*)\s*=\s*(@[A-Za-z_]\w*)/g)) {
+  for (const [, name, alias] of String(paramsText ?? '').matchAll(ALIASED_PARAMETER)) {
     if (!parameters.some((item) => item.name === name)) continue;
     const text = searchParams?.get?.(alias)?.trim();
     if (!text?.startsWith('{')) continue;

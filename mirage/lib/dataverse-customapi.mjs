@@ -575,24 +575,25 @@ function checkParameters(store, row, c) {
       continue;
     }
     const converted = typedValue(type, value);
-    if (converted === undefined && c.method === 'POST' && typeof value === 'string' && ENTITY_TYPES.has(type))
-      throw unparsedEntityUrl(value);
-    if (converted === undefined) {
-      if (row.isfunction && typeof value === 'string' && EDM[type] === 'Edm.Int32')
-        throw new DataError(
-          "Expression of type 'Edm.String' cannot be converted to type 'Edm.Int32'.",
-          400,
-          'InvalidRequest',
-          {
-            innerCode: '0x80060888',
-            route: true,
-          },
-        );
-      throw payloadError(conversionFailure(type, value, c, p.uniquename), c);
-    }
+    if (converted === undefined) throw unconvertedParameter(row, c, p, type, value);
     typed[p.uniquename] = converted;
   }
   return typed;
+}
+// The error for a parameter value its type cannot hold.
+function unconvertedParameter(row, c, p, type, value) {
+  if (c.method === 'POST' && typeof value === 'string' && ENTITY_TYPES.has(type)) return unparsedEntityUrl(value);
+  if (row.isfunction && typeof value === 'string' && EDM[type] === 'Edm.Int32')
+    return new DataError(
+      "Expression of type 'Edm.String' cannot be converted to type 'Edm.Int32'.",
+      400,
+      'InvalidRequest',
+      {
+        innerCode: '0x80060888',
+        route: true,
+      },
+    );
+  return payloadError(conversionFailure(type, value, c, p.uniquename), c);
 }
 
 const NAVIGATION_TYPES = new Set(['Entity', 'EntityCollection', 'EntityReference']);

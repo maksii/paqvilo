@@ -730,7 +730,8 @@ function withMembershipCalls(text) {
     const values = list.match(LIST_VALUE) ?? [];
     if (!values.length) return call;
     const operator = name === 'In' ? 'eq' : 'ne';
-    return `(${values.map((value) => `${property} ${operator} ${value}`).join(name === 'In' ? ' or ' : ' and ')})`;
+    const terms = values.map((value) => `${property} ${operator} ${value}`);
+    return `(${terms.join(name === 'In' ? ' or ' : ' and ')})`;
   });
 }
 

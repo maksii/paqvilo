@@ -270,6 +270,21 @@ function filteredAggregate(steps) {
     rest.some((step) => step.kind === 'aggregate' || step.aggregates?.length)
   );
 }
+// The portal answers filter(...) followed by groupby or aggregate steps with one empty object per matching row and no
+// aggregate (hosted session F1 follow-up (2) 2026-11-27, runs a and b, nav-followup-nested
+// control:apply-lookup-filter-count and control:apply-collection-any-count: value [{}, {}]; its FetchXML asks for
+// aggregate="true" with no aggregate attribute; dec17-portal spare-more apply-groupby-aggregate and
+// apply-aggregate-sum, runs a and b: a column filter then groupby/$count or sum and max answered the same). Null for
+// any other $apply.
+function portalApplyAnswer(steps, rows, applyContext, options, observed) {
+  if (options.portalRequest === true && filteredAggregate(steps))
+    return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
+  if (options.portalRequest === true && observed?.webApiApply === 'rows-only' && rowsOnlyApply(steps)) {
+    const matched = steps[0].kind === 'filter' ? evaluateApply([steps[0]], rows, applyContext).rows : rows;
+    return { value: matched.map(() => ({})), rowsOnly: true };
+  }
+  return null;
+}
 // observed.webApiApply rows-only: every $apply of groupby or aggregate steps, after an optional filter, answers one empty
 // object per matching row (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 apply-plain-groupby
 // filtered and unfiltered and apply-aggregate-without-filter; r2-probe-window-ab-1797640660728 filter then plain groupby).
@@ -6174,17 +6189,8 @@ export class DataStore {
       },
       targetLogicalName: (segments) => this.pathMapping(ctx, m, segments).logicalName,
     };
-    // The portal answers filter(...) followed by groupby or aggregate steps with one empty object per matching row and no
-    // aggregate (hosted session F1 follow-up (2) 2026-11-27, runs a and b, nav-followup-nested
-    // control:apply-lookup-filter-count and control:apply-collection-any-count: value [{}, {}]; its FetchXML asks for
-    // aggregate="true" with no aggregate attribute; dec17-portal spare-more apply-groupby-aggregate and
-    // apply-aggregate-sum, runs a and b: a column filter then groupby/$count or sum and max answered the same).
-    if (options.portalRequest === true && filteredAggregate(steps))
-      return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
-    if (options.portalRequest === true && this.observed?.webApiApply === 'rows-only' && rowsOnlyApply(steps)) {
-      const matched = steps[0].kind === 'filter' ? evaluateApply([steps[0]], rows, applyContext).rows : rows;
-      return { value: matched.map(() => ({})), rowsOnly: true };
-    }
+    const portalAnswer = portalApplyAnswer(steps, rows, applyContext, options, this.observed);
+    if (portalAnswer) return portalAnswer;
     const applied = evaluateApply(steps, rows, applyContext);
     let values = applied.rows;
     if (order.length) values = this.sortAppliedQuery(values, order, steps, sortOptions, ctx, m);

@@ -510,7 +510,7 @@ export function keyNameError(text) {
 // not and - (live cov3-odata-query key.malformedGuid: "(00000000-0000-…)" stops at 9, the "-0000" after "00000000";
 // key.numericAndCompactKey.compact stops at the name after the digits).
 const KEY_PREFIXES = new Set(['not', '-']);
-function keyStop(key) {
+/* NOSONAR: a stop position, 'read' or null, which keySyntaxError tells apart */ function keyStop(key) {
   let last = ',';
   for (const { text, position } of keyTokens(key)) {
     const kind = keyTokenKind(text);

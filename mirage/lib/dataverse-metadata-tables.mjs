@@ -61,7 +61,9 @@ const DEFAULT_LCID = 1033;
 const typeProperties = (name) =>
   [
     ...(
-      new RegExp(`<EntityType Name="${name}"[^>]*>([\\s\\S]*?)</EntityType>`).exec(METADATA_ENTITY_TYPE_CSDL)?.[1] ?? ''
+      new RegExp(String.raw`<EntityType Name="${name}"[^>]*>([\s\S]*?)</EntityType>`).exec(
+        METADATA_ENTITY_TYPE_CSDL,
+      )?.[1] ?? ''
     ).matchAll(/<(?:Navigation)?Property Name="(\w+)"/g),
   ].map((match) => match[1]);
 const BASE_COLUMN_PROPERTIES = new Set([...typeProperties('AttributeMetadata'), ...typeProperties('MetadataBase')]);
@@ -321,6 +323,14 @@ function syncBooleanDefault(mapping, name, field) {
   mapping.recordDefaults = { ...mapping.recordDefaults, [name]: field.columnMetadata?.appDefaultValue === '1' };
 }
 
+// The formula of a calculated or rollup column.
+function applyFormulaDefinition(attr, facts) {
+  if (typeof attr.FormulaDefinition === 'string' && attr.FormulaDefinition) {
+    // A rollup (SourceType 2) definition is checked as the platform checks it at definition time.
+    if (facts.sourceType === 2) assertRollupDefinition(attr.FormulaDefinition);
+    facts.formulaDefinition = attr.FormulaDefinition;
+  }
+}
 function columnField(api, attr, dataverseType, schemaName, primary) {
   const facts = {
     type: dataverseType,
@@ -341,11 +351,7 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
   const field = { dataverseType };
   const range = { minValue: attr.MinValue ?? null, maxValue: attr.MaxValue ?? null };
   if (attr.SourceType != null) facts.sourceType = Number(attr.SourceType?.Value ?? attr.SourceType);
-  if (typeof attr.FormulaDefinition === 'string' && attr.FormulaDefinition) {
-    // A rollup (SourceType 2) definition is checked as the platform checks it at definition time.
-    if (facts.sourceType === 2) assertRollupDefinition(attr.FormulaDefinition);
-    facts.formulaDefinition = attr.FormulaDefinition;
-  }
+  applyFormulaDefinition(attr, facts);
   switch (dataverseType) {
     case 'nvarchar':
       Object.assign(facts, {
@@ -424,6 +430,29 @@ export function reapplyCustomColumns(store) {
   applyCustomColumns(store.state);
 }
 
+// A body without a type is read as AttributeMetadata: its first property that type lacks is refused (live
+// cov4-operations 1797644103755 r4-lookup-column-through-attributes.no-type).
+function assertTypedColumnProperties(attr, type) {
+  const foreign = type
+    ? undefined
+    : Object.keys(attr ?? {}).find((name) => !name.includes('@') && !BASE_COLUMN_PROPERTIES.has(name));
+  if (foreign) throw unknownColumnProperty(attr, foreign, 'Microsoft.Dynamics.CRM.AttributeMetadata');
+}
+// A calculated column whose designer XAML the platform refuses (native, hosted creates 2026-11-26: 400 0x80060424).
+// A definition that is no workflow XAML is refused by the workflow runtime (live cov2-operations-defs
+// def-create-calculated-invalid-formula); the correlation id is the service's own.
+function assertCalculatedFormula(attr, name) {
+  const calculated = Number(attr.SourceType?.Value ?? attr.SourceType) === 1;
+  if (calculated && String(attr.FormulaDefinition ?? '').trim() && !isCalculatedXaml(attr.FormulaDefinition))
+    throw fail(
+      `The workflow definition is not supported by the Workflow Runtime Engine. Correlation id: ${randomUUID()}.`,
+      400,
+      'InvalidRequest',
+      '0x80045020',
+    );
+  if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
+    throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
+}
 // Adds one column to a mapping and returns its logical name. A File column also gets <col>_name.
 // system: an elastic table's own column (partitionid, ttlinseconds): managed, not customizable, and no SchemaName prefix.
 function addColumn(api, mapping, table, attr, { primary = false, system = false, imported = false } = {}) {
@@ -438,12 +467,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
       '0x80040203',
     );
   }
-  // A body without a type is read as AttributeMetadata: its first property that type lacks is refused (live
-  // cov4-operations 1797644103755 r4-lookup-column-through-attributes.no-type).
-  const foreign = type
-    ? undefined
-    : Object.keys(attr ?? {}).find((name) => !name.includes('@') && !BASE_COLUMN_PROPERTIES.has(name));
-  if (foreign) throw unknownColumnProperty(attr, foreign, 'Microsoft.Dynamics.CRM.AttributeMetadata');
+  assertTypedColumnProperties(attr, type);
   const dataverseType = COLUMN_TYPES[type];
   if (!dataverseType)
     throw fail(`${type || 'A column without a type'} is not supported by the simulator.`, 501, 'NotImplemented');
@@ -454,19 +478,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   const name = schemaName.toLowerCase();
   const taken = (n) => Object.hasOwn(mapping.fields, n) || n === mapping.idColumn;
   if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
-  // A calculated column whose designer XAML the platform refuses (native, hosted creates 2026-11-26: 400 0x80060424).
-  // A definition that is no workflow XAML is refused by the workflow runtime (live cov2-operations-defs
-  // def-create-calculated-invalid-formula); the correlation id is the service's own.
-  const calculated = Number(attr.SourceType?.Value ?? attr.SourceType) === 1;
-  if (calculated && String(attr.FormulaDefinition ?? '').trim() && !isCalculatedXaml(attr.FormulaDefinition))
-    throw fail(
-      `The workflow definition is not supported by the Workflow Runtime Engine. Correlation id: ${randomUUID()}.`,
-      400,
-      'InvalidRequest',
-      '0x80045020',
-    );
-  if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
-    throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
+  assertCalculatedFormula(attr, name);
   const field = columnField(api, attr, dataverseType, schemaName, primary);
   if (!system && !imported) applyCreatedDefaults(field.columnMetadata, attr, table);
   if (system)
