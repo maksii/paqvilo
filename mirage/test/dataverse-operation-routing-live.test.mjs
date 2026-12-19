@@ -125,9 +125,10 @@ const refusal = (answer, status, code, message) => {
 };
 const alias = (value) => encodeURIComponent(JSON.stringify(value));
 
-// Live ns-unbound-custom-action and open53 POST.Microsoft.Dynamics.CRM.CreateMultiple; a qualified platform action has
-// no recording and stays served.
-test('a qualified custom API action or a name with no unbound action finds no resource; a platform action is served', async (t) => {
+// Live ns-unbound-custom-action, open53 POST.Microsoft.Dynamics.CRM.CreateMultiple and, for a platform action, cov3-cross
+// 1797639350802 qualified-platform-unbound-action (the unqualified name is served).
+// @test-kind observation: qualified unbound routing checked against live cov-operations, open53 and cov3-cross 1797639350802
+test('a qualified custom API action, a name with no unbound action and a platform action find no resource', async (t) => {
   const { send } = await start(t);
   refusal(
     await send('POST', 'Microsoft.Dynamics.CRM.x_Act', {}),
@@ -141,9 +142,13 @@ test('a qualified custom API action or a name with no unbound action finds no re
     '0x80060888',
     "Resource not found for the segment 'Microsoft.Dynamics.CRM.CreateMultiple'.",
   );
-  const served = await send('POST', 'Microsoft.Dynamics.CRM.PublishAllXml', {});
-  assert.equal(served.status, (await send('POST', 'PublishAllXml', {})).status);
-  assert.notEqual(served.status, 404);
+  refusal(
+    await send('POST', 'Microsoft.Dynamics.CRM.PublishAllXml', {}),
+    404,
+    '0x80060888',
+    "Resource not found for the segment 'Microsoft.Dynamics.CRM.PublishAllXml'.",
+  );
+  assert.notEqual((await send('POST', 'PublishAllXml', {})).status, 404);
 });
 
 // Live ns-unbound-function, ns-unbound-custom-function, unqualified-bound-function, head-function, post-metadata-document.

@@ -231,10 +231,10 @@ describe('Copilot Studio and Teams messages over HTTP', () => {
   });
 
   it('shared workspace is reused by name', async () => {
-    const first = await call('Microsoft.Dynamics.CRM.GetOrCreateSharedWorkspace', {
+    const first = await call('GetOrCreateSharedWorkspace', {
       target: { name: 'Invented workspace' },
     });
-    const second = await call('Microsoft.Dynamics.CRM.GetOrCreateSharedWorkspace', {
+    const second = await call('GetOrCreateSharedWorkspace', {
       target: { name: 'invented workspace' },
     });
     assert.equal(first.status, 200);
@@ -252,7 +252,7 @@ describe('Copilot Studio and Teams messages over HTTP', () => {
       body: JSON.stringify({ botid: id(4), name: 'Invented own bot' }),
     });
     assert.equal(created.status, 204, await created.text());
-    const result = await call('Microsoft.Dynamics.CRM.PvaGetUserBots', { RoleType: 0 });
+    const result = await call('PvaGetUserBots', { RoleType: 0 });
     assert.equal(result.status, 200);
     // The administrator reads every bot, whoever owns it; only a bot with a publisher counts as published.
     const bots = JSON.parse(result.body.Bots);
@@ -438,7 +438,7 @@ describe('Copilot Studio messages check the caller against the row they touch', 
   // @test-kind security: a Basic User without the create privilege on sharedworkspace is refused, and no workspace row is written.
   it('a Basic User cannot create a shared workspace, and no row is written', async () => {
     const before = guarded();
-    const result = await request(basic, 'POST', 'Microsoft.Dynamics.CRM.GetOrCreateSharedWorkspace', {
+    const result = await request(basic, 'POST', 'GetOrCreateSharedWorkspace', {
       target: { name: 'Invented denied workspace' },
     });
     assert.equal(result.status, 403);

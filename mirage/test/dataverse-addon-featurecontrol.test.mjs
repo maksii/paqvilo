@@ -162,20 +162,20 @@ describe('feature-control and default messages over HTTP', () => {
 
   // @test-kind observation: the refusal of an unknown setting follows one native capture (operations-actions/1797468488595).
   it('a bool setting reads the seeded row; a missing or inactive one is refused', async () => {
-    const enabled = await act('Microsoft.Dynamics.CRM.RetrieveBoolFeatureControlSetting', {
+    const enabled = await act('RetrieveBoolFeatureControlSetting', {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Enabled',
     });
     assert.equal(enabled.status, 200);
     assert.equal(enabled.body.IsEnabled, true);
-    const missing = await act('Microsoft.Dynamics.CRM.RetrieveBoolFeatureControlSetting', {
+    const missing = await act('RetrieveBoolFeatureControlSetting', {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Nope',
     });
     assert.equal(missing.status, 400);
     assert.equal(missing.body.error.code, '0x80040216');
     assert.equal(missing.body.error.message, 'FeatureControlSetting namespacevalue or featurecontrolname is not valid');
-    const inactive = await act('Microsoft.Dynamics.CRM.RetrieveBoolFeatureControlSetting', {
+    const inactive = await act('RetrieveBoolFeatureControlSetting', {
       NamespaceValue: 'contoso_off',
       FeatureControlName: 'Enabled',
     });
@@ -184,7 +184,7 @@ describe('feature-control and default messages over HTTP', () => {
 
   // @test-kind observation: the setting shape (Type {}, Value { Type, typed Value }) follows RetrieveFeatureControlSettings.absent (operations-actions/1797468488595), the type all three messages share.
   it('a namespace returns all its active settings with their types and string values', async () => {
-    const result = await act('Microsoft.Dynamics.CRM.RetrieveFeatureControlSettingsByNamespace', {
+    const result = await act('RetrieveFeatureControlSettingsByNamespace', {
       NamespaceName: 'contoso_ns',
     });
     assert.equal(result.status, 200);
@@ -197,7 +197,7 @@ describe('feature-control and default messages over HTTP', () => {
       Value: { Type: 'System.Int32', Value: 5 },
     });
     assert.equal(byName.Enabled.Value.Type, 'System.Boolean');
-    const strings = await act('Microsoft.Dynamics.CRM.GetFeatureControlStringSettingsForNamespaceWithUserContext', {
+    const strings = await act('GetFeatureControlStringSettingsForNamespaceWithUserContext', {
       NamespaceName: 'contoso_ns',
       FeatureControlSettingNames: [],
       AdditionalFilterNames: [],
@@ -209,13 +209,13 @@ describe('feature-control and default messages over HTTP', () => {
 
   // @test-kind observation: the refusal of an unknown setting follows one native capture, the found setting's shape RetrieveFeatureControlSettings.absent (operations-actions/1797468488595).
   it('a single setting that is missing is refused', async () => {
-    const result = await act('Microsoft.Dynamics.CRM.RetrieveFeatureControlSetting', {
+    const result = await act('RetrieveFeatureControlSetting', {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Nope',
     });
     assert.equal(result.status, 400);
     assert.equal(result.body.error.code, '0x80040216');
-    const found = await act('Microsoft.Dynamics.CRM.RetrieveFeatureControlSetting', {
+    const found = await act('RetrieveFeatureControlSetting', {
       NamespaceValue: 'contoso_ns',
       FeatureControlName: 'Label',
     });
@@ -270,14 +270,14 @@ describe('feature-control and default messages over HTTP', () => {
   });
 
   it('card clone returns a new id and copies the definition; an unknown card is 404', async () => {
-    const cloned = await act('Microsoft.Dynamics.CRM.CardCreateClone', { CardName: 'Clone', CardId: CARD });
+    const cloned = await act('CardCreateClone', { CardName: 'Clone', CardId: CARD });
     assert.equal(cloned.status, 200);
     assert.match(cloned.body.CardIdClone, /^[0-9a-f-]{36}$/);
     const row = rows('card').find((r) => r.cardid === cloned.body.CardIdClone);
     assert.equal(row.name, 'Clone');
-    const json = await act('Microsoft.Dynamics.CRM.CardGetFullJson', { CardId: cloned.body.CardIdClone });
+    const json = await act('CardGetFullJson', { CardId: cloned.body.CardIdClone });
     assert.equal(json.body.CardFullJson, '{"type":"card"}');
-    const unknown = await act('Microsoft.Dynamics.CRM.CardGetFullJson', {
+    const unknown = await act('CardGetFullJson', {
       CardId: 'a3000000-0000-4000-8000-0000000000ee',
     });
     assert.equal(unknown.status, 404);
@@ -286,14 +286,14 @@ describe('feature-control and default messages over HTTP', () => {
 
   it('an NPS score outside 0 to 10 is refused; a valid one answers 204', async () => {
     const base = { AppModuleId: 'app', Browser: 'Edge', Device: 'Desktop' };
-    assert.equal((await act('Microsoft.Dynamics.CRM.CreateNPSUserRating', { ...base, Score: 7 })).status, 204);
-    const high = await act('Microsoft.Dynamics.CRM.CreateNPSUserRating', { ...base, Score: 11 });
+    assert.equal((await act('CreateNPSUserRating', { ...base, Score: 7 })).status, 204);
+    const high = await act('CreateNPSUserRating', { ...base, Score: 11 });
     assert.equal(high.status, 400);
     assert.equal(high.body.error.code, '0x80040203');
   });
 
   it('UpdateFeatureConfig stores the config and answers 204', async () => {
-    const result = await act('Microsoft.Dynamics.CRM.UpdateFeatureConfig', {
+    const result = await act('UpdateFeatureConfig', {
       FeatureType: 3,
       ConfigData: '{"on":true}',
     });
@@ -303,7 +303,7 @@ describe('feature-control and default messages over HTTP', () => {
 
   // @test-kind observation: the report-not-found fault follows one native capture (operations-actions/1797468488595).
   it('a Power BI message with no pack handler answers the plug-in fault for a missing report, else FeatureNotEnabled', async () => {
-    const result = await act('Microsoft.Dynamics.CRM.GetPBIReportRefreshStatus', { ReportId: REPORT });
+    const result = await act('GetPBIReportRefreshStatus', { ReportId: REPORT });
     assert.equal(result.status, 400);
     assert.equal(result.body.error.code, '0x80040265');
     const message = result.body.error.message;
@@ -317,13 +317,10 @@ describe('feature-control and default messages over HTTP', () => {
     assert.equal(detail.length, 1024);
     assert.ok(detail.endsWith('...'));
     store.state.tables.report = [{ reportid: REPORT, name: 'Invented report' }];
-    const stored = await act('Microsoft.Dynamics.CRM.GetPBIReportRefreshStatus', { ReportId: REPORT });
+    const stored = await act('GetPBIReportRefreshStatus', { ReportId: REPORT });
     delete store.state.tables.report;
     assert.equal(stored.body.error.code, '0x80061113');
-    assert.equal(
-      (await act('Microsoft.Dynamics.CRM.ImportCardTypeSchema', { ImportCardTypeSchema: '{}' })).body.error.code,
-      '0x80061113',
-    );
+    assert.equal((await act('ImportCardTypeSchema', { ImportCardTypeSchema: '{}' })).body.error.code, '0x80061113');
   });
 
   it('a trusted pack handler replaces the Power BI default', async () => {
@@ -343,7 +340,7 @@ describe('feature-control and default messages over HTTP', () => {
     );
     const replaced = await start([pack]);
     try {
-      const result = await replaced.send('POST', 'Microsoft.Dynamics.CRM.GetPBIReportRefreshStatus', {
+      const result = await replaced.send('POST', 'GetPBIReportRefreshStatus', {
         ReportId: REPORT,
       });
       assert.equal(result.status, 200);
@@ -356,10 +353,10 @@ describe('feature-control and default messages over HTTP', () => {
 
   // @test-kind observation: the not-integrated refusal follows one native capture (operations-functions/1797468188669).
   it('analytics and Finance and Operations probes answer their documented defaults', async () => {
-    const analytics = await send('GET', 'Microsoft.Dynamics.CRM.RetrieveAnalyticsStoreDetails()');
+    const analytics = await send('GET', 'RetrieveAnalyticsStoreDetails()');
     assert.equal(analytics.status, 200);
     assert.deepEqual(analytics.body.AnalyticsStoreDetails, { Endpoint: null });
-    const fo = await send('GET', 'Microsoft.Dynamics.CRM.RetrieveFinanceAndOperationsIntegrationDetails()');
+    const fo = await send('GET', 'RetrieveFinanceAndOperationsIntegrationDetails()');
     assert.equal(fo.status, 400);
     assert.equal(fo.body.error.code, '0x80048d0b');
     assert.equal(fo.body.error.message, 'Dataverse enviornment is not integrated with FinanceAndOperations');
@@ -456,7 +453,7 @@ describe('card, profile and feature-control messages refuse a Basic User on rows
   // @test-kind security: a Basic User must not read a card definition the administrator owns, the same refusal as a direct read.
   it('a Basic User cannot read an admin card definition through CardGetFullJson', async () => {
     const code = await directRefusal('GET', `cards(${ADMIN_CARD})`);
-    const result = await request(basic, 'POST', 'Microsoft.Dynamics.CRM.CardGetFullJson', { CardId: ADMIN_CARD });
+    const result = await request(basic, 'POST', 'CardGetFullJson', { CardId: ADMIN_CARD });
     assert.equal(result.status, 403);
     assert.equal(result.body.error.code, code);
     assert.equal(JSON.stringify(result.body).includes('CARD-DEF'), false);
@@ -464,7 +461,7 @@ describe('card, profile and feature-control messages refuse a Basic User on rows
 
   // @test-kind security: the System Administrator still reads the card definition through CardGetFullJson.
   it('the System Administrator still reads the card definition through CardGetFullJson', async () => {
-    const result = await request(admin, 'POST', 'Microsoft.Dynamics.CRM.CardGetFullJson', { CardId: ADMIN_CARD });
+    const result = await request(admin, 'POST', 'CardGetFullJson', { CardId: ADMIN_CARD });
     assert.equal(result.status, 200);
     assert.equal(result.body.CardFullJson, DEFINITION);
   });
@@ -473,7 +470,7 @@ describe('card, profile and feature-control messages refuse a Basic User on rows
   it('a Basic User cannot copy an admin card through CardCreateClone, and no card is written', async () => {
     const code = await directRefusal('GET', `cards(${ADMIN_CARD})`);
     const before = guarded();
-    const result = await request(basic, 'POST', 'Microsoft.Dynamics.CRM.CardCreateClone', {
+    const result = await request(basic, 'POST', 'CardCreateClone', {
       CardName: 'Invented intruder card',
       CardId: ADMIN_CARD,
     });
@@ -484,7 +481,7 @@ describe('card, profile and feature-control messages refuse a Basic User on rows
 
   // @test-kind security: the System Administrator still copies a card, and the copy holds the same definition.
   it('the System Administrator still copies a card through CardCreateClone', async () => {
-    const result = await request(admin, 'POST', 'Microsoft.Dynamics.CRM.CardCreateClone', {
+    const result = await request(admin, 'POST', 'CardCreateClone', {
       CardName: 'Invented admin copy',
       CardId: ADMIN_CARD,
     });
@@ -558,7 +555,7 @@ describe('card, profile and feature-control messages refuse a Basic User on rows
   // @test-kind security: a Basic User must not store the organization feature configuration, which only the administrator may.
   it('a Basic User cannot update the feature configuration, and the stored one is unchanged', async () => {
     const before = guarded();
-    const result = await request(basic, 'POST', 'Microsoft.Dynamics.CRM.UpdateFeatureConfig', {
+    const result = await request(basic, 'POST', 'UpdateFeatureConfig', {
       FeatureType: 3,
       ConfigData: '{"on":false}',
     });
@@ -569,7 +566,7 @@ describe('card, profile and feature-control messages refuse a Basic User on rows
 
   // @test-kind security: the System Administrator still stores the feature configuration.
   it('the System Administrator still updates the feature configuration', async () => {
-    const result = await request(admin, 'POST', 'Microsoft.Dynamics.CRM.UpdateFeatureConfig', {
+    const result = await request(admin, 'POST', 'UpdateFeatureConfig', {
       FeatureType: 3,
       ConfigData: '{"on":true}',
     });
@@ -631,7 +628,7 @@ describe('a card clone refused by its after-write hook writes no card', () => {
         { cardid: SOURCE_CARD, name: 'Invented source card', appdefinition: '{"type":"card"}' },
       ];
       const before = store.state.tables.card.length;
-      const result = await fetch(`${started.origin}/api/data/${VERSION}/Microsoft.Dynamics.CRM.CardCreateClone`, {
+      const result = await fetch(`${started.origin}/api/data/${VERSION}/CardCreateClone`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ CardName: REFUSED_NAME, CardId: SOURCE_CARD }),

@@ -20,7 +20,6 @@ const SUBJECT = 'invented-subject-1';
 const AUDIENCE = 'api://AzureADTokenExchange';
 const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const API = '/api/data/v9.2/';
-const CRM = 'Microsoft.Dynamics.CRM.';
 const CRLF = '\r\n';
 
 process.env[SECRET_VAR] = 'core-test-secret';
@@ -283,10 +282,10 @@ describe('request body', () => {
     };
     const s = await start({ extensions: [extension] });
     const sent = Buffer.from('{ }\r\n', 'utf8');
-    const res = await s.send('POST', `${CRM}PaqBytes`, sent, { 'content-type': 'application/json' });
+    const res = await s.send('POST', 'PaqBytes', sent, { 'content-type': 'application/json' });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { hex: sent.toString('hex'), isBuffer: true });
-    const refused = await s.send('POST', `${CRM}PaqBytes`, Buffer.from([0xff, 0x00, 0xfe]), {
+    const refused = await s.send('POST', 'PaqBytes', Buffer.from([0xff, 0x00, 0xfe]), {
       'content-type': 'application/octet-stream',
     });
     assert.equal(refused.status, 415);

@@ -491,7 +491,7 @@ async function notificationHarness() {
 test('the recipient reads the notification an administrator sent, and the recipient is its owner', async () => {
   const t = await notificationHarness();
   try {
-    const sent = await t.call('admin', 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+    const sent = await t.call('admin', 'POST', 'SendAppNotification', {
       Title: 'Invented notice',
       Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
     });
@@ -512,7 +512,7 @@ test('the recipient reads the notification an administrator sent, and the recipi
 test('a Basic User without prvSendAppNotification is refused, and no notification is written', async () => {
   const t = await notificationHarness();
   try {
-    const refused = await t.call('sender', 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+    const refused = await t.call('sender', 'POST', 'SendAppNotification', {
       Title: 'Invented refused notice',
       Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
     });
@@ -523,11 +523,32 @@ test('a Basic User without prvSendAppNotification is refused, and no notificatio
   }
 });
 
+// @test-kind observation: live cov3-cross 1797639350802 qualified-platform-unbound-action answers 404 for a namespace-qualified platform action (cov-operations ns-unbound-*, open53 for the others); the caller's privileges do not change it
+test('a namespace-qualified platform action finds no resource for an administrator and a Basic User, and writes nothing', async () => {
+  const t = await notificationHarness();
+  try {
+    for (const who of ['admin', 'sender']) {
+      const refused = await t.call(who, 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+        Title: 'Invented qualified notice',
+        Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
+      });
+      assert.equal(refused.status, 404, `${who}: ${JSON.stringify(refused.body)}`);
+      assert.deepEqual(refused.body.error, {
+        code: '0x80060888',
+        message: "Resource not found for the segment 'Microsoft.Dynamics.CRM.SendAppNotification'.",
+      });
+    }
+    assert.equal(t.store.state.tables.appnotification?.length ?? 0, 0, 'a qualified call writes no row');
+  } finally {
+    await t.close();
+  }
+});
+
 // @test-kind compatibility: Learn "Send in-app notifications" says the notification belongs to its recipient, so another Basic User does not read it. The Recipient names its type, as the recorded native reader requires of a crmbaseentity parameter.
 test('another Basic User does not read a notification sent to someone else', async () => {
   const t = await notificationHarness();
   try {
-    const sent = await t.call('admin', 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+    const sent = await t.call('admin', 'POST', 'SendAppNotification', {
       Title: 'Invented private notice',
       Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
     });

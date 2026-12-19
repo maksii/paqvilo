@@ -365,7 +365,7 @@ function singleSpecialResource(head, count) {
   if (count === 1 && head.args === undefined && head.name === '$metadata') return { kind: 'metadata' };
   if (count === 1 && head.args === undefined && head.name === '$batch') return { kind: 'batch' };
   if (count === 1 && FUNCTION_NAME.test(head.name)) {
-    // A namespace-qualified name is marked: the service finds only some of them (dataverse-api.mjs qualifiedUnboundMissing).
+    // A namespace-qualified name is marked: the service finds none of them (dataverse-api.mjs assertUnqualifiedUnbound).
     if (head.name.startsWith(QUALIFIED))
       return { kind: 'function', name: head.name.slice(QUALIFIED.length), params: head.args, qualified: true };
     return { kind: 'function', name: head.name, params: head.args };
