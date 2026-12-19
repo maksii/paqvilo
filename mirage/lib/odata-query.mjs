@@ -350,7 +350,7 @@ export function parseODataExpression(
     }
     if (dialect === 'extended' && ODATA_EXTENDED_FUNCTIONS.has(lower)) return { type: 'call', name: lower, args };
     if ((strictEdm || extendedFunctionsNotImplemented) && ODATA_EXTENDED_FUNCTIONS.has(lower))
-      fail(`The "${name}" function isn't supported.`, 501, 'UnsupportedQueryFunction', { innerCode: '0x8006088a' });
+      fail(`The "${name}" function isn't supported.`, 501, 'UnsupportedQueryFunction', { functionRefusal: true });
     unsupported(`Unsupported OData function ${name}`);
   };
   const functionCall = (name) => {

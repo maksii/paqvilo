@@ -699,9 +699,9 @@ function standardErrorResponse(options) {
     return respond(413, String(details.innerCode ?? internal ?? 'PayloadTooLarge'), error.message, plain);
   if (status === 409 && internal === 'StateConflict') return respond(409, internal, error.message, plain);
   // A local capability gap (501) keeps its status and reason; any other server failure is the portal's generic 9004010A.
-  // A service refusal with its inner code (UnsupportedQueryFunction 0x8006088a) keeps the CDS envelope at 501.
-  if (status === 501 && internal === 'UnsupportedQueryFunction' && details.innerCode)
-    return dataverseErrorResponse(options);
+  // A service refusal of a $filter function (odata-query.mjs functionRefusal) keeps the CDS envelope at 501 (0x8006088a).
+  if (status === 501 && internal === 'UnsupportedQueryFunction' && details.functionRefusal)
+    return dataverseErrorResponse({ ...options, details: { ...details, innerCode: '0x8006088a' } });
   if (status === 501) return respond(501, 'NotImplemented', error.message, plain);
   if (status >= 500)
     return respond(status, '9004010A', 'An unexpected error occurred while processing the request.', plain);

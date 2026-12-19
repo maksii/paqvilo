@@ -6262,7 +6262,10 @@ export class DataStore {
         ? {
             paging: {
               nextOffset: skip + values.length,
-              lastId: rows.at(-1)?.[m.idColumn] ?? null,
+              // The last row's key for observed keyset paging links (webapi-handler.mjs); absent otherwise.
+              ...(options.portalRequest === true && this.observed?.webApiPagingCursor === 'keyset'
+                ? { lastId: rows.at(-1)?.[m.idColumn] ?? null }
+                : {}),
               moreRecords: skip + values.length < (options.portalRequest && paging.relatedTop ? count : totalLimit),
               totalCount: count,
               // The page's first and last order-column values (cursorText), which the paging cookie carries so the
