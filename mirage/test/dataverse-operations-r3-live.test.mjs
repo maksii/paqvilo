@@ -351,3 +351,55 @@ test('custom API definitions: names, kinds and bindings stay, a duplicate parame
     'Bad Request - Error in query syntax.',
   );
 });
+
+// @test-kind observation: live cov4-operations 1797644103755 setup.relationship.read and r4-relationship-put-success (.by-schema-name.read, .schema-name-change)
+test('a created 1:N relationship has the service defaults, a PUT sets its menu, a new SchemaName finds no relationship', async (t) => {
+  const { send } = await start(t);
+  await definedTable(send);
+  const body = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata',
+    SchemaName: 'new_item_bin',
+    ReferencedEntity: 'x_item',
+    ReferencingEntity: 'new_bin',
+    ReferencedAttribute: 'x_itemid',
+    Lookup: {
+      '@odata.type': 'Microsoft.Dynamics.CRM.LookupAttributeMetadata',
+      SchemaName: 'new_itemref',
+      DisplayName: label('Item'),
+    },
+  };
+  created(await send('POST', 'RelationshipDefinitions', body));
+  const path =
+    "RelationshipDefinitions(SchemaName='new_item_bin')/Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata";
+  const read = (await send('GET', path)).json;
+  assert.deepEqual([read.SecurityTypes, read.IntroducedVersion, read.RelationshipBehavior], ['Append', '1.0', 1]);
+  const menu = read.AssociatedMenuConfiguration;
+  assert.deepEqual([menu.Behavior, menu.Order, menu.IsCustomizable], ['UseCollectionName', 10000, true]);
+  const put = {
+    ...body,
+    ReferencingAttribute: 'new_itemref',
+    CascadeConfiguration: {
+      Assign: 'NoCascade',
+      Delete: 'Restrict',
+      Archive: 'NoCascade',
+      Merge: 'NoCascade',
+      Reparent: 'NoCascade',
+      Share: 'NoCascade',
+      Unshare: 'NoCascade',
+      RollupView: 'NoCascade',
+    },
+    AssociatedMenuConfiguration: { Behavior: 'UseLabel', Group: 'Details', Label: label('Bins here'), Order: 10000 },
+  };
+  created(await send('PUT', "RelationshipDefinitions(SchemaName='new_item_bin')", put));
+  const changed = (await send('GET', path)).json.AssociatedMenuConfiguration;
+  assert.deepEqual(
+    [changed.Behavior, changed.IsCustomizable, changed.Label.UserLocalizedLabel.Label],
+    ['UseLabel', true, 'Bins here'],
+  );
+  refusal(
+    await send('PUT', "RelationshipDefinitions(SchemaName='new_item_bin')", { ...put, SchemaName: 'new_item_binx' }),
+    404,
+    '0x80040217',
+    'Could not find an Entity Relationship with specified schema name: new_item_binx',
+  );
+});

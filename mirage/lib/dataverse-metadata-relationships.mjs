@@ -515,9 +515,37 @@ function planOneToMany(api, body, { lookupName, referencingNav, extend = false }
     referencingNav,
     hierarchical,
     ...(cascade ? { cascade } : {}),
-    ...(body.AssociatedMenuConfiguration ? { associatedMenu: body.AssociatedMenuConfiguration } : {}),
+    ...(body.AssociatedMenuConfiguration ? { associatedMenu: menuOf(body.AssociatedMenuConfiguration) } : {}),
   };
 }
+
+// An AssociatedMenuConfiguration as the relationship stores it: the members a body names, the label by language.
+const MENU_MEMBERS = {
+  Behavior: 'behavior',
+  Group: 'group',
+  Order: 'order',
+  IsCustomizable: 'isCustomizable',
+  AvailableOffline: 'availableOffline',
+  Icon: 'icon',
+  MenuId: 'menuId',
+  QueryApi: 'queryApi',
+  ViewId: 'viewId',
+};
+function menuOf(block) {
+  const menu = {};
+  for (const [property, member] of Object.entries(MENU_MEMBERS))
+    if (block?.[property] !== undefined) menu[member] = block[property];
+  if (block?.Label !== undefined) menu.labels = labelsOf(block.Label);
+  return menu;
+}
+
+// What the service gives a 1:N relationship the Web API creates (live cov4-operations 1797644103755 setup.relationship.read):
+// behavior 1 (SecurityTypes Append), version 1.0 and a menu shown under the collection name.
+const CREATED_ONE_TO_MANY = {
+  relationshipBehavior: 1,
+  introducedVersion: '1.0',
+  associatedMenu: { behavior: 'UseCollectionName', order: 10000, isCustomizable: true },
+};
 
 // Writes the plan: the lookup column (when this plan creates it) and both navigation entries.
 function writeOneToMany(api, plan, field) {
@@ -542,7 +570,10 @@ function writeOneToMany(api, plan, field) {
     // A created relationship archives by removing the link unless the caller names another action (live cov-operations-defs
     // def-put-relationship.read).
     cascade: { Archive: 'RemoveLink', ...plan.cascade },
-    ...(plan.associatedMenu ? { associatedMenu: plan.associatedMenu } : {}),
+    ...(plan.created ? { ...CREATED_ONE_TO_MANY } : {}),
+    ...(plan.associatedMenu || plan.created
+      ? { associatedMenu: { ...(plan.created ? CREATED_ONE_TO_MANY.associatedMenu : {}), ...plan.associatedMenu } }
+      : {}),
     ...(plan.hierarchical ? { hierarchical: true } : {}),
   };
   let referencedRelationships = referenced.relationships;
@@ -585,13 +616,15 @@ function takeOverHierarchy(api, logical) {
     for (const { rel } of entriesOf(api, schema)) delete rel.hierarchical;
 }
 
-export function createOneToMany(api, body, { extend = false } = {}) {
+// created: the Web API creates the relationship (a Solution import keeps what its source gives).
+export function createOneToMany(api, body, { extend = false, created = false } = {}) {
   const lookupName = lookupNameOf(body.Lookup);
   const plan = planOneToMany(api, body, {
     lookupName,
     referencingNav: identifierOf(body.ReferencingEntityNavigationPropertyName ?? lookupName, 'Navigation property'),
     extend,
   });
+  plan.created = created;
   if (plan.hierarchical) takeOverHierarchy(api, plan.referencingLogical);
   writeOneToMany(api, plan, extend ? null : lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
   if (extend) {
@@ -749,13 +782,17 @@ function updateRelationship(api, c, key) {
   const schema = schemaByKey(api, key);
   const body = c.body ?? {};
   const merge = mergeLabelsHeader(c);
-  if (body.SchemaName && lower(body.SchemaName) !== lower(schema)) throw bad('SchemaName cannot change.');
+  // The service finds the relationship by the SchemaName the body gives (live cov4-operations 1797644103755
+  // r4-relationship-put-success.schema-name-change).
+  if (body.SchemaName && lower(body.SchemaName) !== lower(schema))
+    throw notFound(`Could not find an Entity Relationship with specified schema name: ${body.SchemaName}`);
   const hits = entriesOf(api, schema);
   guardHits(api, schema, hits);
   assertWholeCascade(body.CascadeConfiguration);
   for (const { rel } of hits) {
     if (body.CascadeConfiguration) rel.cascade = body.CascadeConfiguration;
-    if (body.AssociatedMenuConfiguration) rel.associatedMenu = body.AssociatedMenuConfiguration;
+    if (body.AssociatedMenuConfiguration)
+      rel.associatedMenu = { ...rel.associatedMenu, ...menuOf(body.AssociatedMenuConfiguration) };
     if (body.DisplayName) rel.displayLabels = mergedLabels(rel.displayLabels, body.DisplayName, merge);
     if (body.Description) rel.descriptionLabels = mergedLabels(rel.descriptionLabels, body.Description, merge);
   }
@@ -1327,7 +1364,7 @@ function relationshipCreate(api, c) {
   const body = c.body ?? {};
   const type = lower(body['@odata.type']);
   let schemaName;
-  if (type.endsWith('onetomanyrelationshipmetadata')) schemaName = createOneToMany(api, body);
+  if (type.endsWith('onetomanyrelationshipmetadata')) schemaName = createOneToMany(api, body, { created: true });
   else if (type.endsWith('manytomanyrelationshipmetadata')) schemaName = createManyToMany(api, body);
   else
     throw bad(

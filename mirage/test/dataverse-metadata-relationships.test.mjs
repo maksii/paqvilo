@@ -278,6 +278,10 @@ test('1:N create adds the lookup and both navigation entries, answering 204 with
     cascade: { Archive: 'RemoveLink', Assign: 'NoCascade', Delete: 'RemoveLink' },
     isManaged: false,
     isCustomizable: true,
+    // What the service gives a created 1:N relationship (live cov4-operations 1797644103755 setup.relationship.read).
+    relationshipBehavior: 1,
+    introducedVersion: '1.0',
+    associatedMenu: { behavior: 'UseCollectionName', order: 10000, isCustomizable: true },
   });
   assert.deepEqual(mappings.sample_bank.relationships.sample_accountid, {
     entity: 'account',
@@ -290,6 +294,10 @@ test('1:N create adds the lookup and both navigation entries, answering 204 with
     cascade: { Archive: 'RemoveLink', Assign: 'NoCascade', Delete: 'RemoveLink' },
     isManaged: false,
     isCustomizable: true,
+    // What the service gives a created 1:N relationship (live cov4-operations 1797644103755 setup.relationship.read).
+    relationshipBehavior: 1,
+    introducedVersion: '1.0',
+    associatedMenu: { behavior: 'UseCollectionName', order: 10000, isCustomizable: true },
   });
 });
 
