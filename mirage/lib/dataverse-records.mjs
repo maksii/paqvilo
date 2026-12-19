@@ -351,7 +351,7 @@ const keyNotDeclared = (mapping) =>
 // quoted value and a number column an unquoted one, and no part is null (live cov-odata-query altkey.case,
 // altkey.unquotedNumber; cov8-odata-query key.multiPartAlternateKeyRead.quotedNumber, .nullPart). `kindOf(name)` answers
 // a column's value kind.
-const KEY_PART = /([A-Za-z_]\w*)\s*=\s*('(?:[^']|'')*'|[^,]*)/g;
+const KEY_PART = /([A-Za-z_]\w*)\s*=\s*('(?:[^']|'')*'|[^,]*)/g; // NOSONAR: scans one URL key segment; a lookbehind that kept the leftmost-match names (a digit may precede one) costs as much
 const NUMBER_KINDS = new Set(['integer', 'number', 'decimal', 'money', 'double', 'choice']);
 const keyPartBinds = (value, kind) =>
   value.startsWith("'") ? !NUMBER_KINDS.has(kind) : value !== 'null' && kind !== 'string';
@@ -473,47 +473,50 @@ const NATIVE_AGGREGATE = /^\s*<fetch\b[^>]*?\saggregate\s*=\s*["']true["']/i;
 const aggregateContext = (c, info, names) =>
   info.aggregate && !names.length ? (parseSelect(c.url.searchParams.get('$select')) ?? []) : names;
 const ODATA_COMPARISON =
-  /^\s*([A-Za-z_]\w*)\s+(eq|ne|gt|ge|lt|le)\s+('(?:[^']|'')*'|-?\d+(?:\.\d+)?|true|false|null)\s*$/i;
+  /^\s*([a-z_]\w*)\s+(eq|ne|gt|ge|lt|le)\s+('(?:[^']|'')*'|-?\d+(?:\.\d+)?|true|false|null)\s*$/i; // NOSONAR: one anchored comparison of a link filter, its parts in the order the grammar reads them
 // The conditions of a plain $filter of comparisons joined by and; null for any other.
 // Comparisons joined by one connective, and or or (live cov5-fetchxml combo.expand-filter-other-forms, .or).
 function linkFilter(text) {
   if (!text?.trim()) return '';
-  const ors = text.split(/\s+or\s+/i);
-  const ands = text.split(/\s+and\s+/i);
+  // A whitespace run is split at its first character, so a split is tried once per run.
+  const ors = text.split(/(?<!\s)\s+or\s+/i);
+  const ands = text.split(/(?<!\s)\s+and\s+/i);
   if (ors.length > 1 && ands.length > 1) return null;
   const conditions = [];
   for (const part of ors.length > 1 ? ors : ands) {
-    const call = TEXT_FUNCTION.exec(part);
-    if (call) {
-      const [, name, column, literal] = call;
-      const value = literal.replaceAll("''", "'");
-      const [operator, written] = TEXT_FUNCTIONS[name.toLowerCase()](value);
-      conditions.push(
-        `<condition attribute="${column}" operator="${operator}" value="${xmlAttributeText(written)}" />`,
-      );
-      continue;
-    }
-    const match = ODATA_COMPARISON.exec(part);
-    if (!match) return null;
-    const [, property, operator, literal] = match;
-    const name = /^_(\w+)_value$/.exec(property)?.[1] ?? property;
-    const op = operator.toLowerCase();
-    if (/^null$/i.test(literal)) {
-      if (op !== 'eq' && op !== 'ne') return null;
-      conditions.push(`<condition attribute="${name}" operator="${op === 'eq' ? 'null' : 'not-null'}" />`);
-      continue;
-    }
-    const value = literal.startsWith("'")
-      ? literal.slice(1, -1).replaceAll("''", "'")
-      : (BOOLEAN_TEXT[literal.toLowerCase()] ?? literal);
-    conditions.push(`<condition attribute="${name}" operator="${op}" value="${xmlAttributeText(value)}" />`);
+    const condition = linkCondition(part);
+    if (condition == null) return null;
+    conditions.push(condition);
   }
   return `<filter${ors.length > 1 ? ' type="or"' : ''}>${conditions.join('')}</filter>`;
+}
+// The condition of one part of a link filter; null for a part it cannot be.
+function linkCondition(part) {
+  const call = TEXT_FUNCTION.exec(part);
+  if (call) {
+    const [, name, column, literal] = call;
+    const value = literal.replaceAll("''", "'");
+    const [operator, written] = TEXT_FUNCTIONS[name.toLowerCase()](value);
+    return `<condition attribute="${column}" operator="${operator}" value="${xmlAttributeText(written)}" />`;
+  }
+  const match = ODATA_COMPARISON.exec(part);
+  if (!match) return null;
+  const [, property, operator, literal] = match;
+  const name = /^_(\w+)_value$/.exec(property)?.[1] ?? property;
+  const op = operator.toLowerCase();
+  if (/^null$/i.test(literal)) {
+    if (op !== 'eq' && op !== 'ne') return null;
+    return `<condition attribute="${name}" operator="${op === 'eq' ? 'null' : 'not-null'}" />`;
+  }
+  const value = literal.startsWith("'")
+    ? literal.slice(1, -1).replaceAll("''", "'")
+    : (BOOLEAN_TEXT[literal.toLowerCase()] ?? literal);
+  return `<condition attribute="${name}" operator="${op}" value="${xmlAttributeText(value)}" />`;
 }
 const BOOLEAN_TEXT = { true: '1', false: '0' };
 // startswith, endswith and contains(column,'text') filter the link by the text (live cov4-fetchxml
 // combo.expand-filter-function, cov5-fetchxml combo.expand-filter-other-forms, .endswith).
-const TEXT_FUNCTION = /^\s*(startswith|endswith|contains)\(\s*([A-Za-z_]\w*)\s*,\s*'((?:[^']|'')*)'\s*\)\s*$/i;
+const TEXT_FUNCTION = /^\s*(startswith|endswith|contains)\(\s*([a-z_]\w*)\s*,\s*'((?:[^']|'')*)'\s*\)\s*$/i;
 const TEXT_FUNCTIONS = {
   startswith: (value) => ['begins-with', value],
   endswith: (value) => ['ends-with', value],
@@ -532,6 +535,16 @@ const countBesideTop = () =>
       platformName: 'InvalidArgument',
     },
   );
+// The text before a name's trailing parenthesised part, as /\(.*\)$/ removes it: from the first ( on the line that ends
+// with ). A scan of its own, as that pattern tries every ( to the end.
+function withoutTrailingParentheses(text) {
+  if (!text.endsWith(')')) return text;
+  let lineStart = 0;
+  for (const separator of ['\n', '\r', '\u2028', '\u2029'])
+    lineStart = Math.max(lineStart, text.lastIndexOf(separator, text.length - 2) + 1);
+  const open = text.indexOf('(', lineStart);
+  return open < 0 ? text : text.slice(0, open);
+}
 const countsRows = (c) => /^\s*true\s*$/.test(c.url.searchParams.get('$count') ?? '');
 // $top beside FetchXML keeps that many of its rows (live cov2-fetchxml combo.top-beside-fetch).
 function toppedRows(c, rows, besideFetch) {
@@ -543,7 +556,7 @@ function withOrderBy(xml, text) {
   if (!text) return xml;
   const orders = [];
   for (const spec of splitTopLevel(text)) {
-    const match = /^\s*([A-Za-z_]\w*)(?:\s+(asc|desc))?\s*$/i.exec(spec);
+    const match = /^\s*([a-z_]\w*)(?:\s+(asc|desc))?\s*$/i.exec(spec);
     if (!match) return xml;
     const name = /^_(\w+)_value$/.exec(match[1])?.[1] ?? match[1];
     orders.push(`<order attribute="${name}"${match[2]?.toLowerCase() === 'desc' ? ' descending="true"' : ''} />`);
@@ -1513,14 +1526,16 @@ function assertCookieOrder(cookie, orderText) {
   const named = Object.keys(cookie.orderValues).map((name) => name.toLowerCase());
   const id = cookie.idColumn?.toLowerCase();
   // A lookup, a choice and a yes/no column are named in the cookie by their name column (orderCookieColumn).
-  const ordered = order
-    .flatMap((item) => {
-      const name = orderColumnName(item.path[0]).toLowerCase();
-      return [name, name + 'name'];
-    })
-    .filter((name) => name !== id);
+  const ordered = new Set(
+    order
+      .flatMap((item) => {
+        const name = orderColumnName(item.path[0]).toLowerCase();
+        return [name, name + 'name'];
+      })
+      .filter((name) => name !== id),
+  );
   // A column the cookie may leave out (a secured one) is no mismatch; one it names that the order does not is.
-  if (named.some((name) => !ordered.includes(name)))
+  if (named.some((name) => !ordered.has(name)))
     throw invalid('Order by columns do not match those in paging cookie.', '0x80041129');
 }
 
@@ -1701,7 +1716,7 @@ function fetchHeaders(c, rows, xml, webApi) {
 function storedQueryWithinTop(c) {
   const params = c.url?.searchParams;
   if (!params?.has('$top') || !(params.has('savedQuery') || params.has('userQuery'))) return false;
-  return !(Number(params.get('$top')) > c.prefer?.maxPageSize);
+  return !(Number(params.get('$top')) > c.prefer?.maxPageSize); // NOSONAR: <= differs when $top is not a number or no page size is preferred (NaN, undefined)
 }
 
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
@@ -2413,23 +2428,23 @@ export function createRecordHandlers({
   function assertPayload(mapping, body, update) {
     for (const key of Object.keys(body)) {
       if (CONTROL.has(key) || (key.includes('@') && !key.endsWith(BIND))) continue;
-      if (key.endsWith(BIND)) {
-        const nav = key.slice(0, -BIND.length);
-        if (!isBindable(mapping, nav)) throw undeclared(mapping.entitySet, nav);
-        // A row always has an owner (live cov-writes writes.assign-null-owner).
-        if (update && nav === 'ownerid' && body[key] === null)
-          throw invalid('Attribute: ownerid cannot be set to NULL');
-        // An update cannot bind a collection: the service fails naming its own tuple type (live cov-writes
-        // writes.bind-collection-on-update).
-        if (update && navigationOf(mapping, nav)?.many)
-          throw invalid(
-            "System.ArgumentException: Invalid name character in 'Tuple`2'. The '`' character, hexadecimal value 0x60, cannot be included in a name.",
-            '0x80040216',
-          );
-        continue;
-      }
-      admitColumn(mapping, body, key, update);
+      if (key.endsWith(BIND)) assertBinding(mapping, body, key, update);
+      else admitColumn(mapping, body, key, update);
     }
+  }
+  // A nav@odata.bind key of a write.
+  function assertBinding(mapping, body, key, update) {
+    const nav = key.slice(0, -BIND.length);
+    if (!isBindable(mapping, nav)) throw undeclared(mapping.entitySet, nav);
+    // A row always has an owner (live cov-writes writes.assign-null-owner).
+    if (update && nav === 'ownerid' && body[key] === null) throw invalid('Attribute: ownerid cannot be set to NULL');
+    // An update cannot bind a collection: the service fails naming its own tuple type (live cov-writes
+    // writes.bind-collection-on-update).
+    if (update && navigationOf(mapping, nav)?.many)
+      throw invalid(
+        "System.ArgumentException: Invalid name character in 'Tuple`2'. The '`' character, hexadecimal value 0x60, cannot be included in a name.",
+        '0x80040216',
+      );
   }
 
   // The table a navigation leads to, read-authorized up front: a table with no rows still answers 403 when the caller cannot read it.
@@ -4689,6 +4704,16 @@ export function createRecordHandlers({
     const managed = (propertyOrderOf(c, mapping) ?? []).filter((name) =>
       isManagedProperty(readDefinition(mapping, name)),
     );
+    // One group or aggregate column of a row, with its name and formatted value.
+    const writeOutput = (out, key, item) => {
+      const output = outputs.get(key);
+      if (!output || item == null) return;
+      const text = formattedValue(item, output.definition, settings);
+      out[`${key}@OData.Community.Display.V1.AttributeName`] = output.name;
+      if (text != null) out[`${key}${FORMATTED}`] = text;
+      out[key] =
+        fieldKind(output.definition) === 'double' && !isExactNumeric(item) ? jsonNumber(item, output.definition) : item;
+    };
     const query = nativeApplyQuery(params, projected);
     let rows = store.query(mapping.logicalName, query, c.identity, undefined, secured(c, ids ? { ids } : {})).value;
     const top = params.get('$top');
@@ -4705,17 +4730,7 @@ export function createRecordHandlers({
       // An aggregate of whole numbers without a value is 0 (live open21 empty.*).
       for (const alias of integers) row[alias] ??= 0;
       const ordered = Object.entries(row).sort(([x], [y]) => rankOf(x) - rankOf(y) || 0);
-      for (const [key, item] of ordered) {
-        const output = outputs.get(key);
-        if (!output || item == null) continue;
-        const text = formattedValue(item, output.definition, settings);
-        out[`${key}@OData.Community.Display.V1.AttributeName`] = output.name;
-        if (text != null) out[`${key}${FORMATTED}`] = text;
-        out[key] =
-          fieldKind(output.definition) === 'double' && !isExactNumeric(item)
-            ? jsonNumber(item, output.definition)
-            : item;
-      }
+      for (const [key, item] of ordered) writeOutput(out, key, item);
       for (const name of managed) if (!Object.hasOwn(out, name)) out[name] = null;
       return keepAnnotations(ids ? blankColumns(c, mapping, out) : out, c.include);
     });
@@ -4844,6 +4859,31 @@ export function createRecordHandlers({
     return { ...answer, headers, body };
   }
 
+  // The schema a direct Dataverse HTTP read checks its FetchXML against, for the caller of `c`.
+  function nativeFetchSchemaOf(c) {
+    return nativeFetchSchema(store, readFieldsOf, {
+      now: () => store.clock.now(),
+      attributeId: (logical, name) => metadata?.metadataId?.('attribute', logical, name),
+      hasRetainedStore: () => store.state.dataverse?.retained !== undefined,
+      maxPageSize: c.prefer?.maxPageSize,
+      guarded: (logical, name) =>
+        security()?.canRead?.(c.user, logical, name) === false ||
+        Boolean(security()?.maskedFor?.(c.user, logical, name)),
+      hierarchical: (logical, name, id) => {
+        const resolve = c.identity?.dataverse?.hierarchy;
+        return !resolve || resolve(logical, name, id, 'under') != null;
+      },
+    });
+  }
+  // The document of a FetchXML query; malformed XML is an invalid request.
+  function parsedFetchXml(xml) {
+    try {
+      return parseXmlDocument(xml);
+    } catch (cause) {
+      if (cause.code === 'InvalidRequest') throw invalid('Invalid XML.', '0x80040201');
+      throw cause;
+    }
+  }
   function validateFetchXmlRequest(c, mapping, xml) {
     if (isElastic(mapping) && /<link-entity\b/i.test(xml))
       throw invalid('Link entities are not supported', '0x80048d0b');
@@ -4852,30 +4892,8 @@ export function createRecordHandlers({
     const native = Boolean(c.dataverseHttpReader) && !c.portal;
     if (native && xml === '') throw invalid('Expected non-empty string.', '0x80040203');
     // Well-formedness first: malformed XML answers before any entity is read.
-    let document;
-    try {
-      document = parseXmlDocument(xml);
-    } catch (cause) {
-      if (cause.code === 'InvalidRequest') throw invalid('Invalid XML.', '0x80040201');
-      throw cause;
-    }
-    if (native)
-      assertNativeFetchXml(
-        document,
-        nativeFetchSchema(store, readFieldsOf, {
-          now: () => store.clock.now(),
-          attributeId: (logical, name) => metadata?.metadataId?.('attribute', logical, name),
-          hasRetainedStore: () => store.state.dataverse?.retained !== undefined,
-          maxPageSize: c.prefer?.maxPageSize,
-          guarded: (logical, name) =>
-            security()?.canRead?.(c.user, logical, name) === false ||
-            Boolean(security()?.maskedFor?.(c.user, logical, name)),
-          hierarchical: (logical, name, id) => {
-            const resolve = c.identity?.dataverse?.hierarchy;
-            return !resolve || resolve(logical, name, id, 'under') != null;
-          },
-        }),
-      );
+    const document = parsedFetchXml(xml);
+    if (native) assertNativeFetchXml(document, nativeFetchSchemaOf(c));
     const root = /<entity\b[^>]*?\bname\s*=\s*["']([^"']+)["']/i.exec(xml)?.[1];
     if (root == null) throw invalid('Entity Name was not specified in FetchXml String.', '0x80041102');
     // The query runs on the fetch's table; its rows then lack the key of the addressed collection's type.
@@ -5032,13 +5050,39 @@ export function createRecordHandlers({
   // The context lists an expanded navigation the query's columns do not, with its $select (live cov3-fetchxml
   // combo.expand-without-select, combo.expand-nested-options).
   function withExpandedNavigations(c, mapping, names) {
-    const listed = new Set(names.map((name) => name.replace(/\(.*\)$/, '')));
+    const listed = new Set(names.map((name) => withoutTrailingParentheses(name)));
     const added = fetchExpansions(c, mapping)
       .filter(({ item, relationship }) => relationship.many === false && !listed.has(item.navigation))
       .map(({ item }) => `${item.navigation}(${(parseSelect(item.select) ?? []).join(',')})`);
     return added.length ? [...names, ...added] : names;
   }
 
+  // The options a FetchXML read passes the store.
+  function fetchXmlOptions(c, mapping, webApi) {
+    const filter = webApi ? c.url.searchParams.get('$filter') : null;
+    return {
+      metadata: readFieldsOf,
+      dataverseWebApi: webApi,
+      preferredPage: webApi && c.prefer?.maxPageSize != null,
+      ...(filter?.trim() ? { rootODataFilter: filter } : {}),
+      allowAggregateNameOrder: (name) => allowAggregateNameOrder(c, mapping, name),
+      ...rowsOptionsOf(c),
+    };
+  }
+  // A page Prefer odata.maxpagesize sizes carries the paging annotations its include list names (live cov4-fetchxml
+  // prefer.maxpagesize-with-annotations*); $top beside the query answers rows without them (combo.top-with-paging-annotations).
+  function addProjectedPagingAnnotations(c, body, fetched, info, { paged, besideFetch }) {
+    const topped = besideFetch && c.url.searchParams.has('$top');
+    if ((!paged || c.include) && !topped) addFetchPagingAnnotations(c, body, fetched, info);
+  }
+  // The body of a FetchXML page with its context, which lists the page's columns.
+  function fetchContextBody(c, mapping, { besideFetch, info, ordered, service, nativeColumns }) {
+    const named = besideFetch ? withExpandedNavigations(c, mapping, aggregateContext(c, info, ordered)) : ordered;
+    // A stored query on a navigation names the related set alone (live cov3-odata-query views.savedQueryOn*Navigation).
+    const navigated = nativeColumns && Boolean(c.navigation);
+    const listed = named.length && !service && !navigated ? `(${named.join(',')})` : '';
+    return { '@odata.context': contextFor(c, `${mapping.entitySet}${listed}`) };
+  }
   function fetchXmlProjectedPage(c, mapping, xml, { order = 'sorted' } = {}) {
     const webApi = Boolean(c.dataverseHttpReader) && !c.portal;
     const besideFetch = webApi && c.url.searchParams.has('fetchXml');
@@ -5050,15 +5094,7 @@ export function createRecordHandlers({
     const authored = xml;
     if (besideFetch) xml = withFetchOptions(c, mapping, xml);
     if (webApi) xml = withODataOptions(c, xml);
-    const filter = webApi ? c.url.searchParams.get('$filter') : null;
-    const fetched = store.fetchXml(xml, c.identity, {
-      metadata: readFieldsOf,
-      dataverseWebApi: webApi,
-      preferredPage: webApi && c.prefer?.maxPageSize != null,
-      ...(filter?.trim() ? { rootODataFilter: filter } : {}),
-      allowAggregateNameOrder: (name) => allowAggregateNameOrder(c, mapping, name),
-      ...rowsOptionsOf(c),
-    });
+    const fetched = store.fetchXml(xml, c.identity, fetchXmlOptions(c, mapping, webApi));
     const info = fetched.columns;
     // The sql option states its own columns, so an empty first row is written.
     if (!c.url.searchParams.has('sql')) assertFetchProjection(c, info, fetched.entities);
@@ -5075,18 +5111,11 @@ export function createRecordHandlers({
     // collection: no column list in the context and the total record count annotations -1 and false (hosted session
     // F7, dv-reads documents-fetch-plain, sharepointdocument).
     const service = mapping.serviceCollectionAnswer === true;
-    const named = besideFetch ? withExpandedNavigations(c, mapping, aggregateContext(c, info, ordered)) : ordered;
-    // A stored query on a navigation names the related set alone (live cov3-odata-query views.savedQueryOn*Navigation).
-    const navigated = nativeColumns && Boolean(c.navigation);
-    const listed = named.length && !service && !navigated ? `(${named.join(',')})` : '';
-    const body = { '@odata.context': contextFor(c, `${mapping.entitySet}${listed}`) };
+    const body = fetchContextBody(c, mapping, { besideFetch, info, ordered, service, nativeColumns });
     if (nativeColumns) httpCollectionActions(c, mapping, body);
     addFetchCountAnnotations(c, body, authored, fetched, service, { odataCount: besideFetch && countsRows(c) });
     body.value = rows;
-    // A page Prefer odata.maxpagesize sizes carries the paging annotations its include list names (live cov4-fetchxml
-    // prefer.maxpagesize-with-annotations*); $top beside the query answers rows without them (combo.top-with-paging-annotations).
-    const topped = besideFetch && c.url.searchParams.has('$top');
-    if ((!paged || c.include) && !topped) addFetchPagingAnnotations(c, body, fetched, info);
+    addProjectedPagingAnnotations(c, body, fetched, info, { paged, besideFetch });
     addFetchLinkAnnotations(c, body, info);
     const headers = fetchHeaders(c, rows, xml, webApi);
     return {
@@ -5406,6 +5435,11 @@ export function createRecordHandlers({
       assertTracking(c, mapping, readFilter);
       if (url.searchParams.has('$deltatoken')) return deltaPage(c, mapping);
     }
+    return queryPage(c, mapping);
+  }
+  // The page a collection read's query option asks for: FetchXML, SQL, $apply or the plain collection.
+  function queryPage(c, mapping) {
+    const { url } = c;
     const xml = url.searchParams.get('fetchXml') ?? url.searchParams.get('fetchxml');
     if (xml != null && readsNatively(c)) assertBesideFetch(c, mapping);
     if (xml != null) return fetchXmlPage(c, mapping, xml);
@@ -6186,6 +6220,12 @@ export function createRecordHandlers({
     return relatedAnswer(c);
   }
 
+  // A related row in the body of a PATCH.
+  function assertNoDeepUpdate(mapping, body) {
+    for (const [key, value] of Object.entries(body))
+      if (value !== null && typeof value === 'object' && !key.includes('@') && navigationOf(mapping, key))
+        throw invalid('Deep update of navigation properties is not allowed.', '0x80060888');
+  }
   async function patchEntity(c) {
     const { mapping } = c;
     if (/^(?:W\/)?"[^"]+"$/.test(c.headers['if-none-match']))
@@ -6193,10 +6233,7 @@ export function createRecordHandlers({
     const body = bodyOf(mapping.entitySet, c.body, c);
     // A PATCH takes no related rows, whether it updates or creates (live cov3-writes writes.deep-update-single-navigation and
     // writes.upsert-create-deep-insert).
-    if (c.dataverseHttpReader && !c.portal && body && typeof body === 'object')
-      for (const [key, value] of Object.entries(body))
-        if (value !== null && typeof value === 'object' && !key.includes('@') && navigationOf(mapping, key))
-          throw invalid('Deep update of navigation properties is not allowed.', '0x80060888');
+    if (c.dataverseHttpReader && !c.portal && body && typeof body === 'object') assertNoDeepUpdate(mapping, body);
     // The key row is read inside the write slot, so concurrent upserts of one new key create once and then update.
     let key;
     const outcome = await runWrite(() => {
@@ -8381,6 +8418,12 @@ export function createRecordHandlers({
     return row;
   }
 
+  // A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip,
+  // .apply); the UnMaskedData optional parameter is read as on any collection read (masking-rules.test.mjs).
+  function assertCollectionReadOptions(c, url, params) {
+    if (readsNatively(c)) assertBesideStoredQuery(withoutUnmasked(params), {});
+    checkQuery(url, { nativeSyntax: true, reading: true });
+  }
   // The options of a direct request whose route reads no rows of its own (dataverse-route-options.mjs).
   function assertRouteOptions(c, mapping) {
     const { method, route, url } = c;
@@ -8388,12 +8431,7 @@ export function createRecordHandlers({
     const reading = method === 'GET';
     switch (route.kind) {
       case 'collection':
-        if (reading && !ordersOwnOptions(c)) {
-          // A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip,
-          // .apply); the UnMaskedData optional parameter is read as on any collection read (masking-rules.test.mjs).
-          if (readsNatively(c)) assertBesideStoredQuery(withoutUnmasked(params), {});
-          checkQuery(url, { nativeSyntax: true, reading: true });
-        }
+        if (reading && !ordersOwnOptions(c)) assertCollectionReadOptions(c, url, params);
         return;
       case 'entity':
         // A write reads the options of the row it answers.
