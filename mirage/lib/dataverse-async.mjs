@@ -878,7 +878,8 @@ export async function install(
         statecode: STATE.Completed,
         statuscode,
         completedon: stamp(),
-        message: error.message,
+        // An error may carry the job's own message apart from its friendly one (the index job of a key does).
+        message: error.jobMessage ?? error.message,
         friendlymessage: error.message,
         errorcode: errorNumber(error),
       });

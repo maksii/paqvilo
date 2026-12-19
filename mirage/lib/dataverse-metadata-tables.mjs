@@ -132,7 +132,7 @@ export const schemaNameError = (name, type) =>
     '0x80044366',
   );
 // Live cov-operations-defs def-post-column-duplicate.
-const attributeExists = (name, table) =>
+export const attributeExists = (name, table) =>
   fail(
     `An attribute with the specified name ${name} already exists for entity ${table}.`,
     400,
@@ -205,7 +205,15 @@ function globalNameOf(api, bind) {
   if (m[1] != null) throw unparsedGuid();
   const reference = guidOf(m[2]);
   const choice = (api.metadata ?? ids(api)).globalOptionSet(reference);
-  if (!choice) throw fail(`Global option set ${reference} does not exist.`, 404, 'NotFound');
+  // A MetadataId that names no choice leaves the column without one (live cov6-operations 1797653526063
+  // r6-global-choice-bind-unknown-id).
+  if (!choice)
+    throw fail(
+      'IsGlobal is not specified. When IsGlobal is true the picklist will use the global option set that matches the specified option set name.',
+      400,
+      'InvalidRequest',
+      '0x80048403',
+    );
   if (choice.OptionSetType !== 'Picklist') throw fail(`Global option set ${choice.Name} is not a picklist.`);
   return choice.Name;
 }
@@ -886,10 +894,11 @@ export function createKey(c, key, body) {
       'InvalidRequest',
       '0x80060895',
     );
-  // A new key is Pending until its index job (activateKey) has validated the data.
+  // A new key is Pending until its index job (activateKey) has validated the data. The newest key is listed first (live
+  // cov5-operations 1797647698206 r5-key-size-boundary.status and cov6-operations 1797653526063 r6-key-index-job-read.status1).
   mapping.alternateKeys = [
-    ...keys,
     { name, schemaName, attributes, labels: labelMap(body.DisplayName) ?? {}, indexStatus: 'Pending' },
+    ...keys,
   ];
   logMetadataChange(api, 'change', 'entity', logical);
   const keyId = ids(api).metadataId('key', logical, name);
@@ -940,9 +949,28 @@ function keyDuplicates(api, logical, key) {
   return duplicates;
 }
 
+// A failed index job's texts and code (live cov6-operations 1797653526063 r6-key-index-job-read.failed: errorcode
+// -2147204784, the SQL fault as message and this friendly message). Assumed: several columns are listed comma-separated.
+function indexFailure(logical, key) {
+  const columns = key.attributes.map((attribute) => `'${attribute}'`).join(', ');
+  const error = fail(
+    `Index creation failed for Entity Key '${key.schemaName ?? key.name}' on Entity '${logical}' due to duplicate key records found in the database for the selected columns: ${columns}.`,
+    400,
+    'InvalidRequest',
+    '0x80044150',
+  );
+  error.jobMessage =
+    'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]:  Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: 1505';
+  return error;
+}
+// The index job is named after the key and the table's display name (live cov6-operations 1797653526063
+// r6-key-index-job-read.failed and .active).
+const tableDisplayName = (api, logical) =>
+  api.store.state.mappings[logical]?.dataverseMetadata?.labels?.DisplayName?.[DEFAULT_LCID] ?? logical;
+
 /**
  * The index job of an alternate key: the key is
- * Pending, then a system job named "Create index for {key} for table {table}" checks the rows. Unique values make the key Active;
+ * Pending, then a system job named "Create index for {key} for entity {table display name}" checks the rows. Unique values make the key Active;
  * duplicate values make it Failed and fail the job with the duplicate tuples, and ReactivateEntityKey runs the job again once
  * the data is fixed. A key that is not Active neither resolves a key segment nor enforces uniqueness. Returns the job id.
  */
@@ -964,29 +992,20 @@ export async function activateKey(api, logical, keyName, callerId = null) {
       k.indexStatus = duplicates.length ? 'Failed' : 'Active';
       if (!duplicates.length && k.deactivated) k.deactivated = false;
     });
-    if (duplicates.length) {
-      const sample = duplicates
-        .slice(0, 5)
-        .map((values) => `(${values.join(', ')})`)
-        .join(', ');
-      const remainder = duplicates.length > 5 ? ' and ' + (duplicates.length - 5) + ' more' : '';
-      // The code is MultipleRecordsFoundByEntityKey; the job message is a guess.
-      throw fail(
-        `More than one record exists for entity ${logical} with entity key involving attributes ${key.attributes.join(', ')}: ${sample}${remainder}.`,
-        400,
-        'InvalidRequest',
-        '0x8006089D',
-      );
-    }
+    if (duplicates.length) throw indexFailure(logical, key);
     return null;
   };
   if (typeof api.systemJob !== 'function') {
     await evaluate().catch(() => {}); // no job host: the status alone records the outcome
     return null;
   }
-  // asyncoperation operationtype 63 for the index job is a guess.
+  // operationtype 63 (live cov6-operations 1797653526063 r6-key-index-job-read).
   const jobId = await api.systemJob(
-    { name: `Create index for ${key.schemaName ?? key.name} for table ${logical}`, operationtype: 63, callerId },
+    {
+      name: `Create index for ${key.schemaName ?? key.name} for entity ${tableDisplayName(api, logical)}`,
+      operationtype: 63,
+      callerId,
+    },
     evaluate,
   );
   await write(() => {

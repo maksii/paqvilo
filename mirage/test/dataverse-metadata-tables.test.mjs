@@ -341,7 +341,8 @@ test('picklist option values: null takes the next free value, a duplicate explic
   );
 });
 
-test('global option set bind accepts the MetadataId form; an unknown MetadataId answers 404', async () => {
+// @test-kind observation: live cov6-operations 1797653526063 r6-global-choice-bind-unknown-id: a MetadataId that names no global choice answers 400 0x80048403
+test('global option set bind accepts the MetadataId form; an unknown MetadataId answers 400', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createGlobalSet(api, 'new_tagset');
@@ -366,7 +367,7 @@ test('global option set bind accepts the MetadataId form; an unknown MetadataId 
         'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${uuidV5(ORG, 'optionset:nope')})`,
       }),
     }),
-    { status: 404 },
+    { status: 400 },
   );
   await assert.rejects(
     send(api, 'POST', attributes, {

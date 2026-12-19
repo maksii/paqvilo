@@ -22,7 +22,7 @@ import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { SCHEMA_NAME, schemaNameError } from './dataverse-metadata-tables.mjs';
+import { SCHEMA_NAME, attributeExists, schemaNameError } from './dataverse-metadata-tables.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
@@ -390,6 +390,31 @@ function tableOf(api, name) {
   return mappings(api)[logical];
 }
 
+// A relationship create names its tables by logical name; an unknown one answers the service's text (live cov6-operations
+// 1797653526063 r6-relationship-create-refusals.unknown-referenced).
+function relationshipTable(api, name) {
+  const logical = lower(requiredText(name, 'Table logical name'));
+  if (!Object.hasOwn(mappings(api), logical))
+    throw new DataError(`Could not find an entity with specified entity logicalname: ${logical}`, 404, 'NotFound', {
+      innerCode: '0x80040217',
+    });
+  return mappings(api)[logical];
+}
+// A relationship name already taken (live cov6-operations 1797653526063 r6-relationship-create-refusals.many-to-many-rerun).
+const relationshipNameTaken = (schemaName) =>
+  new DataError(
+    `The schema name ${schemaName} for type EntityRelationship is not unique. An ${schemaName} with same name already exists.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80044363' },
+  );
+// A navigation name taken on either table (live cov6-operations 1797653526063 r6-relationship-create-refusals.rerun and
+// .same-navigation).
+const navigationTaken = (nav) =>
+  new DataError(`NavigationPropertyName ${nav} is not unique within an entity`, 400, 'InvalidRequest', {
+    innerCode: '0x80072551',
+  });
+
 // Only tables this API created are changed here; seeded and Solution tables keep their mappings.
 function writable(table, logical) {
   if (table?.dataverseOnly !== true || table.dataverseMetadata?.createdByMetadataApi !== true) {
@@ -474,7 +499,8 @@ const PARENTAL_ACTIONS = ['assign', 'delete', 'reparent', 'share', 'unshare'];
 const CASCADING = new Set(['Cascade', 'Active', 'UserOwned']);
 const parental = (cascade) => PARENTAL_ACTIONS.some((action) => CASCADING.has(cascadeAction(cascade, action)));
 
-// A table has one parental relationship: a second one through another lookup is refused (native, hosted probe 2026-11-26:
+// A table has one parental relationship: a second one through another lookup is refused (native, hosted probe 2026-11-26, and
+// live cov6-operations 1797653526063 r6-second-parental-relationship-conflict, three fresh attempts and a Delete-only one:
 // 400 0x80047007 MultipleParentsNotSupported with this text, naming the existing parent table by its MetadataId). The
 // lookups of one polymorphic or customer column are one relationship each and may all be parental (Learn).
 function assertSingleParent(api, referencingLogical, referencedLogical, lookupName, cascade) {
@@ -496,22 +522,23 @@ function planOneToMany(api, body, { lookupName, referencingNav, extend = false }
   const schemaName = requiredText(body.SchemaName, 'SchemaName');
   const referencedLogical = lower(requiredText(body.ReferencedEntity, 'ReferencedEntity'));
   const referencingLogical = lower(requiredText(body.ReferencingEntity, 'ReferencingEntity'));
-  const referenced = tableOf(api, referencedLogical);
-  const referencing = tableOf(api, referencingLogical);
+  const referenced = relationshipTable(api, referencedLogical);
+  const referencing = relationshipTable(api, referencingLogical);
   writable(referencing, referencingLogical);
-  prefixedName(schemaName, 'Relationship');
+  prefixedName(schemaName, 'EntityRelationship');
   const cascade = assertElasticOneToMany({ referencing, referenced, cascade: body.CascadeConfiguration }); // elastic rules (dataverse-elastic.mjs)
   const referencedAttribute = lower(body.ReferencedAttribute ?? referenced.idColumn); // assumed default: the key
   const referencedNav = identifierOf(body.ReferencedEntityNavigationPropertyName ?? schemaName, 'Navigation property');
-  if (entriesOf(api, schemaName).length) throw bad(`A relationship named ${schemaName} already exists.`);
+  // The service checks the referenced navigation name, then the lookup column (live cov6-operations 1797653526063: a re-run
+  // of a create is refused for its navigation name, a reused lookup, whose navigation is named after it, for the column).
+  // Assumed: the referencing navigation next, and the relationship name after the parental rule.
+  if (navTaken(api, referenced, referencedNav)) throw navigationTaken(referencedNav);
+  if (!extend && hasField(referencing, lookupName)) throw attributeExists(lookupName, referencingLogical);
+  if (navTaken(api, referencing, referencingNav)) throw navigationTaken(referencingNav);
   assertSingleParent(api, referencingLogical, referencedLogical, lookupName, cascade ?? body.CascadeConfiguration);
+  if (entriesOf(api, schemaName).length) throw relationshipNameTaken(schemaName);
   if (!hasField(referenced, referencedAttribute))
     throw missing(`Attribute ${referencedLogical}.${referencedAttribute}`);
-  if (!extend && hasField(referencing, lookupName)) throw bad(`${referencingLogical}.${lookupName} already exists.`);
-  if (navTaken(api, referenced, referencedNav))
-    throw bad(`${referencedLogical} already has navigation ${referencedNav}.`);
-  if (navTaken(api, referencing, referencingNav))
-    throw bad(`${referencingLogical} already has navigation ${referencingNav}.`);
   const hierarchical = body.IsHierarchical === true;
   return {
     schemaName,
@@ -689,11 +716,11 @@ export function createManyToMany(api, body) {
     lower(requiredText(body.IntersectEntityName, 'IntersectEntityName')),
     'Intersect table',
   );
-  const e1 = tableOf(api, l1);
-  const e2 = tableOf(api, l2);
+  const e1 = relationshipTable(api, l1);
+  const e2 = relationshipTable(api, l2);
   assertElasticManyToMany(e1, e2); // no N:N with an elastic table (dataverse-elastic.mjs)
-  prefixedName(schemaName, 'Relationship');
-  if (entriesOf(api, schemaName).length || mappings(api)[intersect]) throw bad(`${schemaName} already exists.`);
+  prefixedName(schemaName, 'EntityRelationship');
+  if (entriesOf(api, schemaName).length || mappings(api)[intersect]) throw relationshipNameTaken(schemaName);
   const attr1 = identifierOf(lower(body.Entity1IntersectAttribute ?? e1.idColumn), 'Intersect attribute');
   const attr2 = identifierOf(lower(body.Entity2IntersectAttribute ?? e2.idColumn), 'Intersect attribute');
   const nav1 = identifierOf(body.Entity1NavigationPropertyName ?? schemaName, 'Navigation property');
@@ -707,7 +734,8 @@ export function createManyToMany(api, body) {
       'A self-referencing many-to-many relationship needs distinct Entity1 and Entity2 intersect attributes and navigation names.',
     );
   }
-  if (navTaken(api, e1, nav1) || navTaken(api, e2, nav2)) throw bad('A navigation property is already in use.');
+  if (navTaken(api, e1, nav1)) throw navigationTaken(nav1);
+  if (navTaken(api, e2, nav2)) throw navigationTaken(nav2);
 
   mappings(api)[intersect] = {
     logicalName: intersect,
@@ -970,7 +998,12 @@ export function createGlobalSet(api, body, { imported = false } = {}) {
   // brings its own definition of a Solution's choice.
   const taken = imported ? Object.keys(standardGlobalOptionSets()) : [...declaredSets(api).keys()];
   if (findSet(api, name) || taken.some((set) => lower(set) === lower(name)))
-    throw bad(`A global option set named ${name} already exists.`);
+    throw new DataError(
+      `The schema name ${name} for type OptionSet is not unique. An ${name} with same name already exists.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80044363' }, // live cov6-operations 1797653526063 r6-global-choice-create-refusals.rerun
+    );
   if (!imported && !SCHEMA_NAME.test(name)) throw schemaNameError(name, 'OptionSet');
   if (body.OptionSetType !== undefined && lower(body.OptionSetType) !== 'picklist') {
     throw bad('Only Picklist global option sets are supported.');
@@ -999,7 +1032,14 @@ function updateGlobalSet(api, c, key) {
   const set = setByKey(api, key);
   const body = c.body ?? {};
   const merge = mergeLabelsHeader(c);
-  if (body.Name && lower(body.Name) !== lower(set.name)) throw bad('Name cannot change.');
+  // A rename is refused (live cov6-operations 1797653526063 r6-global-choice-create-refusals.rename).
+  if (body.Name && lower(body.Name) !== lower(set.name))
+    throw new DataError(
+      `Cannot Update Option set- Name:${body.Name}, Id: ${globalId(api, set.name)} because Option set name (${body.Name}) doesn't match with the one stored in DB (${set.name}).`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80048403' },
+    );
   if (body.OptionSetType !== undefined && lower(body.OptionSetType) !== 'picklist')
     throw bad('OptionSetType cannot change.');
   // Only base properties are updated. Options are not part of OptionSetMetadataBase; the option actions change them.

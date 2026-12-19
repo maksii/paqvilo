@@ -858,7 +858,7 @@ function operations(api) {
     return noContent();
   }
 
-  // "Create index for {0} for table {1}" is the index job's name. The job validates the data again (activateKey): the key
+  // "Create index for {0} for entity {1}" is the index job's name. The job validates the data again (activateKey): the key
   // is Active when the values are unique and Failed again while duplicates remain.
   async function reactivateKey(c) {
     const { mapping, found } = keyFor(c);

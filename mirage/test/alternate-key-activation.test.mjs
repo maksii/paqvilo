@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of alternate key index jobs (activation, failure, reactivation); tests that cite a live recording override this per test
 // Alternate key index jobs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -81,6 +82,7 @@ const status = async (host) =>
   (await host.request('GET', "/EntityDefinitions(LogicalName='fx_dupe')/Keys?$select=LogicalName,EntityKeyIndexStatus"))
     .json.value[0].EntityKeyIndexStatus;
 
+// @test-kind observation: live cov6-operations 1797653526063 r6-key-index-job-read.failed: the job is named after the table display name and carries the service's failure texts and code
 test('creating a key over duplicate values ends Failed with a failed index job that names the duplicates', async (t) => {
   const host = await server(t);
   // Collation equality: 'a' and 'A ' are not duplicates of each other, 'A' and 'a' are.
@@ -89,8 +91,12 @@ test('creating a key over duplicate values ends Failed with a failed index job t
   const { job } = await settled(host);
   assert.equal(await status(host), 'Failed');
   assert.equal(job.statuscode, 31);
-  assert.equal(job.name, 'Create index for fx_CodeKey for table fx_dupe');
-  assert.match(job.message, /fx_code: \(A\)/);
+  assert.equal(job.name, 'Create index for fx_CodeKey for entity Dupe');
+  assert.equal(
+    job.friendlymessage,
+    "Index creation failed for Entity Key 'fx_CodeKey' on Entity 'fx_dupe' due to duplicate key records found in the database for the selected columns: 'fx_code'.",
+  );
+  assert.equal(job.errorcode, -2147204784);
 });
 
 test('a Failed key neither resolves a key segment nor enforces uniqueness', async (t) => {

@@ -100,13 +100,14 @@ const column = (type, schema, extra = {}) => ({
   RequiredLevel: { Value: 'None' },
   ...extra,
 });
-async function definedTable(send) {
+async function definedTable(send, schema = 'new_Bin', display = 'Bin', extra = {}) {
   created(
     await send('POST', 'EntityDefinitions', {
       '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
-      SchemaName: 'new_Bin',
-      DisplayName: label('Bin'),
-      DisplayCollectionName: label('Bins'),
+      SchemaName: schema,
+      DisplayName: label(display),
+      DisplayCollectionName: label(display + 's'),
+      ...extra,
       OwnershipType: 'UserOwned',
       HasNotes: false,
       HasActivities: false,
@@ -114,7 +115,7 @@ async function definedTable(send) {
       Attributes: [column('String', 'new_name', { MaxLength: 50, FormatName: { Value: 'Text' }, IsPrimaryName: true })],
     }),
   );
-  return "EntityDefinitions(LogicalName='new_bin')";
+  return `EntityDefinitions(LogicalName='${schema.toLowerCase()}')`;
 }
 
 // Live r3-def-put-numeric-column-limits (.decimal.read, .maxlength-on-integer, .schema-name) and r3-def-other-verbs
@@ -564,4 +565,161 @@ test('an alternate key fits up to 1700 bytes: two per text character, four for a
   assert.equal((await key('new_key849', ['new_edge849'])).status, 204);
   refusal(await key('new_key851', ['new_edge851']), 400, '0x80060895', limit);
   refusal(await key('new_keyint', ['new_edge849', 'new_count']), 400, '0x80060895', limit);
+});
+
+const oneToMany = (SchemaName, ReferencedEntity, ReferencingEntity, lookup, extra = {}) => ({
+  '@odata.type': 'Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata',
+  SchemaName,
+  ReferencedEntity,
+  ReferencingEntity,
+  Lookup: {
+    '@odata.type': 'Microsoft.Dynamics.CRM.LookupAttributeMetadata',
+    SchemaName: lookup,
+    DisplayName: label(lookup),
+  },
+  ...extra,
+});
+
+// @test-kind observation: live cov6-operations 1797653526063 r6-relationship-create-refusals (.rerun, .same-lookup, .same-navigation, .unknown-referenced, .no-prefix, .many-to-many-rerun)
+test('a relationship create is refused for a taken navigation, lookup or name and an unknown table, with the service codes', async (t) => {
+  const { send } = await start(t);
+  await definedTable(send);
+  await definedTable(send, 'new_Two', 'Two');
+  const post = (body) => send('POST', 'RelationshipDefinitions', body);
+  created(await post(oneToMany('new_binrel', 'new_bin', 'new_two', 'new_binref')));
+  const navigation = 'NavigationPropertyName new_binrel is not unique within an entity';
+  refusal(await post(oneToMany('new_binrel', 'new_bin', 'new_two', 'new_binref')), 400, '0x80072551', navigation);
+  refusal(
+    await post(oneToMany('new_binrel2', 'new_bin', 'new_two', 'new_binref')),
+    400,
+    '0x80047013',
+    'An attribute with the specified name new_binref already exists for entity new_two.',
+  );
+  refusal(
+    await post(
+      oneToMany('new_binrel3', 'new_bin', 'new_two', 'new_binref3', {
+        ReferencedEntityNavigationPropertyName: 'new_binrel',
+      }),
+    ),
+    400,
+    '0x80072551',
+    navigation,
+  );
+  refusal(
+    await post(oneToMany('new_binrel4', 'new_none', 'new_two', 'new_binref4')),
+    404,
+    '0x80040217',
+    'Could not find an entity with specified entity logicalname: new_none',
+  );
+  refusal(
+    await post(oneToMany('binrel', 'new_bin', 'new_two', 'new_binref5')),
+    400,
+    '0x80044366',
+    'The schema name binrel for type EntityRelationship is invalid or missing.Custom attribute, entity, entitykey, option set and relationship names must start with a valid customization prefix.The prefix for a solution component should match the prefix that is specified for the publisher of the solution.',
+  );
+  const manyToMany = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.ManyToManyRelationshipMetadata',
+    SchemaName: 'new_binmm',
+    Entity1LogicalName: 'new_bin',
+    Entity2LogicalName: 'new_two',
+    IntersectEntityName: 'new_binmm',
+  };
+  created(await post(manyToMany));
+  refusal(
+    await post(manyToMany),
+    400,
+    '0x80044363',
+    'The schema name new_binmm for type EntityRelationship is not unique. An new_binmm with same name already exists.',
+  );
+});
+
+// @test-kind observation: live cov6-operations 1797653526063 r6-global-choice-create-refusals (.rerun, .rename) and r6-global-choice-bind-unknown-id
+test('a global choice create, rename and bind are refused as the service refuses them', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  const choice = (Name) => ({
+    '@odata.type': 'Microsoft.Dynamics.CRM.OptionSetMetadata',
+    Name,
+    OptionSetType: 'Picklist',
+    IsGlobal: true,
+    DisplayName: label('Temp'),
+    Options: [{ Value: 100000000, Label: label('One') }],
+  });
+  created(await send('POST', 'GlobalOptionSetDefinitions', choice('new_tmpc')));
+  refusal(
+    await send('POST', 'GlobalOptionSetDefinitions', choice('new_tmpc')),
+    400,
+    '0x80044363',
+    'The schema name new_tmpc for type OptionSet is not unique. An new_tmpc with same name already exists.',
+  );
+  const { MetadataId } = (await send('GET', "GlobalOptionSetDefinitions(Name='new_tmpc')?$select=Name")).json;
+  refusal(
+    await send('PUT', "GlobalOptionSetDefinitions(Name='new_tmpc')", { ...choice('new_tmpd'), MetadataId }),
+    400,
+    '0x80048403',
+    `Cannot Update Option set- Name:new_tmpd, Id: ${MetadataId} because Option set name (new_tmpd) doesn't match with the one stored in DB (new_tmpc).`,
+  );
+  refusal(
+    await send(
+      'POST',
+      `${table}/Attributes`,
+      column('Picklist', 'new_gmiss', {
+        'GlobalOptionSet@odata.bind': '/GlobalOptionSetDefinitions(6b3f9a10-3c1e-4c55-9d2a-0f6f4a1b2c3d)',
+      }),
+    ),
+    400,
+    '0x80048403',
+    'IsGlobal is not specified. When IsGlobal is true the picklist will use the global option set that matches the specified option set name.',
+  );
+});
+
+async function settledJob(send, id) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const job = await send(
+      'GET',
+      `asyncoperations(${id})?$select=name,statecode,statuscode,message,friendlymessage,errorcode`,
+    );
+    if (job.json?.statecode === 3) return job.json;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error('The index job did not complete');
+}
+
+// @test-kind observation: live cov6-operations 1797653526063 r6-key-index-job-read (.status1 to .status3, .failed, .active) and cov5-operations 1797647698206 r5-key-size-boundary.status: the newest key is listed first; the index jobs' names and failure texts
+test('key index jobs are named after the table display name and a failed one carries the service texts; the newest key is first', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send, 'new_Bin', 'Temporary K');
+  created(await send('POST', `${table}/Attributes`, column('String', 'new_dup', { MaxLength: 50 })));
+  created(await send('POST', `${table}/Attributes`, column('String', 'new_uniq', { MaxLength: 50 })));
+  for (const n of [1, 2])
+    created(await send('POST', 'new_bins', { new_name: 'row ' + n, new_dup: 'same', new_uniq: 'unique ' + n }));
+  const key = (SchemaName, KeyAttributes) =>
+    send('POST', `${table}/Keys`, {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityKeyMetadata',
+      SchemaName,
+      DisplayName: label(SchemaName),
+      KeyAttributes,
+    });
+  created(await key('new_dupkey', ['new_dup']));
+  created(await key('new_uniqkey', ['new_uniq']));
+  const keys = (await send('GET', `${table}/Keys?$select=LogicalName,AsyncJob`)).json.value;
+  assert.deepEqual(
+    keys.map((k) => k.LogicalName),
+    ['new_uniqkey', 'new_dupkey'],
+  );
+  const [unique, duplicate] = await Promise.all(keys.map((k) => settledJob(send, k.AsyncJob)));
+  assert.deepEqual(
+    [duplicate.name, duplicate.statuscode, duplicate.errorcode, duplicate.friendlymessage, duplicate.message],
+    [
+      'Create index for new_dupkey for entity Temporary K',
+      31,
+      -2147204784,
+      "Index creation failed for Entity Key 'new_dupkey' on Entity 'new_bin' due to duplicate key records found in the database for the selected columns: 'new_dup'.",
+      'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]:  Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: 1505',
+    ],
+  );
+  assert.deepEqual(
+    [unique.name, unique.statuscode, unique.errorcode, unique.friendlymessage, unique.message],
+    ['Create index for new_uniqkey for entity Temporary K', 30, null, null, null],
+  );
 });
