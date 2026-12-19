@@ -1852,9 +1852,9 @@ export function createMetadataService({
     return source(text);
   }
 
-  function tableSchemaName(src) {
-    return src.s?.schemaName ?? src.def?.schemaName ?? src.m?.dataverseMetadata?.schemaName ?? capitalize(src.logical);
-  }
+  // The SchemaName a source, the standard catalogue or the create body gives; undefined when none does.
+  const statedSchemaName = (src) => src.s?.schemaName ?? src.def?.schemaName ?? src.m?.dataverseMetadata?.schemaName;
+  const tableSchemaName = (src) => statedSchemaName(src) ?? capitalize(src.logical);
 
   function entityOf(src) {
     const dm = src.m?.dataverseMetadata ?? {};
@@ -3238,10 +3238,10 @@ export function createMetadataService({
 
   return {
     metadataId: metadataIdOf,
-    /** A table's SchemaName as EntityDefinitions writes it, or undefined for a table the metadata does not know. */
+    /** The SchemaName stated for a table, or undefined when no source, catalogue entry or create body states one. */
     schemaName(logical) {
       const src = source(logical);
-      return src ? tableSchemaName(src) : undefined;
+      return src ? statedSchemaName(src) : undefined;
     },
     captureObservedVersion,
     httpSelfLookup,
