@@ -933,7 +933,8 @@ export function decodeTrackedToken(text) {
 /** Accepts the raw cookie or its single percent-encoded form (as in an @odata.nextLink query). */
 export function decodeSkipToken(text) {
   let raw = String(text ?? '').trim();
-  if (!raw.startsWith('<')) {
+  const encoded = !raw.startsWith('<');
+  if (encoded) {
     const decoded = decode(raw);
     if (!decoded) return null;
     raw = decoded;
@@ -944,8 +945,9 @@ export function decodeSkipToken(text) {
   if (numberOnly) return { pageNumber: Number(numberOnly[1]) };
   if (!outer) return null;
   // An empty cookie names only its page, as the cookie of a page that cannot be resumed by row is written (live
-  // cov3-odata-query paging.emptyPagingCookieOnCollection).
-  if (!outer[2]) return { pageNumber: Number(outer[1]) };
+  // cov3-odata-query paging.emptyPagingCookieOnCollection); a token sent encoded once more stays malformed (live open22
+  // row.028).
+  if (!outer[2]) return encoded ? null : { pageNumber: Number(outer[1]) };
   const inner = decode(decode(outer[2]) ?? '');
   const head = inner && /<cookie\s+page="\d+"([^>]*)>/.exec(inner);
   // The id element is the last one: the $orderby column elements (see encodeSkipToken) come before it.

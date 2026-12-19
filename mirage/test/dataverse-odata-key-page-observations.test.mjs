@@ -67,6 +67,15 @@ test('an empty paging cookie reads the page it names', async (t) => {
   assert.equal(cookieOf(nextToken(second))[1], '3');
 });
 
+// @test-kind observation: live run open22/1797484791767 step row.028, a keyed read with an empty cookie encoded twice
+test('an empty paging cookie encoded once more is malformed XML on a keyed read', async (t) => {
+  const { send } = await keyRulesApi(t, { configure });
+  const twice = encodeURIComponent(encodeURIComponent('<cookie pagenumber="2" pagingcookie="" istracking="False" />'));
+  const malformed = [400, '0x80040201', 'Malformed XML'];
+  // row.028
+  assert.deepEqual(fault(await send('GET', `widgets(${WIDGET(1)})?$select=name&$skiptoken=${twice}`)), malformed);
+});
+
 const WIDGET_VIEW = '60000000-0000-4000-8000-000000000011';
 const PART_VIEW = '60000000-0000-4000-8000-000000000012';
 const QUERY = '60000000-0000-4000-8000-000000000013';
