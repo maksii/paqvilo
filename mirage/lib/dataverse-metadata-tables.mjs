@@ -13,6 +13,7 @@ import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import {
+  deleteRelationship,
   removeRelationshipsOf,
   optionFrom,
   optionsFrom,
@@ -721,9 +722,12 @@ function deleteColumn(c, key, attributeId) {
   const { logical, mapping } = anyTable(c.api, key);
   const name = columnNamed(c.api, logical, mapping, attributeId);
   assertNotManaged(c.api, 'attribute', logical, name, `${logical}.${name}`);
+  // A lookup goes with its relationship (live cov2-operations-defs 1797636574826 def-delete-column-refusals.lookup: 204,
+  // and the relationship is gone for cleanup.relationship.ac).
   const owner = lookupOwnerOf(mapping, name);
-  if (owner)
-    throw fail(`${name} belongs to relationship ${owner} and must be deleted through RelationshipDefinitions.`);
+  if (owner) {
+    return deleteRelationship(c.api, `SchemaName='${owner}'`);
+  }
   const facts = customColumnOf(c.api, logical, mapping, name).columnMetadata;
   if (facts.isPrimaryName) throw fail('The primary name column cannot be deleted.');
   // The keys that use the column depend on it (live cov2-operations-defs def-delete-column-refusals.key-column).

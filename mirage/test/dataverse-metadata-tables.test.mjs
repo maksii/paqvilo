@@ -488,7 +488,7 @@ test('column MaxLength is a whole number from 1 to the type maximum (text 4000, 
   assert.equal(store.state.mappings.new_bankaccount.fields.new_code.columnMetadata.maxLength, 4000);
 });
 
-test('deleting a lookup column is refused and names the relationship that owns it', async () => {
+test('deleting a lookup column deletes the relationship that owns it', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
@@ -509,11 +509,16 @@ test('deleting a lookup column is refused and names the relationship that owns i
     Lookup: { SchemaName: 'new_Branch', LogicalName: 'new_branch', DisplayName: label('Branch') },
   });
   const lookupPath = `${entityPath('new_bankaccount')}/Attributes(${readService(store).metadataId('attribute', 'new_bankaccount', 'new_branch')})`;
-  await assert.rejects(send(api, 'DELETE', lookupPath), {
-    status: 400,
-    message: /new_bankaccount_branch.*RelationshipDefinitions/,
-  });
-  assert.ok(store.state.mappings.new_bankaccount.fields.new_branch);
+  // Live cov2-operations-defs 1797636574826 def-delete-column-refusals.lookup answers 204, and the relationship is gone
+  // when cleanup.relationship.ac deletes it (404).
+  assert.equal((await send(api, 'DELETE', lookupPath)).status, 204);
+  assert.equal(store.state.mappings.new_bankaccount.fields.new_branch, undefined);
+  assert.equal(
+    Object.values(store.state.mappings.new_branch.relationships ?? {}).some(
+      (rel) => rel.schemaName === 'new_bankaccount_branch',
+    ),
+    false,
+  );
 });
 
 test('alternate keys: allowed types, column, key and 900-byte limits; DELETE removes a key', async () => {

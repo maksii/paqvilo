@@ -505,15 +505,6 @@ function planOneToMany(api, body, { lookupName, referencingNav, extend = false }
   if (navTaken(api, referencing, referencingNav))
     throw bad(`${referencingLogical} already has navigation ${referencingNav}.`);
   const hierarchical = body.IsHierarchical === true;
-  // Assumed: IsHierarchical is allowed once per table.
-  if (
-    hierarchical &&
-    Object.values(relationshipsOf(api.store, referencing.logicalName, referencing.relationships)).some(
-      (rel) => rel.hierarchical,
-    )
-  ) {
-    throw bad(`${referencingLogical} already has a hierarchical relationship.`);
-  }
   return {
     schemaName,
     referencedLogical,
@@ -584,6 +575,16 @@ function writeOneToMany(api, plan, field) {
 }
 
 // extend: an imported relationship of a polymorphic lookup adds its table to the column an earlier one created.
+// One relationship per table is the hierarchical one, so a new one takes the designation over (live cov2-operations-defs
+// 1797636574826 def-second-parental-relationship.hierarchical-again answers 204; Learn: "only one relationship per table
+// can be defined as the hierarchical relationship").
+function takeOverHierarchy(api, logical) {
+  const table = mappings(api)[logical];
+  const held = Object.entries(table.relationships ?? {}).filter(([, rel]) => rel.hierarchical);
+  for (const schema of new Set(held.map(([nav, rel]) => schemaOf(logical, nav, rel))))
+    for (const { rel } of entriesOf(api, schema)) delete rel.hierarchical;
+}
+
 export function createOneToMany(api, body, { extend = false } = {}) {
   const lookupName = lookupNameOf(body.Lookup);
   const plan = planOneToMany(api, body, {
@@ -591,6 +592,7 @@ export function createOneToMany(api, body, { extend = false } = {}) {
     referencingNav: identifierOf(body.ReferencingEntityNavigationPropertyName ?? lookupName, 'Navigation property'),
     extend,
   });
+  if (plan.hierarchical) takeOverHierarchy(api, plan.referencingLogical);
   writeOneToMany(api, plan, extend ? null : lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
   if (extend) {
     const field = mappings(api)[plan.referencingLogical].fields[lookupName];
@@ -801,7 +803,8 @@ function formulaUsers(api, name) {
   );
 }
 
-function deleteRelationship(api, key) {
+/** DELETE of a relationship by MetadataId or SchemaName='x', with the managed, writable and dependency checks. */
+export function deleteRelationship(api, key) {
   const schema = schemaByKey(api, key);
   assertNotManaged(api, 'relationship', null, schema, schema);
   guardHits(api, schema, entriesOf(api, schema));

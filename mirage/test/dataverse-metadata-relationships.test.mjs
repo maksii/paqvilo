@@ -313,7 +313,7 @@ test('1:N navigation names come from the explicit properties when given', async 
   assert.equal(t.store.state.mappings.sample_bank.relationships.bank_account.entity, 'account');
 });
 
-test('1:N create rejects a duplicate name, an existing lookup, a second hierarchy and unknown tables', async () => {
+test('1:N create rejects a duplicate name, an existing lookup and unknown tables; a second hierarchy takes the designation over', async () => {
   const t = await setup();
   await metadata(t, 'POST', relationshipPath(), oneToMany());
   await assert.rejects(metadata(t, 'POST', relationshipPath(), oneToMany()), failing(400));
@@ -332,14 +332,19 @@ test('1:N create rejects a duplicate name, an existing lookup, a second hierarch
     relationshipPath(),
     oneToMany({ SchemaName: 'bank_parent_one', IsHierarchical: true, Lookup: { LogicalName: 'sample_parentone' } }),
   );
-  await assert.rejects(
-    metadata(
-      t,
-      'POST',
-      relationshipPath(),
-      oneToMany({ SchemaName: 'bank_parent_two', IsHierarchical: true, Lookup: { LogicalName: 'sample_parenttwo' } }),
-    ),
-    failing(400),
+  // A second hierarchical relationship is accepted and becomes the table's one (live cov2-operations-defs 1797636574826
+  // def-second-parental-relationship.hierarchical-again: 204).
+  await metadata(
+    t,
+    'POST',
+    relationshipPath(),
+    oneToMany({ SchemaName: 'bank_parent_two', IsHierarchical: true, Lookup: { LogicalName: 'sample_parenttwo' } }),
+  );
+  assert.deepEqual(
+    Object.values(t.store.state.mappings.sample_bank.relationships)
+      .filter((rel) => rel.hierarchical)
+      .map((rel) => rel.schemaName),
+    ['bank_parent_two'],
   );
   await assert.rejects(
     metadata(
@@ -351,8 +356,8 @@ test('1:N create rejects a duplicate name, an existing lookup, a second hierarch
     failing(404),
   );
   // a rejected write leaves nothing behind
-  assert.equal(t.store.state.mappings.sample_bank.fields.sample_parenttwo, undefined);
-  assert.equal(t.store.state.mappings.account.relationships.bank_parent_two, undefined);
+  assert.equal(t.store.state.mappings.sample_bank.fields.sample_missing, undefined);
+  assert.equal(t.store.state.mappings.account.relationships.x_y, undefined);
 });
 
 test('a lookup from a solution table cannot be created: the referencing table must be one this API created', async () => {
