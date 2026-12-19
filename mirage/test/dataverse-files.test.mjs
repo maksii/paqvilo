@@ -600,7 +600,7 @@ test('DELETE on the property clears the column; other columns and routes pass th
 });
 
 const NEW_ID = '6f1d7c1e-0000-4000-8000-000000000002';
-const FIFTEEN_MINUTES = 15 * 60 * 1000;
+const SIXTEEN_MINUTES = 16 * 60 * 1000;
 
 // A write that waits for open() and then throws, so the store rolls it back; failed settles once the transaction
 // rejected with that error (the cases below depend on the rollback having happened).
@@ -683,20 +683,120 @@ test('CommitFileBlocksUpload refuses blocks that together pass MaxSizeInKB', asy
   assert.equal(h.row().attachment, undefined);
 });
 
-test('upload sessions expire fifteen minutes after they start', async (t) => {
+// @test-kind observation: live cov5-writes-idle/1797648590083 writes.r5-blocks-session-idle.* used a block upload, an opened but
+// empty upload and a download session after 16 idle minutes
+test('block upload and download sessions are still usable after sixteen idle minutes', async (t) => {
   const h = harness();
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
+  const open = async () =>
+    (
+      await h.handle('InitializeFileBlocksUpload')(
+        action({ Target: target, FileName: 'a.bin', FileAttributeName: 'attachment' }),
+      )
+    ).body.FileContinuationToken;
+  const started = await open();
+  const empty = await open();
+  const upload = (token) =>
+    h.handle('UploadBlock')(action({ BlockId: b64('block-0001'), BlockData: b64('x'), FileContinuationToken: token }));
+  assert.equal((await upload(started)).status, 204);
+  now += SIXTEEN_MINUTES;
+  assert.equal((await upload(empty)).status, 204);
+  const commit = (token) =>
+    h.handle('CommitFileBlocksUpload')(
+      action({ FileName: 'a.bin', BlockList: [b64('block-0001')], FileContinuationToken: token }),
+    );
+  assert.equal((await commit(started)).status, 200);
+  const download = (
+    await h.handle('InitializeFileBlocksDownload')(action({ Target: target, FileAttributeName: 'attachment' }))
+  ).body.FileContinuationToken;
+  now += SIXTEEN_MINUTES;
+  const block = await h.handle('DownloadBlock')(action({ FileContinuationToken: download, Offset: 0, BlockLength: 1 }));
+  assert.equal(Buffer.from(block.body.Data, 'base64').toString(), 'x');
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-blocks-token-after-commit: the token stays open after a commit,
+// the committed blocks are gone and new blocks commit into a file of their own
+test('a block upload token commits again with new blocks after a commit', async () => {
+  const h = harness();
   const token = (
     await h.handle('InitializeFileBlocksUpload')(
-      action({ Target: target, FileName: 'a.bin', FileAttributeName: 'attachment' }),
+      action({ Target: target, FileName: 'first.txt', FileAttributeName: 'attachment' }),
     )
   ).body.FileContinuationToken;
-  now += FIFTEEN_MINUTES + 1;
+  const upload = (text) =>
+    h.handle('UploadBlock')(action({ BlockId: b64('block-01'), BlockData: b64(text), FileContinuationToken: token }));
+  const commit = (name) =>
+    h.handle('CommitFileBlocksUpload')(
+      action({ FileName: name, BlockList: [b64('block-01')], FileContinuationToken: token }),
+    );
+  await upload('one');
+  const first = (await commit('first.txt')).body.FileId;
   await assert.rejects(
-    h.handle('UploadBlock')(action({ BlockId: b64('block-0001'), BlockData: b64('x'), FileContinuationToken: token })),
-    (error) => error.status === 400 && error.message === 'The file continuation token is not valid.',
+    commit('first.txt'),
+    (error) =>
+      error.status === 400 &&
+      error.details.innerCode === '0x80090006' &&
+      error.message.startsWith('Commit file operation failed.'),
   );
+  assert.equal((await upload('two')).status, 204);
+  const second = (await commit('second.txt')).body.FileId;
+  assert.notEqual(second, first);
+  assert.equal(h.row().attachment, second);
+  assert.equal(h.row().attachment_name, 'second.txt');
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-blocks-blockid-shapes (.long, .text) refuse an empty, an over-64-byte
+// and a non-base64 BlockId unnamed, and later blocks of one length are taken
+test('a BlockId that is empty, no base64 or over 64 bytes fails unnamed and leaves the session as it was', async () => {
+  const h = harness();
+  const token = (
+    await h.handle('InitializeFileBlocksUpload')(
+      action({ Target: target, FileName: 'a.txt', FileAttributeName: 'attachment' }),
+    )
+  ).body.FileContinuationToken;
+  const upload = (BlockId) =>
+    h.handle('UploadBlock')(action({ BlockId, BlockData: b64('x'), FileContinuationToken: token }));
+  for (const BlockId of ['', b64('x'.repeat(65)), 'block-0001'])
+    await assert.rejects(
+      upload(BlockId),
+      (error) =>
+        error.status === 400 &&
+        error.details.innerCode === '0x80040216' &&
+        error.message === 'An unexpected error occurred.',
+    );
+  assert.equal((await upload(b64('block-01'))).status, 204);
+  assert.equal((await upload(b64('block-02'))).status, 204);
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-blocks-token-wrong-mode takes a block with a download token and
+// refuses a download with an upload token unnamed
+test('a download token takes a block without storing it, an upload token fails a download unnamed', async () => {
+  const h = harness();
+  await h.hooks.stream(request('PATCH', { headers: { 'x-ms-file-name': 'a.txt' }, bodyBuffer: Buffer.from('kept') }));
+  const kept = h.row().attachment;
+  const download = (
+    await h.handle('InitializeFileBlocksDownload')(action({ Target: target, FileAttributeName: 'attachment' }))
+  ).body.FileContinuationToken;
+  const upload = (
+    await h.handle('InitializeFileBlocksUpload')(
+      action({ Target: target, FileName: 'b.txt', FileAttributeName: 'attachment' }),
+    )
+  ).body.FileContinuationToken;
+  const taken = await h.handle('UploadBlock')(
+    action({ BlockId: b64('block-01'), BlockData: b64('lost'), FileContinuationToken: download }),
+  );
+  assert.equal(taken.status, 204);
+  assert.equal(h.row().attachment, kept);
+  await assert.rejects(
+    h.handle('DownloadBlock')(action({ FileContinuationToken: upload, Offset: 0, BlockLength: 1 })),
+    (error) =>
+      error.status === 400 &&
+      error.details.innerCode === '0x80040216' &&
+      error.message === 'An unexpected error occurred.',
+  );
+  const block = await h.handle('DownloadBlock')(action({ FileContinuationToken: download, Offset: 0, BlockLength: 4 }));
+  assert.equal(Buffer.from(block.body.Data, 'base64').toString(), 'kept');
 });
 
 // @test-kind observation: the missing-file text follows live operations-actions DeleteFile.absent

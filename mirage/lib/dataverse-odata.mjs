@@ -735,14 +735,19 @@ export const pageSizeError = () =>
   });
 
 /**
- * The answer to a malformed Prefer header (from parsePrefer(...).malformed). An escaped quote outside a quoted-string is the
- * documented 400 envelope (Microsoft Learn, Web API client errors); an unterminated quoted-string or another backslash outside
- * one fails the service with an empty 500 page and no OData headers (live cov2-odata-query prefer.malformedQuote,
+ * The answer to a malformed Prefer header (from parsePrefer(...).malformed). An escaped quote outside a quoted-string in
+ * odata.include-annotations is the documented 400 envelope (Microsoft Learn, Web API client errors); in another preference
+ * (live cov5-writes writes.r5-prefer-escaped-quote-on-write: return), an unterminated quoted-string or another backslash
+ * outside one fails the service with an empty 500 page and no OData headers (live cov2-odata-query prefer.malformedQuote,
  * prefer.malformedBackslash).
  */
 export function preferMalformedResponse(malformed) {
   const { preference, position, detail, raw } = malformed;
-  if (raw?.[position] !== '\\' || raw[position + 1] !== '"')
+  if (
+    raw?.[position] !== '\\' ||
+    raw[position + 1] !== '"' ||
+    preference?.toLowerCase() !== 'odata.include-annotations'
+  )
     return {
       status: 500,
       headers: {

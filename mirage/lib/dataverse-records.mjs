@@ -5971,6 +5971,9 @@ export function createRecordHandlers({
         innerCode: '0x80040237',
       });
     }
+    // A create-only upsert by alternate key does not create the row it names (live cov5-writes
+    // writes.r5-upsert-key-if-none-match.absent answered 404 and the key read nothing after).
+    if (!key.row && key.alternate && ifNoneMatch === '*') throw missingByKey(c, mapping, key);
     // Native PATCH with If-Match on a missing row: 404 0x80040217, worded "Entity '<table>' With Id = <id> Does Not Exist".
     if (!key.row && ifMatch != null) {
       if (key.alternate) throw missingByKey(c, mapping, key);

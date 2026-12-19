@@ -218,6 +218,11 @@ function parseSection(section, ids) {
   return { kind: 'request', ...(contentId ? { contentId } : {}), ...request };
 }
 
+const unexpectedObject = () =>
+  unreadableJson(
+    `An unexpected 'StartObject' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.`,
+  );
+
 // JSON requests keep their submitted order. dependsOn may name earlier operations or a completed atomic group.
 function jsonItem(item) {
   // An item that is no object, or lacks its method or URL, is refused as the reader reads it (live cov2-writes
@@ -235,6 +240,9 @@ function jsonItem(item) {
   for (const value of [item.method, item.url])
     if (typeof value === 'number')
       throw unreadableJson(`Cannot read the value '${value}' as a quoted JSON string value.`);
+  // An object is read as a node the reader did not expect (live cov5-writes writes.r5-json-batch-method-not-string.url-object).
+  for (const value of [item.method, item.url])
+    if (value && typeof value === 'object' && !Array.isArray(value)) throw unexpectedObject();
   if (typeof item.method !== 'string' || typeof item.url !== 'string') throw invalid(JSON_BATCH);
   const headers = {};
   for (const [name, value] of Object.entries(item.headers ?? {})) headers[name.toLowerCase()] = String(value);
@@ -296,7 +304,9 @@ function appendGroupMember(changeset, item, request) {
   if (item.headers == null)
     throw Object.assign(invalid('Object reference not set to an instance of an object.', '0x0'), { status: 500 });
   if (request.refId !== undefined) {
-    if (/[\r\n]/.test(request.refId)) throw invalid(JSON_BATCH);
+    // A line feed is echoed as it is (live cov5-writes writes.r5-json-batch-method-not-string.group-id-newline); a carriage
+    // return would end the Content-ID header.
+    if (request.refId.includes('\r')) throw invalid(JSON_BATCH);
     request.contentId = request.refId;
   }
   changeset.requests.push(request);

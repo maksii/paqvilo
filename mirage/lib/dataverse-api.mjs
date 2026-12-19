@@ -2144,19 +2144,34 @@ function impersonationTarget(d, caller, callerObjectId, callerId, requestId) {
   // Naming the organization's integration user (disabled) leaves the caller acting as itself (live cov4-writes
   // writes.r4-impersonate-disabled-user, .read, .part).
   if (sameId(target.systemuserid, organization.integrationuserid)) return { user: null };
-  if (target.isdisabled === true) return { refused: disabledEnvelope(target, requestId) };
+  if (target.isdisabled === true) return { refused: disabledTarget(caller, target, requestId) };
   return { user: d.principals.effectivePrincipal(caller, target) };
 }
 
 const sameId = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
+// Another disabled user is refused by the platform with 400, naming its licence and the impersonating caller (live cov5-writes
+// writes.r5-impersonate-other-disabled-user).
+function disabledTarget(caller, target, requestId) {
+  return platformRefusal(
+    400,
+    '0x80040225',
+    `The specified user(Id = ${target.systemuserid}) is disabled. Consider enabling this user. Additional Details: User IsDisabled=True, IsLicensed=${target.islicensed === true ? 'True' : 'False'}. ImpersonatingSystemUserId=${caller.systemuserid}. OriginalCaller=00000000-0000-0000-0000-000000000000 is different.`,
+    requestId,
+  );
+}
+
 // The refusal comes from the platform with nosniff and REQ_ID twice (live cov4-writes writes.r4-impersonate-disabled-user.system).
 function systemUserRefusal(caller, target, requestId) {
-  const refused = envelope(
+  return platformRefusal(
     403,
     '0x8004a110',
     `contextUserId=${caller.systemuserid} has correct privileges but allowImpersonationOfOrganizationSystemUser == false. Parameter'user'=${target.systemuserid}, callerId=${target.systemuserid}.`,
     requestId,
   );
+}
+// An envelope the platform answers, with nosniff and REQ_ID twice.
+function platformRefusal(status, code, message, requestId) {
+  const refused = envelope(status, code, message, requestId);
   Object.assign(refused.headers, { REQ_ID: [requestId, requestId], 'X-Content-Type-Options': 'nosniff' });
   return refused;
 }

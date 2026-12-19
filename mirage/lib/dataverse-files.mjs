@@ -66,9 +66,6 @@ const MAGIC = [
 ];
 const EXPOSE = 'x-ms-file-size, x-ms-file-name, mimetype';
 const EXPOSE_RANGE = 'x-ms-file-size, x-ms-file-name, x-ms-chunk-size, mimetype';
-// ponytail: the 15-minute idle TTL is a guess; it counts from a session's last use, and expired sessions are
-// dropped on the next session start or lookup.
-const SESSION_TTL_MS = 15 * 60 * 1000;
 // A completed range session takes a new upload of the same column from its first chunk, into a file of its own (its id is
 // drawn when that upload sends a chunk).
 function restartSession(session) {
@@ -573,6 +570,20 @@ function recordOf(store, mapping, id) {
   return row;
 }
 
+// A commit whose Target is a row of a table without the note's filesize column is refused by that column's lookup (live
+// cov5-writes writes.r5-annotation-blocks-commit-other-target named pqwp_probe and wrote nothing).
+function assertTargetTakesFile(store, target, logical) {
+  const type = String(target?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
+  if (!type || type === logical) return;
+  let mapping;
+  try {
+    mapping = store.resolveMapping(type);
+  } catch (error) {
+    if (error?.code === 'UnknownEntity') return;
+    throw error;
+  }
+  if (!Object.hasOwn(columnsOf(mapping), 'filesize')) throw notAFileColumn(mapping, 'filesize');
+}
 function targetOf(store, target) {
   const type = String(target?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
   if (!type && (typeof target === 'string' || typeof target?.['@odata.id'] === 'string')) {
@@ -801,12 +812,10 @@ export function install(api) {
     return `${c.origin}/_sas/files/${encodeURIComponent(key)}?${new URLSearchParams({ se: expiry, sp: permission, sig: sasSignature(key, expiry, permission) })}`;
   };
   sessionsByApi.set(api, sessions);
+  // Upload and download sessions have no idle expiry: a chunked, a block upload, an opened but empty and a download session
+  // were all used after 16 idle minutes (live cov3-writes-idle writes.chunk-session-idle-expiry, cov5-writes-idle
+  // writes.r5-blocks-session-idle.*); the session cap and the byte budget bound them. Signed copies expire.
   const purge = () => {
-    const cutoff = clock() - SESSION_TTL_MS;
-    // A chunked (range) upload session outlasts the idle time of the block sessions (live cov3-writes-idle
-    // writes.chunk-session-idle-expiry continued after 16 idle minutes); the session cap bounds those.
-    for (const [token, session] of sessions)
-      if (session.mode !== 'range' && session.touchedAt < cutoff) sessions.delete(token);
     for (const [key, entry] of sasInline) if (entry.expiresAt <= clock()) sasInline.delete(key);
   };
   // Memory bounds (simulator settings maxUploadSessions and maxUploadBytes): open upload sessions, and bytes held in memory by
@@ -826,11 +835,11 @@ export function install(api) {
     return total;
   };
   // Refuses growing one session (or a new SAS copy, session null) to `size` bytes past the byte budget.
-  // The least recently used range session other than the one in use gives way to a new upload: range sessions have no idle
-  // expiry, so the simulator's bounds release them. Answers whether one was released.
-  const releaseRange = (keep) => {
+  // The least recently used range (or download) session other than the one in use gives way to a new one at the simulator's
+  // bounds; a block upload session is not released, a new one is refused at the cap. Answers whether one was released.
+  const releaseOldest = (keep, mode = 'range') => {
     const stale = [...sessions.entries()]
-      .filter(([, s]) => s.mode === 'range' && s !== keep)
+      .filter(([, s]) => s.mode === mode && s !== keep)
       .sort(([, a], [, b]) => a.touchedAt - b.touchedAt)[0];
     if (stale) sessions.delete(stale[0]);
     return Boolean(stale);
@@ -838,7 +847,7 @@ export function install(api) {
   const reserve = (session, size) => {
     const over = () => buffered() - (session ? heldBy(session) : 0) + size > maxBuffered();
     let released = true;
-    while (released && over()) released = releaseRange(session);
+    while (released && over()) released = releaseOldest(session);
     if (over()) {
       throw invalid(
         `The simulator buffers at most ${maxBuffered()} bytes of in-flight uploads (dataverse.maxUploadBytes).`,
@@ -847,9 +856,10 @@ export function install(api) {
   };
   const openSession = (token, session) => {
     purge();
-    const uploads = () => [...sessions.values()].filter((s) => s.mode !== 'download').length;
-    if (session.mode !== 'download' && uploads() >= maxSessions()) releaseRange(null);
-    if (session.mode !== 'download' && uploads() >= maxSessions()) {
+    const download = session.mode === 'download';
+    const open = () => [...sessions.values()].filter((s) => (s.mode === 'download') === download).length;
+    if (open() >= maxSessions()) releaseOldest(null, download ? 'download' : 'range');
+    if (!download && open() >= maxSessions()) {
       throw invalid(
         `The simulator allows at most ${maxSessions()} open upload sessions (dataverse.maxUploadSessions).`,
       );
@@ -1642,6 +1652,7 @@ export function install(api) {
     const parts = list.map((blockId) => session.blocks.get(String(blockId)));
     if (!list.length || parts.some((part) => part === undefined) /* NOSONAR: retain sparse-array behavior */)
       throw invalid('BlockList names a block that was not uploaded.');
+    assertTargetTakesFile(store, input.Target, logical);
     principals.authorize({ user: c.user, entity: logical, operation: 'create' });
     const target = input.Target && typeof input.Target === 'object' ? input.Target : {};
     const filename = input.FileName ?? target.filename ?? null;
@@ -1682,7 +1693,11 @@ export function install(api) {
     if (!row) throw missing(`Entity '${NOT_FOUND_NAMES[logical] ?? logical}' With Id = ${id} Does Not Exist`);
     authorize(c, mapping, 'read', row);
     const key = row[column] == null ? blobKeyOf(logical, row) : null;
-    if (row[column] == null && !key) throw missing(`No file found for ${logical} ${id}.`);
+    if (row[column] == null && !key) {
+      // A note without a document (live cov5-writes writes.r5-annotation-download-no-document); the attachment wording is a guess.
+      if (logical === 'annotation') throw invalid('Invalid file records found for requested annotation', '0x80072524');
+      throw missing(`No file found for ${logical} ${id}.`);
+    }
     const size = key
       ? ((await providerOf(key).head(key))?.size ?? 0)
       : Buffer.from(String(row[column]), 'base64').length;
@@ -1783,21 +1798,25 @@ export function install(api) {
 
     async UploadBlock(c) {
       const input = bodyOf(c);
+      // A download token takes a block and stores nothing (live cov5-writes writes.r5-blocks-token-wrong-mode).
+      const download = liveSession(String(input.FileContinuationToken ?? ''));
+      if (download?.mode === 'download') {
+        authorizeSession(c, download, 'read');
+        return { status: 204 };
+      }
       const session = sessionOf(input.FileContinuationToken, 'blocks');
       authorizeSession(c, session, 'update');
-      const blockId = Buffer.from(String(input.BlockId ?? ''), 'base64');
+      // A BlockId that is empty, no base64 or over 64 bytes fails unnamed and leaves the session as it was (live cov5-writes
+      // writes.r5-blocks-blockid-shapes, .long, .text).
+      const sentId = String(input.BlockId ?? '');
+      if (!sentId || !BASE64.test(sentId) || sentId.length % 4 !== 0) throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
+      const blockId = Buffer.from(sentId, 'base64');
+      if (blockId.length > BLOCK_ID_LIMIT) throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
       const block = Buffer.from(String(input.BlockData ?? ''), 'base64');
       // A BlockId of another length than the file's first one fails unnamed (live cov2-writes
       // writes.blocks-upload-blockid-length-mismatch).
-      if (session.blockLength !== null && blockId.length > 0 && blockId.length !== session.blockLength)
+      if (session.blockLength !== null && blockId.length !== session.blockLength)
         throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
-      if (
-        blockId.length === 0 ||
-        blockId.length > BLOCK_ID_LIMIT ||
-        (session.blockLength !== null && blockId.length !== session.blockLength)
-      ) {
-        throw invalid('BlockId must be base64 of up to 64 bytes, the same length for every block of a file.');
-      }
       // A block over 4 MB is refused by its size (live cov3-writes writes.blocks-upload-over-4mb).
       if (block.length > BLOCK_LIMIT)
         throw invalid(
@@ -1864,7 +1883,10 @@ export function install(api) {
       } finally {
         unhold();
       }
-      sessions.delete(token);
+      // The token stays open for a new upload into a file of its own; the committed blocks are gone (live cov5-writes
+      // writes.r5-blocks-token-after-commit: the same list again is refused, new blocks commit).
+      const next = uuid();
+      Object.assign(session, { blocks: new Map(), bytes: 0, blockLength: null, fileId: next, key: fileKey(next) });
       return reply(c, 'CommitFileBlocksUpload', { FileId: fileId, FileSizeInBytes: size });
     },
 
@@ -1908,6 +1930,9 @@ export function install(api) {
 
     async DownloadBlock(c) {
       const input = bodyOf(c);
+      // An upload token fails unnamed (live cov5-writes writes.r5-blocks-token-wrong-mode.download).
+      if (liveSession(String(input.FileContinuationToken ?? ''))?.mode === 'blocks')
+        throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
       const session = sessionOf(input.FileContinuationToken, 'download');
       // An annotation or attachment download carries its base64 bytes or provider key in the session (see initBlocksDownload).
       const entry = session.data != null || session.key ? session : filesRead(store)[session.fileId];

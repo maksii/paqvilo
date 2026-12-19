@@ -552,6 +552,51 @@ test('rejects more than 1000 requests and accepts exactly 1000', () => {
   assert.throws(() => parseBatch(ct, sections(1001)), { status: 400, code: 'InvalidBatch' });
 });
 
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-batch-operations-over-1000-across-changesets (.cs1000-plus-1,
+// .control-1000) counts operations across change sets and refuses the batch as the reader does
+test('more than 1000 operations across change sets are refused with the reader text, 1000 are read', () => {
+  const item = (i) => ({ cid: String(i), request: httpReq('POST', '/api/data/v9.2/widgets', '{}') });
+  const sets = (...sizes) =>
+    batchOf(
+      sizes.map((size, n) =>
+        changeset(
+          `cs${n}`,
+          Array.from({ length: size }, (_, i) => item(i + 1)),
+        ),
+      ),
+    );
+  assert.equal(parseBatch(ct, sets(500, 500)).parts.length, 2);
+  for (const body of [sets(501, 501), sets(1000, 1)])
+    assert.throws(() => parseBatch(ct, body), {
+      status: 400,
+      details: {
+        innerCode: '0x80060888',
+        contentType: 'application/json; odata.metadata=minimal; odata.streaming=true',
+      },
+      message:
+        "The current batch message contains too many parts. Only batch messages with a maximum number of '1000' query operations, including changeset operations, are allowed.",
+    });
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-json-batch-method-not-string (.url-object, .group-id-newline)
+// reads a method or URL that is no string as the JSON reader does, and keeps a line feed in a change set member id
+test('a JSON batch item method or url that is no string is refused by the reader, a line feed in an id is kept', () => {
+  const item = (fields) => ({ id: '1', headers: jsonHeaders, method: 'GET', url: 'widgets', ...fields });
+  assert.throws(() => parseBatch('application/json', jsonBatch([item({ method: 1 })])), {
+    status: 400,
+    details: { innerCode: '0x80060888' },
+    message: "Cannot read the value '1' as a quoted JSON string value.",
+  });
+  assert.throws(() => parseBatch('application/json', jsonBatch([item({ url: { path: 'widgets' } })])), {
+    status: 400,
+    details: { innerCode: '0x80060888' },
+    message:
+      "An unexpected 'StartObject' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.",
+  });
+  const parsed = parseBatch('application/json', jsonBatch([item({ id: '1\n2', method: 'POST', atomicityGroup: 'g' })]));
+  assert.equal(parsed.parts[0].requests[0].refId, '1\n2');
+});
+
 test('single POST response uses batchresponse framing with 204, OData-EntityId and Location', async () => {
   const { dispatch } = fakeDispatch();
   const parsed = parseBatch(

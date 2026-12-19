@@ -401,9 +401,11 @@ const formattedAnnotation = '@OData.Community.Display.V1.FormattedValue';
 const lookupAnnotation = '@Microsoft.Dynamics.CRM.lookuplogicalname';
 
 // A note written with a body is a document (recorded portal run demo-a, notes-read-documentbody); a body the storage
-// routing moved to its provider leaves the key in its place.
-const markDocument = (row, written) => {
+// routing moved to its provider leaves the key in its place. A note created without one has size 0 (live cov5-writes
+// writes.r5-annotation-download-no-document.setup.read).
+const markDocument = (row, written, created = false) => {
   if (written.documentbody || written.__blobkey) row.isdocument = true;
+  else if (created) row.filesize ??= 0;
 };
 
 function assertPortalUpdateStatus(store, m, previous, changes, options) {
@@ -7282,7 +7284,7 @@ export class DataStore {
         )
           pluginTarget[key] = clone(value);
       }
-    if (m.logicalName === 'annotation') markDocument(row, row);
+    if (m.logicalName === 'annotation') markDocument(row, row, true);
     const changedAttributes = Object.keys(pluginTarget);
     if (!own(row, 'statuscode')) {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)] ?? m.recordDefaults?.statuscode;

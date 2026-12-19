@@ -1375,15 +1375,21 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.ok(error.message.includes(`context.Caller=${makerUserId}`));
   });
 
-  it('answers impersonation of a disabled user with 401 0x80040225', async () => {
+  // @test-kind observation: live cov5-writes/1797648510646 writes.r5-impersonate-other-disabled-user refuses a disabled user that
+  // is neither the organization's system nor its integration user with 400 0x80040225, naming the impersonating caller
+  it('answers impersonation of a disabled user with 400 0x80040225', async () => {
     await store.transact(() => {
       store.tableRows('systemuser').find((row) => row.systemuserid === makerUserId).isdisabled = true;
     });
     const response = await send(apiPath('WhoAmI'), { headers: { ...bearer(token), MSCRMCallerID: makerUserId } });
-    assert.equal(response.status, 401);
+    assert.equal(response.status, 400);
     const { error } = await response.json();
     assert.equal(error.code, '0x80040225');
     assert.ok(error.message.includes(`(Id = ${makerUserId}) is disabled`));
+    assert.match(
+      error.message,
+      /Additional Details: User IsDisabled=True, IsLicensed=(True|False)\. ImpersonatingSystemUserId=[0-9a-f-]{36}\. OriginalCaller=0{8}-0{4}-0{4}-0{4}-0{12} is different\.$/,
+    );
   });
 
   it('re-seeds the SYSTEM user and the application registrations through reseed()', async () => {

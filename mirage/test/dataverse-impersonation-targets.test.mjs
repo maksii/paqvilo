@@ -1,4 +1,4 @@
-// @test-kind observation: live cov4-writes/1797644917067 writes.r4-impersonate-disabled-user* and writes.r4-batch-part-impersonation-other-refusals* on invented users
+// @test-kind observation: live cov4-writes/1797644917067 writes.r4-impersonate-disabled-user* and writes.r4-batch-part-impersonation-other-refusals*, cov5-writes/1797648510646 writes.r5-impersonate-other-disabled-user on invented users
 // The organization's system and integration users as impersonation targets, and the caller ids a $batch part leaves aside.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,7 +45,14 @@ test('the organization system user is refused, its integration user leaves the c
   const integration = await whoAmI({ MSCRMCallerID: INTEGRATION });
   assert.equal(integration.status, 200);
   assert.equal(integration.body.UserId, self);
-  assert.equal((await whoAmI({ MSCRMCallerID: RETIRED })).status, 401);
+  // Another disabled user is a 400 naming its licence and the impersonating caller (live cov5-writes/1797648510646
+  // writes.r5-impersonate-other-disabled-user).
+  const retired = await whoAmI({ MSCRMCallerID: RETIRED });
+  assert.equal(retired.status, 400);
+  assert.deepEqual(retired.body.error, {
+    code: '0x80040225',
+    message: `The specified user(Id = ${RETIRED}) is disabled. Consider enabling this user. Additional Details: User IsDisabled=True, IsLicensed=False. ImpersonatingSystemUserId=${self}. OriginalCaller=00000000-0000-0000-0000-000000000000 is different.`,
+  });
 });
 
 test('a $batch part leaves the batch principal acting for a caller id that cannot be read, names nobody or the system user', async (t) => {
