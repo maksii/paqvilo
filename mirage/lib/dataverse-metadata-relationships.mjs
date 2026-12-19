@@ -23,6 +23,7 @@ import { cascadeAction } from './relationship-cascade.mjs';
 import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
 import { SCHEMA_NAME, attributeExists, schemaNameError } from './dataverse-metadata-tables.mjs';
+import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
@@ -201,6 +202,9 @@ function projectMappingManagedFlags(state, logical, mapping, has, mark) {
 // Solution membership. A metadata write that names a solution in the MSCRM.SolutionUniqueName header adds the components it
 // creates to that solution: state.dataverse.solutionComponents[uniqueName] = [{ kind, logical, name }]. The components are
 // the "add" entries the write appended to metadataLog (kinds: entity, attribute, relationship, optionset).
+// A DELETE ignores the solution header: one that names no solution still deletes (live cov12-operations 1797711799942
+// r12-solution-header-unknown-on-put-and-delete: the PUT 404, the DELETE 204 and its gone read 404).
+export const solutionHeadersOf = (c) => (c.method === 'DELETE' ? undefined : c.headers);
 const solutionHeaderOf = (headers) =>
   String(
     Object.entries(headers ?? {}).find(([name]) => lower(name) === 'mscrm.solutionuniquename')?.[1] ?? '',
@@ -426,6 +430,14 @@ const hasField = (table, name) => name === table.idColumn || Object.hasOwn(table
 const navTaken = (api, table, nav) =>
   Object.hasOwn(relationshipsOf(api.store, table.logicalName, table.relationships), nav);
 const pathOf = (c) => new URL(String(c.url), c.origin).pathname;
+/** A definition PUT names the definition by the request's own path in both headers, by id or by name (live
+ * cov-operations-defs, cov3-operations-defs, cov4-operations and cov10-operations PUTs, cov12-operations 1797711799942
+ * r12-put-table-and-column-by-metadataid.table and .column). */
+export function echoedDefinition(c, result) {
+  if (c.method !== 'PUT' || result?.status !== 204) return result;
+  const url = `${c.origin}${pathOf(c)}`;
+  return { ...result, headers: { ...result.headers, 'OData-EntityId': url, Location: url } };
+}
 // A created definition is named in both headers (live open54).
 const createdDefinition = (c, set, id) => {
   const url = entityUrl(c.origin, c.version, set, id);
@@ -839,7 +851,7 @@ export function createManyToMany(api, body) {
 
 // Key of a PUT or DELETE: the MetadataId the create response named, or the SchemaName alternate key (SchemaName='x').
 function schemaByKey(api, key) {
-  const named = /^SchemaName=['"]?([^'"]+)['"]?$/i.exec(String(key ?? ''))?.[1];
+  const named = /^SchemaName=['"]?([^'"]+)['"]?$/i.exec(metadataIdAsName(key, 'SchemaName'))?.[1];
   const wanted = lower(named ?? key);
   for (const [logical, table] of Object.entries(mappings(api))) {
     for (const [nav, rel] of Object.entries(table.relationships ?? {})) {
@@ -849,7 +861,7 @@ function schemaByKey(api, key) {
   }
   // Live cov2-operations-defs cleanup.relationship.ac: a relationship named by SchemaName that is not there.
   if (named) throw notFound(`Could not find an Entity Relationship with specified schema name: ${named}`);
-  throw missing(`Relationship ${key}`);
+  throw missingDefinition('RelationshipMetadataBase', key);
 }
 
 // A PUT replaces the whole configuration: a member it leaves out has no value to take (live cov-operations-defs
@@ -996,14 +1008,15 @@ function writableSet(api, name) {
 }
 
 function setByKey(api, key) {
-  const named = /^Name=['"]?([^'"]+)['"]?$/i.exec(String(key ?? ''));
+  const named = /^Name=['"]?([^'"]+)['"]?$/i.exec(metadataIdAsName(key, 'Name'));
   const names = [...Object.keys(globalSets(api)), ...[...declaredSets(api).values()].map((set) => set.name)];
   const name = named ? named[1] : names.find((item) => lower(globalId(api, item)) === lower(key));
   const set = name && writableSet(api, name);
   // Live cov2-operations-defs def-put-global-choice-options and cleanup.choice: a set named by Name that is not there.
   if (!set && named && !names.some((item) => lower(item) === lower(named[1])))
     throw notFound(`Could not find an option set with specified name: ${named[1]}`);
-  if (!set) throw missing(`Global option set ${key}`);
+  if (!set) throw missingDefinition('OptionSetMetadataBase', key);
+
   return set;
 }
 
@@ -1416,7 +1429,7 @@ const privilegeOf = (method) =>
 
 function runMetadataWrite(api, c, privilege, fn) {
   requireMetadataPrivilege(api, c, privilege, 'attribute');
-  return api.change(() => api.store.transact(() => withSolutionMembership(api, c.headers, () => fn(c))));
+  return api.change(() => api.store.transact(() => withSolutionMembership(api, solutionHeadersOf(c), () => fn(c))));
 }
 
 /** Routes for api.addRoute: RelationshipDefinitions and GlobalOptionSetDefinitions writes. */
@@ -1434,7 +1447,8 @@ export function metadataWriteRoutes(api) {
       throw bad(`The key ${key} is not valid percent-encoded text.`);
     }
   };
-  const run = (fn) => async (c) => runMetadataWrite(api, c, privilegeOf(c.method), fn);
+  const run = (fn) => async (c) => echoedDefinition(c, await runMetadataWrite(api, c, privilegeOf(c.method), fn));
+
   return [
     { match: is('RelationshipDefinitions', false), handle: run((c) => relationshipCreate(api, c)) },
     {

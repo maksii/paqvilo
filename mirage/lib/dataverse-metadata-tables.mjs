@@ -24,11 +24,14 @@ import {
   logMetadataChange,
   leaveSolutions,
   withSolutionMembership,
+  solutionHeadersOf,
+  echoedDefinition,
   assertNotManaged,
   managedLayerOf,
   layerStack,
   projectManagedFlags,
 } from './dataverse-metadata-relationships.mjs';
+import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
 import { grantTablePrivileges, revokeTablePrivileges } from './dataverse-security.mjs';
 import { mergedGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertRollupDefinition } from './dataverse-rollup.mjs';
@@ -557,6 +560,8 @@ function tableNameOf(api, key) {
 function anyTable(api, key) {
   const logical = tableNameOf(api, key);
   const mapping = logical ? api.store.state.mappings[logical] : undefined;
+  // Live cov12-operations 1797711799942 r12-delete-definitions-by-absent-metadataid.table.bare.
+  if (!mapping && guidOf(key)) throw missingDefinition('EntityMetadata', key);
   if (!mapping) throw fail(`${key} does not exist.`, 404, 'NotFound');
   return { logical, mapping };
 }
@@ -571,17 +576,17 @@ function userTable(api, key) {
   return found;
 }
 
-// A column by MetadataId or LogicalName='x', the two key forms a GET accepts.
+// A column by MetadataId or LogicalName='x' (MetadataId=x names x: metadataIdAsName).
 function columnNamed(api, logical, mapping, attributeId) {
   const service = ids(api);
-  const named = LOGICAL_KEY.exec(String(attributeId ?? '').trim())?.[1].toLowerCase();
+  const key = metadataIdAsName(attributeId, 'LogicalName');
+  const named = LOGICAL_KEY.exec(key)?.[1].toLowerCase();
   const name = Object.keys(mapping.fields).find((n) =>
-    named ? n === named : service.metadataId('attribute', logical, n).toLowerCase() === guidOf(attributeId),
+    named ? n === named : service.metadataId('attribute', logical, n).toLowerCase() === guidOf(key),
   );
-  if (!name && named)
-    // Live cov2-operations-defs cleanup.column.*: a column named by LogicalName that is not there.
-    throw keyNotFound(`Attribute with key '${String(attributeId).trim()}' could not be found.`);
-  if (!name) throw fail(`Attribute ${attributeId} does not exist.`, 404, 'NotFound');
+  // A column that is not there, by name or by id (live cov2-operations-defs cleanup.column.*, cov12-operations
+  // 1797711799942 r12-delete-definitions-by-absent-metadataid.column.bare and .named).
+  if (!name) throw keyNotFound(`Attribute with key '${key}' could not be found.`);
   return name;
 }
 
@@ -802,6 +807,18 @@ export function updateTable(c, key, body) {
 }
 
 function deleteTable(c, key) {
+  // A table delete takes no MetadataId= key (live cov12-operations 1797711799942 r12-delete-definitions-by-metadataid
+  // .table.metadataid-key and r12-delete-definitions-by-absent-metadataid.table.named).
+  if (
+    String(key ?? '')
+      .trim()
+      .startsWith('MetadataId=')
+  )
+    throw new DataError('Unrecognized request parameter: MetadataId', 405, 'MethodNotAllowed', {
+      innerCode: '0x80040315',
+      httpStatus: 405,
+    });
+
   // A table named by LogicalName that is not there (live cov4-operations 1797644103755 cleanup.attempt.table.no-prefix).
   const named = LOGICAL_KEY.exec(String(key ?? '').trim())?.[1];
   if (named && !c.api.store.state.mappings[tableNameOf(c.api, key) ?? ''])
@@ -1212,17 +1229,24 @@ export function createKey(c, key, body) {
 
 function deleteKey(c, key, keyId) {
   const { api } = c;
+  // A key below a table named by LogicalName that is not there fails in the service (live cov12-operations 1797711799942
+  // cleanup.key and cleanup.key.retry, after the table was deleted: 500 0x0 twice).
+  if (LOGICAL_KEY.test(String(key ?? '').trim()) && !api.store.state.mappings[tableNameOf(api, key)])
+    throw new DataError('Object reference not set to an instance of an object.', 500, 'InternalError', {
+      innerCode: '0x0',
+      httpStatus: 500,
+    });
   const { logical, mapping } = userTable(api, key);
   const keys = mapping.alternateKeys ?? [];
-  // By MetadataId or LogicalName='x', the two key forms a GET accepts.
-  const named = LOGICAL_KEY.exec(String(keyId ?? '').trim())?.[1].toLowerCase();
+  // By MetadataId or LogicalName='x' (MetadataId=x names x: metadataIdAsName).
+  const keyText = metadataIdAsName(keyId, 'LogicalName');
+  const named = LOGICAL_KEY.exec(keyText)?.[1].toLowerCase();
   const found = keys.find((k) =>
-    named ? k.name.toLowerCase() === named : guidOf(ids(api).metadataId('key', logical, k.name)) === guidOf(keyId),
+    named ? k.name.toLowerCase() === named : guidOf(ids(api).metadataId('key', logical, k.name)) === guidOf(keyText),
   );
-  if (!found && named)
-    // Live cov2-operations-defs cleanup.key.pqwp_memokey: a key named by LogicalName that is not there.
-    throw keyNotFound(`EntityKey with key '${String(keyId).trim()}' could not be found.`);
-  if (!found) throw fail(`Key ${keyId} does not exist.`, 404, 'NotFound');
+  // A key that is not there, by name or by id (live cov2-operations-defs cleanup.key.pqwp_memokey, cov12-operations
+  // 1797711799942 r12-delete-definitions-by-absent-metadataid.key.bare and .named).
+  if (!found) throw keyNotFound(`EntityKey with key '${keyText}' could not be found.`);
   assertNotManaged(api, 'key', logical, found.name, `${logical}.${found.name}`);
   if (found.builtIn) throw fail(`${found.name} is the built-in key of an elastic table and cannot be deleted.`);
   mapping.alternateKeys = keys.filter((k) => k !== found);
@@ -1456,11 +1480,12 @@ export async function handleMetadataWrite(c) {
     api.change(() =>
       api.store.transact(() => {
         reapplyCustomColumns(api.store);
-        return withSolutionMembership(api, c.headers, fn);
+        return withSolutionMembership(api, solutionHeadersOf(c), fn);
       }),
     );
   const dispatched = dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey, body, write });
-  if (dispatched.matched) return dispatched.result;
+  if (dispatched.matched) return echoedDefinition(c, await dispatched.result);
+
   if (segment === 'Keys' && key && !segmentKey && method === 'POST') {
     const result = await write(() => createKey(c, key, body));
     await activateKey(api, tableNameOf(api, key), lower(body.SchemaName).trim(), c.caller?.systemuserid ?? null);
@@ -1481,18 +1506,36 @@ export async function handleMetadataWrite(c) {
       httpStatus: 405,
       allow: 'GET,PUT,DELETE,OPTIONS,GET,HEAD,POST',
     });
-  if (method === 'PATCH' && key && segment === 'Attributes' && segmentKey)
-    throw new DataError("The requested resource does not support http method 'PATCH'.", 405, 'MethodNotAllowed', {
-      innerCode: '',
-      httpStatus: 405,
-      allow: 'POST,OPTIONS,GET,HEAD,POST',
-    });
+  assertRouterVerbs(method, key, segment, segmentKey);
   assertKeyVerbs(method, key, segment, segmentKey);
   const segmentPath = segment ? '/' + segment : '';
   throw fail(`${method} is not supported for ${route.set}${segmentPath}.`, 405, 'MethodNotAllowed'); // other verbs are a guess
 }
 
+// Verbs the Web API router has no route for (live cov-operations-defs def-patch-column, cov12-operations 1797711799942
+// r12-definition-other-verbs-guess .put-collection, .post-keyed-column and .patch-keyed-key): a PUT or PATCH of the table
+// set and a PATCH of a column or key answer the router's text; a POST to one column or key names its path template.
+const unsupportedVerb = (method) =>
+  new DataError(`The requested resource does not support http method '${method}'.`, 405, 'MethodNotAllowed', {
+    innerCode: '',
+    httpStatus: 405,
+    allow: 'POST,OPTIONS,GET,HEAD,POST',
+  });
+function assertRouterVerbs(method, key, segment, segmentKey) {
+  const member = Boolean(key && segmentKey) && (segment === 'Attributes' || segment === 'Keys');
+  if ((!key && (method === 'PUT' || method === 'PATCH')) || (member && method === 'PATCH'))
+    throw unsupportedVerb(method);
+  if (member && method === 'POST')
+    throw new DataError(
+      'Unmapped Request found, PathTemplate:~/entityset/key/navigation/key, HttpVerb:POST',
+      405,
+      'MethodNotAllowed',
+      { innerCode: '0x80060888', httpStatus: 405, allow: 'GET,PUT,DELETE,OPTIONS,GET,HEAD,POST' },
+    );
+}
+
 // Verbs the service routes nowhere: a key PUT, a POST on a table and a DELETE of the key list (live cov3-operations-defs
+
 // 1797639826792 r3-def-other-verbs and its .post-table and .delete-keys steps).
 function assertKeyVerbs(method, key, segment, segmentKey) {
   if (method === 'PUT' && key && segment === 'Keys' && segmentKey)

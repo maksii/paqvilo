@@ -374,7 +374,23 @@ function assertPropertyPath({ set, cast, property: name }, property, methodNotAl
  * r9-relationship-create-learn-menu-and-navigation-names.named.read: OneToManyRelationshipMetadata With Id = ...). */
 export const missingRelationship = (key, cast = 'RelationshipMetadataBase') =>
   refusal(404, `${cast} With Id = ${key} does not exist.`);
+/** A definition a write (PUT or DELETE) names by an id it does not have: OptionSetMetadataBase, EntityMetadata (live
+ * cov12-operations 1797711799942 r12-delete-definitions-by-absent-metadataid.*.bare). */
+export const missingDefinition = (type, key) =>
+  new DataError(`${type} With Id = ${String(key ?? '').trim()} does not exist.`, 404, 'NotFound', {
+    innerCode: '0x80060888',
+    httpStatus: 404,
+  });
+/** The key of a definition write: a write reads MetadataId=x as a name, never as the id (live cov12-operations
+ * 1797711799942 r12-delete-definitions-by-metadataid.*.metadataid-key, existing and absent ids alike: "Attribute with key
+ * 'LogicalName='<id>''", "specified schema name: <id>"), so it becomes `<nameProperty>='x'`; any other key is unchanged. */
+export function metadataIdAsName(key, nameProperty) {
+  const text = String(key ?? '').trim();
+  if (!text.startsWith('MetadataId=')) return text;
+  return `${nameProperty}='${text.slice('MetadataId='.length).replaceAll("'", '')}'`;
+}
 /** A table no property or privilege of which can be read; its navigations name it `Entity`. */
+
 export const missingTable = (key, kind = 'EntityMetadata') => refusal(404, `${kind} With Id = ${key} does not exist.`);
 /** An item a navigation of a table does not hold; read through a cast, the message names its type (live q17w-s7 p.metadata.41). */
 export const missingMember = (navigation, segmentKey, key, cast = null) => {
