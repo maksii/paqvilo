@@ -481,6 +481,8 @@ const LARGEST_BUFFERED = 8_000_000;
 // Every write to res happens here; a throw (for example ERR_INVALID_CHAR from a header value) is the caller's to answer.
 // The fallback answer passes no options: no CORS and no content coding.
 // A header whose value is null is not sent, also when every other answer carries it.
+const exposedOf = (headers) =>
+  Object.entries(headers ?? {}).find(([name, value]) => /^access-control-expose-headers$/i.test(name) && value)?.[1];
 function send(res, result, requestId, { cors = false, coding = null, charset = null } = {}) {
   let corsHeaders = {};
   if (cors) corsHeaders = res.req?.method === 'OPTIONS' ? CORS : actualCors(res);
@@ -492,6 +494,11 @@ function send(res, result, requestId, { cors = false, coding = null, charset = n
   const headers = {};
   for (const [name, value] of Object.entries(merged))
     if (value !== undefined && value !== null) headers[name.toLowerCase()] = value;
+  // A cross-origin answer that names its own exposed headers (a file download) adds them to the service's list (live
+  // cov6-cross cross.file-download-cors-origin, .range, .column and .chunked-init).
+  const ownExposed = cors && res.req?.method !== 'OPTIONS' ? exposedOf(result.headers) : undefined;
+  if (ownExposed)
+    headers['access-control-expose-headers'] = `${corsHeaders['Access-Control-Expose-Headers']}, ${ownExposed}`;
   const status = result.status ?? 200;
   const { payload, size } = prepareResponsePayload(result.body, headers, status, { coding, charset });
   for (const [name, value] of Object.entries(merged)) if (value === null) delete headers[name.toLowerCase()];
@@ -2181,7 +2188,9 @@ function assertBearer(d, c) {
   const verdict = d.authority.verifyBearer(c.req.headers.authorization, { origin: c.origin, tenantId: d.tenantId });
   if (!verdict.ok)
     throw unauthorized(verdict, {
-      errorReason: bearerRefusalReason(c.req.headers.authorization, verdict.reason, d.clock()),
+      errorReason: bearerRefusalReason(c.req.headers.authorization, verdict.reason, d.clock(), {
+        kid: () => d.authority.kid,
+      }),
     });
   return verdict;
 }
@@ -2900,7 +2909,8 @@ async function batchCall(d, c, common) {
 
 // $batch: parts run in process under the caller verified for the batch; a changeset rolls back on failure (runAtomic).
 async function answerBatch(d, c, common) {
-  if (c.method !== 'POST') return methodNotAllowed(c);
+  // The media type is read before the method: a GET or DELETE without one is refused for it (live cov6-cross
+  // cross.batch-get-method and .delete).
   const refused = refusedBatchType(c.req.headers['content-type']);
   if (refused)
     return {
@@ -2908,7 +2918,8 @@ async function answerBatch(d, c, common) {
       headers: { 'Content-Type': 'application/json; charset=utf-8', 'OData-Version': undefined, REQ_ID: c.requestId },
       body: { Message: refused },
     };
-  const parsed = parseBatch(c.req.headers['content-type'], common.bodyBuffer);
+  if (c.method !== 'POST') return methodNotAllowed(c);
+  const parsed = parseBatch(c.req.headers['content-type'], common.bodyBuffer, { base: new URL('./', c.url).href });
   const runPart = async ({ method, url, headers, body }) => {
     const target = new URL(url);
     // A part that names a version the service does not serve is answered by the part (live cov2-cross
@@ -2935,8 +2946,18 @@ async function answerBatch(d, c, common) {
     if (route.kind === 'discovery' || route.kind === 'soap') {
       return envelope(400, '', `The request URI '${target.href}' is not supported inside a batch.`, c.requestId);
     }
-    if (!METHODS.has(method))
-      return envelope(405, '', `The requested resource does not support http method '${method}'.`, c.requestId);
+    // A JSON item with a method the service has no route for finds no resource (live cov6-cross
+    // cross.json-batch-unsupported-method-item: MERGE), without REQ_ID as a route failure.
+    if (!METHODS.has(method)) {
+      const missing = envelope(
+        404,
+        '',
+        `No HTTP resource was found that matches the request URI '${target.href}'.`,
+        c.requestId,
+      );
+      delete missing.headers.REQ_ID;
+      return missing;
+    }
     // A part's own OData-Version is checked as a top-level one is (live cov-writes writes.batch-part-odata-version).
     const partVersion = versionRefusal(headers['odata-version'], c.requestId);
     if (partVersion) {

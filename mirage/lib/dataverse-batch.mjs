@@ -76,9 +76,10 @@ function sections(text, boundary) {
   const framed = `\n${text}`;
   const delimiter = new RegExp(String.raw`\r?\n--${escapeRegExp(boundary)}(--)?[ \t]*(?=\r?\n|$)`, 'g');
   const found = [...framed.matchAll(delimiter)];
+  // An empty body and a body framed only by another boundary, a longer one that starts with this one included, run nothing
+  // and the batch answers 200 (live cov6-cross cross.batch-boundary-mismatch, .empty-body and .prefix-boundary).
   if (found.length === 0) {
-    if (framed.includes(`\n--${boundary}`)) throw invalid(FRAME_ERROR);
-    if (framed.includes('\n--')) return []; // parts for another boundary only: skipped, batch answers 200
+    if (!text.length || framed.includes('\n--')) return [];
     throw invalid(FRAME_ERROR);
   }
   const out = [];
@@ -92,8 +93,8 @@ function sections(text, boundary) {
   // Without a closing delimiter the last part runs to the end of the body (live cov-writes writes.batch-no-closing-delimiter).
   const end = last.index + last[0].length;
   const rest = framed.slice(end + (framed[end] === '\r' ? 2 : 1)).replace(/\r?\n$/, '');
-  if (!rest) throw invalid(FRAME_ERROR);
-  out.push(rest);
+  // A body that ends after an opening delimiter holds no part (live cov6-cross cross.batch-boundary-mismatch.opening-only).
+  if (rest) out.push(rest);
   return out;
 }
 
@@ -137,7 +138,15 @@ function filePayload(method, url, headers) {
 }
 
 // Parses one embedded HTTP request: request line, headers, then the raw body.
-function httpRequest(text) {
+// The batch reader resolves a part URL against the service root (a path against the origin) before .NET Uri takes it, so the
+// limit counts the resolved URL (live cov6-cross cross.batch-part-url-uri-limit-edge: a relative URL of 65,519 characters is
+// refused).
+function resolvedLength(url, base) {
+  if (!base || /^[a-z][a-z0-9+.-]*:/i.test(url)) return url.length;
+  return (url.startsWith('/') ? new URL(base).origin.length : base.length) + url.length;
+}
+
+function httpRequest(text, base) {
   const end = text.indexOf('\n');
   const start = utf8(end < 0 ? text : text.slice(0, end))
     .replace(/\r$/, '')
@@ -157,7 +166,7 @@ function httpRequest(text) {
     );
   const { headers, rest } = readHeaders(end < 0 ? '' : text.slice(end + 1));
   const url = match[2].trimEnd().replaceAll(' ', '%20');
-  if (url.length > MAX_URL) throw invalid(URL_TOO_LONG, URL_CODE);
+  if (resolvedLength(url, base) > MAX_URL) throw invalid(URL_TOO_LONG, URL_CODE);
   const body = filePayload(method, url, headers)
     ? Buffer.from(rest, 'latin1')
     : utf8(withoutForeignParts(rest)) || undefined;
@@ -186,7 +195,7 @@ function validateReference(url, dependencies) {
 }
 
 // A section is either a changeset (multipart/mixed) or a request, optionally preceded by MIME headers.
-function parseSection(section, ids) {
+function parseSection(section, ids, base) {
   const mime = /^[A-Za-z][\w-]*:/.test(section) ? readHeaders(section) : { headers: {}, rest: section };
   const type = mime.headers['content-type'] ?? '';
   if (/^multipart\/mixed/i.test(type)) {
@@ -196,10 +205,10 @@ function parseSection(section, ids) {
     return {
       kind: 'changeset',
       boundary,
-      requests: sections(mime.rest, boundary).map((s) => parseSection(s, members)),
+      requests: sections(mime.rest, boundary).map((s) => parseSection(s, members, base)),
     };
   }
-  const request = httpRequest(mime.rest);
+  const request = httpRequest(mime.rest, base);
   const contentId = mime.headers['content-id'];
   if (ids) {
     if (request.method === 'GET')
@@ -220,9 +229,9 @@ function parseSection(section, ids) {
   return { kind: 'request', ...(contentId ? { contentId } : {}), ...request };
 }
 
-const unexpectedObject = () =>
+const unexpectedNode = (node) =>
   unreadableJson(
-    `An unexpected 'StartObject' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.`,
+    `An unexpected '${node}' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.`,
   );
 
 // JSON requests keep their submitted order. dependsOn may name earlier operations or a completed atomic group.
@@ -238,13 +247,19 @@ function jsonItem(item) {
     ['url', 'URL'],
   ])
     if (item[property] == null) throw unreadableJson(`Request property [${name}] is required but is missing.`);
-  // A number is read as text and refused (live cov5-cross cross.json-batch-method-not-text and -url-not-text).
-  for (const value of [item.method, item.url])
+  // A number or a boolean is read as text and refused, a boolean in .NET's casing (live cov5-cross
+  // cross.json-batch-method-not-text and -url-not-text, cov6-cross cross.json-batch-method-boolean-or-array and .url-boolean).
+  for (const value of [item.method, item.url]) {
     if (typeof value === 'number')
       throw unreadableJson(`Cannot read the value '${value}' as a quoted JSON string value.`);
+    if (typeof value === 'boolean')
+      throw unreadableJson(`Cannot read the value '${value ? 'True' : 'False'}' as a quoted JSON string value.`);
+  }
+  // An array is a node the reader did not expect (live cov6-cross ...method-array and .url-array).
+  for (const value of [item.method, item.url]) if (Array.isArray(value)) throw unexpectedNode('StartArray');
   // An object is read as a node the reader did not expect (live cov5-writes writes.r5-json-batch-method-not-string.url-object).
   for (const value of [item.method, item.url])
-    if (value && typeof value === 'object' && !Array.isArray(value)) throw unexpectedObject();
+    if (value && typeof value === 'object' && !Array.isArray(value)) throw unexpectedNode('StartObject');
   if (typeof item.method !== 'string' || typeof item.url !== 'string') throw invalid(JSON_BATCH);
   const headers = {};
   for (const [name, value] of Object.entries(item.headers ?? {})) headers[name.toLowerCase()] = String(value);
@@ -344,7 +359,7 @@ function parseJsonBatch(rawBody) {
   return parts;
 }
 
-export function parseBatch(contentType, rawBody) {
+export function parseBatch(contentType, rawBody, { base } = {}) {
   const checked = (parsed) => {
     if (parsed.parts.length > MAX_REQUESTS)
       throw unreadableJson(
@@ -371,7 +386,7 @@ export function parseBatch(contentType, rawBody) {
   const text = bytes.toString('latin1');
   const boundary = boundaryOf(contentType);
   try {
-    return checked({ boundary, parts: sections(text, boundary).map((s) => parseSection(s)) });
+    return checked({ boundary, parts: sections(text, boundary).map((s) => parseSection(s, undefined, base)) });
   } catch (error) {
     // A multipart batch the reader refuses as a whole answers with the batch's own streaming media type; a JSON batch does not.
     if (error?.details?.innerCode === URL_CODE) error.details.contentType = JSON_TYPE;

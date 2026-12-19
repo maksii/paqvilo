@@ -2,8 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { emptyState } from '../lib/data.mjs';
-import { jsonOf, signedInDataverse } from './support/signed-in-dataverse.mjs';
+import { fileNotesDataverse } from './support/file-notes-dataverse.mjs';
 
 const APP = '10000000-0000-4000-8000-0000000000f5';
 const SECRET = 'PAQVILO_BATCH_LIMITS_FILE_NAMES_TEST_SECRET';
@@ -11,33 +10,7 @@ const NOTE = '50000000-0000-4000-8000-000000000001';
 const STREAMING = 'application/json; odata.metadata=minimal; odata.streaming=true';
 const MINIMAL = 'application/json; odata.metadata=minimal';
 
-// One table of notes with a name and a file column.
-function fixtureState() {
-  const state = emptyState();
-  state.mappings.z_note = {
-    logicalName: 'z_note',
-    entitySet: 'z_notes',
-    idColumn: 'z_noteid',
-    nameColumn: 'z_label',
-    fields: { z_label: { dataverseType: 'nvarchar' }, z_doc: { dataverseType: 'file', MaxSizeInKB: 64 } },
-  };
-  state.tables.z_note = [{ z_noteid: NOTE, z_label: 'one', statecode: 0, statuscode: 1 }];
-  return state;
-}
-
-async function start(t) {
-  const { api, token } = await signedInDataverse(t, { app: APP, secret: SECRET, state: fixtureState() });
-  const call = async (path, { method = 'GET', headers = {}, body } = {}) => {
-    const response = await fetch(`${api.origin}/api/data/v9.2/${path}`, {
-      method,
-      headers: { authorization: `Bearer ${token}`, ...headers },
-      body,
-    });
-    const text = await response.text();
-    return { status: response.status, headers: response.headers, text, json: jsonOf(text) };
-  };
-  return { call };
-}
+const start = (t) => fileNotesDataverse(t, { app: APP, secret: SECRET, note: NOTE });
 
 const part = (request) => `Content-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\n${request}\r\n`;
 const multipart = (call, sections, headers = {}) =>

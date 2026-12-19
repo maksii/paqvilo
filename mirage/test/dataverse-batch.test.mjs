@@ -443,7 +443,7 @@ test('a missing HTTP version or unsupported method rejects the batch', () => {
   }
 });
 
-// @test-kind observation: live cov-writes writes.batch-no-closing-delimiter answered 200 and ran the last part of a batch without its closing delimiter
+// @test-kind observation: live cov-writes writes.batch-no-closing-delimiter answered 200 and ran the last part of a batch without its closing delimiter; live cov6-cross cross.batch-boundary-mismatch.opening-only answered 200 for a body that ends after its opening delimiter
 test('an absent closing delimiter ends the last part at the end of the body for both line endings', () => {
   for (const newline of [CRLF, '\n']) {
     const { parts } = parseBatch(ct, SAMPLE.split(`--${B}--`)[0].replaceAll(CRLF, newline));
@@ -459,7 +459,7 @@ test('an absent closing delimiter ends the last part at the end of the body for 
       ],
     );
   }
-  assert.throws(() => parseBatch(ct, `--${B}${CRLF}`), { status: 400, message: 'Stream was not readable.' });
+  assert.deepEqual(parseBatch(ct, `--${B}${CRLF}`).parts, []);
 });
 
 // @test-kind observation: live cov-writes writes.batch-nested-changeset answered 400 0x80060888 with this text

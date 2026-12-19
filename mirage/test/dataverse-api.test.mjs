@@ -1192,9 +1192,11 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.equal(response.status, 400);
   });
 
-  it('answers GET on $batch with 405', async () => {
+  // @test-kind observation: live cov6-cross cross.batch-get-method: a GET of $batch without a media type is refused for it
+  it('answers GET on $batch without a media type with 400', async () => {
     const response = await send(apiPath('$batch'), { headers: bearer(token) });
-    assert.equal(response.status, 405);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { Message: 'The batch request must have a "Content-Type" header.' });
   });
 
   const authorizeQuery = () =>

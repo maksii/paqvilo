@@ -65,13 +65,15 @@ const longUrl = (length) => {
   return `${head}${'v'.repeat(length - head.length - 1)}'`;
 };
 
-// Live cov3-cross batch-part-url-over-64k, .control, batch-part-url-absolute-boundary, .path-only.
+// Live cov3-cross batch-part-url-over-64k, .control, batch-part-url-absolute-boundary, .path-only; cov6-cross
+// batch-part-url-uri-limit-edge.65519: the limit counts the part URL resolved against the service root.
 test('a part URL over 0xFFF0 characters refuses the whole batch before any part runs', async (t) => {
-  const { call } = await start(t);
-  const served = await batch(call, `GET ${longUrl(0xfff0)} HTTP/1.1\r\nAccept: application/json`);
+  const { api, call } = await start(t);
+  const root = `${api.origin}/api/data/v9.2/`.length;
+  const served = await batch(call, `GET ${longUrl(0xfff0 - root)} HTTP/1.1\r\nAccept: application/json`);
   assert.equal(served.status, 200);
   assert.match(served.text, /HTTP\/1\.1 200 OK/);
-  const refused = await batch(call, `GET ${longUrl(0xfff1)} HTTP/1.1\r\nAccept: application/json`);
+  const refused = await batch(call, `GET ${longUrl(0xfff1 - root)} HTTP/1.1\r\nAccept: application/json`);
   assert.equal(refused.status, 400);
   assert.equal(refused.headers.get('content-type'), 'application/json; odata.metadata=minimal; odata.streaming=true');
   assert.deepEqual(refused.json, {

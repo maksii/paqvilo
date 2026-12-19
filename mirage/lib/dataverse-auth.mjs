@@ -250,16 +250,49 @@ const handlerDate = (ms) => {
   const two = (value) => String(value).padStart(2, '0');
   return `${at.getUTCMonth() + 1}/${at.getUTCDate()}/${at.getUTCFullYear()} ${hours}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())} ${at.getUTCHours() < 12 ? 'AM' : 'PM'}`;
 };
+const PII = (type) => `'[PII of type '${type}' is hidden. For more details, see https://aka.ms/IdentityModel/PII.]'`;
+const JWT_PII = PII('System.IdentityModel.Tokens.Jwt.JwtSecurityToken');
+const signedWithKnownKey = (header, kid) => {
+  if (typeof kid !== 'function') return true;
+  try {
+    return fromB64json(String(header).trim().split(/\s+/)[1].split('.')[0]).kid === kid();
+  } catch {
+    return false;
+  }
+};
+// The token handler's refusal of a token whose algorithm takes no signature check (live cov6-cross
+// cross.auth-forged-signature-environment-audience.alg-none and .hs256): an unsigned token, and an HS256 one without a kid,
+// for which it lists the keys it tried, here the authority's one signing key (KeyId the hex SHA-1, InternalId its base64url).
+// Newlines are sent as %0a. Any other malformed token names no reason.
+function signatureFormatReason(token, kid) {
+  let head;
+  try {
+    head = fromB64json(token.split('.')[0]);
+  } catch {
+    return undefined;
+  }
+  if (head?.alg === 'none' && token.endsWith('.'))
+    return `IDX10504: Unable to validate signature, token does not have a signature: ${JWT_PII}.`;
+  if (head?.alg !== 'HS256' || head.kid !== undefined || typeof kid !== 'function') return undefined;
+  const internal = kid();
+  const keyId = Buffer.from(internal, 'base64url').toString('hex').toUpperCase();
+  return `IDX10517: Signature validation failed. The token's kid is missing. Keys tried: 'Microsoft.IdentityModel.Tokens.X509SecurityKey, KeyId: '${keyId}', InternalId: '${internal}'.'.%0aNumber of keys in TokenValidationParameters: '1'. %0aNumber of keys in Configuration: '0'.%0aExceptions caught:%0a ${PII('System.Text.StringBuilder')}.%0atoken: ${JWT_PII}. See https://aka.ms/IDX10503 for details.`;
+}
 /**
  * The 401_Error_Reason the service's front end names for a refused bearer, or undefined where none was recorded (live
  * cov2-cross auth-missing-*, auth-malformed-bearer, auth-wrong-scheme-basic, auth-empty-bearer, auth-bad-signature-jwt,
  * auth-expired-unsigned-jwt). Read from the header the verdict refused, so it never decides whether a token is taken.
  */
-export function bearerRefusalReason(header, reason, nowMs) {
+export function bearerRefusalReason(header, reason, nowMs, { kid } = {}) {
   if (reason === 'missing') return 'Authorization header is missing.';
   if (!/^Bearer\s+[^.\s]+\.[^.\s]*\.[^.\s]*$/i.test(String(header ?? '')))
     return 'Authorization header value format is incorrect (Expected Format:Bearer access_token).';
-  if (reason === 'audience')
+  if (reason === 'malformed') return signatureFormatReason(String(header).trim().split(/\s+/)[1], kid);
+  // A token whose kid names none of the authority's keys is refused with the audience text even when its audience is this
+  // environment (live cov6-cross cross.auth-forged-signature-environment-audience and .trailing-slash-audience; cov2-cross
+  // auth-bad-signature-jwt and cov3-cross auth-forged-signature-right-audience answered it for other audiences too). The
+  // verdict, a refusal, is the same either way.
+  if (reason === 'audience' || (reason === 'signature' && !signedWithKnownKey(header, kid)))
     return 'IDX10214: Audience validation failed. See https://aka.ms/identitymodel/app-context-switches';
   if (reason !== 'expired') return undefined;
   const exp = numeric(fromB64json(String(header).trim().split(/\s+/)[1].split('.')[1]).exp);

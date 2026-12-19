@@ -154,9 +154,13 @@ test('every bearer refusal is a text/html 401 with the front end reason and one 
     await refused(inventedToken({ ...elsewhere, exp: 1700000600 })),
     /^IDX10223: Lifetime validation failed\. The token is expired\. ValidTo \(UTC\): '11\/14\/2023 10:23:20 PM', Current time \(UTC\): '\d{1,2}\/\d{1,2}\/\d{4} \d{1,2}:\d\d:\d\d [AP]M'\.$/,
   );
-  // A token for this service whose signature is not the authority's is still refused, after its lifetime and audience.
+  // A token for this service whose kid names no key of the authority is still refused, after its lifetime and audience, with
+  // the audience text (live cov6-cross cross.auth-forged-signature-environment-audience).
   const forged = { aud: api.origin, iss: `${api.origin}/${api.tenantId}/`, tid: api.tenantId, exp: future };
-  assert.equal(await refused(inventedToken(forged)), null);
+  assert.equal(
+    await refused(inventedToken(forged)),
+    'IDX10214: Audience validation failed. See https://aka.ms/identitymodel/app-context-switches',
+  );
 });
 
 // Live auth-soap-get-anonymous.
