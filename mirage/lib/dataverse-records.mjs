@@ -178,6 +178,15 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 
+// A column the platform writes but never reads back: valid for create or update and not for read (Learn: IsValidForRead).
+const writeOnlyField = (field) =>
+  unreadableField(field) &&
+  ['Create', 'Update'].some(
+    (operation) =>
+      (field.dataverseMetadata?.[`IsValidFor${operation}`] ??
+        field[`validFor${operation}`] ??
+        field.columnMetadata?.[`validFor${operation}`]) === true,
+  );
 const PAGE_CAP = 5000;
 // Control annotations a write may carry; other @ annotations are dropped by payload().
 const CONTROL = new Set(['@odata.type', '@odata.context', '@odata.id', '@odata.etag']);
@@ -2839,6 +2848,8 @@ export function createRecordHandlers({
       single: options?.single === true,
       lead: options?.lead,
       ordered: onlyOrdered(c),
+      // $select=* leaves a write-only column out (dataverse-query-reader observation of 2026-12-15).
+      allColumns: options?.allColumns === true && !c.url.searchParams.has('$select'),
     });
     const result = orderHttpRow(c, mapping, formatted, options?.expand);
     if (!options?.page && !options?.grouped) linkRows(c, mapping, [result], { expand: options?.expand });
@@ -3583,11 +3594,11 @@ export function createRecordHandlers({
     mapping,
     formatted,
     expand = [],
-    { single = false, whole = false, lead = null, ordered = [] } = {},
+    { single = false, whole = false, lead = null, ordered = [], allColumns = false } = {},
   ) {
     removeInvalidODataFields(mapping, formatted);
     removeSettingColumns(mapping, formatted);
-    removeUnreadableFields(mapping, formatted);
+    removeUnreadableFields(mapping, formatted, allColumns);
     nullAdminOnlyFields(c, mapping, formatted);
     runHooks('project', c, mapping, formatted, { single, whole, lead, ordered });
     projectExpandedRows(c, mapping, formatted, expand);
@@ -3616,15 +3627,21 @@ export function createRecordHandlers({
     const column = /^_(.+)_value$/.exec(name)?.[1] ?? name;
     return unreadableField(declaredFields(logical, true)?.[column]);
   }
-  function removeUnreadableFields(mapping, formatted) {
+  // A read with no $select answers a write-only column (valid for create or update, not for read) as null, whatever it holds
+  // (live cov2-cross std-organization-full-row tokenkey, std-contact-annotated subscriptionid, open48 star.030 thumbprint);
+  // a column valid for none of them is left out (open48 star.022 baseisocurrencycode, star.030 isinternal), and so is one an
+  // is<column>set column answers for (shapeValueFlags).
+  function removeUnreadableFields(mapping, formatted, allColumns = false) {
     const all = declaredFields(mapping.logicalName, true);
     if (!all) return;
     for (const [name, field] of Object.entries(all)) {
       if (!unreadableField(field)) continue;
+      const held = name in formatted;
       for (const key of Object.keys(formatted)) {
         const base = key.split('@')[0];
         if (base === name || base === `_${name}_value`) delete formatted[key];
       }
+      if (allColumns && held && writeOnlyField(field) && !all[`is${name}set`]) formatted[name] = null;
     }
   }
   // An is<column>set flag answers whether the stored value of a hidden column holds one (Learn: IsAuthValueSet, IsSASKeySet and
