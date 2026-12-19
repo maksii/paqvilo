@@ -639,6 +639,10 @@ export function webApiPolicy(portal, store, entity) {
     (Boolean(relation(name)) ||
       fieldKind(definitionOf(name)) === 'lookup' ||
       Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === name));
+  // A Customer column (a lookup to account or contact); an Owner column is none (dec17-portal
+  // r2-probe-window-ab-1797640660728 owner-and-system-lookups-annotations:get, $select=<name>,ownerid answered 200).
+  const customerColumn = (name) =>
+    !reserved(name) && String(definitionOf(name)?.dataverseType ?? '').toLowerCase() === 'customer';
   // A lookup's logical name (a single-valued navigation), not a collection-valued navigation or a private column.
   const singleValuedLookup = (name) =>
     !reserved(name) && lookupColumn(name) && (relation(name) ? relation(name).many === false : true);
@@ -923,10 +927,20 @@ export function webApiPolicy(portal, store, entity) {
     if (!relatedPolicies.has(table)) relatedPolicies.set(table, webApiPolicy(portal, store, table));
     return relatedPolicies.get(table);
   };
+  // The transaction currency of a row whose listed money column is read comes with it, under its wire name, while the
+  // list names the logical column (dec17-portal r7-spare-config-ab-1797662242300 negative-money-formatted-value:read and
+  // read-patched, r7-config-probe:select, listed.a and listed.b; r2-probe-window-ab-1797640660728 type-money-custom-table:
+  // read).
+  const currencyCompanion = (row, allowedColumn) =>
+    allowedColumn('transactioncurrencyid') &&
+    Object.keys(row).some(
+      (key) => !key.includes('@') && fieldKind(definitionOf(key)) === 'money' && allowedColumn(key),
+    );
   const project = (row, allowedColumn) => {
     if (Array.isArray(row)) return row.map((item) => project(item, allowedColumn));
     if (!row || typeof row !== 'object') return row;
     const result = {};
+    const currency = currencyCompanion(row, allowedColumn);
     for (const [name, value] of Object.entries(row)) {
       // Control information (@odata.etag and similar) is not a column.
       if (name.startsWith('@')) {
@@ -934,6 +948,10 @@ export function webApiPolicy(portal, store, entity) {
         continue;
       }
       const column = name.split('@')[0];
+      if (currency && column === '_transactioncurrencyid_value') {
+        result[name] = value;
+        continue;
+      }
       const rel = relation(column);
       // An expanded navigation is projected by its own table; a single-valued one needs no listing of its lookup and
       // reads null without a related row (dec17-portal spare-more expand-single-valued-unlisted, runs a and b).
@@ -959,6 +977,7 @@ export function webApiPolicy(portal, store, entity) {
     assertSelectLess,
     selectLessColumns,
     singleValuedLookup,
+    customerColumn,
     deniedTable,
     assertPath: path,
     assertQuery: query,

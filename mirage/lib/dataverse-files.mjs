@@ -334,10 +334,17 @@ const isPrimary = (mapping, column, def) =>
   column === 'entityimage' ||
   (def?.isPrimary == null && def?.columnMetadata?.isPrimaryImage !== false && imageColumns(mapping).length === 1);
 // The column limit as each writer stores it: a project mapping's MaxSizeInKB, the metadata API's and a Solution's
-// columnMetadata.maxSizeInKB (solution-schema reads it from the exported MaxValue).
+// columnMetadata.maxSizeInKB (solution-schema reads it from the exported MaxValue), and a Solution column's own maxValue,
+// the exported MaxValue of a file or image column (dec17-portal r7-spare-config-ab-1797662242300
+// pages-client-upload-sizes:five-mb listed.a and listed.b: 5 MB into a column exported with MaxValue 1024 was refused and
+// nothing was stored).
 const maxBytes = (kind, def) =>
   Number(
-    def?.MaxSizeInKB ?? def?.columnMetadata?.MaxSizeInKB ?? def?.columnMetadata?.maxSizeInKB ?? DEFAULT_MAX_KB[kind],
+    def?.MaxSizeInKB ??
+      def?.columnMetadata?.MaxSizeInKB ??
+      def?.columnMetadata?.maxSizeInKB ??
+      def?.maxValue ??
+      DEFAULT_MAX_KB[kind],
   ) * 1024;
 
 function assertSize(kind, limit, size) {
@@ -1441,11 +1448,11 @@ export function install(api) {
     // The stored image is the upload byte for byte, Exif included: size=full answers it unchanged and only the thumbnail
     // applies the Exif orientation (hosted sessions F1 files and F2 thumbs, runs a and b).
     if (portalImage && found.kind === 'image') assertSize(found.kind, maxBytes(found.kind, found.def), bytes.length);
-    // defaultName (the portal /_api, whose documented sample sends no name): the stored file's name, else Untitled.txt for
-    // an image (hosted session F1 files runs a and b: a nameless image PUT downloads as Untitled.txt) and <column>.bin for
-    // a file, whose nameless name is a guess.
-    const fallback = found.kind === 'image' ? 'Untitled.txt' : `${column}.bin`;
-    const name = fileName || (defaultName ? (filesRead(store)[row[column]]?.name ?? fallback) : null);
+    // defaultName (the portal /_api, whose documented sample sends no name): Untitled.txt for a file and an image, also over
+    // a stored named file (hosted session F1 files runs a and b: a nameless image PUT; dec17-portal
+    // r7-spare-config-ab-1797662242300 file-upload-without-name listed.a and listed.b: nameless PUT and PATCH on a file
+    // column, before and after a named upload, and on an image column).
+    const name = fileName || (defaultName ? 'Untitled.txt' : null);
     if (!name) throw invalid('x-ms-file-name is required.');
     const type = shaped ? content['$content-type'] : contentType;
     const answer = await upload(

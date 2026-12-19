@@ -274,9 +274,12 @@ test('the Web API enablement and permission mode gate the local provider', async
   }
 });
 
-test('ordinary portal dispatch remains in effect without a pack', async (t) => {
+// @test-kind observation: dec17-portal r7-spare-summary-ab-1797663031431 data-summary-refusals, every phase (paqvilo-developer webapi-contract-parity): without the feature the route answers the platform's 500 text/html error page, the setting on or off
+test('without a pack the route answers the platform error page', async (t) => {
   const { request } = await setup(t, { configured: false });
-  assert.equal((await request()).status, 404);
+  const response = await request();
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
 });
 
 const summarize = async (response) => {

@@ -391,6 +391,16 @@ const rowCountOf = (value) => {
 };
 const own = (obj, key) => Object.hasOwn(obj, key);
 const pluginValueAbsent = (value) => value == null || value === '';
+// A lookup a platform step stamped (the default transaction currency) is no portal visitor's association: the binding
+// checks leave it out on update as on create (dec17-portal r7-spare-config-ab-1797662242300
+// negative-money-formatted-value:patch listed.a and listed.b: a money value patched without Append on transactioncurrency
+// answered 204).
+function withoutPlatformLookups(input, options, identity) {
+  if (identity?.dataverse || !options?.platformLookups?.length) return input;
+  const rest = { ...input };
+  for (const name of options.platformLookups) delete rest[name];
+  return rest;
+}
 const ownMember = (value, key) => (value != null && own(value, key) ? value[key] : undefined);
 // Row columns a write's Target never shows: the row version, and empty on-behalf/team ownership lookups
 // (native Create Targets carry an empty modifiedonbehalfby, never an empty createdonbehalfby or owningteam).
@@ -7696,7 +7706,7 @@ export class DataStore {
     }
     if (options.coerce) this.assertStateStatus(m, row, options);
     this.assertAllowed(m.logicalName, 'update', row, identity);
-    this.validateBindings(m, data, row, identity, rows[index]);
+    this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);
     for (const name of blanks) changes[name] = '';
     return yield* this.commitUpdateSteps(m, rows, index, row, identity, changes, options, data);
   }
@@ -7821,7 +7831,7 @@ export class DataStore {
       // Only the caller's bindings are authorized: platform stamps and lookups a plug-in sets
       // or changes in the Target are not visitor-authored associations.
       const bindingInput = this.pluginBindingInput(mapping, rawInput, target, identity, { sentOnly: true });
-      this.validateBindings(mapping, bindingInput, row, identity, latest);
+      this.validateBindings(mapping, withoutPlatformLookups(bindingInput, options, identity), row, identity, latest);
     }
     options.mainOperation?.(mapping, 'update', row, latest, target, { identity, options });
     // The derived currency columns the main operation wrote reach the stage-40 and asynchronous Targets of a written money

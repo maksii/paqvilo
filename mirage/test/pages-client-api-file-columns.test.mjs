@@ -373,10 +373,11 @@ test("a file column round-trips through the portal Web API with the visitor's ta
     'again',
     'refused uploads leave the file',
   );
-  // A nameless upload (as in the documented Power Pages sample) keeps the stored name.
+  // A nameless upload (as in the documented Power Pages sample) is stored as Untitled.txt, also over a named file
+  // (dec17-portal r7-spare-config-ab-1797662242300 file-upload-without-name:repatch listed.a and listed.b).
   assert.equal((await call('PATCH', `x_items(${ITEM})/x_doc`, 'third', octet)).status, 204);
   const kept = await call('GET', `x_items(${ITEM})/x_doc/$value`);
-  assert.deepEqual([await kept.text(), kept.headers.get('x-ms-file-name')], ['third', 'b.txt']);
+  assert.deepEqual([await kept.text(), kept.headers.get('x-ms-file-name')], ['third', 'Untitled.txt']);
   // A dot name is refused before anything is stored; a backslash is part of the stored name
   // (dec17-portal r4-spare-config-ab-1797651643360 file-name-backslash-and-dot-segments after.a and after.b).
   assert.equal((await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=..`, 'evil', octet)).status, 400);

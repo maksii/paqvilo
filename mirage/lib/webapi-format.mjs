@@ -57,6 +57,7 @@ export const multiChoiceText = (value) => value.join(',');
  * Create a formatter bound to one request.
  * options: { store, identity, metadata(logical) -> fields, formatting }
  */
+const CURRENCY_LOOKUP = '_transactioncurrencyid_value';
 const fieldTypeOf = (field) => String(field?.dataverseType ?? field?.type ?? '').toLowerCase();
 export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {}, navigationOf }) {
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
@@ -273,9 +274,35 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       return;
     }
     const columnDefinition = definition(mapping.logicalName, key);
-    const text = formatted(value, columnDefinition, key);
+    const currency = formatting.rowCurrency && fieldKind(columnDefinition) === 'money' ? rowCurrency(stored) : null;
+    const text = currency
+      ? formattedValue(value, columnDefinition, { ...formatting, currencySymbol: currency.currencysymbol ?? '' })
+      : formatted(value, columnDefinition, key);
     if (text != null) out[`${key}${FORMATTED}`] = text;
     out[key] = outputValue(value, columnDefinition, key);
+  };
+
+  // formatting.rowCurrency (the portal Web API): a money amount is stated in its row's transaction currency, and a row
+  // whose money column is read answers that currency lookup too, selected or not (dec17-portal
+  // r7-spare-config-ab-1797662242300 negative-money-formatted-value:read-patched and r7-config-probe:select, listed.a and
+  // listed.b: "(₴1,234.50)" and _transactioncurrencyid_value with $select=pqpcf_name,pqpcf_money).
+  const rowCurrency = (stored) => {
+    const id = stored?.transactioncurrencyid == null ? null : rowKey(scalar(stored.transactioncurrencyid));
+    if (id == null) return null;
+    return store.tableRows('transactioncurrency').find((row) => rowKey(row.transactioncurrencyid) === id) ?? null;
+  };
+  const writeRowCurrency = (out, mapping, stored) => {
+    if (!formatting.rowCurrency || stored?.transactioncurrencyid == null) return;
+    const money = Object.keys(out).some(
+      (key) => !key.includes('@') && fieldKind(definition(mapping.logicalName, key)) === 'money',
+    );
+    if (!money) return;
+    for (const key of Object.keys(out)) if (key.split('@')[0] === CURRENCY_LOOKUP) delete out[key];
+    const currency = rowCurrency(stored);
+    if (currency?.currencyname != null) out[`${CURRENCY_LOOKUP}${FORMATTED}`] = currency.currencyname;
+    out[`${CURRENCY_LOOKUP}${NAVIGATION}`] = 'transactioncurrencyid';
+    out[`${CURRENCY_LOOKUP}${LOOKUP_LOGICAL}`] = 'transactioncurrency';
+    out[CURRENCY_LOOKUP] = rowKey(scalar(stored.transactioncurrencyid));
   };
 
   const fetchColumnInfo = (key, column, info) => {
@@ -361,6 +388,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       const value = projected[key];
       formatEntityProperty(out, key, value, mapping, stored, expanded);
     }
+    writeRowCurrency(out, mapping, stored);
     return orderEntity(out, mapping);
   }
 

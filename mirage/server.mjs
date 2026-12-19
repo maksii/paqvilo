@@ -8757,6 +8757,20 @@ export async function createSimulator(options) {
       return;
     if (dataSummaryProvider && url.pathname.startsWith(PORTAL_DATA_SUMMARY))
       return summarizePortalData(req, res, url, ownOrigin);
+    // Without a summary provider the site is one whose environment has no Data Summarization API: every request answers
+    // the platform's 500 error page, with Summarization/Data/Enable set or not (dec17-portal
+    // r7-spare-summary-ab-1797663031431, all phases: an empty, a matching, a keyed read, tables not enabled and an unlisted
+    // column alike). The enabled feature is recorded only by hosted session F3.
+    if (url.pathname.startsWith(PORTAL_DATA_SUMMARY) && config().mode !== 'live') {
+      res.writeHead(500, {
+        ...siteHeaders(portal),
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': PAGE_CACHE_CONTROL,
+        pragma: 'no-cache',
+        expires: '-1',
+      });
+      return res.end(platformErrorDocument());
+    }
     // A rich text image read on the Dataverse path is the portal Web API read of the same image (admin-origin.mjs).
     const richTextImage = ['GET', 'HEAD'].includes(req.method) && portalRichTextImagePath(url.pathname);
     if (richTextImage) return api(req, res, new URL(richTextImage + url.search, url.origin));

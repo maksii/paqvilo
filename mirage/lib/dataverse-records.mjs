@@ -7894,19 +7894,15 @@ export function createRecordHandlers({
       authorizeLookups(c, mapping, data);
     }
     delete data[mapping.idColumn];
-    yield* writeHooks('beforeWrite', c, mapping, { operation: 'update', data, existing, sync });
+    const hookInfo = { operation: 'update', data, existing, sync };
+    yield* writeHooks('beforeWrite', c, mapping, hookInfo);
     const write = sync ? store.updateRecord : store.updateRecordAsync;
+    const options = updateOptions(actorOf(c), { ...(partitionId === undefined ? {} : { partitionId }), ...extra });
+    if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;
     const row = yield {
       name: 'store',
       value: withKeyViolation(mapping, data, () =>
-        write.call(
-          store,
-          mapping.logicalName,
-          id,
-          data,
-          c.identity ?? {},
-          updateOptions(actorOf(c), { ...(partitionId === undefined ? {} : { partitionId }), ...extra }),
-        ),
+        write.call(store, mapping.logicalName, id, data, c.identity ?? {}, options),
       ),
     };
     if (postWriteEffects)

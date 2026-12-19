@@ -1667,6 +1667,15 @@ function withoutLookupSelect(url, target, policy, method) {
   const select = url.searchParams.get('$select');
   if (target.segment != null || !select?.trim()) return url;
   const items = select.split(',').map((item) => item.trim());
+  // A listed Customer column named by its logical name is not dropped: the read fails as a malformed query, before and
+  // after a bind (dec17-portal r7-spare-config-ab-1797662242300 customer-bind-navigation-listed:read and read-account,
+  // listed.a and listed.b: $select=<name>,<customer> answered 400 9004010A).
+  const customer = items.find((item) => policy.customerColumn(item) && policy.allowed(item));
+  if (customer)
+    throw new DataError(`${customer} is a Customer column: select _${customer}_value.`, 400, 'InvalidAttribute', {
+      phase: 'query',
+      attribute: customer,
+    });
   const star = method === 'GET' && select.trim() === '*' && !policy.fields.includes('*');
   const kept = star ? [] : items.filter((item) => !item || !policy.singleValuedLookup(item));
   if (kept.length === items.length) return url;
@@ -1748,6 +1757,7 @@ function requestContext(req, res, url, deps, target, method) {
       timeFormat: settings.timeFormat,
       dateTimeFormat: settings.dateTimeFormat,
       currencySymbol: settings.currencySymbol,
+      rowCurrency: true,
     },
   });
   const read = withoutLookupSelect(withoutEmptySelect(url), target, policy, method);
@@ -3292,8 +3302,8 @@ async function putProperty(t) {
 // sniffing, storage routing, the 404 of an empty file column and the 204 of an empty image, as on /api/data.
 // The observed file-range profile is opt-in. Full downloads answer 200 and partial ones 206; upload or delete answer 204.
 // A download is never served as its stored type on the portal origin (an uploaded .html would run as the reader):
-// application/octet-stream with nosniff (sendFileColumnResponse). An upload without a name keeps the stored file's name, else
-// <column>.bin (seam defaultName).
+// application/octet-stream with nosniff (sendFileColumnResponse). An upload without a name is stored as Untitled.txt (seam
+// defaultName).
 const FILE_BODY_LIMIT = 128 * 1024 * 1024; // Learn: a single-request Web API upload is under 128 MB.
 const fileKind = (t) =>
   t.store.recordPipeline?.fileContentInternal?.kindOf?.(t.mapping.logicalName, t.target.segment) ?? null;
@@ -3476,7 +3486,7 @@ async function fileColumnTransfer(t) {
     throw error;
   }
   const etag = fileDownloadEtag(row, target.segment, range, observedFileRange(t) ? null : () => header('if-match'));
-  const fileName = header('x-ms-file-name') ?? url.searchParams.get('x-ms-file-name');
+  const fileName = headerFileName(header('x-ms-file-name')) ?? url.searchParams.get('x-ms-file-name');
   // A NUL, "." or ".." is refused before anything is read or stored; assertFileName cites the recorded answers
   // (the code and wording for NUL are a guess).
   assertFileName(fileName);
@@ -3593,15 +3603,23 @@ function emptyFileColumn(t) {
   throw new DataError('No file attachment found.', 404, 'NotFound', { innerCode: '0x80040217' });
 }
 
-// A printable ASCII name with a backslash is quoted as stored (dec17-portal r4-spare-config-ab-1797651643360
-// file-name-backslash-and-dot-segments:*-value after.a and after.b: inline; filename="..\pqgap.txt"), as Dataverse writes it
-// (response-headers.mjs fileColumnDisposition). One with a quote or control character, or ending in a backslash, which
-// would escape the closing quote, keeps the safe RFC 6266 form, as every other name keeps its former one.
+// A printable ASCII name is written as Dataverse writes it (response-headers.mjs fileColumnDisposition): a token as it
+// is, other names quoted as stored (dec17-portal r4-spare-config-ab-1797651643360 file-name-backslash-and-dot-segments
+// after.a and after.b: inline; filename="..\pqgap.txt"; r7-spare-config-ab-1797662242300 file-upload-without-name:
+// path-name-value listed.a and listed.b: inline; filename="dir/pqgap.txt"). One with a quote or control character, or
+// ending in a backslash, which would escape the closing quote, and one outside printable ASCII keep the safe RFC 6266 form.
 function portalFileDisposition(name) {
   const value = String(name ?? '');
-  if (value.includes('\\') && /^[\x20-\x7e]+$/.test(value) && !value.includes('"') && !value.endsWith('\\'))
+  if (/^[\x20-\x7e]+$/.test(value) && !value.includes('"') && !value.endsWith('\\'))
     return fileColumnDisposition('inline', value);
   return contentDisposition('inline', name, { tokenFilename: true });
+}
+
+// A header carries a name byte for byte (Node reads it as Latin-1); the portal stores a byte above ASCII as the
+// percent-encoded UTF-8 of its character: x-ms-file-name pqgap-ä.txt was stored as pqgap-%C3%A4.txt
+// (dec17-portal r7-spare-config-ab-1797662242300 pages-client-upload-sizes:non-ascii-value listed.a and listed.b).
+function headerFileName(value) {
+  return value == null ? value : value.replace(/[\u0080-\u00ff]/g, (character) => encodeURIComponent(character));
 }
 
 function assertFileName(fileName) {
