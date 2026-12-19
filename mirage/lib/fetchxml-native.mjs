@@ -633,7 +633,7 @@ function convertCondition(state, node, owner, logical) {
     state.deferred ??= notHierarchicalError(target);
   // A comparison converts its one literal to the column's type (live q17 condition.8: eq integer '1.5').
   if (SINGLE_VALUE_OPERATORS.has(operator) && !CHECKED_OPERATORS.has(operator) && !isCrmFunction(operator))
-    assertLiteral({ value: values[0], definition, attribute, table: target });
+    assertLiteral({ value: values[0], definition, attribute, table: target, emptyDate: true });
   recordParameters(state, node, definition, values);
 }
 

@@ -20,6 +20,7 @@ import {
   valuesEqual,
   wallToUtc,
 } from './dataverse-values.mjs';
+import { conditionDateLiteral } from './condition-dates.mjs';
 
 /**
  * The offset a condition on this column evaluates in. settings.userLocalTimeZone (a function of the UTC instant, set for
@@ -70,6 +71,7 @@ const VALUE_OPERATORS = new Set([
   'on-or-after',
 ]);
 const MASK_OPERATORS = new Set(['mask', 'not-mask', 'masks-select']);
+const EMPTY_DATE_OPERATORS = new Set(['eq', 'ne', 'gt', 'ge', 'lt', 'le']);
 const LIST_OPERATORS = new Set(['in', 'not-in', 'contain-values', 'not-contain-values']);
 const PAIR_OPERATORS = new Set(['between', 'not-between']);
 const NO_VALUE_OPERATORS = new Set(['null', 'not-null', 'eq-userid', 'ne-userid', 'eq-userlanguage']);
@@ -386,6 +388,11 @@ export function compileOperator(
   const collation = settings.collation ?? 'CI_AI';
   const timeZoneOffsetMinutes = conditionTimeZone(settings, definition);
   const options = { kind, collation, timeZoneOffsetMinutes };
+  if (kind === 'datetime') {
+    // An empty date is a null parameter, which no comparison matches (live cov7-fetchxml date-value-forms.*.eq.empty).
+    if (EMPTY_DATE_OPERATORS.has(op) && values[0] === '') return () => false;
+    values = values.map((value) => conditionDateLiteral(value, definition, now));
+  }
   if (typeof timeZoneOffsetMinutes === 'function' && kind === 'datetime')
     values = values.map((value) => zonedLiteral(value, timeZoneOffsetMinutes));
   const first = values[0];

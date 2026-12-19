@@ -2,6 +2,7 @@
 // them): the value count and type an operator takes and the column types it works on. They answer before any row is read.
 // Only a Dataverse caller gets them; the portal and Liquid keep their own wording.
 import { DataError } from './data-error.mjs';
+import { readConditionDate } from './condition-dates.mjs';
 import { CRM_FUNCTIONS, HIERARCHY_OPERATORS } from './dataverse-conditions.mjs';
 import {
   DATE_OPERATORS,
@@ -9,7 +10,6 @@ import {
   fieldKind,
   guidKey,
   isDateOnlyField,
-  parseDateValue,
   isManagedProperty,
 } from './dataverse-values.mjs';
 
@@ -163,25 +163,17 @@ const CONVERSIONS = {
 /** The .NET type a condition on the column takes, when the platform converts its value; else null. */
 export const conditionClrType = (definition) => CONVERSIONS[fieldKind(definition)]?.[0] ?? null;
 
-// .NET reads a month and a day as that day of the current year (live cov6-fetchxml mask-operators.date.*.fraction: 1.5
-// converts, and the statement fails as with a full date).
-const MONTH_AND_DAY = /^(\d{1,2})\.(\d{1,2})$/;
-function monthAndDay(text) {
-  const [, month, day] = MONTH_AND_DAY.exec(text) ?? [];
-  if (!month || month < 1 || month > 12 || day < 1) return null;
-  const year = new Date().getUTCFullYear();
-  const ms = Date.UTC(year, month - 1, day);
-  return new Date(ms).getUTCDate() === Number(day) ? { ms } : null;
-}
-
-/** Refuse a condition value the column's type cannot hold, as the platform converts it. */
-export function assertConditionValue({ value, definition, attribute, table }) {
+/**
+ * Refuse a condition value the column's type cannot hold, as the platform converts it. `emptyDate`: an empty date is a
+ * null parameter (a FetchXML comparison, live cov7-fetchxml date-value-forms.*.eq.empty).
+ */
+export function assertConditionValue({ value, definition, attribute, table, emptyDate = false }) {
   const kind = fieldKind(definition),
     text = String(value ?? '').trim();
   if (kind === 'datetime') {
-    const parsed = parseDateValue(text) ?? monthAndDay(text),
-      year = parsed ? new Date(parsed.ms).getUTCFullYear() : 0;
-    if (!parsed || year < 1753 || year > 9999) {
+    if (emptyDate && value === '') return;
+    const year = value == null ? 0 : (readConditionDate(text)?.year ?? 0);
+    if (year < 1753 || year > 9999) {
       const shown = value == null ? '' : ` for ${text}`;
       refuseOperand(`The date-time format${shown} is invalid, or value is outside the supported range.`, '0x80040239');
     }
@@ -375,8 +367,12 @@ export function assertPlatformCondition({
   assertOperandCount({ operator, name, kind, values, definition, attribute, attributeId });
   if (DATE_OPERATORS.has(operator)) return assertDateCondition(operator, name, values, definition, now);
   if (LIST_OPERATORS.has(operator) || RANGE_OPERATORS.has(operator) || CALENDAR_OPERATORS.has(operator))
-    for (const value of values.filter((item) => item !== null || !LIST_OPERATORS.has(operator)))
+    for (const value of values.filter((item) => item !== null || !LIST_OPERATORS.has(operator))) {
+      // An empty day is refused when the query runs (live cov7-fetchxml date-value-forms.*.on.empty).
+      if (CALENDAR_OPERATORS.has(operator) && kind === 'datetime' && value === '')
+        refuse('The date-time format is invalid, or value is outside the supported range.', '0x80040239');
       assertConditionValue({ value, definition, attribute, table });
+    }
 }
 // The operands an operator takes: their number, and the kind of column it compares.
 function assertOperandCount({ operator, name, kind, values, definition, attribute, attributeId }) {

@@ -1,19 +1,12 @@
 // @test-kind observation: Dataverse Web API v9.2 FetchXML mask, not-mask and masks-select conditions, recorded 2026-12-19 (run cov6-fetchxml 1797653181558; step ids beside each test)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { queryRulesApi, fetchXml } from './support/dataverse-query-rules.mjs';
+import { queryRulesApi, conditionPath } from './support/dataverse-query-rules.mjs';
 
 const ALL = { Prefer: 'odata.include-annotations="*"' };
 const MESSAGE_NAME = '@Microsoft.PowerApps.CDS.ErrorDetails.ApiExceptionMessageName';
 const refusal = (answer) => [answer.status, answer.json?.error?.code, answer.json?.error?.message];
-const condition = (attribute, operator, value) =>
-  `<attribute name="name"/><order attribute="name"/><filter><condition attribute="${attribute}" operator="${operator}"${
-    Array.isArray(value)
-      ? `>${value.map((item) => `<value>${item}</value>`).join('')}</condition>`
-      : ` value="${value}"/>`
-  }</filter>`;
-const read = (get, attribute, operator, value) =>
-  get(`widgets?${fetchXml(condition(attribute, operator, value))}`, ALL);
+const read = (get, attribute, operator, value) => get(conditionPath(attribute, operator, value), ALL);
 const names = async (get, attribute, operator, value) => {
   const answer = await read(get, attribute, operator, value);
   assert.equal(answer.status, 200, answer.text);

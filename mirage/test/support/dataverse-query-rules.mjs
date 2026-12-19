@@ -153,6 +153,19 @@ export async function queryRulesApi(t, { configure } = {}) {
   return { store, api, get, request, base };
 }
 
+/**
+ * The widgets path of a FetchXML read of the names under one condition: a value attribute, or one <value> per item of an
+ * array.
+ */
+export const conditionPath = (attribute, operator, value) =>
+  `widgets?${fetchXml(
+    `<attribute name="name"/><order attribute="name"/><filter><condition attribute="${attribute}" operator="${operator}"${
+      Array.isArray(value)
+        ? `>${value.map((item) => `<value>${item}</value>`).join('')}</condition>`
+        : ` value="${value}"/>`
+    }</filter>`,
+  )}`;
+
 /** The FetchXML query string of an entity body: `widgets?` + fetch(...). */
 export const fetchXml = (body, attributes = '', entity = 'widget') =>
   `fetchXml=${encodeURIComponent(`<fetch${attributes}><entity name="${entity}">${body}</entity></fetch>`)}`;

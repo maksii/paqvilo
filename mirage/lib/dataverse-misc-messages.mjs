@@ -19,6 +19,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 import { dateTimeBehavior, fieldKind, guidKey, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
 import { assertConditionValue, platformOperatorName } from './dataverse-condition-checks.mjs';
+import { readConditionDate } from './condition-dates.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
 import { lexicalNumeric } from './exact-numeric.mjs';
@@ -152,7 +153,10 @@ function typedValue(text, column) {
     case 'money':
       return { Type: 'System.Decimal', Value: Number(value) };
     case 'datetime': {
-      const parsed = parseDateValue(value);
+      // A form the strict reader does not take is written as .NET reads it (live cov7-fetchxml
+      // date-value-forms.to-query-expression.*: 05.01.2026 is 2026-05-01T00:00:00+00:00).
+      const lenient = readConditionDate(value);
+      const parsed = parseDateValue(value) ?? (lenient && { ms: lenient.wall - (lenient.offset ?? 0) * 60000 });
       if (!parsed) return { Type: 'System.String', Value: value };
       const local =
         !['dateonly', 'timezoneindependent'].includes(dateTimeBehavior(definition)) && !isDateOnlyField(definition);
