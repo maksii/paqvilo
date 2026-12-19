@@ -474,6 +474,23 @@ export function assertKeyText(text) {
   }
 }
 
+// The tokens of a key as its reader takes them: a quoted text, a name, a number with its sign or one character, each with its
+// position in "(key)".
+const KEY_TOKEN = /[a-z_][\w.]*|-?\d+(?:\.\d+)?|./isy;
+const KEY_LITERAL = /'(?:[^']|'')*'/y;
+export function* keyTokens(key) {
+  for (let at = 0; at < key.length;) {
+    KEY_LITERAL.lastIndex = KEY_TOKEN.lastIndex = at;
+    const [text] = KEY_LITERAL.exec(key) ?? KEY_TOKEN.exec(key);
+    at += text.length;
+    if (text.trim()) yield { text, position: at - text.length + 1 };
+  }
+}
+export function keyTokenKind(token) {
+  if (/^[a-z_]/i.test(token)) return 'name';
+  if (token === '=' || token === ',') return token;
+  return /^-?\d|^'.*'$/s.test(token) ? 'value' : 'other';
+}
 const KEY_NAME = /^[A-Za-z_]\w*$/;
 const KEY_LITERALS = new Set(['true', 'false', 'null', 'INF', 'NaN']);
 /**
@@ -488,18 +505,46 @@ export function keyNameError(text) {
     route: true,
   });
 }
+// Where the reader of a list of key values stops: the position of the first token after a whole value that is no ',' (or an
+// '=' after a name), 'read' when it reads every token, null for a text it does not model. A value may follow the prefixes
+// not and - (live cov3-odata-query key.malformedGuid: "(00000000-0000-…)" stops at 9, the "-0000" after "00000000";
+// key.numericAndCompactKey.compact stops at the name after the digits).
+const KEY_PREFIXES = new Set(['not', '-']);
+function keyStop(key) {
+  let last = ',';
+  for (const { text, position } of keyTokens(key)) {
+    const kind = keyTokenKind(text);
+    if (last !== ',' && last !== '=') {
+      if (kind !== ',' && !(kind === '=' && last === 'name')) return position;
+      last = kind;
+    } else if (!KEY_PREFIXES.has(text)) {
+      if (kind !== 'name' && kind !== 'value') return null;
+      last = kind;
+    }
+  }
+  return last === 'name' || last === 'value' ? 'read' : null;
+}
 /**
- * A key that is GUID-shaped (two or more hyphens) but not a GUID is a syntax error (400 0x80060888), not a missing row.
- * Position: the second hyphen of "(key)". Inferred from one native response ("(not-a-guid)" -> 6); other shapes are a guess.
- * Returns null for any other text, which callers keep as their own "Invalid argument." (0x80040203).
+ * A key that is not a GUID is a syntax error (400 0x80060888), not a missing row. Where the key reader stops, the message names
+ * the position in "(key)"; a key it reads whole, a value of another type than the id (12345, true, a quoted GUID), is a
+ * query syntax error (live cov3-odata-query key.numericAndCompactKey, key.malformedGuid.quoted). A text the reader is not
+ * modelled for keeps the second hyphen of "(key)" when it has two or more, and otherwise null, which callers keep as their
+ * own "Invalid argument." (0x80040203).
  */
 export function keySyntaxError(text) {
   const key = String(text ?? '').trim();
   const named = keyNameError(key);
   if (named) return named;
-  if (GUID.test(key) || key.includes('=') || (key.match(/-/g) ?? []).length < 2) return null;
+  if (GUID.test(key) || key.includes('=')) return null;
   const wrapped = `(${key})`;
-  const position = wrapped.indexOf('-', wrapped.indexOf('-') + 1);
+  const stop = keyStop(key);
+  if (stop === 'read')
+    return new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+      innerCode: '0x80060888',
+      route: true,
+    });
+  if (stop == null && (key.match(/-/g) ?? []).length < 2) return null;
+  const position = stop ?? wrapped.indexOf('-', wrapped.indexOf('-') + 1);
   return new DataError(`')' or ',' expected at position ${position} in '${wrapped}'.`, 400, 'InvalidRequest', {
     innerCode: '0x80060888',
     route: true,
@@ -852,6 +897,9 @@ export function decodeSkipToken(text) {
   const numberOnly = outer ? null : /^<cookie\s+pagenumber="(\d+)"(?:\s+istracking="(?:True|False)")?\s*\/>$/.exec(raw);
   if (numberOnly) return { pageNumber: Number(numberOnly[1]) };
   if (!outer) return null;
+  // An empty cookie names only its page, as the cookie of a page that cannot be resumed by row is written (live
+  // cov3-odata-query paging.emptyPagingCookieOnCollection).
+  if (!outer[2]) return { pageNumber: Number(outer[1]) };
   const inner = decode(decode(outer[2]) ?? '');
   const head = inner && /<cookie\s+page="\d+"([^>]*)>/.exec(inner);
   // The id element is the last one: the $orderby column elements (see encodeSkipToken) come before it.

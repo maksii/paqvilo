@@ -168,6 +168,8 @@ import {
   entityUrl,
   canonicalKey,
   keySyntaxError,
+  keyTokenKind,
+  keyTokens,
   missingKeyError,
   writtenKeyHeaders,
   parseKey,
@@ -561,11 +563,15 @@ function checkUnknownOption(url, name, { nativeSyntax, deferSkip, single }) {
 
 // $skiptoken names a page; offsets are (pageNumber - 1) * pageSize into the stable result order.
 // A token that is not a paging cookie at all is read as malformed XML by Dataverse (0x80040201).
-function pageOffset(url, pageSize) {
+// A direct read refuses page 0 as FetchXML does and reads page 1 from the start, or after the row its cookie names (live
+// cov3-odata-query paging.skiptokenPageOne.*).
+function pageOffset(url, pageSize, native = false) {
   const text = url.searchParams.get('$skiptoken');
   if (text == null) return 0;
   const token = decodeSkipToken(text);
   if (!token) throw invalid('Malformed XML', '0x80040201');
+  if (native && token.pageNumber === 0) throw invalid('A non valid page number was received: 0', '0x80040203');
+  if (native && token.pageNumber === 1) return 0;
   const offset = Number.isInteger(token.pageNumber) && token.pageNumber >= 2 ? (token.pageNumber - 1) * pageSize : -1;
   if (offset < 0) throw invalid('The $skiptoken is not valid.', '0x80060888');
   return offset;
@@ -860,7 +866,7 @@ function assertCollectionSearch(url) {
 // A page token is read before every other option of a collection (live open5 pair.*.skiptoken).
 function assertPageToken(url) {
   const token = url.searchParams.get('$skiptoken');
-  if (token && !decodeTrackedToken(token)) pageOffset(url, 1);
+  if (token && !decodeTrackedToken(token)) pageOffset(url, 1, true);
 }
 function assertOptionValues(url) {
   for (const [name, value] of url.searchParams)
@@ -1235,21 +1241,6 @@ function linkPath(text) {
 }
 // A key that holds a percent sign outside a quoted text: the key reader stops at the sign, or at the first token before it
 // that belongs to no list of values (live 2026-12-17). Null when it reads the key.
-const KEY_TOKEN = /[a-z_][\w.]*|-?\d+(?:\.\d+)?|./isy;
-const KEY_LITERAL = /'(?:[^']|'')*'/y;
-function* keyTokens(key) {
-  for (let at = 0; at < key.length;) {
-    KEY_LITERAL.lastIndex = KEY_TOKEN.lastIndex = at;
-    const [text] = KEY_LITERAL.exec(key) ?? KEY_TOKEN.exec(key);
-    at += text.length;
-    if (text.trim()) yield { text, position: at - text.length + 1 };
-  }
-}
-function keyTokenKind(token) {
-  if (/^[a-z_]/i.test(token)) return 'name';
-  if (token === '=' || token === ',') return token;
-  return /^-?\d|^'.*'$/s.test(token) ? 'value' : 'other';
-}
 function strayPercent(key) {
   let last = ',';
   for (const { text, position } of keyTokens(key)) {
@@ -1621,11 +1612,18 @@ function fetchHeaders(c, rows, xml, webApi) {
           representation: false,
           maxPageSize: cappedPage(c.prefer),
         },
-        { paged: true },
+        { paged: !storedQueryWithinTop(c) },
       )
     : c.prefer.annotations && preferenceApplied({ annotations: c.prefer.annotations });
   if (applied) headers['Preference-Applied'] = applied;
   return headers;
+}
+// A stored query whose $top fits in one page is not paged, as a collection's is not (live cov3-odata-query
+// views.userQueryWithOptions).
+function storedQueryWithinTop(c) {
+  const params = c.url?.searchParams;
+  if (!params?.has('$top') || !(params.has('savedQuery') || params.has('userQuery'))) return false;
+  return !(Number(params.get('$top')) > c.prefer?.maxPageSize);
 }
 
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
@@ -4307,7 +4305,7 @@ export function createRecordHandlers({
     const pageSize = Math.min(prefer.maxPageSize ?? pageCap, pageCap);
     // Tracked paging: the version the first page started at travels in the $skiptoken, so the delta link starts there.
     const mark = tracked ? decodeTrackedToken(url.searchParams.get('$skiptoken')) : null;
-    const offset = mark ? (mark.pageNumber - 1) * pageSize : pageOffset(url, pageSize);
+    const offset = mark ? (mark.pageNumber - 1) * pageSize : pageOffset(url, pageSize, Boolean(read));
     const delta = tracked ? changes.token(mark?.max) : null;
     const params = read ?? collectionParams(c, mapping);
     const direct = Boolean(c.dataverseHttpReader) && !c.portal;
@@ -4322,7 +4320,7 @@ export function createRecordHandlers({
     // offset (key-set paging), so a cursor row deleted or updated out of the filter since skips nothing.
     // Only this function's own cookies name the last row of the page in this order; an expansion's nested cookie
     // (pageExpansions, which carries countOfRecords) keeps the offset.
-    const cookie = offset > 0 && !mark ? decodeSkipToken(url.searchParams.get('$skiptoken')) : null;
+    const cookie = (offset > 0 || read) && !mark ? decodeSkipToken(url.searchParams.get('$skiptoken')) : null;
     const expand = parseExpand(url.searchParams.get('$expand'));
     const joined = direct && joinsCollection(c, mapping, expand);
     if (joined && cookie?.countOfRecords !== undefined && url.searchParams.get('$orderby')?.trim())
@@ -4784,7 +4782,9 @@ export function createRecordHandlers({
       body[`@${RECORD_COUNT}`] = counted ? fetched.total_record_count : -1;
     if (includeTotals && c.include?.(RECORD_LIMIT))
       body[`@${RECORD_LIMIT}`] = counted && Boolean(fetched.total_record_count_limit_exceeded);
-    addMetadataVersion(c, body);
+    // The rows of a navigation come without it, from a stored query too (live open28 fullAnnotated.023, cov3-odata-query
+    // views.savedQueryOnCollectionNavigation).
+    if (!(c.navigation && c.dataverseHttpReader && !c.portal)) addMetadataVersion(c, body);
   }
   // An implicit sort can reveal the order of an unselected field. Permit
   // only a declared, unsecured primary name visible to this caller.
@@ -4938,7 +4938,9 @@ export function createRecordHandlers({
     // F7, dv-reads documents-fetch-plain, sharepointdocument).
     const service = mapping.serviceCollectionAnswer === true;
     const named = besideFetch ? withExpandedNavigations(c, mapping, aggregateContext(c, info, ordered)) : ordered;
-    const listed = named.length && !service ? `(${named.join(',')})` : '';
+    // A stored query on a navigation names the related set alone (live cov3-odata-query views.savedQueryOn*Navigation).
+    const navigated = nativeColumns && Boolean(c.navigation);
+    const listed = named.length && !service && !navigated ? `(${named.join(',')})` : '';
     const body = { '@odata.context': contextFor(c, `${mapping.entitySet}${listed}`) };
     if (nativeColumns) httpCollectionActions(c, mapping, body);
     addFetchCountAnnotations(c, body, authored, fetched, service, { odataCount: besideFetch && countsRows(c) });

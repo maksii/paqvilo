@@ -103,10 +103,26 @@ function userQueryOf(api, c, id) {
   return { returned: row.returnedtypecode, fetchXml: row.fetchxml };
 }
 
+// A many-to-many navigation reads the rows the parent's intersect rows reach (live cov3-odata-query
+// views.savedQueryOnManyToManyNavigation); a parent that reaches none reads no row, as no id is null.
+function intersectCondition(store, rel, parent) {
+  const from = idOf(parent[rel.from]);
+  const edges = store.tableRows(store.resolveMapping(rel.intersect.entity).logicalName);
+  const values = [
+    ...new Set(
+      edges
+        .filter((edge) => idOf(edge[rel.intersect.from]) === from && edge[rel.intersect.to] != null)
+        .map((edge) => idOf(edge[rel.intersect.to])),
+    ),
+  ];
+  if (!from || !values.length) return `<condition attribute="${rel.to}" operator="null" />`;
+  return `<condition attribute="${rel.to}" operator="in">${values.map((value) => `<value>${xmlEscape(value)}</value>`).join('')}</condition>`;
+}
+
 // Navigation collection (`parent(<id>)/<relationship>/?savedQuery=`): add the parent's link as a FetchXML condition.
 // The records layer sets c.navigation = { parent: { mapping, id }, name } for these; any other property route
 // (or an unknown or single-valued relationship) is refused, never answered with the unfiltered set.
-// ponytail: many-to-many (intersect) relationships are not modelled; the parent link is assumed non-null (the id column).
+// ponytail: the parent link is assumed non-null (the id column).
 function withRelationship(api, c, fetchXml) {
   if (c.route?.kind !== 'property') return fetchXml;
   const nav = c.navigation;
@@ -122,14 +138,15 @@ function withRelationship(api, c, fetchXml) {
       { innerCode: '0x80060888' },
     );
   }
-  if (rel.intersect)
-    throw new DataError('Many-to-many predefined query navigation is not supported.', 501, 'NotImplemented');
   const parentId = idOf(nav.parent.id);
   const parent = api.store
     .tableRows(parentMapping.logicalName)
     .find((r) => idOf(r[parentMapping.idColumn]) === parentId);
   if (!parent) throw notFound(parentMapping.logicalName, nav.parent.id);
-  const filter = `<filter type="and"><condition attribute="${rel.to}" operator="eq" value="${xmlEscape(parent[rel.from])}" /></filter>`;
+  const condition = rel.intersect
+    ? intersectCondition(api.store, rel, parent)
+    : `<condition attribute="${rel.to}" operator="eq" value="${xmlEscape(parent[rel.from])}" />`;
+  const filter = `<filter type="and">${condition}</filter>`;
   return fetchXml.replace(
     /<entity\b([^>]*?)(\/?)>/i,
     (_, attrs, selfClosing) => `<entity${attrs}>${filter}${selfClosing ? '</entity>' : ''}`,
