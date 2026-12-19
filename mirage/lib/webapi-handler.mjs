@@ -3477,8 +3477,8 @@ async function fileColumnTransfer(t) {
   }
   const etag = fileDownloadEtag(row, target.segment, range, observedFileRange(t) ? null : () => header('if-match'));
   const fileName = header('x-ms-file-name') ?? url.searchParams.get('x-ms-file-name');
-  // A slash, NUL, "." or ".." is refused before anything is read or stored; assertFileName cites the recorded answers
-  // (the code and wording for a slash or NUL are a guess).
+  // A NUL, "." or ".." is refused before anything is read or stored; assertFileName cites the recorded answers
+  // (the code and wording for NUL are a guess).
   assertFileName(fileName);
   const content = download || method === 'DELETE' ? null : await rawBody(req);
   const answer = await observedRangeContent(t, () =>
@@ -3614,7 +3614,9 @@ function assertFileName(fileName) {
       'InvalidRequest',
       '0x80043e09',
     );
-  if (/[/\0]/.test(fileName))
+  // A slash is accepted too (dec17-portal probe-fields-more-ab-1797630461873 file-name-with-path:put after.a and after.b:
+  // dir/pqgap.txt answered 204); the name is stored as sent, never used as a storage path. NUL stays refused.
+  if (fileName.includes('\0'))
     throw badRequest('The file name must not contain a path.', 'InvalidRequest', '0x80040203');
 }
 
