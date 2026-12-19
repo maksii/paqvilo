@@ -31,6 +31,11 @@ const TARGET_FIELD_TYPES = ['All', 'ValidForCreate', 'ValidForUpdate', 'ValidFor
 const LOOKUP_TYPES = new Set(['lookup', 'customer', 'owner']);
 const ROLLUP_SOURCE_TYPE = 2;
 const EDM_OBJECT = 'EdmEntityObject passed should have the key property value set.';
+// A typed object without its key (live cov6-operations 1797653526063 r6-merge-reference-refusals: 400 0x80060888).
+const keyless = () =>
+  new DataError('EdmEntityObject passed has neither primary or alternate key values set.', 400, 'InvalidRequest', {
+    innerCode: '0x80060888',
+  });
 // 0x80040203 is a guess for every 400 below; the reference pages give no inner codes.
 const INVALID = '0x80040203';
 
@@ -65,7 +70,7 @@ function typedRef(api, value, allowed = null) {
   if (!logical) throw invalid(EDM_OBJECT);
   if (allowed && !allowed.has(logical)) throw unsupportedTable('Merge', logical);
   const mapping = api.store.resolveMapping(logical);
-  if (value[mapping.idColumn] == null) throw invalid(EDM_OBJECT);
+  if (value[mapping.idColumn] == null) throw keyless();
   return { mapping, id: String(value[mapping.idColumn]) };
 }
 
@@ -143,7 +148,9 @@ async function merge(api, ctx) {
   let body = ctx.body ?? {};
   const target = typedRef(api, body.Target, MERGE_TABLES);
   const subordinate = typedRef(api, body.Subordinate, MERGE_TABLES);
-  // The same-table and same-record rules are not documented; they are guesses.
+  // The target row is read before the tables are compared (live cov6-operations 1797653526063
+  // r6-merge-reference-refusals.mixed-tables: an absent account Target answers 404). Assumed: the same-table rule.
+  rowOf(api, target.mapping, target.id);
   if (target.mapping.logicalName !== subordinate.mapping.logicalName)
     throw invalid('Target and Subordinate must be records of the same table.');
   // Live cov4-operations 1797644103755 r4-merge-guessed-refusals.

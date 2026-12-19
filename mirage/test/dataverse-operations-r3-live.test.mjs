@@ -673,6 +673,37 @@ test('a global choice create, rename and bind are refused as the service refuses
   );
 });
 
+// @test-kind observation: live cov6-operations 1797653526063 r6-merge-reference-refusals (and .mixed-tables)
+test('Merge refuses a keyless Target, and an absent Target before comparing the tables', async (t) => {
+  const { send } = await start(t);
+  const absent = '5d0b6a4e-7c1f-4f0e-9a51-3b1f2e9c0d11';
+  const merge = (Target, Subordinate) =>
+    send('POST', 'Merge', {
+      Target,
+      Subordinate,
+      UpdateContent: { '@odata.type': 'Microsoft.Dynamics.CRM.account' },
+      PerformParentingChecks: false,
+    });
+  refusal(
+    await merge(
+      { '@odata.type': 'Microsoft.Dynamics.CRM.account', name: 'no key' },
+      { '@odata.type': 'Microsoft.Dynamics.CRM.account', accountid: absent },
+    ),
+    400,
+    '0x80060888',
+    'EdmEntityObject passed has neither primary or alternate key values set.',
+  );
+  refusal(
+    await merge(
+      { '@odata.type': 'Microsoft.Dynamics.CRM.account', accountid: absent },
+      { '@odata.type': 'Microsoft.Dynamics.CRM.contact', contactid: '5d0b6a4e-7c1f-4f0e-9a51-3b1f2e9c0d12' },
+    ),
+    404,
+    '0x80040217',
+    `Entity 'account' With Id = ${absent} Does Not Exist`,
+  );
+});
+
 async function settledJob(send, id) {
   for (let attempt = 0; attempt < 200; attempt++) {
     const job = await send(
