@@ -484,7 +484,8 @@ const LARGEST_BUFFERED = 8_000_000;
 // A header whose value is null is not sent, also when every other answer carries it.
 const exposedOf = (headers) =>
   Object.entries(headers ?? {}).find(([name, value]) => /^access-control-expose-headers$/i.test(name) && value)?.[1];
-function send(res, result, requestId, { cors = false, coding = null, charset = null } = {}) {
+// The headers an answer is sent with, lower-cased and without the unset ones, and the merged ones they came from.
+function answerHeaders(res, result, requestId, cors) {
   let corsHeaders = {};
   if (cors) corsHeaders = res.req?.method === 'OPTIONS' ? CORS : actualCors(res);
   const merged = {
@@ -500,6 +501,10 @@ function send(res, result, requestId, { cors = false, coding = null, charset = n
   const ownExposed = cors && res.req?.method !== 'OPTIONS' ? exposedOf(result.headers) : undefined;
   if (ownExposed)
     headers['access-control-expose-headers'] = `${corsHeaders['Access-Control-Expose-Headers']}, ${ownExposed}`;
+  return { merged, headers };
+}
+function send(res, result, requestId, { cors = false, coding = null, charset = null } = {}) {
+  const { merged, headers } = answerHeaders(res, result, requestId, cors);
   const status = result.status ?? 200;
   const { payload, size } = prepareResponsePayload(result.body, headers, status, { coding, charset });
   for (const [name, value] of Object.entries(merged)) if (value === null) delete headers[name.toLowerCase()];
@@ -517,6 +522,22 @@ function send(res, result, requestId, { cors = false, coding = null, charset = n
   res.end(payload);
 }
 
+// A JSON answer in another charset names it after the media type.
+function inCharset(payload, headers, charset) {
+  if (
+    charset &&
+    typeof payload === 'string' &&
+    /^application\/json(?![^;]*;\s*charset=)/i.test(headers['content-type'])
+  ) {
+    const encoded = charsetPayload(payload, charset);
+    headers['content-type'] = headers['content-type'].replace(
+      /^application\/json/i,
+      `application/json; charset=${charset}`,
+    );
+    return encoded;
+  }
+  return payload;
+}
 function prepareResponsePayload(body, headers, status, { coding, charset }) {
   let payload;
   let size = 0;
@@ -529,18 +550,7 @@ function prepareResponsePayload(body, headers, status, { coding, charset }) {
     else if (binary) contentType = 'application/octet-stream';
     headers['content-type'] ??= contentType;
     if (payload.length * 4 > LARGEST_BUFFERED) size = Buffer.byteLength(payload);
-    // A JSON answer in another charset names it after the media type.
-    if (
-      charset &&
-      typeof payload === 'string' &&
-      /^application\/json(?![^;]*;\s*charset=)/i.test(headers['content-type'])
-    ) {
-      payload = charsetPayload(payload, charset);
-      headers['content-type'] = headers['content-type'].replace(
-        /^application\/json/i,
-        `application/json; charset=${charset}`,
-      );
-    }
+    payload = inCharset(payload, headers, charset);
   }
   if (status === 304) delete headers['odata-version'];
   // Every native 200 that is not an octet-stream download is compressed when the caller accepts it.
@@ -1340,6 +1350,14 @@ function listCounts(c, route, size) {
     ...(annotated(`${RECORD_COUNT}limitexceeded`) ? { [`@${RECORD_COUNT}limitexceeded`]: false } : {}),
   };
 }
+// A part of an item follows its key (live 2026-12-17 EntityDefinitions/Attributes).
+function assertPartAfterKey(route, key) {
+  if (key == null && route.segment != null)
+    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+      innerCode: '0x80060888',
+      route: true,
+    });
+}
 export function metadataRead(c, metadata, route) {
   const select = c.url.searchParams.get('$select') ?? '';
   const filter = c.url.searchParams.get('$filter') ?? '';
@@ -1352,12 +1370,7 @@ export function metadataRead(c, metadata, route) {
   const parsedExpand = ofTable ? entityExpandItems(expandText) : expandItems(expandText);
   const expand = parsedExpand.map((item) => item.name);
   assertMetadataKey(set, key);
-  // A part of an item follows its key (live 2026-12-17 EntityDefinitions/Attributes).
-  if (key == null && route.segment != null)
-    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
-      innerCode: '0x80060888',
-      route: true,
-    });
+  assertPartAfterKey(route, key);
   if (ofTable) checkMetadataSelect(select, 'EntityMetadata');
   // A nested $select names properties of the navigation's declared type (live cov-operations
   // md-expand-attributes-select-optionset).
@@ -2377,7 +2390,7 @@ function castRoute(d, route, method) {
   const own = entitySetMapping(mappings, route.set);
   if (!own || !Object.hasOwn(mappings, route.name) || mappings[route.name].entitySet == null) return route;
   if (route.name === own.logicalName) {
-    const { name: _name, params: _params, ...rest } = route;
+    const { name: _name, params: _params, ...rest } = route; // NOSONAR: binding is excluded from the rest object
     return {
       ...rest,
       kind: route.key == null ? 'collection' : 'entity',
@@ -2830,6 +2843,16 @@ function operationTarget(d, op, { binding, entity, id, mapping, keyAttributes },
   if (binding === 'collection') return { mapping };
 }
 
+// The id of the row an alternate key names, undefined for none.
+function idByKey(d, mapping, keyText) {
+  let keyed;
+  try {
+    keyed = d.store.findByKey(mapping, keyText);
+  } catch {
+    keyed = null; // an undeclared key names no row
+  }
+  return keyed?.[mapping.idColumn];
+}
 function resolveOperationBinding(d, route, unroutable) {
   let binding = 'unbound';
   let entity;
@@ -2856,13 +2879,7 @@ function resolveOperationBinding(d, route, unroutable) {
       });
     id = key.id;
     if (!id && key.alternate) {
-      let keyed;
-      try {
-        keyed = d.store.findByKey(mapping, route.key);
-      } catch {
-        keyed = null; // an undeclared key names no row
-      }
-      id = keyed?.[mapping.idColumn];
+      id = idByKey(d, mapping, route.key);
       keyAttributes = id ? key.alternate : undefined;
     }
     if (!id) return { response: unroutable() };
@@ -2959,6 +2976,24 @@ async function batchCall(d, c, common) {
 }
 
 // $batch: parts run in process under the caller verified for the batch; a changeset rolls back on failure (runAtomic).
+// A JSON part with a body names its content type.
+function assertPartContentType(d, parsed, { method, headers, body }, route) {
+  if (
+    parsed.json &&
+    body !== undefined &&
+    !headers['content-type'] &&
+    BODY_METHODS.has(method) &&
+    entitySetNamed(d.store, route.set)
+  ) {
+    const entity = method === 'POST' ? (route.set ?? '') : '';
+    throw new DataError(
+      `Error identified in Payload provided by the user for Entity :'${entity}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataContentTypeException: A missing or empty content type header was found when trying to read a message. The content type header is required.`,
+      400,
+      'InvalidLookup',
+      { innerCode: '0x80048d19', dataverseReader: { position: 'record', reason: 'content-type-missing' } },
+    );
+  }
+}
 async function answerBatch(d, c, common) {
   // The media type is read before the method: a GET or DELETE without one is refused for it (live cov6-cross
   // cross.batch-get-method and .delete).
@@ -3021,21 +3056,7 @@ async function answerBatch(d, c, common) {
       delete partVersion.headers.REQ_ID;
       return partVersion;
     }
-    if (
-      parsed.json &&
-      body !== undefined &&
-      !headers['content-type'] &&
-      BODY_METHODS.has(method) &&
-      entitySetNamed(d.store, route.set)
-    ) {
-      const entity = method === 'POST' ? (route.set ?? '') : '';
-      throw new DataError(
-        `Error identified in Payload provided by the user for Entity :'${entity}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataContentTypeException: A missing or empty content type header was found when trying to read a message. The content type header is required.`,
-        400,
-        'InvalidLookup',
-        { innerCode: '0x80048d19', dataverseReader: { position: 'record', reason: 'content-type-missing' } },
-      );
-    }
+    assertPartContentType(d, parsed, { method, headers, body }, route);
     // A part's own CallerObjectId / MSCRMCallerID impersonates for that part; without them the batch's principal acts.
     const partHeaders = { authorization: c.req.headers.authorization, ...headers };
     const impersonation = impersonatedUser(d, common.caller, partHeaders, c.requestId, { part: true });
@@ -3166,9 +3187,8 @@ async function answerBatch(d, c, common) {
   };
 }
 
-async function route(d, c) {
-  const path = c.url.pathname;
-  // Managed identity endpoints (the server's hook) answer GET requests before any route, discovery or data path.
+// Managed identity endpoints (the server's hook) answer GET requests before any route, discovery or data path.
+function managedIdentityAnswer(d, c, path) {
   if (c.method === 'GET' && d.managedIdentity) {
     const identityReply = d.managedIdentity({
       method: c.req.method,
@@ -3181,6 +3201,12 @@ async function route(d, c) {
       return asJson(identityReply);
     }
   }
+  return undefined;
+}
+async function route(d, c) {
+  const path = c.url.pathname;
+  const managed = managedIdentityAnswer(d, c, path);
+  if (managed) return managed;
   // An anonymous extension route (api.addRoute with { anonymous: true }) answers without a bearer; every other route keeps the check.
   const anonymous = (d.routes ?? []).find((entry) => entry.anonymous && entry.match(path, c.method));
   if (anonymous) {

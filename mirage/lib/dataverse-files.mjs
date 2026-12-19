@@ -1062,6 +1062,10 @@ export function install(api) {
     if (direct && named?.alternate && !id && c.method === 'PATCH' && route.kind === 'property')
       throw missingKeyError(mapping, named.alternate);
     if (!found || !id) return undefined;
+    return streamAnswer(c, { route, direct, mapping, id, found });
+  }
+  // The answer of a stream route to the file or image column of a row that exists.
+  function streamAnswer(c, { route, direct, mapping, id, found }) {
     if (route.kind === 'property' && c.method === 'GET' && found.kind === 'file' && direct)
       return fileProperty(c, { mapping, id, ...found });
     if (route.kind === 'value' && direct && found.kind === 'file' && (c.method === 'PATCH' || c.method === 'DELETE'))
@@ -1095,6 +1099,49 @@ export function install(api) {
     };
   }
 
+  // The name an upload stores.
+  function uploadName(c, chunked) {
+    // A direct single upload without a name stores Untitled.txt (live cov-writes writes.file-upload-no-name).
+    const native = c.dataverseHttpReader && !c.portal;
+    if (!native) return fileName(c);
+    // A chunked start may leave the name to its chunks (live cov7-writes writes.r7-chunked-start-without-name).
+    return namedFile(c) || (chunked ? null : UNNAMED);
+  }
+  // A chunked upload's start opens its session and answers where its chunks go.
+  function startChunkedUpload(c, { mapping, id, column, kind, def, name }) {
+    // A chunked start with a name the organization blocks opens no session (live cov7-writes
+    // writes.r7-chunked-blocked-extension.start, .header.start: the name in the query or the header).
+    if (kind === 'file' && name) assertExtensionAllowed(store.state, name);
+    const continuation = uuid();
+    const fileId = fileUuid();
+    openSession(continuation, {
+      mode: 'range',
+      entity: mapping.logicalName,
+      id,
+      column,
+      kind,
+      def,
+      name,
+      received: 0,
+      chunks: new Map(),
+      fileId,
+      key: fileKey(fileId),
+    });
+    // The request's own options come first (live gaps file.chunked-patch-upload).
+    const sent = c.url.search.slice(1);
+    const location = `${c.origin}/api/data/${c.version}/${c.route.set}(${c.route.key})/${column}?${sent ? sent + '&' : ''}sessiontoken=${continuation}`;
+    return {
+      status: 200,
+      chunkedUpload: true,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Accept-Ranges': 'bytes',
+        Location: location,
+        'x-ms-chunk-size': String(CHUNK_SIZE),
+        'Access-Control-Expose-Headers': 'x-ms-chunk-size',
+      },
+    };
+  }
   async function upload(c, { mapping, id, column, kind, def }) {
     authorize(c, mapping, 'update', recordOf(store, mapping, id));
     authorizeColumn(c, mapping, column, 'update', id);
@@ -1102,44 +1149,8 @@ export function install(api) {
     const token = c.url.searchParams.get('sessiontoken');
     if (token) return chunk(c, { mapping, id, column, kind, def, token });
     const chunked = String(header(c, 'x-ms-transfer-mode') ?? '').toLowerCase() === 'chunked';
-    // A direct single upload without a name stores Untitled.txt (live cov-writes writes.file-upload-no-name).
-    const native = c.dataverseHttpReader && !c.portal;
-    // A chunked start may leave the name to its chunks (live cov7-writes writes.r7-chunked-start-without-name).
-    const name = native ? namedFile(c) || (chunked ? null : UNNAMED) : fileName(c);
-    if (chunked) {
-      // A chunked start with a name the organization blocks opens no session (live cov7-writes
-      // writes.r7-chunked-blocked-extension.start, .header.start: the name in the query or the header).
-      if (kind === 'file' && name) assertExtensionAllowed(store.state, name);
-      const continuation = uuid();
-      const fileId = fileUuid();
-      openSession(continuation, {
-        mode: 'range',
-        entity: mapping.logicalName,
-        id,
-        column,
-        kind,
-        def,
-        name,
-        received: 0,
-        chunks: new Map(),
-        fileId,
-        key: fileKey(fileId),
-      });
-      // The request's own options come first (live gaps file.chunked-patch-upload).
-      const sent = c.url.search.slice(1);
-      const location = `${c.origin}/api/data/${c.version}/${c.route.set}(${c.route.key})/${column}?${sent ? sent + '&' : ''}sessiontoken=${continuation}`;
-      return {
-        status: 200,
-        chunkedUpload: true,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Accept-Ranges': 'bytes',
-          Location: location,
-          'x-ms-chunk-size': String(CHUNK_SIZE),
-          'Access-Control-Expose-Headers': 'x-ms-chunk-size',
-        },
-      };
-    }
+    const name = uploadName(c, chunked);
+    if (chunked) return startChunkedUpload(c, { mapping, id, column, kind, def, name });
     const error = fileUploadError(c, kind);
     if (error) return error;
     // A file column takes no name the organization blocks (live cov6-writes writes.r6-file-column-blocked-extension: .exe).
@@ -1179,14 +1190,8 @@ export function install(api) {
     return { status: 204 };
   }
 
-  async function chunk(c, { mapping, id, column, kind, def, token }) {
-    const session = liveSession(token);
-    // A token the service never issued does not decrypt (live cov-writes writes.chunk-bad-session-token).
-    if (!session)
-      throw invalid(`Unable to decrypt FileContinuationToken. Encrypted token is: ${token}`, UNDECRYPTED_INNER);
-    // A block upload's token on a range chunk is answered 204 and stores nothing, on its own row or another (live cov2-writes
-    // writes.chunk-token-other-row and its .other-column and .same-row steps).
-    if (session.mode === 'blocks') return { status: 204 };
+  // A range chunk goes to the session its start opened for the same row and column.
+  function assertRangeSession(session, mapping, column, id) {
     if (
       session.mode !== 'range' ||
       session.entity !== mapping.logicalName ||
@@ -1195,12 +1200,10 @@ export function install(api) {
     ) {
       throw invalid('The file upload session is not valid.');
     }
-    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(header(c, 'content-range') ?? '').trim());
-    const [start, end, total] = match?.slice(1).map(Number) ?? [];
-    const bytes = Buffer.from(c.bodyBuffer ?? []);
-    const last = end + 1 === total;
-    // Every chunk but the last one has the announced size. A refused chunk is not stored and leaves the upload open; the
-    // last one completes the file with the chunks stored until then, wherever it starts.
+  }
+  // Every chunk but the last one has the announced size. A refused chunk is not stored and leaves the upload open; the
+  // last one completes the file with the chunks stored until then, wherever it starts.
+  function assertChunkRange(match, bytes, { start, end, last }) {
     if (!match || bytes.length !== end - start + 1 || (!last && bytes.length !== CHUNK_SIZE))
       throw new DataError(
         `Content range is either not valid or size of the payload [${bytes.length}] doesn't match with the chunk size provided.`,
@@ -1208,6 +1211,21 @@ export function install(api) {
         'InvalidRequest',
         { httpStatus: 416, innerCode: '0x80090005', repeatRequestId: true },
       );
+  }
+  async function chunk(c, { mapping, id, column, kind, def, token }) {
+    const session = liveSession(token);
+    // A token the service never issued does not decrypt (live cov-writes writes.chunk-bad-session-token).
+    if (!session)
+      throw invalid(`Unable to decrypt FileContinuationToken. Encrypted token is: ${token}`, UNDECRYPTED_INNER);
+    // A block upload's token on a range chunk is answered 204 and stores nothing, on its own row or another (live cov2-writes
+    // writes.chunk-token-other-row and its .other-column and .same-row steps).
+    if (session.mode === 'blocks') return { status: 204 };
+    assertRangeSession(session, mapping, column, id);
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(header(c, 'content-range') ?? '').trim());
+    const [start, end, total] = match?.slice(1).map(Number) ?? [];
+    const bytes = Buffer.from(c.bodyBuffer ?? []);
+    const last = end + 1 === total;
+    assertChunkRange(match, bytes, { start, end, last });
     // A chunk is a block named by where it starts: one sent again replaces it (live cov8-writes
     // writes.r8-chunked-upload-multi-chunk-206.repeated read back the second one's bytes).
     const held = session.chunks.get(start);

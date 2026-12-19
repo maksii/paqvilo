@@ -1345,7 +1345,7 @@ export function createAuthority({
     // Whether the authority's own key signed a compact token (RS256); used only to name a refusal's reason.
     signs: (token) => {
       const [head, body, signature] = String(token).split('.');
-      return signature !== undefined && verifies(`${head}.${body}`, signature, signingKeys().publicKey);
+      return signature !== undefined && verifies(`${head}.${body}`, signature, signingKeys().publicKey); // NOSONAR: a token of fewer than three parts leaves signature undefined; the rule types every element of split as a string
     },
     jwks: () => {
       const { kty, kid, n, e } = signingKeys();

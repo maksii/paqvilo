@@ -248,8 +248,8 @@ const unexpectedNode = (node) =>
     `An unexpected '${node}' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.`,
   );
 
-// JSON requests keep their submitted order. dependsOn may name earlier operations or a completed atomic group.
-function jsonItem(item) {
+// An item is an object with its method and URL.
+function assertItemObject(item) {
   // An item that is no object, or lacks its method or URL, is refused as the reader reads it (live cov2-writes
   // writes.json-batch-item-without-method, .no-url and .number).
   if (!item || typeof item !== 'object' || Array.isArray(item))
@@ -261,6 +261,9 @@ function jsonItem(item) {
     ['url', 'URL'],
   ])
     if (item[property] == null) throw unreadableJson(`Request property [${name}] is required but is missing.`);
+}
+// The method and URL of an item are read as quoted text.
+function assertQuotedValues(item) {
   // A number or a boolean is read as text and refused, a boolean in .NET's casing (live cov5-cross
   // cross.json-batch-method-not-text and -url-not-text, cov6-cross cross.json-batch-method-boolean-or-array and .url-boolean).
   for (const value of [item.method, item.url]) {
@@ -269,11 +272,20 @@ function jsonItem(item) {
     if (typeof value === 'boolean')
       throw unreadableJson(`Cannot read the value '${value ? 'True' : 'False'}' as a quoted JSON string value.`);
   }
+}
+// The method and URL of an item are no array or object node.
+function assertNoNodes(item) {
   // An array is a node the reader did not expect (live cov6-cross ...method-array and .url-array).
   for (const value of [item.method, item.url]) if (Array.isArray(value)) throw unexpectedNode('StartArray');
   // An object is read as a node the reader did not expect (live cov5-writes writes.r5-json-batch-method-not-string.url-object).
   for (const value of [item.method, item.url])
     if (value && typeof value === 'object' && !Array.isArray(value)) throw unexpectedNode('StartObject');
+}
+// JSON requests keep their submitted order. dependsOn may name earlier operations or a completed atomic group.
+function jsonItem(item) {
+  assertItemObject(item);
+  assertQuotedValues(item);
+  assertNoNodes(item);
   if (typeof item.method !== 'string' || typeof item.url !== 'string') throw invalid(JSON_BATCH);
   const headers = {};
   for (const [name, value] of Object.entries(item.headers ?? {})) headers[name.toLowerCase()] = String(value);
@@ -590,17 +602,19 @@ function copyUploadHeaders(headers, set) {
 function copyPartHeaders(response, set) {
   if (response.chunkedUpload) return copyUploadHeaders(response.headers, set);
   // A native error part carries no Cache-Control; the no-cache pair is for reads.
-  for (const [name, value] of Object.entries(response.headers ?? {})) {
-    if (value === undefined || value === null) continue;
-    const fileHeader =
-      Buffer.isBuffer(response.body) &&
-      /^(?:x-ms-(?:file-size|file-name|chunk-size)|access-control-expose-headers)$/i.test(name);
-    if (PART_ENVELOPE.test(name) && !fileHeader) continue;
-    if (response.status >= 400 && /^cache-control$/i.test(name)) continue;
-    // Inside a MIME body the exposed names are a list without blanks; a file name given as its bytes is text again.
-    if (/^access-control-expose-headers$/i.test(name)) set(name, String(value).replace(/,\s+/g, ','));
-    else set(name, /^x-ms-file-name$/i.test(name) ? utf8(String(value)) : value);
-  }
+  for (const [name, value] of Object.entries(response.headers ?? {})) copyPartHeader(response, set, name, value);
+}
+// One header of a part's answer, as the MIME body writes it.
+function copyPartHeader(response, set, name, value) {
+  if (value === undefined || value === null) return;
+  const fileHeader =
+    Buffer.isBuffer(response.body) &&
+    /^(?:x-ms-(?:file-size|file-name|chunk-size)|access-control-expose-headers)$/i.test(name);
+  if (PART_ENVELOPE.test(name) && !fileHeader) return;
+  if (response.status >= 400 && /^cache-control$/i.test(name)) return;
+  // Inside a MIME body the exposed names are a list without blanks; a file name given as its bytes is text again.
+  if (/^access-control-expose-headers$/i.test(name)) set(name, String(value).replace(/,\s+/g, ','));
+  else set(name, /^x-ms-file-name$/i.test(name) ? utf8(String(value)) : value);
 }
 
 function addSuccessfulPartHeaders(headers, set, kept) {
