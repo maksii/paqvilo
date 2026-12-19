@@ -169,6 +169,7 @@ import {
   inheritedNavigation,
   deletesAbsentRow,
   deleteNotFoundName,
+  ownerNavigation,
   standardTableDef,
 } from './dataverse-standard.mjs';
 import {
@@ -922,11 +923,11 @@ const WEB_API_OPERATION = {
 
 // Formats one row, adds the owner navigation annotation the formatter leaves out and shapes money columns.
 // The Dataverse connector rows (connector-runtime.mjs dataverseConnectorRow) shape their owner lookups with it too.
-export function shapeOwnerAnnotations(formatted) {
+export function shapeOwnerAnnotations(formatted, logical) {
   for (const field of OWNER_FIELDS) {
     const key = `_${field}_value`;
     if (formatted[key] != null && formatted[`${key}${NAVIGATION}`] === undefined)
-      formatted[`${key}${NAVIGATION}`] = field;
+      formatted[`${key}${NAVIGATION}`] = field === 'ownerid' ? ownerNavigation(logical) : field;
   }
   delete formatted[`_owninguser_value${FORMATTED}`];
   delete formatted[`_owninguser_value${NAVIGATION}`];
@@ -2455,6 +2456,7 @@ export function createRecordHandlers({
     },
     column: columnType,
     bindable: (mapping, name) => isBindable(mapping, name),
+    lookup: (mapping, name) => fieldKind(store.fieldDefinition(mapping.logicalName, name, fieldsOf)) === 'lookup',
     /** Whether a relative link names an entity set and a key, as the service's URI parser reads it. */
     resolvesLink(link) {
       if (/^[a-z][a-z\d+.-]*:/i.test(link)) return undefined;
@@ -2983,7 +2985,7 @@ export function createRecordHandlers({
   function formatRow(c, mapping, row, options) {
     const formatted = c.formatter.formatEntity(row, mapping, options);
     dropCurrencyColumns(c, mapping, formatted, options);
-    shapeOwnerAnnotations(formatted);
+    shapeOwnerAnnotations(formatted, mapping.logicalName);
     // Keyed organization-owned reads retain their organization lookup under $select;
     // a collection only includes it when selected or when reading every column.
     if (!options?.grouped) shapeOrganizationLookup(c, mapping, formatted, options?.single === true);
@@ -3227,7 +3229,7 @@ export function createRecordHandlers({
       const value = lookup && formatted[lookup] && storedRowOf(c, mapping, formatted)?.[lookup];
       if (value == null) continue;
       c.formatter.writeLookup(formatted, mapping, lookup, value, name);
-      shapeOwnerAnnotations(formatted);
+      shapeOwnerAnnotations(formatted, mapping.logicalName);
     }
     for (const name of names) if (!(name in formatted)) formatted[name] = null;
     documentedColumns(c, mapping, formatted);
@@ -3761,7 +3763,7 @@ export function createRecordHandlers({
     }
   }
   function projectExpandedRow(c, target, rel, spec, item) {
-    if (c.dataverseHttpReader && !rel.principal) shapeOwnerAnnotations(item);
+    if (c.dataverseHttpReader && !rel.principal) shapeOwnerAnnotations(item, target.logicalName);
     // The related rows of a whole page come from one joined read, whose first row decides (live q17w media.expand.0).
     const leads = (c.relatedLeads ??= new Map());
     if (!leads.has(spec)) leads.set(spec, item[target.idColumn]);
@@ -4592,6 +4594,10 @@ export function createRecordHandlers({
     const dataverseWebApi = direct;
     const options = secured(c, {
       dataverseWebApi,
+      // The rows of one record's collection order a choice by its label, as a related query does (live
+      // cov10-writes/1797692952815 and cov9-writes/1797673579065 email_activity_parties?$orderby=participationtypemask:
+      // CC Recipient, Owner, Sender, To Recipient).
+      ...(dataverseWebApi && c.navigation && !c.navigation.links ? { choiceLabels: true } : {}),
       includeOrderColumn:
         dataverseWebApi && url.searchParams.has('$orderby') ? (name) => orderColumn(mapping, name) : undefined,
       ...(ids ? { ids } : {}),
@@ -5237,7 +5243,7 @@ export function createRecordHandlers({
     let applied = [];
     if (images.length) runHooks('fetchedImages', c, read, images);
     if (nativeColumns) {
-      shapeOwnerAnnotations(read);
+      shapeOwnerAnnotations(read, mapping.logicalName);
       // The version is the row's etag; only a query that names the column reads it as one.
       if (!info.columns?.some((col) => col.key === 'versionnumber')) {
         delete read.versionnumber;

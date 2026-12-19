@@ -8,7 +8,7 @@ import { fiscalPeriodName } from './fiscal-calendar.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { standardFields, standardTableDef, unnamedLookup } from './dataverse-standard.mjs';
+import { standardFields, standardTableDef, unnamedLookup, unnavigatedLookup } from './dataverse-standard.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -258,7 +258,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   };
 
   /** Write one lookup value and its annotations into `out` under `key`. */
-  const writeLookup = (out, mapping, attribute, value, key, { navigation = true } = {}) => {
+  const writeLookup = (out, mapping, attribute, value, key, { navigation = true, row } = {}) => {
     if (value == null || value === '') {
       out[key] = null;
       return;
@@ -266,13 +266,14 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const lookup = lookupOf(mapping, attribute, value);
     const id = scalar(value);
     let name;
-    if (lookup && !unnamedLookup(mapping.logicalName, attribute)) {
+    if (lookup && !unnamedLookup(mapping.logicalName, attribute, row)) {
       const fallbackName = isLookupObject(value) ? value.name : undefined;
       // Only the target name is shared. Each referring row has its own saved fallback.
       name = targetName(lookup.entity, id) ?? fallbackName;
     }
     if (name != null) out[`${key}${FORMATTED}`] = name;
-    if (navigation && lookup?.navigation) out[`${key}${NAVIGATION}`] = lookup.navigation;
+    if (navigation && lookup?.navigation && !unnavigatedLookup(mapping.logicalName, attribute, lookup.entity))
+      out[`${key}${NAVIGATION}`] = lookup.navigation;
     if (lookup?.entity) out[`${key}${LOOKUP_LOGICAL}`] = lookup.entity;
     out[key] = id;
   };
@@ -296,7 +297,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (lookupProperty) {
       const attribute = lookupProperty[1];
       const source = stored && own(stored, attribute) ? stored[attribute] : value;
-      writeLookup(out, mapping, attribute, source ?? null, key);
+      writeLookup(out, mapping, attribute, source ?? null, key, { row: stored });
       return;
     }
     if (isLookupColumn(mapping, key, value)) {

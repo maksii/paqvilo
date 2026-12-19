@@ -81,8 +81,29 @@ const UNNAMED_LOOKUPS = new Map([
   ['annotation', ['objectid']],
   ['activitymimeattachment', ['objectid']],
 ]);
-/** Whether a read answers this lookup of a standard table without a FormattedValue. */
-export const unnamedLookup = (logical, attribute) => UNNAMED_LOOKUPS.get(logical)?.includes(attribute) === true;
+// The platform's Owner party (participation 9) of an activity names its user by table alone (live
+// cov10-writes/1797692952815 writes.r10-email-party-resolved-record.parties and .patch.parties: the Owner party's
+// _partyid_value has no FormattedValue, the Sender party of the same user has one).
+const UNNAMED_PARTIES = new Set([9]);
+const participation = (row) => Number(row?.participationtypemask?.value ?? row?.participationtypemask);
+/** Whether a read answers this lookup of a standard table (of this stored row) without a FormattedValue. */
+export const unnamedLookup = (logical, attribute, row) =>
+  UNNAMED_LOOKUPS.get(logical)?.includes(attribute) === true ||
+  (logical === 'activityparty' && attribute === 'partyid' && UNNAMED_PARTIES.has(participation(row)));
+// Lookups the platform answers without their navigation when they reference a row of these tables: a party that is a
+// user (live cov10-writes/1797692952815 writes.r10-email-party-resolved-record.parties: the Sender and Owner parties of
+// the calling user carry only the lookup's table; the account and contact parties name partyid_account, partyid_contact).
+const UNNAVIGATED_TARGETS = new Map([['activityparty', new Map([['partyid', new Set(['systemuser'])]])]]);
+/** Whether a read answers this lookup of a standard table, referencing a row of `target`, without its navigation. */
+export const unnavigatedLookup = (logical, attribute, target) =>
+  UNNAVIGATED_TARGETS.get(logical)?.get(attribute)?.has(target) === true;
+
+/**
+ * The navigation of a table's owner lookup: a standard activity table's is ownerid_<table> (its owner_<table>s relationship;
+ * live cov10-writes/1797692952815 writes.r10-task-closed-readback.read: "ownerid_task"), any other table's ownerid.
+ */
+export const ownerNavigation = (logical) =>
+  logical !== ACTIVITY_BASE && standardTableDef(logical)?.isActivity === true ? `ownerid_${logical}` : 'ownerid';
 
 /** The default IsCustomizable value of a table. */
 export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);

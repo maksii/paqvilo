@@ -172,6 +172,16 @@ const MINUTE = 60000;
 const EMAIL = 'email';
 const safeDocument = (text) =>
   `<html>\r\n<head>\r\n<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\r\n</head>\r\n<body>\r\n${text}\r\n</body>\r\n</html>\r\n`;
+/**
+ * An activity that leaves its Open state (statecode 0) ends then: an empty actualend takes the time of the update
+ * (live cov10-writes/1797692952815 writes.r10-task-closed-readback.close sets statecode 1; .closed-read answers actualend
+ * at the PATCH's time, and .patch-closed.after keeps it).
+ */
+const isOpenState = (value) => Number(value?.value ?? value ?? 0) === 0;
+export function stampActivityClose(row, previous, activity) {
+  if (!activity || row.actualend != null) return;
+  if (isOpenState(previous.statecode) && !isOpenState(row.statecode)) row.actualend = row.modifiedon;
+}
 export function stampActivityCreate(entity, row, activity) {
   if (!activity) return;
   if (row.scheduledend != null && row.scheduledstart == null) row.scheduledstart = row.scheduledend;

@@ -78,6 +78,7 @@ import {
   validatePlatformOverrides,
   assertAttachmentPolicy,
   stampActivityAttachment,
+  stampActivityClose,
   stampActivityCreate,
   stampAttachmentSize,
 } from './platform-settings.mjs';
@@ -4161,7 +4162,7 @@ export class DataStore {
    * each given party, then the platform's Owner (9) and Regarding (8) parties of the record. Hosted F3 (runs a/b): a
    * portal comment's parties are Sender = the contact, To = the regarding record's owner, Owner and Regarding.
    */
-  insertServiceParties(mapping, row, serviceParties) {
+  insertServiceParties(mapping, row, serviceParties, { owned = true } = {}) {
     const parties = this.resolveMapping('activityparty');
     const table = (this.state.tables[parties.logicalName] ??= []);
     const activity = { id: row[mapping.idColumn], logical_name: mapping.logicalName };
@@ -4170,7 +4171,7 @@ export class DataStore {
       const logical = value?.logical_name ?? fallback;
       return id && logical ? { id: String(id).toLowerCase(), logical_name: logical } : null;
     };
-    const owner = reference(row.ownerid, row.owneridtype ?? 'systemuser');
+    const owner = owned ? reference(row.ownerid, row.owneridtype ?? 'systemuser') : null;
     const regarding = reference(row.regardingobjectid, row.regardingobjecttypecode);
     const entries = [
       ...serviceParties.map((party) => [party.partyid, party.mask]),
@@ -4186,6 +4187,25 @@ export class DataStore {
       this.validateBindings(parties, input, partyRow, PLATFORM_PARTY_WRITER);
       this.insertRow(parties.logicalName, table, partyRow);
     }
+  }
+  /**
+   * An activity that changes its regarding row changes its Regarding (8) party with it: the old one goes, the new row's
+   * comes, none when the regarding is cleared; the Owner party stays (live cov10-writes/1797692952815
+   * writes.r10-activity-reregard-parties.parties and .clear.parties).
+   */
+  restateRegardingParty(mapping, row) {
+    const parties = this.resolveMapping('activityparty');
+    const table = (this.state.tables[parties.logicalName] ??= []);
+    const id = String(row[mapping.idColumn]).toLowerCase();
+    for (let index = table.length - 1; index >= 0; index--) {
+      const party = table[index];
+      if (
+        Number(party.participationtypemask) === ACTIVITY_REGARDING_PARTY &&
+        String(scalar(party.activityid?.id ?? party.activityid)).toLowerCase() === id
+      )
+        this.removeRow(parties.logicalName, table, index);
+    }
+    this.insertServiceParties(mapping, row, [], { owned: false });
   }
   applyPluginTarget(mapping, operation, stage, target, row, options, { id, targetPrimary }) {
     const normalized = this.normalizePluginTarget(mapping, target, options);
@@ -6164,7 +6184,7 @@ export class DataStore {
       order.sort((a, b) => Number(a.path.length > 1) - Number(b.path.length > 1));
     const sortOptions = {
       mapping: m,
-      rawChoice: options.dataverseWebApi === true,
+      rawChoice: options.dataverseWebApi === true && options.choiceLabels !== true,
       labelCursor: options.dataverseWebApi === true && this.observed?.dataverseChoiceCursor === 'label',
       // A direct query orders a lookup property by the related row's name, as an order on the lookup column.
       valueOf: (row, path) =>
@@ -7816,6 +7836,7 @@ export class DataStore {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)];
       if (status !== undefined) row.statuscode = clone(status);
     }
+    stampActivityClose(row, rows[index], platformActivity(m));
     if (options.coerce) this.assertStateStatus(m, row, options);
     this.assertAllowed(m.logicalName, 'update', row, identity);
     this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);
@@ -7979,6 +8000,13 @@ export class DataStore {
     options.authorizeEffectiveWrite?.(mapping.logicalName, 'update', row, latest);
     this.writeRow(mapping.logicalName, rows, index, row);
     this.applySecondary(effects);
+    if (
+      options.dataverseHttpReader &&
+      platformActivity(mapping) &&
+      this.state.mappings?.activityparty &&
+      idOf(row.regardingobjectid) !== idOf(previous.regardingobjectid)
+    )
+      this.restateRegardingParty(mapping, row);
     // Natively an Update that sets statecode runs the SetStateDynamicEntity pipeline inside its main operation, one
     // level deeper (recorded Web API PATCH statecode); the SetState message's own Update does not.
     if (options.stateMessage !== false && own(rawInput, 'statecode') && this.pluginPipeline)
@@ -8253,6 +8281,12 @@ export class DataStore {
   *deleteReferencedRowSteps(mapping, row, identity, deleting, options) {
     for (const reference of this.referencesTo(mapping.logicalName, identity, deleting))
       yield* this.deleteChildrenForReference(mapping, row, reference, identity, deleting, options);
+    // An activity is also a row of the activity view, whose relationships go with it: its parties are deleted through
+    // activitypointer_activity_parties, the one that cascades (live cov10-writes/1797692952815
+    // writes.r10-email-party-resolved-record.delete.parties: none left).
+    if (platformActivity(mapping) && this.state.mappings?.[ACTIVITY_VIEW])
+      for (const reference of this.referencesTo(ACTIVITY_VIEW, identity, deleting))
+        yield* this.deleteChildrenForReference(mapping, row, reference, identity, deleting, options);
   }
   *deleteChildrenForReference(mapping, row, reference, identity, deleting, options) {
     const configured = cascadeAction(reference.cascade, 'delete');

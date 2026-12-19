@@ -174,7 +174,9 @@ const inside = (position, part) => (position === 'record' ? part : `${position}.
  * Reads typed bodies against a model:
  *   tableOf(logical) -> mapping | null, navigation(mapping, name) -> { many, mapping } | undefined,
  *   column(mapping, name) -> EDM name | null (declared, its type is not read here) | undefined (not declared),
- *   bindable(mapping, name) -> whether a lookup without a navigation binds on this name.
+ *   bindable(mapping, name) -> whether a lookup without a navigation binds on this name,
+ *   lookup(mapping, name) -> whether the column is a lookup: its EDM property is _<name>_value, so a bind on its own
+ *   name is undeclared (live cov10-writes/1797692952815 writes.r10-polymorphic-bind-without-suffix and its .task).
  */
 class PayloadReader {
   constructor(model, { set, ieee754Compatible = false, now } = {}) {
@@ -286,7 +288,7 @@ class PayloadReader {
     const navigation = this.model.navigation(table, name);
     if (!navigation) {
       if (this.model.bindable(table, name)) return this.textAnnotation(node, 'odata.bind', position, 'bind-text');
-      if (this.model.column(table, name) !== undefined)
+      if (this.model.column(table, name) !== undefined && !this.model.lookup(table, name))
         throw this.fail(
           "An ODataPrimitiveValue was instantiated with a value of type 'Microsoft.OData.ODataEntityReferenceLink'. ODataPrimitiveValue can only wrap values which can be represented as primitive EDM types.",
           position,

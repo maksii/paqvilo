@@ -74,11 +74,18 @@ const castSource = (store, name) => {
 // Keeps @odata.etag and each annotation on an activitypointer column; drops other columns, and names the source table, also
 // as the row's type (live cov-odata-query activity.pointer.paged, cov9-writes/1797673579065
 // writes.r9-task-create-regarding-contact.pointers: "@odata.type": "#Microsoft.Dynamics.CRM.task").
+// The type column and its annotations come last (live cov-odata-query activity.pointer.annotations, cov10-writes/1797692952815
+// writes.r10-activity-reregard-parties.pointers).
+const TYPE_COLUMN = 'activitytypecode';
 function projectRow(row, source) {
   const out = { '@odata.type': `#${NAMESPACE}${source.logicalName}` };
-  for (const [key, value] of Object.entries(row))
-    if (key === '@odata.etag' || columns.has(baseName(annotatedName(key)))) out[key] = value;
-  out.activitytypecode = source.logicalName;
+  const typed = [];
+  for (const [key, value] of Object.entries(row)) {
+    if (annotatedName(key) === TYPE_COLUMN) typed.push([key, value]);
+    else if (key === '@odata.etag' || columns.has(baseName(annotatedName(key)))) out[key] = value;
+  }
+  for (const [key, value] of typed) if (key !== TYPE_COLUMN) out[key] = value;
+  out[TYPE_COLUMN] = source.logicalName;
   return out;
 }
 
@@ -118,11 +125,14 @@ const isSelected = (key, select) => {
   return select.has(name) || select.has(baseName(name));
 };
 
-function pick(row, select) {
+// A row of a collection names its type whatever the selection (live cov-odata-query odata-query.setup.activity,
+// activity.castSelect; cov10-writes/1797692952815 writes.r10-activity-reregard-parties.pointers: $select=subject answers
+// activitytypecode too); a row read by its key carries only what was selected.
+const TYPED = new Set(['@odata.etag', '@odata.type']);
+const COLLECTION_TYPED = new Set([...TYPED, TYPE_COLUMN]);
+function pick(row, select, kept = TYPED) {
   if (select == null) return row;
-  return Object.fromEntries(
-    Object.entries(row).filter(([key]) => key === '@odata.etag' || key === '@odata.type' || isSelected(key, select)),
-  );
+  return Object.fromEntries(Object.entries(row).filter(([key]) => kept.has(key) || isSelected(key, select)));
 }
 
 // The caller's Prefer annotations travel to the source reads, so each row carries what a table read would.
@@ -275,7 +285,7 @@ async function getCollection(c, api) {
   const body = { '@odata.context': contextUrl(c.origin, c.version, contextSuffix(c, SET, api.store)) };
   if (params.get('$count') === 'true') body['@odata.count'] = rows.length;
   addPageAnnotations(c, api, body, params.get('$count') === 'true' ? rows.length : null);
-  body.value = page.map((row) => pick(row, select));
+  body.value = page.map((row) => pick(row, select, COLLECTION_TYPED));
   if (end < cap) {
     const token = encodeSkipToken({
       pageNumber: offset / pageSize + 2,

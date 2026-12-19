@@ -12,8 +12,9 @@ const TO = 2;
 // The masks of a message's addressees (From, To, Cc, Bcc): a resolved party of one carries its address.
 const ADDRESSED = new Set([1, 2, 3, 4]);
 // The column a party table's address is read from (live .parties: the calling user's From party carries its
-// internalemailaddress).
-const PARTY_ADDRESS = { systemuser: 'internalemailaddress' };
+// internalemailaddress; live cov10-writes/1797692952815 writes.r10-email-party-resolved-record.parties: an account's and
+// a contact's To and Cc parties carry their emailaddress1).
+const PARTY_ADDRESS = { systemuser: 'internalemailaddress', account: 'emailaddress1', contact: 'emailaddress1' };
 // The tables whose rows carry sender and torecipients columns (an email's).
 const ADDRESS_COLUMNS = { email: { sender: FROM, torecipients: TO } };
 
