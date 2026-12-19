@@ -559,9 +559,12 @@
     });
     return pageToken;
   }
+  // The host appends the options text as it is, adding a leading ? when there is none: the browser cuts it at a #, a raw
+  // + reads as a space, a raw & starts another parameter and %24 stays encoded (dec17-portal
+  // r12-spare-pcf-options-a-1797704316242 and -b-1797704357623, pcf-host-options-special-characters).
   function options(value) {
     if (value == null || value === '') return '';
-    if (typeof value !== 'string' || /[\r\n#]/.test(value))
+    if (typeof value !== 'string' || /[\r\n]/.test(value))
       throw new Error('PCF Web API options must be an OData or FetchXML query');
     if (!value.startsWith('?') && /^[a-z][a-z\d+.-]*:|^\//i.test(value))
       throw new Error('PCF Web API queries cannot target a different URL');

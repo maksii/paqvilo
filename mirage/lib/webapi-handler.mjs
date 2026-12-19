@@ -91,6 +91,43 @@ const SYSTEM_OPTIONS = new Set([
   '$search',
   '$compute',
 ]);
+// The parameters a JSON.NET portal reads on a collection or keyed read. Any other name is refused by name before the
+// duplicate check: 400 9004010B "The <name> query parameter is not supported" (dec17-portal
+// r12-spare-query-forms-a-1797704164279 and -b-1797704244209 unknown-query-parameters: _, $format, $foo, x and x=1&x=1,
+// on the collection, the keyed read and a FetchXML read). A parameter alias (@name) reaches the query
+// (spare-more2-a-1797640261018 and spare-more2-b-1797640448536). A segment without "=" has no name: the message keeps its
+// placeholder (r12-spare-pcf-options-a-1797704316242 and -b-1797704357623, a raw & inside a $filter literal).
+const READ_PARAMETERS = new Set([...SYSTEM_OPTIONS, 'fetchXml', 'fetchxml']);
+
+function unreadParameter(url, method, jsonNet) {
+  if (!jsonNet || method !== 'GET') return undefined;
+  let kind;
+  try {
+    kind = parseWebApiRoute(url.pathname, { trailingSlash: true }).kind;
+  } catch {
+    return undefined;
+  }
+  if (kind !== 'collection' && kind !== 'entity') return undefined;
+  for (const segment of url.search.slice(1).split('&')) {
+    if (!segment) continue;
+    if (!segment.includes('=')) return '{0}';
+    const [name] = new URLSearchParams(segment).keys();
+    if (!name.startsWith('@') && !READ_PARAMETERS.has(name)) return name;
+  }
+  return undefined;
+}
+
+// An empty or blank $filter, or an empty $orderby on a collection, reaches the service, which refuses it: 400 9004010D,
+// cdscode 0x80060888; an empty $select or $expand is ignored (dec17-portal r12-spare-query-forms-a-1797704164279 and
+// -b-1797704244209 empty-option-values, the keyed $filter included).
+function assertNoEmptyOption(params, names) {
+  const empty = names.find((name) => params.has(name) && params.get(name).trim() === '');
+  if (empty)
+    throw new DataError(`The query option ${empty} has no value.`, 400, 'EmptyQueryOption', {
+      phase: 'backend',
+      innerCode: '0x80060888',
+    });
+}
 const unsupportedRoute = (segment) =>
   new DataError(`The portal Web API does not serve GET ${segment}.`, 400, 'UnsupportedQuery', { segment });
 // The local /_api response contract omits
@@ -948,7 +985,9 @@ function diagnosticEntitySet(pathname) {
     throw new DataError(`The ${miscased} query parameter is not supported`, 400, 'WebApiQueryOptionNotSupported', {
       option: miscased,
     });
-  for (const key of url.searchParams.keys()) {
+  // A name the read does not take is refused after the route checks below, also when it is repeated.
+  const unread = unreadParameter(url, method, jsonNet);
+  for (const key of unread === undefined ? url.searchParams.keys() : []) {
     if (seen.has(key))
       throw queryPhase(
         badRequest(
@@ -990,10 +1029,13 @@ function diagnosticEntitySet(pathname) {
   // option in the URL is named, also before a table the Web API does not enable (dec17-portal spare-more2-a-1797640261018
   // and spare-more2-b-1797640448536 precedence-unsupported-option-vs-table-not-enabled: $skip on such a table answered it).
   const unsupported = [...url.searchParams.keys()].find((key) => UNSUPPORTED_OPTIONS.has(key));
-  if (unsupported)
-    throw new DataError(`The ${unsupported} query parameter is not supported`, 400, 'WebApiQueryOptionNotSupported', {
-      option: unsupported,
-    });
+  if (unsupported ?? unread)
+    throw new DataError(
+      `The ${unsupported ?? unread} query parameter is not supported`,
+      400,
+      'WebApiQueryOptionNotSupported',
+      { option: unsupported ?? unread },
+    );
   const t = requestContext(req, res, url, deps, target, method);
   const traces = deps.store.traces;
   const span = traces?.start({
@@ -2193,6 +2235,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   // groupby, aggregate and filter/aggregate named the first listed lookup's _x_value).
   if (apply && !t.summary && !policy.fields.includes('*')) policy.assertSelectLess();
   assertPlatformTop(top);
+  assertNoEmptyOption(params, ['$filter', '$orderby']);
   assertQueryBackend(t, mapping, params);
 }
 
@@ -2761,6 +2804,7 @@ function entityProjection(t) {
   // scope-self-and-account account.a and account.b: GET <set>(<id>) answered 500 9004010A).
   if (unresolvedScopeGrant(t.store, mapping.logicalName, t.deps.identity)) assertTableReadable(t, mapping);
   assertUnlinkedParentGrant(t, mapping, 'read');
+  assertNoEmptyOption(url.searchParams, ['$filter']);
   readRecord(t, mapping, id, target.key);
   assertReadExpansion(t, mapping, params.get('$expand'), true);
   const portalPrimaryKeyProjection =

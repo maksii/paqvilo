@@ -240,3 +240,40 @@ test('a list data set has aggregation and grouping answering [], and a party lis
   });
   assert.deepEqual(errors, []);
 });
+
+// @test-kind observation: the host's retrieveMultipleRecords options text, live capture dec17-portal r12-spare-pcf-options-a-1797704316242 and r12-spare-pcf-options-b-1797704357623 pcf-host-options-special-characters:retrieve-multiple (LiquidProbe on paqvilo3, 2026-12-19): the text is appended as it is, a leading ? added when missing; the browser cuts it at a #, encodes spaces and quotes, and keeps +, &, %2B, %26 and %24
+test('retrieveMultipleRecords sends its options text as it is, cut at a #', async (t) => {
+  const { page, errors, requests } = await hostPage(t);
+  const results = await page.evaluate(async () => {
+    await window.mountReader('options', { host: 'liquid' });
+    const api = window.contexts.options.webAPI;
+    const settled = [];
+    for (const query of [
+      "?$select=tst_title&$filter=tst_title eq 'A#1'",
+      "?$select=tst_title&$filter=tst_title eq 'A+1'",
+      "?$select=tst_title&$filter=tst_title eq 'A%2B1'",
+      "?$select=tst_title&$filter=tst_title eq 'A&1'",
+      "?$select=tst_title&$filter=tst_title eq 'A%261'",
+      "?%24select=tst_title&%24filter=startswith(tst_title,'A')",
+      "?$select=tst_title&$filter=startswith(tst_title,'A')",
+      "$select=tst_title&$filter=startswith(tst_title,'A')",
+    ])
+      settled.push(await api.retrieveMultipleRecords('tst_row', query).then((value) => Object.keys(value)));
+    return settled;
+  });
+  assert.deepEqual(results, Array(8).fill(['entities', 'nextLink']));
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [
+      '/_api/tst_row?$select=tst_title&$filter=tst_title%20eq%20%27A',
+      '/_api/tst_row?$select=tst_title&$filter=tst_title%20eq%20%27A+1%27',
+      '/_api/tst_row?$select=tst_title&$filter=tst_title%20eq%20%27A%2B1%27',
+      '/_api/tst_row?$select=tst_title&$filter=tst_title%20eq%20%27A&1%27',
+      '/_api/tst_row?$select=tst_title&$filter=tst_title%20eq%20%27A%261%27',
+      '/_api/tst_row?%24select=tst_title&%24filter=startswith(tst_title,%27A%27)',
+      '/_api/tst_row?$select=tst_title&$filter=startswith(tst_title,%27A%27)',
+      '/_api/tst_row?$select=tst_title&$filter=startswith(tst_title,%27A%27)',
+    ],
+  );
+  assert.deepEqual(errors, []);
+});
