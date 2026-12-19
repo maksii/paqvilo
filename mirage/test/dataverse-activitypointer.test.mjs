@@ -131,17 +131,22 @@ describe('activitypointer view', () => {
     assert.equal(row.activityid.toLowerCase(), taskId);
   });
 
+  // @test-kind observation: live cov6-writes/1797653103584 writes.r6-activitypointer-write-refusal (.patch, .post) names the
+  // message the platform has no processor for, with 0x80040800
   it('refuses every write to activitypointers with a 400', async () => {
     const writes = [
-      ['POST', 'activitypointers', { subject: 'New' }],
-      ['PATCH', `activitypointers(${taskId})`, { subject: 'Changed' }],
-      ['DELETE', `activitypointers(${taskId})`, undefined],
+      ['POST', 'activitypointers', { subject: 'New' }, 'Create'],
+      ['PATCH', `activitypointers(${taskId})`, { subject: 'Changed' }, 'Update'],
+      ['PATCH', 'activitypointers(6b000000-0000-4000-8000-000000000001)', { subject: 'New' }, 'Create'],
+      ['DELETE', `activitypointers(${taskId})`, undefined, 'Delete'],
     ];
-    for (const [method, path, body] of writes) {
+    for (const [method, path, body, message] of writes) {
       const response = await dv.admin(path, { method, body });
       assert.equal(response.status, 400, `${method} ${path}`);
-      const error = (await response.json()).error;
-      assert.match(error.message, /read-only view/);
+      assert.deepEqual((await response.json()).error, {
+        code: '0x80040800',
+        message: `The '${message}' method does not support entities of type 'activitypointer'. MessageProcessorCache returned MessageProcessor.Empty. `,
+      });
     }
     const kept = await dv.admin(`tasks(${taskId})`);
     assert.equal((await kept.json()).subject, 'Quarterly review');

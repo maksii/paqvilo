@@ -1,4 +1,4 @@
-import { assertAttachmentSize } from './platform-settings.mjs';
+import { assertAttachmentSize, assertExtensionAllowed } from './platform-settings.mjs';
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_SESSIONS } from './dataverse-settings.mjs';
 import { assertQueryNames } from './dataverse-query-names.mjs';
 import { assertSelectExpandText } from './dataverse-route-options.mjs';
@@ -258,7 +258,7 @@ const MIME_BY_EXTENSION = {
   htm: 'text/html',
   html: 'text/html',
   css: 'text/css',
-  js: 'text/javascript',
+  js: 'application/javascript', // live cov6-writes writes.r6-file-column-blocked-extension.chunked.after.value
   json: 'application/json',
   xml: 'application/xml',
   pdf: 'application/pdf',
@@ -732,6 +732,16 @@ function projectPortalImageParts(mapping, row, column, fileId, entry) {
 }
 
 // The Target's own columns and lookup binds make the row; the bytes and their facts come from the session.
+// An attachment commit on another role's session takes its activity from the Target alone, and a Target without one is
+// refused by that (live cov6-writes writes.r6-annotation-commit-unknown-block.other-role: a note session).
+const ATTACHMENT_OBJECT =
+  /^(?:objectid|objecttypecode|activityid|_objectid_value|_activityid_value)$|^(?:objectid|activityid)(?:_\w+)?@odata\.bind$/;
+function assertAttachmentObject(logical, target) {
+  if (logical !== 'activitymimeattachment' || !target || typeof target !== 'object') return;
+  const type = String(target['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
+  if (type !== logical || Object.keys(target).some((key) => ATTACHMENT_OBJECT.test(key))) return;
+  throw invalid('The attachment cannot be saved. The ObjectTypeCode and ObjectID are missing.');
+}
 function fillOwnBlocksRow(row, logical, target, id, body) {
   for (const [key, value] of Object.entries(target)) if (!key.startsWith('@') && !(key in row)) row[key] = value;
   row[logical === 'annotation' ? 'annotationid' : 'activitymimeattachmentid'] = id;
@@ -1099,6 +1109,8 @@ export function install(api) {
     }
     const error = fileUploadError(c, kind);
     if (error) return error;
+    // A file column takes no name the organization blocks (live cov6-writes writes.r6-file-column-blocked-extension: .exe).
+    if (kind === 'file') assertExtensionAllowed(store.state, name);
     const bytes = Buffer.from(c.bodyBuffer ?? []),
       fileId = fileUuid();
     if (kind === 'image' && c.dataverseHttpReader && !c.portal) {
@@ -1647,11 +1659,16 @@ export function install(api) {
     // live operations-actions Commit{Annotation,Attachment}BlocksUpload.absent
     if (liveSession(token)?.mode !== 'blocks') throw invalid('Invalid FileContinuationToken provided', '0x80040216');
     const session = sessionOf(token, 'blocks');
-    if (session.role !== logical) throw invalid('The file upload session is not valid.');
+    if (session.role !== logical) {
+      assertAttachmentObject(logical, input.Target);
+      throw invalid('The file upload session is not valid.');
+    }
     const list = Array.isArray(input.BlockList) ? input.BlockList : [];
     const parts = list.map((blockId) => session.blocks.get(String(blockId)));
-    if (!list.length || parts.some((part) => part === undefined) /* NOSONAR: retain sparse-array behavior */)
-      throw invalid('BlockList names a block that was not uploaded.');
+    if (!list.length) throw invalid('BlockList names a block that was not uploaded.');
+    // A block that was never uploaded fails unnamed (live cov6-writes writes.r6-annotation-commit-unknown-block).
+    if (parts.some((part) => part === undefined) /* NOSONAR: retain sparse-array behavior */)
+      throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
     assertTargetTakesFile(store, input.Target, logical);
     principals.authorize({ user: c.user, entity: logical, operation: 'create' });
     const target = input.Target && typeof input.Target === 'object' ? input.Target : {};
@@ -1778,6 +1795,8 @@ export function install(api) {
       if (!name) throw invalid('FileName is required.');
       authorize(c, mapping, 'update', recordOf(store, mapping, id));
       authorizeColumn(c, mapping, found.column, 'update', id);
+      // live cov6-writes writes.r6-file-column-blocked-extension.blocks.init refused an .exe before a session opened.
+      if (found.kind === 'file') assertExtensionAllowed(store.state, name);
       const token = uuid(),
         fileId = uuid();
       openSession(token, {

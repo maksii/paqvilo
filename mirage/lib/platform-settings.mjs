@@ -68,6 +68,31 @@ export function platformSettingEntries(state) {
   });
 }
 export const platformValues = (state) => Object.fromEntries(platformSettingEntries(state).map((d) => [d.key, d.value]));
+// A file whose extension the organization blocks is refused with the platform's attachment text (live cov6-writes
+// writes.r6-note-blocked-extension, .upper: .exe and .EXE notes).
+const blockedAttachment = () =>
+  new DataError(
+    'The attachment is either not a valid type or is too large. It cannot be uploaded or downloaded.',
+    400,
+    'AttachmentTypeBlocked',
+    { innerCode: '0x80043e09' },
+  );
+const settingList = (value) =>
+  String(value ?? '')
+    .split(/[;,\s]+/)
+    .map((s) => s.toLowerCase().replace(/^\./, ''))
+    .filter(Boolean);
+/** Refuses a file name whose extension, in any case, is in the organization's BlockedAttachments setting. */
+export function assertExtensionAllowed(state, filename) {
+  const extension = String(filename ?? '')
+    .split(/[\\/]/)
+    .pop()
+    .split('.')
+    .slice(1)
+    .pop()
+    ?.toLowerCase();
+  if (extension && settingList(platformValues(state).BlockedAttachments).includes(extension)) throw blockedAttachment();
+}
 export function assertAttachmentPolicy(state, entity, row, changes = row) {
   if (
     !['annotation', 'activitymimeattachment'].includes(entity) ||
@@ -77,26 +102,13 @@ export function assertAttachmentPolicy(state, entity, row, changes = row) {
   const p = platformValues(state),
     body = row[entity === 'annotation' ? 'documentbody' : 'body'];
   if (body == null && !row.filename) return;
-  const list = (value) =>
-    String(value ?? '')
-      .split(/[;,\s]+/)
-      .map((s) => s.toLowerCase().replace(/^\./, ''))
-      .filter(Boolean);
-  const extension = String(row.filename ?? '')
-    .split(/[\\/]/)
-    .pop()
-    .split('.')
-    .slice(1)
-    .pop()
-    ?.toLowerCase();
   const mime = String(row.mimetype ?? 'application/octet-stream')
     .toLowerCase()
     .split(';')[0]
     .trim();
-  if (extension && list(p.BlockedAttachments).includes(extension))
-    throw new DataError('Attachment extension is blocked by the organization.', 400, 'AttachmentTypeBlocked');
-  const allowed = list(p.AllowedMimeTypes);
-  if (list(p.BlockedMimeTypes).includes(mime) || (allowed.length && !allowed.includes(mime)))
+  assertExtensionAllowed(state, row.filename);
+  const allowed = settingList(p.AllowedMimeTypes);
+  if (settingList(p.BlockedMimeTypes).includes(mime) || (allowed.length && !allowed.includes(mime)))
     throw new DataError('Attachment MIME type is blocked by the organization.', 400, 'AttachmentTypeBlocked');
   if (typeof body === 'string') assertAttachmentSize(state, Buffer.byteLength(body, 'utf8'));
 }

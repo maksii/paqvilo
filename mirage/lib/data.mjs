@@ -403,9 +403,15 @@ const lookupAnnotation = '@Microsoft.Dynamics.CRM.lookuplogicalname';
 // A note written with a body is a document (recorded portal run demo-a, notes-read-documentbody); a body the storage
 // routing moved to its provider leaves the key in its place. A note created without one has size 0 (live cov5-writes
 // writes.r5-annotation-download-no-document.setup.read).
+// The note names its object's table, and a body written by an update without a type is application/octet-stream (live
+// cov6-writes writes.r6-note-update-and-nav-create: a note created through the navigation, then given a body by PATCH).
 const markDocument = (row, written, created = false) => {
-  if (written.documentbody || written.__blobkey) row.isdocument = true;
-  else if (created) row.filesize ??= 0;
+  if (written.documentbody || written.__blobkey) {
+    row.isdocument = true;
+    if (!created) row.mimetype ??= 'application/octet-stream';
+  } else if (created) row.filesize ??= 0;
+  const object = row.objectid?.logical_name;
+  if (typeof object === 'string' && object) row.objecttypecode = object;
 };
 
 function assertPortalUpdateStatus(store, m, previous, changes, options) {

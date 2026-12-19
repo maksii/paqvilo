@@ -30,16 +30,28 @@ const LOGICAL = 'activitypointer';
 const SET = 'activitypointers';
 const PAGE_CAP = 5000;
 const invalid = (message, innerCode = '0x80060888') => new DataError(message, 400, 'InvalidRequest', { innerCode });
-// Native refusal text and inner code for a write to activitypointers are not known; this answer is a guess.
-const readOnly = () =>
+// A write to the view names the message the platform has no processor for (live cov6-writes
+// writes.r6-activitypointer-write-refusal: DELETE is Delete, POST and a PATCH upsert of a missing row are Create, PATCH with
+// If-Match and a property PUT are Update). The text ends with a space as recorded.
+const readOnly = (message) =>
   new DataError(
-    `${LOGICAL} is a read-only view of the activity tables; create, update and delete the activity itself instead.`,
+    `The '${message}' method does not support entities of type '${LOGICAL}'. MessageProcessorCache returned MessageProcessor.Empty. `,
     400,
     'InvalidRequest',
-    {
-      innerCode: '0x80040203',
-    },
+    { innerCode: '0x80040800' },
   );
+const sameId = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+// The message a write to the view would be: an upsert of a row no activity table holds is a Create.
+function writeMessage(c, api) {
+  if (c.method === 'DELETE') return 'Delete';
+  if (c.method === 'POST') return 'Create';
+  if (c.method !== 'PATCH' || c.headers?.['if-match'] != null) return 'Update';
+  const id = idInKey(c.url.pathname);
+  const held = sourcesOf(api.store).some((source) =>
+    api.store.tableRows(source.logicalName).some((row) => sameId(row[source.idColumn], id)),
+  );
+  return held ? 'Update' : 'Create';
+}
 
 const columns = new Set(Object.keys(standardTableDef(LOGICAL).attributes));
 // A lookup travels as _name_value; the base name is the activitypointer column.
@@ -336,7 +348,7 @@ async function getCast(c, api, source) {
 
 const DELEGATED = new Set(['property', 'value', 'member', 'navigationCount', 'ref', 'navigationRef']);
 async function handle(c, api) {
-  if (c.method !== 'GET') throw readOnly();
+  if (c.method !== 'GET') throw readOnly(writeMessage(c, api));
   // The view is read as the Activity privilege: a caller without it is refused once here, not dropped per source.
   api.principals.authorize({ user: c.user, entity: LOGICAL, operation: 'read' });
   const route = parseDataverseRoute(c.url.pathname);

@@ -51,7 +51,9 @@ export function refusedBatchType(contentType) {
 }
 
 function boundaryOf(contentType, refuse = () => invalid('Batch boundary is missing or invalid.')) {
-  const match = /^multipart\/mixed\s*;\s*boundary=(?:"([^"]+)"|([^;\s"]+))/i.exec(contentType ?? '');
+  // The boundary may follow other parameters and have spaces around its = (live cov6-writes
+  // writes.r6-batch-boundary-parameter-forms, .spaces).
+  const match = /^multipart\/mixed\s*;(?:[^;]*;)*?\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s"]+))/i.exec(contentType ?? '');
   if (!match) throw refuse();
   return match[1] ?? match[2];
 }

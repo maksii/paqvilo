@@ -12,14 +12,16 @@ const headerOf = (headers, name) => {
   return value == null ? undefined : String(value).trim();
 };
 
+// A 405 is answered by the service front, with one REQ_ID and no nosniff (live cov-writes writes.if-match-list, cov6-writes
+// writes.r6-delete-if-match-malformed.list).
 const refusal = (message, status) =>
   new DataError(message, status, status === 405 ? 'MethodNotAllowed' : 'InvalidRequest', {
     innerCode: QUERY_CODE,
-    ...(status === 405 ? { httpStatus: 405 } : {}),
+    ...(status === 405 ? { httpStatus: 405, nosniff: false, repeatRequestId: false } : {}),
   });
 
 /**
- * Checks the precondition and solution headers of a POST to a collection or a PATCH of a record.
+ * Checks the precondition and solution headers of a POST to a collection or a PATCH or DELETE of a record.
  * An If-Match that holds no entity tag is ignored, as the service does (writes.if-match-malformed): it is removed from
  * c.headers. Throws the service's refusal for the forms it does not take.
  */
@@ -36,10 +38,12 @@ export function checkWriteHeaders(store, c) {
       });
     return;
   }
-  if (route.kind !== 'entity' || ifMatch === undefined || method !== 'PATCH') return;
-  if (ifMatch === '*' && headerOf(headers, 'if-none-match') !== undefined)
+  // A DELETE takes the same forms (live cov6-writes writes.r6-delete-if-match-malformed: a bare version number is ignored and
+  // the row deleted, a list is 405, a version with If-None-Match is refused).
+  if (route.kind !== 'entity' || ifMatch === undefined || (method !== 'PATCH' && method !== 'DELETE')) return;
+  if (headerOf(headers, 'if-none-match') !== undefined && (ifMatch === '*' || ENTITY_TAG.test(ifMatch)))
     throw refusal(
-      "The specified combination of If-Match having * and If-None-Match having * or a version number isn't valid.",
+      `The specified combination of If-Match having ${ifMatch === '*' ? '*' : 'a version number'} and If-None-Match having * or a version number isn't valid.`,
       400,
     );
   if (ifMatch.split(',').length > 1)
