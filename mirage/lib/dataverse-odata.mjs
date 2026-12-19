@@ -983,6 +983,19 @@ export function decodeSkipToken(text) {
   };
 }
 
+/**
+ * A $skiptoken query value as the service reads it: the query decoding is the only one, so the value must be the cookie
+ * XML itself, as a nextLink carries it. A token percent-encoded once more is malformed on a collection, a navigation and a
+ * keyed read, in a $batch part as well (live cov10-odata-query paging.doublyEncodedCookieOnCollection.*.twice).
+ */
+export function decodeQuerySkipToken(text) {
+  return String(text ?? '')
+    .trimStart()
+    .startsWith('<')
+    ? decodeSkipToken(text)
+    : null;
+}
+
 /** Value of @Microsoft.Dynamics.CRM.fetchxmlpagingcookie; pageNumber is the next page. */
 export function fetchXmlPagingCookie(state) {
   return encodeSkipToken(state);

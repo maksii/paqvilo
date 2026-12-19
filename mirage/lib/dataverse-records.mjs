@@ -126,7 +126,14 @@ import {
   isManagedProperty,
   entitySetOwner,
 } from './dataverse-values.mjs';
-import { assertUploadOptions, fileColumnKind, imageParts, isFileCompanion, sameImage } from './dataverse-files.mjs';
+import {
+  assertUploadOptions,
+  columnsOf,
+  fileColumnKind,
+  imageParts,
+  isFileCompanion,
+  sameImage,
+} from './dataverse-files.mjs';
 import { checkWriteHeaders } from './dataverse-write-headers.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { USER_LOOKUPS, columnBagOrder, joinedBagOrder } from './dataverse-column-bag.mjs';
@@ -169,6 +176,7 @@ import {
   annotationMatcher,
   skipTokenQueryValue,
   contextUrl,
+  decodeQuerySkipToken,
   decodeSkipToken,
   decodeTrackedToken,
   encodeSkipToken,
@@ -672,7 +680,7 @@ function checkUnknownOption(url, name, { nativeSyntax, deferSkip, single }) {
 function pageOffset(url, pageSize, native = false) {
   const text = url.searchParams.get('$skiptoken');
   if (text == null) return 0;
-  const token = decodeSkipToken(text);
+  const token = decodeQuerySkipToken(text);
   if (!token) throw invalid('Malformed XML', '0x80040201');
   if (native && token.pageNumber === 0) throw invalid('A non valid page number was received: 0', '0x80040203');
   if (native && token.pageNumber === 1) return 0;
@@ -1562,6 +1570,20 @@ function assertCookieOrder(cookie, orderText) {
   // A column the cookie may leave out (a secured one) is no mismatch; one it names that the order does not is.
   if (named.some((name) => !ordered.has(name)))
     throw invalid('Order by columns do not match those in paging cookie.', '0x80041129');
+}
+
+// The cookie's row element names a column of the table it pages: one the table lacks, such as a collection's cookie sent
+// to a navigation of another table, is the attribute lookup's refusal (live cov10-odata-query
+// paging.doublyEncodedCookieOnCollection.navigation.once).
+function assertCookieIdColumn(cookie, mapping) {
+  const name = cookie?.idColumn;
+  if (name == null || name === mapping.idColumn || Object.hasOwn(columnsOf(mapping), name)) return;
+  throw new DataError(
+    `'${mapping.logicalName}' entity doesn't contain attribute with Name = '${name}' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).`,
+    400,
+    'InvalidFetchXml',
+    { innerCode: '0x80041103', entity: mapping.logicalName, attribute: name },
+  );
 }
 
 // The row a page resumes after: a tracked mark's last version, or a cookie's last row in its order.
@@ -4540,7 +4562,10 @@ export function createRecordHandlers({
     const joined = direct && joinsCollection(c, mapping, expand);
     if (joined && cookie?.countOfRecords !== undefined && url.searchParams.get('$orderby')?.trim())
       throw invalid('Paging Cookie And Query Do Not Match. The counts are not equal.', '0x80041129');
-    if (direct) assertCookieOrder(cookie, url.searchParams.get('$orderby'));
+    if (direct) {
+      assertCookieOrder(cookie, url.searchParams.get('$orderby'));
+      assertCookieIdColumn(cookie, mapping);
+    }
     // A tracked cookie resumes after the last row's version; rows without one (seeded rows, version 0) cannot be told
     // apart by it, so such a page keeps the offset.
     const after = resumeAfter(mark, cookie, joined);

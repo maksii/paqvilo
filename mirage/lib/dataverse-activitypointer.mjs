@@ -9,7 +9,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 import {
   annotationMatcher,
   contextUrl,
-  decodeSkipToken,
+  decodeQuerySkipToken,
   encodeSkipToken,
   parseDataverseRoute,
   preferenceApplied,
@@ -266,7 +266,7 @@ async function getCollection(c, api) {
   const skip = params.get('$skiptoken');
   let offset = 0;
   if (skip != null) {
-    const token = decodeSkipToken(skip);
+    const token = decodeQuerySkipToken(skip);
     if (!token) throw invalid('Malformed XML', '0x80040201');
     offset = (token.pageNumber - 1) * pageSize;
   }
