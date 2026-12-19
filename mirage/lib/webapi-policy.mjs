@@ -552,13 +552,12 @@ export function webApiPolicy(portal, store, entity) {
       ['choice', 'multichoice', 'boolean'].includes(fieldKind(definition)) || /^(?:statecode|statuscode)$/i.test(base)
     );
   };
-  // observed.webApiFetchAggregateKey listed: an aggregated FetchXML attribute is checked against the list itself, so the
-  // primary key, readable otherwise, is refused when the list does not name it (dec17-portal spare-more3-a-1797646605273
-  // and spare-more3-b-1797646665599 fetchxml-aggregate-check-order only-aggregate-unlisted: aggregate="count" on the
-  // unlisted key answered 403 90040101). By default the key counts as a listed column does.
-  const aggregateKeyListed = store.observed?.webApiFetchAggregateKey === 'listed';
+  // An aggregated FetchXML attribute is checked against the list itself, so the primary key, readable otherwise, is
+  // refused when the list does not name it (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599
+  // fetchxml-aggregate-check-order only-aggregate-unlisted, spare-more2-a-1797640261018 and spare-more2-b-1797640448536
+  // fetchxml-aggregate-unlisted-column: aggregate="count" on the unlisted key answered 403 90040101).
   const assertAggregated = (name) => {
-    if (fetchLookup(name) || !aggregateKeyListed) return assertFetch(name);
+    if (fetchLookup(name)) return assertFetch(name);
     if (reserved(name))
       denied('Private simulator columns are not available through the public Web API.', 'WebApiPrivateField', 403, {
         attribute: name,

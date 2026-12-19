@@ -199,7 +199,6 @@ const OBSERVED_CHOICES = {
   webApiNavigationListing: ['by-name'],
   webApiPagingCursor: ['keyset'],
   webApiApply: ['rows-only'],
-  webApiFetchAggregateKey: ['listed'],
   // A write's Web API field listing matches names exactly before the bind navigation check (dataverse-parity.md).
   webApiFieldListCase: ['exact'],
   // A FetchXML <all-attributes/> on a table with a column list is refused as All Columns (dataverse-parity.md).

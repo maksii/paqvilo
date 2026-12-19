@@ -1,4 +1,4 @@
-// @test-kind observation: dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 (paqvilo-developer webapi-contract-parity), main phase of both runs: fetchxml-aggregate-check-order 403 90040101 naming the aggregated primary key before an unlisted groupby column, and the key alone, under observed webApiFetchAggregateKey listed; apply-plain-groupby filtered and unfiltered and apply-aggregate-without-filter 200 with one empty object per row under observed webApiApply rows-only; invented schema and data, not a replay case
+// @test-kind observation: dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 (paqvilo-developer webapi-contract-parity), main phase of both runs: fetchxml-aggregate-check-order 403 90040101 naming the aggregated primary key before an unlisted groupby column, and the key alone; apply-plain-groupby filtered and unfiltered and apply-aggregate-without-filter 200 with one empty object per row under observed webApiApply rows-only; invented schema and data, not a replay case
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
@@ -50,19 +50,8 @@ const notEnabled = (name) => ({
   message: `Attribute ${name} in table x_task is not enabled for Web Api.`,
 });
 
-test('FetchXML aggregated attributes are checked before the other attributes, the key against the list when observed', async (t) => {
-  const plain = await start(t);
-  assert.equal(
-    (await plain(fetchXml(groupRank + countKey))).status,
-    200,
-    'by default the key is counted as it is read',
-  );
-  assert.deepEqual(
-    (await plain(fetchXml(countRank + groupDone))).json.error,
-    notEnabled('x_done'),
-    'an unlisted groupby column is refused',
-  );
-  const call = await start(t, { webApiFetchAggregateKey: 'listed', evidence: 'Invented aggregate key site' });
+test('FetchXML aggregated attributes are checked against the list before the other attributes', async (t) => {
+  const call = await start(t);
   for (const [attributes, refused] of [
     [groupDone + countKey, 'x_taskid'],
     [countKey + groupDone, 'x_taskid'],

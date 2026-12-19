@@ -282,12 +282,22 @@ test('native API permits structural join keys while retaining their projection, 
   assert.equal(denied.body.error.code, '90040120');
 });
 
+// @test-kind observation: dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 fetchxml-aggregate-check-order only-aggregate-unlisted, spare-more2-a-1797640261018 and spare-more2-b-1797640448536 fetchxml-aggregate-unlisted-column (paqvilo-developer webapi-contract-parity): aggregate="count" on a primary key the fields list does not name answered 403 90040101 naming the key; the context and count of a listed counted column are the local model
 test('native aggregate context omits an empty select suffix and reports its group count', async () => {
   const store = fixture();
   store.setObserved({ tablePermissionQueryPipeline: 'native-classic', evidence: 'Invented aggregate wire fixture' });
-  const source =
-    '<fetch aggregate="true" returntotalrecordcount="true"><entity name="widget"><attribute name="widgetid" alias="total" aggregate="count"/></entity></fetch>';
-  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source));
+  const counted = (column) =>
+    '/_api/widgets?fetchXml=' +
+    encodeURIComponent(
+      `<fetch aggregate="true" returntotalrecordcount="true"><entity name="widget"><attribute name="${column}" alias="total" aggregate="count"/></entity></fetch>`,
+    );
+  const key = await request(store, counted('widgetid'));
+  assert.equal(key[0].status, 403);
+  assert.deepEqual(key[1].body.error, {
+    code: '90040101',
+    message: 'Attribute widgetid in table widget is not enabled for Web Api.',
+  });
+  const response = await request(store, counted('title'));
   assert.equal(response[0].status, 200);
   assert.equal(response[1].body['@odata.context'], 'http://localhost/_api/$metadata#widgets');
   assert.equal(response[1].body['@odata.count'], 1);
