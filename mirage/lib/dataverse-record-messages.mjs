@@ -136,19 +136,23 @@ function fieldTypeOf(value) {
   throw invalid(`The TargetFieldType ${value} is not valid.`);
 }
 
+const BOOLEAN_TEXT = { true: true, false: false };
 // Merge: the target gains the subordinate's empty values and UpdateContent; the subordinate
 // is deactivated, takes masterid when declared, and its child rows move to the target.
 async function merge(api, ctx) {
-  const body = ctx.body ?? {};
+  let body = ctx.body ?? {};
   const target = typedRef(api, body.Target, MERGE_TABLES);
   const subordinate = typedRef(api, body.Subordinate, MERGE_TABLES);
   // The same-table and same-record rules are not documented; they are guesses.
   if (target.mapping.logicalName !== subordinate.mapping.logicalName)
     throw invalid('Target and Subordinate must be records of the same table.');
-  if (sameId(target.id, subordinate.id)) throw invalid('Target and Subordinate must be different records.');
-  // The reference marks PerformParentingChecks as required.
-  if (typeof body.PerformParentingChecks !== 'boolean')
-    throw invalid('The PerformParentingChecks parameter is required.');
+  // Live cov4-operations 1797644103755 r4-merge-guessed-refusals.
+  if (sameId(target.id, subordinate.id))
+    throw invalid('Merge cannot be performed on master and sub-entities that are identical.', '0x80045305');
+  // The reader takes the boolean written as a string too (live r4-merge-guessed-refusals.parenting-checks-string: 204).
+  const performParentingChecks = BOOLEAN_TEXT[body.PerformParentingChecks] ?? body.PerformParentingChecks;
+  if (typeof performParentingChecks !== 'boolean') throw invalid('The PerformParentingChecks parameter is required.');
+  body = { ...body, PerformParentingChecks: performParentingChecks };
   const { mapping } = target;
   // Merge runs its own plug-in pipeline around the merge (Target, SubordinateId, PerformParentingChecks, UpdateContent),
   // with the table as PrimaryEntityName; the writes below are its main operation's (recorded native mergeAccount).

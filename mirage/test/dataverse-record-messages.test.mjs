@@ -339,6 +339,19 @@ test('Merge requires PerformParentingChecks', async () => {
   assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 0, 'nothing is written');
 });
 
+// @test-kind observation: live cov4-operations 1797644103755 r4-merge-guessed-refusals (a record merged into itself) and its .parenting-checks-string step (204, the subordinate deactivated)
+test('Merge refuses a record merged into itself and reads PerformParentingChecks written as a string', async () => {
+  const t = setup();
+  const itself = await failure(
+    t.call('Merge', { body: mergeBody({ Subordinate: typed('account', 'accountid', ACCOUNT_A) }) }),
+  );
+  assert.equal(itself.status, 400);
+  assert.equal(itself.message, 'Merge cannot be performed on master and sub-entities that are identical.');
+  assert.equal(itself.details.innerCode, '0x80045305');
+  assert.equal((await t.call('Merge', { body: mergeBody({ PerformParentingChecks: 'false' }) })).status, 204);
+  assert.equal(t.row('account', ACCOUNT_B, 'accountid').statecode, 1, 'the subordinate is deactivated');
+});
+
 test('Merge with PerformParentingChecks refuses two different parents and writes nothing; without it the merge proceeds', async () => {
   const t = setup();
   t.row('account', ACCOUNT_B, 'accountid').parentaccountid = ref(ACCOUNT_D, 'account', 'Delta');
