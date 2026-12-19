@@ -104,14 +104,17 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
       return { revision };
     },
 
-    /** Changed and deleted row ids for `entity` after `revision`; a deleted row never appears in both. */
-    async since(entity, revision) {
+    /**
+     * Changed and deleted row ids for `entity` after `revision` (and up to `until` when given), in change order; a deleted
+     * row never appears in both.
+     */
+    async since(entity, revision, until = Infinity) {
       await store.flushCommittedEvents?.();
       if (revision < expiredBelow) throw expiredVersionStamp();
       const changed = new Set(),
         deleted = new Set();
       for (const entry of entries) {
-        if (entry.revision <= revision || entry.entity !== lower(entity)) continue;
+        if (entry.revision <= revision || entry.revision > until || entry.entity !== lower(entity)) continue;
         if (entry.deleted) {
           changed.delete(entry.id);
           deleted.add(entry.id);

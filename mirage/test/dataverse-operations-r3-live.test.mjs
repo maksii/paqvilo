@@ -754,3 +754,32 @@ test('key index jobs are named after the table display name and a failed one car
     ['Create index for new_uniqkey for entity Temporary K', 30, null, null, null],
   );
 });
+
+const relative = (link) => link.replace(/^https?:\/\/[^/]+\/api\/data\/v9\.2\//, '');
+
+// @test-kind observation: live cov6-operations 1797653526063 r6-delta-follow-paged (.next1, .next2, .after3) and r6-delta-count-valid-token: a delta smaller page size pages the changes in version order, deletions last, the token kept on every page
+test('a delta read pages its changes by odata.maxpagesize and ends with a fresh delta link', async (t) => {
+  const { send } = await start(t);
+  const track = { prefer: 'odata.track-changes' };
+  const paged = { prefer: 'odata.track-changes,odata.maxpagesize=2' };
+  const begin = await send('GET', 'x_items?$select=x_name', undefined, track);
+  const deltaLink = begin.json['@odata.deltaLink'];
+  const token = new URL(deltaLink).searchParams.get('$deltatoken');
+  for (const name of ['one', 'two', 'three']) created(await send('POST', 'x_items', { x_name: name }));
+  created(await send('PATCH', 'x_items(20000000-0000-4000-8000-0000000000f1)', { x_name: 'alpha updated' }));
+  created(await send('DELETE', 'x_items(20000000-0000-4000-8000-0000000000f2)'));
+  const count = await send('GET', `x_items/$count?$deltatoken=${encodeURIComponent(token)}`);
+  assert.equal(count.text.replace(/^\uFEFF/, ''), '5');
+  const names = (page) => page.json.value.map((row) => row.x_name ?? row.reason);
+  const first = await send('GET', relative(deltaLink), undefined, paged);
+  assert.deepEqual(names(first), ['one', 'two']);
+  assert.equal(first.json['@odata.deltaLink'], undefined);
+  assert.match(first.json['@odata.nextLink'], /\$deltatoken=[^&]+&\$skiptoken=%3Ccookie%20pagenumber=%222%22/);
+  const second = await send('GET', relative(first.json['@odata.nextLink']), undefined, paged);
+  assert.deepEqual(names(second), ['three', 'alpha updated']);
+  const third = await send('GET', relative(second.json['@odata.nextLink']), undefined, paged);
+  assert.deepEqual(names(third), ['deleted']);
+  assert.equal(third.json['@odata.nextLink'], undefined);
+  const after = await send('GET', relative(third.json['@odata.deltaLink']), undefined, paged);
+  assert.deepEqual(after.json.value, []);
+});

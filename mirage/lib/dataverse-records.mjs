@@ -3918,32 +3918,70 @@ export function createRecordHandlers({
     c.url.searchParams.has('$deltatoken') ||
     Boolean(decodeTrackedToken(c.url.searchParams.get('$skiptoken')));
 
-  // The changes after a $deltatoken's revision; the token is parsed by the change log and never inspected here.
-  async function deltaChanges(c, mapping) {
+  // The changes after a $deltatoken's revision, up to `until`; the token is parsed by the change log and never inspected here.
+  async function deltaChanges(c, mapping, until) {
     const token = changes.parse(c.url.searchParams.get('$deltatoken'));
     if (!token) throw invalid(`Unable to parse the data token: ${c.url.searchParams.get('$deltatoken')}`);
-    return changes.since(mapping.logicalName, token.revision);
+    return { revision: token.revision, ...(await changes.since(mapping.logicalName, token.revision, until)) };
   }
 
-  // Delta read: rows changed after the token's revision, then one $deletedEntity entry per deleted row, and a fresh delta link.
+  // The link to the next page of a delta: the same $deltatoken, then a tracked cookie that bounds the changes at the first
+  // page's version (live cov6-operations 1797653526063 r6-delta-follow-paged and .next1).
+  function deltaNextLink(c, mapping, { pageNumber, min, max, last }) {
+    const cookie = encodeTrackedToken({
+      pageNumber,
+      table: metadata?.schemaName?.(mapping.logicalName) ?? mapping.logicalName,
+      min,
+      max,
+      last,
+    });
+    const delta = linkOf(
+      c,
+      collectionBase(c, mapping),
+      '$deltatoken',
+      encodeDeltaToken(c.url.searchParams.get('$deltatoken')),
+      {
+        raw: true,
+      },
+    );
+    return `${delta}&$skiptoken=${skipTokenQueryValue(cookie)}`;
+  }
+
+  // Delta read: rows changed after the token's revision in version order, then one $deletedEntity entry per deleted row. A
+  // page size smaller than the changes pages them: each page but the last links on, the last carries a fresh delta link at
+  // the first page's version (live cov6-operations 1797653526063 r6-delta-follow-paged, .next1 and .next2).
   async function deltaPage(c, mapping) {
+    const mark = decodeTrackedToken(c.url.searchParams.get('$skiptoken'));
     // Minted before the read: a commit that lands during it shows up in the next delta, not lost between the two.
-    const next = changes.token();
-    const { changed, deleted } = await deltaChanges(c, mapping);
+    const max = mark ? mark.max : Number.parseInt(changes.token(), 10);
+    const { revision, changed, deleted } = await deltaChanges(c, mapping, max);
     const params = collectionParams(c, mapping);
+    if (!params.has('$orderby')) params.set('$orderby', 'versionnumber asc');
     const options = secured(c, { ids: changed });
     const rows = changed.length ? store.query(mapping.logicalName, params, c.identity, undefined, options).value : [];
-    // A delta page carries no metadata version (live cov2-operations delta-follow-with-annotations).
-    const body = { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) };
-    body.value = [
-      ...rows.map((row) => keepAnnotations(formatRow(c, mapping, row, { etag: true, expand: [] }), c.include)),
+    const entries = [
+      ...rows.map((row) => ({ row })),
       ...deleted.map((id) => ({
-        '@odata.context': contextFor(c, `${mapping.entitySet}/$deletedEntity`),
-        id,
-        reason: 'deleted',
+        entry: { '@odata.context': contextFor(c, `${mapping.entitySet}/$deletedEntity`), id, reason: 'deleted' },
       })),
     ];
-    body['@odata.deltaLink'] = deltaLinkOf(c, collectionBase(c, mapping), next);
+    const pageSize = cappedPage(c.prefer) ?? PAGE_CAP;
+    const pageNumber = mark?.pageNumber ?? 1;
+    const page = entries.slice((pageNumber - 1) * pageSize, pageNumber * pageSize);
+    // A delta page carries no metadata version (live cov2-operations delta-follow-with-annotations).
+    const body = { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) };
+    body.value = page.map(({ row, entry }) =>
+      row ? keepAnnotations(formatRow(c, mapping, row, { etag: true, expand: [] }), c.include) : entry,
+    );
+    const lastRow = page.findLast(({ row }) => row)?.row;
+    if (entries.length > pageNumber * pageSize)
+      body['@odata.nextLink'] = deltaNextLink(c, mapping, {
+        pageNumber: pageNumber + 1,
+        min: revision,
+        max,
+        last: (lastRow && rowOf(c, mapping, lastRow[mapping.idColumn])?.versionnumber) ?? mark?.last ?? revision,
+      });
+    else body['@odata.deltaLink'] = deltaLinkOf(c, collectionBase(c, mapping), changes.token(max));
     // A delta is tracked by its token, so only the page size is echoed (live open changes.empty.prefer).
     const applied = preferenceApplied(c.prefer, { paged: true });
     return { status: 200, headers: applied ? { 'Preference-Applied': applied } : {}, body };

@@ -873,8 +873,8 @@ export function skipTokenQueryValue(token) {
  * The cookie of a page read with change tracking. It names row versions instead of a row: the one the whole read started at
  * (maxTimestamp) and the last row's own (lastSyncedTimestamp).
  */
-export function encodeTrackedToken({ pageNumber, table, max, last }) {
-  const inner = `<cookie><${table} minTimestamp="0" maxTimestamp="${max}" lastSyncedTimestamp="${last}" syncState="1" /></cookie>`;
+export function encodeTrackedToken({ pageNumber, table, max, last, min = 0 }) {
+  const inner = `<cookie><${table} minTimestamp="${min}" maxTimestamp="${max}" lastSyncedTimestamp="${last}" syncState="1" /></cookie>`;
   // Unlike a key cookie, this one is percent-encoded once inside the outer cookie (live open changes.page1).
   return `<cookie pagenumber="${pageNumber}" pagingcookie="${cookieEncode(inner)}" istracking="True" />`;
 }
