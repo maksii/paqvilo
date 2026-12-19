@@ -1156,6 +1156,8 @@ export function dataverseError(
   { prefer, logical, requestId, origin, tenantId, id, method, errorStacks, errorTemplates, attributeErrorContext } = {},
 ) {
   const details = error?.details ?? {};
+  // A service outside the Web API that refuses with its own answer (the background-operation status monitor) keeps it.
+  if (details.answer) return details.answer;
   if (error?.code === 'Unauthorized') return unauthorizedDataverseError(details, requestId, origin, tenantId);
   if (details.routing)
     return {

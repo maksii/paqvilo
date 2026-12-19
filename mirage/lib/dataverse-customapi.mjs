@@ -163,6 +163,11 @@ const parametersOf = (store, row) =>
   store.tableRows('customapirequestparameter').filter((p) => sameId(p.customapiid, row.customapiid));
 const propertiesOf = (store, row) =>
   store.tableRows('customapiresponseproperty').filter((p) => sameId(p.customapiid, row.customapiid));
+/** The response property types of the custom API named name, by property name (empty for an unknown name). */
+export function responsePropertyTypes(store, name) {
+  const row = apiNamed(store, name);
+  return new Map(row ? propertiesOf(store, row).map((p) => [p.uniquename, typeOf(p.type)]) : []);
+}
 
 /**
  * Parses unpacked custom API files. Each file is { path, text } with a path relative to the customapis folder:

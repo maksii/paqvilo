@@ -163,10 +163,12 @@ async function setup({ pageSize, state, retained = false } = {}) {
     requestId: 'test',
   });
   // The status monitor, as the router calls an extension route with the caller it resolved.
-  const monitor = (method, id, user = admin) => {
+  const monitor = async (method, id, user = admin) => {
     const path = `/api/backgroundoperation/${id}`;
     const route = routes.find((r) => r.match(path, method));
-    return route.handler({ method, url: new URL(`${ORIGIN}${path}`), caller: user, requestId: 'test' });
+    const answer = await route.handler({ method, url: new URL(`${ORIGIN}${path}`), caller: user, requestId: 'test' });
+    // The monitor answers indented JSON text; the tests read its members.
+    return { ...answer, body: JSON.parse(answer.body) };
   };
   return {
     store,
@@ -546,7 +548,8 @@ test('cancel: DELETE on the monitor or a PATCH stops a queued operation; a finis
   await runInBackground(t.api, t.callOf(op), op);
   await t.flush();
   const done = bgRows(t).find((row) => row.backgroundoperationstatuscode === 30);
-  assert.equal((await failure(t.monitor('DELETE', done.backgroundoperationid))).status, 400);
+  // Live cov9-cross cross.background-status-monitor-delete: 409.
+  assert.equal((await failure(t.monitor('DELETE', done.backgroundoperationid))).status, 409);
   assert.equal(
     (
       await failure(

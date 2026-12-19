@@ -21,6 +21,7 @@ import { createScheduler, stampMs, systemIds } from './runtime-clock.mjs';
 import { committedJobs, detached, jobOrigin } from './committed-work.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { queryExpressionToFetch } from './plugin-sdk-query.mjs';
+import { responsePropertyTypes } from './dataverse-customapi.mjs';
 
 const BULK_DELETE_TYPE = 13; // asyncoperation.operationtype: Bulk Delete
 // asyncoperation.operationtype: Bulk Duplicate Detection. Used by dataverse-duplicates.mjs.
@@ -97,7 +98,36 @@ const BACKGROUND_RETRY_DELAYS = [1000, 2000, 4000];
 const MONITOR = /^\/api\/backgroundoperation\/([^/]+)$/;
 
 const invalid = (message, code = 'InvalidRequest', details) => new DataError(message, 400, code, details);
-const json = (status, body) => ({ status, headers: { 'content-type': 'application/json; charset=utf-8' }, body });
+// The status monitor is a service of its own outside the Web API: indented JSON with a lower-case message, no OData-Version and
+// no service-protection headers; its routing refusals are compact {"Message"} (live cov9-cross 1797673239750
+// cross.background-status-monitor-get, .unknown-id, .malformed-id, .options, .post, cross.background-status-monitor-delete).
+const MONITOR_HEADERS = {
+  'content-type': 'application/json; charset=utf-8',
+  'OData-Version': null,
+  'x-ms-dop-hint': null,
+};
+const MONITOR_ALLOW = 'GET,DELETE,OPTIONS,GET,HEAD,POST';
+const INVALID = 'The request is invalid.';
+const NO_OPERATION = 'Did not find background operation record.';
+const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const monitorValue = (value, decimal) =>
+  decimal && Number.isInteger(value) ? `${value}.0` : JSON.stringify(value, null, 2).replaceAll('\n', '\r\n  ');
+// Newtonsoft's indented writer on Windows: CRLF, two spaces, ": " and a Decimal written with its fraction (0.0).
+function monitorText(members, decimals = new Set()) {
+  const lines = Object.entries(members).map(
+    ([name, value]) => `  ${JSON.stringify(name)}: ${monitorValue(value, decimals.has(name))}`,
+  );
+  return `{\r\n${lines.join(',\r\n')}\r\n}`;
+}
+const monitorAnswer = (status, body, headers = {}) => ({
+  status,
+  unmetered: true,
+  headers: { ...MONITOR_HEADERS, ...headers },
+  body,
+});
+// A refusal is thrown with its own answer, so it ends the request as any other error does.
+const monitorRefusal = (status, message, body, headers) =>
+  new DataError(message, status, 'MonitorRefused', { answer: monitorAnswer(status, body, headers) });
 // Parameters are stored as a JSON array of { Key, Value } (backgroundoperation inputparameters and outputparameters).
 const keyValues = (obj) => JSON.stringify(Object.entries(obj).map(([Key, Value]) => ({ Key, Value })));
 // The errorcode columns hold the Dataverse error number as a signed int; 0 when the error carries no Dataverse code.
@@ -595,6 +625,10 @@ async function invokeOutcome(op, call) {
     const result = await op.handle(call);
     const output = { ...result?.body };
     delete output['@odata.context'];
+    // An output the operation left unset is null on the monitor, not the Web API's default (live cov9-cross
+    // cross.background-status-monitor-get: StringsReply null).
+    for (const [name, value] of Object.entries(result?.sdkOutputs?.values ?? {}))
+      if (value === null && name in output) output[name] = null;
     return { backgroundoperationstatuscode: STATUS.Succeeded, outputparameters: keyValues(output) };
   } catch (error) {
     return {
@@ -1473,23 +1507,40 @@ export async function install(
   // The status monitor sits outside /api/data, so the router passes the caller it resolved from the bearer token (c.caller).
   async function statusMonitor(c) {
     if (!c.caller) throw new DataError('Authentication is required.', 401, 'Unauthorized');
+    // The verb as sent: HEAD reaches the extension routes as GET (live cov9-cross cross.background-status-monitor-get.head).
+    const verb = c.req?.method ?? c.method;
+    if (verb !== 'GET' && verb !== 'DELETE') {
+      const message = `The requested resource does not support http method '${verb}'.`;
+      throw monitorRefusal(405, message, JSON.stringify({ Message: message }), { Allow: MONITOR_ALLOW });
+    }
     const id = MONITOR.exec(c.url.pathname)[1];
+    if (!GUID.test(id)) throw monitorRefusal(400, INVALID, JSON.stringify({ Message: INVALID }));
     const mapping = store.resolveMapping('backgroundoperation');
     const operation = c.method === 'DELETE' ? 'write' : 'read';
     api.principals.authorize({ user: c.caller, entity: 'backgroundoperation', operation, mapping });
     const row = rowOf(store, 'backgroundoperation', id);
-    if (!row) throw new DataError(`Could not find item '${id}'.`, 404, 'NotFound');
+    if (!row) throw monitorRefusal(404, NO_OPERATION, monitorText({ message: NO_OPERATION }));
     // The operation's own row decides, as a record read or write of the row does (owner or sufficient access level).
     api.principals.authorize({ user: c.caller, entity: 'backgroundoperation', operation, mapping, row });
     if (c.method === 'DELETE') {
-      if (row.backgroundoperationstatecode === STATE.Completed) throw invalid(TERMINAL_CANCEL);
+      if (row.backgroundoperationstatecode === STATE.Completed)
+        throw monitorRefusal(409, TERMINAL_CANCEL, monitorText({ message: TERMINAL_CANCEL }));
       await setRow('backgroundoperation', id, CANCEL_PATCH);
-      return json(200, {
-        backgroundOperationStateCode: CANCEL_PATCH.backgroundoperationstatecode,
-        backgroundOperationStatusCode: CANCEL_PATCH.backgroundoperationstatuscode,
-      });
+      return monitorAnswer(
+        200,
+        monitorText({
+          backgroundOperationStateCode: CANCEL_PATCH.backgroundoperationstatecode,
+          backgroundOperationStatusCode: CANCEL_PATCH.backgroundoperationstatuscode,
+        }),
+      );
     }
+    // The output parameters come first, then the state and status (live cov9-cross cross.background-status-monitor-get).
+    const outputs =
+      row.backgroundoperationstatuscode === STATUS.Succeeded && row.outputparameters
+        ? Object.fromEntries(JSON.parse(row.outputparameters).map((param) => [param.Key, param.Value]))
+        : {};
     const body = {
+      ...outputs,
       backgroundOperationStateCode: row.backgroundoperationstatecode,
       backgroundOperationStatusCode: row.backgroundoperationstatuscode,
     };
@@ -1498,18 +1549,12 @@ export async function install(
         backgroundOperationErrorCode: row.errorcode,
         backgroundOperationErrorMessage: row.errormessage,
       });
-    if (row.backgroundoperationstatuscode === STATUS.Succeeded && row.outputparameters) {
-      Object.assign(
-        body,
-        Object.fromEntries(JSON.parse(row.outputparameters).map((param) => [param.Key, param.Value])),
-      );
-    }
-    return json(200, body);
+    const types = responsePropertyTypes(store, row.name);
+    const decimals = new Set([...types].filter(([, type]) => type === 'Decimal').map(([name]) => name));
+    return monitorAnswer(200, monitorText(body, decimals));
   }
-  api.addRoute(
-    (pathname, method) => MONITOR.test(pathname) && (method === 'GET' || method === 'DELETE'),
-    statusMonitor,
-  );
+  // Every method reaches the monitor, which answers the ones it does not serve itself.
+  api.addRoute((pathname) => MONITOR.test(pathname), statusMonitor);
 
   function checkAsyncSystemWrite(existing, operation, data) {
     if (operation === 'create') throw invalid('System jobs are created by their actions, not through the Web API.'); // Native message and status not known.
