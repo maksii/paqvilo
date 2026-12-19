@@ -7,7 +7,8 @@
 // refresh keeps them. Choice storage follows the canonical shape in dataverse-metadata-relationships.mjs.
 import { DataError } from './data-error.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
-import { calculatedDefinitionError } from './calculated-xaml.mjs';
+import { randomUUID } from 'node:crypto';
+import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
 import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
@@ -96,6 +97,8 @@ const OWNER_FIELDS = {
 const VERB = { POST: 'Create', PUT: 'Write', DELETE: 'Delete' };
 
 // The inner codes are native; refusal messages and statuses are guesses.
+// A member named by an alternate key that is not there (0x80060888, still 404).
+const keyNotFound = (message) => new DataError(message, 404, 'NotFound', { innerCode: '0x80060888', httpStatus: 404 });
 const fail = (message, status = 400, code = 'InvalidRequest', innerCode) =>
   new DataError(message, status, code, innerCode ? { innerCode } : undefined);
 export const schemaNameError = (name, type) =>
@@ -189,6 +192,14 @@ const MAX_LENGTH_LIMITS = { nvarchar: 4000, memo: 1048576 };
 function checkMaxLength(name, dataverseType, value) {
   if (value == null) return null;
   const limit = MAX_LENGTH_LIMITS[dataverseType];
+  // A whole number past the text limit (live cov2-operations-defs def-create-column-max-length-over-limit).
+  if (Number.isInteger(value) && value > limit && dataverseType === 'nvarchar')
+    throw fail(
+      `The provided maximum length ${value} of column ${name} is out of range. Custom maximum length values must be between 1 and ${limit}.`,
+      400,
+      'InvalidRequest',
+      '0x80090479',
+    );
   if (!Number.isInteger(value) || value < 1 || value > limit)
     throw fail(`MaxLength for ${name} must be a whole number from 1 to ${limit}.`);
   return value;
@@ -335,7 +346,17 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   const taken = (n) => Object.hasOwn(mapping.fields, n) || n === mapping.idColumn;
   if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
   // A calculated column whose designer XAML the platform refuses (native, hosted creates 2026-11-26: 400 0x80060424).
-  if (Number(attr.SourceType?.Value ?? attr.SourceType) === 1 && calculatedDefinitionError(attr.FormulaDefinition))
+  // A definition that is no workflow XAML is refused by the workflow runtime (live cov2-operations-defs
+  // def-create-calculated-invalid-formula); the correlation id is the service's own.
+  const calculated = Number(attr.SourceType?.Value ?? attr.SourceType) === 1;
+  if (calculated && String(attr.FormulaDefinition ?? '').trim() && !isCalculatedXaml(attr.FormulaDefinition))
+    throw fail(
+      `The workflow definition is not supported by the Workflow Runtime Engine. Correlation id: ${randomUUID()}.`,
+      400,
+      'InvalidRequest',
+      '0x80045020',
+    );
+  if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
     throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
   const field = columnField(api, attr, dataverseType, schemaName, primary);
   if (system)
@@ -402,6 +423,9 @@ function columnNamed(api, logical, mapping, attributeId) {
   const name = Object.keys(mapping.fields).find((n) =>
     named ? n === named : service.metadataId('attribute', logical, n).toLowerCase() === guidOf(attributeId),
   );
+  if (!name && named)
+    // Live cov2-operations-defs cleanup.column.*: a column named by LogicalName that is not there.
+    throw keyNotFound(`Attribute with key '${String(attributeId).trim()}' could not be found.`);
   if (!name) throw fail(`Attribute ${attributeId} does not exist.`, 404, 'NotFound');
   return name;
 }
@@ -522,10 +546,8 @@ export function createTable(c, body) {
 
 export function updateTable(c, key, body) {
   const { logical, mapping } = userTable(c.api, key);
-  if (body.SchemaName !== undefined && String(body.SchemaName).toLowerCase() !== logical)
-    throw fail(`The schema name of ${logical} cannot change.`);
-  if (body.OwnershipType !== undefined && body.OwnershipType !== mapping.ownership)
-    throw fail('OwnershipType cannot change.');
+  // Another schema name or ownership in the definition is accepted and left as it is (live cov2-operations-defs
+  // def-put-table-ownership-change and its schema-name step answer 204; the table keeps its name).
   const merge = mergeHeader(c.headers);
   const dm = mapping.dataverseMetadata ?? {};
   const labels = { ...dm.labels };
@@ -681,8 +703,15 @@ function deleteColumn(c, key, attributeId) {
     throw fail(`${name} belongs to relationship ${owner} and must be deleted through RelationshipDefinitions.`);
   const facts = customColumnOf(c.api, logical, mapping, name).columnMetadata;
   if (facts.isPrimaryName) throw fail('The primary name column cannot be deleted.');
-  if ((mapping.alternateKeys ?? []).some((k) => k.attributes.includes(name)))
-    throw fail(`${name} is used by an alternate key.`);
+  // The keys that use the column depend on it (live cov2-operations-defs def-delete-column-refusals.key-column).
+  const keys = (mapping.alternateKeys ?? []).filter((k) => k.attributes.includes(name));
+  if (keys.length)
+    throw fail(
+      `The Attribute(${ids(c.api).metadataId('attribute', logical, name)}) component cannot be deleted because it is referenced by ${keys.length} other components. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest.`,
+      400,
+      'InvalidRequest',
+      '0x8004f01f',
+    );
   dropColumn(c.api, logical, name);
   return { status: 204 };
 }
@@ -712,7 +741,14 @@ export function createKey(c, key, body) {
   const name = schemaName.toLowerCase();
   const keys = mapping.alternateKeys ?? [];
   if (keys.length >= MAX_KEYS) throw fail(`A table can have at most ${MAX_KEYS} alternate keys.`);
-  if (keys.some((k) => k.name === name)) throw fail(`An alternate key named ${name} already exists.`);
+  // Live cov2-operations-defs def-create-key-on-unsupported-column.duplicate-name.
+  if (keys.some((k) => k.name === name))
+    throw fail(
+      `An entity key with the name ${name} already exists on entity ${logical}.`,
+      400,
+      'InvalidRequest',
+      '0x80060893',
+    );
   const attributes = Array.isArray(body.KeyAttributes) ? body.KeyAttributes.map((a) => String(a).toLowerCase()) : [];
   if (!attributes.length || attributes.length > MAX_KEY_COLUMNS)
     throw fail(`A key needs 1 to ${MAX_KEY_COLUMNS} columns.`);
@@ -744,6 +780,9 @@ function deleteKey(c, key, keyId) {
   const found = keys.find((k) =>
     named ? k.name.toLowerCase() === named : guidOf(ids(api).metadataId('key', logical, k.name)) === guidOf(keyId),
   );
+  if (!found && named)
+    // Live cov2-operations-defs cleanup.key.pqwp_memokey: a key named by LogicalName that is not there.
+    throw keyNotFound(`EntityKey with key '${String(keyId).trim()}' could not be found.`);
   if (!found) throw fail(`Key ${keyId} does not exist.`, 404, 'NotFound');
   assertNotManaged(api, 'key', logical, found.name, `${logical}.${found.name}`);
   if (found.builtIn) throw fail(`${found.name} is the built-in key of an elastic table and cannot be deleted.`);

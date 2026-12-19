@@ -31,6 +31,7 @@ const LCID = 1033; // assumed language code for labels without a LanguageCode
 const lower = (value) => String(value ?? '').toLowerCase();
 const bad = (message) => new DataError(message, 400, 'InvalidRequest');
 const missing = (what) => new DataError(`${what} does not exist.`, 404, 'NotFound');
+const notFound = (message) => new DataError(message, 404, 'NotFound', { innerCode: '0x80040217' });
 const orgId = (api) => api.settings.organizationId;
 // Every metadata id is the reader's MetadataId (dataverse-metadata.mjs metadataComponentId).
 const relationshipId = (api, schemaName) => metadataComponentId(orgId(api), 'relationship', schemaName);
@@ -729,6 +730,8 @@ function schemaByKey(api, key) {
       if (lower(named ? schema : relationshipId(api, schema)) === wanted) return schema;
     }
   }
+  // Live cov2-operations-defs cleanup.relationship.ac: a relationship named by SchemaName that is not there.
+  if (named) throw notFound(`Could not find an Entity Relationship with specified schema name: ${named}`);
   throw missing(`Relationship ${key}`);
 }
 
@@ -875,6 +878,9 @@ function setByKey(api, key) {
   const names = [...Object.keys(globalSets(api)), ...[...declaredSets(api).values()].map((set) => set.name)];
   const name = named ? named[1] : names.find((item) => lower(globalId(api, item)) === lower(key));
   const set = name && writableSet(api, name);
+  // Live cov2-operations-defs def-put-global-choice-options and cleanup.choice: a set named by Name that is not there.
+  if (!set && named && !names.some((item) => lower(item) === lower(named[1])))
+    throw notFound(`Could not find an option set with specified name: ${named[1]}`);
   if (!set) throw missing(`Global option set ${key}`);
   return set;
 }
