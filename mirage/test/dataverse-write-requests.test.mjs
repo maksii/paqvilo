@@ -455,6 +455,58 @@ test('a collection link answers the linked row when its representation is asked 
   assert.equal((await link({})).status, 204);
 });
 
+// @test-kind observation: live cov11-writes/1797704059126 writes.r11-lookup-ref-put-representation (200 with the child row typed in the referenced set's context), .annotated, .batch, .plain (204) and their .read steps; writes.r11-peer-link-representation (200 with the linked peer) and .plain (204)
+test('a lookup set by reference answers the updated row, typed, when its representation is asked for', async (t) => {
+  const { request, call, widget } = await fixture(t);
+  const { origin } = new URL((await request('WhoAmI')).url);
+  const reference = (set, id) => JSON.stringify({ '@odata.id': `${origin}/api/data/v9.2/${set}(${id})` });
+  const put = async (prefer) => {
+    const row = await widget();
+    const part = randomUUID();
+    assert.equal((await call('parts', { method: 'POST', body: { partid: part, name: 'P' } })).status, 204);
+    const response = await request(`parts(${part})/widgetref/$ref`, {
+      method: 'PUT',
+      headers: { ...json, ...prefer },
+      body: reference('widgets', row),
+    });
+    assert.equal((await call(`parts(${part})?$select=_widgetref_value`)).body._widgetref_value, row);
+    return { response, row, part };
+  };
+  const { response, row, part } = await put({ Prefer: 'return=representation' });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('preference-applied'), 'return=representation');
+  const body = await response.json();
+  assert.match(body['@odata.context'], /\$metadata#widgets\/Microsoft\.Dynamics\.CRM\.part\/\$entity$/);
+  assert.deepEqual(Object.keys(body).slice(0, 2), ['@odata.context', '@odata.type']);
+  assert.equal(body['@odata.type'], '#Microsoft.Dynamics.CRM.part');
+  assert.equal(body.partid, part);
+  assert.equal(body._widgetref_value, row);
+  assert.ok(!Object.values(body).includes(null), 'null columns are left out');
+  const annotated = await put({ Prefer: 'return=representation,odata.include-annotations="*"' });
+  assert.equal(annotated.response.status, 200);
+  const named = await annotated.response.json();
+  assert.equal(named['_widgetref_value@Microsoft.Dynamics.CRM.lookuplogicalname'], 'widget');
+  assert.equal((await put({})).response.status, 204);
+  // A many-to-many link answers the linked row the same way, and 204 without the preference.
+  const gadget = randomUUID();
+  assert.equal((await call('gadgets', { method: 'POST', body: { gadgetid: gadget, name: 'G' } })).status, 204);
+  const peer = await request(`widgets(${row})/widget_gadgets/$ref`, {
+    method: 'POST',
+    headers: { ...json, Prefer: 'return=representation' },
+    body: reference('gadgets', gadget),
+  });
+  assert.equal(peer.status, 200);
+  assert.equal((await peer.json()).gadgetid, gadget);
+  const other = randomUUID();
+  assert.equal((await call('gadgets', { method: 'POST', body: { gadgetid: other, name: 'H' } })).status, 204);
+  const plain = await request(`widgets(${row})/widget_gadgets/$ref`, {
+    method: 'POST',
+    headers: json,
+    body: reference('gadgets', other),
+  });
+  assert.equal(plain.status, 204);
+});
+
 // @test-kind observation: live cov2-writes/1797636111104 writes.json-batch-requests-not-array, json-batch-item-without-method (and .no-url, .number), batch-changeset-over-1000 and batch-part-nested-batch
 test('a JSON batch whose requests or items do not read, an overfull change set and a nested batch', async (t) => {
   const { request, error } = await fixture(t);

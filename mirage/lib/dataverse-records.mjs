@@ -7141,7 +7141,24 @@ export function createRecordHandlers({
         relationship: route.segment,
       });
     });
-    return { status: 204 };
+    if (!c.prefer?.representation || !readsNatively(c)) return { status: 204 };
+    return { status: 200, headers: writtenHeader(c.prefer), body: lookupRefRepresentation(c, ref, parent) };
+  }
+  // A lookup set by reference with its representation answers the updated row, in the context of the referenced set cast
+  // to the row's type, and typed (live cov11-writes/1797704059126 writes.r11-lookup-ref-put-representation: 200,
+  // "#pqwp_probes/Microsoft.Dynamics.CRM.pqwp_child/$entity" and "@odata.type"; .annotated with the annotations asked
+  // for; .batch the same inside a change set; .plain 204).
+  function lookupRefRepresentation(c, ref, parent) {
+    const { mapping } = c;
+    const id = parent.row[mapping.idColumn];
+    const row = withoutNullColumns(entityBody(c, mapping, id, entityParams(c, mapping), { allColumns: true }));
+    const { '@odata.context': context, ...rest } = row;
+    const type = `Microsoft.Dynamics.CRM.${mapping.logicalName}`;
+    return {
+      '@odata.context': String(context).replace(`#${mapping.entitySet}/`, `#${ref.set}/${type}/`),
+      '@odata.type': `#${type}`,
+      ...rest,
+    };
   }
 
   async function deleteRef(c) {
