@@ -70,7 +70,9 @@ const MAX_KEY_COLUMNS = 16;
 const MAX_KEY_BYTES = 1700; // the index size limit the service names (live cov4-operations r4-key-size-and-unknown-column)
 // Column types an alternate key may use: whole number, decimal, single line of text, date time, lookup, option set.
 const KEY_TYPES = new Set(['nvarchar', 'int', 'decimal', 'datetime', 'lookup', 'picklist']);
-// Bytes a key column takes toward the index size limit. The per-type widths are guesses.
+// Bytes a key column takes toward the index size limit, which is inclusive: text takes two bytes per character and a whole
+// number four (live cov5-operations 1797647698206 r5-key-size-boundary: 850 characters fit, 851 and 849 plus a whole number
+// do not). Assumed: the decimal, date time, lookup and option set widths.
 const KEY_BYTES = {
   nvarchar: (f) => 2 * (f.columnMetadata?.maxLength ?? 100),
   int: () => 4,

@@ -544,3 +544,24 @@ test('$metadata writes custom APIs as the service does: facets, navigation respo
   const lone = await send('POST', 'x_Rows', {});
   assert.equal(lone.status, 204, lone.text);
 });
+
+// @test-kind observation: live cov5-operations 1797647698206 r5-key-size-boundary (and .under, .over, .with-integer): text takes two bytes per character, a whole number four, and 1700 bytes still fit
+test('an alternate key fits up to 1700 bytes: two per text character, four for a whole number', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  for (const length of [849, 850, 851])
+    created(await send('POST', `${table}/Attributes`, column('String', `new_edge${length}`, { MaxLength: length })));
+  created(await send('POST', `${table}/Attributes`, column('Integer', 'new_count')));
+  const key = (SchemaName, KeyAttributes) =>
+    send('POST', `${table}/Keys`, {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityKeyMetadata',
+      SchemaName,
+      KeyAttributes,
+    });
+  const limit =
+    'Index size exceeded the size limit of 1700 bytes. The key is too large. Try removing some columns or making the strings in string columns shorter.';
+  assert.equal((await key('new_key850', ['new_edge850'])).status, 204);
+  assert.equal((await key('new_key849', ['new_edge849'])).status, 204);
+  refusal(await key('new_key851', ['new_edge851']), 400, '0x80060895', limit);
+  refusal(await key('new_keyint', ['new_edge849', 'new_count']), 400, '0x80060895', limit);
+});
