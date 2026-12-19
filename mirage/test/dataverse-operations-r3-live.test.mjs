@@ -352,6 +352,85 @@ test('custom API definitions: names, kinds and bindings stay, a duplicate parame
   );
 });
 
+// @test-kind observation: live cov4-operations 1797644103755 r4-key-size-and-unknown-column (and its .one-long-column, .unknown-column, .no-columns steps), r4-table-create-refusals (.no-attributes, .no-primary-name, .no-hasnotes), r4-lookup-column-through-attributes (.no-type), r4-solution-header-unknown-solution and cleanup.attempt.table.no-prefix
+test('definition writes refuse what the service refuses, with its codes', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  created(await send('POST', `${table}/Attributes`, column('String', 'new_long', { MaxLength: 1000 })));
+  const key = (SchemaName, KeyAttributes) =>
+    send('POST', `${table}/Keys`, {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityKeyMetadata',
+      SchemaName,
+      KeyAttributes,
+    });
+  refusal(
+    await key('new_bigkey', ['new_long']),
+    400,
+    '0x80060895',
+    'Index size exceeded the size limit of 1700 bytes. The key is too large. Try removing some columns or making the strings in string columns shorter.',
+  );
+  refusal(await key('new_nokey', ['new_nope']), 400, '0x80040203', 'Attribute(s) new_nope not found for the Entity');
+  refusal(await key('new_emptykey', []), 400, '0x80040203', 'The attributes must be defined for creating an EntityKey');
+  const tableBody = (extra) => ({
+    '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+    SchemaName: 'new_Other',
+    DisplayName: label('Other'),
+    DisplayCollectionName: label('Others'),
+    OwnershipType: 'UserOwned',
+    HasNotes: false,
+    HasActivities: false,
+    IsActivity: false,
+    ...extra,
+  });
+  const missing = (name) => `Required field '${name}' is missing for RequestName='CreateEntity'`;
+  refusal(await send('POST', 'EntityDefinitions', tableBody()), 400, '0x80040203', missing('PrimaryAttribute'));
+  refusal(
+    await send(
+      'POST',
+      'EntityDefinitions',
+      tableBody({ Attributes: [column('String', 'new_text', { MaxLength: 10 })] }),
+    ),
+    400,
+    '0x80040203',
+    missing('PrimaryAttribute'),
+  );
+  refusal(
+    await send('POST', 'EntityDefinitions', tableBody({ HasNotes: undefined })),
+    400,
+    '0x80040203',
+    missing('HasNotes'),
+  );
+  refusal(
+    await send('POST', `${table}/Attributes`, column('Lookup', 'new_direct', { Targets: ['x_item'] })),
+    400,
+    '0x80040203',
+    'Attribute of type LookupAttributeMetadata cannot be created through the SDK',
+  );
+  const untyped = await send('POST', `${table}/Attributes`, {
+    SchemaName: 'new_notype',
+    DisplayName: label('new_notype'),
+    MaxLength: 100,
+  });
+  assert.equal(untyped.status, 400, untyped.text);
+  assert.equal(untyped.json.error.code, '0x80048d19');
+  assert.ok(
+    untyped.json.error.message.includes(
+      "Invalid property 'MaxLength' was found in entity 'Microsoft.Dynamics.CRM.AttributeMetadata'.",
+    ),
+    untyped.text,
+  );
+  const inSolution = await send('POST', `${table}/Attributes`, column('String', 'new_insol', { MaxLength: 10 }), {
+    'MSCRM.SolutionUniqueName': 'new_nosuchsolution',
+  });
+  refusal(inSolution, 404, '0x80040217', 'The given solution unique name (new_nosuchsolution) is not valid');
+  refusal(
+    await send('DELETE', "EntityDefinitions(LogicalName='new_gone')"),
+    404,
+    '0x80040217',
+    'Could not find an entity with specified entity logicalname: new_gone',
+  );
+});
+
 // @test-kind observation: live cov4-operations 1797644103755 setup.relationship.read and r4-relationship-put-success (.by-schema-name.read, .schema-name-change)
 test('a created 1:N relationship has the service defaults, a PUT sets its menu, a new SchemaName finds no relationship', async (t) => {
   const { send } = await start(t);

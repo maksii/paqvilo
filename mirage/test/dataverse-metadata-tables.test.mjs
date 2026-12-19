@@ -216,11 +216,12 @@ test('a relationship cannot be created below a table', async () => {
 test('create table rejects a missing prefix, a quote in the name, a taken entity set and a non-string primary name', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
+  // The entity service wraps the name check (live cov4-operations 1797644103755 r4-table-create-refusals).
   await assert.rejects(send(api, 'POST', ENTITIES, { body: tableBody({ SchemaName: 'bankaccount' }) }), {
-    details: { innerCode: '0x80044366' },
+    details: { innerCode: '0x80044371' },
   });
   await assert.rejects(send(api, 'POST', ENTITIES, { body: tableBody({ SchemaName: "new_bank'account" }) }), {
-    details: { innerCode: '0x80044366' },
+    details: { innerCode: '0x80044371' },
   });
   store.state.mappings.other = { logicalName: 'other', entitySet: 'new_bankaccounts', idColumn: 'otherid', fields: {} };
   await assert.rejects(createBankAccount(api), { details: { innerCode: '0x8006089B' } });
@@ -521,15 +522,15 @@ test('deleting a lookup column deletes the relationship that owns it', async () 
   );
 });
 
-test('alternate keys: allowed types, column, key and 900-byte limits; DELETE removes a key', async () => {
+test('alternate keys: allowed types, column, key and 1700-byte limits; DELETE removes a key', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
   const path = entityPath('new_bankaccount');
   await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_code') });
   await send(api, 'POST', `${path}/Attributes`, { body: column('Memo', 'new_memo') });
-  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long1', { MaxLength: 300 }) });
-  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long2', { MaxLength: 300 }) });
+  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long1', { MaxLength: 500 }) });
+  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long2', { MaxLength: 500 }) });
   const keys = `${path}/Keys`;
   const result = await send(api, 'POST', keys, {
     body: { SchemaName: 'new_code_key', KeyAttributes: ['new_code'], DisplayName: label('Code') },
@@ -551,10 +552,15 @@ test('alternate keys: allowed types, column, key and 900-byte limits; DELETE rem
     send(api, 'POST', keys, { body: { SchemaName: 'new_wide_key', KeyAttributes: Array(17).fill('new_code') } }),
     { status: 400, message: /1 to 16 columns/ },
   );
-  // Two 300-character text columns are 2 x 600 bytes, over the 900-byte limit; a single one is 600 bytes and fits.
+  // Two 500-character text columns are 2 x 1000 bytes, over the 1700-byte index limit; a single one is 1000 bytes and fits
+  // (live cov4-operations 1797644103755 r4-key-size-and-unknown-column: 0x80060895 names the limit).
   await assert.rejects(
     send(api, 'POST', keys, { body: { SchemaName: 'new_big_key', KeyAttributes: ['new_long1', 'new_long2'] } }),
-    { status: 400, message: /1200 bytes/ },
+    {
+      status: 400,
+      message: /^Index size exceeded the size limit of 1700 bytes\./,
+      details: { innerCode: '0x80060895' },
+    },
   );
   assert.equal(
     (await send(api, 'POST', keys, { body: { SchemaName: 'new_long_key', KeyAttributes: ['new_long1'] } })).status,

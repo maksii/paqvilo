@@ -7,6 +7,7 @@
 // refresh keeps them. Choice storage follows the canonical shape in dataverse-metadata-relationships.mjs.
 import { DataError } from './data-error.mjs';
 import { payloadFault } from './dataverse-payload-reader.mjs';
+import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { randomUUID } from 'node:crypto';
 import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
@@ -56,12 +57,20 @@ const WRITE_PATH = /^\/api\/data\/v[\d.]+\/EntityDefinitions(?:[(/]|$)/;
 const PUBLISH = new Set(['PublishXml', 'PublishAllXml']);
 const OWNERSHIP_TYPES = new Set(['UserOwned', 'OrganizationOwned']);
 const DEFAULT_LCID = 1033;
+// The properties of AttributeMetadata and MetadataBase, the types a column body without @odata.type is read as.
+const typeProperties = (name) =>
+  [
+    ...(
+      new RegExp(`<EntityType Name="${name}"[^>]*>([\\s\\S]*?)</EntityType>`).exec(METADATA_ENTITY_TYPE_CSDL)?.[1] ?? ''
+    ).matchAll(/<(?:Navigation)?Property Name="(\w+)"/g),
+  ].map((match) => match[1]);
+const BASE_COLUMN_PROPERTIES = new Set([...typeProperties('AttributeMetadata'), ...typeProperties('MetadataBase')]);
 const MAX_KEYS = 10;
 const MAX_KEY_COLUMNS = 16;
-const MAX_KEY_BYTES = 900; // SQL index limit for an alternate key
+const MAX_KEY_BYTES = 1700; // the index size limit the service names (live cov4-operations r4-key-size-and-unknown-column)
 // Column types an alternate key may use: whole number, decimal, single line of text, date time, lookup, option set.
 const KEY_TYPES = new Set(['nvarchar', 'int', 'decimal', 'datetime', 'lookup', 'picklist']);
-// Bytes a key column takes toward the 900-byte limit. The per-type widths are guesses.
+// Bytes a key column takes toward the index size limit. The per-type widths are guesses.
 const KEY_BYTES = {
   nvarchar: (f) => 2 * (f.columnMetadata?.maxLength ?? 100),
   int: () => 4,
@@ -372,13 +381,21 @@ export function reapplyCustomColumns(store) {
 function addColumn(api, mapping, table, attr, { primary = false, system = false, imported = false } = {}) {
   const type = typeOf(attr);
   // A lookup is a relationship: its column comes from RelationshipDefinitions, not from an Attributes write.
+  // Live cov4-operations 1797644103755 r4-lookup-column-through-attributes.
   if (type.endsWith('LookupAttributeMetadata')) {
     throw fail(
-      'A lookup column is created with a one-to-many relationship: POST RelationshipDefinitions or CreatePolymorphicLookupAttribute.',
+      'Attribute of type LookupAttributeMetadata cannot be created through the SDK',
       400,
       'InvalidRequest',
+      '0x80040203',
     );
   }
+  // A body without a type is read as AttributeMetadata: its first property that type lacks is refused (live
+  // cov4-operations 1797644103755 r4-lookup-column-through-attributes.no-type).
+  const foreign = type
+    ? undefined
+    : Object.keys(attr ?? {}).find((name) => !name.includes('@') && !BASE_COLUMN_PROPERTIES.has(name));
+  if (foreign) throw unknownColumnProperty(attr, foreign, 'Microsoft.Dynamics.CRM.AttributeMetadata');
   const dataverseType = COLUMN_TYPES[type];
   if (!dataverseType)
     throw fail(`${type || 'A column without a type'} is not supported by the simulator.`, 501, 'NotImplemented');
@@ -500,15 +517,21 @@ const writtenTable = (c, logical) =>
 
 function tableAttributes(body) {
   const attributes = body.Attributes;
-  if (!Array.isArray(attributes)) throw fail('Attributes must contain the primary name column.');
-  const primaries = attributes.filter((a) => a?.IsPrimaryName === true);
+  const primaries = Array.isArray(attributes) ? attributes.filter((a) => a?.IsPrimaryName === true) : [];
+  // Live cov4-operations 1797644103755 r4-table-create-refusals .no-attributes and .no-primary-name.
+  if (!primaries.length) throw requiredCreateEntityField('PrimaryAttribute');
   if (primaries.length !== 1 || typeOf(primaries[0]) !== 'StringAttributeMetadata') {
     throw fail('Attributes must contain exactly one StringAttributeMetadata with IsPrimaryName true.');
   }
   return { attributes, primary: primaries[0] };
 }
 
+const requiredCreateEntityField = (name) =>
+  fail(`Required field '${name}' is missing for RequestName='CreateEntity'`, 400, 'InvalidRequest', '0x80040203');
+
 function validateTableFlags(body) {
+  // Live cov4-operations 1797644103755 r4-table-create-refusals.no-hasnotes.
+  if (body.HasNotes === undefined) throw requiredCreateEntityField('HasNotes');
   for (const flag of ['IsActivity', 'HasActivities', 'HasNotes']) {
     if (typeof body[flag] !== 'boolean') throw fail(`${flag} is required.`);
   }
@@ -530,10 +553,22 @@ function validateChangeTracking(body) {
     throw fail('ChangeTrackingEnabled must be true or false.');
 }
 
+// The entity service wraps the name check (live cov4-operations 1797644103755 r4-table-create-refusals; the server's stack
+// trace that follows is not reproduced).
+function tableSchemaNameError(schemaName) {
+  const logical = schemaName.toLowerCase();
+  return fail(
+    `Failed to create entity with logical name ${logical} and object type code -1. Exception: Microsoft.Crm.CrmException: Validation of value '{0}' of property '{1}' of {'2'} component with name '{3}' failed with exception {4}.\r\nData[0] = "${logical}"\r\nData[1] = "name"\r\nData[2] = "Entity"\r\nData[3] = "${logical}"\r\nData[4] = "${schemaNameError(schemaName, 'Entity').message}"`,
+    400,
+    'InvalidRequest',
+    '0x80044371',
+  );
+}
+
 export function createTable(c, body) {
   const { api } = c;
   const schemaName = requireText(body.SchemaName, 'SchemaName');
-  if (!SCHEMA_NAME.test(schemaName)) throw schemaNameError(schemaName, 'Entity');
+  if (!SCHEMA_NAME.test(schemaName)) throw tableSchemaNameError(schemaName);
   const logical = schemaName.toLowerCase();
   const labels = {
     DisplayName: requireLabel(body.DisplayName, 'DisplayName'),
@@ -613,6 +648,10 @@ export function updateTable(c, key, body) {
 }
 
 function deleteTable(c, key) {
+  // A table named by LogicalName that is not there (live cov4-operations 1797644103755 cleanup.attempt.table.no-prefix).
+  const named = LOGICAL_KEY.exec(String(key ?? '').trim())?.[1];
+  if (named && !c.api.store.state.mappings[tableNameOf(c.api, key) ?? ''])
+    throw fail(`Could not find an entity with specified entity logicalname: ${named}`, 404, 'NotFound', '0x80040217');
   assertNotManaged(c.api, 'entity', tableNameOf(c.api, key), null, tableNameOf(c.api, key));
   const { logical } = userTable(c.api, key);
   dropTable(c.api, logical);
@@ -728,8 +767,7 @@ function updateColumnLabels(body, facts, merge) {
 const PRECISE = new Set(['decimal', 'float', 'money']);
 // The reader refuses a property the column's type does not define (live cov3-operations-defs 1797639826792
 // r3-def-put-numeric-column-limits.maxlength-on-integer: MaxLength on an integer column).
-function unknownColumnProperty(body, property) {
-  const type = String(body['@odata.type'] ?? '').replace(/^#/, '');
+function unknownColumnProperty(body, property, type = String(body['@odata.type'] ?? '').replace(/^#/, '')) {
   return payloadFault(
     `Microsoft.Crm.CrmException: Invalid property '${property}' was found in entity '${type}'. ---> Microsoft.OData.ODataException: The property '${property}' does not exist on type '${type}'. Make sure to only use property names that are defined by the type.`,
     { position: 'definition', reason: 'unknown-property' },
@@ -817,11 +855,15 @@ export function createKey(c, key, body) {
       '0x80060893',
     );
   const attributes = Array.isArray(body.KeyAttributes) ? body.KeyAttributes.map((a) => String(a).toLowerCase()) : [];
-  if (!attributes.length || attributes.length > MAX_KEY_COLUMNS)
-    throw fail(`A key needs 1 to ${MAX_KEY_COLUMNS} columns.`);
+  // Live cov4-operations 1797644103755 r4-key-size-and-unknown-column .no-columns and .unknown-column.
+  if (!attributes.length)
+    throw fail('The attributes must be defined for creating an EntityKey', 400, 'InvalidRequest', '0x80040203');
+  if (attributes.length > MAX_KEY_COLUMNS) throw fail(`A key needs 1 to ${MAX_KEY_COLUMNS} columns.`);
+  const unknown = attributes.filter((attribute) => !mapping.fields[attribute]);
+  if (unknown.length)
+    throw fail(`Attribute(s) ${unknown.join(',')} not found for the Entity`, 400, 'InvalidRequest', '0x80040203');
   for (const attribute of attributes) {
     const field = mapping.fields[attribute];
-    if (!field) throw fail(`${attribute} cannot be used in an alternate key.`);
     // Live cov2-operations-defs 1797636574826 def-create-key-on-unsupported-column (a memo column).
     if (!KEY_TYPES.has(field.dataverseType))
       throw fail(
@@ -835,7 +877,13 @@ export function createKey(c, key, body) {
     (sum, attribute) => sum + KEY_BYTES[mapping.fields[attribute].dataverseType](mapping.fields[attribute]),
     0,
   );
-  if (bytes > MAX_KEY_BYTES) throw fail(`The key is ${bytes} bytes; a key can be at most ${MAX_KEY_BYTES} bytes.`);
+  if (bytes > MAX_KEY_BYTES)
+    throw fail(
+      `Index size exceeded the size limit of ${MAX_KEY_BYTES} bytes. The key is too large. Try removing some columns or making the strings in string columns shorter.`,
+      400,
+      'InvalidRequest',
+      '0x80060895',
+    );
   // A new key is Pending until its index job (activateKey) has validated the data.
   mapping.alternateKeys = [
     ...keys,

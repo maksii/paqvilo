@@ -312,9 +312,17 @@ export function withSolutionMembership(api, headers, fn) {
   const before = lastMetadataSeq(api);
   const solution = solutionHeaderOf(headers);
   if (solution) {
-    const base = (api.store.state.tables.solution ?? []).find(
-      (s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null,
-    );
+    const solutions = api.store.state.tables.solution ?? [];
+    // A header naming no solution is refused before the write (live cov4-operations 1797644103755
+    // r4-solution-header-unknown-solution).
+    const known = [
+      DEFAULT_SOLUTION,
+      ...solutions.map((s) => s.uniquename),
+      ...(schemaOfApi(api)?.layers ?? []).map((layer) => layer.solution),
+    ];
+    if (!known.some((name) => lower(name) === lower(solution)))
+      throw notFound(`The given solution unique name (${solution}) is not valid`);
+    const base = solutions.find((s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null);
     if (base) assertUnpatched(api.store, base);
   }
   const result = fn();
