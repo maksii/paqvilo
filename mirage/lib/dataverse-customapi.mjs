@@ -445,6 +445,10 @@ function assignMissingParameter(typed, parameter, type, row, context, value, abs
   // custom-function-null-literal); one the URL does not name finds no resource.
   if (!parameter.isoptional && row.isfunction && value === null)
     throw requiredField(parameter.uniquename, row.uniquename);
+  // On a collection the path does not parse (live cov4-operations 1797644103755
+  // r4-collection-bound-custom-function.missing-required).
+  if (!parameter.isoptional && row.isfunction && row.bindingtype === 2)
+    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', { innerCode: '0x80060888' });
   if (!parameter.isoptional && row.isfunction) throw notFound(row.uniquename);
   // An action body names every required parameter: the reader lists all it misses, whatever their types; a null
   // required string is refused as it is read; with no body the message finds the field missing (live cov3-operations-defs
@@ -591,6 +595,14 @@ function checkParameters(store, row, c) {
   return typed;
 }
 
+const NAVIGATION_TYPES = new Set(['Entity', 'EntityCollection', 'EntityReference']);
+// The serializer writes the structural properties, then the navigation ones, each in their order (live cov4-operations
+// 1797644103755 r4-custom-api-csdl.call-csdl).
+const structuralFirst = (properties) => [
+  ...properties.filter((p) => !NAVIGATION_TYPES.has(typeOf(p.type))),
+  ...properties.filter((p) => NAVIGATION_TYPES.has(typeOf(p.type))),
+];
+
 // Response values come from the handler's outputs; an output it leaves out is the native default.
 function responseBody(c, row, properties, outputs = {}) {
   const single = properties.length === 1 && SINGLE.has(typeOf(properties[0].type)) ? properties[0] : null;
@@ -605,7 +617,7 @@ function responseBody(c, row, properties, outputs = {}) {
   return {
     '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${row.uniquename}Response`),
     ...Object.fromEntries(
-      properties.map((p) => [
+      structuralFirst(properties).map((p) => [
         p.uniquename,
         outputs[p.uniquename] !== undefined
           ? httpOutputValue(typeOf(p.type), outputs[p.uniquename], c.decimalScales)
@@ -2138,6 +2150,16 @@ function checkExportKeys(mapping, creating, info, candidate) {
     throw exportKeyFailure(logical, component);
 }
 
+// Columns an update leaves as they are, with no error (live cov4-operations 1797644103755 r4-custom-api-immutable-columns:
+// each PATCH answers 204 and the next read and call show the created value).
+const IMMUTABLE_COLUMNS = new Map([
+  ['customapi', ['uniquename', 'isfunction', 'bindingtype', 'boundentitylogicalname']],
+  ['customapirequestparameter', ['type', 'isoptional']],
+]);
+function dropImmutableColumns(mapping, data) {
+  for (const column of IMMUTABLE_COLUMNS.get(mapping.logicalName) ?? []) if (data) delete data[column];
+}
+
 // A unique name is unique without regard to case: among the custom APIs, and among the parameters or properties of one API.
 // The API's own row is not a duplicate of itself.
 function checkDuplicateNames(store, mapping, creating, info, candidate) {
@@ -2154,13 +2176,11 @@ function checkDuplicateNames(store, mapping, creating, info, candidate) {
         key(row.uniquename) === name,
     );
   if (!taken) return;
-  if (scope.scoped)
-    throw new DataError(`The unique name '${candidate.uniquename}' is already used.`, 412, 'DuplicateRecord', {
-      innerCode: '0x80040237',
-    });
-  // A custom API's name is the database key of its row: the create (probe NP-9) and a rename onto a taken name both refuse with it.
+  // The name is the database key of the row, with the API for a parameter or property (probe NP-9; live cov4-operations
+  // 1797644103755 r4-custom-api-definition-create-refusals.duplicate-parameter).
+  const keyText = scope.scoped ? `${candidate.uniquename},customapiid: ${parent}` : candidate.uniquename;
   throw new DataError(
-    `Cannot complete the creation of CustomAPI because it violates a database constraint. The violation happens on the key uniquename: ${candidate.uniquename}. Please delete the existing record or use update.`,
+    `Cannot complete the creation of ${EXPORT_KEY_COMPONENT.get(mapping.logicalName)} because it violates a database constraint. The violation happens on the key uniquename: ${keyText}. Please delete the existing record or use update.`,
     400,
     'InvalidRequest',
     { innerCode: '0x80072013' },
@@ -2227,6 +2247,7 @@ export function install(api, options = {}) {
       'beforeWrite',
       (_context, mapping, info) => {
         const creating = info.operation === 'create' || (info.operation === 'upsert' && !info.existing);
+        if (!creating) dropImmutableColumns(mapping, info.data);
         const candidate = { ...info.existing, ...info.data };
         checkExportKeys(mapping, creating, info, candidate);
         checkDuplicateNames(store, mapping, creating, info, candidate);

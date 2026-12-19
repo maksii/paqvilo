@@ -276,3 +276,78 @@ test('custom API calls: every missing required parameter is listed, a body-less 
   assert.equal(absent.status, 200, absent.text);
   assert.equal(absent.json.Reply, null);
 });
+
+const responseProperty = (id, api, uniquename, type, extra = {}) => ({
+  customapiresponsepropertyid: id,
+  customapiid: api,
+  uniquename,
+  name: uniquename,
+  type,
+  ...extra,
+});
+function definitionApiState() {
+  const state = fixtureState();
+  const echo = '56000000-0000-4000-8000-0000000000e1';
+  const column = '56000000-0000-4000-8000-0000000000e2';
+  state.tables.customapi = [
+    customApiRow(echo, 'x_Echo'),
+    customApiRow(column, 'x_ColFn', { bindingtype: 2, boundentitylogicalname: 'x_item', isfunction: true }),
+  ];
+  state.tables.customapirequestparameter = [
+    { ...requiredParameter('57000000-0000-4000-8000-0000000000e1', 'Text', 10), customapiid: echo, isoptional: true },
+    { ...requiredParameter('57000000-0000-4000-8000-0000000000e2', 'Count', 7), customapiid: column },
+  ];
+  state.tables.customapiresponseproperty = [
+    responseProperty('58000000-0000-4000-8000-0000000000e1', echo, 'OutRow', 3, { logicalentityname: 'x_item' }),
+    responseProperty('58000000-0000-4000-8000-0000000000e2', echo, 'OutPrice', 8),
+    responseProperty('58000000-0000-4000-8000-0000000000e3', echo, 'OutRef', 5, { logicalentityname: 'x_item' }),
+    responseProperty('58000000-0000-4000-8000-0000000000e4', echo, 'OutText', 10),
+    responseProperty('58000000-0000-4000-8000-0000000000e5', column, 'Amount', 6),
+  ];
+  return state;
+}
+
+// @test-kind observation: live cov4-operations 1797644103755 r4-custom-api-immutable-columns (each PATCH answers 204 and the read and call keep the created value), r4-custom-api-definition-create-refusals.duplicate-parameter, r4-custom-api-csdl.call-csdl and r4-collection-bound-custom-function.missing-required
+test('custom API definitions: names, kinds and bindings stay, a duplicate parameter breaks the key, responses list navigation properties last', async (t) => {
+  const { send } = await start(t, definitionApiState());
+  const echo = 'customapis(56000000-0000-4000-8000-0000000000e1)';
+  for (const change of [
+    { uniquename: 'x_Renamed' },
+    { isfunction: true },
+    { bindingtype: 1, boundentitylogicalname: 'x_item' },
+  ])
+    created(await send('PATCH', echo, change));
+  const read = await send('GET', `${echo}?$select=uniquename,isfunction,bindingtype,boundentitylogicalname`);
+  assert.deepEqual(
+    [read.json.uniquename, read.json.isfunction, read.json.bindingtype, read.json.boundentitylogicalname],
+    ['x_Echo', false, 0, null],
+  );
+  const parameter = 'customapirequestparameters(57000000-0000-4000-8000-0000000000e1)';
+  created(await send('PATCH', parameter, { type: 7, isoptional: false }));
+  const kept = await send('GET', `${parameter}?$select=type,isoptional`);
+  assert.deepEqual([kept.json.type, kept.json.isoptional], [10, true]);
+  const answer = await send('POST', 'x_Echo', { Text: 'x' });
+  assert.equal(answer.status, 200, answer.text);
+  assert.deepEqual(
+    Object.keys(answer.json).filter((key) => !key.startsWith('@')),
+    ['OutPrice', 'OutText', 'OutRow', 'OutRef'],
+  );
+  refusal(
+    await send('POST', 'customapirequestparameters', {
+      uniquename: 'TEXT',
+      name: 'TEXT',
+      type: 10,
+      isoptional: true,
+      'CustomAPIId@odata.bind': '/customapis(56000000-0000-4000-8000-0000000000e1)',
+    }),
+    400,
+    '0x80072013',
+    'Cannot complete the creation of CustomAPIRequestParameter because it violates a database constraint. The violation happens on the key uniquename: TEXT,customapiid: 56000000-0000-4000-8000-0000000000e1. Please delete the existing record or use update.',
+  );
+  refusal(
+    await send('GET', 'x_items/Microsoft.Dynamics.CRM.x_ColFn()'),
+    400,
+    '0x80060888',
+    'Bad Request - Error in query syntax.',
+  );
+});
