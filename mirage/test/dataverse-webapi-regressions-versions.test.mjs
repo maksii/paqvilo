@@ -23,7 +23,7 @@ test('OData-Version is read trimmed, and an empty or older version is refused wi
   }
 });
 
-// @test-kind unproven: dataverse-api.mjs answers the OData-Version refusal after the caller is known (so it carries the caller's limits); no capture of an anonymous request with a bad version is cited
+// @test-kind observation: live cov3-cross cross.anonymous-bad-odata-version: an anonymous GET with OData-Version 3.0 is answered 401, so the OData-Version refusal comes after authentication
 test('the OData-Version refusal comes after authentication: an anonymous request is answered 401', async (t) => {
   const { base } = await queryRulesApi(t);
   const anonymous = await fetch(`${base}widgets`, { headers: { 'OData-Version': '3.0' } });
