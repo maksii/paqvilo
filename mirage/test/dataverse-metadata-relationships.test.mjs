@@ -272,7 +272,9 @@ test('1:N create adds the lookup and both navigation entries, answering 204 with
     from: 'accountid',
     to: 'sample_accountid',
     many: true,
-    partner: 'sample_accountid',
+    // The lookup's navigation keeps its SchemaName case (live cov9-operations 1797672111399
+    // r9-relationship-create-learn-menu-and-navigation-names.read: pqwp_ParentOne).
+    partner: 'sample_AccountId',
     schemaName: 'sample_bank_account',
     // A created relationship archives by removing the link (live cov-operations-defs def-put-relationship.read).
     cascade: { Archive: 'RemoveLink', Assign: 'NoCascade', Delete: 'RemoveLink' },
@@ -283,7 +285,7 @@ test('1:N create adds the lookup and both navigation entries, answering 204 with
     introducedVersion: '1.0',
     associatedMenu: { behavior: 'UseCollectionName', order: 10000, isCustomizable: true },
   });
-  assert.deepEqual(mappings.sample_bank.relationships.sample_accountid, {
+  assert.deepEqual(mappings.sample_bank.relationships.sample_AccountId, {
     entity: 'account',
     from: 'sample_accountid',
     to: 'accountid',
@@ -550,7 +552,7 @@ test('a custom 1:N to a solution table (account) can be updated and deleted: the
   );
   const { mappings } = t.store.state;
   assert.equal(mappings.account.relationships.sample_bank_account.displayLabels[1033], 'Bank account');
-  assert.equal(mappings.sample_bank.relationships.sample_accountid.cascade.Assign, 'Cascade');
+  assert.equal(mappings.sample_bank.relationships.sample_AccountId.cascade.Assign, 'Cascade');
 
   assert.equal((await metadata(t, 'DELETE', path)).status, 204);
   assert.equal(mappings.account.relationships.sample_bank_account, undefined);
@@ -819,7 +821,8 @@ test('1:N and N:N associations work through the record handlers once the relatio
 
   const created = await send('POST', `/api/data/${VERSION}/sample_banks`, {
     sample_name: 'Main',
-    'sample_accountid@odata.bind': `/accounts(${accountId})`,
+    // The navigation is named by the lookup's SchemaName (live cov9-operations 1797672111399).
+    'sample_AccountId@odata.bind': `/accounts(${accountId})`,
   });
   assert.equal(created.status, 204);
   const bankId = /\(([^()]+)\)$/.exec(created.headers['OData-EntityId'])[1];

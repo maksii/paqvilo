@@ -2568,7 +2568,7 @@ export function createMetadataService({
   function oneToManyShape(r) {
     const cascade = r.cascade;
     const behavior = Number.isInteger(r.relationshipBehavior) ? r.relationshipBehavior : 0;
-    return {
+    const shape = {
       '@odata.type': '#Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata',
       ...relationshipBaseOf(r, {
         custom: PREFIX.test(r.referencingAttribute ?? ''),
@@ -2601,6 +2601,9 @@ export function createMetadataService({
       RelationshipBehavior: behavior,
       ...relationshipLabels(r),
     };
+    // The menu labels of a custom one-to-many relationship have their own ids too (live cov9-operations 1797672111399
+    // r9-relationship-create-learn-menu-and-navigation-names.read).
+    return shape.IsCustomRelationship ? withLabelIds(shape, '') : shape;
   }
 
   function manyToManyShape(r) {

@@ -1525,7 +1525,7 @@ function relationshipMetadata({ c, set, key, cast, select, metadata, collection,
       cast ?? 'RelationshipMetadataBase',
     );
   const found = metadata.relationship(key, { cast });
-  if (!found) throw missingRelationship(key);
+  if (!found) throw missingRelationship(key, cast ?? undefined);
   const type = crmTypeName(found);
   return single(
     metadata.selectMetadata(found, select),

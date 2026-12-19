@@ -352,8 +352,10 @@ function assertPropertyPath({ set, cast, property: name }, property, methodNotAl
   if (cast && set === 'EntityDefinitions') throw methodNotAllowed();
 }
 
-/** A relationship that does not exist. */
-export const missingRelationship = (key) => refusal(404, `RelationshipMetadataBase With Id = ${key} does not exist.`);
+/** A relationship that does not exist, named by the type a cast URL reads (live cov9-operations 1797672111399
+ * r9-relationship-create-learn-menu-and-navigation-names.named.read: OneToManyRelationshipMetadata With Id = ...). */
+export const missingRelationship = (key, cast = 'RelationshipMetadataBase') =>
+  refusal(404, `${cast} With Id = ${key} does not exist.`);
 /** A table no property or privilege of which can be read; its navigations name it `Entity`. */
 export const missingTable = (key, kind = 'EntityMetadata') => refusal(404, `${kind} With Id = ${key} does not exist.`);
 /** An item a navigation of a table does not hold; read through a cast, the message names its type (live q17w-s7 p.metadata.41). */

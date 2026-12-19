@@ -574,6 +574,17 @@ function menuOf(block) {
   return menu;
 }
 
+// The menus a many-to-many body names, customizable as the service stores them (live cov9-operations 1797672111399
+// r9-relationship-create-learn-menu-and-navigation-names.many.read: UseLabel, Order 10000, IsCustomizable true).
+function manyToManyMenus(body) {
+  const menus = {};
+  if (body.Entity1AssociatedMenuConfiguration)
+    menus.menu1 = { isCustomizable: true, ...menuOf(body.Entity1AssociatedMenuConfiguration) };
+  if (body.Entity2AssociatedMenuConfiguration)
+    menus.menu2 = { isCustomizable: true, ...menuOf(body.Entity2AssociatedMenuConfiguration) };
+  return menus;
+}
+
 // What the service gives a 1:N relationship the Web API creates (live cov4-operations 1797644103755 setup.relationship.read):
 // behavior 1 (SecurityTypes Append), version 1.0 and a menu shown under the collection name.
 const CREATED_ONE_TO_MANY = {
@@ -656,7 +667,12 @@ export function createOneToMany(api, body, { extend = false, created = false } =
   const lookupName = lookupNameOf(body.Lookup);
   const plan = planOneToMany(api, body, {
     lookupName,
-    referencingNav: identifierOf(body.ReferencingEntityNavigationPropertyName ?? lookupName, 'Navigation property'),
+    // The lookup's navigation is named by its SchemaName as sent, case kept (live cov9-operations 1797672111399
+    // r9-relationship-create-learn-menu-and-navigation-names.read: pqwp_ParentOne).
+    referencingNav: identifierOf(
+      body.ReferencingEntityNavigationPropertyName ?? body.Lookup?.SchemaName ?? lookupName,
+      'Navigation property',
+    ),
     extend,
   });
   plan.created = created;
@@ -759,7 +775,9 @@ export function createManyToMany(api, body) {
     relationships1 = {};
     e1.relationships = relationships1;
   }
+  const menus = manyToManyMenus(body);
   relationships1[nav1] = {
+    ...menus,
     entity: l2,
     from: e1.idColumn,
     to: e2.idColumn,
@@ -776,6 +794,7 @@ export function createManyToMany(api, body) {
     e2.relationships = relationships2;
   }
   relationships2[nav2] = {
+    ...menus,
     entity: l1,
     from: e2.idColumn,
     to: e1.idColumn,
