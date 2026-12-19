@@ -1215,7 +1215,8 @@ function assertPortalReadQuery(t) {
 // A keyed read or /$count of the request's own table: its options, its select-less read and its expansions.
 function assertOwnTableRead(t, kind, params) {
   const read = pick(params, kind === 'entity' ? ['$select', '$expand'] : ['$filter']);
-  t.policy.assertQuery(kind === 'entity' ? params : read);
+  if (kind === 'entity') assertKeyedQuery(t, params);
+  else t.policy.assertQuery(read);
   if (kind === 'count') assertTableReadable(t, t.mapping);
   if (!read.has('$select')) t.policy.assertSelectLess();
   if (kind === 'entity') assertReadExpansion(t, t.mapping, read.get('$expand'), true);
@@ -2562,10 +2563,27 @@ function entityResponse(t, mapping, policy, id, params, { portalPrimaryKeyProjec
   return { '@odata.context': contextUrl(t, mapping, context, { entity: true }), ...row };
 }
 
+// A column refused in an expanded table is reported as that table's missing read grant when the caller holds none
+// (dec17-portal scope-item-contact-parent-ab-1797636566155 contactread.a and contactread.b: $expand=pqpcf_contact($select=
+// fullname) answered 403 90040120 for contact, whose columns the site never enables; 90040101 while the grant existed).
+function assertKeyedQuery(t, params) {
+  try {
+    t.policy.assertQuery(params);
+  } catch (error) {
+    if (
+      error?.code === 'WebApiFieldNotEnabled' &&
+      error.details?.table &&
+      error.details.table !== t.mapping.logicalName
+    )
+      assertExpandReadable(t, t.mapping, params.get('$expand'));
+    throw error;
+  }
+}
+
 function entityProjection(t) {
   const { url, mapping, policy, target } = t;
   // Every supplied option is column-checked, even ones a single entity ignores.
-  policy.assertQuery(url.searchParams);
+  assertKeyedQuery(t, url.searchParams);
   const params = pick(url.searchParams, ['$select', '$expand']);
   // A select-less keyed read is refused like a select-less collection, before the row is read (hosted session F1,
   // API-02c, two runs: no backend query). It then returns the listed columns (fillDeclaredColumns).

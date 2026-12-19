@@ -1,11 +1,7 @@
 // @test-kind observation: dec17-portal lab-more runs a and b (paqvilo-developer webapi-contract-parity): an OData collection read of a table whose Parent-scope grant reaches its Contact-scope root through a many-to-many relationship answered 400 9004010D "Common Data Service error occurred." with cdscode 0x80040216 while the FetchXML read of the same table answered 200; the unreadable route /_api/pqgap-no-next-link answered 400 9004010A "An unexpected error occurred while processing the request"; invented schema and data, not a replay case
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { createSimulator } from '../server.mjs';
-import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { startPortalSite } from './portal-webapi-site-fixture.mjs';
 
 const G = (n) => `0dec1800-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SETTINGS = {
@@ -79,31 +75,8 @@ const state = () => ({
     endpoints: [],
   },
 });
-const settingsYaml = Object.entries(SETTINGS)
-  .map(([name, value]) => `- adx_name: ${name}\n  adx_value: '${value}'`)
-  .join('\n');
-
-function parseJson(body) {
-  try {
-    return JSON.parse(body);
-  } catch {
-    return null;
-  }
-}
-
-async function start(t, observed) {
-  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-m2m-chain-'));
-  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
-  await fs.writeFile(path.join(directory, 'website.yml'), 'adx_websiteid: site\nadx_name: m2m chain\n');
-  await fs.writeFile(path.join(directory, 'sitesetting.yml'), settingsYaml);
-  const app = await createSimulator({ sourceDir: directory, initial: state(), watch: false, observed });
-  ownedFixture(t).add(() => app.close());
-  return async (route) => {
-    const response = await fetch(app.url + route, { headers: { Accept: 'application/json' } });
-    const body = await response.text();
-    return { status: response.status, json: parseJson(body) };
-  };
-}
+const start = (t, observed) =>
+  startPortalSite(t, { settings: SETTINGS, initial: state(), observed, name: 'm2m-chain' });
 const fetchXml = encodeURIComponent('<fetch><entity name="x_room"><attribute name="x_name"/></entity></fetch>');
 
 test('webApiManyToManyParentChain unexpected-error refuses the OData read and keeps the FetchXML read', async (t) => {

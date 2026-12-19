@@ -75,6 +75,9 @@ const state = (operations = ALL) => ({
   permissions: [
     { id: 'widgets', entity: 'x_widget', scope: 'global', roles: ['Reader'], operations },
     { id: 'owners', entity: 'x_owner', scope: 'global', roles: ['Reader'], operations: ['read'] },
+    // The recorded site granted read on the expanded table (contact); without the grant the refusal names the grant
+    // instead (scope-item-contact-parent-ab-1797636566155 contactread.a/b, webapi-unenabled-link-precedence.test.mjs).
+    { id: 'hiddens', entity: 'x_hidden', scope: 'global', roles: ['Reader'], operations: ['read'] },
   ],
   settings: { permissionMode: 'enforce' },
   simulator: {
