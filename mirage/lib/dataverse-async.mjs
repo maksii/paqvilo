@@ -108,6 +108,7 @@ const MONITOR_HEADERS = {
   'x-ms-dop-hint': null,
 };
 const MONITOR_ALLOW = 'GET,DELETE,OPTIONS,GET,HEAD,POST';
+const MONITOR_RETRY_AFTER = '120';
 const INVALID = 'The request is invalid.';
 const NO_OPERATION = 'Did not find background operation record.';
 const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -1553,7 +1554,10 @@ export async function install(
       });
     const types = responsePropertyTypes(store, row.name);
     const decimals = new Set([...types].filter(([, type]) => type === 'Decimal').map(([name]) => name));
-    return monitorAnswer(200, monitorText(body, decimals));
+    // An operation still queued or running tells the poller when to ask again (live cov9-cross 1797673239750
+    // cross.background-status-monitor-get.early at 0/0 and cross.background-status-monitor-delete.fresh.after at 2/20).
+    const pending = row.backgroundoperationstatecode === STATE.Completed ? {} : { 'Retry-After': MONITOR_RETRY_AFTER };
+    return monitorAnswer(200, monitorText(body, decimals), pending);
   }
   // Every method reaches the monitor, which answers the ones it does not serve itself.
   api.addRoute((pathname) => MONITOR.test(pathname), statusMonitor);

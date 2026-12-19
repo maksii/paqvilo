@@ -32,7 +32,13 @@ function fixtureState() {
   return state;
 }
 
-const mirror = (ctx) => ({ outputs: { TextReply: ctx.inputs.Text, AmountReply: 0 } });
+// A call with Text "hold" runs until the test releases it, so the monitor can be read while the operation runs.
+let release = () => {};
+const held = () => new Promise((resolve) => (release = resolve));
+const mirror = async (ctx) => {
+  if (ctx.inputs.Text === 'hold') await held();
+  return { outputs: { TextReply: ctx.inputs.Text, AmountReply: 0 } };
+};
 
 async function start(t) {
   const { api, token } = await signedInDataverse(t, {
@@ -55,10 +61,10 @@ async function start(t) {
     });
     return { status: response.status, headers: response.headers, text: method === 'HEAD' ? '' : await response.text() };
   };
-  const queue = async () => {
+  const queue = async (text = 'r9') => {
     const queued = await send('POST', '/api/data/v9.2/x_Mirror', {
       headers: { 'content-type': 'application/json', prefer: 'respond-async' },
-      body: JSON.stringify({ Text: 'r9' }),
+      body: JSON.stringify({ Text: text }),
     });
     assert.equal(queued.status, 202, queued.text);
     return queued.headers.get('location');
@@ -124,4 +130,21 @@ test('the monitor refuses an unknown or malformed id, other methods and the canc
     cancel.text,
     '{\r\n  "message": "Canceling background operation is not allowed after it is in terminal state."\r\n}',
   );
+});
+
+// Live cov9-cross cross.background-status-monitor-get.early (0/0) and cross.background-status-monitor-delete.fresh.after (2/20).
+test('the monitor of an operation that has not completed names Retry-After: 120; a completed one does not', async (t) => {
+  const { send, queue, settled } = await start(t);
+  const location = await queue('hold');
+  let running;
+  for (let n = 0; n < 200 && !running?.text.includes('"backgroundOperationStateCode": 2'); n++) {
+    running = await send('GET', location);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(running.status, 200);
+  assert.match(running.text, /"backgroundOperationStateCode": 2/);
+  assert.equal(running.headers.get('retry-after'), '120');
+  release();
+  const done = await settled(location);
+  assert.equal(done.headers.get('retry-after'), null);
 });
