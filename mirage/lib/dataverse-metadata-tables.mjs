@@ -781,7 +781,15 @@ export function createKey(c, key, body) {
     throw fail(`A key needs 1 to ${MAX_KEY_COLUMNS} columns.`);
   for (const attribute of attributes) {
     const field = mapping.fields[attribute];
-    if (!field || !KEY_TYPES.has(field.dataverseType)) throw fail(`${attribute} cannot be used in an alternate key.`);
+    if (!field) throw fail(`${attribute} cannot be used in an alternate key.`);
+    // Live cov2-operations-defs 1797636574826 def-create-key-on-unsupported-column (a memo column).
+    if (!KEY_TYPES.has(field.dataverseType))
+      throw fail(
+        `Attribute - Name : ${attribute}, Id : ${ids(api).metadataId('attribute', logical, attribute)} is invalid. Attributes defined for EntityKey must be of type Decimal, Integer, String, Lookup, DateTime, Picklist, or UniqueIdentifier.`,
+        400,
+        'InvalidRequest',
+        '0x80040203',
+      );
   }
   const bytes = attributes.reduce(
     (sum, attribute) => sum + KEY_BYTES[mapping.fields[attribute].dataverseType](mapping.fields[attribute]),

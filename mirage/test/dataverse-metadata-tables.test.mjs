@@ -543,7 +543,9 @@ test('alternate keys: allowed types, column, key and 900-byte limits; DELETE rem
   );
   await assert.rejects(send(api, 'POST', keys, { body: { SchemaName: 'new_memo_key', KeyAttributes: ['new_memo'] } }), {
     status: 400,
-    message: /new_memo cannot be used in an alternate key/,
+    // Live cov2-operations-defs 1797636574826 def-create-key-on-unsupported-column.
+    message: `Attribute - Name : new_memo, Id : ${readService(store).metadataId('attribute', 'new_bankaccount', 'new_memo')} is invalid. Attributes defined for EntityKey must be of type Decimal, Integer, String, Lookup, DateTime, Picklist, or UniqueIdentifier.`,
+    details: { innerCode: '0x80040203' },
   });
   await assert.rejects(
     send(api, 'POST', keys, { body: { SchemaName: 'new_wide_key', KeyAttributes: Array(17).fill('new_code') } }),
