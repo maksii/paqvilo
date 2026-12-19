@@ -177,13 +177,16 @@ test('a version group carries its etag, $filter yields to a filter step, an inte
   assert.deepEqual(await value("$apply=filter(name eq 'w3')/aggregate(amount with max as s)"), [{}]);
 });
 
-// Recorded: q17 p.aggregate.4 (a text group shows the last of its values in key order: 'ALPHA' beside 'alpha'), p.aggregate.5
-// and r.2.1395.aggregate (the other groups settle a tie of an ordered aggregate, ascending).
+// Recorded: q17 p.aggregate.4 and s.apply.apply.13.groupby-text (a group on a text column that is not the primary name shows
+// the last of its values in key order: 'ALPHA' beside 'alpha'; on the primary name it shows the first, cov2-cross
+// collation-groupby and cov3-cross collation-fetchxml-groupby), p.aggregate.5 and r.2.1395.aggregate (the other groups
+// settle a tie of an ordered aggregate, ascending).
 test('a text group shows its last value in key order and ordered groups settle ties ascending', async (t) => {
   const { get } = await queryRulesApi(t, {
     configure: (state) => {
-      state.tables.widget[0].name = 'alpha';
-      state.tables.widget[1].name = 'ALPHA';
+      state.tables.widget[0].note = 'alpha';
+      state.tables.widget[1].note = 'ALPHA';
+      state.tables.widget[2].note = 'w3';
       // Stored newest first, so the order the rows were written in decides nothing.
       state.tables.widget.reverse();
     },
@@ -192,16 +195,16 @@ test('a text group shows its last value in key order and ordered groups settle t
     get(
       `widgets?${fetchXml(`${groups}<attribute name="widgetid" aggregate="count" alias="n" /><order alias="n" descending="true" />`, ' aggregate="true"')}`,
     );
-  assert.deepEqual((await grouped('<attribute name="name" groupby="true" alias="g" />')).json.value, [
+  assert.deepEqual((await grouped('<attribute name="note" groupby="true" alias="g" />')).json.value, [
     { n: 2, g: 'ALPHA' },
     { n: 1, g: 'w3' },
   ]);
-  assert.deepEqual((await get('widgets?$apply=groupby((name),aggregate($count as n))')).json.value, [
-    { name: 'ALPHA', n: 2 },
-    { name: 'w3', n: 1 },
+  assert.deepEqual((await get('widgets?$apply=groupby((note),aggregate($count as n))')).json.value, [
+    { note: 'ALPHA', n: 2 },
+    { note: 'w3', n: 1 },
   ]);
   const ties = await grouped(
-    '<attribute name="name" groupby="true" alias="g" /><attribute name="size" groupby="true" alias="s" />',
+    '<attribute name="note" groupby="true" alias="g" /><attribute name="size" groupby="true" alias="s" />',
   );
   assert.deepEqual(ties.json.value, [
     { n: 1, g: 'alpha', s: 1 },

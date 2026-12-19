@@ -1304,6 +1304,8 @@ function dateLikeGroupValue(properties, values, ctx) {
 
 function groupBuckets(properties, rows, ctx, valueOf) {
   const buckets = new Map();
+  const nameIndexed =
+    properties.length === 1 && properties[0].length === 1 && properties[0][0] === ctx.mapping?.nameColumn;
   for (const row of rows) {
     const values = properties.map((segments) => valueOf(row, segments));
     if (dateLikeGroupValue(properties, values, ctx)) unsupported("groupby with datetime values isn't supported.");
@@ -1312,8 +1314,9 @@ function groupBuckets(properties, rows, ctx, valueOf) {
     if (!buckets.has(signature)) buckets.set(signature, { values, rows: [] });
     const bucket = buckets.get(signature);
     bucket.rows.push(row);
-    // Values equal under the collation differ in text: the platform shows the last one it reads.
-    if (ctx.nativeQuery) bucket.values = values;
+    // Values equal under the collation differ in text: the platform shows the last one it reads, and the first of a group
+    // on the primary name column, read from its index in key order (live cov2-cross collation-groupby).
+    if (ctx.nativeQuery && !nameIndexed) bucket.values = values;
   }
   if (!properties.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
   return buckets;

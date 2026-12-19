@@ -1702,8 +1702,10 @@ function clusteredSumOrAverage(column, values) {
     }
   };
   if (ctx.equalRows) for (const filter of children(root, 'filter')) narrow(filter);
-  // Storage order: a distinct bucket answers its first stored row's value, as OData groupby and TDS DISTINCT do.
-  const storageOrder = plan.distinct ? new Map(inputs.map((base, index) => [base, index])) : null;
+  // Storage order: a distinct bucket answers its first stored row's value, as OData groupby and TDS DISTINCT do. Over the
+  // Web API rows are stored in clustered (key) order (live cov3-cross collation-fetchxml-distinct: 'GA' of 'ga', 'GA', 'gá').
+  const stored = plan.distinct && plan.dataverseWebApi ? clusteredRows(inputs, rootMapping.idColumn) : inputs;
+  const storageOrder = plan.distinct ? new Map(stored.map((base, index) => [base, index])) : null;
   // A flat ordinary query sorts by these same valid primary keys below. Its
   // initial full PK sort cannot change the final order or duplicate-key ties.
   // Keep historical input ordering for joins, aggregates, distinct and malformed
@@ -2442,14 +2444,18 @@ function clusteredSumOrAverage(column, values) {
       buckets.get(signature).rows.push(row);
     }
     if (!groups.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
+    const rootName = primaryNameColumn(rootMapping);
     // Over the Web API a bucket is read in clustered (key) order: a text group shows the last value read, and the sums
     // add in that order (dataverse-aggregates.mjs; live q17 p.aggregate.4 'cafe', 'ALPHA').
     // A semi-join shows the first one and a distinct aggregate the one of its least value (live q17 p.aggregate.14, r.2.956).
     const semiJoined = plan.links.some((link) => SEMI_JOIN_TYPES.has(link.attrs['link-type'] ?? 'inner'));
     const distinct = aggregates.find((column) => column.distinct);
-    const shownRow = (rows) => {
+    // A group on the primary name column is read from its index, whose equal names are in key order: it shows the first
+    // (live cov3-cross collation-fetchxml-groupby 'GA' of 'ga', 'GA', 'gá').
+    const nameIndexed = (column) => column.entity === rootMapping.logicalName && column.attribute === rootName;
+    const shownRow = (rows, column) => {
       if (semiJoined) return rows[0];
-      if (!distinct) return rows.at(-1);
+      if (!distinct) return nameIndexed(column) ? rows[0] : rows.at(-1);
       const keyOf = (row) => makeSortKey(read(row, distinct), { definition: distinct.definition });
       return rows.reduce((least, row) => (compareSortKeys(keyOf(row), keyOf(least), collation) < 0 ? row : least));
     };
@@ -2462,7 +2468,7 @@ function clusteredSumOrAverage(column, values) {
         bucket.clustered = byKey.map(({ index }) => bucket.rows[index]);
         groups.forEach((column, index) => {
           if (column.dategrouping || fieldKind(column.definition) !== 'string' || !bucket.clustered.length) return;
-          bucket.values[index] = groupValue(shownRow(bucket.clustered), column);
+          bucket.values[index] = groupValue(shownRow(bucket.clustered, column), column);
         });
       }
     const ordered = orderKeyGroups([...buckets.values()], groups, aggregates);
