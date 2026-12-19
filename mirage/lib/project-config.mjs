@@ -195,6 +195,8 @@ const OBSERVED_CHOICES = {
   // relationship: "unexpected-error" answers 400 0x80040216 (lib/webapi-handler.mjs assertChainQueryable); by default
   // the chain is evaluated.
   webApiManyToManyParentChain: ['unexpected-error'],
+  // A write's Web API field listing matches names exactly before the bind navigation check (dataverse-parity.md).
+  webApiFieldListCase: ['exact'],
   // An empty rich text column's hidden value input: "absent" (default: no value attribute, kept empty after load, as
   // hosted RichTextEditorControls rendered it; lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs) or
   // "json-string" (value="&quot;&quot;", the editor's HTML as a JSON string).

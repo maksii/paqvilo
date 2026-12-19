@@ -3540,9 +3540,11 @@ async function reference(t) {
       throw badRequest('Relationship target entity does not match its mapping.', 'InvalidLookup');
     return { set: ref.set, id: locate(t, targetMapping, ref.id).id };
   };
-  if (method === 'POST') {
-    if (single || target.targetKey != null)
-      throw methodNotAllowed(method, 'a single-valued navigation property; use PUT');
+  // A POST to a single-valued navigation's $ref sets it as PUT does (dec17-portal item-probe-lookup-ab-1797637184112
+  // listed and noappend, runs a and b: POST <set>(<id>)/<lookup>/$ref answered 204).
+  const setsSingle = method === 'PUT' || (method === 'POST' && single && target.targetKey == null);
+  if (method === 'POST' && !setsSingle) {
+    if (target.targetKey != null) throw methodNotAllowed(method, 'a single-valued navigation property; use PUT');
     const body = await readBody(t);
     const { id: targetId } = referenced(body['@odata.id'], '@odata.id');
     store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
@@ -3552,7 +3554,7 @@ async function reference(t) {
     await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, true));
     return sendNoContent(t);
   }
-  if (method === 'PUT') {
+  if (setsSingle) {
     if (!single || target.targetKey != null)
       throw methodNotAllowed(method, 'a collection-valued navigation property; use POST');
     const body = await readBody(t);

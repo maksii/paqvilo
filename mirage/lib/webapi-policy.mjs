@@ -734,7 +734,11 @@ export function webApiPolicy(portal, store, entity) {
     // The Web API field listing comes first when no listed name matches in any case: such a navigation in another case
     // is "not enabled" (dec17-portal item-probe-lookup bind-wrong-case-navigation, runs a and b: 403 90040101 naming
     // pqpcf_Probe, the lookup not listed).
-    if (!enabled(column, writeFields) && !listedInAnyCase(column)) notEnabled(column, mapping.logicalName);
+    // observed.webApiFieldListCase exact: the listing matches names exactly, so a navigation in another case is "not
+    // enabled" also while the lookup itself is listed (dec17-portal item-probe-lookup-ab-1797637184112 listed and
+    // noappend, runs a and b: 403 90040101 naming pqpcf_Probe with pqpcf_probe listed).
+    if (!enabled(column, writeFields) && (portal.observed?.webApiFieldListCase === 'exact' || !listedInAnyCase(column)))
+      notEnabled(column, mapping.logicalName);
     if (name.endsWith('@odata.bind')) assertBindNavigation(column);
     if (!enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
     assertExists(column, { write: true });
