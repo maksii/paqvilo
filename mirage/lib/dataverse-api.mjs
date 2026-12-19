@@ -3279,6 +3279,7 @@ const requestMetadata = (d, fn) =>
     : fn();
 const DATA_PLANE = /^\/api\/data\/v\d+(?:\.\d+)*(?:\/|$)/i;
 const API_PATH = /^\/api\/data(?:\/|$)/i;
+const PREFLIGHT_PATH = /^\/api\/(?:data|backgroundoperation)\//i;
 
 function endHttpSpan(span, status, failure, meta) {
   let error;
@@ -3461,8 +3462,9 @@ export function createDataverseHandler(deps) {
         if (refused) result = refused;
         else if (req.method === 'OPTIONS' && (preflight || anonymousOptions)) {
           meta.kind = 'options';
-          // The recorded 200 preflight is the Web API's; the token, discovery and sign-in paths keep the plain 204.
-          result = preflight && /^\/api\/data\//i.test(c.url.pathname) ? preflightAnswer(req) : { status: 204 };
+          // The recorded 200 preflight is the Web API's and the background operation status monitor's (live cov10-cross
+          // 1797697671590 cross.background-monitor-cors-preflight); the token, discovery and sign-in paths keep the plain 204.
+          result = preflight && PREFLIGHT_PATH.test(c.url.pathname) ? preflightAnswer(req) : { status: 204 };
         } else {
           // One request context per call: x-ms-correlation-request-id (when it is a plain token) or the request id correlates
           // the committed events, jobs and web hooks this request causes.

@@ -1257,7 +1257,9 @@ test('a failed background operation is retried on a backoff, and the retry count
   await t.flush();
   assert.equal(calls, 1);
   assert.equal(bgRow(t, id).retrycount, 1);
-  assert.equal(bgRow(t, id).backgroundoperationstatecode, 0, 'waits for its retry');
+  // The retry waits Locked and In Progress (live cov10-cross 1797697671590 cross.background-operation-failure-monitor.row).
+  assert.equal(bgRow(t, id).backgroundoperationstatecode, 2, 'waits for its retry');
+  assert.equal(bgRow(t, id).backgroundoperationstatuscode, 20);
   assert.deepEqual(
     t.tasks.map((task) => task.due - t.time.now),
     [1000],

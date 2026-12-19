@@ -1,4 +1,4 @@
-// @test-kind observation: the background-operation status monitor over loopback HTTP checked against the live cov9-cross recording (run 1797673239750), step ids per test; invented schema, not replay cases
+// @test-kind observation: the background-operation status monitor over loopback HTTP checked against the live cov9-cross (run 1797673239750) and cov10-cross (run 1797697671590) recordings, step ids per test; invented schema, not replay cases
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyState } from '../lib/data.mjs';
@@ -37,6 +37,7 @@ let release = () => {};
 const held = () => new Promise((resolve) => (release = resolve));
 const mirror = async (ctx) => {
   if (ctx.inputs.Text === 'hold') await held();
+  if (ctx.inputs.Text === 'fail') throw new Error('Invented controlled failure');
   return { outputs: { TextReply: ctx.inputs.Text, AmountReply: 0 } };
 };
 
@@ -147,4 +148,74 @@ test('the monitor of an operation that has not completed names Retry-After: 120;
   release();
   const done = await settled(location);
   assert.equal(done.headers.get('retry-after'), null);
+});
+
+const ROW_SELECT =
+  '$select=backgroundoperationstatecode,backgroundoperationstatuscode,outputparameters,errorcode,errormessage,retrycount';
+const rowOf = async (send, location) => {
+  const id = location.split('/').pop();
+  const read = await send('GET', `/api/data/v9.2/backgroundoperations(${id})?${ROW_SELECT}`);
+  assert.equal(read.status, 200, read.text);
+  return JSON.parse(read.text);
+};
+
+// Live cov10-cross 1797697671590 cross.background-cancel-before-start.row-later: {"Key":"AmountReply","Value":0.0}.
+test('the row keeps the decimal point of a Decimal output in its output parameters', async (t) => {
+  const { send, queue, settled } = await start(t);
+  const location = await queue('r10');
+  await settled(location);
+  const row = await rowOf(send, location);
+  assert.equal(
+    row.outputparameters,
+    '[{"Key":"TextReply","Value":"r10"},{"Key":"AmountReply","Value":0.0},{"Key":"StringsReply","Value":null}]',
+  );
+});
+
+// Live cov10-cross 1797697671590 cross.background-operation-failure-monitor (and .coded, .inner, .unhandled), .row and
+// .row-later: after its first attempt fails the operation waits for its retry Locked and In Progress (2/20), with no error
+// members on the monitor or the row.
+test('a failed attempt waits for its retry Locked and In Progress, without error members', async (t) => {
+  const { send, queue } = await start(t);
+  const location = await queue('fail');
+  let row;
+  for (let n = 0; n < 200 && !(row?.retrycount >= 1); n++) {
+    row = await rowOf(send, location);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(row.retrycount >= 1);
+  assert.deepEqual(
+    [row.backgroundoperationstatecode, row.backgroundoperationstatuscode, row.errorcode, row.errormessage],
+    [2, 20, null, null],
+  );
+  const monitor = await send('GET', location);
+  assert.equal(monitor.text, '{\r\n  "backgroundOperationStateCode": 2,\r\n  "backgroundOperationStatusCode": 20\r\n}');
+  assert.equal(monitor.headers.get('retry-after'), '120');
+});
+
+// Live cov10-cross 1797697671590 cross.background-monitor-cors-preflight and .delete: a preflight without a token answers
+// 200 with the requested headers and an hour's lifetime, naming only a method a browser has to ask for.
+test('a CORS preflight on the monitor answers as the Web API preflight does', async (t) => {
+  const { send, queue } = await start(t);
+  const location = await queue('hold');
+  t.after(() => release());
+  for (const [method, allowed] of [
+    ['GET', null],
+    ['DELETE', 'DELETE'],
+  ]) {
+    const answer = await send('OPTIONS', location, {
+      bearer: false,
+      headers: {
+        origin: 'https://example.invalid',
+        'access-control-request-method': method,
+        'access-control-request-headers': 'authorization,content-type',
+      },
+    });
+    assert.equal(answer.status, 200, method);
+    assert.equal(answer.text, '');
+    assert.equal(answer.headers.get('access-control-allow-origin'), '*');
+    assert.equal(answer.headers.get('access-control-allow-headers'), 'authorization,content-type');
+    assert.equal(answer.headers.get('access-control-allow-methods'), allowed);
+    assert.equal(answer.headers.get('access-control-max-age'), '3600');
+    assert.equal(answer.headers.get('odata-version'), null);
+  }
 });

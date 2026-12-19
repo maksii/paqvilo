@@ -136,7 +136,21 @@ const methodNotAllowed = (verb) => {
   return monitorAnswer(405, JSON.stringify({ Message: message }), { Allow: MONITOR_ALLOW });
 };
 // Parameters are stored as a JSON array of { Key, Value } (backgroundoperation inputparameters and outputparameters).
-const keyValues = (obj) => JSON.stringify(Object.entries(obj).map(([Key, Value]) => ({ Key, Value })));
+// A Decimal output keeps its decimal point (live cov10-cross 1797697671590 cross.background-cancel-before-start.row-later:
+// {"Key":"AmountReply","Value":0.0}).
+const keyValue = ([Key, Value], decimals) =>
+  decimals.has(Key) && Number.isInteger(Value)
+    ? `{"Key":${JSON.stringify(Key)},"Value":${Value}.0}`
+    : JSON.stringify({ Key, Value });
+const keyValues = (obj, decimals = new Set()) =>
+  `[${Object.entries(obj)
+    .map((entry) => keyValue(entry, decimals))
+    .join(',')}]`;
+// The names of a custom API's Decimal response properties.
+const decimalOutputs = (store, name) =>
+  new Set(
+    [...responsePropertyTypes(store, name)].filter(([, type]) => type === 'Decimal').map(([property]) => property),
+  );
 // The errorcode columns hold the Dataverse error number as a signed int; 0 when the error carries no Dataverse code.
 const errorNumber = (error) => {
   const code = dataverseError(error, {}).body?.error?.code;
@@ -627,7 +641,7 @@ function finishBulkDeleteSpan(span, done) {
 }
 
 // The operation's result as row values: its output, or its error. The @odata.context annotation is not an output.
-async function invokeOutcome(op, call) {
+async function invokeOutcome(op, call, decimals) {
   try {
     const result = await op.handle(call);
     const output = { ...result?.body };
@@ -636,7 +650,7 @@ async function invokeOutcome(op, call) {
     // cross.background-status-monitor-get: StringsReply null).
     for (const [name, value] of Object.entries(result?.sdkOutputs?.values ?? {}))
       if (value === null && name in output) output[name] = null;
-    return { backgroundoperationstatuscode: STATUS.Succeeded, outputparameters: keyValues(output) };
+    return { backgroundoperationstatuscode: STATUS.Succeeded, outputparameters: keyValues(output, decimals) };
   } catch (error) {
     return {
       backgroundoperationstatuscode: STATUS.Failed,
@@ -1364,29 +1378,33 @@ export async function install(
     attempt < BACKGROUND_RETRY_DELAYS.length &&
     rowOf(store, 'backgroundoperation', id)?.backgroundoperationstatuscode !== CANCELING;
 
-  // The row waits for its retry, with the retry count raised; the retry is queued on the backoff for this attempt.
+  // The row waits for its retry Locked and In Progress (2/20), with its start time and the retry count raised; the retry is
+  // queued on the backoff for this attempt (live cov10-cross 1797697671590 cross.background-operation-failure-monitor.row
+  // and .row-later: 2/20, retrycount 1, for each failure mode, 65 s and 5 min after the start).
   async function queueRetry(id, op, call, callback, location, attempt) {
-    await setRow('backgroundoperation', id, {
-      backgroundoperationstatecode: STATE.Ready,
-      backgroundoperationstatuscode: STATUS.WaitingForResources,
-      retrycount: attempt + 1,
-    });
-    queueBackground(id, op, call, callback, location, BACKGROUND_RETRY_DELAYS[attempt]);
+    await setRow('backgroundoperation', id, { retrycount: attempt + 1 });
+    queueBackground(id, op, call, callback, location, { delayMs: BACKGROUND_RETRY_DELAYS[attempt], retry: true });
   }
+  // A queued run starts on a Ready row, or on a row that waits In Progress for its retry.
+  const runnable = (row, retry) =>
+    row.backgroundoperationstatecode === STATE.Ready ||
+    (retry &&
+      row.backgroundoperationstatecode === STATE.Locked &&
+      row.backgroundoperationstatuscode === STATUS.InProgress);
 
-  async function runBackground(id, op, call, callback, location, span = null) {
+  async function runBackground(id, op, call, callback, location, { span = null, retry = false } = {}) {
     const current = rowOf(store, 'backgroundoperation', id);
     if (!current) return;
     let patch = { backgroundoperationstatuscode: STATUS.Canceled };
     if (current.backgroundoperationstatuscode !== CANCELING) {
-      if (current.backgroundoperationstatecode !== STATE.Ready) return;
+      if (!runnable(current, retry)) return;
       await setRow('backgroundoperation', id, {
         backgroundoperationstatecode: STATE.Locked,
         backgroundoperationstatuscode: STATUS.InProgress,
         starttime: stamp(),
       });
       // A cancel that arrives while the operation runs does not stop it: Dataverse keeps the started result.
-      patch = await invokeOutcome(op, call);
+      patch = await invokeOutcome(op, call, decimalOutputs(store, op.name));
       const attempt = current.retrycount ?? 0;
       if (retryable(id, patch, attempt)) {
         await queueRetry(id, op, call, callback, location, attempt);
@@ -1433,14 +1451,11 @@ export async function install(
   }
 
   // Queues a background operation's run on a later tick, or after delayMs for a retry. A row a reset removed, or one no
-  // longer Ready (and not being canceled), runs nothing and opens no job span.
-  function queueBackground(id, op, call, callback, location, delayMs = 0) {
+  // longer runnable (and not being canceled), runs nothing and opens no job span.
+  function queueBackground(id, op, call, callback, location, { delayMs = 0, retry = false } = {}) {
     defer(() => {
       const queued = rowOf(store, 'backgroundoperation', id);
-      if (
-        !queued ||
-        (queued.backgroundoperationstatuscode !== CANCELING && queued.backgroundoperationstatecode !== STATE.Ready)
-      )
+      if (!queued || (queued.backgroundoperationstatuscode !== CANCELING && !runnable(queued, retry)))
         return Promise.resolve();
       return runJob(
         store,
@@ -1451,7 +1466,7 @@ export async function install(
           actor: userActor(call.user),
           attributes: { backgroundOperationId: id, message: op.name, callback: callback !== null },
         },
-        (span) => runBackground(id, op, call, callback, location, span),
+        (span) => runBackground(id, op, call, callback, location, { span, retry }),
       );
     }, delayMs);
   }
@@ -1552,8 +1567,7 @@ export async function install(
         backgroundOperationErrorCode: row.errorcode,
         backgroundOperationErrorMessage: row.errormessage,
       });
-    const types = responsePropertyTypes(store, row.name);
-    const decimals = new Set([...types].filter(([, type]) => type === 'Decimal').map(([name]) => name));
+    const decimals = decimalOutputs(store, row.name);
     // An operation still queued or running tells the poller when to ask again (live cov9-cross 1797673239750
     // cross.background-status-monitor-get.early at 0/0 and cross.background-status-monitor-delete.fresh.after at 2/20).
     const pending = row.backgroundoperationstatecode === STATE.Completed ? {} : { 'Retry-After': MONITOR_RETRY_AFTER };
