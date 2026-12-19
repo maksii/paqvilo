@@ -18,6 +18,7 @@ import {
   formattedValue,
   compareSortKeys,
   dateTimeRangeError,
+  dateTimeBehavior,
   isDateOnlyField,
   dateGroupValue,
   equalityKey,
@@ -846,6 +847,8 @@ function parsePagingCookie(value) {
           last: child.attrs.lastnull === '1' ? '' : child.attrs.last,
           first: child.attrs.firstnull === '1' ? '' : child.attrs.first,
           empty: child.attrs.lastempty === '1',
+          // A Web API bound written last="" without lastnull is an empty text (live cov5-fetchxml cookie.empty-bound-other-types).
+          blank: child.attrs.lastnull !== '1' && child.attrs.last === '',
         },
       ]),
     ),
@@ -886,15 +889,31 @@ const cookieValue = (value) => {
   if (typeof raw === 'boolean') return raw ? '1' : '0';
   return String(raw);
 };
-// The Web API writes a date and time bound in UTC with its offset, and a date-only bound at midnight without one (live
-// cov4-fetchxml cookie.datetime-order.page1 and desc-page1, cookie.dateonly-order.page1 and page2-no-cookie).
+const LABEL_ORDERS = new Set(['lookup', 'customer', 'owner', 'picklist', 'state', 'status', 'multiselectpicklist']);
+// The cursor of a label-sorted order: the label column's text, null for a null bound and an empty text for last="". A yes/no
+// order sorts by its value: its label names the option, and an empty text comes before both (live cov5-fetchxml
+// cookie.empty-bound-other-types.boolean-label, .choice-label, .lookup-label).
+function labelCursorKey(cookie, spec) {
+  const entry = cookie.values.get(cookieColumnName(spec.attribute, spec.definition));
+  if (entry?.last == null) return null;
+  if (entry.last === '' && !entry.blank) return makeSortKey(null, { definition: spec.definition });
+  if (fieldKind(spec.definition) !== 'boolean') return { t: 's', v: entry.last };
+  if (entry.last === '') return { t: 'n', v: -Infinity };
+  const option = (spec.definition?.options ?? []).find((item) => String(item.label) === entry.last);
+  return option == null ? null : makeSortKey(Boolean(Number(option.value)), { definition: spec.definition });
+}
+// The Web API writes a date and time bound in UTC with its offset, a time-zone-independent one without an offset, and a
+// date-only bound at midnight (live cov4-fetchxml cookie.datetime-order.page1 and desc-page1, cookie.dateonly-order.page1
+// and page2-no-cookie; cov5-fetchxml cookie.timezone-independent-order.page1).
 function webApiCookieValue(value, definition) {
   const raw = scalar(value);
   if (fieldKind(definition) !== 'datetime' || typeof raw !== 'string') return cookieValue(value);
   const date = /^\d{4}-\d{2}-\d{2}/.exec(raw)?.[0];
   if (date && isDateOnlyField(definition)) return `${date}T00:00:00`;
   const ms = Date.parse(raw);
-  return Number.isFinite(ms) ? new Date(ms).toISOString().replace(/(?:\.\d+)?Z$/, '+00:00') : cookieValue(value);
+  if (!Number.isFinite(ms)) return cookieValue(value);
+  const offset = dateTimeBehavior(definition) === 'timezoneindependent' ? '' : '+00:00';
+  return new Date(ms).toISOString().replace(/(?:\.\d+)?Z$/, offset);
 }
 // A cookie value is text: its sort key takes the column's type, so it orders against the rows' keys as the row values do.
 // A column without metadata takes a number when the page's rows hold numbers.
@@ -2541,20 +2560,25 @@ function clusteredSumOrAverage(column, values) {
       return keyed.indexOf(related[0]) + 1;
     const lastValues = [];
     for (const [index, spec] of specs.entries()) {
+      const kind = String(spec.definition?.dataverseType ?? '').toLowerCase();
+      // Lookup and choice orders sort by name or label. The Web API's cookie carries that text under the label column, and
+      // resumes after it when the cursor row is gone (live cov5-fetchxml cookie.choice-order-service-cookie.cursor-deleted-page3,
+      // cookie.custom-lookup-order-service-cookie.cursor-deleted-page4); other cookies resume at the page offset.
+      if (LABEL_ORDERS.has(kind) || (plan.dataverseWebApi && fieldKind(spec.definition) === 'boolean')) {
+        const key = plan.dataverseWebApi ? labelCursorKey(cookie, spec) : null;
+        if (key == null || mixesKeyTypes(keyed, index, key)) return null;
+        lastValues.push(key);
+        continue;
+      }
       const entry = cookie.values.get(spec.attribute);
       if (entry?.last == null) return null;
-      const kind = String(spec.definition?.dataverseType ?? '').toLowerCase();
-      // ponytail: lookup and choice orders sort by name or label, which the cookie's raw value does not carry; they resume
-      // at the page offset, so a cursor row deleted between pages shifts the next page by one row. Carrying the label in
-      // the cookie (an extra attribute read here) is the upgrade.
-      if (['lookup', 'customer', 'owner', 'picklist', 'state', 'status', 'multiselectpicklist'].includes(kind))
-        return null;
       // An empty last is the null marker (cookieValue(null)) unless the entry says it was an empty text, as the OData skip
       // token reads it (data.mjs cursorValue):
       // makeSortKey(null) orders it first ascending, as compareSortKeys orders every null (keysetPage's compare).
-      const key = entry.empty
-        ? makeSortKey('', { definition: spec.definition })
-        : cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
+      const key =
+        entry.empty || (plan.dataverseWebApi && entry.blank)
+          ? makeSortKey('', { definition: spec.definition })
+          : cursorSortKey(entry.last, spec.definition, columnSample(keyed, index), timeZoneOffsetMinutes);
       if (mixesKeyTypes(keyed, index, key)) return null;
       lastValues.push(key);
     }

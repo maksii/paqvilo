@@ -42,7 +42,8 @@ import {
 } from './data.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import { DATAVERSE_SYSTEM_COLUMNS, parseXmlDocument, webApiPagingCookie } from './fetchxml-engine.mjs';
-import { assertNativeColumn, assertNativeFetchXml, nativeFetchSchema } from './fetchxml-native.mjs';
+import { assertFetchTable, assertNativeColumn, assertNativeFetchXml, nativeFetchSchema } from './fetchxml-native.mjs';
+import { withRelationship } from './dataverse-predefined.mjs';
 import {
   expressionPaths,
   nativeExpressionPaths,
@@ -450,15 +451,21 @@ const aggregateContext = (c, info, names) =>
 const ODATA_COMPARISON =
   /^\s*([A-Za-z_]\w*)\s+(eq|ne|gt|ge|lt|le)\s+('(?:[^']|'')*'|-?\d+(?:\.\d+)?|true|false|null)\s*$/i;
 // The conditions of a plain $filter of comparisons joined by and; null for any other.
+// Comparisons joined by one connective, and or or (live cov5-fetchxml combo.expand-filter-other-forms, .or).
 function linkFilter(text) {
   if (!text?.trim()) return '';
+  const ors = text.split(/\s+or\s+/i);
+  const ands = text.split(/\s+and\s+/i);
+  if (ors.length > 1 && ands.length > 1) return null;
   const conditions = [];
-  for (const part of text.split(/\s+and\s+/i)) {
-    const starts = STARTS_WITH.exec(part);
-    if (starts) {
-      const value = starts[2].replaceAll("''", "'");
+  for (const part of ors.length > 1 ? ors : ands) {
+    const call = TEXT_FUNCTION.exec(part);
+    if (call) {
+      const [, name, column, literal] = call;
+      const value = literal.replaceAll("''", "'");
+      const [operator, written] = TEXT_FUNCTIONS[name.toLowerCase()](value);
       conditions.push(
-        `<condition attribute="${starts[1]}" operator="begins-with" value="${xmlAttributeText(value)}" />`,
+        `<condition attribute="${column}" operator="${operator}" value="${xmlAttributeText(written)}" />`,
       );
       continue;
     }
@@ -477,11 +484,17 @@ function linkFilter(text) {
       : (BOOLEAN_TEXT[literal.toLowerCase()] ?? literal);
     conditions.push(`<condition attribute="${name}" operator="${op}" value="${xmlAttributeText(value)}" />`);
   }
-  return `<filter>${conditions.join('')}</filter>`;
+  return `<filter${ors.length > 1 ? ' type="or"' : ''}>${conditions.join('')}</filter>`;
 }
 const BOOLEAN_TEXT = { true: '1', false: '0' };
-// startswith(column,'text') filters the link by the text's start (live cov4-fetchxml combo.expand-filter-function).
-const STARTS_WITH = /^\s*startswith\(\s*([A-Za-z_]\w*)\s*,\s*'((?:[^']|'')*)'\s*\)\s*$/i;
+// startswith, endswith and contains(column,'text') filter the link by the text (live cov4-fetchxml
+// combo.expand-filter-function, cov5-fetchxml combo.expand-filter-other-forms, .endswith).
+const TEXT_FUNCTION = /^\s*(startswith|endswith|contains)\(\s*([A-Za-z_]\w*)\s*,\s*'((?:[^']|'')*)'\s*\)\s*$/i;
+const TEXT_FUNCTIONS = {
+  startswith: (value) => ['begins-with', value],
+  endswith: (value) => ['ends-with', value],
+  contains: (value) => ['like', `%${value}%`],
+};
 // The alias of a link that a $expand beside FetchXML joins (live cov2-fetchxml combo.expand-single-valued).
 const EXPAND_ALIAS = '_LinkEntityAliasPrefix';
 const FETCH_OPEN = /^(\s*<fetch\b)([^>]*)/i;
@@ -6282,6 +6295,14 @@ export function createRecordHandlers({
       return fetchXmlPage(navigation, target, answer.fetchXml, { order: answer.columnOrder });
     }
     assertPredefinedAnswered(c.url);
+    // A direct read's fetchXml on a navigation reads the navigation's table, scoped to the parent's rows (live
+    // cov5-fetchxml nav.fetch-on-existing-navigation, .many-to-many, .other-table).
+    const fetchXml = c.url.searchParams.get('fetchXml');
+    if (fetchXml != null && readsNatively(c)) {
+      assertFetchTable(fetchXml, target.logicalName, mapping.logicalName);
+      assertBesideFetch(navigation, target);
+      return fetchXmlPage(navigation, target, withRelationship({ store }, navigation, fetchXml));
+    }
     if (groupsRelated(c)) return nativeApply(navigation, target, { ids: rows.map((row) => row[target.idColumn]) });
     const base = `${c.origin}/api/data/${c.version}/${mapping.entitySet}(${route.key})/${route.segment}`;
     return collectionPage(navigation, target, { ids: rows.map((row) => row[target.idColumn]), nextBase: base });

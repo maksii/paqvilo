@@ -1038,7 +1038,8 @@ function pluginFaultDetails(
   // The store of file columns answers for a column without a file (live open27 annotated.032).
   const fileStore =
     code === '0x80040217' && message?.startsWith('No file attachment found for attribute: ') ? FILE_STORE_PLUGIN : null;
-  const serviceMethod = query ? 'QUERY' : method;
+  // details.serviceMethod: the message whose step raised it, when another than the request's own.
+  const serviceMethod = details.serviceMethod ?? (query ? 'QUERY' : method);
   const step = validation ? validationStep('POST') : faultStep(details, fileStore ?? table, serviceMethod, code);
   const plugin =
     api[1] === SERVICE_PLUGIN ? (details.service ?? fileStore ?? TABLE_SERVICE_PLUGINS[table] ?? api[1]) : api[1];

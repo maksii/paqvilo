@@ -123,7 +123,8 @@ function intersectCondition(store, rel, parent) {
 // The records layer sets c.navigation = { parent: { mapping, id }, name } for these; any other property route
 // (or an unknown or single-valued relationship) is refused, never answered with the unfiltered set.
 // ponytail: the parent link is assumed non-null (the id column).
-function withRelationship(api, c, fetchXml) {
+// A fetchXml on a navigation is scoped the same way (live cov5-fetchxml nav.fetch-on-existing-navigation, .many-to-many).
+export function withRelationship(api, c, fetchXml) {
   if (c.route?.kind !== 'property') return fetchXml;
   const nav = c.navigation;
   const parentMapping = nav?.parent?.mapping;

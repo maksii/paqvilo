@@ -102,6 +102,29 @@ export function nativeNodeXml(node, below = false) {
   return inner || text ? `<${node.name}${attributes}>${text}${inner}</${node.name}>` : `<${node.name}${attributes} />`;
 }
 
+/**
+ * A query on a navigation names the navigation's table: another one fails with the query as the platform writes it, in
+ * the Retrieve of the parent row (live cov5-fetchxml nav.fetch-on-existing-navigation.other-table; the step is the parent
+ * table's Retrieve step of open27 annotated.*).
+ */
+export function assertFetchTable(xml, logical, parent) {
+  let fetch;
+  try {
+    fetch = parseXmlDocument(xml, { root: 'fetch' });
+  } catch {
+    return; // The query's own checks refuse what does not parse.
+  }
+  const entity = children(fetch, 'entity')[0];
+  const name = entity?.attrs.name;
+  if (name == null || name === logical) return;
+  const head = `<fetch distinct="${isTrue(fetch.attrs.distinct)}" useraworderby="false" no-lock="false" mapping="logical">`;
+  throw query(
+    `Entity Name specified in FetchXml does not match the entity name in the EntityExpression platformNameFromFetchXml: ${name} platformName: ${logical} fetchxml: ${head}${nativeNodeXml(entity)}</fetch>`,
+    '0x80041128',
+    { platformName: 'QueryBuilderEntitiesDontMatch', logical: parent, serviceMethod: 'GET' },
+  );
+}
+
 // details.unannotated answers no annotations (dataverse-odata.mjs dataverseError).
 const conversion = (message, innerCode, details = {}) =>
   new DataError(message, 400, 'InvalidFetchXml', { innerCode, unannotated: true, ...details });
@@ -244,15 +267,18 @@ export function assertNativeFetchXml(fetch, schema) {
   assertCountedColumns(state, schema);
 }
 
-// An aggregate orders by the aliases of its columns (live cov-fetchxml agg.order-alias-unknown).
+// An aggregate orders by the aliases of its columns, those of the order's own entity or link: a link's alias is none of the
+// root's (live cov-fetchxml agg.order-alias-unknown, cov5-fetchxml agg.link-groupby-choice-and-dategrouping.no-count-order-month).
 function assertOrderAliases(state) {
   if (!state.aggregate) return;
-  for (const node of state.nodes.keys())
+  for (const node of state.nodes.keys()) {
+    const own = children(node, 'attribute').map((attribute) => attribute.attrs.alias);
     for (const order of children(node, 'order')) {
       const { alias } = order.attrs;
-      if (alias != null && !state.aliases.includes(alias))
+      if (alias != null && !own.includes(alias))
         throw conversion(`'${alias}' alias specified in order does not exist.`, '0x8004110a');
     }
+  }
 }
 
 function assertNoImageOrder(state, schema) {
@@ -318,18 +344,23 @@ function assertPagingCookie(state, fetch, root, logical) {
   assertCookieBounds(state, cookie, logical, key);
 }
 // A bound written last="" (not lastnull="1") of a column the platform converts is a null argument of its condition (live
-// cov4b-fetchxml cookie.null-boundary-scalar.page2-alt-empty-row-a and -row-b).
+// cov4b-fetchxml cookie.null-boundary-scalar.page2-alt-empty-row-a and -row-b; cov5-fetchxml
+// cookie.empty-bound-other-types.money, .decimal, .double, .datetime). A text or label bound is an empty text.
 function assertCookieBounds(state, cookie, logical, key) {
   for (const child of cookie.children) {
     if (child.name === key || child.attrs.lastnull === '1' || child.attrs.last !== '') continue;
-    const type = conditionClrType(state.schema.definition(logical, child.name));
-    if (type)
-      throw query(
-        `Condition for attribute '${logical}.${child.name}': expected argument(s) of type '${type}' but received 'System.DBNull'.`,
-        '0x80040203',
-        { platformName: 'InvalidArgument' },
-      );
+    const reason = nullBoundReason(state.schema.definition(logical, child.name));
+    if (reason)
+      throw query(`Condition for attribute '${logical}.${child.name}': ${reason}`, '0x80040203', {
+        platformName: 'InvalidArgument',
+      });
   }
+}
+function nullBoundReason(definition) {
+  if (fieldKind(definition) === 'datetime') return 'date-time values are expected to be passed as strings or DateTime.';
+  const type = conditionClrType(definition);
+  if (type === 'System.Double') return 'The value of type System.DBNull could not be parsed';
+  return type ? `expected argument(s) of type '${type}' but received 'System.DBNull'.` : null;
 }
 
 function table(state, name) {
