@@ -1969,7 +1969,12 @@ function requestRefusal(c, route) {
       refused.headers.Allow = req.method === 'MERGE' ? 'PATCH,OPTIONS,GET,HEAD,POST' : 'POST,OPTIONS,GET,HEAD,POST';
     return refused;
   }
-  return versionRefusal(req.headers['odata-version'], requestId);
+  const refused = versionRefusal(req.headers['odata-version'], requestId);
+  // A $batch is refused by the batch reader: its streaming media type and REQ_ID twice (live cov3-cross
+  // odata-version-bad-batch-top-level).
+  if (refused && route.kind === 'batch')
+    Object.assign(refused.headers, { 'Content-Type': STREAMING_TYPE, REQ_ID: [requestId, requestId] });
+  return refused;
 }
 
 // The 412 for an OData-Version header the service does not take, at top level and in a batch part; undefined otherwise.
@@ -2047,13 +2052,13 @@ async function dataApi(d, c, route) {
   }
   // A refusal comes after the caller is known: its answer carries the caller's remaining limits.
   const refusal = requestRefusal(c, route);
-  const handle = (caller) => {
-    const request = dataRequest(c, route, caller);
-    if (refusal?.status !== 412) return handleDataRequest(d, request);
-    // A write answers the 412 without running (live cov-writes writes.odata-version-old-on-write).
-    return c.method === 'GET' ? versionRefusalAfterPath(d, request, refusal) : refusal;
+  // A write, a $batch included, is refused 412 without running (live cov3-cross odata-version-bad-batch-top-level).
+  const answer = (caller) => {
+    if (!refusal) return handleDataRequest(d, dataRequest(c, route, caller));
+    if (refusal.status === 412 && c.method === 'GET')
+      return versionRefusalAfterPath(d, dataRequest(c, route, caller), refusal);
+    return refusal;
   };
-  const answer = (caller) => (refusal && refusal.status !== 412 ? refusal : handle(caller));
   return authenticated(d, c, answer);
 }
 

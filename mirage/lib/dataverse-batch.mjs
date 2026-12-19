@@ -14,7 +14,10 @@ const FRAME_ERROR = 'Stream was not readable.';
 // The native wording after "InnerException" is a guess.
 const JSON_BATCH =
   "Error identified in Payload provided by the user for Entity :''  ---->  InnerException : Batch content must be multipart/mixed.";
-const MAX_URL = 65536; // assumed to count the path and query only, not the absolute URL
+// The batch reader takes each part URL as a .NET Uri, which refuses a string over 0xFFF0 characters: a part URL of 65,530
+// characters, relative or absolute, refuses the whole batch (live cov3-cross batch-part-url-*); 52,825 is served.
+const MAX_URL = 0xfff0;
+const URL_TOO_LONG = 'Invalid URI: The Uri string is too long.';
 const URL_CODE = '0x80060888';
 const ROLLBACK = Symbol('rollback');
 // Matches "name@odata.bind": "$1" and "name@odata.id": "$1" values; group 2 is the Content-ID.
@@ -145,6 +148,7 @@ function httpRequest(text) {
     );
   const { headers, rest } = readHeaders(end < 0 ? '' : text.slice(end + 1));
   const url = match[2].trimEnd().replaceAll(' ', '%20');
+  if (url.length > MAX_URL) throw invalid(URL_TOO_LONG, URL_CODE);
   const body = filePayload(method, url, headers)
     ? Buffer.from(rest, 'latin1')
     : utf8(withoutForeignParts(rest)) || undefined;
@@ -405,7 +409,7 @@ async function executeRequest(request, { dispatch, origin, base, requestId }, re
     url = target + url.slice(head[0].length);
   }
   if (url.length > MAX_URL) {
-    return { status: 400, body: { error: { code: URL_CODE, message: 'Invalid URI: The Uri string is too long.' } } };
+    return { status: 400, body: { error: { code: URL_CODE, message: URL_TOO_LONG } } };
   }
   let body = request.body;
   if (typeof body === 'string') {
