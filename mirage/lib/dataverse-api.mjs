@@ -1858,9 +1858,6 @@ const disabledEnvelope = (user, requestId) =>
     requestId,
   );
 
-const INVALID_CALLER =
-  'CallerId provided for impersonation is invalid. Provided CallerId is either NULL or empty string';
-
 // A caller id that cannot be read, or an object id that names no user: 403 without a body, before the service answers.
 const noCaller = () => ({
   status: 403,
@@ -2014,9 +2011,9 @@ async function dataApi(d, c, route) {
   const refusal = requestRefusal(c, route);
   const handle = (caller) => {
     const request = dataRequest(c, route, caller);
-    return refusal?.status === 412 && c.method === 'GET'
-      ? versionRefusalAfterPath(d, request, refusal)
-      : handleDataRequest(d, request);
+    if (refusal?.status !== 412) return handleDataRequest(d, request);
+    // A write answers the 412 without running (live cov-writes writes.odata-version-old-on-write).
+    return c.method === 'GET' ? versionRefusalAfterPath(d, request, refusal) : refusal;
   };
   const answer = (caller) => (refusal && refusal.status !== 412 ? refusal : handle(caller));
   return authenticated(d, c, answer);
@@ -2057,17 +2054,24 @@ function dataRequest(c, route, { user, caller, identity, bodyBuffer }) {
 // CallerObjectId / MSCRMCallerID impersonation: { user } for the impersonated principal, { user: null } without the headers,
 // { refused } with the envelope of an invalid or disabled target. A top-level request and each $batch part (a part's own
 // headers control it) resolve it here.
-function impersonatedUser(d, caller, headers, requestId) {
-  const callerObjectId = headers.callerobjectid;
-  // An empty MSCRMCallerID names nobody: the caller acts as itself (live cov-writes writes.impersonate-empty-header).
-  const callerId = String(headers.mscrmcallerid ?? '').trim() ? headers.mscrmcallerid : undefined;
+// A header value that names someone: an empty one names nobody.
+const namedCaller = (value) => (String(value ?? '').trim() ? value : undefined);
+
+function impersonatedUser(d, caller, headers, requestId, { part = false } = {}) {
+  // An empty MSCRMCallerID or CallerObjectId names nobody: the caller acts as itself (live cov-writes
+  // writes.impersonate-empty-header, cov2-writes writes.impersonate-objectid-empty).
+  const callerObjectId = namedCaller(headers.callerobjectid);
+  const callerId = namedCaller(headers.mscrmcallerid);
   if (callerObjectId === undefined && callerId === undefined) return { user: null };
   if (!d.principals.canImpersonate(caller)) throw privilegeDenied(d, caller, 'prvActOnBehalfOfAnotherUser');
   const byObjectId = callerObjectId !== undefined;
-  const value = String(byObjectId ? callerObjectId : callerId);
-  if (!GUID_TEXT.test(value))
-    return { refused: value.trim() ? noCaller() : envelope(400, '0x80048d1A', INVALID_CALLER, requestId) };
+  // An MSCRMCallerID in braces names the same user (live cov2-writes writes.impersonate-callerid-braces).
+  const value = byObjectId ? String(callerObjectId) : String(callerId).replace(/^\{(.*)\}$/s, '$1');
+  if (!GUID_TEXT.test(value)) return { refused: noCaller() };
   const target = byObjectId ? d.principals.byObjectId(value) : d.principals.byId(value);
+  // In a $batch part an MSCRMCallerID that names no user leaves the batch's principal acting (live cov2-writes
+  // writes.batch-part-impersonate-absent-in-changeset created the row); at top level it is not found.
+  if (!target && part && !byObjectId) return { user: null };
   if (!target)
     return {
       refused: byObjectId ? noCaller() : unknownCaller(value, requestId),
@@ -2341,13 +2345,14 @@ const namesNothing = (d, route) =>
   !(route.candidate && d.operations.has(route.candidate.name)) &&
   !Object.values(d.store.state.mappings).some((mapping) => mapping.entitySet === route.set);
 
-// A boolean request header's value, lowercased; one that is no boolean is refused before any write (live cov-writes
-// writes.bypass-plugins-invalid, cov-writes-defs writes.mergelabels-temp-column.invalid).
+// A boolean request header's value, lowercased; one that is no boolean (1 and 0 included) is refused before any write
+// (live cov-writes writes.bypass-plugins-invalid, cov-writes-defs writes.mergelabels-temp-column.invalid, cov2-writes
+// writes.bypass-plugins-numeric-one and writes.suppressdup-invalid-value).
 function booleanHeader(headers, name, parameter) {
   const value = String(headers[name] ?? '')
     .trim()
     .toLowerCase();
-  if (value && !['true', 'false', '1', '0'].includes(value))
+  if (value && value !== 'true' && value !== 'false')
     throw new DataError(`${parameter} parameter should be a boolean`, 405, 'MethodNotAllowed', {
       httpStatus: 405,
       innerCode: '0x80060888',
@@ -2360,7 +2365,8 @@ function bypassRequestSettings(d, headers, caller) {
   // needs prvBypassCustomBusinessLogic; CustomSync also skips the synchronous plug-in phase, as the header asks.
   const pluginsValue = booleanHeader(headers, 'mscrm.bypasscustompluginexecution', 'BypassCustomPluginExecution');
   booleanHeader(headers, 'mscrm.mergelabels', 'MergeLabels');
-  const plugins = ['true', '1'].includes(pluginsValue);
+  booleanHeader(headers, 'mscrm.suppressduplicatedetection', 'SuppressDuplicateDetection');
+  const plugins = pluginsValue === 'true';
   const logic = String(headers['mscrm.bypassbusinesslogicexecution'] ?? '')
     .split(',')
     .map((value) => value.trim().toLowerCase())
@@ -2826,7 +2832,10 @@ async function answerBatch(d, c, common) {
         c.requestId,
       );
     if (route.kind === 'invalid' && !route.candidate) throw new DataError(route.message, 400, 'InvalidRequest');
-    if (route.kind === 'discovery' || route.kind === 'soap' || route.kind === 'batch') {
+    // A part that is itself a $batch is refused by name (live cov2-writes writes.batch-part-nested-batch).
+    if (route.kind === 'batch')
+      return envelope(400, '0x80060888', 'Nested batch requests are not supported.', c.requestId);
+    if (route.kind === 'discovery' || route.kind === 'soap') {
       return envelope(400, '', `The request URI '${target.href}' is not supported inside a batch.`, c.requestId);
     }
     if (!METHODS.has(method))
@@ -2854,7 +2863,7 @@ async function answerBatch(d, c, common) {
     }
     // A part's own CallerObjectId / MSCRMCallerID impersonates for that part; without them the batch's principal acts.
     const partHeaders = { authorization: c.req.headers.authorization, ...headers };
-    const impersonation = impersonatedUser(d, common.caller, partHeaders, c.requestId);
+    const impersonation = impersonatedUser(d, common.caller, partHeaders, c.requestId, { part: true });
     if (impersonation.refused) return impersonation.refused;
     const user = impersonation.user ?? common.user;
     const identity = impersonation.user

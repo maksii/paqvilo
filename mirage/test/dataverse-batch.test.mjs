@@ -115,14 +115,9 @@ test('rejects a missing boundary with 0x80048d19', () => {
   assert.throws(() => parseBatch('multipart/mixed', SAMPLE), check);
 });
 
-// @test-kind observation: recorded native POST $batch of a multipart body sent as application/json answers 400 0x80060888 "Invalid JSON. The value '--' is not a valid number."; the requests-document refusals keep the payload message
-test('a JSON batch whose body is not a requests document is rejected with 0x80048d19 and the payload message', () => {
-  const check = {
-    status: 400,
-    code: 'InvalidBatch',
-    details: { innerCode: '0x80048d19' },
-    message: /^Error identified in Payload provided by the user for Entity :''/,
-  };
+// @test-kind observation: recorded native POST $batch of a multipart body sent as application/json answers 400 0x80060888 "Invalid JSON. The value '--' is not a valid number."; requests that is no array and an item without its URL are refused as the reader reads them (live cov2-writes/1797636111104 writes.json-batch-requests-not-array.string and writes.json-batch-item-without-method.no-url)
+test('a JSON batch whose body is not a requests document is rejected with the reader message', () => {
+  const check = (message) => ({ status: 400, code: 'InvalidBatch', details: { innerCode: '0x80060888' }, message });
   assert.throws(
     () => parseBatch('application/json', SAMPLE),
     (error) =>
@@ -131,8 +126,16 @@ test('a JSON batch whose body is not a requests document is rejected with 0x8004
       error.details.innerCode === '0x80060888' &&
       error.message === "Invalid JSON. The value '--' is not a valid number.",
   );
-  assert.throws(() => parseBatch('application/json', '{"requests":"WhoAmI"}'), check);
-  assert.throws(() => parseBatch('application/json', '{"requests":[{"method":"GET"}]}'), check);
+  assert.throws(
+    () => parseBatch('application/json', '{"requests":"WhoAmI"}'),
+    check(
+      "An unexpected 'PrimitiveValue' node was found when reading from the JSON reader. A 'StartArray' node was expected.",
+    ),
+  );
+  assert.throws(
+    () => parseBatch('application/json', '{"requests":[{"method":"GET"}]}'),
+    check('Request property [URL] is required but is missing.'),
+  );
 });
 
 // JSON batch: {"requests":[...]} runs through the same dispatch as multipart; the answer keeps the multipart form.

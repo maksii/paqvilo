@@ -207,8 +207,18 @@ function parseSection(section, ids) {
 
 // JSON requests keep their submitted order. dependsOn may name earlier operations or a completed atomic group.
 function jsonItem(item) {
-  if (!item || typeof item !== 'object' || typeof item.method !== 'string' || typeof item.url !== 'string')
-    throw invalid(JSON_BATCH);
+  // An item that is no object, or lacks its method or URL, is refused as the reader reads it (live cov2-writes
+  // writes.json-batch-item-without-method, .no-url and .number).
+  if (!item || typeof item !== 'object' || Array.isArray(item))
+    throw unreadableJson(
+      `An unexpected '${Array.isArray(item) ? 'StartArray' : 'PrimitiveValue'}' node was found when reading from the JSON reader. A 'StartObject' node was expected.`,
+    );
+  for (const [property, name] of [
+    ['method', 'METHOD'],
+    ['url', 'URL'],
+  ])
+    if (item[property] == null) throw unreadableJson(`Request property [${name}] is required but is missing.`);
+  if (typeof item.method !== 'string' || typeof item.url !== 'string') throw invalid(JSON_BATCH);
   const headers = {};
   for (const [name, value] of Object.entries(item.headers ?? {})) headers[name.toLowerCase()] = String(value);
   const body = item.body ?? undefined;
@@ -237,6 +247,9 @@ function validateJsonItem(item, id, seen) {
   if (id !== undefined) seen.add(id);
 }
 
+const notAnArray = (value) =>
+  `An unexpected '${value !== null && typeof value === 'object' ? 'StartObject' : 'PrimitiveValue'}' node was found when reading from the JSON reader. A 'StartArray' node was expected.`;
+
 function jsonRequests(rawBody) {
   const text = (Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody ?? '')).replace(/^\uFEFF/, '');
   let payload;
@@ -256,7 +269,8 @@ function jsonRequests(rawBody) {
     throw unreadableJson(
       "JsonLight batch format requires top level property name 'requests' or 'response' but it is missing.",
     );
-  if (!Array.isArray(payload.requests)) throw invalid(JSON_BATCH);
+  // requests that is no array is refused as the reader meets it (live cov2-writes writes.json-batch-requests-not-array).
+  if (!Array.isArray(payload.requests)) throw unreadableJson(notAnArray(payload.requests));
   return payload.requests;
 }
 
@@ -306,6 +320,12 @@ export function parseBatch(contentType, rawBody) {
     if (parsed.parts.length > MAX_REQUESTS)
       throw unreadableJson(
         `The current batch message contains too many parts. A maximum number of '${MAX_REQUESTS}' query operations and change sets are allowed in a batch message.`,
+      );
+    // A change set over the limit is refused by the reader before the batch is counted (live cov2-writes
+    // writes.batch-changeset-over-1000).
+    if (parsed.parts.some((part) => part.kind === 'changeset' && part.requests.length > MAX_REQUESTS))
+      throw unreadableJson(
+        `The current change set contains too many operations. A maximum number of '${MAX_REQUESTS}' operations are allowed in a change set.`,
       );
     const count = parsed.parts.reduce((n, part) => n + (part.kind === 'changeset' ? part.requests.length : 1), 0);
     if (count > MAX_REQUESTS) throw invalid(`The batch contains more than ${MAX_REQUESTS} requests.`);

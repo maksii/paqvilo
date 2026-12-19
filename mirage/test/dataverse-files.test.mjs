@@ -822,7 +822,8 @@ test('a satisfiable range carries Content-Range; a start past the end is 416 wit
   );
 });
 
-test('DownloadBlock with a negative Offset answers the whole file; a zero BlockLength is refused', async () => {
+// A zero BlockLength reads to the end: live cov2-writes/1797636111104 writes.blocks-download-zero-length answered the whole file.
+test('DownloadBlock with a negative Offset or a zero BlockLength answers the whole file', async () => {
   const h = harness();
   await h.hooks.stream(
     request('PATCH', { headers: { 'x-ms-file-name': 'a.txt' }, bodyBuffer: Buffer.from('0123456789') }),
@@ -833,10 +834,8 @@ test('DownloadBlock with a negative Offset answers the whole file; a zero BlockL
   const token = init.body.FileContinuationToken;
   const whole = await h.handle('DownloadBlock')(action({ Offset: -1, BlockLength: 16, FileContinuationToken: token }));
   assert.equal(Buffer.from(whole.body.Data, 'base64').toString(), '0123456789');
-  await assert.rejects(
-    h.handle('DownloadBlock')(action({ Offset: 0, BlockLength: 0, FileContinuationToken: token })),
-    (error) => error.status === 400,
-  );
+  const rest = await h.handle('DownloadBlock')(action({ Offset: 0, BlockLength: 0, FileContinuationToken: token }));
+  assert.equal(Buffer.from(rest.body.Data, 'base64').toString(), '0123456789');
 });
 
 test('a record write of bytes that are not an image is 0x80040203; malformed base64 is 0x80048d19 quoting the literal', () => {

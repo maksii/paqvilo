@@ -454,3 +454,310 @@ test('a collection link answers the linked row when its representation is asked 
   assert.ok(!Object.values(body).includes(null), 'null columns are left out');
   assert.equal((await link({})).status, 204);
 });
+
+// @test-kind observation: live cov2-writes/1797636111104 writes.json-batch-requests-not-array, json-batch-item-without-method (and .no-url, .number), batch-changeset-over-1000 and batch-part-nested-batch
+test('a JSON batch whose requests or items do not read, an overfull change set and a nested batch', async (t) => {
+  const { request, error } = await fixture(t);
+  const send = (body) => request('$batch', { method: 'POST', headers: json, body: JSON.stringify(body) });
+  const refusals = [
+    [
+      { requests: {} },
+      "An unexpected 'StartObject' node was found when reading from the JSON reader. A 'StartArray' node was expected.",
+    ],
+    [
+      { requests: 'x' },
+      "An unexpected 'PrimitiveValue' node was found when reading from the JSON reader. A 'StartArray' node was expected.",
+    ],
+    [
+      { requests: [1] },
+      "An unexpected 'PrimitiveValue' node was found when reading from the JSON reader. A 'StartObject' node was expected.",
+    ],
+    [{ requests: [{ id: '1', url: 'WhoAmI', headers: {} }] }, 'Request property [METHOD] is required but is missing.'],
+    [{ requests: [{ id: '1', method: 'GET', headers: {} }] }, 'Request property [URL] is required but is missing.'],
+  ];
+  for (const [body, message] of refusals) {
+    const response = await send(body);
+    assert.equal(response.status, 400, message);
+    assert.deepEqual(await error(response), { code: '0x80060888', message });
+  }
+  const part = (n) =>
+    `--cs\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\nContent-ID: ${n}\r\n\r\nPOST /api/data/v9.2/widgets HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{}\r\n`;
+  const big = await request('$batch', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/mixed; boundary=b' },
+    body: `--b\r\nContent-Type: multipart/mixed; boundary=cs\r\n\r\n${Array.from({ length: 1001 }, (_, n) => part(n + 1)).join('')}--cs--\r\n--b--\r\n`,
+  });
+  assert.equal(big.status, 400);
+  assert.deepEqual(await error(big), {
+    code: '0x80060888',
+    message:
+      "The current change set contains too many operations. A maximum number of '1000' operations are allowed in a change set.",
+  });
+  const nested = await request('$batch', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/mixed; boundary=b' },
+    body: multipart('b', [
+      'POST /api/data/v9.2/$batch HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{"requests":[]}',
+    ]),
+  });
+  const { parts } = inspectMultipart(Buffer.from(await nested.arrayBuffer()), nested.headers.get('content-type'));
+  assert.equal(nested.status, 400);
+  assert.deepEqual(parts[0].json.error, { code: '0x80060888', message: 'Nested batch requests are not supported.' });
+});
+
+// @test-kind observation: live cov2-writes/1797636111104 writes.batch-collection-bind-content-id answered the part 400 and created neither row
+test('a Content-ID inside a collection bind is read as an unknown segment', async (t) => {
+  const { request, call } = await fixture(t);
+  const [part, row] = [randomUUID(), randomUUID()];
+  const cs = (n, path, body) =>
+    `--cs\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\nContent-ID: ${n}\r\n\r\nPOST /api/data/v9.2/${path} HTTP/1.1\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}\r\n`;
+  const response = await request('$batch', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/mixed; boundary=b' },
+    body: `--b\r\nContent-Type: multipart/mixed; boundary=cs\r\n\r\n${cs(1, 'parts', { partid: part, name: 'P' })}${cs(2, 'widgets', { widgetid: row, name: 'W', 'widget_parts@odata.bind': ['$1'] })}--cs--\r\n--b--\r\n`,
+  });
+  const raw = Buffer.from(await response.arrayBuffer());
+  assert.equal(response.status, 400, raw.toString());
+  assert.ok(
+    raw
+      .toString()
+      .includes(
+        '{"error":{"code":"0x80060888","message":"URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment \'$1\' provided in the URL."}}',
+      ),
+    raw.toString(),
+  );
+  assert.equal((await call(`parts(${part})`)).status, 404);
+  assert.equal((await call(`widgets(${row})`)).status, 404);
+});
+
+// @test-kind observation: live cov2-writes/1797636111104 writes.impersonate-callerid-braces (200), impersonate-objectid-empty (204) and batch-part-impersonate-absent-in-changeset (both rows created)
+test('an MSCRMCallerID in braces, an empty CallerObjectId and a part naming no user', async (t) => {
+  const { request, call, widget } = await fixture(t);
+  const { UserId } = await (await request('WhoAmI')).json();
+  const row = await widget();
+  const patch = (headers) =>
+    request(`widgets(${row})`, {
+      method: 'PATCH',
+      headers: { ...json, ...headers },
+      body: JSON.stringify({ note: 'n' }),
+    });
+  assert.equal((await patch({ MSCRMCallerID: `{${UserId}}` })).status, 204);
+  assert.equal((await patch({ CallerObjectId: '' })).status, 204);
+  assert.equal(
+    (await patch({ MSCRMCallerID: randomUUID() })).status,
+    404,
+    'at top level a user that is not there is not found',
+  );
+  const [first, second] = [randomUUID(), randomUUID()];
+  const cs = (n, id, extra = '') =>
+    `--cs\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\nContent-ID: ${n}\r\n\r\nPOST /api/data/v9.2/widgets HTTP/1.1\r\nContent-Type: application/json\r\n${extra}\r\n${JSON.stringify({ widgetid: id, name: 'W' })}\r\n`;
+  const response = await request('$batch', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/mixed; boundary=b' },
+    body: `--b\r\nContent-Type: multipart/mixed; boundary=cs\r\n\r\n${cs(1, first)}${cs(2, second, `MSCRMCallerID: ${randomUUID()}\r\n`)}--cs--\r\n--b--\r\n`,
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await call(`widgets(${first})`)).status, 200);
+  assert.equal((await call(`widgets(${second})?$select=_ownerid_value`)).body._ownerid_value, UserId);
+});
+
+// @test-kind observation: live cov2-writes/1797636111104 writes.bypass-plugins-numeric-one (1 and 0 answered 405) and writes.suppressdup-invalid-value (405, nothing created)
+test('1 and 0 are no boolean for a bypass header, nor any other word for SuppressDuplicateDetection', async (t) => {
+  const { request, call, widget, error } = await fixture(t);
+  const row = await widget({ note: 'kept' });
+  for (const value of ['1', '0']) {
+    const response = await request(`widgets(${row})`, {
+      method: 'PATCH',
+      headers: { ...json, 'MSCRM.BypassCustomPluginExecution': value },
+      body: JSON.stringify({ note: 'changed' }),
+    });
+    assert.equal(response.status, 405, value);
+    assert.deepEqual(await error(response), {
+      code: '0x80060888',
+      message: 'BypassCustomPluginExecution parameter should be a boolean',
+    });
+  }
+  assert.equal((await call(`widgets(${row})?$select=note`)).body.note, 'kept');
+  const id = randomUUID();
+  const created = await request('widgets', {
+    method: 'POST',
+    headers: { ...json, 'MSCRM.SuppressDuplicateDetection': 'maybe' },
+    body: JSON.stringify({ widgetid: id, name: 'W' }),
+  });
+  assert.equal(created.status, 405);
+  assert.deepEqual(await error(created), {
+    code: '0x80060888',
+    message: 'SuppressDuplicateDetection parameter should be a boolean',
+  });
+  assert.equal((await call(`widgets(${id})`)).status, 404);
+});
+
+// @test-kind observation: live cov2-writes/1797636111104 writes.chunk-final-over-max (204, stored), writes.chunk-token-other-row (204, nothing stored), writes.put-file-octet-stream (204, stored)
+test('a last chunk counts the bytes sent, a block token on a chunk stores nothing, and a PUT of bytes uploads', async (t) => {
+  const { request, call, widget } = await fixture(t);
+  const id = await widget();
+  const file = `widgets(${id})/attachment`;
+  const start = await request(file + '?x-ms-file-name=c.bin', {
+    method: 'PATCH',
+    headers: { 'x-ms-transfer-mode': 'chunked' },
+  });
+  const { search } = new URL(start.headers.get('location'));
+  const over = 64 * 1024 + 1;
+  const last = await request(file + search, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'content-range': `bytes ${over - 5}-${over - 1}/${over}` },
+    body: 'hello',
+  });
+  assert.equal(last.status, 204);
+  assert.equal((await call(`widgets(${id})?$select=attachment_name`)).body.attachment_name, 'c.bin');
+  const other = await widget();
+  const init = await call('InitializeFileBlocksUpload', {
+    method: 'POST',
+    body: {
+      Target: { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: id },
+      FileAttributeName: 'attachment',
+      FileName: 'x.txt',
+    },
+  });
+  const token = init.body.FileContinuationToken;
+  const chunk = await request(`widgets(${other})/attachment?sessiontoken=${encodeURIComponent(token)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'content-range': 'bytes 0-4/5' },
+    body: 'other',
+  });
+  assert.equal(chunk.status, 204);
+  assert.equal((await call(`widgets(${other})?$select=attachment_name`)).body.attachment_name, null);
+  const put = await request(`widgets(${other})/attachment`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'put.txt' },
+    body: 'put me',
+  });
+  assert.equal(put.status, 204);
+  assert.equal(await (await request(`widgets(${other})/attachment/$value`)).text(), 'put me');
+});
+
+// @test-kind observation: live cov2-writes/1797636111104 writes.blocks-* (download-empty-file, commit-unknown-block, init-upload-non-file-column and .absent, upload-bad-token, download-zero-length and .past-end/.fraction, upload-blockid-length-mismatch)
+test('block uploads and downloads refused or read as the service does', async (t) => {
+  const { call, widget, request } = await fixture(t);
+  const id = await widget();
+  const target = { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: id };
+  const action = (name, body) => call(name, { method: 'POST', body });
+  const fault = (response) => [response.status, response.body?.error?.code, response.body?.error?.message];
+  assert.deepEqual(
+    fault(await action('InitializeFileBlocksDownload', { Target: target, FileAttributeName: 'attachment' })),
+    [404, '0x80040217', `No file attachment found for attribute: attachment EntityId: ${id}.`],
+  );
+  assert.deepEqual(
+    fault(await action('InitializeFileBlocksUpload', { Target: target, FileAttributeName: 'note', FileName: 'x' })),
+    [400, '0x80090007', 'Invalid File Attribute Name: [note].'],
+  );
+  const absent = fault(
+    await action('InitializeFileBlocksUpload', { Target: target, FileAttributeName: 'nothing', FileName: 'x' }),
+  );
+  assert.deepEqual(absent.slice(0, 2), [400, '0x80041103']);
+  assert.match(
+    absent[2],
+    /^'widget' entity doesn't contain attribute with Name = 'nothing' and NameMapping = 'Platform'/,
+  );
+  const bad = { BlockId: 'QkxPQ0sx', BlockData: 'aGVsbG8=', FileContinuationToken: 'not-a-token' };
+  assert.deepEqual(fault(await action('UploadBlock', bad)), [
+    400,
+    '0x80040216',
+    'Invalid FileContinuationToken provided',
+  ]);
+  const token = (
+    await action('InitializeFileBlocksUpload', { Target: target, FileAttributeName: 'attachment', FileName: 'c.txt' })
+  ).body.FileContinuationToken;
+  assert.equal((await action('UploadBlock', { ...bad, FileContinuationToken: token })).status, 204);
+  assert.deepEqual(
+    fault(
+      await action('UploadBlock', { BlockId: 'QkxPQ0sxMg==', BlockData: 'd29ybGQ=', FileContinuationToken: token }),
+    ),
+    [400, '0x80040216', 'An unexpected error occurred.'],
+  );
+  assert.deepEqual(
+    fault(
+      await action('CommitFileBlocksUpload', {
+        FileName: 'c.txt',
+        MimeType: 'text/plain',
+        BlockList: ['QkxPQ0sx', 'QkxPQ0sy'],
+        FileContinuationToken: token,
+      }),
+    ),
+    [
+      400,
+      '0x80090006',
+      'Commit file operation failed. Either the specified block list is invalid or some chunk(s) are missing to upload.',
+    ],
+  );
+  await request(`widgets(${id})/attachment`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'ten.txt' },
+    body: '0123456789',
+  });
+  const download = (await action('InitializeFileBlocksDownload', { Target: target, FileAttributeName: 'attachment' }))
+    .body.FileContinuationToken;
+  const read = async (Offset, BlockLength) => {
+    const response = await action('DownloadBlock', { Offset, BlockLength, FileContinuationToken: download });
+    return response.status === 200 ? Buffer.from(response.body.Data, 'base64').toString() : fault(response);
+  };
+  assert.equal(await read(0, 0), '0123456789');
+  assert.deepEqual(await read(100, 4), [400, '0x80040216', 'An unexpected error occurred.']);
+});
+
+// @test-kind observation: live cov2-writes-defs/1797636279877 setup.images.read and writes.tmpimage-create-nonprimary.primary (the image created IsPrimaryImage true takes a create), image-upload-over-max-size.small-limit (0 MB) and tmpimage-full-download.primary.blocks
+test('an image column created as the primary image takes a create, and its size refusal counts whole megabytes', async (t) => {
+  const { call, request } = await fixture(t);
+  const attribute = (name, primary, full) => ({
+    '@odata.type': 'Microsoft.Dynamics.CRM.ImageAttributeMetadata',
+    SchemaName: name,
+    DisplayName: { LocalizedLabels: [{ Label: name, LanguageCode: 1033 }] },
+    RequiredLevel: { Value: 'None' },
+    IsPrimaryImage: primary,
+    CanStoreFullImage: full,
+    MaxSizeInKB: 10,
+  });
+  for (const [name, primary, full] of [
+    ['new_shot', true, false],
+    ['new_scan', false, true],
+  ]) {
+    const created = await call(`EntityDefinitions(LogicalName='gadget')/Attributes`, {
+      method: 'POST',
+      body: attribute(name, primary, full),
+    });
+    assert.ok(created.status < 300, JSON.stringify(created.body));
+  }
+  const read = await call(
+    "EntityDefinitions(LogicalName='gadget')/Attributes/Microsoft.Dynamics.CRM.ImageAttributeMetadata?$select=LogicalName,IsPrimaryImage",
+  );
+  assert.deepEqual(Object.fromEntries(read.body.value.map((a) => [a.LogicalName, a.IsPrimaryImage])), {
+    new_shot: true,
+    new_scan: false,
+  });
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const id = randomUUID();
+  assert.equal(
+    (await call('gadgets', { method: 'POST', body: { gadgetid: id, name: 'G', new_shot: png } })).status,
+    204,
+  );
+  const blocks = await call('InitializeFileBlocksDownload', {
+    method: 'POST',
+    body: { Target: { '@odata.type': 'Microsoft.Dynamics.CRM.gadget', gadgetid: id }, FileAttributeName: 'new_scan' },
+  });
+  assert.equal(blocks.status, 404);
+  assert.equal(
+    blocks.body.error.message,
+    `No ImageDescriptor records found for image attribute :new_scan of gadget record with id ${id}`,
+  );
+  const big = Buffer.concat([Buffer.from(png, 'base64'), Buffer.alloc(11 * 1024)]);
+  const upload = await request(`gadgets(${id})/new_scan`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'big.png' },
+    body: big,
+  });
+  assert.equal(upload.status, 400);
+  assert.equal(
+    (await upload.json()).error.message,
+    'Error occured when processing image. Reason: File size is too big. MaxSize: 0 MB, Uploaded filesize: 0 MB.',
+  );
+});

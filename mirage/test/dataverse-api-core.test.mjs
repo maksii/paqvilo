@@ -22,8 +22,6 @@ const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const API = '/api/data/v9.2/';
 const CRM = 'Microsoft.Dynamics.CRM.';
 const CRLF = '\r\n';
-const CALLER_MESSAGE =
-  'CallerId provided for impersonation is invalid. Provided CallerId is either NULL or empty string';
 
 process.env[SECRET_VAR] = 'core-test-secret';
 const servers = [];
@@ -240,18 +238,16 @@ describe('identity and impersonation', () => {
     assert.equal(identity.dataverse.callerId, s.appUserId);
   });
 
-  // @test-kind observation: recorded native WhoAmI with an MSCRMCallerID that is not a GUID answers 403 with an empty text/html body; an empty MSCRMCallerID is ignored (live cov-writes/1797629102654 writes.impersonate-empty-header answered 204 as the caller); the empty CallerObjectId 400 is Paqvilo's kept model
-  it('ignores an empty MSCRMCallerID, answers an empty CallerObjectId with 400 0x80048d1A and a malformed one with an empty 403', async () => {
+  // @test-kind observation: recorded native WhoAmI with an MSCRMCallerID that is not a GUID answers 403 with an empty text/html body; an empty MSCRMCallerID is ignored (live cov-writes/1797629102654 writes.impersonate-empty-header answered 204 as the caller), and so is an empty CallerObjectId (live cov2-writes/1797636111104 writes.impersonate-objectid-empty answered 204)
+  it('ignores an empty MSCRMCallerID or CallerObjectId and answers a malformed one with an empty 403', async () => {
     const s = await start();
     const empty = await s.get('widgets', { MSCRMCallerID: '' });
     assert.equal(empty.status, 200);
     assert.equal(s.calls.at(-1).user.systemuserid, s.appUserId);
     assert.equal(s.calls.at(-1).user.impersonator, undefined);
     const res = await s.get('widgets', { CallerObjectId: '' });
-    assert.equal(res.status, 400);
-    const { error } = await res.json();
-    assert.equal(error.code, '0x80048d1A');
-    assert.equal(error.message, CALLER_MESSAGE);
+    assert.equal(res.status, 200);
+    assert.equal(s.calls.at(-1).user.systemuserid, s.appUserId);
     const malformed = await s.get('widgets', { MSCRMCallerID: 'not-a-guid' });
     assert.equal(malformed.status, 403);
     assert.equal(await malformed.text(), '');

@@ -280,6 +280,8 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
       facts.maxSizeInKB = attr.MaxSizeInKB ?? null;
       // CanStoreFullImage (default false): the metadata reads the fact, the file seam reads the field.
       field.canStoreFullImage = facts.canStoreFullImage = fullImageOf(attr.CanStoreFullImage);
+      // The sent IsPrimaryImage makes the column the table's primary image (live cov2-writes-defs setup.images.read).
+      if (typeof attr.IsPrimaryImage === 'boolean') facts.isPrimaryImage = attr.IsPrimaryImage;
       break;
   }
   return { ...field, columnMetadata: facts };

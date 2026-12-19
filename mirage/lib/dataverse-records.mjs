@@ -5492,6 +5492,9 @@ export function createRecordHandlers({
   // The binds of a collection navigation on a create, each normalised as a bind of its own.
   function bindEachRow(c, mapping, data, existing, key, earlier, pendingParent) {
     const refs = data[key].map((item) => {
+      // A Content-ID inside a collection bind is not a batch reference: the URI parser reads it as a segment (live
+      // cov2-writes writes.batch-collection-bind-content-id).
+      if (c.dataverseHttpReader && !c.portal && /^\$\d+$/.test(String(item))) throw unrecognizedSegment(String(item));
       const one = { [key]: item };
       bindOne(c, mapping, one, existing, key, earlier, pendingParent);
       return one[key];

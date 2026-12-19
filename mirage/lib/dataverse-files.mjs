@@ -185,6 +185,29 @@ const CSDL = {
 
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const missing = (message) => new DataError(message, 404, 'NotFound', { innerCode: MISSING_INNER });
+const BAD_TOKEN = 'Invalid FileContinuationToken provided';
+const UNEXPECTED = 'An unexpected error occurred.';
+// A number as .NET Convert.ToInt64 reads it: rounded half to even; anything else stays as it is for the caller to refuse.
+function toInt64(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return number;
+  const floor = Math.floor(number);
+  const diff = number - floor;
+  if (diff !== 0.5) return Math.round(number);
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+// FileAttributeName that names no file or image column: a column of another type is named invalid, an unknown one is
+// the platform's attribute lookup refusal (live cov2-writes writes.blocks-init-upload-non-file-column and its .absent).
+function notAFileColumn(mapping, name) {
+  if (!Object.hasOwn(columnsOf(mapping), String(name)))
+    return new DataError(
+      `'${mapping.logicalName}' entity doesn't contain attribute with Name = '${name}' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).`,
+      400,
+      'InvalidFetchXml',
+      { innerCode: '0x80041103', entity: mapping.logicalName, attribute: name },
+    );
+  return invalid(`Invalid File Attribute Name: [${name}].`, '0x80090007');
+}
 // A provider write that fails answers the note path's storage failure; the provider's own error never reaches the response.
 const storageWriteFailed = () =>
   new DataError(
@@ -204,7 +227,8 @@ const imageFailure = (logical, id, column) =>
     `Error occured when processing image. Reason: Update image properties failed for objectid: ${id}, logicalName: ${logical}, attribute: ${column}`,
     IMAGE_INNER,
   );
-const mb = (bytes) => Number((bytes / 1048576).toFixed(2)); // The native MB rounding in the image size message is a guess.
+// Whole megabytes, rounded down (live cov2-writes-defs writes.image-upload-over-max-size.small-limit: 10 KB reads 0 MB).
+const mb = (bytes) => Math.floor(bytes / 1048576);
 const sameGuid = (a, b) => guidKey(a) != null && guidKey(a) === guidKey(b);
 const header = (c, name) => {
   if (typeof c.headers?.get === 'function') return c.headers.get(name) ?? undefined;
@@ -287,6 +311,7 @@ export const isFileCompanion = (mapping, name) =>
 // Without an isPrimary flag, the column named entityimage or a table's only image is the primary one (live open30 row).
 const isPrimary = (mapping, column, def) =>
   def?.isPrimary === true ||
+  def?.columnMetadata?.isPrimaryImage === true ||
   column === 'entityimage' ||
   (def?.isPrimary == null && def?.columnMetadata?.isPrimaryImage !== false && imageColumns(mapping).length === 1);
 // The column limit as each writer stores it: a project mapping's MaxSizeInKB, the metadata API's and a Solution's
@@ -910,6 +935,8 @@ export function install(api) {
   };
   const sessionOf = (token, mode) => {
     const session = liveSession(String(token ?? ''));
+    // A text the service never issued does not read as a token (live cov2-writes writes.blocks-upload-bad-token).
+    if (!session && !guidKey(String(token ?? ''))) throw invalid(BAD_TOKEN, UNDECRYPTED_INNER);
     if (session?.mode !== mode) throw invalid('The file continuation token is not valid.');
     return session;
   };
@@ -927,6 +954,12 @@ export function install(api) {
     body: { '@odata.context': contextUrl(c.origin, c.version, `${CRM}${name}Response`), ...fields },
   });
 
+  // A PUT of a body that is no JSON uploads the column's file as a PATCH does (live cov2-writes writes.put-file-octet-stream
+  // and writes.put-image-octet-stream); a JSON one sets the property.
+  const sendsBytes = (c) => {
+    const type = String(header(c, 'content-type') ?? '').trim();
+    return type !== '' && !/^application\/json\b/i.test(type);
+  };
   // A row named by an alternate key takes the same requests; the records layer answers for one it does not find.
   const streamRowId = (mapping, key, named) =>
     named?.id ?? (named && store.findByKey(mapping, key)?.[mapping.idColumn]);
@@ -947,7 +980,8 @@ export function install(api) {
     if (route.kind === 'value' && direct && found.kind === 'file' && (c.method === 'PATCH' || c.method === 'DELETE'))
       throw valueWriteError();
     if (route.kind === 'value') return c.method === 'GET' ? download(c, { mapping, id, ...found }) : undefined;
-    if (c.method === 'PATCH') return upload(c, { mapping, id, ...found });
+    if (c.method === 'PATCH' || (c.method === 'PUT' && direct && sendsBytes(c)))
+      return upload(c, { mapping, id, ...found });
     if (c.method === 'DELETE') return clear(c, { mapping, id, ...found });
     return undefined;
   }
@@ -1056,6 +1090,9 @@ export function install(api) {
     // A token the service never issued does not decrypt (live cov-writes writes.chunk-bad-session-token).
     if (!session)
       throw invalid(`Unable to decrypt FileContinuationToken. Encrypted token is: ${token}`, UNDECRYPTED_INNER);
+    // A block upload's token on a range chunk is answered 204 and stores nothing, on its own row or another (live cov2-writes
+    // writes.chunk-token-other-row and its .other-column and .same-row steps).
+    if (session.mode === 'blocks') return { status: 204 };
     if (
       session.mode !== 'range' ||
       session.entity !== mapping.logicalName ||
@@ -1077,7 +1114,9 @@ export function install(api) {
         'InvalidRequest',
         { httpStatus: 416, innerCode: '0x80090005', repeatRequestId: true },
       );
-    assertSize(kind, maxBytes(kind, def), total);
+    // The limit counts the bytes received, not the total a range announces (live cov2-writes writes.chunk-final-over-max
+    // stored a last chunk that announced one byte over the limit).
+    assertSize(kind, maxBytes(kind, def), session.received + bytes.length);
     if (!session.fileId) {
       session.fileId = fileUuid();
       session.key = fileKey(session.fileId);
@@ -1675,7 +1714,7 @@ export function install(api) {
       const input = bodyOf(c);
       const { mapping, id } = targetOf(store, input.Target);
       const found = fileColumn(mapping, input.FileAttributeName);
-      if (!found) throw invalid(`${input.FileAttributeName} is not a file or image column of ${mapping.logicalName}.`);
+      if (!found) throw notAFileColumn(mapping, input.FileAttributeName);
       const name = String(input.FileName ?? '');
       if (!name) throw invalid('FileName is required.');
       authorize(c, mapping, 'update', recordOf(store, mapping, id));
@@ -1704,6 +1743,10 @@ export function install(api) {
       authorizeSession(c, session, 'update');
       const blockId = Buffer.from(String(input.BlockId ?? ''), 'base64');
       const block = Buffer.from(String(input.BlockData ?? ''), 'base64');
+      // A BlockId of another length than the file's first one fails unnamed (live cov2-writes
+      // writes.blocks-upload-blockid-length-mismatch).
+      if (session.blockLength !== null && blockId.length > 0 && blockId.length !== session.blockLength)
+        throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
       if (
         blockId.length === 0 ||
         blockId.length > BLOCK_ID_LIMIT ||
@@ -1728,8 +1771,12 @@ export function install(api) {
       const session = sessionOf(token, 'blocks');
       const list = Array.isArray(input.BlockList) ? input.BlockList : [];
       const parts = list.map((blockId) => session.blocks.get(String(blockId)));
+      // Live cov2-writes writes.blocks-commit-unknown-block.
       if (!list.length || parts.some((part) => part === undefined) /* NOSONAR: retain sparse-array behavior */)
-        throw invalid('BlockList names a block that was not uploaded.');
+        throw invalid(
+          'Commit file operation failed. Either the specified block list is invalid or some chunk(s) are missing to upload.',
+          '0x80090006',
+        );
       const mapping = session.entity ? store.resolveMapping(session.entity) : null;
       if (mapping) authorize(c, mapping, 'update', recordOf(store, mapping, session.id));
       else if (session.creator !== c.user?.systemuserid) throw invalid('The file continuation token is not valid.');
@@ -1784,7 +1831,14 @@ export function install(api) {
         throw missing(
           `No FileAttachment records found for imagedescriptorId: ${row[found.column]} for image attribute: ${found.column} of ${mapping.logicalName} record with id ${id}`,
         );
-      if (!entry) throw missing(`No file found for ${found.column} of ${mapping.logicalName} record ${id}.`); // Native wording not known.
+      // An empty column (live cov2-writes writes.blocks-download-empty-file, cov2-writes-defs
+      // writes.tmpimage-full-download.primary.blocks for an image).
+      if (!entry)
+        throw missing(
+          found.kind === 'image'
+            ? `No ImageDescriptor records found for image attribute :${found.column} of ${mapping.logicalName} record with id ${id}`
+            : `No file attachment found for attribute: ${found.column} EntityId: ${id}.`,
+        );
       const token = uuid();
       openSession(token, {
         mode: 'download',
@@ -1810,17 +1864,22 @@ export function install(api) {
       const mapping = store.resolveMapping(session.entity);
       authorize(c, mapping, 'read', recordOf(store, mapping, session.id));
       authorizeSession(c, session, 'read');
-      const offset = Number(input.Offset ?? 0);
-      const length = Number(input.BlockLength ?? 0);
-      if (!Number.isInteger(offset) || !Number.isInteger(length) || length <= 0) {
+      // Offset and BlockLength convert to Int64 as .NET does, half to even (live cov2-writes
+      // writes.blocks-download-zero-length.fraction read from 2 for 1.5).
+      const offset = toInt64(input.Offset ?? 0);
+      const length = toInt64(input.BlockLength ?? 0);
+      if (!Number.isInteger(offset) || !Number.isInteger(length) || length < 0) {
         throw invalid('Offset must be a whole number and BlockLength one or more.');
       }
-      // Native answers a negative Offset with the whole file and ignores BlockLength.
+      // Native answers a negative Offset with the whole file and ignores BlockLength; a BlockLength of 0 reads to the end
+      // (live writes.blocks-download-zero-length), an Offset past the end fails unnamed (its .past-end step).
       const size = storedSize(entry);
+      if (offset >= size && size > 0) throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
       let block;
       if (offset >= size) block = Buffer.alloc(0);
       else {
-        const range = offset < 0 ? undefined : { start: offset, end: Math.min(offset + length, size) - 1 };
+        const end = length === 0 ? size : Math.min(offset + length, size);
+        const range = offset < 0 ? undefined : { start: offset, end: end - 1 };
         block = await readStoredBytes(api, entry, range);
       }
       return reply(c, 'DownloadBlock', { Data: block.toString('base64') });
