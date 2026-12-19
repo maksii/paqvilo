@@ -507,6 +507,13 @@ function convertFilter(state, node, owner, logical) {
       `Invalid filter type specified. Valid values are 'and', or 'or'. Filter Type Value = ${type} NodeXml = ${nativeNodeXml(node)}`,
       '0x80041122',
     );
+  // A hint is union, on an or filter (live cov3-fetchxml hint.union-variants.*).
+  const hint = node.attrs.hint;
+  if (hint != null && (hint !== 'union' || type !== 'or'))
+    throw conversion(
+      `Invalid filter hint specified. Valid values are 'union' with filterType 'or'. Filter Hint Value = ${hint} NodeXml = ${node.children.map((child) => nativeNodeXml(child, true)).join('')}`,
+      '0x80041122',
+    );
   for (const child of node.children) {
     if (child.name === 'filter') convertFilter(state, child, owner, logical);
     else if (child.name === 'link-entity') convertLink(state, child, node, logical, true);

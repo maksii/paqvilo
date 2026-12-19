@@ -432,6 +432,35 @@ function heldColumns(read, row, navigations = []) {
 }
 const emptyPage = () => ({ value: [], paging: { moreRecords: false, totalCount: 0 } });
 
+const NATIVE_AGGREGATE = /^\s*<fetch\b[^>]*?\saggregate\s*=\s*["']true["']/i;
+// An aggregate's context lists the $select beside it (live cov3-fetchxml combo.select-beside-aggregate).
+const aggregateContext = (c, info, names) =>
+  info.aggregate && !names.length ? (parseSelect(c.url.searchParams.get('$select')) ?? []) : names;
+const ODATA_COMPARISON =
+  /^\s*([A-Za-z_]\w*)\s+(eq|ne|gt|ge|lt|le)\s+('(?:[^']|'')*'|-?\d+(?:\.\d+)?|true|false|null)\s*$/i;
+// The conditions of a plain $filter of comparisons joined by and; null for any other.
+function linkFilter(text) {
+  if (!text?.trim()) return '';
+  const conditions = [];
+  for (const part of text.split(/\s+and\s+/i)) {
+    const match = ODATA_COMPARISON.exec(part);
+    if (!match) return null;
+    const [, property, operator, literal] = match;
+    const name = /^_(\w+)_value$/.exec(property)?.[1] ?? property;
+    const op = operator.toLowerCase();
+    if (/^null$/i.test(literal)) {
+      if (op !== 'eq' && op !== 'ne') return null;
+      conditions.push(`<condition attribute="${name}" operator="${op === 'eq' ? 'null' : 'not-null'}" />`);
+      continue;
+    }
+    const value = literal.startsWith("'")
+      ? literal.slice(1, -1).replaceAll("''", "'")
+      : (BOOLEAN_TEXT[literal.toLowerCase()] ?? literal);
+    conditions.push(`<condition attribute="${name}" operator="${op}" value="${xmlAttributeText(value)}" />`);
+  }
+  return `<filter>${conditions.join('')}</filter>`;
+}
+const BOOLEAN_TEXT = { true: '1', false: '0' };
 // The alias of a link that a $expand beside FetchXML joins (live cov2-fetchxml combo.expand-single-valued).
 const EXPAND_ALIAS = '_LinkEntityAliasPrefix';
 const FETCH_OPEN = /^(\s*<fetch\b)([^>]*)/i;
@@ -464,12 +493,9 @@ function withSkipToken(xml, text) {
   }
   const token = /^<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"/.exec(raw);
   if (!token) return xml;
-  let cookie;
-  try {
-    cookie = decodeURIComponent(decodeURIComponent(token[2]));
-  } catch {
-    return xml;
-  }
+  // The cookie is read as the token holds it: the encoded cookie of an annotation is no XML (live cov3-fetchxml
+  // combo.skiptoken-real-cookie).
+  const cookie = token[2];
   return xml.replace(FETCH_OPEN, (whole, open, attributes) => {
     const kept = ['page', 'paging-cookie'].reduce(
       (text, name) => text.replace(new RegExp(String.raw`\s${name}\s*=\s*(?:"[^"]*"|'[^']*')`, 'i'), ''),
@@ -4806,7 +4832,8 @@ export function createRecordHandlers({
     // Such a page loses <no-attrs />: it answers every column (live q17 r.2.1098).
     if (preferPaged(c) && !c.url.searchParams.has('sql')) xml = preferredPage(c, xml).replace(NO_ATTRS, '');
     const select = c.url.searchParams.get('$select');
-    if (!select || /<all-attributes\b/i.test(xml)) return xml;
+    // An aggregate reads no other column; $select names the context alone (live cov3-fetchxml combo.select-beside-aggregate).
+    if (!select || /<all-attributes\b/i.test(xml) || NATIVE_AGGREGATE.test(xml)) return xml;
     const at = xml.lastIndexOf('</entity>');
     if (at < 0) return xml;
     // parseSelect admits only identifiers.
@@ -4840,12 +4867,11 @@ export function createRecordHandlers({
       return relationship ? [{ item, relationship }] : [];
     });
   }
-  // The options beside the query change it: $orderby orders first, $skiptoken names the page, $count counts the rows and
+  // The options beside the query change it: $orderby orders first, $count counts the rows and
   // a many-to-one $expand joins its table under the alias the service gives it (live cov2-fetchxml combo.*).
   function withFetchOptions(c, mapping, xml) {
     const params = c.url.searchParams;
     xml = withOrderBy(xml, params.get('$orderby'));
-    xml = withSkipToken(xml, params.get('$skiptoken'));
     if (countsRows(c) && !/<fetch\b[^>]*?\s(?:top|aggregate|returntotalrecordcount)\s*=/i.test(xml))
       xml = xml.replace(FETCH_OPEN, (whole, open, attributes) => `${open} returntotalrecordcount="true"${attributes}`);
     const links = fetchExpansions(c, mapping)
@@ -4854,22 +4880,35 @@ export function createRecordHandlers({
     const at = xml.lastIndexOf('</entity>');
     return links.length && at >= 0 ? xml.slice(0, at) + links.join('') + xml.slice(at) : xml;
   }
+  // Without $select the link reads no column; its $filter filters the link (live cov3-fetchxml combo.expand-without-select,
+  // combo.expand-nested-options). A filter that is no plain comparison joins nothing.
   function expandedLink(item, relationship) {
     const target = store.resolveMapping(relationship.entity);
-    const columns = parseSelect(item.select)?.filter((name) => name !== '*');
-    const attributes = columns?.length
-      ? columns.map((name) => `<attribute name="${name}" />`).join('')
-      : '<all-attributes />';
-    return `<link-entity name="${target.logicalName}" from="${relationship.to ?? target.idColumn}" to="${relationship.from}" link-type="outer" alias="${EXPAND_ALIAS}${item.navigation}">${attributes}</link-entity>`;
+    const filter = linkFilter(item.filter);
+    if (filter == null) return '';
+    const columns = parseSelect(item.select)?.filter((name) => name !== '*') ?? [];
+    const attributes = columns.map((name) => `<attribute name="${name}" />`).join('');
+    return `<link-entity name="${target.logicalName}" from="${relationship.to ?? target.idColumn}" to="${relationship.from}" link-type="outer" alias="${EXPAND_ALIAS}${item.navigation}">${attributes}${filter}</link-entity>`;
+  }
+  // The context lists an expanded navigation the query's columns do not, with its $select (live cov3-fetchxml
+  // combo.expand-without-select, combo.expand-nested-options).
+  function withExpandedNavigations(c, mapping, names) {
+    const listed = new Set(names.map((name) => name.replace(/\(.*\)$/, '')));
+    const added = fetchExpansions(c, mapping)
+      .filter(({ item, relationship }) => relationship.many === false && !listed.has(item.navigation))
+      .map(({ item }) => `${item.navigation}(${(parseSelect(item.select) ?? []).join(',')})`);
+    return added.length ? [...names, ...added] : names;
   }
 
   function fetchXmlProjectedPage(c, mapping, xml, { order = 'sorted' } = {}) {
     const webApi = Boolean(c.dataverseHttpReader) && !c.portal;
+    const besideFetch = webApi && c.url.searchParams.has('fetchXml');
+    // The page $skiptoken names is the query's own, its cookie checked with it (live cov3-fetchxml combo.skiptoken-real-cookie).
+    if (besideFetch) xml = withSkipToken(xml, c.url.searchParams.get('$skiptoken'));
     validateFetchXmlRequest(c, mapping, xml);
     // A SQL query carries its page in the FetchXML written for it.
     const paged = webApi && preferPaged(c) && !c.url.searchParams.has('sql');
     const authored = xml;
-    const besideFetch = webApi && c.url.searchParams.has('fetchXml');
     if (besideFetch) xml = withFetchOptions(c, mapping, xml);
     if (webApi) xml = withODataOptions(c, xml);
     const filter = webApi ? c.url.searchParams.get('$filter') : null;
@@ -4897,7 +4936,8 @@ export function createRecordHandlers({
     // collection: no column list in the context and the total record count annotations -1 and false (hosted session
     // F7, dv-reads documents-fetch-plain, sharepointdocument).
     const service = mapping.serviceCollectionAnswer === true;
-    const listed = ordered.length && !service ? `(${ordered.join(',')})` : '';
+    const named = besideFetch ? withExpandedNavigations(c, mapping, aggregateContext(c, info, ordered)) : ordered;
+    const listed = named.length && !service ? `(${named.join(',')})` : '';
     const body = { '@odata.context': contextFor(c, `${mapping.entitySet}${listed}`) };
     if (nativeColumns) httpCollectionActions(c, mapping, body);
     addFetchCountAnnotations(c, body, authored, fetched, service, { odataCount: besideFetch && countsRows(c) });

@@ -924,6 +924,8 @@ const API_ERRORS = {
 // A query the platform refuses while RetrieveMultiple runs: [message name, the message's own arguments]. The same codes
 // raised while the request is still being read carry no annotation (details.unannotated).
 const QUERY_ERRORS = {
+  // A paging cookie that is no XML (live cov3-fetchxml combo.skiptoken-real-cookie with Prefer *).
+  '0x80040201': ['InvalidXml'],
   '0x80044150': ['unManagedidssqlerror'],
   '0x8004034b': ['InvalidAttributeTypeForConditionOperator'],
   '0x80041108': ['QueryBuilderInvalid_Value'],
