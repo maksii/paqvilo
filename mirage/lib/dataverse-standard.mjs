@@ -43,6 +43,16 @@ const deepFreeze = (value) => {
   return value;
 };
 
+// Standard tables with a Web API entity set whose read message has no processor: the platform answers MessageProcessor.Empty
+// (live cov8-writes/1797664601445 writes.r8-chunked-upload-multi-chunk-206.attachment: Retrieve of a fileattachment).
+const NO_READ_PROCESSOR = new Map([
+  ['calendarrule', new Set(['Retrieve', 'RetrieveMultiple'])],
+  ['postregarding', new Set(['Retrieve', 'RetrieveMultiple'])],
+  ['fileattachment', new Set(['Retrieve'])],
+]);
+/** Whether a standard table has no processor for a read message (Retrieve or RetrieveMultiple). */
+export const lacksReadProcessor = (logical, message) => NO_READ_PROCESSOR.get(logical)?.has(message) === true;
+
 /** The default IsCustomizable value of a table. */
 export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);
 

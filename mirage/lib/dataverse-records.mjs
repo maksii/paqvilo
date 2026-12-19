@@ -153,6 +153,7 @@ import { createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-c
 import {
   componentDefaults,
   disabledFile,
+  lacksReadProcessor,
   managedPropertyName,
   standardCollectionOwner,
   standardNavigation,
@@ -1260,14 +1261,20 @@ function fetchXmlColumns(mapping, info, native = false) {
 // Some seeded tables have a CSDL entity set but no public direct retrieve handler.
 // Solution mappings, navigation reads and local SDK queries keep their own dispatch.
 function assertStandardRead(c, method) {
-  if (!c.dataverseHttpReader || c.portal || !c.mapping.standardTable || c.beforeMainRead) return;
+  if (!c.dataverseHttpReader || c.portal || c.beforeMainRead) return;
   const table = c.mapping.logicalName;
-  if (table === 'calendarrule' || table === 'postregarding')
+  // A platform table the relationships imply has no Solution mapping of its own either (fileattachment).
+  if (!c.mapping.standardTable && !c.mapping.inferred) return;
+  // A key that is no GUID is refused before the message is looked up (live cov8-writes/1797664601445
+  // writes.r8-chunked-upload-multi-chunk-206.out-of-order.attachment: fileattachments(null) answered the query syntax fault).
+  const key = String(c.route?.key ?? '');
+  if (method === 'Retrieve' && !key.includes('=') && !GUID_TEXT.test(key.trim())) return;
+  if (lacksReadProcessor(table, method))
     throw invalid(
       `The '${method}' method does not support entities of type '${table}'. MessageProcessorCache returned MessageProcessor.Empty. `,
       '0x80040800',
     );
-  if (table === 'sourcecontrolcomponentpayload')
+  if (table === 'sourcecontrolcomponentpayload' && c.mapping.standardTable)
     throw invalid(
       'initiatingPluginExecutionContext.InitiatingPluginInfoProvider is null. Restricted API is not called by Microsoft publisher plugin.',
       '0x80040216',
