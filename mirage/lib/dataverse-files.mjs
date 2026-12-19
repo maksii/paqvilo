@@ -20,7 +20,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { formattedValue, guidKey } from './dataverse-values.mjs';
-import { contentDisposition, fileNameHeader } from './response-headers.mjs';
+import { contentDisposition, fileColumnDisposition, fileColumnNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { denied as fieldDenied } from './dataverse-fls.mjs';
 import { FORMATTED } from './webapi-format.mjs';
@@ -241,6 +241,13 @@ const utf8Header = (value) => {
   if (!/[\x80-\xff]/.test(text) || /[^\x00-\xff]/.test(text)) return text;
   const decoded = Buffer.from(text, 'latin1').toString('utf8');
   return decoded.includes('\uFFFD') ? text : decoded;
+};
+// The Web API stores a header name's non-ASCII characters percent-encoded as UTF-8, whether the client sent UTF-8 or
+// Latin-1 bytes (live cov5-cross cross.file-upload-header-raw-utf8-bytes and -latin1-bytes: Z%C3%BCrich.txt); a name from
+// the query keeps them (cross.file-download-non-ascii-name). Internal callers pass the name as text.
+const sentHeaderName = (c, value) => {
+  const name = utf8Header(value);
+  return c.dataverseHttpReader && !c.portal ? name.replace(/[\u0080-\u{10ffff}]/gu, encodeURIComponent) : name;
 };
 const mimeOf = (c) =>
   String(header(c, 'content-type') ?? '')
@@ -970,7 +977,11 @@ export function install(api) {
   };
   const namedFile = (c) => {
     const sent = header(c, 'x-ms-file-name');
-    return sent != null ? utf8Header(sent) : c.url.searchParams.get('x-ms-file-name');
+    const name = sent != null ? sentHeaderName(c, sent) : c.url.searchParams.get('x-ms-file-name');
+    // A name with a quote is refused (live cov5-cross cross.file-download-name-with-punctuation.upload); that the quote,
+    // which a quoted Content-Disposition file name cannot hold, is the refused character is an inference.
+    if (c.dataverseHttpReader && !c.portal && name?.includes('"')) throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
+    return name;
   };
   const fileName = (c) => {
     const name = namedFile(c);
@@ -1235,13 +1246,11 @@ export function install(api) {
     // The type of the bytes served: a thumbnail keeps its source format (hosted session F2), so it is the stored type,
     // read from the re-encoded bytes when there are any.
     const servedType = preview ? (sniffImage(preview) ?? entry.mimeType) : entry.mimeType;
-    // Simple token names retain the organization file-column wire format. Other
-    // names use the RFC 6266 fallback so Unicode and punctuation stay safe.
     const base = {
       'x-ms-file-size': String(size),
-      'x-ms-file-name': fileNameHeader(entry.name),
+      'x-ms-file-name': fileColumnNameHeader(entry.name),
       mimetype: servedType,
-      'Content-Disposition': contentDisposition('inline', entry.name, { tokenFilename: true }),
+      'Content-Disposition': fileColumnDisposition('inline', entry.name),
       'Access-Control-Expose-Headers': EXPOSE,
     };
     // An image without size=full answers the thumbnail with no file headers at all.

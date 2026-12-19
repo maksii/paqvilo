@@ -447,6 +447,35 @@ export function contentDisposition(disposition, name, { tokenFilename = false } 
 }
 
 /**
+ * Content-Disposition of a Dataverse file column download, as .NET ContentDispositionHeaderValue writes the file name
+ * (live cov5-cross cross.file-download-*): an HTTP token as it is, other printable ASCII quoted, and a name with non-ASCII
+ * characters as a quoted RFC 2047 UTF-8 base64 word. A name with a quote, backslash or control character, which a quoted
+ * string cannot hold as it is, keeps the safe RFC 6266 form.
+ */
+export function fileColumnDisposition(disposition, name) {
+  const value = String(name ?? 'download');
+  const kind = disposition === 'attachment' ? 'attachment' : 'inline';
+  if (value.length && !/[^!#$%&'*+.^_`|~0-9A-Za-z-]/.test(value)) return `${kind}; filename=${value}`;
+  // eslint-disable-next-line no-control-regex -- Control characters are what this check refuses.
+  if (/["\\\u0000-\u001f\u007f]/.test(value) || !value.length) return contentDisposition(kind, value);
+  if (/^[\x20-\x7e]*$/.test(value)) return `${kind}; filename="${value}"`;
+  return `${kind}; filename="=?utf-8?B?${Buffer.from(value, 'utf8').toString('base64')}?="`;
+}
+
+/**
+ * x-ms-file-name of a Dataverse file column download (live cov5-cross cross.file-download-non-ascii-name): the service
+ * reads the name's UTF-8 bytes as Windows-1252 and writes that text as UTF-8 again. A header value is written one byte a
+ * character, so the text is given as its bytes. A name with a control character keeps the percent-encoded form.
+ */
+export const fileColumnNameHeader = (name) => {
+  const value = String(name ?? '');
+  // eslint-disable-next-line no-control-regex -- Control characters are what this check refuses.
+  if (/[\u0000-\u001f\u007f]/.test(value)) return fileNameHeader(value);
+  const misread = new TextDecoder('windows-1252').decode(Buffer.from(value.toWellFormed(), 'utf8'));
+  return Buffer.from(misread, 'utf8').toString('latin1');
+};
+
+/**
  * x-ms-file-name header value: the name itself when it is printable ASCII, otherwise its
  * UTF-8 percent-encoding.
  */
