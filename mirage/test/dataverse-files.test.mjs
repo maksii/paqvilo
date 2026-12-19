@@ -10,6 +10,7 @@ import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { attachmentApi } from './attachment-api-fixture.mjs';
 import { PNG as PNG_CODEC } from 'pngjs';
 import { pngThumbnail } from '../lib/portal-png.mjs';
+import { sqlGuidSortKey } from '../lib/dataverse-values.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -18,7 +19,7 @@ const USER = { systemuserid: 'aaaaaaaa-0000-4000-8000-000000000001' };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const b64 = (text) => Buffer.from(text).toString('base64');
 
-function harness({ denyUpdate = false, denyRead = false, secured = [], permitted = [] } = {}) {
+function harness({ denyUpdate = false, denyRead = false, secured = [], permitted = [], attachmentKB = 64 } = {}) {
   const permittedIds = new Set(permitted);
   const state = emptyState();
   state.mappings.document = {
@@ -28,7 +29,7 @@ function harness({ denyUpdate = false, denyRead = false, secured = [], permitted
     nameColumn: 'name',
     fields: {
       name: { dataverseType: 'nvarchar' },
-      attachment: { dataverseType: 'file', MaxSizeInKB: 64 },
+      attachment: { dataverseType: 'file', MaxSizeInKB: attachmentKB },
       photo: { dataverseType: 'image', canStoreFullImage: true },
       sealed: { dataverseType: 'image', canStoreFullImage: false },
       unflagged: { dataverseType: 'image' },
@@ -61,7 +62,12 @@ function harness({ denyUpdate = false, denyRead = false, secured = [], permitted
     },
     addRoute: (match, handler, options) => routes.push({ match, handler, ...options }),
     // Stands in for the records layer: a route this module declines falls through to it.
-    records: { handle: async (c) => ({ status: 200, body: { fellThrough: c.route.kind } }) },
+    records: {
+      handle: async (c) => ({ status: 200, body: { fellThrough: c.route.kind } }),
+      touchInternal: (c, logical, row) => {
+        row.versionnumber = (row.versionnumber ?? 0) + 1;
+      },
+    },
   };
   install(api);
   // The FLS extension installs after the files module and sets api.fieldSecurity, so files reads it at call time.
@@ -266,8 +272,9 @@ test('single upload stores the bytes, sets the name companion and downloads them
   );
 });
 
+// @test-kind observation: recorded native chunked PATCH upload: every chunk but the last has the announced x-ms-chunk-size, a shorter one answers 416 0x80090005 and is not stored
 test('chunked upload starts with a Location, takes Content-Range chunks and commits on the last one', async () => {
-  const h = harness();
+  const h = harness({ attachmentKB: 8192 });
   const start = await h.hooks.stream(
     request('PATCH', { search: '?x-ms-file-name=query.bin', headers: { 'x-ms-transfer-mode': 'chunked' } }),
   );
@@ -277,43 +284,59 @@ test('chunked upload starts with a Location, takes Content-Range chunks and comm
   assert.equal(location.origin, ORIGIN);
   const token = location.searchParams.get('sessiontoken');
   const chunkSearch = `?sessiontoken=${token}`;
+  const chunk = 4194304;
+  const total = chunk + 4;
+  await assert.rejects(
+    h.hooks.stream(
+      request('PATCH', {
+        search: chunkSearch,
+        headers: { 'content-range': `bytes 0-3/${total}` },
+        bodyBuffer: Buffer.from('abcd'),
+      }),
+    ),
+    (error) => error.status === 416 && error.details.innerCode === '0x80090005',
+  );
+  const head = Buffer.alloc(chunk, 'a');
   const first = await h.hooks.stream(
     request('PATCH', {
       search: chunkSearch,
-      headers: { 'content-range': 'bytes 0-3/8' },
-      bodyBuffer: Buffer.from('abcd'),
+      headers: { 'content-range': `bytes 0-${chunk - 1}/${total}` },
+      bodyBuffer: head,
     }),
   );
   assert.equal(first.status, 206);
   const last = await h.hooks.stream(
     request('PATCH', {
       search: chunkSearch,
-      headers: { 'content-range': 'bytes 4-7/8' },
+      headers: { 'content-range': `bytes ${chunk}-${total - 1}/${total}` },
       bodyBuffer: Buffer.from('efgh'),
     }),
   );
   assert.equal(last.status, 204);
   assert.equal(h.row().attachment_name, 'query.bin');
   const get = await h.hooks.stream(request('GET', { value: true }));
-  assert.equal(get.body.toString(), 'abcdefgh');
+  assert.equal(get.body.length, total);
+  assert.equal(get.body.subarray(chunk).toString(), 'efgh');
+  assert.ok(get.body.subarray(0, chunk).equals(head));
 });
 
+// @test-kind observation: recorded native chunked PATCH upload: a last chunk that does not follow the stored ones still completes the file (204); an unknown session token is refused
 test('chunks out of order and an unknown session token are rejected', async () => {
   const h = harness();
   const start = await h.hooks.stream(
     request('PATCH', { search: '?x-ms-file-name=a.bin', headers: { 'x-ms-transfer-mode': 'chunked' } }),
   );
   const token = new URL(start.headers.Location).searchParams.get('sessiontoken');
-  await assert.rejects(
-    h.hooks.stream(
-      request('PATCH', {
-        search: `?sessiontoken=${token}`,
-        headers: { 'content-range': 'bytes 4-7/8' },
-        bodyBuffer: Buffer.from('efgh'),
-      }),
-    ),
-    (error) => error.status === 400 && error.details.innerCode === '0x80040203',
+  const outOfOrder = await h.hooks.stream(
+    request('PATCH', {
+      search: `?sessiontoken=${token}`,
+      headers: { 'content-range': 'bytes 4-7/8' },
+      bodyBuffer: Buffer.from('efgh'),
+    }),
   );
+  assert.equal(outOfOrder.status, 204);
+  const get = await h.hooks.stream(request('GET', { value: true }));
+  assert.equal(get.body.toString(), 'efgh');
   await assert.rejects(
     h.hooks.stream(
       request('PATCH', {
@@ -577,7 +600,7 @@ test('DELETE on the property clears the column; other columns and routes pass th
 });
 
 const NEW_ID = '6f1d7c1e-0000-4000-8000-000000000002';
-const FIFTEEN_MINUTES = 15 * 60 * 1000;
+const SIXTEEN_MINUTES = 16 * 60 * 1000;
 
 // A write that waits for open() and then throws, so the store rolls it back; failed settles once the transaction
 // rejected with that error (the cases below depend on the rollback having happened).
@@ -635,7 +658,8 @@ test('an image set on create is deletable once afterWrite gives the record its i
   assert.equal(h.store.state.tables.document.find((r) => r.documentid === NEW_ID).entityimage, null);
 });
 
-test('UploadBlock refuses the block that pushes one upload past MaxSizeInKB', async () => {
+// Live cov3-writes/1797638260214 writes.blocks-upload-exactly-4mb: the blocks are taken and the commit is refused.
+test('CommitFileBlocksUpload refuses blocks that together pass MaxSizeInKB', async () => {
   const h = harness();
   const token = (
     await h.handle('InitializeFileBlocksUpload')(
@@ -646,31 +670,136 @@ test('UploadBlock refuses the block that pushes one upload past MaxSizeInKB', as
   const upload = (blockId) =>
     h.handle('UploadBlock')(action({ BlockId: b64(blockId), BlockData: data, FileContinuationToken: token }));
   assert.equal((await upload('block-0001')).status, 204);
+  assert.equal((await upload('block-0002')).status, 204);
   await assert.rejects(
-    upload('block-0002'),
+    h.handle('CommitFileBlocksUpload')(
+      action({ FileName: 'big.bin', BlockList: [b64('block-0001'), b64('block-0002')], FileContinuationToken: token }),
+    ),
     (error) =>
       error.status === 400 &&
       error.details.innerCode === '0x80044a02' &&
       error.message === 'Attachment file size is too big.',
   );
+  assert.equal(h.row().attachment, undefined);
 });
 
-test('upload sessions expire fifteen minutes after they start', async (t) => {
+// @test-kind observation: live cov5-writes-idle/1797648590083 writes.r5-blocks-session-idle.* used a block upload, an opened but
+// empty upload and a download session after 16 idle minutes
+test('block upload and download sessions are still usable after sixteen idle minutes', async (t) => {
   const h = harness();
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
-  const token = (
-    await h.handle('InitializeFileBlocksUpload')(
-      action({ Target: target, FileName: 'a.bin', FileAttributeName: 'attachment' }),
-    )
+  const open = async () =>
+    (
+      await h.handle('InitializeFileBlocksUpload')(
+        action({ Target: target, FileName: 'a.bin', FileAttributeName: 'attachment' }),
+      )
+    ).body.FileContinuationToken;
+  const started = await open();
+  const empty = await open();
+  const upload = (token) =>
+    h.handle('UploadBlock')(action({ BlockId: b64('block-0001'), BlockData: b64('x'), FileContinuationToken: token }));
+  assert.equal((await upload(started)).status, 204);
+  now += SIXTEEN_MINUTES;
+  assert.equal((await upload(empty)).status, 204);
+  const commit = (token) =>
+    h.handle('CommitFileBlocksUpload')(
+      action({ FileName: 'a.bin', BlockList: [b64('block-0001')], FileContinuationToken: token }),
+    );
+  assert.equal((await commit(started)).status, 200);
+  const download = (
+    await h.handle('InitializeFileBlocksDownload')(action({ Target: target, FileAttributeName: 'attachment' }))
   ).body.FileContinuationToken;
-  now += FIFTEEN_MINUTES + 1;
-  await assert.rejects(
-    h.handle('UploadBlock')(action({ BlockId: b64('block-0001'), BlockData: b64('x'), FileContinuationToken: token })),
-    (error) => error.status === 400 && error.message === 'The file continuation token is not valid.',
-  );
+  now += SIXTEEN_MINUTES;
+  const block = await h.handle('DownloadBlock')(action({ FileContinuationToken: download, Offset: 0, BlockLength: 1 }));
+  assert.equal(Buffer.from(block.body.Data, 'base64').toString(), 'x');
 });
 
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-blocks-token-after-commit: the token stays open after a commit,
+// the committed blocks are gone and new blocks commit into a file of their own
+test('a block upload token commits again with new blocks after a commit', async () => {
+  const h = harness();
+  const token = (
+    await h.handle('InitializeFileBlocksUpload')(
+      action({ Target: target, FileName: 'first.txt', FileAttributeName: 'attachment' }),
+    )
+  ).body.FileContinuationToken;
+  const upload = (text) =>
+    h.handle('UploadBlock')(action({ BlockId: b64('block-01'), BlockData: b64(text), FileContinuationToken: token }));
+  const commit = (name) =>
+    h.handle('CommitFileBlocksUpload')(
+      action({ FileName: name, BlockList: [b64('block-01')], FileContinuationToken: token }),
+    );
+  await upload('one');
+  const first = (await commit('first.txt')).body.FileId;
+  await assert.rejects(
+    commit('first.txt'),
+    (error) =>
+      error.status === 400 &&
+      error.details.innerCode === '0x80090006' &&
+      error.message.startsWith('Commit file operation failed.'),
+  );
+  assert.equal((await upload('two')).status, 204);
+  const second = (await commit('second.txt')).body.FileId;
+  assert.notEqual(second, first);
+  assert.equal(h.row().attachment, second);
+  assert.equal(h.row().attachment_name, 'second.txt');
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-blocks-blockid-shapes (.long, .text) refuse an empty, an over-64-byte
+// and a non-base64 BlockId unnamed, and later blocks of one length are taken
+test('a BlockId that is empty, no base64 or over 64 bytes fails unnamed and leaves the session as it was', async () => {
+  const h = harness();
+  const token = (
+    await h.handle('InitializeFileBlocksUpload')(
+      action({ Target: target, FileName: 'a.txt', FileAttributeName: 'attachment' }),
+    )
+  ).body.FileContinuationToken;
+  const upload = (BlockId) =>
+    h.handle('UploadBlock')(action({ BlockId, BlockData: b64('x'), FileContinuationToken: token }));
+  for (const BlockId of ['', b64('x'.repeat(65)), 'block-0001'])
+    await assert.rejects(
+      upload(BlockId),
+      (error) =>
+        error.status === 400 &&
+        error.details.innerCode === '0x80040216' &&
+        error.message === 'An unexpected error occurred.',
+    );
+  assert.equal((await upload(b64('block-01'))).status, 204);
+  assert.equal((await upload(b64('block-02'))).status, 204);
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-blocks-token-wrong-mode takes a block with a download token and
+// refuses a download with an upload token unnamed
+test('a download token takes a block without storing it, an upload token fails a download unnamed', async () => {
+  const h = harness();
+  await h.hooks.stream(request('PATCH', { headers: { 'x-ms-file-name': 'a.txt' }, bodyBuffer: Buffer.from('kept') }));
+  const kept = h.row().attachment;
+  const download = (
+    await h.handle('InitializeFileBlocksDownload')(action({ Target: target, FileAttributeName: 'attachment' }))
+  ).body.FileContinuationToken;
+  const upload = (
+    await h.handle('InitializeFileBlocksUpload')(
+      action({ Target: target, FileName: 'b.txt', FileAttributeName: 'attachment' }),
+    )
+  ).body.FileContinuationToken;
+  const taken = await h.handle('UploadBlock')(
+    action({ BlockId: b64('block-01'), BlockData: b64('lost'), FileContinuationToken: download }),
+  );
+  assert.equal(taken.status, 204);
+  assert.equal(h.row().attachment, kept);
+  await assert.rejects(
+    h.handle('DownloadBlock')(action({ FileContinuationToken: upload, Offset: 0, BlockLength: 1 })),
+    (error) =>
+      error.status === 400 &&
+      error.details.innerCode === '0x80040216' &&
+      error.message === 'An unexpected error occurred.',
+  );
+  const block = await h.handle('DownloadBlock')(action({ FileContinuationToken: download, Offset: 0, BlockLength: 4 }));
+  assert.equal(Buffer.from(block.body.Data, 'base64').toString(), 'kept');
+});
+
+// @test-kind observation: the missing-file text follows live operations-actions DeleteFile.absent
 test('DeleteFile takes an uppercase braced FileId and answers 404 for prototype keys', async () => {
   const h = harness();
   await h.hooks.stream(request('PATCH', { headers: { 'x-ms-file-name': 'a.txt' }, bodyBuffer: Buffer.from('x') }));
@@ -679,7 +808,7 @@ test('DeleteFile takes an uppercase braced FileId and answers 404 for prototype 
   assert.equal(h.row().attachment, null);
   await assert.rejects(
     h.handle('DeleteFile')(action({ FileId: '__proto__' })),
-    (error) => error.status === 404 && error.message === 'File __proto__ does not exist.',
+    (error) => error.status === 404 && error.message === "Entity 'fileattachment' With Id = __proto__ Does Not Exist",
   );
 });
 
@@ -798,7 +927,8 @@ test('a satisfiable range carries Content-Range; a start past the end is 416 wit
   );
 });
 
-test('DownloadBlock with a negative Offset answers the whole file; a zero BlockLength is refused', async () => {
+// A zero BlockLength reads to the end: live cov2-writes/1797636111104 writes.blocks-download-zero-length answered the whole file.
+test('DownloadBlock with a negative Offset or a zero BlockLength answers the whole file', async () => {
   const h = harness();
   await h.hooks.stream(
     request('PATCH', { headers: { 'x-ms-file-name': 'a.txt' }, bodyBuffer: Buffer.from('0123456789') }),
@@ -809,10 +939,8 @@ test('DownloadBlock with a negative Offset answers the whole file; a zero BlockL
   const token = init.body.FileContinuationToken;
   const whole = await h.handle('DownloadBlock')(action({ Offset: -1, BlockLength: 16, FileContinuationToken: token }));
   assert.equal(Buffer.from(whole.body.Data, 'base64').toString(), '0123456789');
-  await assert.rejects(
-    h.handle('DownloadBlock')(action({ Offset: 0, BlockLength: 0, FileContinuationToken: token })),
-    (error) => error.status === 400,
-  );
+  const rest = await h.handle('DownloadBlock')(action({ Offset: 0, BlockLength: 0, FileContinuationToken: token }));
+  assert.equal(Buffer.from(rest.body.Data, 'base64').toString(), '0123456789');
 });
 
 test('a record write of bytes that are not an image is 0x80040203; malformed base64 is 0x80048d19 quoting the literal', () => {
@@ -920,12 +1048,17 @@ test('a block-committed note needs appendTo on the regarding row', async (t) => 
   assert.equal(h.store.tableRows('annotation').length, 0, 'no note is stored');
 });
 
+// @test-kind observation: recorded native DeliverIncomingEmail with an empty payload names Cc, Bcc, SubmittedBy and Importance among the required parameters, so the call sends them
 test("a delivered email attachment row is created with the caller's audit columns and a numeric filesize", async () => {
   const h = await sharedApi();
   const response = await h.send('emails/Microsoft.Dynamics.CRM.DeliverIncomingEmail', {
     MessageId: 'msg-f13',
     From: 'pat@sender.example.test',
     To: 'ops@receiver.example.test',
+    Cc: '',
+    Bcc: '',
+    SubmittedBy: 'pat@sender.example.test',
+    Importance: '1',
     Subject: 'Invented',
     Body: 'Invented body',
     ReceivedOn: '2026-10-19T11:00:00Z',
@@ -1152,4 +1285,31 @@ test('a caller with the field permission on a secured file column still download
   const removed = await h.hooks.stream(request('DELETE', { user: WITH_FIELD }));
   assert.equal(removed.status, 204);
   assert.equal(h.row().attachment, null);
+});
+
+// @test-kind observation: private live run q17w-s7 (2026-12-17): file and image ids are sequential, so ordering by the column
+// follows the uploads (s.media.orderby.3.file); an image moment keeps 100 ns ticks (s.mediaapply.apply.7); a value read echoes
+// the annotations it was asked for (p.single.75, .84).
+test('file ids count up in SQL order, image moments keep sub-millisecond ticks and a value read echoes annotations', async () => {
+  const h = harness();
+  const [{ handler }] = h.routes;
+  const ids = [];
+  for (const name of ['a.txt', 'b.txt', 'c.txt']) {
+    await handler(request('PATCH', { headers: { 'x-ms-file-name': name }, bodyBuffer: Buffer.from(name) }));
+    ids.push(h.row().attachment);
+  }
+  assert.equal(new Set(ids).size, 3);
+  assert.deepEqual(
+    [...ids].sort((x, y) => (sqlGuidSortKey(x) < sqlGuidSortKey(y) ? -1 : 1)),
+    ids,
+  );
+  await handler(request('PATCH', { segment: 'photo', headers: { 'x-ms-file-name': 'p.png' }, bodyBuffer: PNG }));
+  const entry = h.store.state.dataverse.files[h.row().photo];
+  assert.match(entry.ticks, /^\d{18}$/);
+  assert.equal(BigInt(entry.ticks) / 10_000n, BigInt(Date.parse(entry.createdOn)) + 62_135_596_800_000n);
+  const read = await handler({ ...request('GET', { value: true }), prefer: { annotations: '*' } });
+  assert.equal(read.status, 200);
+  assert.equal(read.headers['Preference-Applied'], 'odata.include-annotations="*"');
+  const plain = await handler(request('GET', { value: true }));
+  assert.equal(plain.headers?.['Preference-Applied'], undefined);
 });

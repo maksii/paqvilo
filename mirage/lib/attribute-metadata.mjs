@@ -152,8 +152,9 @@ function option(o, extra, { externalValue }, lcid, system = false) {
     Color: o.color ?? null,
     IsManaged: system,
     ExternalValue: externalValue === null ? null : (o.externalValue ?? ''),
-    ParentValues: null,
+    ParentValues: o.parentValues ?? null,
     Tag: null,
+    ...(o.isHidden === undefined ? {} : { IsHidden: o.isHidden }),
     MetadataId: null,
     HasChanged: null,
     ExtensionData: {},
@@ -271,7 +272,7 @@ function dateAttributeMetadata(metadata, field, facts, formula, ime, format) {
       CanChangeDateTimeBehavior: managed(
         facts.canChangeDateTimeBehavior ?? true,
         facts.canChangeDateTimeBehavior ?? true,
-        'canmodifydatetimebehavior',
+        'canmodifybehavior',
       ),
     },
     formula,
@@ -377,7 +378,7 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
     IsCustomizable: managed(facts.isCustomizable ?? true, !system, 'iscustomizable'),
     IsRenameable: managed(facts.isRenameable ?? true, !system, 'isrenameable'),
     IsValidForAdvancedFind: managed(
-      flag(mask, 'ValidForAdvancedFind'),
+      facts.isValidForAdvancedFind ?? flag(mask, 'ValidForAdvancedFind'),
       facts.canModifySearchSettings ?? true,
       'canmodifysearchsettings',
     ),

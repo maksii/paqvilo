@@ -16,7 +16,9 @@ export { argsOf, idOf } from './dataverse-message-context.mjs';
 //
 // Default errors: aiUnavailable is the documented Predict error (403 0x80048d06), and featureNotEnabled is the web service
 // error 0x80061113. The HTTP status of featureNotEnabled is a guess.
+import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
+import { currentRequest } from './request-context.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
@@ -135,9 +137,11 @@ export function addonLevel(api, name) {
 
 // spec: { name, kind ("function" | "action"), binding ("unbound" | "entity" | "collection"), entity, signature, csdl?, handle?, fallback }.
 // signature is { params: [[name, type]], response: [[property, type]] } or { params, returns }, as in dataverse-operations.mjs.
-// fallback is a function that returns the error to throw when neither a pack handler nor handle answers.
+// fallback(c) answers when neither a pack handler nor handle does: an Error to throw, or the result of a service in its unconfigured
+// state. absentTarget(c), on an entity-bound message, is the error for a bound row that does not exist; it is thrown before any
+// handler, so pack handlers still always receive an existing row.
 export function registerAddon(api, spec) {
-  const { name, kind, binding, entity, signature, csdl, handle: own, fallback } = spec;
+  const { name, kind, binding, entity, signature, csdl, handle: own, fallback, absentTarget, collectionContext } = spec;
   if (!addonOwnHandlers.has(api)) addonOwnHandlers.set(api, new Map());
   addonOwnHandlers.get(api).set(name, Boolean(own));
   api.registry.register({
@@ -147,7 +151,9 @@ export function registerAddon(api, spec) {
     entity,
     signature,
     csdl,
+    ...(absentTarget || spec.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
     handle: async (c) => {
+      if (absentTarget && c.target && !c.target.row) throw absentTarget(c);
       const packed = api.addonHandlers?.get(name);
       let result;
       if (packed) {
@@ -172,14 +178,22 @@ export function registerAddon(api, spec) {
           { label: `The data pack's dataverseMessages handler for "${name}"` },
         );
       } else if (own) result = await own(c);
-      else throw fallback();
+      else {
+        result = await fallback(c);
+        if (result instanceof Error) throw result;
+      }
       if (result === undefined || result === null) return undefined;
-      // A Collection(mscrm.crmbaseentity) return type answers its entities as an OData collection.
+      // A Collection(mscrm.crmbaseentity) return type answers its entities as an OData collection, named by the type the
+      // service gives them (collectionContext) or as crmbaseentity.
       if (Array.isArray(result))
         return {
           status: 200,
           body: {
-            '@odata.context': contextUrl(c.origin, c.version, 'Collection(Microsoft.Dynamics.CRM.crmbaseentity)'),
+            '@odata.context': contextUrl(
+              c.origin,
+              c.version,
+              collectionContext ?? 'Collection(Microsoft.Dynamics.CRM.crmbaseentity)',
+            ),
             value: result,
           },
         };
@@ -188,9 +202,11 @@ export function registerAddon(api, spec) {
   });
 }
 
-// An internal-only message with its native signature, a pack override and the "not simulated" default.
+// An internal-only message with its native signature, a pack override and the "not simulated" default. precheck(c), when
+// given, returns the error the platform answers before the internal message runs (an absent row), or nothing.
 export function registerInternalMessage(api, spec) {
-  registerAddon(api, { ...spec, fallback: () => notSimulated(spec.name) });
+  const { precheck, ...rest } = spec;
+  registerAddon(api, { ...rest, fallback: (c) => precheck?.(c) ?? notSimulated(spec.name) });
 }
 
 function notSimulated(name) {
@@ -207,6 +223,15 @@ export function aiUnavailable() {
     'EntitlementNotAvailable',
     { innerCode: '0x80048d06' },
   );
+}
+
+// The JSON error body of the Power Automate and Copilot services: { errorCode, message, correlationId }, the correlationId
+// the request's own id (live operations-functions ListFlowsInFlowGroup.flowgroup.empty.absent: x-ms-service-request-id).
+export function serviceError(status, innerCode, errorCode, message) {
+  const correlationId = currentRequest()?.requestId ?? randomUUID();
+  return new DataError(JSON.stringify({ errorCode, message, correlationId }), status, errorCode, {
+    innerCode,
+  });
 }
 
 // A message that needs a feature the organization has not enabled (web service error 0x80061113).

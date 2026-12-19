@@ -23,6 +23,9 @@ const MODULE = id(40);
 const SOLUTION = id(50);
 const OTHER_OWNER = id(81);
 const SOURCE_VERSION = 42;
+// RunDesktopFlow declares connectionName and runMode Nullable="false"; the service refuses a body without them (0x80048d19,
+// "One or more parameters of the operation ... are missing from the request payload"), so every run names them.
+const RUN_REQUIRED = { connectionName: 'new_inventedconnection', runMode: 'attended' };
 
 const SEED = {
   workflow: [
@@ -181,6 +184,7 @@ describe('desktop flow messages over HTTP', () => {
     const held = Promise.withResolvers();
     gate = held.promise;
     const result = await call('workflows', W.handled, 'RunDesktopFlow', {
+      ...RUN_REQUIRED,
       inputs: '{"a":1}',
       connectionType: 1,
       timeout: 60,
@@ -212,7 +216,7 @@ describe('desktop flow messages over HTTP', () => {
         {
           method: 'POST',
           headers: { authorization: `Bearer ${bare.accessToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ connectionType: 1 }),
+          body: JSON.stringify({ ...RUN_REQUIRED, connectionType: 1 }),
         },
       );
       const body = await result.json();
@@ -697,7 +701,11 @@ describe('bound desktop flow messages check the row privileges of their target',
   it('each bound message answers 403 for a Basic User on an admin-owned row and changes no row', async () => {
     const unchanged = snapshot();
     const refused = [
-      await bound(basic, 'workflows', rows.workflow, 'RunDesktopFlow', { connectionType: 1, inputs: '{}' }),
+      await bound(basic, 'workflows', rows.workflow, 'RunDesktopFlow', {
+        ...RUN_REQUIRED,
+        connectionType: 1,
+        inputs: '{}',
+      }),
       await bound(basic, 'flowsessions', SESSION, 'CancelDesktopFlowRun'),
       await bound(basic, 'workflows', rows.workflow, 'SaveAsDesktopFlow', { desktopFlowName: 'Invented copy' }),
       await bound(basic, 'desktopflowmodules', rows.module, 'SaveAsDesktopFlowModule', {
@@ -738,7 +746,10 @@ describe('bound desktop flow messages check the row privileges of their target',
   });
 
   it('the administrator still gets the success status of each message', async () => {
-    assert.equal((await bound(admin, 'workflows', rows.workflow, 'RunDesktopFlow', { connectionType: 1 })).status, 200);
+    assert.equal(
+      (await bound(admin, 'workflows', rows.workflow, 'RunDesktopFlow', { ...RUN_REQUIRED, connectionType: 1 })).status,
+      200,
+    );
     await store.scheduler.drain();
     assert.equal((await bound(admin, 'flowsessions', SESSION, 'CancelDesktopFlowRun')).status, 204);
     assert.equal(

@@ -18,6 +18,13 @@ const upload = (h, bytes = CONTENT) =>
 const fileEntries = (store) =>
   Object.values(store.state.dataverse?.files ?? {}).filter((entry) => entry.entity === 'fx_widget');
 const fileKeys = async (h) => (await h.blobKeys()).filter((key) => key.startsWith('files/'));
+// A chunked upload sends every chunk but the last at the size its start announces in x-ms-chunk-size (4194304); a shorter
+// one answers 416 0x80090005 (live open-writes chunk.short.0, chunk.mismatch.0; the announced size: earlier bb1797350530070.014).
+const CHUNKED = Buffer.concat([Buffer.alloc(4194304, 'c'), CONTENT]);
+const chunkSizeOf = (start) => {
+  assert.equal(start.headers.get('x-ms-chunk-size'), '4194304');
+  return 4194304;
+};
 
 for (const mode of MODES) {
   test(`file column upload, download, range and image column read back unchanged ${mode.label}`, async (t) => {
@@ -104,6 +111,8 @@ for (const mode of MODES) {
     if (mode.storage) assert.deepEqual(await fileKeys(h), [fileEntries(h.store)[0].key]);
   });
 
+  // @test-kind observation: live open-writes chunk.short.0, chunk.short.1: a chunk shorter than x-ms-chunk-size that is not the
+  // last answers 416 0x80090005, so the chunks follow the announced size; the SAS half is Paqvilo's own routing.
   test(`chunked and SAS uploads land as one file ${mode.label}`, async (t) => {
     const h = await routingApi(t, { storage: mode.storage });
     const start = await h.call('PATCH', `${widget}/fx_doc`, Buffer.alloc(0), {
@@ -112,7 +121,8 @@ for (const mode of MODES) {
     });
     assert.equal(start.status, 200);
     const location = new URL(start.headers.get('location'));
-    const parts = [CONTENT.subarray(0, 100), CONTENT.subarray(100)];
+    const size = chunkSizeOf(start);
+    const parts = [CHUNKED.subarray(0, size), CHUNKED.subarray(size)];
     let at = 0;
     for (const part of parts) {
       const sent = await h.call(
@@ -121,13 +131,13 @@ for (const mode of MODES) {
         part,
         {
           'content-type': 'application/octet-stream',
-          'content-range': `bytes ${at}-${at + part.length - 1}/${CONTENT.length}`,
+          'content-range': `bytes ${at}-${at + part.length - 1}/${CHUNKED.length}`,
         },
       );
       assert.ok([204, 206].includes(sent.status), String(sent.status));
       at += part.length;
     }
-    assert.deepEqual((await h.call('GET', `${widget}/fx_doc/$value`)).buffer, CONTENT);
+    assert.deepEqual((await h.call('GET', `${widget}/fx_doc/$value`)).buffer, CHUNKED);
 
     const args = encodeURIComponent(JSON.stringify({ '@odata.id': widget }));
     const mint = await h.call(
@@ -230,7 +240,7 @@ const assertWriteFailed = (h, res) => {
   );
   for (const leak of ['INVENTED-KEY', 'Endpoint=', h.root]) assert.equal(text.includes(leak), false);
 };
-// Starts a chunked upload of CONTENT in two ranges and answers the second, last range.
+// Starts a chunked upload of CHUNKED in two ranges (the first at the announced chunk size) and answers the second, last range.
 async function chunkedUpload(h) {
   const start = await h.call('PATCH', `${widget}/fx_doc`, Buffer.alloc(0), {
     'x-ms-transfer-mode': 'chunked',
@@ -240,12 +250,13 @@ async function chunkedUpload(h) {
   const location = new URL(start.headers.get('location'));
   const target = `${location.pathname.replace(/^\/api\/data\/v9\.2\//, '')}${location.search}`;
   const range = (from, to) =>
-    h.call('PATCH', target, CONTENT.subarray(from, to), {
+    h.call('PATCH', target, CHUNKED.subarray(from, to), {
       'content-type': 'application/octet-stream',
-      'content-range': `bytes ${from}-${to - 1}/${CONTENT.length}`,
+      'content-range': `bytes ${from}-${to - 1}/${CHUNKED.length}`,
     });
-  assert.equal((await range(0, 100)).status, 206);
-  return range(100, CONTENT.length);
+  const size = chunkSizeOf(start);
+  assert.equal((await range(0, size)).status, 206);
+  return range(size, CHUNKED.length);
 }
 
 // @test-kind contract: a released file entry is removed from the saved state
@@ -292,6 +303,8 @@ for (const [label, arm] of [
     },
   ],
 ]) {
+  // @test-kind observation: live open-writes chunk.short.0: the first chunk is sent at the announced x-ms-chunk-size; the rollback is
+  // Paqvilo's own routing.
   test(`the last chunk of a chunked upload whose provider ${label} rejects answers the write failure and keeps the stored file`, async (t) => {
     const h = await routingApi(t);
     assert.equal((await upload(h)).status, 204);
@@ -360,8 +373,16 @@ test('a failed file or image write records a STORAGE_WRITE_FAILED diagnostic for
 });
 
 // Each key follows its own route; an unserved route keeps its bytes in state as a runtime without storage does.
+// The block messages name the new note itself as Target, with its id, filename and mimetype (live operations-actions
+// InitializeAnnotationBlocksUpload.success, CommitAnnotationBlocksUpload.success).
 const noteBlocks = async (h, text) => {
-  const init = await h.call('POST', 'InitializeAnnotationBlocksUpload', { Target: widgetRef });
+  const Target = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.annotation',
+    annotationid: '77777777-7777-4777-8777-7777777777e1',
+    filename: 'n.txt',
+    mimetype: 'text/plain',
+  };
+  const init = await h.call('POST', 'InitializeAnnotationBlocksUpload', { Target });
   assert.equal(init.status, 200, JSON.stringify(init.json));
   const token = init.json.FileContinuationToken,
     id = b64('note-block-0');
@@ -370,7 +391,7 @@ const noteBlocks = async (h, text) => {
     204,
   );
   const commit = await h.call('POST', 'CommitAnnotationBlocksUpload', {
-    Target: { filename: 'n.txt', mimetype: 'text/plain' },
+    Target,
     BlockList: [id],
     FileContinuationToken: token,
   });
@@ -378,6 +399,8 @@ const noteBlocks = async (h, text) => {
   return h.store.tableRows('annotation').find((row) => row.annotationid === commit.json.AnnotationId);
 };
 
+// @test-kind observation: live operations-actions CommitAnnotationBlocksUpload.success: the commit's Target is the typed new note;
+// an untyped Target is the base entity, which has no filename. The routes are Paqvilo's own.
 test('file bytes stay in state when only the annotations route is served; note blocks still reach the provider', async (t) => {
   const h = await routingApi(t, { routes: { dataverseFiles: 'gone', annotations: 'local' } });
   assert.equal((await upload(h)).status, 204);
@@ -393,6 +416,8 @@ test('file bytes stay in state when only the annotations route is served; note b
   assert.equal(read.json.documentbody, b64('routed note bytes'));
 });
 
+// @test-kind observation: live operations-actions CommitAnnotationBlocksUpload.success: the commit's Target is the typed new note;
+// an untyped Target is the base entity, which has no filename. The routes are Paqvilo's own.
 test('note blocks stay inline when only the dataverseFiles route is served; file bytes still reach the provider', async (t) => {
   const h = await routingApi(t, { routes: { dataverseFiles: 'local', annotations: 'gone' } });
   assert.equal((await upload(h)).status, 204);

@@ -409,11 +409,15 @@ async function listenerWorld(t) {
   return { api, store, traces: store.traces, post, WORKFLOW, DESKTOP, WIDGET };
 }
 
+// @test-kind observation: live operations-actions RunDesktopFlow.workflow.empty: connectionName and runMode are required
+// parameters (missing ones answer 400 0x80048d19), so the run sends them; the job spans are Paqvilo's tracing design.
 test('RunDesktopFlow and a background ExecuteWorkflow run under job spans staged by their requests', async (t) => {
   const world = await listenerWorld(t);
   const { traces, store } = world;
 
   const desktop = await world.post(`workflows(${world.DESKTOP})/Microsoft.Dynamics.CRM.RunDesktopFlow`, {
+    connectionName: 'invented-connection',
+    runMode: 'attended',
     inputs: '{"a":1}',
     connectionType: 1,
   });

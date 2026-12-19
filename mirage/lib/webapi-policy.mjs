@@ -36,6 +36,27 @@ const monthFirstWriteValue = (value, twoDigitYearMax) => {
 };
 // Power Pages Web API error text (web-api-http-requests-handle-errors):
 // 90040101 AttributePermissionIsMissing and 9004010C ResourceDoesNotExists.
+function assertFilterAliasTexts(filter, aliases, columnListed, mapping) {
+  for (const [name, value] of Object.entries(aliases)) {
+    const text = /^'(.*)'$/s.exec(String(value).trim())?.[1];
+    // Only an alias that is a function argument (startswith(<column>,@p1)); a comparison operand reads as its value
+    // (hosted session F1 nav-followup lookup-filter: <navigation>/<column> eq @title reached the provider-join refusal).
+    if (text == null || !new RegExp(String.raw`\(\s*[^()]*,\s*${name.replace(/[^\w@]/g, '')}\s*\)`).test(filter))
+      continue;
+    if (!columnListed(text.replaceAll("''", "'"))) notEnabled(text.replaceAll("''", "'"), mapping.logicalName);
+  }
+}
+function webApiTableEnabled(portal, store, table) {
+  try {
+    webApiPolicy(portal, store, table);
+    return true;
+  } catch (error) {
+    // A table the store cannot resolve is not enabled either.
+    if (error?.code === 'WebApiTableNotEnabled' || (error?.status >= 400 && error?.status < 500)) return false;
+    throw error;
+  }
+}
+
 const notEnabled = (column, table, code = 'WebApiFieldNotEnabled') =>
   denied(`Attribute ${column} in table ${table} is not enabled for Web Api.`, code, 403, {
     attribute: column,
@@ -142,10 +163,18 @@ export const POWER_PAGES_TABLES = new Map(
   ].map((logical) => [logical === 'mspp_websiteaccess' ? 'mspp_websiteaccesses' : `${logical}s`, logical]),
 );
 
-/* NOSONAR */ function configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt) {
+/* NOSONAR */ function configuredWebApiFields(
+  portal,
+  mapping,
+  prefix,
+  settings,
+  columnType,
+  wildcardExempt,
+  expansion,
+) {
   if (
     WEBAPI_UNSUPPORTED_TABLES.has(mapping.logicalName) ||
-    String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() !== 'true'
+    (!expansion && String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() !== 'true')
   )
     denied(`Resource not found for the segment '${mapping.entitySet}'.`, 'WebApiTableNotEnabled', 404, {
       segment: mapping.entitySet,
@@ -291,7 +320,23 @@ function webApiPermissionProfiles(portal, store, mapping) {
 }
 
 /** Site settings apply only to the public Web API, independently of table grants. */
-export function webApiPolicy(portal, store, entity) {
+// A lookup's _x_value property with a record id is passed on to Dataverse, which refuses it: 400 9004010D, cdscode and
+// inner code 0x80060888 (dec17-portal r4-demo-a-1797651533296 and r4-demo-b-1797651598687 write-lookup-value-alias:patch).
+const lookupValueWrite = () =>
+  new DataError(
+    'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888' },
+  );
+
+/**
+ * expansion: the policy of a table read through $expand from another table. Its column list governs whether it is
+ * enabled or not (dec17-portal r10-spare-expand-ab-1797681411644, phases contact.a and contact.b: with
+ * Webapi/contact/fields listing fullname,contactid and no Webapi/contact/enabled, $expand=pqpcf_contact($select=fullname)
+ * answered 200; scope-item-contact-parent: with no contact list the same expansion named fullname as not enabled).
+ */
+export function webApiPolicy(portal, store, entity, { expansion = false } = {}) {
   const mapping = store.resolveMapping(entity),
     prefix = `Webapi/${mapping.logicalName}/`,
     settings = portal.settings ?? {};
@@ -311,7 +356,7 @@ export function webApiPolicy(portal, store, entity) {
   const wildcardExempt =
     portal.observed?.webApiWildcard === 'exempt' &&
     (expiry === undefined || Date.parse(expiry) > Number(store.clock?.now() ?? Date.now()));
-  const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt);
+  const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt, expansion);
   // The configured list in its own order: a select-less read reads these columns (selectLessColumns).
   const listed = [...fields];
   // A custom activity's inherited columns (activityid, subject, description, ...) are checked against
@@ -320,9 +365,8 @@ export function webApiPolicy(portal, store, entity) {
   // enabled for Web Api." although the table's own list named subject).
   const inherited = customActivityColumns(portal, mapping, wildcardExempt);
   const pointerFields = inherited ? new Set(listedNames(settings['Webapi/activitypointer/fields'])) : null;
-  assertActivityList(listed, mapping, portal, inherited, {
-    fromView: String(settings[prefix + 'UseFieldsFromView'] ?? 'false').toLowerCase() === 'true',
-  });
+  const fromView = String(settings[prefix + 'UseFieldsFromView'] ?? 'false').toLowerCase() === 'true';
+  assertActivityList(listed, mapping, portal, inherited, { fromView });
   const writeFields = new Set(fields);
   // Some sites require the wire property to be explicitly enabled.
   // Keep the usual metadata-derived aliases unless that site observation opts in.
@@ -371,11 +415,22 @@ export function webApiPolicy(portal, store, entity) {
   };
   // A single-valued navigation is enabled by its lookup column. A collection-valued or many-to-many navigation must be
   // listed by name: its `from` is the table's own key, and native refuses the $ref with 90040101 although the key is
-  // listed (captured 2026-11-23).
+  // listed (captured 2026-11-23). observed.webApiNavigationListing by-name: a navigation named otherwise than its column
+  // (one target's navigation of a polymorphic lookup) must be listed by name too (dec17-portal
+  // r2-probe-window-ab-1797640660728 types and expand phases, runs a and b: <customer>_contact@odata.bind answered 403
+  // "Attribute <customer>_contact in table <table> is not enabled for Web Api." with <customer> listed).
+  const navigationByName = portal.observed?.webApiNavigationListing === 'by-name';
   const enabled = (name, configured) => {
     const rel = mapping.relationships?.[name];
     return (
-      configured.has('*') || configured.has(name) || Boolean(rel?.from && rel.many !== true && configured.has(rel.from))
+      configured.has('*') ||
+      configured.has(name) ||
+      Boolean(
+        rel?.from &&
+        rel.many !== true &&
+        configured.has(rel.from) &&
+        (!navigationByName || rel.from.toLowerCase() === name.toLowerCase()),
+      )
     );
   };
   const reserved = (name) => {
@@ -397,9 +452,13 @@ export function webApiPolicy(portal, store, entity) {
   // A response always carries the primary key; a request that names a column needs it listed.
   const allowed = (name) =>
     !reserved(name) && (name === mapping.idColumn || columnListed(name)) && columnAllowed(name, 'read');
+  // Through an expansion into a table that is not enabled, the key is a column like any other: it needs listing
+  // (dec17-portal r10-spare-expand-ab-1797681411644 expand-single-and-collection-top:key, before, listed.a/b and restored:
+  // $expand=pqpcf_contact($select=contactid) answered 403 naming contactid, and 200 once the contact list named it).
+  const keyReadable = !expansion || String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() === 'true';
   const readable = (name) =>
     !reserved(name) &&
-    ((name === mapping.idColumn && !inheritedColumn(name)) || columnListed(name)) &&
+    ((name === mapping.idColumn && keyReadable && !inheritedColumn(name)) || columnListed(name)) &&
     columnAllowed(name, 'read');
   // Power Pages answers 400 InvalidAttribute (90040100) for a column the table
   // doesn't have and 403 AttributePermissionIsMissing (90040101) for a real but
@@ -521,6 +580,20 @@ export function webApiPolicy(portal, store, entity) {
       ['choice', 'multichoice', 'boolean'].includes(fieldKind(definition)) || /^(?:statecode|statuscode)$/i.test(base)
     );
   };
+  // An aggregated FetchXML attribute is checked against the list itself, so the primary key, readable otherwise, is
+  // refused when the list does not name it (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599
+  // fetchxml-aggregate-check-order only-aggregate-unlisted, spare-more2-a-1797640261018 and spare-more2-b-1797640448536
+  // fetchxml-aggregate-unlisted-column: aggregate="count" on the unlisted key answered 403 90040101).
+  const assertAggregated = (name) => {
+    if (fetchLookup(name)) return assertFetch(name);
+    if (reserved(name))
+      denied('Private simulator columns are not available through the public Web API.', 'WebApiPrivateField', 403, {
+        attribute: name,
+        table: mapping.logicalName,
+      });
+    assertExists(name);
+    if (!(columnListed(name) && columnAllowed(name, 'read'))) notEnabled(name, deniedTable(name));
+  };
   const assertFetch = (name) => {
     const generated = fetchLookup(name);
     if (!generated) return assert(name);
@@ -544,13 +617,18 @@ export function webApiPolicy(portal, store, entity) {
         table: mapping.logicalName,
       });
   };
-  const path = (name, { lambda = false } = {}) => {
+  const path = (name, { lambda = false, unlistedNavigation = false } = {}) => {
     const [first, ...rest] = Array.isArray(name) ? name : String(name).split('/');
     const rel = relation(first);
     const lambdaCollection = lambda && rel && rel.many !== false;
     if (rest.length) {
       if (!rel) throw notNavigation(first);
-      if (lambdaCollection) assertNotReserved(first);
+      // A $filter path through a single-valued navigation needs no listing of its lookup either; the related column is
+      // checked on its own table (dec17-portal spare-more filter-navigation-path, item-probe-lookup before, runs a and b:
+      // <lookup>/<column> eq '…' answered 200 while the item list did not name the lookup).
+      // An $orderby path neither (spare-more2-a-1797640261018 and spare-more2-b-1797640448536
+      // expand-non-navigation:orderby-path: $orderby=<lookup navigation>/<column> answered 200 with the lookup unlisted).
+      if (lambda || unlistedNavigation) assertNotReserved(first);
       else assert(first);
       return webApiPolicy(portal, store, rel.entity).assertPath(rest, { lambda });
     }
@@ -569,15 +647,44 @@ export function webApiPolicy(portal, store, entity) {
     }
     return undefined;
   };
+  // A file or image column is selected by its own name though a FileAttachment relationship carries it (dec17-portal
+  // probe-fields-more file-select-column, runs a and b: the column's id in the row, "Attribute <file> … not enabled" when
+  // unlisted).
   const lookupColumn = (name) =>
     name !== mapping.idColumn &&
     !/^_.+_value$/.test(name) &&
+    !['file', 'image'].includes(String(definitionOf(name)?.dataverseType ?? '').toLowerCase()) &&
     (Boolean(relation(name)) ||
       fieldKind(definitionOf(name)) === 'lookup' ||
       Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === name));
+  // A Customer column (a lookup to account or contact); an Owner column is none (dec17-portal
+  // r2-probe-window-ab-1797640660728 owner-and-system-lookups-annotations:get, $select=<name>,ownerid answered 200).
+  const customerColumn = (name) =>
+    !reserved(name) && String(definitionOf(name)?.dataverseType ?? '').toLowerCase() === 'customer';
   // A lookup's logical name (a single-valued navigation), not a collection-valued navigation or a private column.
   const singleValuedLookup = (name) =>
     !reserved(name) && lookupColumn(name) && (relation(name) ? relation(name).many === false : true);
+  // A $select names a column by its own name, never a lookup's.
+  const selectedField = (field) => {
+    if (!reserved(field) && lookupColumn(field))
+      throw new DataError(
+        `Select _${field}_value instead of the lookup or navigation property ${field}.`,
+        400,
+        'InvalidAttribute',
+        {
+          attribute: field,
+          table: mapping.logicalName,
+        },
+      );
+    path(field);
+  };
+  const filteredPath = (segments) => {
+    // With the columns taken from the Power Pages Web API Columns view, a $filter on the primary key that neither the
+    // view nor the list names is refused, naming the key (dec17-portal settings-use-fields-from-view, after.a and after.b).
+    const key = segments.length === 1 && String(segments[0]?.name ?? segments[0]) === mapping.idColumn;
+    if (fromView && key && !columnListed(mapping.idColumn)) notEnabled(mapping.idColumn, mapping.logicalName);
+    path(segments, { lambda: true });
+  };
   // Every column a query reads must be enabled, including navigation paths,
   // lambda bodies, Dataverse query function PropertyName values and $apply.
   const query = (params, inheritedAliases) => {
@@ -590,45 +697,101 @@ export function webApiPolicy(portal, store, entity) {
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
-    for (const field of selection) {
-      if (!reserved(field) && lookupColumn(field))
-        throw new DataError(
-          `Select _${field}_value instead of the lookup or navigation property ${field}.`,
-          400,
-          'InvalidAttribute',
-          {
-            attribute: field,
-            table: mapping.logicalName,
-          },
-        );
-      path(field);
-    }
+    for (const field of selection) selectedField(field);
     assertActivityColumns(selection, mapping, portal, inherited);
-    for (const spec of parseOrderBy(params.get('$orderby'), { dialect: 'dataverse' })) path(spec.path);
+    for (const spec of parseOrderBy(params.get('$orderby'), { dialect: 'dataverse', relatedOrder: true })) {
+      // An order into a provider-backed (virtual) table stays refused before any provider read.
+      if (spec.path.length > 1 && virtualTarget(spec.path[0]))
+        throw new DataError(
+          `Ordering by related table columns (${spec.path.join('/')}) isn't supported by the Dataverse Web API.`,
+          400,
+          'UnsupportedQuery',
+        );
+      path(spec.path, { unlistedNavigation: true });
+    }
     const filter = params.get('$filter');
-    const filterPaths = filter ? expressionPaths(parseODataExpression(filter, { dialect: 'dataverse', aliases })) : [];
-    for (const segments of filterPaths) path(segments, { lambda: true });
+    // An extended function (tolower, length, ...) is the service's own refusal: 501 9004010D, cdscode 0x8006088a
+    // (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 filter-unknown-function: tolower).
+    const filterPaths = filter
+      ? expressionPaths(
+          parseODataExpression(filter, { dialect: 'dataverse', aliases, extendedFunctionsNotImplemented: true }),
+        )
+      : [];
+    for (const segments of filterPaths) filteredPath(segments);
+    // The portal's column check reads the text of a parameter alias used in $filter as a column name: a string value
+    // that names no enabled column is refused by that text (dec17-portal spare-more2-a-1797640261018 and
+    // spare-more2-b-1797640448536 filter-parameter-alias: startswith(pqpcf_name,@p1) with @p1='PQGap-…' answered 403
+    // "Attribute PQGap-… in table pqpcf_item is not enabled for Web Api.").
+    if (!inheritedAliases && filter) assertFilterAliasTexts(filter, aliases, columnListed, mapping);
     const apply = params.get('$apply');
-    if (apply) for (const segments of applyPaths(parseApply(apply, { dialect: 'dataverse', aliases }))) path(segments);
+    // A groupby path through a single-valued navigation needs no listing of its lookup, as a $filter path does
+    // (dec17-portal r9-spare-listed-ab-1797673201428 apply-groupby-navigation-path before and restored: 200 with the lookup
+    // not listed); the related column is checked on its own table.
+    if (apply)
+      for (const segments of applyPaths(parseApply(apply, { dialect: 'dataverse', aliases })))
+        path(segments, { unlistedNavigation: true });
     for (const spec of parseExpand(params.get('$expand'))) expand(spec, aliases);
     return filterPaths;
   };
+  // An expansion into a table that is not enabled names the first column its $select reads, as a column that is not
+  // enabled (dec17-portal scope-item-contact-parent expand-related-read-denied:expand-contact, every phase of runs a and b:
+  // $expand=<lookup to an unenabled table>($select=<column>) answered 403 "Attribute <column> in table <table> …").
+  const expandedTablePolicy = (table, spec) => {
+    try {
+      return webApiPolicy(portal, store, table, { expansion: true });
+    } catch (error) {
+      const first = String(spec.select ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .find(Boolean);
+      if (error?.code === 'WebApiTableNotEnabled' && first) notEnabled(first, error.details?.table ?? table);
+      throw error;
+    }
+  };
+  // A lookup column the table maps no navigation for is expanded into its target table: a target that is not enabled
+  // for the Web API is a table the user may not read (dec17-portal spare-more2-a-1797640261018 and
+  // spare-more2-b-1797640448536 expand-unlisted-lookup-into-unreadable-table: $expand=createdby($select=fullname)
+  // answered 403 90040120 "You don't have permission to read the systemuser table.").
+  const unmappedLookupTarget = (name) => {
+    const definition = definitionOf(name);
+    if (fieldKind(definition) !== 'lookup') return;
+    const targets = [].concat(definition.targets ?? definition.lookupTargets ?? [], definition.target ?? []);
+    for (const target of new Set(targets))
+      if (!webApiTableEnabled(portal, store, target))
+        throw new DataError(`You don't have permission to read the ${target} table.`, 403, 'PermissionDenied', {
+          operation: 'read',
+          table: target,
+        });
+  };
+  const virtualTarget = (navigation) => {
+    const rel = relation(navigation);
+    if (!rel) return false;
+    const logical = store.resolveMapping(rel.entity)?.logicalName ?? rel.entity;
+    return Boolean(store.recordPipeline?.virtualProviders?.status(logical)?.virtual);
+  };
   const expand = (spec, aliases) => {
     const rel = relation(spec.navigation);
+    if (!rel) unmappedLookupTarget(spec.navigation);
     if (!rel) throw notNavigation(spec.navigation);
-    // A single-valued navigation reads the lookup column, which must be listed.
-    // A collection-valued one has no column on this table: the related table's
-    // settings govern it (Example expands powerpagecomponent_mspp_webrole_contact
-    // without listing it on contact).
-    if (rel.many === false) assert(spec.navigation);
-    else if (reserved(spec.navigation))
+    // Neither a single-valued nor a collection-valued navigation needs a listing on this table: the related table's
+    // settings govern the expansion (dec17-portal spare-more expand-single-valued-unlisted and item-probe-lookup before,
+    // runs a and b: $expand=<lookup>($select=<column>) answered 200 while the list did not name the lookup; Example
+    // expands powerpagecomponent_mspp_webrole_contact without listing it on contact).
+    if (reserved(spec.navigation))
       denied('Private simulator columns are not available through the public Web API.', 'WebApiPrivateField', 403, {
         attribute: spec.navigation,
         table: mapping.logicalName,
       });
+    // A column permission that denies reading the lookup still refuses its single-valued expansion.
+    if (rel.many === false && rel.from && !columnAllowed(rel.from, 'read'))
+      notEnabled(spec.navigation, deniedTable(spec.navigation));
     const nested = new URLSearchParams();
     for (const key of ['select', 'filter', 'orderby', 'top']) if (spec[key] != null) nested.set(`$${key}`, spec[key]);
-    const target = webApiPolicy(portal, store, rel.entity);
+    const target = expandedTablePolicy(rel.entity, spec);
+    // Without $select an expansion reads the related table's listed columns: with none listed it is refused as All
+    // Columns (dec17-portal r10-spare-expand-ab-1797681411644 expand-single-and-collection-top:contact-no-select, before,
+    // listed.a/b and restored).
+    if (spec.select == null && !target.fields.length) allColumnsDenied(target.mapping);
     target.assertQuery(nested, aliases);
     for (const child of spec.expand ?? []) target.assertExpand(child, aliases);
   };
@@ -691,10 +854,22 @@ export function webApiPolicy(portal, store, entity) {
           : null,
       );
   };
+  const listedInAnyCase = (name) => {
+    const lower = name.toLowerCase();
+    return writeFields.has('*') || [...writeFields].some((field) => field.toLowerCase() === lower);
+  };
   const writeEntry = (name, value, operation) => {
     const column = name.replace(/@odata\.bind$/, '');
     if (reserved(column))
       denied('Private simulator columns cannot be written through the public Web API.', 'WebApiPrivateField');
+    // The Web API field listing comes first when no listed name matches in any case: such a navigation in another case
+    // is "not enabled" (dec17-portal item-probe-lookup bind-wrong-case-navigation, runs a and b: 403 90040101 naming
+    // pqpcf_Probe, the lookup not listed).
+    // observed.webApiFieldListCase exact: the listing matches names exactly, so a navigation in another case is "not
+    // enabled" also while the lookup itself is listed (dec17-portal item-probe-lookup-ab-1797637184112 listed and
+    // noappend, runs a and b: 403 90040101 naming pqpcf_Probe with pqpcf_probe listed).
+    if (!enabled(column, writeFields) && (portal.observed?.webApiFieldListCase === 'exact' || !listedInAnyCase(column)))
+      notEnabled(column, mapping.logicalName);
     if (name.endsWith('@odata.bind')) assertBindNavigation(column);
     if (!enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
     assertExists(column, { write: true });
@@ -737,6 +912,7 @@ export function webApiPolicy(portal, store, entity) {
     const definition =
       definitions[physical] ??
       definitions[Object.keys(definitions).find((key) => key.toLowerCase() === physical.toLowerCase())];
+    if (!rel && column !== physical && typeof value === 'string' && GUID_PATTERN.test(value)) throw lookupValueWrite();
     if (
       rel?.many !== true &&
       ((operation === 'create' ? definition?.validForCreate : definition?.validForUpdate) === false ||
@@ -775,29 +951,47 @@ export function webApiPolicy(portal, store, entity) {
   };
   const relatedPolicies = new Map();
   const relatedPolicy = (table) => {
-    if (!relatedPolicies.has(table)) relatedPolicies.set(table, webApiPolicy(portal, store, table));
+    if (!relatedPolicies.has(table))
+      relatedPolicies.set(table, webApiPolicy(portal, store, table, { expansion: true }));
     return relatedPolicies.get(table);
+  };
+  // The transaction currency of a row whose listed money column is read comes with it, under its wire name, while the
+  // list names the logical column (dec17-portal r7-spare-config-ab-1797662242300 negative-money-formatted-value:read and
+  // read-patched, r7-config-probe:select, listed.a and listed.b; r2-probe-window-ab-1797640660728 type-money-custom-table:
+  // read).
+  const currencyCompanion = (row, allowedColumn) =>
+    allowedColumn('transactioncurrencyid') &&
+    Object.keys(row).some(
+      (key) => !key.includes('@') && fieldKind(definitionOf(key)) === 'money' && allowedColumn(key),
+    );
+  // One property of a projected row.
+  const projectEntry = (result, name, value, allowedColumn, currency) => {
+    // Control information (@odata.etag and similar) is not a column.
+    if (name.startsWith('@')) {
+      result[name] = value;
+      return;
+    }
+    const column = name.split('@')[0];
+    if (currency && column === '_transactioncurrencyid_value') {
+      result[name] = value;
+      return;
+    }
+    const rel = relation(column);
+    // An expanded navigation is projected by its own table; a single-valued one needs no listing of its lookup and
+    // reads null without a related row (dec17-portal spare-more expand-single-valued-unlisted, runs a and b).
+    if (rel && name === column && typeof value === 'object' && !reserved(column)) {
+      result[name] = value === null ? null : relatedPolicy(rel.entity).project(value);
+      return;
+    }
+    if (!allowedColumn(column)) return;
+    result[name] = rel && value && typeof value === 'object' ? relatedPolicy(rel.entity).project(value) : value;
   };
   const project = (row, allowedColumn) => {
     if (Array.isArray(row)) return row.map((item) => project(item, allowedColumn));
     if (!row || typeof row !== 'object') return row;
     const result = {};
-    for (const [name, value] of Object.entries(row)) {
-      // Control information (@odata.etag and similar) is not a column.
-      if (name.startsWith('@')) {
-        result[name] = value;
-        continue;
-      }
-      const column = name.split('@')[0];
-      const rel = relation(column);
-      // An expanded collection-valued navigation is projected by its own table.
-      if (rel && rel.many !== false && name === column && value && typeof value === 'object' && !reserved(column)) {
-        result[name] = relatedPolicy(rel.entity).project(value);
-        continue;
-      }
-      if (!allowedColumn(column)) continue;
-      result[name] = rel && value && typeof value === 'object' ? relatedPolicy(rel.entity).project(value) : value;
-    }
+    const currency = currencyCompanion(row, allowedColumn);
+    for (const [name, value] of Object.entries(row)) projectEntry(result, name, value, allowedColumn, currency);
     return result;
   };
   return {
@@ -809,9 +1003,11 @@ export function webApiPolicy(portal, store, entity) {
     readable,
     assert,
     assertFetch,
+    assertAggregated,
     assertSelectLess,
     selectLessColumns,
     singleValuedLookup,
+    customerColumn,
     deniedTable,
     assertPath: path,
     assertQuery: query,
@@ -832,6 +1028,38 @@ export function webApiPolicy(portal, store, entity) {
 export const fetchNameAttributesIgnored = (store) => store.observed?.webApiFetchNameAttributes === 'ignored';
 
 /** Validate every FetchXML table/column and project aliased output explicitly. */
+// A link-entity that selects no column joins a table the Web API need not enable: the portal answered such an outer link
+// into contact, which the site does not enable, with 200 (dec17-portal scope-item-contact-parent-ab-1797636566155, before
+// to parent.b expand-related-read-denied:contact-link-fetch; the read grant still applies, 403 90040120 in contactread).
+// Only a leaf link along a single-valued relationship of its parent qualifies; its join key is structural and any other
+// column it names is refused as on a table not enabled.
+function linkPolicy(portal, store, node, parent) {
+  try {
+    return webApiPolicy(portal, store, node.attrs.name);
+  } catch (error) {
+    if (
+      node.name !== 'link-entity' ||
+      !parent ||
+      error?.code !== 'WebApiTableNotEnabled' ||
+      node.children.some((child) => ['attribute', 'all-attributes', 'link-entity'].includes(child.name)) ||
+      !Object.values(store.resolveMapping(parent.attrs.name).relationships ?? {}).some(
+        (rel) =>
+          rel.many === false &&
+          !rel.intersect &&
+          rel.entity === node.attrs.name &&
+          rel.from === node.attrs.to &&
+          rel.to === node.attrs.from,
+      )
+    )
+      throw error;
+    const mapping = store.resolveMapping(node.attrs.name);
+    const assert = (name) => {
+      if (name !== node.attrs.from) throw error;
+    };
+    return { mapping, allowedFetch: () => false, assert, assertFetch: assert };
+  }
+}
+
 export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJoinFields = false } = {}) {
   // Join keys need no Web API listing (also the native-classic lane); observed.webApiFetchJoinFields: listed checks them.
   structuralJoinFields ||= store.observed?.webApiFetchJoinFields !== 'listed';
@@ -881,7 +1109,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         assertFetch: assert,
       };
     }
-    return webApiPolicy(portal, store, node.attrs.name);
+    return linkPolicy(portal, store, node, parent);
   };
   function collect(node, parent) {
     if (['entity', 'link-entity'].includes(node.name)) {
@@ -920,8 +1148,28 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       policyFor(other, owner).assertFetch(column);
     }
   };
+  // observed.webApiFetchAllAttributes: refused. <all-attributes/> reads the table as All Columns, which a column list does
+  // not enable (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 fetchxml-all-attributes: 403
+  // 90040101 "Attribute All Columns in table pqpcf_item is not enabled for Web Api."); by default the answer is projected.
+  const allAttributesRefused = store.observed?.webApiFetchAllAttributes === 'refused';
+  // The aggregated attributes of an entity are checked before its other children, whatever their order (dec17-portal
+  // spare-more3-a-1797646605273 and spare-more3-b-1797646665599 fetchxml-aggregate-check-order groupby-first and
+  // aggregate-first: with the groupby column and the counted key both unlisted, each order named the counted key).
+  function assertAggregatedChildren(node, policy) {
+    if (policy.assertAggregated)
+      for (const child of node.children)
+        if (
+          child.name === 'attribute' &&
+          child.attrs.aggregate &&
+          !(ignoredNames && policy.virtualName?.(child.attrs.name))
+        )
+          policy.assertAggregated(child.attrs.name);
+  }
   function walkEntityChildren(node, policy) {
+    assertAggregatedChildren(node, policy);
     for (const child of node.children) {
+      if (child.name === 'all-attributes' && allAttributesRefused && policy.fields && !policy.fields.includes('*'))
+        allColumnsDenied(policy.mapping);
       if (child.name === 'attribute') {
         if (!(ignoredNames && policy.virtualName?.(child.attrs.name))) policy.assertFetch(child.attrs.name);
         else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
@@ -944,7 +1192,8 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         "The entity name in the FetchXML query doesn't match the entity set of the request.",
         400,
         'WebApiFetchEntityMismatch',
-        { innerCode: '0x80040203' },
+        // dec17-portal spare-more fetchxml-entity-mismatch, runs a and b: 400 9004010D, cdscode 0x80060888.
+        { innerCode: '0x80060888' },
       );
     // The native lane permits relationship keys to join tables without enabling those keys for projected/filter/order API access.
     // Dataverse column/type validation remains in the query executor.

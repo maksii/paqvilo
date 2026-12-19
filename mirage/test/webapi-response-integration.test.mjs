@@ -390,3 +390,29 @@ test('real server response observation retains audit counts, trace identity and 
     );
   }
 });
+
+// @test-kind observation: Portal record reads follow the structural property order in independently captured CSDL.
+test('observed record reads order only selected properties by mapping metadata', async () => {
+  const deps = fixture({ webApiReadResponse: 'jsonnet-indented' });
+  deps.store.state.mappings.annotation.odataPropertyOrder = ['subject', 'annotationid', 'documentbody'];
+  for (const suffix of ['', '(' + id + ')']) {
+    const out = response();
+    await handleWebApi(
+      { method: 'GET', headers: {} },
+      out,
+      new URL('/_api/annotations' + suffix + '?$select=subject', origin),
+      deps,
+    );
+    assert.equal(out.statusCode, 200);
+    const body = JSON.parse(out.body);
+    const row = suffix ? body : body.value[0];
+    assert.deepEqual(Object.keys(row), [
+      ...(suffix ? ['@odata.context'] : []),
+      '@odata.etag',
+      'subject',
+      'annotationid',
+    ]);
+    assert.equal(row.annotationid, id);
+    assert.equal(row.subject, 'Stored attachment');
+  }
+});

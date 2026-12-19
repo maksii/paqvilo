@@ -263,15 +263,24 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
       { Value: 100000002, Label: label({ 1033: 'Pending' }) },
     ],
   });
+  const shared = await fetch(
+    `${origin}/api/data/v9.2/GlobalOptionSetDefinitions(Name='new_shared_status')?$select=MetadataId`,
+    {
+      headers: { authorization: `Bearer ${token}` },
+    },
+  );
+  const sharedStatus = `/GlobalOptionSetDefinitions(${(await shared.json()).MetadataId})`;
   await write('POST', "/EntityDefinitions(LogicalName='locale_item')/Attributes", {
     '@odata.type': '#Microsoft.Dynamics.CRM.PicklistAttributeMetadata',
     SchemaName: 'new_status_choice',
-    'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='new_shared_status')",
+    // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+    'GlobalOptionSet@odata.bind': sharedStatus,
   });
   await write('POST', "/EntityDefinitions(LogicalName='locale_item')/Attributes", {
     '@odata.type': '#Microsoft.Dynamics.CRM.MultiSelectPicklistAttributeMetadata',
     SchemaName: 'new_status_tags',
-    'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='new_shared_status')",
+    // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+    'GlobalOptionSet@odata.bind': sharedStatus,
   });
   const record = `/locale_items(${ITEM})`;
   await write('PATCH', record, { new_status_choice: 100000001, new_status_tags: '100000001,100000002' });
@@ -342,12 +351,12 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
   const overrideDenied = await postChoice(overrideForm, 100000001, 'override');
   assert.equal(overrideDenied.status, 500);
   assert.equal(app.store.tableRows('locale_item')[0].new_status_choice, 100000001);
-  await write(
-    'POST',
-    '/UpdateOptionValue',
-    { OptionSetName: 'new_shared_status', Value: 100000001, Label: label({ 1036: 'Confirmé' }) },
-    { 'MSCRM.MergeLabels': 'true' },
-  );
+  await write('POST', '/UpdateOptionValue', {
+    OptionSetName: 'new_shared_status',
+    Value: 100000001,
+    Label: label({ 1036: 'Confirmé' }),
+    MergeLabels: true,
+  });
   await assertLabels('fr-FR', 100000001, 'Confirmé');
   await assertLabels('en-US', 100000001, 'Accepted');
   assert.deepEqual(await readOptions(), [

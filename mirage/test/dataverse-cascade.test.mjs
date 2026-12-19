@@ -292,7 +292,7 @@ test('a PATCH that fails with 412 leaves no pre-image: a later write without bef
   // The owner changes outside the records pipeline (no hooks), then a property PUT runs afterWrite("update") alone.
   await store.transact(() => store.updateRecord('x_parent', PARENT, { ownerid: owner(USER_TWO) }, { admin: true }));
   assert.equal(ownerOf(store, 'x_parent', 'x_parentid', PARENT), USER_TWO);
-  await json(await request('PUT', `/x_parents(${PARENT})/x_name`, { value: 'Renamed after the failure' }), 204);
+  await json(await request('PUT', `/x_parents(${PARENT})/x_name`, { value: 'Renamed after the failure' }), 200);
   assert.equal(ownerOf(store, 'x_child', 'x_childid', ACTIVE), USER_ONE);
   assert.equal(ownerOf(store, 'x_child', 'x_childid', INACTIVE), USER_ONE);
 });

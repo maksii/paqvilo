@@ -184,10 +184,16 @@ test('direct record-message installation also runs the Merge step before delegat
 for (const message of ['Upsert', 'UpsertMultiple'])
   test(`HTTP ${message} runs its delegated writes without executing its own never-executed steps`, async (t) => {
     const f = await fixture(t, message, { entity: null, unfiltered: true });
+    // @parity-evidence: Dataverse v9.2 dec15-actions/1797348580266, upsert.untyped.ref returned 400 0x80048d19 before admission, so declare the target type on the HTTP fixture.
+    // @parity-evidence: December 2026 bulk runs, an UpsertMultiple target addressed by @odata.id alone returned 400 0x80060890, so the fixture names the row by its primary key.
     const response = await f.request(
       message === 'Upsert' ? 'PATCH' : 'POST',
       message === 'Upsert' ? `/accounts(${a})` : '/accounts/Microsoft.Dynamics.CRM.UpsertMultiple',
-      message === 'Upsert' ? { title: 'Changed' } : { Targets: [{ '@odata.id': `accounts(${a})`, title: 'Changed' }] },
+      message === 'Upsert'
+        ? { title: 'Changed' }
+        : {
+            Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.account', accountid: a, title: 'Changed' }],
+          },
     );
     assert.ok(response.status < 300, await response.text());
     assert.equal(f.store.tableRows('account')[0].title, 'Changed');

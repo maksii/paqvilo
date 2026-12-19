@@ -132,8 +132,50 @@ export function observedPageErrorResponse({
 /**
  * The platform's generic error document (500, text/html) with a fresh error id, as a portal API answers a request it refuses
  * before its action runs (hosted session F8: the cloud-flow API without its anti-forgery token or X-Requested-With, or with a
- * body that does not parse). Its title is the captured one; no script, request value or native identifier is replayed.
+ * body that does not parse). Markup, style sheet and dialog are the captured ones (dec17-portal azure-file-initialize-disabled);
+ * the hosted telemetry scripts, request values and native identifiers are not replayed.
  */
-export function platformErrorDocument() {
-  return `<!doctype html><html><head><title>${escape(TITLE)}</title></head><body><h1>${escape(HEADING)}</h1><h1>Error ID: [${randomUUID()}]</h1></body></html>`;
+export function platformErrorDocument(now = Date.now()) {
+  return [
+    "<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' 'http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd'>",
+    "\t\t\t\t<html xmlns='http://www.w3.org/1999/xhtml' xml:lang='en' lang='en'>",
+    '\t\t\t\t<head>',
+    `\t\t\t\t<title>${TITLE}</title>`,
+    "\t\t\t\t<style type='text/css'>",
+    ...ERROR_STYLE.map((line) => `\t\t\t${line}`),
+    '\t\t\t\t</head>',
+    '\t\t\t\t<body>',
+    "\t\t\t\t<div class='dialog' role='main'>",
+    `\t\t\t\t<h1>${HEADING}</h1>`,
+    `\t\t\t\t<h1>Error ID # [${randomUUID()}]</h1>`,
+    `\t\t\t\t<p><small>${dialogTime(now)}&nbsp;UTC</small></p>`,
+    '\t\t\t\t</div>',
+    '\t\t\t\t',
+    '\t\t\t\t</body>',
+    '\t\t\t\t</html>',
+  ].join('\r\n');
 }
+const ERROR_STYLE = [
+  'body {',
+  'background-color: #fff;',
+  'color: #333;',
+  'text-align: center;',
+  'font-family: arial, sans-serif;}',
+  'div.dialog {',
+  'width: 23em;',
+  'padding: 0 4em;',
+  'margin: 4em auto 0 auto;',
+  'border: 1px solid #ccc;',
+  'border-right-color: #999;',
+  'border-bottom-color: #999;',
+  '}',
+  'h1 {',
+  'font-size: 100%;',
+  'color:#B30000;',
+  'line-height: 1.5em;',
+  '}',
+  '.privateModeExceptionMessage {',
+  '\ttext-align: left;',
+  '}',
+  '</style>',
+];

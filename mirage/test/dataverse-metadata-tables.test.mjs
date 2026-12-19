@@ -173,18 +173,56 @@ test('create table: 204 with OData-EntityId and a dataverseOnly mapping flagged 
   assert.equal(entity.OwnershipType, 'UserOwned');
 });
 
-test('create table rejects a missing prefix, a quote in the name, a taken entity set and a non-string primary name', async () => {
+// @test-kind observation: recorded live on 2026-12-17 (dec17 run open54 table.create, column.*, key.*, choice.create), on an invented table.
+test('a created definition is named in OData-EntityId and Location, below its table as the caller wrote it', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
+  const named = async (path, body) => {
+    const { status, headers } = await send(api, 'POST', path, { body });
+    assert.equal(status, 204);
+    assert.equal(headers.Location, headers['OData-EntityId']);
+    return headers.Location.slice(ORIGIN.length);
+  };
+  const table = await named(ENTITIES, tableBody());
+  assert.match(table, /\/EntityDefinitions\([0-9a-f-]{36}\)$/);
+  const byName = entityPath('new_bankaccount');
+  const below = (path, part) => (url) => assert.ok(url.startsWith(`${path}/${part}(`), url);
+  below(byName, 'Attributes')(await named(`${byName}/Attributes`, column('String', 'new_One', { MaxLength: 50 })));
+  below(table, 'Attributes')(await named(`${table}/Attributes`, column('String', 'new_Two', { MaxLength: 50 })));
+  const encoded = byName.replaceAll("'", '%27');
+  below(byName, 'Attributes')(await named(`${encoded}/Attributes`, column('String', 'new_Three', { MaxLength: 50 })));
+  const key = (schema, name) => ({ SchemaName: schema, DisplayName: label(schema), KeyAttributes: [name] });
+  below(byName, 'Keys')(await named(`${byName}/Keys`, key('new_KeyOne', 'new_one')));
+  below(table, 'Keys')(await named(`${table}/Keys`, key('new_KeyTwo', 'new_two')));
+  const choice = await createGlobalSet(api, 'new_tones');
+  assert.equal(choice.headers.Location, choice.headers['OData-EntityId']);
+});
+
+// @test-kind observation: recorded live on 2026-12-17 (dec17 run open54 relationship.table), on an invented table.
+test('a relationship cannot be created below a table', async () => {
+  const api = fakeApi(await fixtureStore());
+  await assert.rejects(send(api, 'POST', `${entityPath('widget')}/ManyToOneRelationships`, { body: {} }), (error) => {
+    assert.equal(error.message, 'Post on Navigation Property is only supported on Contained Entities.');
+    assert.equal(error.status, 405);
+    assert.deepEqual(error.details, {
+      innerCode: '0x80060888',
+      httpStatus: 405,
+      allow: 'GET,OPTIONS,GET,HEAD,POST',
+    });
+    return true;
+  });
+});
+
+test('create table rejects a missing prefix, a quote in the name and a non-string primary name', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  // The entity service wraps the name check (live cov4-operations 1797644103755 r4-table-create-refusals).
   await assert.rejects(send(api, 'POST', ENTITIES, { body: tableBody({ SchemaName: 'bankaccount' }) }), {
-    details: { innerCode: '0x80044366' },
+    details: { innerCode: '0x80044371' },
   });
   await assert.rejects(send(api, 'POST', ENTITIES, { body: tableBody({ SchemaName: "new_bank'account" }) }), {
-    details: { innerCode: '0x80044366' },
+    details: { innerCode: '0x80044371' },
   });
-  store.state.mappings.other = { logicalName: 'other', entitySet: 'new_bankaccounts', idColumn: 'otherid', fields: {} };
-  await assert.rejects(createBankAccount(api), { details: { innerCode: '0x8006089B' } });
-  delete store.state.mappings.other;
   await assert.rejects(
     send(api, 'POST', ENTITIES, {
       body: tableBody({ Attributes: [column('Memo', 'new_Notes', { IsPrimaryName: true })] }),
@@ -192,6 +230,16 @@ test('create table rejects a missing prefix, a quote in the name, a taken entity
     { status: 400 },
   );
   assert.equal(store.state.mappings.new_bankaccount, undefined);
+});
+
+// @test-kind observation: live cov7-operations 1797658618437 r7-table-entity-set-name.b and .reuse answer 204 to a create whose set name another table has, and the name then addresses the new table
+test('create table takes an entity set name another table has', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  store.state.mappings.other = { logicalName: 'other', entitySet: 'new_bankaccounts', idColumn: 'otherid', fields: {} };
+  await createBankAccount(api);
+  assert.equal(store.state.mappings.new_bankaccount.entitySet, 'new_bankaccounts');
+  assert.equal(store.resolveMapping('new_bankaccounts').logicalName, 'new_bankaccount');
 });
 
 test('columns: each supported type lands in fields with the canonical choice shape; duplicates and lookups are refused', async () => {
@@ -219,7 +267,8 @@ test('columns: each supported type lands in fields with the canonical choice sha
       },
     }),
     column('MultiSelectPicklist', 'new_tags', {
-      'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='new_tagset')",
+      // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+      'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${uuidV5(ORG, 'optionset:new_tagset')})`,
     }),
     column('File', 'new_contract', { MaxSizeInKB: 1024 }),
   ];
@@ -244,8 +293,9 @@ test('columns: each supported type lands in fields with the canonical choice sha
   assert.ok(fields.new_contract_name, 'File adds the name column');
   const read = readService(store).attributes('new_bankaccount');
   assert.equal(read.find((a) => a.LogicalName === 'new_balance')?.AttributeType, 'Money');
+  // The live code of a column name the table already has (cov-operations-defs def-post-column-duplicate).
   await assert.rejects(send(api, 'POST', attributes, { body: column('Memo', 'new_notes') }), {
-    details: { innerCode: '0x80060304' },
+    details: { innerCode: '0x80047013' },
   });
   // A lookup is a relationship: the documented error points at RelationshipDefinitions. The message text is a guess.
   await assert.rejects(send(api, 'POST', attributes, { body: column('Lookup', 'new_owner') }), { status: 400 });
@@ -298,7 +348,8 @@ test('picklist option values: null takes the next free value, a duplicate explic
   );
 });
 
-test('global option set bind accepts Name= and the MetadataId form; an unknown MetadataId answers 404', async () => {
+// @test-kind observation: live cov6-operations 1797653526063 r6-global-choice-bind-unknown-id: a MetadataId that names no global choice answers 400 0x80048403
+test('global option set bind accepts the MetadataId form; an unknown MetadataId answers 400', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createGlobalSet(api, 'new_tagset');
@@ -323,7 +374,7 @@ test('global option set bind accepts Name= and the MetadataId form; an unknown M
         'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${uuidV5(ORG, 'optionset:nope')})`,
       }),
     }),
-    { status: 404 },
+    { status: 400 },
   );
   await assert.rejects(
     send(api, 'POST', attributes, {
@@ -357,6 +408,19 @@ test('MergeLabels keeps other languages on tables and columns; without it the la
   await assert.rejects(send(api, 'PUT', entityPath('widget'), { body: tableBody({ SchemaName: 'widget' }) }), {
     status: 400,
   });
+});
+
+// @test-kind observation: live cov-writes-defs writes.mergelabels-temp-column.after-false: a Description with no labels left the old one
+test('a label sent without any language keeps the label there is, with or without MergeLabels', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  await createBankAccount(api);
+  const path = entityPath('new_bankaccount');
+  const attribute = `${path}/Attributes(${readService(store).metadataId('attribute', 'new_bankaccount', 'new_accountname')})`;
+  await send(api, 'PUT', attribute, { body: { Description: label('kept') } });
+  await send(api, 'PUT', attribute, { body: { DisplayName: label('Renamed'), Description: { LocalizedLabels: [] } } });
+  const facts = store.state.mappings.new_bankaccount.fields.new_accountname.columnMetadata;
+  assert.deepEqual([facts.labels, facts.descriptionLabels], [{ 1033: 'Renamed' }, { 1033: 'kept' }]);
 });
 
 test('column PUT changes the writable properties and refuses a property the column type does not have', async () => {
@@ -433,7 +497,7 @@ test('column MaxLength is a whole number from 1 to the type maximum (text 4000, 
   assert.equal(store.state.mappings.new_bankaccount.fields.new_code.columnMetadata.maxLength, 4000);
 });
 
-test('deleting a lookup column is refused and names the relationship that owns it', async () => {
+test('deleting a lookup column deletes the relationship that owns it', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
@@ -454,22 +518,27 @@ test('deleting a lookup column is refused and names the relationship that owns i
     Lookup: { SchemaName: 'new_Branch', LogicalName: 'new_branch', DisplayName: label('Branch') },
   });
   const lookupPath = `${entityPath('new_bankaccount')}/Attributes(${readService(store).metadataId('attribute', 'new_bankaccount', 'new_branch')})`;
-  await assert.rejects(send(api, 'DELETE', lookupPath), {
-    status: 400,
-    message: /new_bankaccount_branch.*RelationshipDefinitions/,
-  });
-  assert.ok(store.state.mappings.new_bankaccount.fields.new_branch);
+  // Live cov2-operations-defs 1797636574826 def-delete-column-refusals.lookup answers 204, and the relationship is gone
+  // when cleanup.relationship.ac deletes it (404).
+  assert.equal((await send(api, 'DELETE', lookupPath)).status, 204);
+  assert.equal(store.state.mappings.new_bankaccount.fields.new_branch, undefined);
+  assert.equal(
+    Object.values(store.state.mappings.new_branch.relationships ?? {}).some(
+      (rel) => rel.schemaName === 'new_bankaccount_branch',
+    ),
+    false,
+  );
 });
 
-test('alternate keys: allowed types, column, key and 900-byte limits; DELETE removes a key', async () => {
+test('alternate keys: allowed types, column, key and 1700-byte limits; DELETE removes a key', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createBankAccount(api);
   const path = entityPath('new_bankaccount');
   await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_code') });
   await send(api, 'POST', `${path}/Attributes`, { body: column('Memo', 'new_memo') });
-  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long1', { MaxLength: 300 }) });
-  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long2', { MaxLength: 300 }) });
+  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long1', { MaxLength: 500 }) });
+  await send(api, 'POST', `${path}/Attributes`, { body: column('String', 'new_long2', { MaxLength: 500 }) });
   const keys = `${path}/Keys`;
   const result = await send(api, 'POST', keys, {
     body: { SchemaName: 'new_code_key', KeyAttributes: ['new_code'], DisplayName: label('Code') },
@@ -483,16 +552,23 @@ test('alternate keys: allowed types, column, key and 900-byte limits; DELETE rem
   );
   await assert.rejects(send(api, 'POST', keys, { body: { SchemaName: 'new_memo_key', KeyAttributes: ['new_memo'] } }), {
     status: 400,
-    message: /new_memo cannot be used in an alternate key/,
+    // Live cov2-operations-defs 1797636574826 def-create-key-on-unsupported-column.
+    message: `Attribute - Name : new_memo, Id : ${readService(store).metadataId('attribute', 'new_bankaccount', 'new_memo')} is invalid. Attributes defined for EntityKey must be of type Decimal, Integer, String, Lookup, DateTime, Picklist, or UniqueIdentifier.`,
+    details: { innerCode: '0x80040203' },
   });
   await assert.rejects(
     send(api, 'POST', keys, { body: { SchemaName: 'new_wide_key', KeyAttributes: Array(17).fill('new_code') } }),
     { status: 400, message: /1 to 16 columns/ },
   );
-  // Two 300-character text columns are 2 x 600 bytes, over the 900-byte limit; a single one is 600 bytes and fits.
+  // Two 500-character text columns are 2 x 1000 bytes, over the 1700-byte index limit; a single one is 1000 bytes and fits
+  // (live cov4-operations 1797644103755 r4-key-size-and-unknown-column: 0x80060895 names the limit).
   await assert.rejects(
     send(api, 'POST', keys, { body: { SchemaName: 'new_big_key', KeyAttributes: ['new_long1', 'new_long2'] } }),
-    { status: 400, message: /1200 bytes/ },
+    {
+      status: 400,
+      message: /^Index size exceeded the size limit of 1700 bytes\./,
+      details: { innerCode: '0x80060895' },
+    },
   );
   assert.equal(
     (await send(api, 'POST', keys, { body: { SchemaName: 'new_long_key', KeyAttributes: ['new_long1'] } })).status,
@@ -973,5 +1049,46 @@ test('an image column honours CanStoreFullImage on create and update, in metadat
   await assert.rejects(
     send(api, 'POST', attributes, { body: column('Image', 'new_logo', { CanStoreFullImage: 'yes' }) }),
     { status: 400 },
+  );
+});
+
+const refused = (status, innerCode, message) => (error) =>
+  error.status === status && error.details.innerCode === innerCode && error.message === message;
+
+// @test-kind observation: table and column write refusals as live cov-operations-defs 1797628619745 answered them (def-patch-table, def-patch-column, def-put-column-type-change, def-post-column-duplicate, def-post-column-bad-prefix)
+test('PATCH on a table or a column, a column type change, a taken name and a missing prefix answer the live refusals', async () => {
+  const store = await fixtureStore();
+  const api = fakeApi(store);
+  await createBankAccount(api);
+  const attributes = `${entityPath('new_bankaccount')}/Attributes`;
+  await send(api, 'POST', attributes, { body: column('String', 'new_code', { MaxLength: 20 }) });
+  const code = `${attributes}(LogicalName='new_code')`;
+  await assert.rejects(
+    send(api, 'PATCH', entityPath('new_bankaccount'), { body: { DisplayName: label('Patched') } }),
+    refused(405, '0x80060888', 'Operation not supported on EntityMetadata'),
+  );
+  await assert.rejects(
+    send(api, 'PATCH', code, {
+      body: { '@odata.type': '#Microsoft.Dynamics.CRM.StringAttributeMetadata', MaxLength: 70 },
+    }),
+    refused(405, '', "The requested resource does not support http method 'PATCH'."),
+  );
+  await assert.rejects(
+    send(api, 'PUT', code, { body: column('Integer', 'new_code') }),
+    refused(400, '0x80041a06', 'Attribute new_code is a String, but a Integer type was specified.'),
+  );
+  assert.equal((await send(api, 'PUT', code, { body: column('String', 'new_code', { MaxLength: 30 }) })).status, 204);
+  await assert.rejects(
+    send(api, 'POST', attributes, { body: column('String', 'new_code') }),
+    refused(
+      400,
+      '0x80047013',
+      'An attribute with the specified name new_code already exists for entity new_bankaccount.',
+    ),
+  );
+  await assert.rejects(send(api, 'POST', attributes, { body: column('String', 'plain') }), (error) =>
+    error.message.endsWith(
+      'The prefix for a solution component should match the prefix that is specified for the publisher of the solution.',
+    ),
   );
 });

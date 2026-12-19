@@ -3,6 +3,7 @@
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
@@ -91,10 +92,18 @@ test('binds a published standard global choice by name or its returned MetadataI
   const byId = `/GlobalOptionSetDefinitions(${standard.json.MetadataId})`;
 
   const attributes = "/EntityDefinitions(LogicalName='x_widget')/Attributes";
-  for (const [suffix, reference] of [
-    ['name', byName],
-    ['id', byId],
-  ]) {
+  // A Name key fails to parse as the MetadataId the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+  const named = await call('POST', attributes, {
+    '@odata.type': 'Microsoft.Dynamics.CRM.PicklistAttributeMetadata',
+    SchemaName: 'new_shared_choice_name',
+    'GlobalOptionSet@odata.bind': byName,
+  });
+  assert.equal(named.status, 500, named.text);
+  assert.deepEqual(
+    [named.json.error.code, named.json.error.message],
+    ['0x0', 'Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).'],
+  );
+  for (const [suffix, reference] of [['id', byId]]) {
     const column = `new_shared_choice_${suffix}`;
     const created = await call('POST', attributes, {
       '@odata.type': 'Microsoft.Dynamics.CRM.PicklistAttributeMetadata',
@@ -172,7 +181,8 @@ test('a mixed-case key and a global choice resolve by their MetadataId and join 
   assert.equal(component(setAdded.json.id).objectid, set.MetadataId);
 });
 
-test('an upsert answers the stored row location; an If-Match:* update keeps the addressed key', async (t) => {
+// Live open36 patch.match.other and open38 new.other.plain: the body's key value is stored, the location names the URL's.
+test('a PATCH by alternate key answers the key of the URL and stores the one of the body', async (t) => {
   const A = '77777777-7777-4777-8777-7777777777c1';
   const state = emptyState();
   state.mappings.x_item = {
@@ -189,10 +199,9 @@ test('an upsert answers the stored row location; an If-Match:* update keeps the 
   assert.equal(created.status, 204);
   const location = created.headers.get('odata-entityid');
   assert.equal(created.headers.get('location'), location);
-  const path = location.slice(location.indexOf('/x_items'));
-  const got = await call('GET', `${path}?$select=x_code`);
-  assert.equal(got.status, 200, `the location names the stored row: ${location}`);
-  assert.equal(got.json.x_code, 'B2');
+  assert.match(location, /x_items\(x_code='N1'\)$/);
+  const stored = (name) => store.state.tables.x_item.find((row) => row.x_name === name);
+  assert.equal(stored('Beta').x_code, 'B2');
   const same = await call('PATCH', "/x_items(x_code='A1')", { x_name: 'Alpha 2' });
   assert.match(
     same.headers.get('odata-entityid'),
@@ -201,11 +210,8 @@ test('an upsert answers the stored row location; an If-Match:* update keeps the 
   );
   const update = await call('PATCH', "/x_items(x_code='A1')", { x_code: 'Z9' }, { 'if-match': '*' });
   assert.equal(update.status, 204);
-  assert.equal(
-    store.state.tables.x_item.find((r) => r.x_itemid === A).x_code,
-    'A1',
-    'the addressed key value is dropped (same rule as Upsert)',
-  );
+  assert.match(update.headers.get('odata-entityid'), /x_items\(x_code='A1'\)$/);
+  assert.equal(stored('Alpha 2').x_code, 'Z9');
 });
 
 test('metadata that secures a primary name column is refused at load', async (t) => {
@@ -287,6 +293,7 @@ test('a metadata write in a $batch changeset commits with it and rolls back with
   assert.equal(store.state.mappings.new_denied, undefined);
 });
 
+// @test-kind observation: Dataverse Web API v9.2 Attributes collections captured 2026-12-17 (private evidence dec17-metadata) write the OptionSet navigation only under $expand.
 test('a Boolean column created through the Web API with OptionSetType Boolean reads back with TrueOption and FalseOption', async (t) => {
   const { call } = await start(t, emptyState());
   assert.ok((await call('POST', '/EntityDefinitions', table('new_flagged'))).status < 300);
@@ -307,11 +314,12 @@ test('a Boolean column created through the Web API with OptionSetType Boolean re
   assert.ok(created.status < 300, created.text);
   const read = await call(
     'GET',
-    "/EntityDefinitions(LogicalName='new_flagged')/Attributes?$filter=LogicalName eq 'new_flag'",
+    "/EntityDefinitions(LogicalName='new_flagged')/Attributes/Microsoft.Dynamics.CRM.BooleanAttributeMetadata?$filter=LogicalName eq 'new_flag'&$expand=OptionSet",
   );
   assert.equal(read.status, 200, read.text);
   const [metadata] = read.json.value;
-  assert.equal(metadata['@odata.type'], '#Microsoft.Dynamics.CRM.BooleanAttributeMetadata');
+  // Every row of the cast has the type the context names.
+  assert.equal(metadata['@odata.type'], undefined);
   assert.equal(metadata.OptionSet.TrueOption?.Value, 1);
   assert.equal(metadata.OptionSet.FalseOption?.Value, 0);
 });
@@ -473,6 +481,7 @@ test('a status reason added to a table the API created is exported with its solu
     CustomizationFile: exported.json.ExportSolutionFile,
     OverwriteUnmanagedCustomizations: false,
     PublishWorkflows: false,
+    ImportJobId: randomUUID(),
   });
   assert.equal(imported.status, 204, imported.text);
   assert.deepEqual(await optionsOf(target.call, 'xx_item', 'statuscode', 'Status'), [
@@ -492,11 +501,14 @@ test('choice columns the API created accept only their options, and Yes/No colum
     Options: [choice(5, 'Red')],
   });
   assert.equal(set.status, 204, set.text);
+  const colors = (await call('GET', "/GlobalOptionSetDefinitions(Name='xx_colors')?$select=MetadataId")).json
+    .MetadataId;
   const boolean = (schemaName, OptionSet) => column('Boolean', schemaName, { DefaultValue: false, OptionSet });
   await createItemTable(call, [
     column('Picklist', 'xx_Level', { OptionSet: { Options: [choice(1, 'Low')] } }),
     column('MultiSelectPicklist', 'xx_Tags', { OptionSet: { Options: [choice(1, 'One'), choice(2, 'Two')] } }),
-    column('Picklist', 'xx_Color', { 'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='xx_colors')" }),
+    // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+    column('Picklist', 'xx_Color', { 'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${colors})` }),
     boolean('xx_Open', { TrueOption: choice(1, 'Open'), FalseOption: choice(0, 'Closed') }),
     boolean('xx_Plain', {}),
   ]);

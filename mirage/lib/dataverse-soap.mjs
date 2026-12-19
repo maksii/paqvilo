@@ -2,6 +2,7 @@
 // the message; the seven body operations other clients send are accepted too. Each message becomes Web API calls on
 // api.records.handle and its result is encoded back. A DataError is a fault whose ErrorCode is the signed inner code.
 // Bearer checks and the HTTP socket belong to the router, which passes the resolved user, caller and identity.
+import { organizationServiceOrigin } from './dataverse-organization.mjs';
 import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { assertPluginMessageAdmission } from './plugin-message-admission.mjs';
@@ -1260,8 +1261,11 @@ async function runRequestCore(base, { name, params }) {
         `<b:value i:type="x14:OrganizationDetail">` +
         member('DatacenterId', settings.datacenterId ?? '00000000-0000-0000-0000-000000000000') +
         `<x14:Endpoints>` +
-        endpoint('OrganizationService', `${s.origin}/XRMServices/2011/Organization.svc`) +
-        endpoint('OrganizationDataService', `${s.origin}/XRMServices/2011/OrganizationData.svc`) +
+        endpoint('OrganizationService', `${organizationServiceOrigin(s.origin)}/XRMServices/2011/Organization.svc`) +
+        endpoint(
+          'OrganizationDataService',
+          `${organizationServiceOrigin(s.origin)}/XRMServices/2011/OrganizationData.svc`,
+        ) +
         endpoint('WebApplication', `${s.origin}/`) +
         `</x14:Endpoints>` +
         member('EnvironmentId', dv.environmentId ?? settings.environmentId) +
@@ -1273,7 +1277,7 @@ async function runRequestCore(base, { name, params }) {
         member('SchemaType', settings.schemaType) +
         plain('x14:State', 'Enabled') +
         member('TenantId', dv.tenantId ?? settings.tenantId) +
-        member('UniqueName', dv.uniqueName ?? settings.uniqueName ?? '') +
+        member('UniqueName', dv.uniqueName ?? settings.organizationUniqueName ?? settings.uniqueName ?? '') +
         member('UrlName', settings.urlName) +
         `</b:value>`;
       return reply(

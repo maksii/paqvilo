@@ -43,9 +43,17 @@ const SETTINGS = {
   ],
 };
 
-async function setup() {
+// timeZones: supplied timezonedefinition rows, present before the calendar messages seed theirs.
+async function setup({ timeZones = null } = {}) {
   const store = new DataStore({ state: emptyState() });
   await store.transact(() => seedStandard(store));
+  // QuerySchedule reads the commitment table, which an organization has only with the scheduling apps.
+  store.state.mappings.commitment ??= {
+    logicalName: 'commitment',
+    entitySet: 'commitments',
+    idColumn: 'commitmentid',
+    fields: {},
+  };
   await ensureSecurityModel(store, SETTINGS);
   const principals = createPrincipals(store, SETTINGS);
   const changes = createChangeLog(store);
@@ -70,6 +78,7 @@ async function setup() {
     log: () => {},
   };
   api.runAtomic = (fn) => runAtomic(api, fn);
+  if (timeZones) store.state.tables.timezonedefinition = timeZones;
   await installCalendar(api);
   await installApps(api);
   return { store, api, admin: principals.byObjectId(ADMIN_OID), norole: principals.byObjectId(NOROLE_OID) };
@@ -128,15 +137,15 @@ test('LocalTimeFromUtcTime converts across the US and EU DST boundaries', async 
     (await invoke(t.api, 'LocalTimeFromUtcTime', { user: t.admin, params: { TimeZoneCode: code, UtcTime: utc } })).body
       .LocalTime;
   // New York (35) springs forward at 02:00 local on 8 March 2026 and falls back on 1 November 2026.
-  assert.equal(await local(35, '2026-03-08T06:59:59Z'), '2026-03-08T01:59:59-05:00');
-  assert.equal(await local(35, '2026-03-08T07:00:00Z'), '2026-03-08T03:00:00-04:00');
-  assert.equal(await local(35, '2026-11-01T05:59:59Z'), '2026-11-01T01:59:59-04:00');
-  assert.equal(await local(35, '2026-11-01T06:00:00Z'), '2026-11-01T01:00:00-05:00');
+  assert.equal(await local(35, '2026-03-08T06:59:59Z'), '2026-03-08T01:59:59Z');
+  assert.equal(await local(35, '2026-03-08T07:00:00Z'), '2026-03-08T03:00:00Z');
+  assert.equal(await local(35, '2026-11-01T05:59:59Z'), '2026-11-01T01:59:59Z');
+  assert.equal(await local(35, '2026-11-01T06:00:00Z'), '2026-11-01T01:00:00Z');
   // London (85) changes on 29 March 2026 at 01:00 UTC.
-  assert.equal(await local(85, '2026-03-29T00:59:59Z'), '2026-03-29T00:59:59+00:00');
-  assert.equal(await local(85, '2026-03-29T01:00:00Z'), '2026-03-29T02:00:00+01:00');
+  assert.equal(await local(85, '2026-03-29T00:59:59Z'), '2026-03-29T00:59:59Z');
+  assert.equal(await local(85, '2026-03-29T01:00:00Z'), '2026-03-29T02:00:00Z');
   // UTC (92) has no offset.
-  assert.equal(await local(92, '2026-07-01T12:00:00Z'), '2026-07-01T12:00:00+00:00');
+  assert.equal(await local(92, '2026-07-01T12:00:00Z'), '2026-07-01T12:00:00Z');
 });
 
 test('LocalTimeFromUtcTime refuses a time zone code outside the seeded subset', async () => {
@@ -150,6 +159,7 @@ test('LocalTimeFromUtcTime refuses a time zone code outside the seeded subset', 
   );
 });
 
+// @test-kind observation: the list's columns follow live operations-functions GetAllTimeZonesWithDisplayName.timezonedefinition.success
 test('time zone rows are seeded with their standard names and found by name', async () => {
   const t = await setup();
   assert.equal(rows(t, 'timezonedefinition').length, 133);
@@ -159,13 +169,12 @@ test('time zone rows are seeded with their standard names and found by name', as
     params: { LocalizedStandardName: 'Eastern Standard Time', LocaleId: 1033 },
   });
   assert.equal(found.body.TimeZoneCode, 35);
-  await assert.rejects(
-    invoke(t.api, 'GetTimeZoneCodeByLocalizedName', {
-      user: t.admin,
-      params: { LocalizedStandardName: 'Nowhere Standard Time', LocaleId: 1033 },
-    }),
-    (e) => e.status === 404,
-  );
+  // An unknown name answers -1, as the platform does.
+  const unknown = await invoke(t.api, 'GetTimeZoneCodeByLocalizedName', {
+    user: t.admin,
+    params: { LocalizedStandardName: 'Nowhere Standard Time', LocaleId: 1033 },
+  });
+  assert.equal(unknown.body.TimeZoneCode, -1);
   const all = await invoke(t.api, 'GetAllTimeZonesWithDisplayName', {
     user: t.admin,
     binding: 'collection',
@@ -173,7 +182,34 @@ test('time zone rows are seeded with their standard names and found by name', as
     params: { LocaleId: 1033 },
   });
   assert.equal(all.body.value.length, 133);
-  assert.ok(all.body.value.every((entry) => Object.keys(entry).join() === 'userinterfacename'));
+  // The recorded native answer's columns: every row names its version, the number in its etag (live operations-functions
+  // GetAllTimeZonesWithDisplayName.timezonedefinition.success).
+  assert.ok(
+    all.body.value.every(
+      (entry) =>
+        Object.keys(entry).join() ===
+          '@odata.etag,timezonecode,versionnumber,userinterfacename,bias,timezonedefinitionid' &&
+        entry['@odata.etag'] === `W/"${entry.versionnumber}"`,
+    ),
+  );
+});
+
+// @test-kind observation: operations-functions GetAllTimeZonesWithDisplayName.timezonedefinition.success answers the organization's row versions
+test('a supplied time zone definition keeps its id and row version', async () => {
+  const id = '0f0e0d0c-0b0a-4909-8807-060504030201';
+  const t = await setup({ timeZones: [{ timezonedefinitionid: id, timezonecode: 35, versionnumber: 4242 }] });
+  const all = await invoke(t.api, 'GetAllTimeZonesWithDisplayName', {
+    user: t.admin,
+    binding: 'collection',
+    entity: 'timezonedefinition',
+    params: { LocaleId: 1033 },
+  });
+  assert.equal(all.body.value.length, 133);
+  const eastern = all.body.value.find((entry) => entry.timezonecode === 35);
+  assert.deepEqual(
+    [eastern.timezonedefinitionid, eastern.versionnumber, eastern['@odata.etag']],
+    [id, 4242, 'W/"4242"'],
+  );
 });
 
 test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, CreateException and DeleteOpenInstances', async () => {
@@ -517,13 +553,13 @@ test('every seeded time zone converts; Romance Standard Time matches Europe/Pari
       user: t.admin,
       params: { TimeZoneCode: code, UtcTime: '2026-01-15T12:00:00Z' },
     });
-    assert.match(local.body.LocalTime, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/, `code ${code}`);
+    assert.match(local.body.LocalTime, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, `code ${code}`);
   }
   const paris = async (utc) =>
     (await invoke(t.api, 'LocalTimeFromUtcTime', { user: t.admin, params: { TimeZoneCode: 105, UtcTime: utc } })).body
       .LocalTime;
-  assert.equal(await paris('2026-01-15T12:00:00Z'), '2026-01-15T13:00:00+01:00');
-  assert.equal(await paris('2026-07-15T12:00:00Z'), '2026-07-15T14:00:00+02:00');
+  assert.equal(await paris('2026-01-15T12:00:00Z'), '2026-01-15T13:00:00Z');
+  assert.equal(await paris('2026-07-15T12:00:00Z'), '2026-07-15T14:00:00Z');
   // The smaller of the January and July 2026 offsets equals the display name's base offset, for every code.
   const mismatches = TIME_ZONE_IDS.filter(([code, , iana]) => {
     const [, sign, hours, minutes] = /\((?:GMT|UTC)(?:([+-])(\d\d):(\d\d))?\)/.exec(
@@ -548,9 +584,10 @@ test('GetTimeZoneCodeByLocalizedName finds a newly seeded zone (Yukon 305)', asy
     user: t.admin,
     params: { TimeZoneCode: 305, UtcTime: '2026-07-01T12:00:00Z' },
   });
-  assert.equal(local.body.LocalTime, '2026-07-01T05:00:00-07:00');
+  assert.equal(local.body.LocalTime, '2026-07-01T05:00:00Z');
 });
 
+// @test-kind observation: the TimeInfo shape (whole-second times, enum member names, the leaf rule's calendar) follows live operations-functions ExpandCalendar.calendar.success
 test('ExpandCalendar expands a weekly working-hours rule through its inner calendar', async () => {
   const t = await setup();
   await workingHours(t, []);
@@ -564,9 +601,10 @@ test('ExpandCalendar expands a weekly working-hours rule through its inner calen
   const blocks = expanded.body.result;
   assert.deepEqual(
     blocks.map((block) => block.Start),
-    ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'].map((day) => `${day}T09:00:00.000Z`),
+    ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'].map((day) => `${day}T09:00:00Z`),
   );
-  assert.ok(blocks.every((block) => block.End.endsWith('T17:00:00.000Z') && block.TimeCode === 0));
+  assert.ok(blocks.every((block) => block.End.endsWith('T17:00:00Z') && block.TimeCode === 'Available'));
+  assert.ok(blocks.every((block) => block.SourceTypeCode === 4004 && block.CalendarId !== OUTER));
 });
 
 test('QuerySchedule returns Available blocks minus a booked appointment, and the Unavailable gaps', async () => {
@@ -717,33 +755,35 @@ test('Search proposes each start once when overlapping Available blocks cover th
   assert.equal(starts.at(-1), '2026-11-02T17:00:00.000Z');
 });
 
-test("RetrieveExchangeAppointments returns the caller's appointments in range", async () => {
+// @test-kind observation: recorded native Validate.absent and ValidateRecurrenceRule.absent: an activitypointer has no Validate
+// processor (0x80040800) and a Target naming an absent ruleid is not found (404)
+test('Validate refuses an activity table without a processor and ValidateRecurrenceRule an absent rule', async () => {
   const t = await setup();
-  await action(t.api, 'Book', {
-    user: t.admin,
-    body: {
-      subject: 'Mine',
-      scheduledstart: '2026-11-02T10:00:00Z',
-      scheduledend: '2026-11-02T11:00:00Z',
-      requiredattendees: [t.admin.systemuserid],
-    },
-  });
-  await action(t.api, 'Book', {
-    user: t.admin,
-    body: {
-      subject: 'Elsewhere',
-      scheduledstart: '2026-11-05T10:00:00Z',
-      scheduledend: '2026-11-05T11:00:00Z',
-      requiredattendees: [OTHER],
-    },
-  });
-  const inRange = await invoke(t.api, 'RetrieveExchangeAppointments', {
-    user: t.admin,
-    params: { StartDate: MON, EndDate: WEEK_END },
-  });
-  assert.deepEqual(
-    inRange.body.BusinessEntityCollection.BusinessEntities.map((row) => row.subject),
-    ['Mine'],
+  const missing = '00000000-0000-4000-8000-0000000000ee';
+  await assert.rejects(
+    action(t.api, 'Validate', {
+      user: t.admin,
+      body: { Activities: [{ '@odata.type': 'Microsoft.Dynamics.CRM.activitypointer', activityid: missing }] },
+    }),
+    (e) =>
+      e.status === 400 &&
+      e.details?.innerCode === '0x80040800' &&
+      e.message.startsWith("The 'Validate' method does not support entities of type 'activitypointer'."),
+  );
+  await assert.rejects(
+    invoke(t.api, 'ValidateRecurrenceRule', {
+      user: t.admin,
+      params: { Target: { '@odata.type': 'Microsoft.Dynamics.CRM.recurrencerule', ruleid: missing } },
+    }),
+    (e) => e.status === 404 && e.message === `recurrencerule With Id = ${missing} Does Not Exist`,
+  );
+});
+
+test('RetrieveExchangeAppointments is refused as no longer supported', async () => {
+  const t = await setup();
+  await assert.rejects(
+    invoke(t.api, 'RetrieveExchangeAppointments', { user: t.admin, params: { StartDate: MON, EndDate: WEEK_END } }),
+    (e) => e.status === 405 && e.details?.innerCode === '0x80040315',
   );
 });
 
@@ -1038,4 +1078,29 @@ test('intersectSpans does work in step with the spans: 16 years of sorted spans 
   const oneYear = comparisons(1);
   const sixteenYears = comparisons(16);
   assert.ok(sixteenYears < 20 * oneYear, `${sixteenYears} comparisons for 16 years, ${oneYear} for one year`);
+});
+
+// @test-kind observation: operations-functions GetAllTimeZonesWithDisplayName.timezonedefinition.success lists the organization's
+// live definitions (retired ones left out, codes the platform list lacks included) with each zone's current standard bias
+test('the time zone list follows the supplied definitions and answers the current bias', async () => {
+  const t = await setup({
+    timeZones: [
+      { timezonecode: 35, standardname: 'Eastern Standard Time', userinterfacename: 'Eastern (invented)', bias: 999 },
+      { timezonecode: 4, standardname: 'Pacific Standard Time', retiredorder: 1 },
+      { timezonecode: 9999, standardname: 'Invented Standard Time', userinterfacename: 'Invented', bias: 120 },
+    ],
+  });
+  const row = rows(t, 'timezonedefinition').find((entry) => entry.timezonecode === 35);
+  assert.deepEqual([row.userinterfacename, row.bias], ['Eastern (invented)', 999]);
+  const all = await invoke(t.api, 'GetAllTimeZonesWithDisplayName', {
+    user: t.admin,
+    binding: 'collection',
+    entity: 'timezonedefinition',
+    params: { LocaleId: 1033 },
+  });
+  const byCode = new Map(all.body.value.map((entry) => [entry.timezonecode, entry]));
+  assert.equal(byCode.has(4), false, 'a retired definition is not listed');
+  assert.equal(byCode.get(35).bias, 300, 'the zone answers its current standard bias, not the stored one');
+  assert.notEqual(byCode.get(35).userinterfacename, 'Eastern (invented)', 'the list answers the localized name');
+  assert.deepEqual([byCode.get(9999).bias, byCode.get(9999).userinterfacename], [120, 'Invented']);
 });

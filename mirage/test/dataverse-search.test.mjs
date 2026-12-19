@@ -1,5 +1,6 @@
 // Dataverse search through the Web API and the legacy endpoints: searchquery, searchsuggest, searchautocomplete, searchstatus,
 // the /api/search/v1.0 and v2.0 routes, the search-disabled error and the privilege rule.
+// @test-kind contract: Paqvilo's own designed search behaviour over invented tables; per-test tags name recorded evidence
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -373,7 +374,7 @@ describe('Dataverse search', () => {
 
   it('GetSearchInformation reports relevance support for indexed tables', async () => {
     const info = async (xml) => {
-      const response = await dv.admin(`${WEB}GetSearchInformation(Fetchxml=@fx)?@fx=${encodeURIComponent(xml)}`, {
+      const response = await dv.admin(`${WEB}GetSearchInformation(Fetchxml=@fx)?@fx='${encodeURIComponent(xml)}'`, {
         method: 'GET',
       });
       return { status: response.status, json: await response.json() };
@@ -383,20 +384,38 @@ describe('Dataverse search', () => {
     assert.match(indexed.json['@odata.context'], /GetSearchInformationResponse$/);
     assert.deepEqual(
       { wildcard: indexed.json.CanAllowLeadingWildCardSearch, relevance: indexed.json.CanSupportedByRelevanceSearch },
-      { wildcard: 'false', relevance: 'true' },
+      { wildcard: '{"Reason":"","Result":true}', relevance: '{"Reason":"","Result":true}' },
     );
     // An entity that is not an indexed table (no column is searchable and it is not a default table) is not relevance-searched.
+    const notRelevant = '{"Reason":"","Result":false}';
     const plain = await info('<fetch><entity name="contoso_nothing" /></fetch>');
-    assert.equal(plain.json.CanSupportedByRelevanceSearch, 'false');
+    assert.equal(plain.json.CanSupportedByRelevanceSearch, notRelevant);
     const linked = await info(
       '<fetch><entity name="widget"><link-entity name="contoso_nothing" from="a" to="b" /></entity></fetch>',
     );
-    assert.equal(linked.json.CanSupportedByRelevanceSearch, 'false');
+    assert.equal(linked.json.CanSupportedByRelevanceSearch, notRelevant);
+  });
+
+  // @test-kind observation: GetSearchInformation.absent in the operations-functions recording of the developer environment
+  // (search off): a text that is no FetchXML answers 200, wildcard true and relevance false.
+  it('GetSearchInformation does not read the FetchXML when search is off', async () => {
+    setSearchFlag(dv.store, false);
+    try {
+      const response = await dv.admin(`${WEB}GetSearchInformation(Fetchxml=@fx)?@fx='not-fetch'`, { method: 'GET' });
+      assert.equal(response.status, 200);
+      const json = await response.json();
+      assert.deepEqual(
+        [json.CanAllowLeadingWildCardSearch, json.CanSupportedByRelevanceSearch],
+        ['{"Reason":"","Result":true}', '{"Reason":"","Result":false}'],
+      );
+    } finally {
+      setSearchFlag(dv.store, true);
+    }
   });
 
   it('GetSearchInformation refuses malformed FetchXML', async () => {
     const response = await dv.admin(
-      `${WEB}GetSearchInformation(Fetchxml=@fx)?@fx=${encodeURIComponent('<fetch><entity name="widget">')}`,
+      `${WEB}GetSearchInformation(Fetchxml=@fx)?@fx='${encodeURIComponent('<fetch><entity name="widget">')}'`,
       { method: 'GET' },
     );
     assert.equal(response.status, 400);

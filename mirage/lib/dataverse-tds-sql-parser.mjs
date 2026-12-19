@@ -126,18 +126,19 @@ const COMPARISONS = new Set(['=', '<>', '!=', '<', '>', '<=', '>=', '!<', '!>'])
 // Identifiers that end a table or column alias when written without AS.
 const ALIAS_STOP = new Set(['ON', 'EXCEPT', 'INTERSECT']);
 
-export function parseBatch(sql) {
+// unnamedColumns: an expression column needs no alias (the Web API's sql option names it itself).
+export function parseBatch(sql, { unnamedColumns = false } = {}) {
   if (typeof sql !== 'string') throw new TypeError('parseBatch expects a SQL string.');
   const statements = [];
-  for (const batch of splitBatches(sql)) parseBatchPart(batch, statements);
+  for (const batch of splitBatches(sql)) parseBatchPart(batch, statements, unnamedColumns);
   return { statements };
 }
 
-function parseBatchPart(batch, statements) {
+function parseBatchPart(batch, statements, unnamedColumns) {
   let tokens = [];
   try {
     tokens = prepareTokens(tokenize(batch.sql));
-    parseBatchStatements(batch, tokens, statements);
+    parseBatchStatements(batch, tokens, statements, unnamedColumns);
   } catch (err) {
     if (err instanceof TdsSqlError) {
       const local = err.line ?? tokens.at(-1)?.line ?? 1;
@@ -147,8 +148,8 @@ function parseBatchPart(batch, statements) {
   }
 }
 
-function parseBatchStatements(batch, tokens, statements) {
-  const s = { tokens, pos: 0, quantified: new Map() };
+function parseBatchStatements(batch, tokens, statements, unnamedColumns) {
+  const s = { tokens, pos: 0, quantified: new Map(), unnamedColumns };
   while (s.pos < tokens.length) {
     if (eatPunct(s, ';')) continue;
     const line = peek(s).line;
@@ -360,7 +361,7 @@ function parseSelect(s) {
   const top = isKeyword(peek(s), 'TOP') ? parseTop(s) : null;
   const starts = [];
   const columns = parseSelectList(s, starts);
-  if (isKeyword(peek(s), 'FROM')) checkColumnNames(columns, starts);
+  if (isKeyword(peek(s), 'FROM') && !s.unnamedColumns) checkColumnNames(columns, starts);
   const from = isKeyword(peek(s), 'FROM') ? parseFrom(s) : null;
   const where = eatKeyword(s, 'WHERE') ? checkPredicate(s, expr(s)) : null;
   const groupBy = isKeyword(peek(s), 'GROUP') ? parseGroupBy(s) : null;

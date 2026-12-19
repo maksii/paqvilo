@@ -64,7 +64,7 @@ test('main Update preserves nested SDK changes to untouched fields while explici
           const target = { x_name: 'Outer', ...(explicit ? { x_keep: 'Original' } : {}) };
           const response = bulk
             ? await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
-                Targets: [{ x_itemid: id, ...target }],
+                Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_itemid: id, ...target }],
               })
             : await f.request('PATCH', `/x_items(${id})`, target);
           assert(response.status < 300, await response.text());

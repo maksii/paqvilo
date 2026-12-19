@@ -185,15 +185,17 @@ describe('elastic tables over HTTP and SOAP', () => {
     assert.ok(created.headers.get('odata-entityid').includes('EntityDefinitions'));
     const read = await call(
       webApi(
-        `${definition('new_sensorprobe')}?$select=LogicalName,TableType,CanCreateCharts,IsDuplicateDetectionEnabled,CanManyToMany`,
+        `${definition('new_sensorprobe')}?$select=LogicalName,TableType,CanCreateCharts,IsDuplicateDetectionEnabled`,
       ),
     );
     assert.equal(read.status, 200, await read.clone().text());
     const body = await read.json();
     assert.equal(body.TableType, 'Elastic');
-    assert.equal(body.CanCreateCharts, false);
-    assert.equal(body.IsDuplicateDetectionEnabled, false);
-    assert.equal(body.CanManyToMany, false);
+    // Both are BooleanManagedProperty values in the CSDL.
+    assert.equal(body.CanCreateCharts.Value, false);
+    assert.equal(body.IsDuplicateDetectionEnabled.Value, false);
+    // CanManyToMany is a message, not an EntityMetadata property: $select cannot name it.
+    assert.equal(Object.hasOwn(body, 'CanManyToMany'), false);
   });
 
   it('gives an elastic table its system columns and the built-in key, with the partitionid key over the primary key', async () => {
@@ -636,6 +638,15 @@ describe('elastic tables over HTTP and SOAP', () => {
         { token },
       );
     };
+
+    // @test-kind observation: recorded native ExecuteCosmosSqlQuery.absent names the unknown table (400, 0x80060888)
+    it('refuses a table that does not exist by its logical name', async () => {
+      const response = await query({ QueryText: 'select * from c', EntityLogicalName: 'nowhere_table' });
+      assert.equal(response.status, 400);
+      const { error } = await response.json();
+      assert.equal(error.code, '0x80060888');
+      assert.equal(error.message, "Entity with logical name 'nowhere_table' is not found.");
+    });
 
     it('queries nested JSON with typed parameters, partition scope, sorting and bound continuation cookies', async () => {
       const added = await call(webApi(`${definition(ELASTIC)}/Attributes`), {

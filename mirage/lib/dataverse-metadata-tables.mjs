@@ -6,11 +6,17 @@
 // table; they are kept in state.dataverse.customColumns and reapplied onto the mapping (reapplyCustomColumns) so a Solution
 // refresh keeps them. Choice storage follows the canonical shape in dataverse-metadata-relationships.mjs.
 import { DataError } from './data-error.mjs';
-import { calculatedDefinitionError } from './calculated-xaml.mjs';
+import { payloadFault } from './dataverse-payload-reader.mjs';
+import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
+import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
+import { randomUUID } from 'node:crypto';
+import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
 import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import {
+  addActivityRelationships,
+  deleteRelationship,
   removeRelationshipsOf,
   optionFrom,
   optionsFrom,
@@ -24,7 +30,7 @@ import {
   projectManagedFlags,
 } from './dataverse-metadata-relationships.mjs';
 import { grantTablePrivileges, revokeTablePrivileges } from './dataverse-security.mjs';
-import { standardGlobalOptionSets } from './dataverse-standard.mjs';
+import { mergedGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertRollupDefinition } from './dataverse-rollup.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
@@ -52,12 +58,24 @@ const WRITE_PATH = /^\/api\/data\/v[\d.]+\/EntityDefinitions(?:[(/]|$)/;
 const PUBLISH = new Set(['PublishXml', 'PublishAllXml']);
 const OWNERSHIP_TYPES = new Set(['UserOwned', 'OrganizationOwned']);
 const DEFAULT_LCID = 1033;
+// The properties of AttributeMetadata and MetadataBase, the types a column body without @odata.type is read as.
+const typeProperties = (name) =>
+  [
+    ...(
+      new RegExp(String.raw`<EntityType Name="${name}"[^>]*>([\s\S]*?)</EntityType>`).exec(
+        METADATA_ENTITY_TYPE_CSDL,
+      )?.[1] ?? ''
+    ).matchAll(/<(?:Navigation)?Property Name="(\w+)"/g),
+  ].map((match) => match[1]);
+const BASE_COLUMN_PROPERTIES = new Set([...typeProperties('AttributeMetadata'), ...typeProperties('MetadataBase')]);
 const MAX_KEYS = 10;
 const MAX_KEY_COLUMNS = 16;
-const MAX_KEY_BYTES = 900; // SQL index limit for an alternate key
+const MAX_KEY_BYTES = 1700; // the index size limit the service names (live cov4-operations r4-key-size-and-unknown-column)
 // Column types an alternate key may use: whole number, decimal, single line of text, date time, lookup, option set.
 const KEY_TYPES = new Set(['nvarchar', 'int', 'decimal', 'datetime', 'lookup', 'picklist']);
-// Bytes a key column takes toward the 900-byte limit. The per-type widths are guesses.
+// Bytes a key column takes toward the index size limit, which is inclusive: text takes two bytes per character and a whole
+// number four (live cov5-operations 1797647698206 r5-key-size-boundary: 850 characters fit, 851 and 849 plus a whole number
+// do not). Assumed: the decimal, date time, lookup and option set widths.
 const KEY_BYTES = {
   nvarchar: (f) => 2 * (f.columnMetadata?.maxLength ?? 100),
   int: () => 4,
@@ -95,19 +113,35 @@ const OWNER_FIELDS = {
 const VERB = { POST: 'Create', PUT: 'Write', DELETE: 'Delete' };
 
 // The inner codes are native; refusal messages and statuses are guesses.
+// A member named by an alternate key that is not there (0x80060888, still 404).
+const keyNotFound = (message) => new DataError(message, 404, 'NotFound', { innerCode: '0x80060888', httpStatus: 404 });
+const unparsedGuid = () =>
+  new DataError(
+    'Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).',
+    500,
+    'InvalidRequest',
+    {
+      innerCode: '0x0',
+      httpStatus: 500,
+    },
+  );
 const fail = (message, status = 400, code = 'InvalidRequest', innerCode) =>
   new DataError(message, status, code, innerCode ? { innerCode } : undefined);
 export const schemaNameError = (name, type) =>
   fail(
-    `The schema name ${name} for type ${type} is invalid or missing.Custom attribute, entity, entitykey, option set and relationship names must start with a valid customization prefix.`,
+    `The schema name ${name} for type ${type} is invalid or missing.Custom attribute, entity, entitykey, option set and relationship names must start with a valid customization prefix.The prefix for a solution component should match the prefix that is specified for the publisher of the solution.`,
     400,
     'InvalidRequest',
     '0x80044366',
   );
-const attributeExists = (name, table) =>
-  fail(`Attribute ${name} already exists for entity ${table}.`, 400, 'InvalidRequest', '0x80060304');
-const entitySetExists = (set) =>
-  fail(`An entity with the specified entity set name ${set} already exists.`, 400, 'InvalidRequest', '0x8006089B');
+// Live cov-operations-defs def-post-column-duplicate.
+export const attributeExists = (name, table) =>
+  fail(
+    `An attribute with the specified name ${name} already exists for entity ${table}.`,
+    400,
+    'InvalidRequest',
+    '0x80047013',
+  );
 
 const requireText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw fail(`${name} is required.`);
@@ -121,14 +155,15 @@ const ids = (api) =>
     organizationId: api.settings.organizationId,
     schema: api.schema ?? null,
     mappings: () => api.store.state.mappings,
-    globalOptionSets: () => ({ ...standardGlobalOptionSets(), ...api.store.state.dataverse?.globalOptionSets }),
+    globalOptionSets: () => mergedGlobalOptionSets(api.store.state),
   });
 const urlOf = (c, path) => `${c.origin}/api/data/${c.version}/${path}`;
 // MSCRM.MergeLabels is case-insensitive in the name and the value, as the relationships module reads it.
 const mergeHeader = (headers = {}) =>
   Object.entries(headers).some(([name, value]) => lower(name) === 'mscrm.mergelabels' && lower(value) === 'true');
 const mergeLabels = (existing = {}, incoming, merge) => {
-  if (incoming === undefined) return existing;
+  // A label sent without any language keeps the one there is (live cov-writes-defs writes.mergelabels-temp-column.after-false).
+  if (incoming === undefined || !Object.keys(incoming).length) return existing;
   if (merge) return { ...existing, ...incoming };
   return incoming;
 };
@@ -156,19 +191,40 @@ function nextObjectTypeCode(mappings) {
   return Math.max(9999, ...codes) + 1;
 }
 
-// The global set a bind names, by Name or by MetadataId. The set must exist in the store or the schema.
+function importedSetName(api, name) {
+  const choice = (api.metadata ?? ids(api)).globalOptionSet(name);
+  if (!choice) throw fail(`Global option set ${name} does not exist.`, 404, 'NotFound');
+  return choice.Name;
+}
+
+// The global set a bind names by MetadataId. The set must exist in the store or the schema.
 function globalNameOf(api, bind) {
   const m = GLOBAL_BIND.exec(String(bind));
   if (!m) throw fail('GlobalOptionSet@odata.bind must name a global option set by Name or MetadataId.');
-  const reference = m[1] ?? guidOf(m[2]);
+  // The service reads the bind's key as a MetadataId, so a Name key fails to parse, for a set that exists or not
+  // (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice and its .missing step).
+  if (m[1] != null) throw unparsedGuid();
+  const reference = guidOf(m[2]);
   const choice = (api.metadata ?? ids(api)).globalOptionSet(reference);
-  if (!choice) throw fail(`Global option set ${reference} does not exist.`, 404, 'NotFound');
+  // A MetadataId that names no choice leaves the column without one (live cov6-operations 1797653526063
+  // r6-global-choice-bind-unknown-id).
+  if (!choice)
+    throw fail(
+      'IsGlobal is not specified. When IsGlobal is true the picklist will use the global option set that matches the specified option set name.',
+      400,
+      'InvalidRequest',
+      '0x80048403',
+    );
   if (choice.OptionSetType !== 'Picklist') throw fail(`Global option set ${choice.Name} is not a picklist.`);
   return choice.Name;
 }
 
+/** The global set a Solution import names for a column by its name (a stored body keeps it, so it is a string key). */
+export const IMPORTED_GLOBAL_SET = '@paqvilo.importedGlobalOptionSet';
+
 // Picklist facts: a global bind, or local options. Option values use the shared rule (null takes the next free value).
 function optionSetOf(api, attr) {
+  if (attr[IMPORTED_GLOBAL_SET]) return { isGlobal: true, name: importedSetName(api, attr[IMPORTED_GLOBAL_SET]) };
   const bind = attr['GlobalOptionSet@odata.bind'];
   if (bind) return { isGlobal: true, name: globalNameOf(api, bind) };
   const options = attr.OptionSet?.Options;
@@ -181,6 +237,14 @@ const MAX_LENGTH_LIMITS = { nvarchar: 4000, memo: 1048576 };
 function checkMaxLength(name, dataverseType, value) {
   if (value == null) return null;
   const limit = MAX_LENGTH_LIMITS[dataverseType];
+  // A whole number past the text limit (live cov2-operations-defs def-create-column-max-length-over-limit).
+  if (Number.isInteger(value) && value > limit && dataverseType === 'nvarchar')
+    throw fail(
+      `The provided maximum length ${value} of column ${name} is out of range. Custom maximum length values must be between 1 and ${limit}.`,
+      400,
+      'InvalidRequest',
+      '0x80090479',
+    );
   if (!Number.isInteger(value) || value < 1 || value > limit)
     throw fail(`MaxLength for ${name} must be a whole number from 1 to ${limit}.`);
   return value;
@@ -206,6 +270,68 @@ function fullImageOf(value = false) {
 }
 
 // Column definition as the read side expects it: dataverseType plus columnMetadata facts (attribute-metadata.mjs).
+// The default publisher's customization prefix; a column created without a solution header gets its local choice named with
+// it (live cov2-operations-defs 1797636574826 def-create-local-picklist-column.read: new_<table>_<column>).
+const DEFAULT_PUBLISHER_PREFIX = 'new';
+
+// What the service sets on a column the Web API creates (live cov2-operations-defs 1797636574826, the def-create-*.read
+// steps): a Double column has ImeMode Disabled, a Money column keeps the PrecisionSource sent, and a local choice is
+// named <prefix>_<table>_<column>, introduced in 1.0, labelled like the column, its options with no parents and not hidden.
+function applyCreatedDefaults(facts, attr, table) {
+  if (facts.type === 'float') facts.imeMode ??= 'disabled';
+  // A created column is valid for Advanced Find unless the definition says otherwise (live cov8-operations 1797663719365
+  // r8-column-put-managed-flags-and-default.create.read).
+  facts.isValidForAdvancedFind ??= true;
+  if (facts.type === 'money' && Number.isInteger(attr.PrecisionSource)) facts.precisionSource = attr.PrecisionSource;
+  const set = facts.optionSet;
+  if (!set || set.isGlobal) return;
+  set.name = `${DEFAULT_PUBLISHER_PREFIX}_${table}_${facts.schemaName.toLowerCase()}`;
+  set.introducedVersion = '1.0';
+  set.displayLabels = { ...facts.labels };
+  if (facts.type === 'bit') return;
+  for (const option of set.options ?? []) Object.assign(option, { parentValues: [], isHidden: false });
+}
+
+// The managed flags a column definition may set (live cov8-operations 1797663719365
+// r8-column-put-managed-flags-and-default.after reads each one back as the PUT sent it).
+const MANAGED_COLUMN_FLAGS = [
+  ['IsValidForAdvancedFind', 'isValidForAdvancedFind'],
+  ['IsSortableEnabled', 'isSortableEnabled'],
+  ['IsGlobalFilterEnabled', 'isGlobalFilterEnabled'],
+];
+function applyManagedColumnFlags(attr, facts) {
+  for (const [property, fact] of MANAGED_COLUMN_FLAGS) {
+    const value = attr[property]?.Value ?? attr[property];
+    if (typeof value === 'boolean') facts[fact] = value;
+  }
+}
+
+// AutoNumberFormat on a text column: the read reports the text as sent, an empty one included, and only a non-empty format
+// generates values (live cov8-operations 1797663719365 r8-autonumber-column .read, .put.plain.add, .put.plain.remove: the
+// removed format reads "" and the next row gets no value). The service does not check the placeholders when it stores it
+// (.invalid: X-{RANDSTRING:7} is kept).
+function setAutoNumberFormat(field, facts, format) {
+  if (typeof format !== 'string') return;
+  facts.autoNumberFormat = format;
+  if (format) field.autoNumberFormat = format;
+  else delete field.autoNumberFormat;
+}
+
+// A Yes/No column's default reaches the rows created without it (live cov8-operations 1797663719365
+// r8-column-put-managed-flags-and-default.row: true after the PUT set DefaultValue true).
+function syncBooleanDefault(mapping, name, field) {
+  if (field.dataverseType !== 'bit') return;
+  mapping.recordDefaults = { ...mapping.recordDefaults, [name]: field.columnMetadata?.appDefaultValue === '1' };
+}
+
+// The formula of a calculated or rollup column.
+function applyFormulaDefinition(attr, facts) {
+  if (typeof attr.FormulaDefinition === 'string' && attr.FormulaDefinition) {
+    // A rollup (SourceType 2) definition is checked as the platform checks it at definition time.
+    if (facts.sourceType === 2) assertRollupDefinition(attr.FormulaDefinition);
+    facts.formulaDefinition = attr.FormulaDefinition;
+  }
+}
 function columnField(api, attr, dataverseType, schemaName, primary) {
   const facts = {
     type: dataverseType,
@@ -222,23 +348,24 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
       ? {}
       : { isAuditEnabled: auditEnabledOf(attr.IsAuditEnabled) }),
   };
+  applyManagedColumnFlags(attr, facts);
   const field = { dataverseType };
   const range = { minValue: attr.MinValue ?? null, maxValue: attr.MaxValue ?? null };
   if (attr.SourceType != null) facts.sourceType = Number(attr.SourceType?.Value ?? attr.SourceType);
-  if (typeof attr.FormulaDefinition === 'string' && attr.FormulaDefinition) {
-    // A rollup (SourceType 2) definition is checked as the platform checks it at definition time.
-    if (facts.sourceType === 2) assertRollupDefinition(attr.FormulaDefinition);
-    facts.formulaDefinition = attr.FormulaDefinition;
-  }
+  applyFormulaDefinition(attr, facts);
   switch (dataverseType) {
     case 'nvarchar':
       Object.assign(facts, {
         maxLength: checkMaxLength(schemaName, dataverseType, attr.MaxLength),
         format: String(attr.FormatName?.Value ?? attr.FormatName ?? 'Text').toLowerCase(),
       });
+      setAutoNumberFormat(field, facts, attr.AutoNumberFormat);
       break;
     case 'memo':
       facts.maxLength = checkMaxLength(schemaName, dataverseType, attr.MaxLength);
+      // A memo column keeps the Format it is created with (live cov8-operations 1797663719365
+      // r8-column-put-datetime-behavior-and-format.memo.read: Format Text).
+      if (typeof attr.Format === 'string') facts.format = attr.Format.toLowerCase();
       break;
     case 'int':
     case 'bigint':
@@ -272,6 +399,8 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
       facts.maxSizeInKB = attr.MaxSizeInKB ?? null;
       // CanStoreFullImage (default false): the metadata reads the fact, the file seam reads the field.
       field.canStoreFullImage = facts.canStoreFullImage = fullImageOf(attr.CanStoreFullImage);
+      // The sent IsPrimaryImage makes the column the table's primary image (live cov2-writes-defs setup.images.read).
+      if (typeof attr.IsPrimaryImage === 'boolean') facts.isPrimaryImage = attr.IsPrimaryImage;
       break;
   }
   return { ...field, columnMetadata: facts };
@@ -302,18 +431,44 @@ export function reapplyCustomColumns(store) {
   applyCustomColumns(store.state);
 }
 
+// A body without a type is read as AttributeMetadata: its first property that type lacks is refused (live
+// cov4-operations 1797644103755 r4-lookup-column-through-attributes.no-type).
+function assertTypedColumnProperties(attr, type) {
+  const foreign = type
+    ? undefined
+    : Object.keys(attr ?? {}).find((name) => !name.includes('@') && !BASE_COLUMN_PROPERTIES.has(name));
+  if (foreign) throw unknownColumnProperty(attr, foreign, 'Microsoft.Dynamics.CRM.AttributeMetadata');
+}
+// A calculated column whose designer XAML the platform refuses (native, hosted creates 2026-11-26: 400 0x80060424).
+// A definition that is no workflow XAML is refused by the workflow runtime (live cov2-operations-defs
+// def-create-calculated-invalid-formula); the correlation id is the service's own.
+function assertCalculatedFormula(attr, name) {
+  const calculated = Number(attr.SourceType?.Value ?? attr.SourceType) === 1;
+  if (calculated && String(attr.FormulaDefinition ?? '').trim() && !isCalculatedXaml(attr.FormulaDefinition))
+    throw fail(
+      `The workflow definition is not supported by the Workflow Runtime Engine. Correlation id: ${randomUUID()}.`,
+      400,
+      'InvalidRequest',
+      '0x80045020',
+    );
+  if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
+    throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
+}
 // Adds one column to a mapping and returns its logical name. A File column also gets <col>_name.
 // system: an elastic table's own column (partitionid, ttlinseconds): managed, not customizable, and no SchemaName prefix.
 function addColumn(api, mapping, table, attr, { primary = false, system = false, imported = false } = {}) {
   const type = typeOf(attr);
   // A lookup is a relationship: its column comes from RelationshipDefinitions, not from an Attributes write.
+  // Live cov4-operations 1797644103755 r4-lookup-column-through-attributes.
   if (type.endsWith('LookupAttributeMetadata')) {
     throw fail(
-      'A lookup column is created with a one-to-many relationship: POST RelationshipDefinitions or CreatePolymorphicLookupAttribute.',
+      'Attribute of type LookupAttributeMetadata cannot be created through the SDK',
       400,
       'InvalidRequest',
+      '0x80040203',
     );
   }
+  assertTypedColumnProperties(attr, type);
   const dataverseType = COLUMN_TYPES[type];
   if (!dataverseType)
     throw fail(`${type || 'A column without a type'} is not supported by the simulator.`, 501, 'NotImplemented');
@@ -324,16 +479,17 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   const name = schemaName.toLowerCase();
   const taken = (n) => Object.hasOwn(mapping.fields, n) || n === mapping.idColumn;
   if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
-  // A calculated column whose designer XAML the platform refuses (native, hosted creates 2026-11-26: 400 0x80060424).
-  if (Number(attr.SourceType?.Value ?? attr.SourceType) === 1 && calculatedDefinitionError(attr.FormulaDefinition))
-    throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
+  assertCalculatedFormula(attr, name);
   const field = columnField(api, attr, dataverseType, schemaName, primary);
+  if (!system && !imported) applyCreatedDefaults(field.columnMetadata, attr, table);
   if (system)
     field.columnMetadata = { ...field.columnMetadata, isCustomField: false, isManaged: true, isCustomizable: false };
   // A column made again starts from its new definition, not from the options changed on the one before.
   delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
+  if (!system && !imported) syncBooleanDefault(mapping, name, field);
+  if (field.columnMetadata?.isPrimaryImage === true) claimPrimaryImage(api.store.state, table, mapping, name);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
       dataverseType: 'nvarchar',
@@ -392,6 +548,9 @@ function columnNamed(api, logical, mapping, attributeId) {
   const name = Object.keys(mapping.fields).find((n) =>
     named ? n === named : service.metadataId('attribute', logical, n).toLowerCase() === guidOf(attributeId),
   );
+  if (!name && named)
+    // Live cov2-operations-defs cleanup.column.*: a column named by LogicalName that is not there.
+    throw keyNotFound(`Attribute with key '${String(attributeId).trim()}' could not be found.`);
   if (!name) throw fail(`Attribute ${attributeId} does not exist.`, 404, 'NotFound');
   return name;
 }
@@ -410,24 +569,32 @@ function assertCustomizable(api, kind, logical, name, label) {
   );
 }
 
-const entityIdUrl = (c, logical) => urlOf(c, `EntityDefinitions(${ids(c.api).metadataId('entity', logical)})`);
-const attributeIdUrl = (c, logical, name) =>
-  urlOf(
-    c,
-    `EntityDefinitions(${ids(c.api).metadataId('entity', logical)})/Attributes(${ids(c.api).metadataId('attribute', logical, name)})`,
-  );
+// A created definition is named in both headers (live open52, open54). Its table stays as the caller wrote it, by id or name.
+const createdDefinition = (c, path) => {
+  const url = urlOf(c, path);
+  return { status: 204, headers: { 'OData-EntityId': url, Location: url } };
+};
+const writtenTable = (c, logical) =>
+  /\/(EntityDefinitions\([^/]+\))\/\w+$/.exec(decodeURIComponent(c.url?.pathname ?? ''))?.[1] ??
+  `EntityDefinitions(${ids(c.api).metadataId('entity', logical)})`;
 
 function tableAttributes(body) {
   const attributes = body.Attributes;
-  if (!Array.isArray(attributes)) throw fail('Attributes must contain the primary name column.');
-  const primaries = attributes.filter((a) => a?.IsPrimaryName === true);
+  const primaries = Array.isArray(attributes) ? attributes.filter((a) => a?.IsPrimaryName === true) : [];
+  // Live cov4-operations 1797644103755 r4-table-create-refusals .no-attributes and .no-primary-name.
+  if (!primaries.length) throw requiredCreateEntityField('PrimaryAttribute');
   if (primaries.length !== 1 || typeOf(primaries[0]) !== 'StringAttributeMetadata') {
     throw fail('Attributes must contain exactly one StringAttributeMetadata with IsPrimaryName true.');
   }
   return { attributes, primary: primaries[0] };
 }
 
+const requiredCreateEntityField = (name) =>
+  fail(`Required field '${name}' is missing for RequestName='CreateEntity'`, 400, 'InvalidRequest', '0x80040203');
+
 function validateTableFlags(body) {
+  // Live cov4-operations 1797644103755 r4-table-create-refusals.no-hasnotes.
+  if (body.HasNotes === undefined) throw requiredCreateEntityField('HasNotes');
   for (const flag of ['IsActivity', 'HasActivities', 'HasNotes']) {
     if (typeof body[flag] !== 'boolean') throw fail(`${flag} is required.`);
   }
@@ -449,10 +616,62 @@ function validateChangeTracking(body) {
     throw fail('ChangeTrackingEnabled must be true or false.');
 }
 
+// The entity service wraps the name check (live cov4-operations 1797644103755 r4-table-create-refusals; the server's stack
+// trace that follows is not reproduced).
+function tableSchemaNameError(schemaName) {
+  const logical = schemaName.toLowerCase();
+  return tablePropertyError(logical, 'name', logical, schemaNameError(schemaName, 'Entity').message);
+}
+
+function tablePropertyError(logical, property, value, reason) {
+  return fail(
+    `Failed to create entity with logical name ${logical} and object type code -1. Exception: Microsoft.Crm.CrmException: Validation of value '{0}' of property '{1}' of {'2'} component with name '{3}' failed with exception {4}.\r\nData[0] = "${value}"\r\nData[1] = "${property}"\r\nData[2] = "Entity"\r\nData[3] = "${logical}"\r\nData[4] = "${reason}"`,
+    400,
+    'InvalidRequest',
+    '0x80044371',
+  );
+}
+
+// The EntitySetName a table definition names, or undefined when it names none (absent or empty: live cov7-operations
+// 1797658618437 r7-table-entity-set-name.empty keeps the default plural). The service lower-cases it (.upper) and refuses
+// any character but letters, digits and underscores (.invalid, 0x80044371 on property entitysetname). Whether it checks the
+// publisher prefix is not recorded.
+function entitySetNameOf(body, logical) {
+  const value = body.EntitySetName;
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string' || !/^\w+$/.test(value))
+    throw tablePropertyError(
+      logical,
+      'entitysetname',
+      value,
+      `Identifier ${value} for type Entity can only consist of alpha-numeric and underscore characters.`,
+    );
+  return value.toLowerCase();
+}
+
+// The optional table settings a create may name, read back as sent (live cov8-operations 1797663719365
+// r8-table-create-optional-flags.read). IsQuickCreateEnabled is a plain boolean, the others managed properties.
+const TABLE_FLAGS = [
+  ['IsDuplicateDetectionEnabled', 'canmodifyduplicatedetectionsettings'],
+  ['IsConnectionsEnabled', 'canmodifyconnectionsettings'],
+  ['IsValidForQueue', 'canmodifyqueuesettings'],
+  ['IsMailMergeEnabled', 'canmodifymailmergesettings'],
+];
+function optionalTableFlags(body) {
+  const flags = {};
+  for (const [property, logicalName] of TABLE_FLAGS) {
+    const value = body[property]?.Value ?? body[property];
+    if (typeof value === 'boolean')
+      flags[property] = { Value: value, CanBeChanged: true, ManagedPropertyLogicalName: logicalName };
+  }
+  if (typeof body.IsQuickCreateEnabled === 'boolean') flags.IsQuickCreateEnabled = body.IsQuickCreateEnabled;
+  return flags;
+}
+
 export function createTable(c, body) {
   const { api } = c;
   const schemaName = requireText(body.SchemaName, 'SchemaName');
-  if (!SCHEMA_NAME.test(schemaName)) throw schemaNameError(schemaName, 'Entity');
+  if (!SCHEMA_NAME.test(schemaName)) throw tableSchemaNameError(schemaName);
   const logical = schemaName.toLowerCase();
   const labels = {
     DisplayName: requireLabel(body.DisplayName, 'DisplayName'),
@@ -465,13 +684,25 @@ export function createTable(c, body) {
   const tableType = tableTypeOf(body.TableType);
   if (tableType === 'Elastic') assertElasticTable(body);
   const { mappings } = api.store.state;
-  if (Object.hasOwn(mappings, logical)) throw fail(`An entity named ${logical} already exists.`);
-  const entitySet = pluralizeEntitySetName(logical);
-  if (Object.values(mappings).some((m) => m.entitySet === entitySet)) throw entitySetExists(entitySet);
+  // The entity service's uniqueness check (live cov2-operations-defs 1797636574826 def-create-table-existing-name; the stack
+  // trace that follows is not reproduced).
+  if (Object.hasOwn(mappings, logical))
+    throw fail(
+      `Failed to create entity with logical name ${logical} and object type code -1. Exception: Microsoft.Crm.CrmException: The schema name ${logical} for type Entity is not unique. An ${logical} with same name already exists.`,
+      400,
+      'InvalidRequest',
+      '0x80044363',
+    );
+  // A set name another table has is accepted: the new table takes it (live cov7-operations 1797658618437
+  // r7-table-entity-set-name.b and .reuse answer 204; dataverse-values.mjs entitySetOwner). The logical collection name
+  // stays the default plural, which no longer routes (.a.read, .a.default.list 404).
+  const logicalCollectionName = pluralizeEntitySetName(logical);
+  const entitySet = entitySetNameOf(body, logical) ?? logicalCollectionName;
 
   const mapping = {
     logicalName: logical,
     entitySet,
+    logicalCollectionName,
     idColumn: `${logical}id`,
     nameColumn: null,
     ownership: body.OwnershipType,
@@ -489,6 +720,7 @@ export function createTable(c, body) {
       HasActivities: body.HasActivities,
       HasNotes: body.HasNotes,
       ChangeTrackingEnabled: body.ChangeTrackingEnabled === true,
+      ...optionalTableFlags(body),
       createdByMetadataApi: true,
     },
   };
@@ -501,19 +733,18 @@ export function createTable(c, body) {
     mapping.alternateKeys = [builtInKey(mapping.idColumn)];
   } else addStateColumns(mapping); // an elastic table has no status or status reason
   mappings[logical] = mapping;
+  if (body.HasActivities) addActivityRelationships(api, logical); // its regarding relationships come with it
   api.store.state.tables ??= {};
   api.store.state.tables[logical] ??= [];
   grantTablePrivileges(api.store, api.settings.organizationId, logical); // Dataverse creates the table's privileges with it
   resyncMessageFilters(api); // and its sdkmessagefilter rows (native: a custom table's filters come with it)
-  return { status: 204, headers: { 'OData-EntityId': entityIdUrl(c, logical) } };
+  return createdDefinition(c, `EntityDefinitions(${ids(api).metadataId('entity', logical)})`);
 }
 
 export function updateTable(c, key, body) {
   const { logical, mapping } = userTable(c.api, key);
-  if (body.SchemaName !== undefined && String(body.SchemaName).toLowerCase() !== logical)
-    throw fail(`The schema name of ${logical} cannot change.`);
-  if (body.OwnershipType !== undefined && body.OwnershipType !== mapping.ownership)
-    throw fail('OwnershipType cannot change.');
+  // Another schema name or ownership in the definition is accepted and left as it is (live cov2-operations-defs
+  // def-put-table-ownership-change and its schema-name step answer 204; the table keeps its name).
   const merge = mergeHeader(c.headers);
   const dm = mapping.dataverseMetadata ?? {};
   const labels = { ...dm.labels };
@@ -521,6 +752,10 @@ export function updateTable(c, key, body) {
     if (body[name] !== undefined) labels[name] = mergeLabels(labels[name], labelMap(body[name]), merge);
   }
   validateChangeTracking(body);
+  // A PUT may rename the set (live cov7-operations 1797658618437 r7-table-entity-set-name.put: the new name addresses the
+  // table's rows, the old one no longer does).
+  const entitySet = entitySetNameOf(body, logical);
+  if (entitySet) mapping.entitySet = entitySet;
   const flags = Object.fromEntries(
     ['IsActivity', 'HasActivities', 'HasNotes', 'ChangeTrackingEnabled']
       .filter((f) => typeof body[f] === 'boolean')
@@ -534,6 +769,10 @@ export function updateTable(c, key, body) {
 }
 
 function deleteTable(c, key) {
+  // A table named by LogicalName that is not there (live cov4-operations 1797644103755 cleanup.attempt.table.no-prefix).
+  const named = LOGICAL_KEY.exec(String(key ?? '').trim())?.[1];
+  if (named && !c.api.store.state.mappings[tableNameOf(c.api, key) ?? ''])
+    throw fail(`Could not find an entity with specified entity logicalname: ${named}`, 404, 'NotFound', '0x80040217');
   assertNotManaged(c.api, 'entity', tableNameOf(c.api, key), null, tableNameOf(c.api, key));
   const { logical } = userTable(c.api, key);
   dropTable(c.api, logical);
@@ -568,14 +807,10 @@ function createColumn(c, key, body, options = {}) {
     primary: options.primary === true,
     imported: c.imported === true,
   });
-  const url = attributeIdUrl(c, logical, name);
-  return {
-    status: 204,
-    headers: {
-      'OData-EntityId': url,
-      ...(mapping.fields[name].columnMetadata.type === 'file' ? { Location: url } : {}),
-    },
-  }; // Location on a File column is a guess
+  return createdDefinition(
+    c,
+    `${writtenTable(c, logical)}/Attributes(${ids(c.api).metadataId('attribute', logical, name)})`,
+  );
 }
 
 /** Writes a column over the one of its name, if there is one; the stored values stay. */
@@ -594,29 +829,129 @@ function updateColumn(c, key, attributeId, body) {
   assertCustomizable(c.api, 'attribute', logical, name, `${logical}.${name}`);
   const field = customColumnOf(c.api, logical, mapping, name);
   const facts = field.columnMetadata;
+  // Live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.schema-name.
   if (body.SchemaName !== undefined && String(body.SchemaName).toLowerCase() !== name)
-    throw fail(`The schema name of ${name} cannot change.`);
+    throw fail(
+      `AttributeInfo.Name(${body.SchemaName}) != AttributeMetadata.PhysicalName(${facts.schemaName ?? name})`,
+      400,
+      'InvalidRequest',
+      '0x80041a06',
+    );
+  assertSameColumnType(body, name, field);
+  updateColumnSize(c.api, logical, body, field);
+  updateImagePrimary(c.api, { logical, mapping, name }, body, field);
   const merge = mergeHeader(c.headers);
   updateColumnFacts(body, name, field, facts, merge);
   mapping.fields[name] = structuredClone(field);
+  syncBooleanDefault(mapping, name, field);
   logMetadataChange(c.api, 'change', 'attribute', logical, name);
   return { status: 204 };
+}
+
+// The MaxSizeInKB range of a file and an image column and the refusal of a size outside it (live cov9-operations
+// 1797672111399 r9-file-column-put-max-size: 0 and 10485760 are kept, 10485761 and -1 refused;
+// r9-image-column-put-primary-full-and-size: 30720 is kept, 30721 refused, the stored size unchanged).
+const COLUMN_SIZE_RANGES = {
+  file: {
+    min: 0,
+    max: 10485760,
+    refusal: () =>
+      fail(
+        'Invalid size for file type attribute. Valid size should be between [0-10485760] KB',
+        400,
+        'InvalidArgument',
+        '0x80090009',
+      ),
+  },
+  image: {
+    min: 1,
+    max: 30720,
+    // The service leaves the column name out of the text and names the table by its MetadataId.
+    refusal: (tableId) =>
+      fail(
+        `Invalid MaxSizeInKB for image attribute  of entity ${tableId}. Valid size should be between [1 - 30720] KB`,
+        400,
+        'InvalidArgument',
+        '0x8009000e',
+      ),
+  },
+};
+
+// MaxSizeInKB of a PUT. A column of another type does not define it (live cov9-operations 1797672111399
+// r9-file-column-put-max-size.text-column: the reader's invalid-property fault).
+function updateColumnSize(api, logical, body, field) {
+  if (body.MaxSizeInKB === undefined) return;
+  const range = COLUMN_SIZE_RANGES[field.dataverseType];
+  if (!range) throw unknownColumnProperty(body, 'MaxSizeInKB');
+  const size = body.MaxSizeInKB;
+  if (!Number.isInteger(size) || size < range.min || size > range.max)
+    throw range.refusal(ids(api).metadataId('entity', logical));
+  field.columnMetadata.maxSizeInKB = size;
+}
+
+// The table's primary image: the column marked so, or its only image column.
+const isPrimaryImageColumn = (mapping, name, facts) =>
+  facts.isPrimaryImage === true ||
+  (facts.isPrimaryImage == null &&
+    Object.values(mapping.fields ?? {}).filter((def) => def?.dataverseType === 'image').length === 1);
+
+// A column made the primary image takes the mark from the table's other image columns (live cov9-operations 1797672111399
+// r9-image-column-put-primary-full-and-size.create.read.*: pqwp_img2 created with IsPrimaryImage true over pqwp_img1).
+function claimPrimaryImage(state, logical, mapping, name) {
+  const bucket = customBucket(state, logical);
+  for (const [other, def] of Object.entries(mapping.fields ?? {})) {
+    if (other === name || def?.dataverseType !== 'image') continue;
+    for (const copy of [def, bucket[other]].filter((item) => item?.columnMetadata))
+      copy.columnMetadata = { ...copy.columnMetadata, isPrimaryImage: false };
+  }
+}
+
+// IsPrimaryImage of a PUT: true takes the mark, false on the primary image is refused until another column takes it (live
+// cov9-operations 1797672111399 r9-image-column-put-primary-full-and-size and .primary-false).
+function updateImagePrimary(api, { logical, mapping, name }, body, field) {
+  if (typeof body.IsPrimaryImage !== 'boolean' || field.dataverseType !== 'image') return;
+  const facts = field.columnMetadata;
+  if (body.IsPrimaryImage) {
+    facts.isPrimaryImage = true;
+    claimPrimaryImage(api.store.state, logical, mapping, name);
+    return;
+  }
+  if (isPrimaryImageColumn(mapping, name, facts))
+    throw fail(
+      `Cannot set IsPrimaryImage to false for Primary Image attribute '${name}' of entity '${logical}'. Please first select another Primary Image`,
+      400,
+      'InvalidRequest',
+      '0x80040216',
+    );
+  facts.isPrimaryImage = false;
+}
+
+// A PUT names the column's own type: another one is refused with both (live cov-operations-defs def-put-column-type-change).
+
+function assertSameColumnType(body, name, field) {
+  const given = typeOf(body);
+  const existing = ATTRIBUTE_TYPE_NAMES[field.dataverseType]?.[0];
+  const asked = ATTRIBUTE_TYPE_NAMES[COLUMN_TYPES[given]]?.[0];
+  if (!existing || !asked || asked === existing) return;
+  throw fail(
+    `Attribute ${name} is a ${existing}, but a ${given.replace(/AttributeMetadata$/, '')} type was specified.`,
+    400,
+    'InvalidRequest',
+    '0x80041a06',
+  );
 }
 
 function updateColumnFacts(body, name, field, facts, merge) {
   updateColumnLabels(body, facts, merge);
   updateColumnLimits(body, name, field, facts);
   updateColumnFormat(body, name, field, facts);
+  applyManagedColumnFlags(body, facts);
+  if (field.dataverseType === 'bit' && typeof body.DefaultValue === 'boolean')
+    facts.appDefaultValue = body.DefaultValue ? '1' : '0';
+  if (field.dataverseType === 'nvarchar') setAutoNumberFormat(field, facts, body.AutoNumberFormat);
   if (body.IsSecured !== undefined) facts.isSecured = securedOf(body.IsSecured);
   const audit = auditEnabledOf(body.IsAuditEnabled);
   if (audit !== undefined) facts.isAuditEnabled = audit;
-  if (body.MaxSizeInKB !== undefined) {
-    if (!['file', 'image'].includes(field.dataverseType))
-      throw fail(`MaxSizeInKB applies to file and image columns, not ${name}.`);
-    if (!Number.isInteger(body.MaxSizeInKB) || body.MaxSizeInKB < 1)
-      throw fail('MaxSizeInKB must be a positive integer.');
-    facts.maxSizeInKB = body.MaxSizeInKB;
-  }
   if (body.CanStoreFullImage !== undefined) {
     if (field.dataverseType !== 'image') throw fail(`CanStoreFullImage applies to image columns, not ${name}.`);
     field.canStoreFullImage = facts.canStoreFullImage = fullImageOf(body.CanStoreFullImage);
@@ -629,10 +964,20 @@ function updateColumnLabels(body, facts, merge) {
     facts.descriptionLabels = mergeLabels(facts.descriptionLabels, labelMap(body.Description), merge);
 }
 
+const PRECISE = new Set(['decimal', 'float', 'money']);
+// The reader refuses a property the column's type does not define (live cov3-operations-defs 1797639826792
+// r3-def-put-numeric-column-limits.maxlength-on-integer: MaxLength on an integer column).
+function unknownColumnProperty(body, property, type = String(body['@odata.type'] ?? '').replace(/^#/, '')) {
+  return payloadFault(
+    `Microsoft.Crm.CrmException: Invalid property '${property}' was found in entity '${type}'. ---> Microsoft.OData.ODataException: The property '${property}' does not exist on type '${type}'. Make sure to only use property names that are defined by the type.`,
+    { position: 'definition', reason: 'unknown-property' },
+  );
+}
+
 function updateColumnLimits(body, name, field, facts) {
   if (body.RequiredLevel !== undefined) facts.requiredLevel = requiredLevelOf(body.RequiredLevel);
   if (body.MaxLength !== undefined) {
-    if (!TEXT.has(field.dataverseType)) throw fail(`MaxLength applies to text columns, not ${name}.`);
+    if (!TEXT.has(field.dataverseType)) throw unknownColumnProperty(body, 'MaxLength');
     facts.maxLength = checkMaxLength(name, field.dataverseType, body.MaxLength);
   }
   if (body.MinValue !== undefined || body.MaxValue !== undefined) {
@@ -640,26 +985,45 @@ function updateColumnLimits(body, name, field, facts) {
     if (body.MinValue !== undefined) facts.minValue = body.MinValue;
     if (body.MaxValue !== undefined) facts.maxValue = body.MaxValue;
   }
+  // A PUT sets the Precision it names (live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.decimal.read).
+  if (body.Precision !== undefined && PRECISE.has(field.dataverseType)) facts.precision = body.Precision;
 }
 
+// A PUT changes the Format of a date and an integer column and a date column's behaviour, in either direction (live
+// cov8-operations 1797663719365 r8-column-put-datetime-behavior-and-format: DateOnly, back to UserLocal, TimeZoneIndependent,
+// integer Duration); a memo column keeps its Format (.memo.after).
 function updateColumnFormat(body, name, field, facts) {
   if (body.FormatName !== undefined) {
     if (field.dataverseType !== 'nvarchar') throw fail(`FormatName applies to text columns, not ${name}.`);
     facts.format = String(body.FormatName?.Value ?? body.FormatName).toLowerCase();
   }
+  if (['datetime', 'int'].includes(field.dataverseType) && typeof body.Format === 'string')
+    facts.format = body.Format.toLowerCase();
+  const behavior = body.DateTimeBehavior?.Value ?? body.DateTimeBehavior;
+  if (field.dataverseType === 'datetime' && typeof behavior === 'string') field.dateTimeBehavior = behavior;
 }
 
 function deleteColumn(c, key, attributeId) {
   const { logical, mapping } = anyTable(c.api, key);
   const name = columnNamed(c.api, logical, mapping, attributeId);
   assertNotManaged(c.api, 'attribute', logical, name, `${logical}.${name}`);
+  // A lookup goes with its relationship (live cov2-operations-defs 1797636574826 def-delete-column-refusals.lookup: 204,
+  // and the relationship is gone for cleanup.relationship.ac).
   const owner = lookupOwnerOf(mapping, name);
-  if (owner)
-    throw fail(`${name} belongs to relationship ${owner} and must be deleted through RelationshipDefinitions.`);
+  if (owner) {
+    return deleteRelationship(c.api, `SchemaName='${owner}'`);
+  }
   const facts = customColumnOf(c.api, logical, mapping, name).columnMetadata;
   if (facts.isPrimaryName) throw fail('The primary name column cannot be deleted.');
-  if ((mapping.alternateKeys ?? []).some((k) => k.attributes.includes(name)))
-    throw fail(`${name} is used by an alternate key.`);
+  // The keys that use the column depend on it (live cov2-operations-defs def-delete-column-refusals.key-column).
+  const keys = (mapping.alternateKeys ?? []).filter((k) => k.attributes.includes(name));
+  if (keys.length)
+    throw fail(
+      `The Attribute(${ids(c.api).metadataId('attribute', logical, name)}) component cannot be deleted because it is referenced by ${keys.length} other components. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest.`,
+      400,
+      'InvalidRequest',
+      '0x8004f01f',
+    );
   dropColumn(c.api, logical, name);
   return { status: 204 };
 }
@@ -672,6 +1036,10 @@ export function dropColumn(api, logical, name) {
   const bucket = customBucket(api.store.state, logical);
   const removed = [name, ...(facts.type === 'file' ? [`${name}_name`] : [])];
   if (mapping.alternateKeys) mapping.alternateKeys = mapping.alternateKeys.filter((k) => !k.attributes.includes(name));
+  if (mapping.recordDefaults && Object.hasOwn(mapping.recordDefaults, name)) {
+    mapping.recordDefaults = { ...mapping.recordDefaults };
+    delete mapping.recordDefaults[name];
+  }
   for (const column of removed) {
     delete mapping.fields[column];
     delete bucket[column];
@@ -689,32 +1057,53 @@ export function createKey(c, key, body) {
   const name = schemaName.toLowerCase();
   const keys = mapping.alternateKeys ?? [];
   if (keys.length >= MAX_KEYS) throw fail(`A table can have at most ${MAX_KEYS} alternate keys.`);
-  if (keys.some((k) => k.name === name)) throw fail(`An alternate key named ${name} already exists.`);
+  // Live cov2-operations-defs def-create-key-on-unsupported-column.duplicate-name.
+  if (keys.some((k) => k.name === name))
+    throw fail(
+      `An entity key with the name ${name} already exists on entity ${logical}.`,
+      400,
+      'InvalidRequest',
+      '0x80060893',
+    );
   const attributes = Array.isArray(body.KeyAttributes) ? body.KeyAttributes.map((a) => String(a).toLowerCase()) : [];
-  if (!attributes.length || attributes.length > MAX_KEY_COLUMNS)
-    throw fail(`A key needs 1 to ${MAX_KEY_COLUMNS} columns.`);
+  // Live cov4-operations 1797644103755 r4-key-size-and-unknown-column .no-columns and .unknown-column.
+  if (!attributes.length)
+    throw fail('The attributes must be defined for creating an EntityKey', 400, 'InvalidRequest', '0x80040203');
+  if (attributes.length > MAX_KEY_COLUMNS) throw fail(`A key needs 1 to ${MAX_KEY_COLUMNS} columns.`);
+  const unknown = attributes.filter((attribute) => !mapping.fields[attribute]);
+  if (unknown.length)
+    throw fail(`Attribute(s) ${unknown.join(',')} not found for the Entity`, 400, 'InvalidRequest', '0x80040203');
   for (const attribute of attributes) {
     const field = mapping.fields[attribute];
-    if (!field || !KEY_TYPES.has(field.dataverseType)) throw fail(`${attribute} cannot be used in an alternate key.`);
+    // Live cov2-operations-defs 1797636574826 def-create-key-on-unsupported-column (a memo column).
+    if (!KEY_TYPES.has(field.dataverseType))
+      throw fail(
+        `Attribute - Name : ${attribute}, Id : ${ids(api).metadataId('attribute', logical, attribute)} is invalid. Attributes defined for EntityKey must be of type Decimal, Integer, String, Lookup, DateTime, Picklist, or UniqueIdentifier.`,
+        400,
+        'InvalidRequest',
+        '0x80040203',
+      );
   }
   const bytes = attributes.reduce(
     (sum, attribute) => sum + KEY_BYTES[mapping.fields[attribute].dataverseType](mapping.fields[attribute]),
     0,
   );
-  if (bytes > MAX_KEY_BYTES) throw fail(`The key is ${bytes} bytes; a key can be at most ${MAX_KEY_BYTES} bytes.`);
-  // A new key is Pending until its index job (activateKey) has validated the data.
+  if (bytes > MAX_KEY_BYTES)
+    throw fail(
+      `Index size exceeded the size limit of ${MAX_KEY_BYTES} bytes. The key is too large. Try removing some columns or making the strings in string columns shorter.`,
+      400,
+      'InvalidRequest',
+      '0x80060895',
+    );
+  // A new key is Pending until its index job (activateKey) has validated the data. The newest key is listed first (live
+  // cov5-operations 1797647698206 r5-key-size-boundary.status and cov6-operations 1797653526063 r6-key-index-job-read.status1).
   mapping.alternateKeys = [
-    ...keys,
     { name, schemaName, attributes, labels: labelMap(body.DisplayName) ?? {}, indexStatus: 'Pending' },
+    ...keys,
   ];
   logMetadataChange(api, 'change', 'entity', logical);
   const keyId = ids(api).metadataId('key', logical, name);
-  return {
-    status: 204,
-    headers: {
-      'OData-EntityId': urlOf(c, `EntityDefinitions(${ids(api).metadataId('entity', logical)})/Keys(${keyId})`),
-    },
-  };
+  return createdDefinition(c, `${writtenTable(c, logical)}/Keys(${keyId})`);
 }
 
 function deleteKey(c, key, keyId) {
@@ -726,6 +1115,9 @@ function deleteKey(c, key, keyId) {
   const found = keys.find((k) =>
     named ? k.name.toLowerCase() === named : guidOf(ids(api).metadataId('key', logical, k.name)) === guidOf(keyId),
   );
+  if (!found && named)
+    // Live cov2-operations-defs cleanup.key.pqwp_memokey: a key named by LogicalName that is not there.
+    throw keyNotFound(`EntityKey with key '${String(keyId).trim()}' could not be found.`);
   if (!found) throw fail(`Key ${keyId} does not exist.`, 404, 'NotFound');
   assertNotManaged(api, 'key', logical, found.name, `${logical}.${found.name}`);
   if (found.builtIn) throw fail(`${found.name} is the built-in key of an elastic table and cannot be deleted.`);
@@ -758,9 +1150,28 @@ function keyDuplicates(api, logical, key) {
   return duplicates;
 }
 
+// A failed index job's texts and code (live cov6-operations 1797653526063 r6-key-index-job-read.failed: errorcode
+// -2147204784, the SQL fault as message and this friendly message). Assumed: several columns are listed comma-separated.
+function indexFailure(logical, key) {
+  const columns = key.attributes.map((attribute) => `'${attribute}'`).join(', ');
+  const error = fail(
+    `Index creation failed for Entity Key '${key.schemaName ?? key.name}' on Entity '${logical}' due to duplicate key records found in the database for the selected columns: ${columns}.`,
+    400,
+    'InvalidRequest',
+    '0x80044150',
+  );
+  error.jobMessage =
+    'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]:  Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: 1505';
+  return error;
+}
+// The index job is named after the key and the table's display name (live cov6-operations 1797653526063
+// r6-key-index-job-read.failed and .active).
+const tableDisplayName = (api, logical) =>
+  api.store.state.mappings[logical]?.dataverseMetadata?.labels?.DisplayName?.[DEFAULT_LCID] ?? logical;
+
 /**
  * The index job of an alternate key: the key is
- * Pending, then a system job named "Create index for {key} for table {table}" checks the rows. Unique values make the key Active;
+ * Pending, then a system job named "Create index for {key} for entity {table display name}" checks the rows. Unique values make the key Active;
  * duplicate values make it Failed and fail the job with the duplicate tuples, and ReactivateEntityKey runs the job again once
  * the data is fixed. A key that is not Active neither resolves a key segment nor enforces uniqueness. Returns the job id.
  */
@@ -782,29 +1193,20 @@ export async function activateKey(api, logical, keyName, callerId = null) {
       k.indexStatus = duplicates.length ? 'Failed' : 'Active';
       if (!duplicates.length && k.deactivated) k.deactivated = false;
     });
-    if (duplicates.length) {
-      const sample = duplicates
-        .slice(0, 5)
-        .map((values) => `(${values.join(', ')})`)
-        .join(', ');
-      const remainder = duplicates.length > 5 ? ' and ' + (duplicates.length - 5) + ' more' : '';
-      // The code is MultipleRecordsFoundByEntityKey; the job message is a guess.
-      throw fail(
-        `More than one record exists for entity ${logical} with entity key involving attributes ${key.attributes.join(', ')}: ${sample}${remainder}.`,
-        400,
-        'InvalidRequest',
-        '0x8006089D',
-      );
-    }
+    if (duplicates.length) throw indexFailure(logical, key);
     return null;
   };
   if (typeof api.systemJob !== 'function') {
     await evaluate().catch(() => {}); // no job host: the status alone records the outcome
     return null;
   }
-  // asyncoperation operationtype 63 for the index job is a guess.
+  // operationtype 63 (live cov6-operations 1797653526063 r6-key-index-job-read).
   const jobId = await api.systemJob(
-    { name: `Create index for ${key.schemaName ?? key.name} for table ${logical}`, operationtype: 63, callerId },
+    {
+      name: `Create index for ${key.schemaName ?? key.name} for entity ${tableDisplayName(api, logical)}`,
+      operationtype: 63,
+      callerId,
+    },
     evaluate,
   );
   await write(() => {
@@ -960,8 +1362,57 @@ export async function handleMetadataWrite(c) {
     await activateKey(api, tableNameOf(api, key), lower(body.SchemaName).trim(), c.caller?.systemuserid ?? null);
     return result;
   }
+  // A relationship is created at the service root, not below a table (live open54 relationship.table).
+  if (method === 'POST' && key && !segmentKey && /^(?:OneToMany|ManyToOne|ManyToMany)Relationships$/.test(segment))
+    throw new DataError(
+      'Post on Navigation Property is only supported on Contained Entities.',
+      405,
+      'MethodNotAllowed',
+      { innerCode: '0x80060888', httpStatus: 405, allow: 'GET,OPTIONS,GET,HEAD,POST' },
+    );
+  // PATCH on a table is refused by the metadata service, on a column by the router (live cov-operations-defs def-patch-*).
+  if (method === 'PATCH' && key && !segment)
+    throw new DataError('Operation not supported on EntityMetadata', 405, 'MethodNotAllowed', {
+      innerCode: '0x80060888',
+      httpStatus: 405,
+      allow: 'GET,PUT,DELETE,OPTIONS,GET,HEAD,POST',
+    });
+  if (method === 'PATCH' && key && segment === 'Attributes' && segmentKey)
+    throw new DataError("The requested resource does not support http method 'PATCH'.", 405, 'MethodNotAllowed', {
+      innerCode: '',
+      httpStatus: 405,
+      allow: 'POST,OPTIONS,GET,HEAD,POST',
+    });
+  assertKeyVerbs(method, key, segment, segmentKey);
   const segmentPath = segment ? '/' + segment : '';
-  throw fail(`${method} is not supported for ${route.set}${segmentPath}.`, 405, 'MethodNotAllowed'); // the answer to PATCH on definitions is a guess
+  throw fail(`${method} is not supported for ${route.set}${segmentPath}.`, 405, 'MethodNotAllowed'); // other verbs are a guess
+}
+
+// Verbs the service routes nowhere: a key PUT, a POST on a table and a DELETE of the key list (live cov3-operations-defs
+// 1797639826792 r3-def-other-verbs and its .post-table and .delete-keys steps).
+function assertKeyVerbs(method, key, segment, segmentKey) {
+  if (method === 'PUT' && key && segment === 'Keys' && segmentKey)
+    throw new DataError('Request not supported UpdateEntityKey#api/data', 405, 'MethodNotAllowed', {
+      innerCode: '0x80040315',
+      httpStatus: 405,
+    });
+  if (method === 'POST' && key && !segment)
+    throw new DataError(
+      'Unmapped Request found, PathTemplate:~/entityset/key, HttpVerb:POST',
+      405,
+      'MethodNotAllowed',
+      {
+        innerCode: '0x80060888',
+        httpStatus: 405,
+        allow: 'GET,PUT,PATCH,DELETE,OPTIONS,GET,HEAD,POST',
+      },
+    );
+  if (method === 'DELETE' && key && segment === 'Keys' && !segmentKey)
+    throw new DataError("The requested resource does not support http method 'DELETE'.", 405, 'MethodNotAllowed', {
+      innerCode: '',
+      httpStatus: 405,
+      allow: 'POST,OPTIONS,GET,HEAD,POST',
+    });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

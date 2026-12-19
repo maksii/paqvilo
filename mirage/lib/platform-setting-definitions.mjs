@@ -55,7 +55,7 @@ export const PLATFORM_SETTINGS = Object.freeze([
     type: 'string',
     defaultValue: '',
     access: 'Organization setting',
-    coverage: 'Annotation and ActivityMimeAttachment writes',
+    coverage: 'Annotation, ActivityMimeAttachment and file column writes',
     source: fileTypes,
     description:
       'Semicolon-separated blocked extensions, without dots. Empty local default; use the organization row or an override for the actual environment list.',

@@ -193,7 +193,7 @@ const isValid = async ({ request, json }, entitySet, id, status, state) => {
   return (await json(response, 200))['IsValid'];
 };
 
-test('IsValidStateTransition answers with the same rule on an enforced table, and a plain table keeps the record-messages answer', async (t) => {
+test('IsValidStateTransition answers with the same rule on an enforced table, and a plain table refuses the message', async (t) => {
   const fixture = await setup(t);
   const check = (status, state) => isValid(fixture, 'x_tickets', TICKET, status, state);
   assert.equal(await check(2, '0'), true, 'status 1 allows 2, an Active target');
@@ -201,11 +201,13 @@ test('IsValidStateTransition answers with the same rule on an enforced table, an
   assert.equal(await check(6, '0'), false, 'status 1 does not allow 6');
   assert.equal(await check(3, '1'), false, 'status 1 does not allow 3');
   assert.equal(await check(2, '1'), false, 'the state must match the target status option');
-  assert.equal(
-    await isValid(fixture, 'x_plains', PLAIN, 3, '1'),
-    false,
-    'status 1 lists [2, 5] as its targets by metadata',
+  // A table that does not enforce transitions refuses the message (recorded native IsValidStateTransition.success).
+  const plain = encodeURIComponent(JSON.stringify({ '@odata.id': `x_plains(${PLAIN})` }));
+  const refused = await fixture.request(
+    'GET',
+    `/IsValidStateTransition(Entity=@e,NewState='1',NewStatus=3)?@e=${plain}`,
   );
+  assert.equal(refused.status, 405);
 });
 
 test('IsValidStateTransition follows explicit transitions on a table that enforces them', async (t) => {

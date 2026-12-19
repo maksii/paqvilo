@@ -208,9 +208,9 @@ test('multiselect takes a comma-separated string of option values', async () => 
   assert.equal(array.details.innerCode, '0x80048d19');
   const id = await create(t, { contoso_name: 'Tags', contoso_tags: '10,20' });
   assert.equal((await t.send('GET', `${rowPath(id)}?$select=contoso_tags`)).body.contoso_tags, '10,20');
-  // A repeated option is stored once, in first-seen order (as native does).
+  // A repeated option is stored once, in ascending order (live 2026-12-17: dec17 open52 column.read, row.echo).
   const repeated = await create(t, { contoso_name: 'Tags', contoso_tags: '20,10,20' });
-  assert.equal((await t.send('GET', `${rowPath(repeated)}?$select=contoso_tags`)).body.contoso_tags, '20,10');
+  assert.equal((await t.send('GET', `${rowPath(repeated)}?$select=contoso_tags`)).body.contoso_tags, '10,20');
   const patch = await failure(t.send('PATCH', rowPath(id), { contoso_tags: '' }));
   assert.equal(patch.details.innerCode, '0x80060888');
   // The portal keeps its lenient multiselect rules: an empty string is no selection.

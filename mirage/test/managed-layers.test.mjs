@@ -2,11 +2,20 @@
 // Managed layer stacks and the overwrite customizations option.
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { stringColumn as column, tableBody, startAdminApi } from './support/web-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { readSolutionZip } from '../lib/solution-schema.mjs';
 import { zipOf, solutionImportJob } from '../lib/dataverse-solutions.mjs';
+
+// ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions
+// ImportSolution.empty lists OverwriteUnmanagedCustomizations, PublishWorkflows, CustomizationFile and ImportJobId).
+const importFlags = () => ({
+  OverwriteUnmanagedCustomizations: false,
+  PublishWorkflows: false,
+  ImportJobId: randomUUID(),
+});
 
 async function server(owner) {
   const store = await new DataStore({ state: emptyState() }).init();
@@ -103,6 +112,7 @@ before(async () => {
 
 const importZip = (dst, zip, overwrite = false) =>
   dst.request('POST', '/ImportSolution', {
+    ...importFlags(),
     CustomizationFile: zip.toString('base64'),
     OverwriteUnmanagedCustomizations: overwrite,
   });

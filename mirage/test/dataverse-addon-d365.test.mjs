@@ -51,6 +51,15 @@ function fixtureState() {
     },
     relationships: {},
   };
+  state.mappings.opportunity = {
+    logicalName: 'opportunity',
+    entitySet: 'opportunities',
+    idColumn: 'opportunityid',
+    nameColumn: 'name',
+    userConfigured: true,
+    fields: { name: { dataverseType: 'nvarchar' } },
+    relationships: {},
+  };
   state.tables.contoso_widget = [
     {
       contoso_widgetid: W1,
@@ -270,7 +279,7 @@ describe('Dynamics 365 application messages over HTTP', () => {
       TemplateId: TEMPLATE,
       RegardingType: 'contoso_widget',
       RegardingId: W1,
-      Query: { EntityName: 'contoso_widget' },
+      Query: { '@odata.type': `${CRM}QueryExpression`, EntityName: 'contoso_widget' },
     });
     assert.equal(sent.status, 204);
     const job = await settleBulkMail(h.store);
@@ -287,11 +296,14 @@ describe('Dynamics 365 application messages over HTTP', () => {
   });
 
   it('send bulk mail refuses an unknown template', async () => {
+    // Sender is declared Nullable="false"; a body without it is refused before the template is read
+    // (operations-actions/1797468488595 SendBulkMail.empty: 0x80048d19, the missing parameters listed).
     const result = await h.call('POST', '/SendBulkMail', {
+      Sender: { '@odata.type': `${CRM}systemuser`, systemuserid: SYSTEM_USER },
       TemplateId: id(99),
       RegardingType: 'contoso_widget',
       RegardingId: W1,
-      Query: { EntityName: 'contoso_widget' },
+      Query: { '@odata.type': `${CRM}QueryExpression`, EntityName: 'contoso_widget' },
     });
     assert.equal(result.status, 404);
     assert.equal(result.body.error.code, '0x80040217');
@@ -322,27 +334,35 @@ describe('Dynamics 365 application messages over HTTP', () => {
     );
   });
 
-  it('calculate price answers 404 for an absent table and 204 for a stored one', async () => {
-    const absent = await h.call('POST', '/CalculatePrice', {
+  // @test-kind observation: the unsupported-table answer follows one native capture (operations-actions/1797468488595).
+  it('calculate price accepts a priced table and answers the unsupported-table error for any other', async () => {
+    const priced = await h.call('POST', '/CalculatePrice', {
       Target: { '@odata.type': `${CRM}opportunity`, opportunityid: OPP },
     });
-    assert.equal(absent.status, 404);
-    assert.equal(absent.body.error.code, '0x80040217');
-    const stored = await h.call('POST', '/CalculatePrice', {
+    assert.equal(priced.status, 204);
+    // Native (operations-actions CalculatePrice.absent): a table without a price processor.
+    const other = await h.call('POST', '/CalculatePrice', {
       Target: { '@odata.type': `${CRM}contoso_widget`, contoso_widgetid: W2 },
     });
-    assert.equal(stored.status, 204);
+    assert.equal(other.status, 400);
+    assert.equal(other.body.error.code, '0x80040800');
+    assert.equal(
+      other.body.error.message,
+      "The 'CalculatePrice' method does not support entities of type 'contoso_widget'. MessageProcessorCache returned MessageProcessor.Empty. ",
+    );
   });
 
-  it('apply record creation rule checks the target activity exists', async () => {
+  // @test-kind observation: the 204 for an absent row follows one native capture (operations-actions/1797468488595).
+  it('apply record creation rule applies nothing, with or without the target row', async () => {
     const found = await h.call('POST', '/ApplyRecordCreationAndUpdateRule', {
       Target: { '@odata.type': `${CRM}email`, activityid: EMAIL },
     });
     assert.equal(found.status, 204);
+    // Native (operations-actions ApplyRecordCreationAndUpdateRule.absent): 204 for a row that does not exist.
     const missing = await h.call('POST', '/ApplyRecordCreationAndUpdateRule', {
       Target: { '@odata.type': `${CRM}email`, activityid: id(98) },
     });
-    assert.equal(missing.status, 404);
+    assert.equal(missing.status, 204);
   });
 });
 

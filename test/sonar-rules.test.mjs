@@ -206,3 +206,47 @@ test('a bare typeof of window, self or global in a source is reported; globalThi
 
   assert.deepEqual(await reported('HEAD', 2), ['lib/page.mjs:1 no-restricted-syntax']);
 });
+
+// @test-kind tooling: the S7721, S7737, S7754 and S6557 counterparts report sources as the hosted server reported them
+test('a nested declaration that needs nothing of its scope, an object default, find as a test and a prefix regex are reported in sources', async (t) => {
+  const { write, commit, reported } = gitFixture(t);
+  write('README.md', 'Fixture\n');
+  commit('base');
+  const source = [
+    'export function outer(items, text) {',
+    '  function alone(value) {',
+    '    return value + 1;',
+    '  }',
+    '  const arrow = (value) => value * 2;',
+    '  function uses() {',
+    '    return items.length;',
+    '  }',
+    '  return [alone(1), arrow(2), uses()];',
+    '}',
+    'export function options(details = { nosniff: false }, empty = {}) {',
+    '  return [details, empty];',
+    '}',
+    'export const has = (items) => (items.find((item) => item > 1) ? 1 : 0);',
+    'export const prefixed = (text) => /^mscrm\\./.test(String(text));',
+    '',
+  ].join('\n');
+  write('lib/scopes.mjs', source);
+  // The same lines in a test file are left to the test-scope rules.
+  write(
+    'test/scopes.test.mjs',
+    [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      source,
+      "test('scopes', () => assert.equal(outer([], '').length, 3));",
+      '',
+    ].join('\n'),
+  );
+
+  assert.deepEqual(await reported('HEAD', 2), [
+    'lib/scopes.mjs:2 unicorn/consistent-function-scoping',
+    'lib/scopes.mjs:11 unicorn/no-object-as-default-parameter',
+    'lib/scopes.mjs:14 unicorn/prefer-array-some',
+    'lib/scopes.mjs:15 @typescript-eslint/prefer-string-starts-ends-with',
+  ]);
+});

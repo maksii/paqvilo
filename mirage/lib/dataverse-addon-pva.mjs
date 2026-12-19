@@ -17,6 +17,7 @@ import {
 } from './dataverse-addon-common.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { ACCESS_RIGHTS, grantAccess, revokeAccess } from './dataverse-security.mjs';
+import { featureControlSettings } from './dataverse-addon-featurecontrol.mjs';
 
 // Lookup columns hold { id, logical_name } references; ids compare without case.
 const key = (value) => String((value !== null && typeof value === 'object' ? value.id : value) ?? '').toLowerCase();
@@ -50,7 +51,12 @@ const USERS = `Collection(${CRM})`;
 // Internal-only messages, with a store-backed behaviour where one is modelled.
 const INTERNAL = [
   unbound('GetEntityLinkChatConfig', 'action', [['RegardingEntityName', 'Edm.String']], { returns: CRM }),
-  unbound('GetLinkedChats', 'action', [['RegardingEntity', CRM]], { response: [['LinkedChatDetails', 'Edm.String']] }),
+  unbound('GetLinkedChats', 'action', [['RegardingEntity', CRM]], {
+    response: [
+      ['LinkedChatList', USERS],
+      ['LinkedChatDetails', 'Edm.String'],
+    ],
+  }),
   unbound('JoinLinkedChat', 'action', [
     ['UserId', 'Edm.Guid'],
     ['TeamsChatId', 'Edm.String'],
@@ -139,6 +145,14 @@ function operations(api) {
   // The privilege and row check of the CRUD path for one operation, made before any read or write.
   const requireAccess = (c, logical, operation, row = undefined) =>
     api.principals.authorize({ user: c.user, entity: logical, operation, row, mapping: store.resolveMapping(logical) });
+  const canRead = (c, logical, row) => {
+    try {
+      requireAccess(c, logical, 'read', row);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   // Share (ShareOrUnshare true) or unshare the target with each systemuser in Users. Every user is checked before any write.
   async function authorize(c, logical) {
@@ -220,13 +234,48 @@ function operations(api) {
       return undefined;
     },
 
-    // The bots the caller owns, as a JSON list of { botid, name }; RoleType is ignored.
+    // The bots the caller can read, in table order, as a JSON list of { id, name, isPublished, publishedDate }. A bot counts as
+    // published once it has a publisher (publishedby); publishedon alone does not (bots with publishedon and no publisher
+    // answer isPublished false natively). RoleType is ignored.
     PvaGetUserBots: async (c) => {
-      const owner = c.user?.systemuserid;
       const bots = tableOf('bot')
-        .filter((row) => sameId(row.ownerid, owner))
-        .map((row) => ({ botid: row.botid, name: row.name }));
+        .filter((row) => canRead(c, 'bot', row))
+        .map((row) => {
+          const published = Boolean(key(row.publishedby));
+          return {
+            id: row.botid,
+            name: row.name,
+            isPublished: published,
+            publishedDate: published ? row.publishedon : null,
+          };
+        });
       return { Bots: JSON.stringify(bots) };
+    },
+    // The Copilot Studio feature flags of the organization: the PowerVA.Features settings named EnableFeature_* and
+    // JobsMessageDispatcher_*, in their settings' order.
+    PvaGetFeatureControlSet: async () => {
+      const set = featureControlSettings(store, {
+        organizationId: api.settings?.organizationId,
+        clusterCategory: api.settings?.clusterCategory ?? 'prod',
+      })
+        .filter((s) => s.namespace === 'PowerVA.Features' && /^(EnableFeature|JobsMessageDispatcher)_/.test(s.name))
+        .map((s) => ({ FeatureName: s.name, IsEnabled: s.value === true }));
+      return { FeatureControlSet: JSON.stringify(set) };
+    },
+    // The organization's latest row version (state.rowVersion, the counter of dataverse-changes.mjs).
+    PvaGetMaxDatabaseVersion: async () => ({ VersionInfo: String(store.state.rowVersion ?? 0) }),
+    // No Teams chat is linked to any table or row without the Teams service; a missing row fails in the plug-in.
+    GetEntityLinkChatConfig: async () => undefined,
+    GetLinkedChats: async (c) => {
+      const reference = argsOf(c).RegardingEntity;
+      const logical = String(reference?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
+      const mapping = logical ? store.resolveMapping(logical) : null;
+      const id = mapping ? reference[mapping.idColumn] : null;
+      if (!mapping || !tableOf(mapping.logicalName).some((row) => sameId(row[mapping.idColumn], id)))
+        throw new DataError('GetLinkedChatsPlugin.ExecuteCrmPlugin', 400, 'InvalidRequest', {
+          innerCode: '0x80040265',
+        });
+      return { LinkedChatDetails: null, LinkedChatList: [] };
     },
 
     // Find the workspace by its name, or create it. The matching rule and the new row's columns are guesses.

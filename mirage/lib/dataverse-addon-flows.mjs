@@ -14,6 +14,7 @@ import {
   registerAddon,
   registerInternalMessage,
   respond,
+  serviceError,
   STAMPED_COLUMNS,
 } from './dataverse-addon-common.mjs';
 import { defaultSchedule, runJob, stageJob } from './dataverse-async.mjs';
@@ -353,6 +354,104 @@ const MESSAGES = [
 
 const INTERNAL = new Set(['InitializeModernFlowFromAsyncWorkflow']);
 
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const failure = (message, innerCode) => new DataError(message, 400, 'InvalidRequest', { innerCode });
+const recordNotFound = (c) =>
+  serviceError(
+    404,
+    '0x80048d02',
+    'RecordNotFound',
+    `${c.target.mapping.logicalName} with ID '${c.target.id}' does not exist.`,
+  );
+const typeOf = (reference) => String(reference?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
+const stringList = (value) => {
+  try {
+    const list = JSON.parse(value);
+    return Array.isArray(list) && list.every((item) => typeof item === 'string') ? list : null;
+  } catch {
+    return null;
+  }
+};
+const unconfigured = (check) => (c) => check(c, argsOf(c)) ?? featureNotEnabled();
+
+// The answers of the flow service before it reaches a machine or a connector: an absent bound row, rejected input, and the
+// empty results of an organization without scheduled triggers.
+const DEFAULTS = {
+  GetNextRunsForFlowTrigger: { absentTarget: recordNotFound },
+  GetRunMap: { absentTarget: recordNotFound },
+  ListConnectionReferences: { absentTarget: recordNotFound },
+  ListCredentialDependencies: { absentTarget: recordNotFound },
+  ListFlowsInFlowGroup: { absentTarget: recordNotFound },
+  ListChildDesktopFlows: { absentTarget: () => failure('Sequence contains no elements', '0x80040224') },
+  BatchGetFlowMachineStatus: {
+    fallback: unconfigured((c, { machineIds }) =>
+      stringList(machineIds)
+        ? null
+        : serviceError(
+            400,
+            '0x80048d0b',
+            'InvalidArgument',
+            "Invalid 'machineIds' input parameter. String list expected.",
+          ),
+    ),
+  },
+  // The capacity service lists the organization's machine groups first; with none its In condition is empty (live
+  // operations-functions GetHostedRpaCapacity.empty).
+  GetHostedRpaCapacity: {
+    fallback: (c) =>
+      (c.api.store.state.tables.flowmachinegroup ?? []).length
+        ? featureNotEnabled()
+        : serviceError(
+            500,
+            '0x80048d0a',
+            'CdsError',
+            `The value passed for ConditionOperator.In is empty. Attribute Name: FlowMachineGroupId, Attribute Id: ${c.api.metadata.metadataId('attribute', 'flowmachinegroup', 'flowmachinegroupid')} Cds Error code: -2147220989`,
+          ),
+  },
+  // The connector settings the service exposes: the organization's cluster category, as one expando entity (live
+  // operations-actions RetrieveConnectorSettings.empty).
+  RetrieveConnectorSettings: {
+    collectionContext: 'expando',
+    fallback: (c) => [
+      {
+        '@odata.type': '#Microsoft.Dynamics.CRM.expando',
+        ClusterCategory: c.api.settings?.clusterCategory ?? 'prod',
+      },
+    ],
+  },
+  GetNextRuns: {
+    fallback: unconfigured((c, { workflowIds, triggerIds }) =>
+      workflowIds || triggerIds ? null : { response: JSON.stringify({ NextRuns: [] }) },
+    ),
+  },
+  RetrieveFlowUpdates: {
+    fallback: unconfigured((c, { ObjectId }) =>
+      GUID.test(String(ObjectId ?? '')) ? null : failure(`Invalid objectId: ${ObjectId ?? ''}`, '0x80040265'),
+    ),
+  },
+  RetrieveConnectorActions: {
+    fallback: unconfigured((c, { ConnectionReference }) => {
+      const type = typeOf(ConnectionReference);
+      return type && type !== 'connectionreference'
+        ? failure(`Unexpected entity of type ${type} provided.`, '0x80040224')
+        : null;
+    }),
+  },
+};
+// The Power Apps connection messages read the caller's user token, which an application user does not have.
+for (const name of ['RetrievePowerAppsConnections', 'RetrievePowerAppsConnectorApis']) {
+  DEFAULTS[name] = {
+    fallback: unconfigured((c) =>
+      c.user?.applicationid
+        ? failure(
+            'AccessToken not found. Please make sure plugin is registered as synchronous and not called with app credentials.',
+            '0x80040216',
+          )
+        : null,
+    ),
+  };
+}
+
 function operations(api) {
   const { store } = api;
   const tableOf = (logical) => (store.state.tables[logical] ??= []);
@@ -598,7 +697,7 @@ export function install(api) {
     }
     const handle = ops.handlers[spec.name];
     if (INTERNAL.has(spec.name)) registerInternalMessage(api, { ...spec, handle });
-    else registerAddon(api, { ...spec, handle, fallback: featureNotEnabled });
+    else registerAddon(api, { ...spec, handle, fallback: featureNotEnabled, ...DEFAULTS[spec.name] });
   }
 }
 

@@ -197,15 +197,22 @@ test('createInstance refuses an unparsed, inactive or unknown flow with its diag
   await assert.rejects(createInstance(api, FLOW_OK, 'not-a-guid'), /GUID/);
 });
 
+// @test-kind unproven: the 501 for a process switch is the local model; recorded native SetProcess answers 400 naming Target when it is missing and 204 for a Target alone
 test('SetProcess, which no BPF module here registers, answers 501 0x80040216; a pack dataverseMessages handler replaces it', async (t) => {
   const { api, request, json } = await setup(t);
-  const response = await request('POST', '/SetProcess', {});
+  const target = { Target: { '@odata.type': 'Microsoft.Dynamics.CRM.x_order', x_orderid: ORDER } };
+  const payload = { ...target, NewProcess: { '@odata.type': 'Microsoft.Dynamics.CRM.workflow', workflowid: FLOW_OK } };
+  const missing = await request('POST', '/SetProcess', {});
+  assert.equal(missing.status, 400);
+  assert.match(await missing.text(), /The missing parameters are: Target\./);
+  assert.equal((await request('POST', '/SetProcess', target)).status, 204);
+  const response = await request('POST', '/SetProcess', payload);
   assert.equal(response.status, 501);
   assert.match(await response.text(), /0x80040216/);
   api.addonHandlers = addonHandlers([
     { id: 'invented-pack', dataverseMessages: { SetProcess: async () => ({ Replaced: true }) } },
   ]);
-  const replaced = await json(await request('POST', '/SetProcess', {}), 200);
+  const replaced = await json(await request('POST', '/SetProcess', payload), 200);
   assert.equal(replaced.Replaced, true);
 });
 

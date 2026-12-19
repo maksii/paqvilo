@@ -102,10 +102,14 @@ async function server(state = emptyState()) {
     },
   };
 }
+// The recorded native ImportSolution with an empty payload names OverwriteUnmanagedCustomizations, PublishWorkflows,
+// CustomizationFile and ImportJobId as required, so every import here sends them.
+const IMPORT_FLAGS = { OverwriteUnmanagedCustomizations: false, PublishWorkflows: false };
 async function importInto(host, bytes, extra = {}) {
   const result = await host.request('POST', '/ImportSolution', {
     CustomizationFile: bytes.toString('base64'),
     ImportJobId: randomUUID(),
+    ...IMPORT_FLAGS,
     ...extra,
   });
   assert.equal(result.status, 204, JSON.stringify(result.json));
@@ -217,6 +221,7 @@ test('failed import rolls back metadata, component rows and retained payload byt
   const result = await host.request('POST', '/ImportSolution', {
     CustomizationFile: archive({ broken: true }).toString('base64'),
     ImportJobId: randomUUID(),
+    ...IMPORT_FLAGS,
   });
   assert.equal(result.status, 400, JSON.stringify(result.json));
   assert.equal(host.store.state.mappings.new_assetrecord, undefined);
@@ -281,6 +286,7 @@ test('app membership action edits export and reimport while preserving unresolve
   assert.equal(restoredMembers.json.value[0].objectid, objectId);
 });
 
+// @test-kind contract: Paqvilo's managed upgrade layers; the import sends every parameter the recorded native ImportSolution requires
 test('managed upgrade and uninstall target owned assets and transfer retained component origins', async (t) => {
   const host = await server();
   ownedFixture(t).add(() => host.close());
@@ -297,6 +303,7 @@ test('managed upgrade and uninstall target owned assets and transfer retained co
     CustomizationFile: archive({ version: '2.0.0.0', formName: 'Upgraded form' }).toString('base64'),
     ImportJobId: randomUUID(),
     OverwriteUnmanagedCustomizations: true,
+    PublishWorkflows: false,
   });
   assert.equal(upgrade.status, 204, JSON.stringify(upgrade.json));
   assert.equal(host.store.state.tables.systemform.find((row) => row.formid === formId)?.name, 'Upgraded form');

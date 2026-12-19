@@ -1,0 +1,68 @@
+// The parties of an activity as the platform keeps them beside the ones a caller writes: an email's resolved addresses and
+// its sender and recipient columns, and a Web API PATCH that replaces the parties through the activity's collection of them.
+// Live cov9-writes/1797673579065 writes.r9-email-draft-with-activity-parties (create, .parties, .patch-parties,
+// .parties-after, .patch-parties.read).
+
+const PARTY_TABLE = 'activityparty';
+const OWNER = 9;
+const REGARDING = 8;
+// The parties an email's sender and recipient columns are read from: From (1) and To (2).
+const FROM = 1;
+const TO = 2;
+// The masks of a message's addressees (From, To, Cc, Bcc): a resolved party of one carries its address.
+const ADDRESSED = new Set([1, 2, 3, 4]);
+// The column a party table's address is read from (live .parties: the calling user's From party carries its
+// internalemailaddress).
+const PARTY_ADDRESS = { systemuser: 'internalemailaddress' };
+// The tables whose rows carry sender and torecipients columns (an email's).
+const ADDRESS_COLUMNS = { email: { sender: FROM, torecipients: TO } };
+
+const lower = (value) => String(value ?? '').toLowerCase();
+const idOf = (value) => lower(value?.id ?? value);
+const partiesOf = (store, id) =>
+  (store.state.tables?.[PARTY_TABLE] ?? []).filter((party) => idOf(party.activityid) === lower(id));
+
+// The address of a resolved party: its own addressused, else the party row's address column.
+function addressOf(store, party) {
+  if (party.addressused != null) return party.addressused;
+  const logical = party.partyid?.logical_name;
+  const column = PARTY_ADDRESS[logical];
+  if (!column) return null;
+  const mapping = store.state.mappings?.[logical];
+  const row = mapping ? store.findByKey(mapping, idOf(party.partyid)) : null;
+  return row?.[column] ?? null;
+}
+
+/**
+ * An email's parties after a write: each resolved addressee party carries its address, and the email's sender and
+ * torecipients columns name its From and To addresses (each To address followed by ';', as recorded): those a create
+ * leaves empty, all of them with `replace`. Other tables are left as they are.
+ */
+export function stampActivityAddresses(store, logical, row, idColumn, { replace = false } = {}) {
+  const columns = ADDRESS_COLUMNS[logical];
+  if (!columns || !row) return;
+  const parties = partiesOf(store, row[idColumn]);
+  for (const party of parties)
+    if (party.addressused == null && party.partyid && ADDRESSED.has(Number(party.participationtypemask)))
+      party.addressused = addressOf(store, party);
+  for (const [column, mask] of Object.entries(columns)) {
+    const addresses = parties
+      .filter((party) => Number(party.participationtypemask) === mask)
+      .map((party) => party.addressused)
+      .filter((address) => address != null);
+    let value = null;
+    if (column === 'sender') value = addresses[0] ?? null;
+    else if (addresses.length) value = addresses.map((address) => `${address};`).join('');
+    // A create keeps the columns its caller or a platform message wrote; a replacement of the parties restates them.
+    if (replace || (row[column] == null && value != null)) row[column] = value;
+  }
+}
+
+/** Whether a party is one the platform keeps for the activity (owner, regarding), which a party PATCH leaves in place. */
+const platformParty = (party) => [OWNER, REGARDING].includes(Number(party.participationtypemask));
+
+/** The caller's parties of an activity, the ones a PATCH of its collection of parties replaces. */
+export const callerParties = (store, id) => partiesOf(store, id).filter((party) => !platformParty(party));
+
+/** Whether a navigation of an activity is its collection of parties (<activity>_activity_parties). */
+export const isPartyCollection = (rel) => rel?.many === true && !rel.intersect && rel.entity === PARTY_TABLE;

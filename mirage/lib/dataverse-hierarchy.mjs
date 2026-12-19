@@ -162,10 +162,15 @@ function stateOf(api) {
 const report = (state, entry) =>
   state.reporter.report(entry, `${entry.code}\u0000${entry.table}\u0000${entry.column ?? ''}`);
 
-// The lookup column of a table's hierarchy: the explicit map first, else a self-referencing 1:N relationship marked IsHierarchical.
+// The hierarchies the platform keeps itself, whatever its relationship metadata says: business units (live cov-fetchxml
+// hier.businessunit-*).
+const PLATFORM_HIERARCHIES = { businessunit: 'parentbusinessunitid' };
+// The lookup column of a table's hierarchy: the explicit map first, then the platform's own, else a self-referencing 1:N
+// relationship marked IsHierarchical.
 function hierarchyOf(api, state, table) {
   const logical = String(table ?? '').toLowerCase();
   if (state.explicit[logical]) return { column: state.explicit[logical] };
+  if (Object.hasOwn(PLATFORM_HIERARCHIES, logical)) return { column: PLATFORM_HIERARCHIES[logical] };
   const service = createMetadataService({
     organizationId: api.settings.organizationId,
     schema: api.schema ?? null,

@@ -1034,6 +1034,8 @@ const RANK_PAYLOAD_FRAMES =
   '   at Microsoft.AspNet.OData.Formatter.Deserialization.ODataReaderExtensions.ReadResourceOrResourceSet(ODataReader reader)\r\n' +
   '   at Microsoft.Crm.Extensibility.CrmODataEntityDeserializer.Read(ODataMessageReader messageReader, Type type, ODataDeserializerContext readContext)\r\n' +
   '   at Microsoft.AspNet.OData.Formatter.ODataInputFormatterHelper.ReadFromStream(Type type, Object defaultValue, IEdmModel model, ODataVersion version, Uri baseAddress, IWebApiRequestMessage internalRequest, Func`1 getODataRequestMessage, Func`2 getEdmTypeDeserializer, Func`2 getODataPayloadDeserializer, Func`1 getODataDeserializerContext, Action`1 registerForDisposeAction, Action`1 logErrorAction).';
+const INT32_PAYLOAD_FAULT =
+  /Cannot convert the literal '[^']*' to the expected type 'Edm\.Int32'\. ---> Microsoft\.OData\.ODataException: Cannot convert a value of type 'Edm\.\w+' to the expected target type 'Edm\.Int32'\.$/;
 const rankPayloadTail = (value) => {
   if (Number.isNaN(Number(value))) return '';
   const valueType = typeof value === 'number' ? 'Edm.Decimal' : 'Edm.String';
@@ -1598,6 +1600,12 @@ export function releaseCustomApiMessages(api, names) {
 // Registered by dataverse-extensions.mjs. Seeds the messages and filters; the hooks validate the seven registration tables.
 export function install(api) {
   api.recordHooks.add('beforeWrite', registrationWrite(api));
+  // The Web API payload reader refuses a fractional whole number of a step before registrationWrite sees it; native answers
+  // that refusal with the stack of RANK_PAYLOAD_FRAMES.
+  api.recordHooks.add('payloadFault', (_c, mapping, error) => {
+    if (mapping.logicalName === 'sdkmessageprocessingstep' && INT32_PAYLOAD_FAULT.test(error.message))
+      error.message += RANK_PAYLOAD_FRAMES;
+  });
   api.recordHooks.add('afterWrite', (_c, mapping, info) => {
     if (mapping.logicalName === 'customapi') syncCustomApiMessages(api);
     else if (mapping.logicalName === 'sdkmessageprocessingstep' && info?.operation === 'delete')

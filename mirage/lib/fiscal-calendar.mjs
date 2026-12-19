@@ -24,8 +24,10 @@ import { offsetAt, wallToUtc } from './portal-query-time-zone.mjs';
  * - period boundaries are counted from the fiscal year's start date instead of chaining
  *   month additions, so a start on the 29th-31st doesn't drift, and moving by periods steps
  *   across fiscal years by period index;
- * - a period number outside the year (period 5 of a quarterly year) matches nothing, as Learn
- *   documents for in-fiscal-period and in-fiscal-period-and-year (Sql4Cds rolls it forward);
+ * - last-x- and next-x-fiscal-periods (years) cover the X whole periods (years) before or after the current one, which
+ *   they leave out (Dataverse Web API, dates run of 2026-12-17: 394 requests; Sql4Cds runs them up to or from now);
+ * - in-fiscal-period with a period outside the year matches nothing; the period-and-year operators roll such a period
+ *   into the following fiscal years, as Sql4Cds does (same run);
  * - in-fiscal-period is evaluated per value (Sql4Cds can't translate it to SQL);
  * - the last days of a 28-day-period year, after 13 x 28 days, stay in period 13, and a
  *   29 February start falls on 28 February in other years.
@@ -143,6 +145,13 @@ export function fiscalPeriodOf(calendar, ms, offset = 0) {
   return { year, period };
 }
 
+const PERIOD_NAMES = { semiannually: 'Semester', quarterly: 'Quarter', monthly: 'Month' };
+/** The name of a grouped fiscal period "2026-04" in the default formats: "Quarter 4 FY2026". */
+export function fiscalPeriodName(settings, value) {
+  const [year, period] = value.split('-').map(Number);
+  return `${PERIOD_NAMES[fiscalCalendar(settings).name] ?? 'Period'} ${period} FY${year}`;
+}
+
 /** The fiscal period `count` periods after (negative: before) { year, period }. */
 export function shiftFiscalPeriod(calendar, { year, period }, count) {
   const index = year * calendar.periods + (period - 1) + count;
@@ -206,31 +215,31 @@ export function fiscalOperatorPredicate(
       return range(...bounds(shiftFiscalPeriod(calendar, current, -1)));
     case 'next-fiscal-period':
       return range(...bounds(shiftFiscalPeriod(calendar, current, 1)));
-    // Sql4Cds: from the start of the period (year) X before the current one up to now, and
-    // from now to the end of the period (year) X after the current one.
     case 'last-x-fiscal-periods':
-      return range(bounds(shiftFiscalPeriod(calendar, current, -n()))[0], now);
+      return range(bounds(shiftFiscalPeriod(calendar, current, -n()))[0], bounds(current)[0]);
     case 'next-x-fiscal-periods':
-      return range(now, bounds(shiftFiscalPeriod(calendar, current, n()))[1]);
+      return range(bounds(current)[1], bounds(shiftFiscalPeriod(calendar, current, n()))[1]);
     case 'last-x-fiscal-years':
-      return range(yearStart(current.year - n()), now);
+      return range(yearStart(current.year - n()), yearStart(current.year));
     case 'next-x-fiscal-years':
-      return range(now, yearStart(current.year + n() + 1));
+      return range(yearStart(current.year + 1), yearStart(current.year + n() + 1));
     case 'in-fiscal-year': {
       const year = positiveInteger(values[0], operator);
       return range(yearStart(year), yearStart(year + 1));
     }
     case 'in-fiscal-period': {
-      const period = positiveInteger(values[0], operator);
-      if (period > calendar.periods) return none;
+      const period = Number(values[0]);
+      if (!Number.isSafeInteger(period) || String(values[0]).trim() === '') positiveInteger(values[0], operator);
+      if (period < 1 || period > calendar.periods) return none;
       return (ms) => fiscalPeriodOf(calendar, ms, offset).period === period;
     }
     default: {
       // in-fiscal-period-and-year and in-or-before/after-fiscal-period-and-year: period, then year.
+      // The fiscal year has no period before its first.
+      if (operator === 'in-fiscal-period-and-year' && /^\s*(?:-\d+|0+)\s*$/.test(String(values[0] ?? ''))) return none;
       const period = positiveInteger(values[0], operator),
         year = positiveInteger(values[1], operator);
-      const target = fiscalPeriodBounds(calendar, year, period, offset);
-      if (!target) return none;
+      const target = bounds(shiftFiscalPeriod(calendar, { year, period: 1 }, period - 1));
       if (operator === 'in-fiscal-period-and-year') return range(...target);
       if (operator === 'in-or-before-fiscal-period-and-year') return (ms) => ms < target[1];
       return (ms) => ms >= target[0];

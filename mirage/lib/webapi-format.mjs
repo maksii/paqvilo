@@ -2,10 +2,13 @@
 // row versions, following the documented Dataverse/Power Pages responses
 // (power-pages/configure/read-operations; data-platform/webapi/query/select-columns
 // and fetchxml/select-columns).
+import { mappedODataPropertyOrder, orderODataProperties } from './odata-property-order.mjs';
 import { columnOptions } from './column-options.mjs';
+import { fiscalPeriodName } from './fiscal-calendar.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel } from './solution-xml.mjs';
+import { standardFields, standardTableDef, unnamedLookup } from './dataverse-standard.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -16,7 +19,21 @@ import {
   parseDateValue,
   primaryNameValue,
   scalar,
+  linkedColumnName,
 } from './dataverse-values.mjs';
+
+// A row carries an ETag when its table has a row version: a standard table whose pinned definition lists no versionnumber
+// column answers none (live cov6-operations 1797653526063 r6-key-index-job-read.failed and .active, asyncoperation; every
+// recorded plugintracelog read; workflow and account, which list it, carry one).
+const versioned = new Map();
+function rowVersioned(mapping) {
+  const logical = mapping?.logicalName;
+  if (!versioned.has(logical)) {
+    const definition = standardTableDef(logical);
+    versioned.set(logical, !definition?.attributes || Object.hasOwn(definition.attributes, 'versionnumber'));
+  }
+  return versioned.get(logical);
+}
 
 export const FORMATTED = '@OData.Community.Display.V1.FormattedValue';
 const ATTRIBUTE_NAME = '@OData.Community.Display.V1.AttributeName';
@@ -40,7 +57,10 @@ export const multiChoiceText = (value) => value.join(',');
  * Create a formatter bound to one request.
  * options: { store, identity, metadata(logical) -> fields, formatting }
  */
-export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {} }) {
+const CURRENCY_LOOKUP = '_transactioncurrencyid_value';
+const fieldTypeOf = (field) => String(field?.dataverseType ?? field?.type ?? '').toLowerCase();
+const tableNameColumn = (field) => String(field?.columnMetadata?.type ?? fieldTypeOf(field)) === 'entityname';
+export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {}, navigationOf }) {
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
   // A choice column created through the metadata API or a Solution import keeps its labels in its option set facts, or
   // names a global set; its formatted value reads them there when the column has no options list of its own.
@@ -53,9 +73,18 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     // A Yes/No option without a label of its own formats as Yes or No.
     return options.map(({ value, labels }) => ({ value, label: pickLabel(labels) })).filter((option) => option.label);
   };
+  // The local rows of users and teams keep their choices as numbers; their labels are the platform's own.
+  const choiceOf = (logical, attribute, field) => {
+    if (field?.dataverseType !== 'int') return field;
+    const standard = standardFields(logical)[attribute];
+    return ['picklist', 'state', 'status'].includes(fieldTypeOf(standard))
+      ? { ...standard, options: field.options ?? standard.options }
+      : field;
+  };
+  const propertyOrders = new Map();
   const choiceDefinitions = new Map();
   const definition = (logical, attribute) => {
-    const field = store.fieldDefinition(logical, attribute, metadata);
+    const field = choiceOf(logical, attribute, store.fieldDefinition(logical, attribute, metadata));
     if (!field || Array.isArray(field.options)) return field;
     const type = String(field.dataverseType ?? field.type ?? '').toLowerCase();
     if (type !== 'picklist' && type !== 'multiselectpicklist' && type !== 'bit') return field;
@@ -66,6 +95,18 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       choiceDefinitions.set(key, options ? { ...field, options } : field);
     }
     return choiceDefinitions.get(key);
+  };
+  // A column that names a table formats as the table's display name (live cov2-cross cross.std-email-activityparties and
+  // cov9-writes/1797673579065 writes.r9-attachment-create-with-body.read: activitytypecode and objecttypecode "Email").
+  const tableLabel = (logical) => {
+    let mapping = null;
+    try {
+      mapping = mappingFor(logical);
+    } catch (error) {
+      if (error.status !== 404 && error.code !== 'UnknownEntity') throw error;
+    }
+    const labels = standardTableDef(logical)?.labels ?? mapping?.dataverseMetadata?.labels?.DisplayName;
+    return (labels ? pickLabel(labels) : null) ?? mapping?.label ?? undefined;
   };
   const storedRows = new Map();
   const storedRow = (mapping, id) => {
@@ -136,13 +177,48 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       chosen = candidates.find((key) => storedRow(target(key), value));
     chosen ??= candidates[0];
     if (chosen != null) return { navigation: chosen, entity: target(chosen).logicalName };
-    if (logical) return { navigation: null, entity: logical };
-    const targets = definition(mapping.logicalName, attribute)?.targets;
-    if (Array.isArray(targets) && targets.length === 1) return { navigation: null, entity: targets[0] };
-    return null;
+    // A platform lookup that no relationship of the export declares.
+    const platform = navigationOf?.(mapping, attribute);
+    if (platform && !platform.many && !platform.principal && (!logical || logical === platform.entity))
+      // The service names no navigation for the user and team lookups (createdby, modifiedby, owninguser).
+      return {
+        navigation: platform.entity === 'systemuser' || platform.entity === 'team' ? null : attribute,
+        entity: platform.entity,
+      };
+    return untiedLookup(mapping, attribute, value, logical);
   };
+  // A lookup no relationship ties to its table: the table its definition or its value names.
+  const untiedLookup = (mapping, attribute, value, logical) => {
+    const targets =
+      definition(mapping.logicalName, attribute)?.targets ??
+      standardTableDef(mapping.logicalName)?.attributes?.[attribute]?.targets;
+    // A platform lookup to a table no store holds is navigated by its own name (live cov9-writes/1797673579065
+    // writes.r9-attachment-create-with-body.read: _attachmentid_value navigates attachmentid to attachment).
+    const single = Array.isArray(targets) && targets.length === 1 ? targets[0] : null;
+    if (single && (!logical || logical === single) && !holdsTable(single))
+      return { navigation: attribute, entity: single };
+    if (logical) return { navigation: null, entity: logical };
+    if (single) return { navigation: null, entity: single };
+    // A lookup to several tables that no relationship declares names the one holding the row (live cov2-fetchxml
+    // std.contact-customer-lookup: an owner).
+    const holder = Array.isArray(targets) && value != null ? targets.find((entity) => holdsRow(entity, value)) : null;
+    return holder ? { navigation: null, entity: holder } : null;
+  };
+  const holdsTable = (logical) => Object.hasOwn(store.state.mappings ?? {}, logical);
+  const holdsRow = (logical, id) => {
+    try {
+      return storedRow(mappingFor(logical), id) != null;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      return false;
+    }
+  };
+  // A file or image column keeps its own name though a FileAttachment relationship carries it, empty too (dec17-portal
+  // r7b-spare-zero-ab-1797670149150 zero-byte-upload:column listed.a and listed.b: "pqpcf_file": null; probe-fields-more
+  // file-select-column: the column's id), as webapi-policy lookupColumn selects it.
   const isLookupColumn = (mapping, attribute, value) =>
     attribute !== mapping.idColumn &&
+    !['file', 'image'].includes(fieldTypeOf(definition(mapping.logicalName, attribute))) &&
     (isLookupObject(value) ||
       singleValued(mapping, attribute).length > 0 ||
       fieldKind(definition(mapping.logicalName, attribute)) === 'lookup');
@@ -171,6 +247,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   };
   const formatted = (value, columnDefinition, key) => {
     if (value == null) return undefined;
+    if (typeof value === 'string' && tableNameColumn(columnDefinition)) return tableLabel(value);
     if (isExactNumeric(value)) return formattedValue(value, columnDefinition, formatting);
     if (isChoiceObject(value)) return value.label ?? formattedValue(value.value, columnDefinition, formatting);
     if (fieldKind(columnDefinition)) return formattedValue(value, columnDefinition, formatting);
@@ -189,7 +266,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const lookup = lookupOf(mapping, attribute, value);
     const id = scalar(value);
     let name;
-    if (lookup) {
+    if (lookup && !unnamedLookup(mapping.logicalName, attribute)) {
       const fallbackName = isLookupObject(value) ? value.name : undefined;
       // Only the target name is shared. Each referring row has its own saved fallback.
       name = targetName(lookup.entity, id) ?? fallbackName;
@@ -204,13 +281,14 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     if (Array.isArray(value))
       out[key] = value.map((item) => formatEntity(item, target, { etag: true, expand: spec.expand }));
     else if (value == null) out[key] = null;
-    else out[key] = formatEntity(value, target, { etag: false, expand: spec.expand });
+    else out[key] = formatEntity(value, target, { etag: spec.lookupEtag, expand: spec.expand });
   };
 
   const formatEntityProperty = (out, key, value, mapping, stored, expanded) => {
     const spec = expanded.get(key);
-    if (spec && mapping.relationships?.[key]) {
-      const target = mappingFor(mapping.relationships[key].entity);
+    const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
+    if (relationship) {
+      const target = mappingFor(relationship.entity);
       writeExpanded(out, key, value, target, spec);
       return;
     }
@@ -226,9 +304,35 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       return;
     }
     const columnDefinition = definition(mapping.logicalName, key);
-    const text = formatted(value, columnDefinition, key);
+    const currency = formatting.rowCurrency && fieldKind(columnDefinition) === 'money' ? rowCurrency(stored) : null;
+    const text = currency
+      ? formattedValue(value, columnDefinition, { ...formatting, currencySymbol: currency.currencysymbol ?? '' })
+      : formatted(value, columnDefinition, key);
     if (text != null) out[`${key}${FORMATTED}`] = text;
     out[key] = outputValue(value, columnDefinition, key);
+  };
+
+  // formatting.rowCurrency (the portal Web API): a money amount is stated in its row's transaction currency, and a row
+  // whose money column is read answers that currency lookup too, selected or not (dec17-portal
+  // r7-spare-config-ab-1797662242300 negative-money-formatted-value:read-patched and r7-config-probe:select, listed.a and
+  // listed.b: "(₴1,234.50)" and _transactioncurrencyid_value with $select=pqpcf_name,pqpcf_money).
+  const rowCurrency = (stored) => {
+    const id = stored?.transactioncurrencyid == null ? null : rowKey(scalar(stored.transactioncurrencyid));
+    if (id == null) return null;
+    return store.tableRows('transactioncurrency').find((row) => rowKey(row.transactioncurrencyid) === id) ?? null;
+  };
+  const writeRowCurrency = (out, mapping, stored) => {
+    if (!formatting.rowCurrency || stored?.transactioncurrencyid == null) return;
+    const money = Object.keys(out).some(
+      (key) => !key.includes('@') && fieldKind(definition(mapping.logicalName, key)) === 'money',
+    );
+    if (!money) return;
+    for (const key of Object.keys(out)) if (key.split('@')[0] === CURRENCY_LOOKUP) delete out[key];
+    const currency = rowCurrency(stored);
+    if (currency?.currencyname != null) out[`${CURRENCY_LOOKUP}${FORMATTED}`] = currency.currencyname;
+    out[`${CURRENCY_LOOKUP}${NAVIGATION}`] = 'transactioncurrencyid';
+    out[`${CURRENCY_LOOKUP}${LOOKUP_LOGICAL}`] = 'transactioncurrency';
+    out[CURRENCY_LOOKUP] = rowKey(scalar(stored.transactioncurrencyid));
   };
 
   const fetchColumnInfo = (key, column, info) => {
@@ -240,14 +344,24 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     } else if (key.includes('.')) {
       const alias = key.slice(0, key.indexOf('.'));
       entity = info.aliases[alias] ?? entity;
-      attribute = key.slice(key.indexOf('.') + 1);
+      attribute = linkedColumnName(key.slice(key.indexOf('.') + 1));
     }
-    const rootColumn = !column?.aliased && !key.includes('.');
+    // A cross-applied lookup goes by its schema name and is no lookup of the row (live q17w p.linkup.94).
+    const applied = column?.alias != null && key !== attribute;
+    const rootColumn = !column?.aliased && !key.includes('.') && !applied;
     return { entity, attribute, rootColumn };
   };
 
-  const writeFetchAggregate = (out, key, value) => {
-    if (typeof value === 'number')
+  const writeFetchAggregate = (out, key, value, source, column, authored) => {
+    // A Dataverse caller's aggregate is written with the column's own format: a double average with its precision, a
+    // date as a date; a fiscal period as its name (live q17 p.aggregate.49, .53, .70, r.1.292).
+    const ofColumn = !authored && source && /^(?:sum|avg|min|max)$/.test(column?.aggregate ?? '');
+    const text = ofColumn && typeof value === 'string' && fieldKind(source) === 'datetime';
+    if (!authored && column?.dategrouping === 'fiscal-period' && typeof value === 'string')
+      out[`${key}${FORMATTED}`] = fiscalPeriodName(store.querySettings(), value);
+    else if ((isExactNumeric(value) && source) || (ofColumn && typeof value === 'number') || text)
+      out[`${key}${FORMATTED}`] = formattedValue(value, source, formatting);
+    else if (typeof value === 'number')
       out[`${key}${FORMATTED}`] = formattedValue(
         value,
         { dataverseType: Number.isInteger(value) ? 'int' : 'decimal' },
@@ -259,7 +373,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const { entity, attribute, rootColumn } = fetchColumnInfo(key, column, info);
     if (!rootColumn) out[`${key}${ATTRIBUTE_NAME}`] = attribute;
     if (column?.aggregate || column?.dategrouping) {
-      writeFetchAggregate(out, key, value);
+      writeFetchAggregate(out, key, value, definition(entity, attribute), column, authoredPortalFetchXml);
       out[key] = value;
       return;
     }
@@ -284,25 +398,35 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   /**
    * Format one OData entity. `projected` is the store projection (with
    * expanded navigation values); the stored row supplies lookups and version.
-   * Expanded collection items carry their own ETag; single-valued ones do not.
+   * Expanded collections carry row ETags. On observed keyed reads only the first
+   * level of single-valued expansions carries the related record's ETag.
    */
-  function formatEntity(projected, mapping, { etag = true, expand = [] } = {}) {
+  function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false } = {}) {
     if (projected == null) return projected;
     const stored = storedRow(mapping, projected[mapping.idColumn]);
     const out = {};
-    if (etag && stored) out['@odata.etag'] = store.etag(stored);
+    if (etag && stored && rowVersioned(mapping)) out['@odata.etag'] = store.etag(stored);
     if (formatting.primaryKeyFirst && !isPrivate(mapping.idColumn) && own(projected, mapping.idColumn))
       formatEntityProperty(out, mapping.idColumn, projected[mapping.idColumn], mapping, stored, new Map());
     // Only navigation properties named in $expand are expanded entities; a
     // single-valued navigation may share its name with the lookup column.
-    const expanded = new Map((expand ?? []).map((spec) => [spec.navigation, spec]));
+    const lookupEtag = keyed && formatting.primaryKeyFirst === true;
+    const expanded = new Map((expand ?? []).map((spec) => [spec.navigation, { ...spec, lookupEtag }]));
     for (const key of Object.keys(projected)) {
       if (isPrivate(key) || key.includes('@')) continue;
       if (formatting.primaryKeyFirst && key === mapping.idColumn) continue;
       const value = projected[key];
       formatEntityProperty(out, key, value, mapping, stored, expanded);
     }
-    return out;
+    writeRowCurrency(out, mapping, stored);
+    return orderEntity(out, mapping);
+  }
+
+  // A list expansion adds its inverse lookup after projection. Rank the completed row again.
+  function orderEntity(out, mapping) {
+    if (!formatting.primaryKeyFirst) return out;
+    if (!propertyOrders.has(mapping)) propertyOrders.set(mapping, mappedODataPropertyOrder(mapping));
+    return orderODataProperties(out, propertyOrders.get(mapping));
   }
 
   /**
@@ -313,7 +437,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   function formatFetchRow(row, info, { authoredPortalFetchXml = false } = {}) {
     const rootMapping = mappingFor(info.root);
     const out = {};
-    if (!info.aggregate && row[info.idColumn] != null) {
+    if (!info.aggregate && row[info.idColumn] != null && rowVersioned(rootMapping)) {
       const stored = storedRow(rootMapping, row[info.idColumn]);
       if (stored) out['@odata.etag'] = store.etag(stored);
     }
@@ -325,5 +449,5 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return out;
   }
 
-  return { formatEntity, formatFetchRow, storedRow, mappingFor };
+  return { formatEntity, formatFetchRow, storedRow, mappingFor, orderEntity, writeLookup };
 }

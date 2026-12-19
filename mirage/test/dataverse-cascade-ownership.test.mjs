@@ -13,6 +13,17 @@ const ONE = '66666666-6666-4666-8666-666666666611',
   TWO = '66666666-6666-4666-8666-666666666612';
 const TEAM = '66666666-6666-4666-8666-666666666613';
 const owner = (id) => ({ id, logical_name: 'systemuser', name: 'Invented' });
+// A team owns rows only of tables one of its roles reads (recorded native 0x80042f0a), so the team holds the System
+// Administrator role.
+function addTeam(store, unit) {
+  store.state.tables.team.push({ teamid: TEAM, name: 'Invented team', teamtype: 0, businessunitid: unit });
+  const role = store.state.tables.role.find((row) => row.name === 'System Administrator');
+  (store.state.tables.teamroles ??= []).push({
+    teamroleid: '66666666-6666-4666-8666-666666666614',
+    teamid: { id: TEAM, logical_name: 'team' },
+    roleid: { id: role.roleid, logical_name: 'role' },
+  });
+}
 
 async function setup(t) {
   const fixture = await contractModuleFixture(t, {
@@ -37,7 +48,7 @@ async function setup(t) {
     { systemuserid: ONE, fullname: 'Invented one', businessunitid: unit },
     { systemuserid: TWO, fullname: 'Invented two', businessunitid: unit },
   );
-  store.state.tables.team.push({ teamid: TEAM, name: 'Invented team', teamtype: 0, businessunitid: unit });
+  addTeam(store, unit);
   const child = () => store.state.tables.x_child.find((row) => row.x_childid === CHILD);
   return { ...fixture, bu, child };
 }
@@ -51,6 +62,7 @@ test("a cascaded Assign to a user sets the child's ownerid, owninguser and ownin
   assert.equal(child().owningbusinessunit?.id, bu);
 });
 
+// @test-kind unproven: local cascade model; the team holds a role because the recorded native answer refuses a team without read privilege on the table as an owner (0x80042f0a)
 test("a cascaded Assign to a team sets the child's owningteam and clears owninguser", async (t) => {
   const { request, json, bu, child } = await setup(t);
   await json(await request('PATCH', `/x_parents(${PARENT})`, { 'ownerid@odata.bind': `/teams(${TEAM})` }), 200);
@@ -86,7 +98,8 @@ test("a cascaded Assign to a team through a synchronous SDK call sets the child'
 });
 
 // @test-kind contract: a standard user-owned table (account: UserOwned in the standard table reference) takes an owner
-// through the polymorphic ownerid lookup even when its Solution export declares no ownerid column or relationship
+// through the polymorphic ownerid lookup even when its Solution export declares no ownerid column or relationship; the team
+// holds a role because the recorded native answer refuses a team without read privilege on the table as an owner
 test('ownerid@odata.bind assigns a standard user-owned table whose export declares no owner relationship', async (t) => {
   const ACCOUNT = '55555555-5555-4555-8555-555555555521';
   const fixture = await contractModuleFixture(t, {
@@ -104,7 +117,7 @@ test('ownerid@odata.bind assigns a standard user-owned table whose export declar
   const { store, request, json } = fixture;
   const unit = { id: store.state.tables.businessunit[0].businessunitid, logical_name: 'businessunit' };
   store.state.tables.systemuser.push({ systemuserid: ONE, fullname: 'Invented one', businessunitid: unit });
-  store.state.tables.team.push({ teamid: TEAM, name: 'Invented team', teamtype: 0, businessunitid: unit });
+  addTeam(store, unit);
   const row = () => store.state.tables.account.find((item) => item.accountid === ACCOUNT);
   await json(await request('PATCH', `/accounts(${ACCOUNT})`, { 'ownerid@odata.bind': `/systemusers(${ONE})` }), 200);
   assert.equal(row().ownerid.id, ONE);

@@ -1,5 +1,5 @@
 import { DataError } from './data-error.mjs';
-import { foldText, fieldKind, parseDateValue, guidKey } from './dataverse-values.mjs';
+import { foldText, padless, fieldKind, parseDateValue, guidKey } from './dataverse-values.mjs';
 import { decimalParts } from './exact-numeric.mjs';
 import { readRecordValues } from './record-tables.mjs';
 
@@ -49,7 +49,7 @@ const knownScalar = (raw, kind) => {
   const known = knownScalar(raw, kind);
   if (known !== undefined) return known;
   return foldText(
-    String(typeof scalar(value) === 'boolean' ? Number(scalar(value)) : scalar(value)).replace(
+    padless(typeof scalar(value) === 'boolean' ? Number(scalar(value)) : scalar(value)).replace(
       /^([({])([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})([)}])$/i,
       (match, opening, valueText, closing) => {
         if ((opening === '{' && closing === '}') || (opening === '(' && closing === ')')) return valueText;

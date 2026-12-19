@@ -128,7 +128,10 @@ test('RetrieveEnvironmentVariables and OData environmentvariablevalues reads ret
   const t = await setup();
   t.api.secrets = t.secrets({ allow: [t.admin.systemuserid] });
   const listed = await t.call('RetrieveEnvironmentVariables', { kind: 'function' });
-  assert.equal(listed.body.value.find((row) => row.schemaname === 'fx_Key').value, REFERENCE);
+  assert.equal(
+    listed.body.value.find((row) => row.schemaname === 'fx_Key').environmentvariablevalue1_x002e_value,
+    REFERENCE,
+  );
   const path = '/api/data/v9.2/environmentvariablevalues';
   const read = await t.api.records.handle({
     method: 'GET',

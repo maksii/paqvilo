@@ -249,16 +249,19 @@ test('RetrieveEntityRibbon refuses a filter outside the enum and an unknown tabl
   );
   await assert.rejects(
     t.call('RetrieveEntityRibbon', { params: { EntityName: 'contoso_missing', RibbonLocationFilter: 7 } }),
-    { status: 404 },
+    { status: 400, details: { innerCode: '0x80041102' }, message: /'contoso_missing' with namemapping = 'Logical'/ },
   );
   await assert.rejects(t.call('RetrieveEntityRibbon', { params: { RibbonLocationFilter: 7 } }), { status: 400 });
 });
 
-test('the ribbon update messages answer 204 with no effect', async () => {
+test('UpdateRibbonClientMetadata needs the jobs workload and the queued update answers 204 with no effect', async () => {
   const t = await setup();
   const params = { ComponentId: THEME_OLD, ComponentType: 80, SolutionUniqueName: 'Contoso' };
   const before = structuredClone(t.store.state.tables);
-  assert.equal((await t.call('UpdateRibbonClientMetadata', { kind: 'action', params })).status, 204);
+  await assert.rejects(t.call('UpdateRibbonClientMetadata', { kind: 'action', params }), {
+    status: 400,
+    message: 'jobsWorkloadHandlerContext',
+  });
   assert.equal((await t.call('QueueUpdateRibbonClientMetadata', { kind: 'action', params })).status, 204);
   assert.deepEqual(t.store.state.tables, before);
 });
@@ -276,6 +279,18 @@ test('RetrieveFilteredForms returns the forms of one table and form type', async
     res.body.value.map((f) => f.formid),
     [FORM_MAIN],
   );
+});
+
+// @test-kind observation: operations-functions RetrieveFilteredForms.systemform.success answered each form as its id alone.
+test('RetrieveFilteredForms answers each form by its id alone, without an etag', async () => {
+  const t = await setup();
+  const res = await t.call('RetrieveFilteredForms', {
+    binding: 'collection',
+    entity: 'systemform',
+    target: { mapping: t.formsMapping },
+    params: { EntityLogicalName: 'contoso_widget', FormType: 2, User: t.admin.systemuserid },
+  });
+  assert.deepEqual(res.body.value, [{ formid: FORM_MAIN }]);
 });
 
 test('RetrieveFilteredForms refuses a missing User and an unknown user', async () => {

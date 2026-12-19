@@ -7,6 +7,7 @@
 // ponytail: AddToFeedbackLoop does not write the prediction input and output file columns (upgrade via dataverse-files).
 // The probes ignore arguments when the corresponding cloud feature is unavailable.
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
+import { DataError } from './data-error.mjs';
 import { aiUnavailable, argsOf, registerAddon, registerInternalMessage } from './dataverse-addon-common.mjs';
 
 // Documented as "This public message is for internal use only."
@@ -21,9 +22,30 @@ const PROBES = {
     paigastatus: false,
     isdatamodelv2enabled: false,
   }),
-  IsPmEnabled: async () => ({ response: 'false' }),
+  IsPmEnabled: async () => ({ response: null }),
   IsCDS3Ready: async () => ({ IsReady: false }),
   copilottextdatastatus: async () => ({ response: null }),
+};
+
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const failure = (message, innerCode) => new DataError(message, 400, 'InvalidRequest', { innerCode });
+// The answers of the AI services before they are reached: rejected input, and the failed call of a service the organization
+// does not run. Valid input answers aiUnavailable().
+const DEFAULTS = {
+  GetJobStatus: (c, { correlationid }) =>
+    GUID.test(String(correlationid ?? ''))
+      ? null
+      : failure(
+          JSON.stringify({
+            operationStatus: 'Invalid',
+            error: { type: 'Error', code: 'InvalidArgument', message: `Failed to parse GUID: ${correlationid ?? ''}` },
+          }),
+          '0x80040265',
+        ),
+  GetWorkIQTaskStatus: () => failure('GetWorkIQTaskStatus failed', '0x80040265'),
+  McpGetWorkIQTaskStatus: () => failure('McpGetWorkIQTaskStatus failed', '0x80040265'),
+  QuestionAnalytics: (c, { botId }) =>
+    GUID.test(String(botId ?? '')) ? null : failure('`botId` input is empty or an invalid Guid.', '0x80048d0b'),
 };
 
 // A feedback-loop row for the model, created through the record handlers as the caller, so plug-ins, audit and field security see it.
@@ -44,6 +66,8 @@ function feedbackLoop(api) {
     await api.records.handle({
       ...c,
       method: 'POST',
+      // The row below is the request body; the action's own payload is not read again.
+      payload: undefined,
       url,
       route: parseDataverseRoute(url.pathname),
       body: {
@@ -708,7 +732,9 @@ const MESSAGES = [
 function install(api) {
   for (const { params, response, returns, ...spec } of MESSAGES) {
     const signature = response ? { params, response } : { params, returns };
-    const base = { ...spec, signature, fallback: aiUnavailable };
+    const check = DEFAULTS[spec.name];
+    const fallback = check ? (c) => check(c, argsOf(c)) ?? aiUnavailable() : aiUnavailable;
+    const base = { ...spec, signature, fallback };
     if (INTERNAL.has(spec.name)) registerInternalMessage(api, base);
     else if (spec.name === 'AddToFeedbackLoop') registerAddon(api, { ...base, handle: feedbackLoop(api) });
     else if (PROBES[spec.name]) registerAddon(api, { ...base, handle: PROBES[spec.name] });

@@ -470,6 +470,8 @@ function forgetPut(state, id, put) {
 function linkRow(data, column, key, sync) {
   if (sync) data.__blobkey = null;
   else {
+    // The stored row keeps the size of the body it no longer holds (platform-settings.mjs stampAttachmentSize).
+    data.filesize ??= Buffer.byteLength(data[column], 'base64');
     data[column] = null;
     data.__blobkey = key;
   }
@@ -504,7 +506,8 @@ function externalise(api, state, mapping, info) {
   if (!Object.hasOwn(data, column) || Object.hasOwn(data, '__blobkey')) return undefined;
   const value = data[column];
   const previous = existing ? blobKeyOf(logical, existing) : null;
-  if (value == null) {
+  // An empty body has no bytes to move: it stays on the row as written.
+  if (value == null || value === '') {
     if (previous) {
       data.__blobkey = null;
       released(api, state, [previous]);

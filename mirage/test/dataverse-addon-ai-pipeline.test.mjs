@@ -1,5 +1,6 @@
 // AddToFeedbackLoop writes its row through the record pipeline: a create hook registered on the feedback table sees the write,
 // and a hook that refuses it leaves no row behind.
+// @test-kind contract: the record pipeline and its registered create hooks are Paqvilo design; no native capture is cited
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -87,10 +88,12 @@ test('AddToFeedbackLoop creates its row through the record pipeline, where a cre
   assert.ok(rows[0].msdyn_aibfeedbackloopid, 'the pipeline assigns the row id');
 });
 
+// @test-kind contract: the refusing hook is Paqvilo design; the payload names predictionInput, which the recorded native answer to an empty AddToFeedbackLoop requires
 test('a create hook that refuses the feedback row leaves no feedback row behind', async (t) => {
   const { store, call } = await start(t, { veto: true });
   const response = await call(`msdyn_aimodels(${MODEL})/Microsoft.Dynamics.CRM.AddToFeedbackLoop`, {
     inputName: 'Vetoed input',
+    predictionInput: {},
   });
   assert.equal(response.status, 500, response.text);
   assert.equal(JSON.parse(response.text).error.code, '0x80040216');

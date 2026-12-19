@@ -1,6 +1,7 @@
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { canonicalTagVariables } from './plugin-request-tag.mjs';
 import { dataverseScalarCause } from './dataverse-scalar-reader.mjs';
+import { createPayloadReader, payloadEntitySet } from './dataverse-payload-reader.mjs';
 // Simulated Dataverse custom APIs: the customapi tables, unpacked solution parsing, and registry
 // operations for unbound, entity-bound and collection-bound functions and actions. A pack handler answers an API; without
 // one, responses carry each response property at its type default.
@@ -24,11 +25,13 @@ import { dataverseScalarCause } from './dataverse-scalar-reader.mjs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DataError } from './data-error.mjs';
+import { assertAliasesGiven, requiredField } from './dataverse-operation-signatures.mjs';
 import { stampMs } from './runtime-clock.mjs';
-import { isExactNumeric } from './exact-numeric.mjs';
+import { isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { splitTopLevel } from './odata-query.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { pluginFailure } from './plugin-fault.mjs';
 import {
@@ -133,7 +136,8 @@ const httpOutputDefault = (type) => (type === 'StringArray' || type === 'EntityC
 // SDK DateTime roundtrip strings retain Kind/ticks internally. Native declared
 // DateTime HTTP outputs omit fractional seconds, unlike String outputs of the
 // same CLR value; never round the input or the internal SDK representation.
-function httpOutputValue(type, value) {
+function httpOutputValue(type, value, scales) {
+  if ((type === 'Decimal' || type === 'Money') && scales?.has(value)) return lexicalNumeric(value, scales.get(value));
   if (type !== 'DateTime' || typeof value !== 'string') return value;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z)?$/.exec(value);
   if (!match || Number.isNaN(Date.parse(value))) return value;
@@ -159,6 +163,11 @@ const parametersOf = (store, row) =>
   store.tableRows('customapirequestparameter').filter((p) => sameId(p.customapiid, row.customapiid));
 const propertiesOf = (store, row) =>
   store.tableRows('customapiresponseproperty').filter((p) => sameId(p.customapiid, row.customapiid));
+/** The response property types of the custom API named name, by property name (empty for an unknown name). */
+export function responsePropertyTypes(store, name) {
+  const row = apiNamed(store, name);
+  return new Map(row ? propertiesOf(store, row).map((p) => [p.uniquename, typeOf(p.type)]) : []);
+}
 
 /**
  * Parses unpacked custom API files. Each file is { path, text } with a path relative to the customapis folder:
@@ -404,13 +413,13 @@ function seed(store) {
   }
 }
 
-// The OData payload reader's failure (0x80048d19, Entity ''). Its stack trace is not reproduced.
-const payloadError = (detail) =>
+// Only a collection-bound action names its entity set in the reader error.
+const payloadError = (detail, context, reader) =>
   new DataError(
-    `Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: ${detail}`,
+    `Error identified in Payload provided by the user for Entity :'${context.target?.id ? '' : (context.target?.mapping?.entitySet ?? '')}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: ${detail}`,
     400,
     'InvalidRequest',
-    { innerCode: '0x80048d19', dataverseReaderTarget: 'operation' },
+    { innerCode: '0x80048d19', dataverseReaderTarget: 'operation', ...(reader ? { dataverseReader: reader } : {}) },
   );
 const literal = (value) => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value));
 
@@ -436,36 +445,129 @@ function conversionFailure(type, value, context, property) {
   return `Cannot convert the literal '${literal(shown)}' to the expected type '${expected}'.`;
 }
 
-function assignMissingParameter(typed, parameter, type, row, context, value) {
+function assignMissingParameter(typed, parameter, type, row, context, value, absent) {
+  // A required function parameter given as null reaches the message, which lacks the field (live cov-operations
+  // custom-function-null-literal); one the URL does not name finds no resource.
+  if (!parameter.isoptional && row.isfunction && value === null)
+    throw requiredField(parameter.uniquename, row.uniquename);
+  // On a collection the path does not parse (live cov4-operations 1797644103755
+  // r4-collection-bound-custom-function.missing-required).
+  if (!parameter.isoptional && row.isfunction && row.bindingtype === 2)
+    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', { innerCode: '0x80060888' });
   if (!parameter.isoptional && row.isfunction) throw notFound(row.uniquename);
-  if (
-    !parameter.isoptional &&
-    type === 'String' &&
-    context.method === 'POST' &&
-    context.dataverseHttpReader?.hasJsonBody === true
-  )
+  // An action body names every required parameter: the reader lists all it misses, whatever their types; a null
+  // required string is refused as it is read; with no body the message finds the field missing (live cov3-operations-defs
+  // 1797639826792 r3-temp-custom-api-required-parameters and its .no-body, .string-only and .string-null steps).
+  const json = context.method === 'POST' && context.dataverseHttpReader?.hasJsonBody === true;
+  if (!parameter.isoptional && json && value === undefined)
     throw payloadError(
-      value === undefined
-        ? `One or more parameters of the operation '${row.uniquename}' are missing from the request payload. The missing parameters are: ${parameter.uniquename}.`
-        : `A null value was found for property named '${parameter.uniquename}', expected type 'Edm.String[Nullable=False]' does not allow null values.`,
+      `One or more parameters of the operation '${row.uniquename}' are missing from the request payload. The missing parameters are: ${absent.join(',')}.`,
+      context,
+      { position: 'operation', reason: 'missing-parameter' },
     );
-  if (!parameter.isoptional)
-    throw new DataError(`Required parameter '${parameter.uniquename}' is missing.`, 400, 'InvalidRequest', {
-      innerCode: '0x80040203',
-    });
+  if (!parameter.isoptional && json && type === 'String')
+    throw payloadError(
+      `A null value was found for the property named '${parameter.uniquename}', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.`,
+      context,
+      { position: 'operation', reason: 'null-value' },
+    );
+  if (!parameter.isoptional) throw requiredField(parameter.uniquename, row.uniquename);
   typed[parameter.uniquename] = INPUT_DEFAULTS[type] ?? null;
+}
+
+function checkParameterNames(input, params, row, context) {
+  for (const name of Object.keys(input)) {
+    if (params.some((p) => p.uniquename === name)) continue;
+    if (row.isfunction) throw notFound(row.uniquename);
+    throw payloadError(
+      `The parameter '${name}' in the request payload is not a valid parameter for the operation '${row.uniquename}'.`,
+      context,
+    );
+  }
+}
+
+// The body of an action, its values converted to the declared parameter types as it is read.
+function actionInput(row, params, c, now) {
+  if (!c.payload || !c.dataverseHttpReader) return c.body ?? {};
+  const reader = createPayloadReader(null, {
+    set: c.route.kind === 'boundAction' ? payloadEntitySet(c.method, c.route) : '',
+    ieee754Compatible: c.dataverseHttpReader.ieee754Compatible,
+    now,
+  });
+  const specs = params.map((p) => {
+    const type = typeOf(p.type);
+    const collection = type === 'StringArray';
+    return { name: p.uniquename, type: collection ? 'String' : EDM[type]?.slice('Edm.'.length), collection };
+  });
+  // A decimal keeps the scale it was written with, also when a handler returns it.
+  const decimals = new Set(specs.filter((spec) => spec.type === 'Decimal').map((spec) => spec.name));
+  c.decimalScales = new Map(
+    (c.payload.root?.properties ?? [])
+      .filter(([name, node]) => decimals.has(name) && node.type === 'number' && /^-?\d+\.0+$/.test(node.text))
+      .map(([, node]) => [Number(node.text), node.text]),
+  );
+  return reader.parameters(c.payload, row.uniquename, specs);
+}
+
+// The type the URI parser gives an inline literal: a quoted string, a Boolean, the smallest integer type that holds the
+// number, or Single for a fraction Single holds exactly (Double otherwise); undefined for anything else.
+function inlineLiteralType(raw) {
+  if (/^'(?:[^']|'')*'$/.test(raw)) return 'Edm.String';
+  if (raw === 'true' || raw === 'false') return 'Edm.Boolean';
+  if (/^-?\d+$/.test(raw)) {
+    const value = BigInt(raw);
+    if (value >= -(2n ** 31n) && value < 2n ** 31n) return 'Edm.Int32';
+    return value >= -(2n ** 63n) && value < 2n ** 63n ? 'Edm.Int64' : 'Edm.Decimal';
+  }
+  if (/^-?\d+\.\d+$/.test(raw)) return Math.fround(Number(raw)) === Number(raw) ? 'Edm.Single' : 'Edm.Double';
+  return undefined;
+}
+// The literal types each parameter type takes; another one is refused (live cov2-operations custom-function-*).
+const LITERAL_TARGETS = {
+  'Edm.String': new Set(['Edm.String']),
+  'Edm.Boolean': new Set(['Edm.Boolean']),
+  'Edm.Int32': new Set(['Edm.Int32']),
+};
+const ENTITY_TYPES = new Set(['Entity', 'EntityReference']);
+// A string where an action body expects an entity is read as an entity URL; one that names no resource fails to parse
+// (live cov2-operations-defs temp-custom-api-wrong-reference-shapes: "Ref":"not-an-object").
+const unparsedEntityUrl = (value) =>
+  new DataError(
+    `URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment '${value.split(/[/(?]/)[0]}' provided in the URL.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888', route: true },
+  );
+// The inline literals of a function call, in the order the URL names them, refused when their type does not convert.
+function assertInlineLiterals(params, paramsText) {
+  for (const piece of splitTopLevel(String(paramsText ?? ''))) {
+    const eq = piece.indexOf('=');
+    const parameter = eq < 0 ? undefined : params.find((p) => p.uniquename === piece.slice(0, eq).trim());
+    const target = parameter && EDM[typeOf(parameter.type)];
+    const source = target && inlineLiteralType(piece.slice(eq + 1).trim());
+    if (source && LITERAL_TARGETS[target] && !LITERAL_TARGETS[target].has(source))
+      throw new DataError(
+        `Expression of type '${source}' cannot be converted to type '${target}'.`,
+        400,
+        'InvalidRequest',
+        {
+          innerCode: '0x80060888',
+          route: true,
+        },
+      );
+  }
 }
 
 // Parameter values come from the URL for functions and the JSON body for actions. Returns the typed values by name.
 function checkParameters(store, row, c) {
-  const input = c.method === 'POST' ? (c.body ?? {}) : (c.params ?? {});
   const params = parametersOf(store, row);
-  for (const name of Object.keys(input))
-    if (!params.some((p) => p.uniquename === name))
-      throw payloadError(
-        `The parameter '${name}' in the request payload is not a valid parameter for the operation '${row.uniquename}'.`,
-      );
+  if (row.isfunction && !row.bindingtype)
+    assertAliasesGiven(row.uniquename, c.route?.candidate?.params ?? c.route?.params, c.url?.searchParams);
+  if (row.isfunction) assertInlineLiterals(params, c.route?.candidate?.params ?? c.route?.params);
+  const input = c.method === 'POST' ? actionInput(row, params, c, stampMs(store, store.clock)) : (c.params ?? {});
+  checkParameterNames(input, params, row, c);
   const typed = {};
+  const absent = params.filter((p) => !p.isoptional && input[p.uniquename] === undefined).map((p) => p.uniquename);
   for (const p of params) {
     const type = typeOf(p.type),
       value = input[p.uniquename];
@@ -474,15 +576,38 @@ function checkParameters(store, row, c) {
       // Optional arguments are always present. Native value types receive
       // their CLR default; reference-based SDK types receive null. Input
       // DateTime.MinValue has Unspecified Kind, independent of response defaults.
-      assignMissingParameter(typed, p, type, row, c, value);
+      assignMissingParameter(typed, p, type, row, c, value, absent);
       continue;
     }
     const converted = typedValue(type, value);
-    if (converted === undefined) throw payloadError(conversionFailure(type, value, c, p.uniquename));
+    if (converted === undefined) throw unconvertedParameter(row, c, p, type, value);
     typed[p.uniquename] = converted;
   }
   return typed;
 }
+// The error for a parameter value its type cannot hold.
+function unconvertedParameter(row, c, p, type, value) {
+  if (c.method === 'POST' && typeof value === 'string' && ENTITY_TYPES.has(type)) return unparsedEntityUrl(value);
+  if (row.isfunction && typeof value === 'string' && EDM[type] === 'Edm.Int32')
+    return new DataError(
+      "Expression of type 'Edm.String' cannot be converted to type 'Edm.Int32'.",
+      400,
+      'InvalidRequest',
+      {
+        innerCode: '0x80060888',
+        route: true,
+      },
+    );
+  return payloadError(conversionFailure(type, value, c, p.uniquename), c);
+}
+
+const NAVIGATION_TYPES = new Set(['Entity', 'EntityCollection', 'EntityReference']);
+// The serializer writes the structural properties, then the navigation ones, each in their order (live cov4-operations
+// 1797644103755 r4-custom-api-csdl.call-csdl).
+const structuralFirst = (properties) => [
+  ...properties.filter((p) => !NAVIGATION_TYPES.has(typeOf(p.type))),
+  ...properties.filter((p) => NAVIGATION_TYPES.has(typeOf(p.type))),
+];
 
 // Response values come from the handler's outputs; an output it leaves out is the native default.
 function responseBody(c, row, properties, outputs = {}) {
@@ -491,16 +616,19 @@ function responseBody(c, row, properties, outputs = {}) {
     // Assumed: @odata.context and body of a lone Entity or EntityCollection response.
     const body = { '@odata.context': contextUrl(c.origin, c.version, edmOf(single)) };
     const value = outputs[single.uniquename];
-    if (typeOf(single.type) === 'EntityCollection') return { ...body, value: Array.isArray(value) ? value : [] };
-    return isObject(value) ? { ...body, ...value } : body;
+    // A lone EntityCollection left without a value answers no body too (live cov5-operations 1797647698206
+    // r5-custom-api-csdl-accept-xml.call.lone-collection: 204).
+    if (typeOf(single.type) === 'EntityCollection') return Array.isArray(value) ? { ...body, value } : null;
+    // A lone Entity left without a value answers no body (live cov2-operations-defs temp-custom-api-lone-entity-response).
+    return isObject(value) ? { ...body, ...value } : null;
   }
   return {
     '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${row.uniquename}Response`),
     ...Object.fromEntries(
-      properties.map((p) => [
+      structuralFirst(properties).map((p) => [
         p.uniquename,
         outputs[p.uniquename] !== undefined
-          ? httpOutputValue(typeOf(p.type), outputs[p.uniquename])
+          ? httpOutputValue(typeOf(p.type), outputs[p.uniquename], c.decimalScales)
           : httpOutputDefault(typeOf(p.type)),
       ]),
     ),
@@ -1018,9 +1146,8 @@ function finalizeCustomApiResponse({
     });
   span?.output(() => ({ inputs: ctx.inputs, outputs }));
   // Assumed: an action with no response properties returns 204.
-  const response = properties.length
-    ? { status: 200, body: responseBody(c, row, properties, outputs) }
-    : { status: 204 };
+  const body = properties.length ? responseBody(c, row, properties, outputs) : null;
+  const response = body ? { status: 200, body } : { status: 204 };
   Object.defineProperty(response, 'sdkOutputs', { value: sdkOutputs });
   return response;
 }
@@ -1292,9 +1419,34 @@ const EXPORT_KEY = /^[a-z][a-z0-9_.{}!]*$/i;
 const hasExportKeys = (row, logical = null) =>
   EXPORT_KEY.test(row.uniquename ?? '') && (logical === null || !row[logical] || EXPORT_KEY.test(row[logical]));
 
-// CSDL for one API; '' when it is left out (private, or a function with no response, which is invalid CSDL).
-// Assumed: private APIs are left out of CSDL. A stored row whose names are not export keys (imported state) is left out, and so
-// is each parameter or property like that. Every name written is XML-escaped.
+// The facets the service writes on a parameter or return type: Nullable="false" when it must have a value, Unicode on
+// strings and Scale on decimals, in that order (live cov5-operations 1797647698206 r5-custom-api-csdl-accept-xml).
+function typeFacets(edm, { required = false } = {}) {
+  let facets = required ? ' Nullable="false"' : '';
+  if (edm === 'Edm.String' || edm === 'Collection(Edm.String)') facets += ' Unicode="false"';
+  else if (edm === 'Edm.Decimal') facets += ' Scale="Variable"';
+  return `Type="${xmlEscapeAttribute(edm)}"${facets}`;
+}
+const OPTIONAL_PARAMETER = '<Annotation Term="Org.OData.Core.V1.OptionalParameter" />';
+// A function's optional parameter carries the OptionalParameter annotation; an action's does not.
+function parameterCsdl(row, p) {
+  const head = `<Parameter Name="${xmlEscapeAttribute(p.uniquename)}" ${typeFacets(edmOf(p), { required: !p.isoptional })}`;
+  return row.isfunction && p.isoptional ? `${head}>${OPTIONAL_PARAMETER}</Parameter>` : `${head} />`;
+}
+// Entity and EntityReference properties are navigation properties that always have a value; an EntityCollection is one too.
+function responsePropertyCsdl(p) {
+  const type = typeOf(p.type);
+  const name = xmlEscapeAttribute(p.uniquename);
+  const edm = xmlEscapeAttribute(edmOf(p));
+  if (type === 'EntityCollection') return `<NavigationProperty Name="${name}" Type="${edm}" />`;
+  if (ENTITY_TYPES.has(type)) return `<NavigationProperty Name="${name}" Type="${edm}" Nullable="false" />`;
+  return `<Property Name="${name}" Type="${edm}" />`;
+}
+
+// CSDL for one API and its container import; '' when it is left out (private, or a function with no response, which is
+// invalid CSDL). Private APIs are left out (live cov5-operations 1797647698206: neither private API is in the document). A
+// stored row whose names are not export keys (imported state) is left out, and so is each parameter or property like that.
+// Every name written is XML-escaped.
 function csdlOf(store, name) {
   const row = apiNamed(store, name);
   if (!row || row.isprivate || !hasExportKeys(row, 'boundentitylogicalname')) return '';
@@ -1307,23 +1459,25 @@ function csdlOf(store, name) {
   else if (complex) returns = `mscrm.${row.uniquename}Response`;
   const L = xmlEscapeAttribute(row.boundentitylogicalname);
   let bound = '';
-  if (row.bindingtype === 1) bound = `<Parameter Name="entity" Type="mscrm.${L}" />`;
-  else if (row.bindingtype === 2) bound = `<Parameter Name="entityset" Type="Collection(mscrm.${L})" />`;
+  if (row.bindingtype === 1) bound = `<Parameter Name="entity" Type="mscrm.${L}" Nullable="false" />`;
+  else if (row.bindingtype === 2)
+    bound = `<Parameter Name="entityset" Type="Collection(mscrm.${L})" Nullable="false" />`;
   const params = parametersOf(store, row)
     .filter((p) => hasExportKeys(p, 'logicalentityname'))
-    .map((p) => `<Parameter Name="${xmlEscapeAttribute(p.uniquename)}" Type="${xmlEscapeAttribute(edmOf(p))}" />`)
+    .map((p) => parameterCsdl(row, p))
     .join('');
-  let complexType = '';
-  if (complex) {
-    const propertyElements = properties
-      .map((p) => `<Property Name="${xmlEscapeAttribute(p.uniquename)}" Type="${xmlEscapeAttribute(edmOf(p))}" />`)
-      .join('');
-    complexType = `<ComplexType Name="${xmlEscapeAttribute(row.uniquename)}Response">${propertyElements}</ComplexType>`;
-  }
+  const complexType = complex
+    ? `<ComplexType Name="${xmlEscapeAttribute(row.uniquename)}Response">${properties.map(responsePropertyCsdl).join('')}</ComplexType>`
+    : '';
   const element = row.isfunction ? 'Function' : 'Action';
+  const unique = xmlEscapeAttribute(row.uniquename);
   const attr = row.bindingtype ? ' IsBound="true"' : '';
-  const returnType = returns ? `<ReturnType Type="${xmlEscapeAttribute(returns)}" />` : '';
-  return `${complexType}<${element} Name="${xmlEscapeAttribute(row.uniquename)}"${attr}>${bound}${params}${returnType}</${element}>`;
+  const returnType = returns ? `<ReturnType ${typeFacets(returns, { required: true })} />` : '';
+  // An unbound API is imported under the full namespace, a function without IncludeInServiceDocument.
+  const imported = row.bindingtype
+    ? ''
+    : `<${element}Import Name="${unique}" ${element}="Microsoft.Dynamics.CRM.${unique}" />`;
+  return `${complexType}<${element} Name="${unique}"${attr}>${bound}${params}${returnType}</${element}>${imported}`;
 }
 
 // The fxexpression row a custom API names (customapi.fxexpressionid), or null.
@@ -1764,6 +1918,9 @@ function operationOf(api, row, options) {
     kind: row.isfunction ? 'function' : 'action',
     binding: BINDINGS[row.bindingtype],
     entity: row.bindingtype ? row.boundentitylogicalname : undefined,
+    // A bound function, like a bound action, runs with the reference of a row that does not exist (live cov3-operations-defs
+    // 1797639826792 r3-temp-custom-api-bound-function-on-probe.missing-row: 200, Reply null).
+    acceptsTargetReference: row.bindingtype === 1,
     handle: (c) => invoke(api, name, c, options),
     // A getter, so the CSDL follows response properties and parameters added after registration.
     get csdl() {
@@ -2028,6 +2185,16 @@ function checkExportKeys(mapping, creating, info, candidate) {
     throw exportKeyFailure(logical, component);
 }
 
+// Columns an update leaves as they are, with no error (live cov4-operations 1797644103755 r4-custom-api-immutable-columns:
+// each PATCH answers 204 and the next read and call show the created value).
+const IMMUTABLE_COLUMNS = new Map([
+  ['customapi', ['uniquename', 'isfunction', 'bindingtype', 'boundentitylogicalname']],
+  ['customapirequestparameter', ['type', 'isoptional']],
+]);
+function dropImmutableColumns(mapping, data) {
+  for (const column of IMMUTABLE_COLUMNS.get(mapping.logicalName) ?? []) if (data) delete data[column];
+}
+
 // A unique name is unique without regard to case: among the custom APIs, and among the parameters or properties of one API.
 // The API's own row is not a duplicate of itself.
 function checkDuplicateNames(store, mapping, creating, info, candidate) {
@@ -2044,13 +2211,11 @@ function checkDuplicateNames(store, mapping, creating, info, candidate) {
         key(row.uniquename) === name,
     );
   if (!taken) return;
-  if (scope.scoped)
-    throw new DataError(`The unique name '${candidate.uniquename}' is already used.`, 412, 'DuplicateRecord', {
-      innerCode: '0x80040237',
-    });
-  // A custom API's name is the database key of its row: the create (probe NP-9) and a rename onto a taken name both refuse with it.
+  // The name is the database key of the row, with the API for a parameter or property (probe NP-9; live cov4-operations
+  // 1797644103755 r4-custom-api-definition-create-refusals.duplicate-parameter).
+  const keyText = scope.scoped ? `${candidate.uniquename},customapiid: ${parent}` : candidate.uniquename;
   throw new DataError(
-    `Cannot complete the creation of CustomAPI because it violates a database constraint. The violation happens on the key uniquename: ${candidate.uniquename}. Please delete the existing record or use update.`,
+    `Cannot complete the creation of ${EXPORT_KEY_COMPONENT.get(mapping.logicalName)} because it violates a database constraint. The violation happens on the key uniquename: ${keyText}. Please delete the existing record or use update.`,
     400,
     'InvalidRequest',
     { innerCode: '0x80072013' },
@@ -2117,10 +2282,15 @@ export function install(api, options = {}) {
       'beforeWrite',
       (_context, mapping, info) => {
         const creating = info.operation === 'create' || (info.operation === 'upsert' && !info.existing);
+        if (!creating) dropImmutableColumns(mapping, info.data);
         const candidate = { ...info.existing, ...info.data };
         checkExportKeys(mapping, creating, info, candidate);
         checkDuplicateNames(store, mapping, creating, info, candidate);
-        if (mapping.logicalName === 'customapirequestparameter') {
+        // A response property is checked the same way (live cov2-operations-defs setup.api.pqwp_tmpapicolf0d2ff.out.Rows).
+        if (
+          mapping.logicalName === 'customapirequestparameter' ||
+          mapping.logicalName === 'customapiresponseproperty'
+        ) {
           if (
             (creating ||
               Object.hasOwn(info.data ?? {}, 'logicalentityname') ||

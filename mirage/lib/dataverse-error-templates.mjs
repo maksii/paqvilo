@@ -20,12 +20,28 @@ const FIELDS = {
   'primitive-format': ['expectedType'],
   'decimal-format': ['expectedType'],
   'property-node': ['actualNode', 'expectedNode'],
+  'unexpected-property-name': [],
+  'empty-property-body': [],
+  'boolean-property-cast': [],
   'root-node': ['actualNode', 'expectedNode'],
   'unreadable-stream': [],
   'unknown-parameter': [],
   'unknown-property': [],
 };
 const NODES = new Set(['StartObject', 'StartArray', 'PrimitiveValue', 'EndOfInput']);
+// Version 2 names a fault as the payload reader does: where in the body it stands and what is wrong there. Both are words
+// of the reader's own vocabulary, never text of a request.
+const READER_WORD = /^[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*$/;
+function readerFaultKey(descriptor) {
+  templateDataRecord(descriptor, 'Dataverse reader templates');
+  const { position, reason } = descriptor;
+  if (
+    Object.keys(descriptor).length !== 2 ||
+    ![position, reason].every((word) => typeof word === 'string' && word.length <= 80 && READER_WORD.test(word))
+  )
+    throw new Error('Dataverse reader template version 2 requires a position and a reason');
+  return `${position}:${reason}`;
+}
 /** Finite type/node keys deliberately exclude submitted values, routes and schema identifiers. */
 function dataverseReaderTemplateKey(descriptor) {
   templateDataRecord(descriptor, 'Dataverse reader templates');
@@ -78,6 +94,13 @@ function primitiveFormatDescriptor(detail, literalMessage, target) {
 
 function dataverseReaderTemplateDescriptor(message, target = 'record') {
   if (
+    target === 'record' &&
+    /^Error converting attribute value to Property: Attribute \[\w+\], Attribute type \[bit\] of Entity \[\w+\] with value of type \[System\.(?:String|Int32)\]: \[System\.InvalidCastException: Specified cast is not valid\.\]$/.test(
+      message,
+    )
+  )
+    return { target, kind: 'boolean-property-cast' };
+  if (
     typeof message !== 'string' ||
     !message.startsWith('Error identified in Payload provided by the user for Entity :')
   )
@@ -85,7 +108,10 @@ function dataverseReaderTemplateDescriptor(message, target = 'record') {
   const separator = ' ---->  InnerException : ';
   const at = message.indexOf(separator);
   const detail = at < 0 ? null : message.slice(at + separator.length);
-  if (!detail) return null;
+  return detail ? payloadDescriptor(detail, target) : null;
+}
+
+function payloadDescriptor(detail, target) {
   // Match the final canonical cause, never diagnostic-looking text inside a
   // submitted literal. Literals can contain quotes, CRLF and this separator.
   const literalMessage = detail.startsWith("Microsoft.OData.ODataException: Cannot convert the literal '");
@@ -115,6 +141,20 @@ function dataverseReaderTemplateDescriptor(message, target = 'record') {
     };
   if (detail === 'System.ArgumentException: Stream was not readable.') return { target, kind: 'unreadable-stream' };
   if (
+    target === 'record' &&
+    detail.startsWith("Microsoft.OData.ODataException: A top-level property with name '") &&
+    detail.endsWith(
+      "' was found in the payload; however, property and collection payloads must always have a top-level property with name 'value'.",
+    )
+  )
+    return { target, kind: 'unexpected-property-name' };
+  if (
+    target === 'record' &&
+    detail ===
+      'Microsoft.OData.ODataException: No top-level properties were found. A top-level property or collection in JSON Light must be represented as a JSON object with exactly one property which is not an annotation.'
+  )
+    return { target, kind: 'empty-property-body' };
+  if (
     /^Microsoft\.Crm\.CrmException: Invalid property '[\s\S]*' was found in entity 'Microsoft\.Dynamics\.CRM\.[^']+'\. ---> Microsoft\.OData\.ODataException: The property '[\s\S]*' does not exist on type 'Microsoft\.Dynamics\.CRM\.[^']+'\. Make sure to only use property names that are defined by the type\.$/.test(
       detail,
     )
@@ -132,19 +172,26 @@ function dataverseReaderTemplateDescriptor(message, target = 'record') {
 export function validateDataverseErrorTemplates(value) {
   templateDataRecord(value, 'Dataverse reader templates');
   if (
-    value?.version !== 1 ||
+    ![1, 2].includes(value?.version) ||
     typeof value.evidence !== 'string' ||
     !value.evidence.trim() ||
     !Array.isArray(value.templates)
   )
-    throw new Error('dataverseErrorTemplates requires version1, evidence and 1..128 templates');
-  const entries = templateDataArray(value.templates, { maximum: 128, label: 'Dataverse reader templates' });
+    throw new Error('dataverseErrorTemplates requires version 1 or 2, evidence and templates');
+  const current = value.version === 2;
+  const entries = templateDataArray(value.templates, {
+    maximum: current ? 2048 : 128,
+    label: 'Dataverse reader templates',
+  });
   const keys = new Set();
   return entries.map((template) => {
     templateDataRecord(template, 'Dataverse reader templates');
     if (!['POST', 'PATCH', 'PUT'].includes(template?.method))
       throw new Error('Dataverse reader template requires evidenced POST/PATCH/PUT method');
-    const key = template.method + ':' + dataverseReaderTemplateKey(template.descriptor);
+    const key =
+      template.method +
+      ':' +
+      (current ? readerFaultKey(template.descriptor) : dataverseReaderTemplateKey(template.descriptor));
     if (keys.has(key)) throw new Error('Duplicate Dataverse reader template descriptor');
     keys.add(key);
     for (const field of ['capturedSourceSha256', 'qualifiedVariationSha256', 'suffixSha256'])
@@ -188,10 +235,12 @@ export function collectDataverseErrorTemplates(packs = []) {
 
 export function appendObservedDataverseErrorTemplate(
   message,
-  { mode = 'diagnostic', templates, method, target = 'record' } = {},
+  { mode = 'diagnostic', templates, method, target = 'record', reader } = {},
 ) {
   if (mode !== 'response-template' || !(templates instanceof Map) || !['POST', 'PATCH', 'PUT'].includes(method))
     return message;
+  const observed = reader && templates.get(`${method}:${reader.position}:${reader.reason}`)?.suffix;
+  if (observed) return reader.reason === 'boolean-cast' ? message.slice(0, -1) + observed + ']' : message + observed;
   const descriptor = dataverseReaderTemplateDescriptor(message, target);
   if (!descriptor) return message;
   let key;
@@ -200,5 +249,7 @@ export function appendObservedDataverseErrorTemplate(
   } catch {
     return message;
   }
-  return message + (templates.get(key)?.suffix ?? '');
+  const suffix = templates.get(key)?.suffix;
+  if (!suffix) return message;
+  return descriptor.kind === 'boolean-property-cast' ? message.slice(0, -1) + suffix + ']' : message + suffix;
 }

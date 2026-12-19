@@ -96,6 +96,12 @@ test('SDK PublishXml, RetrieveTeamPrivileges and InitializeFrom run synchronousl
   assert.deepEqual(f.seen, ['Publish/20:ParameterXml']);
   const privileges = execute(f, 'RetrieveTeamPrivileges', { TeamId: { $type: 'Guid', value: team } });
   assert.ok(Object.hasOwn(privileges.results, 'RolePrivileges'));
+  // InitializeFrom needs an entity map between the two tables (live cov-operations initialize-from-unmapped-target).
+  (f.store.state.tables.entitymap ??= []).push({
+    entitymapid: '50000000-0000-4000-8000-0000000000a3',
+    sourceentityname: 'team',
+    targetentityname: 'team',
+  });
   const initialized = execute(f, 'InitializeFrom', {
     EntityMoniker: { $type: 'EntityReference', logicalName: 'team', id: team, name: null },
     TargetEntityName: 'team',

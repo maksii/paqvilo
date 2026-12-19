@@ -47,6 +47,7 @@ export default {
 | `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                       |
 | `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                          |
 | `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                              |
+| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                   |
 | `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures.    |
 
 Every other key is a [recognized export](#recognized-exports) or produces a `PACK_EXPORT_UNKNOWN` diagnostic. A preset
@@ -360,16 +361,41 @@ diagnostic, and a missing descriptor never falls back to another method or targe
 successful writes, permissions, SDK or flow errors.
 
 - `webApiErrorTemplates: { version: 1, evidence, templates }` for the portal Web API. Each template has an evidenced
-  `method` (`POST` or `PATCH`), a value-free `descriptor` (reader `kind`, relevant Edm types or JSON node kinds), an
+  `method` (`POST` or `PATCH` for payload readers, `GET` only for the `count-select` query error), a value-free
+  `descriptor` (reader `kind`, relevant Edm types or JSON node kinds), an
   exact CRLF `suffix`, `suffixSha256`, `capturedSourceSha256` and `qualifiedVariationSha256`. It applies only with site
   evidence, `observed.webApiErrorDetails: "odata-wrapper"`, `observed.webApiErrorStacks: "response-template"` and source
   `Webapi/error/innererror` enabling the inner message.
 - `dataverseErrorTemplates` for `/api/data/v9.x/`, with `observed.dataverseErrorStacks: "response-template"`: the same
-  fields, a `POST`, `PATCH` or `PUT` method and a descriptor with `target: "record" | "operation"`. Keys cannot contain
-  case identifiers, submitted literals, schema names or routes.
+  fields, a `POST`, `PATCH` or `PUT` method and a descriptor with `target: "record" | "operation"`. With `version: 2` a
+  descriptor is `{ position, reason }`: where in the body the reader stopped and why, in the payload reader's own words.
+  Keys cannot contain case identifiers, submitted literals, schema names or routes.
 
 Both must be plain data properties; lazy accessors and duplicate method/descriptor keys across matching packs are
 rejected.
+
+## Captured organization metadata
+
+A Solution export does not hold the organization's complete schema, so the default `$metadata` and the service document
+describe the local tables. To serve the organization's own documents, a trusted pack registers one data property:
+`dataverseMetadataDocument: { version: 1, evidence, metadataVersion, sha256, document }`. `document` is the unchanged
+text of a `GET $metadata` without annotations, `sha256` its hash and `metadataVersion` the number in its `ETag`. Set
+`observed.webApiGlobalMetadataVersion` to the same number: Mirage serves the document, and the entity sets it lists as
+the service document, only while the organization is at that version. After a local metadata change both describe the
+local tables again. The document adds no table: a listed entity set the model lacks still answers as an unknown one.
+Rows are written in the document's property order; an optional `rowPropertyOrders: { <table>: [names] }`, read from the
+organization's own rows, ranks the properties it names first for that table, including columns the rows hold although
+the document does not declare them. `expandedPropertyOrders` has the same shape for the rows an `$expand` reads whole,
+where the organization writes other columns there. An optional `linkedCollections: { <table>: [names] }` lists the
+collection-valued navigations in the order a row links them; `$expand=*` names the eleventh when it refuses them.
+`undeclaredNavigations: { <table>: [[name, previous name or null]] }` adds the navigations rows link although the
+document does not declare them, each after the one it follows. `annotatedDocument` with its `annotatedSha256` is the
+text of `GET $metadata?annotations=true` at the same metadata version.
+An optional `entityDefinitions` list holds every table definition of the organization as its `GET EntityDefinitions`
+answers them, in that order; at the document's metadata version `RetrieveAllEntities` with the `Entity` filter answers
+them in its own member order, collections empty. An optional `relationshipDefinitions` list holds the answer of
+`GET RelationshipDefinitions` the same way. At that version both lists, and their `$count`, name what the organization
+has.
 
 ## Portal data summarization fixture
 

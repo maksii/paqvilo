@@ -307,6 +307,23 @@ function manyToManyScope(rel, permission, target, mappings) {
 }
 
 /** Compile an explicit grant ledger and hierarchy. Unresolved source grants fail closed. */
+// The opt-in replay of a Parent-scope permission exported with a parent permission and no relationship name (dec17-portal
+// r2-item-parent-ab-1797642739716 norel.a and norel.b: the list read every row, the parent's $expand read its children,
+// keyed reads and the lookup bind answered 500 9004010A). Only an enabled exported parent qualifies; a relationship name
+// that resolves to nothing stays closed.
+function unlinkedParentReplay(rule, parent, observed) {
+  return (
+    observed?.tablePermissionParentWithoutRelationship === 'unfiltered-collections' &&
+    rule.imported === true &&
+    rule.scope === 'parent' &&
+    !rule.relationshipName &&
+    !rule.observedOrphanParent &&
+    parent != null &&
+    parent.enabled !== false &&
+    rule.enabled !== false
+  );
+}
+
 export function buildPermissionModel(
   portal = requiredArgument('buildPermissionModel(portal, state)', 'a portal (the importPortal result)'),
   state = requiredArgument('buildPermissionModel(portal, state)', 'a runtime state'),
@@ -332,6 +349,10 @@ export function buildPermissionModel(
           delete merged.disabledCode;
           delete merged.disabledReasons;
           delete merged.ownRoleIds;
+          // The scope comes from the export: a stored unlinked-parent replay marker would turn a permission the source
+          // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
+          // restored Global permission read as Parent scope after a restart on the state of the Parent-scope phase).
+          delete merged.observedUnlinkedParent;
           return merged;
         });
   if (source === 'combined')
@@ -401,6 +422,11 @@ export function buildPermissionModel(
     visiting.add(key);
     rule.id = key;
     delete rule.observedOrphanParent;
+    // A recompile starts from the exported Parent scope again.
+    if (rule.observedUnlinkedParent) {
+      rule.scope = 'parent';
+      delete rule.observedUnlinkedParent;
+    }
     if (rule.imported && !Array.isArray(rule.roleIds))
       rule.roleIds = (rule.roles ?? []).flatMap((name) => {
         const matches = identityModel.webRoles.filter((role) => role.name === name);
@@ -638,7 +664,21 @@ export function buildPermissionModel(
             'The observed inactive-parent replay qualifies a child lookup to its parent; reverse or many-to-many orphan paths are not qualified and remain disabled.',
           );
         const identityRelationship = rule.identityRelationship;
-        if (
+        if (unlinkedParentReplay(rule, parent, observed)) {
+          // observed.tablePermissionParentWithoutRelationship unfiltered-collections: a Parent-scope grant whose export
+          // names a parent permission but no relationship is no row filter. Collection reads (lists, $expand) read every
+          // row of the table; a single-row read or write fails (webapi-handler assertUnlinkedParentGrant).
+          rule.scope = 'global';
+          rule.observedUnlinkedParent = { parentPermissionId: parent.id };
+          diagnostics.push({
+            code: 'PERMISSION_OBSERVED_UNLINKED_PARENT',
+            id: rule.id,
+            entity: rule.entity,
+            parentPermissionId: parent.id,
+            message:
+              'The evidence-backed unlinked-parent profile reproduces native access broadening: a Parent-scope permission without a relationship reads every row in collections, and a single-row read or update fails with 500.',
+          });
+        } else if (
           rule.scope === 'parent'
             ? !rule.relationship?.entity || !rule.relationship.from || !rule.relationship.to
             : !rule.field && (!identityRelationship?.entity || !identityRelationship.from || !identityRelationship.to)

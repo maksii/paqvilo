@@ -1,7 +1,7 @@
 // Simulated Dataverse column (field) security: field security profiles, field permissions, field sharing,
 // the record hooks that null or refuse secured columns, and RetrievePrincipalAttributePrivileges.
 import { DataError } from './data-error.mjs';
-import { metadataComponentId } from './dataverse-metadata.mjs';
+import { metadataComponentId, unreadableField } from './dataverse-metadata.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { onceReporter } from './dataverse-addon-common.mjs';
 import { fieldKind } from './dataverse-values.mjs';
@@ -241,7 +241,7 @@ function createFieldSecurity({
     const mapping = mappingOf(logical);
     if (!mapping) return null;
     source ??= metadataFields(mapping.logicalName) ?? null;
-    if (mappingField(mapping, column, source).validForRead === false) return 'unreadable';
+    if (unreadableField(mappingField(mapping, column, source))) return 'unreadable';
     const administratorOnly = ADMIN_READ_COLUMNS[mapping.logicalName]?.includes(column) === true;
     return administratorOnly && !isAdmin(user) ? 'administrator' : null;
   }

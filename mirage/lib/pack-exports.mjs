@@ -189,6 +189,7 @@ export const CORE = Object.freeze([
   'dataFiles',
   'webApiErrorTemplates',
   'dataverseErrorTemplates',
+  'dataverseMetadataDocument',
   'dataset',
   'profiles',
   'parity',

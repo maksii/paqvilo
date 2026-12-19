@@ -1,5 +1,5 @@
-// In-memory upload session bounds: the maxUploadSessions cap, the maxUploadBytes budget and the idle TTL that each use
-// of a session restarts.
+// @test-kind contract: the simulator's own upload bounds (maxUploadSessions, maxUploadBytes); the per-test kinds below override it.
+// In-memory upload session bounds: the maxUploadSessions cap and the maxUploadBytes budget; sessions have no idle expiry.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -63,18 +63,23 @@ test('the 33rd concurrent upload session is refused and names dataverse.maxUploa
   );
 });
 
-test('a configured maxUploadSessions caps sessions; expired sessions free their slot', async (t) => {
+// @test-kind observation: live cov5-writes-idle/1797648590083 writes.r5-blocks-session-idle.* used block upload sessions after
+// 16 idle minutes, so an idle session keeps its slot under the configured cap
+test('a configured maxUploadSessions caps sessions; idle sessions keep their slot', async (t) => {
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
   const h = harness(dataverseSettings({ maxUploadSessions: 2 }));
-  await h.open();
+  const first = await h.open();
   await h.open();
   await assert.rejects(h.open(), /at most 2 open upload sessions/);
   now += 16 * MINUTE;
-  assert.ok(await h.open());
+  await assert.rejects(h.open(), /at most 2 open upload sessions/);
+  assert.equal((await h.upload(first, 'block-0001', 'x')).status, 204);
 });
 
-test('each block upload restarts the fifteen-minute idle TTL', async (t) => {
+// @test-kind observation: live cov5-writes-idle/1797648590083 writes.r5-blocks-session-idle.* used a block upload session after 16
+// idle minutes
+test('a block upload session has no idle expiry', async (t) => {
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
   const h = harness();
@@ -87,8 +92,8 @@ test('each block upload restarts the fifteen-minute idle TTL', async (t) => {
       `still live after ${i * 10} minutes of activity`,
     );
   }
-  now += 15 * MINUTE + 1;
-  await assert.rejects(h.upload(token, 'block-0009', 'x'), /continuation token is not valid/);
+  now += 16 * MINUTE;
+  assert.equal((await h.upload(token, 'block-0009', 'x')).status, 204);
 });
 
 test('bytes buffered across sessions stay within dataverse.maxUploadBytes', async () => {

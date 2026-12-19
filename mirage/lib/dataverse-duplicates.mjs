@@ -1,4 +1,3 @@
-import { cloneStateData } from './state-clone.mjs';
 import { organizationRecord } from './organization-context.mjs';
 // Simulated Dataverse duplicate detection: duplicate rules (duplicaterule and duplicaterulecondition
 // tables), the create and update check gated by MSCRM.SuppressDuplicateDetection, and the
@@ -8,7 +7,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
-import { contextUrl } from './dataverse-odata.mjs';
+import { contextUrl, parseDataverseRoute } from './dataverse-odata.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { BULK_DUPLICATE_TYPE } from './dataverse-async.mjs';
 import { childText, parseSolutionXml } from './solution-xml.mjs';
@@ -27,8 +26,6 @@ const TEXT = 'nvarchar',
   BOOL = 'bit',
   GUID = 'uniqueidentifier',
   LOOKUP = 'lookup';
-// Column types read as _<name>_value: lookups, owners and customers.
-const REFERENCE_TYPES = new Set([LOOKUP, 'owner', 'customer']);
 
 const TABLES = {
   duplicaterule: {
@@ -135,25 +132,22 @@ function seedTables(store) {
   }
 }
 
-// A row as a normal read returns it: lookups as _<name>_value with their annotations, secured columns masked
-// through api.fieldSecurity (the FLS extension) when it is installed.
-function formatRow(api, user, mapping, row) {
-  const visible = api.fieldSecurity?.mask ? (api.fieldSecurity.mask(user, mapping.logicalName, row) ?? {}) : row;
-  const out = {};
-  // A standard table without a declared mapping (contact on a standalone organization) takes its columns from metadata.
-  const fields = { ...mapping.fields, ...api.metadataFields?.(mapping.logicalName) };
-  for (const [column, value] of Object.entries(visible)) {
-    if (!REFERENCE_TYPES.has(fields[column]?.dataverseType)) {
-      out[column] = cloneStateData(value);
-      continue;
-    }
-    const id = valueOf(value);
-    out[`_${column}_value`] = id;
-    if (id !== null) {
-      out[`_${column}_value@Microsoft.Dynamics.CRM.lookuplogicalname`] = value.logical_name ?? null;
-      out[`_${column}_value@Microsoft.Dynamics.CRM.associatednavigationproperty`] = column;
-    }
-  }
+// A duplicate as a table read returns it: the record read's own columns, formatting and field security, without its
+// null columns and its row version (the etag carries it), and its table named before its version (live gaps
+// ops.retrieve-duplicates).
+async function readDuplicate(api, c, mapping, row) {
+  const url = new URL(`${c.origin}/api/data/${c.version}/${mapping.entitySet}(${row[mapping.idColumn]})`);
+  const read = await api.records.handle({
+    ...c,
+    method: 'GET',
+    url,
+    route: parseDataverseRoute(url.pathname),
+    body: undefined,
+    payload: undefined,
+  });
+  const out = { '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}` };
+  for (const [name, value] of Object.entries(read.body ?? {}))
+    if (name !== '@odata.context' && name !== 'versionnumber' && value !== null) out[name] = value;
   return out;
 }
 
@@ -231,7 +225,9 @@ function duplicatesUnder(store, rule, base, selfId) {
 }
 
 // Create and update are checked only when the request sends MSCRM.SuppressDuplicateDetection: false (the default suppresses it).
+// The bulk messages never check (live cov-writes writes.bulk-create-suppress-duplicates-off).
 const detectionRequested = (c) =>
+  c.route?.kind !== 'boundAction' &&
   Object.entries(c.headers ?? {}).some(
     ([name, value]) =>
       name.toLowerCase() === 'mscrm.suppressduplicatedetection' && String(value).trim().toLowerCase() === 'false',
@@ -361,7 +357,7 @@ const retrieveDuplicates = (api) => async (c) => {
     status: 200,
     body: {
       '@odata.context': contextUrl(c.origin, c.version, target.entitySet),
-      value: rows.map((row) => formatRow(api, c.user, target, row)),
+      value: await Promise.all(rows.map((row) => readDuplicate(api, c, target, row))),
     }, // context URL form assumed
   };
 };

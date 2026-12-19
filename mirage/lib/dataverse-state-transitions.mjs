@@ -159,9 +159,10 @@ function entityOf(api, value) {
 // answers IsValid for enforced tables with the rule above. Other tables keep that evaluator's answer.
 function isValidFor(api, state) {
   return async (c) => {
-    const answer = await isValidStateTransition(api, c);
     const target = entityOf(api, c.params?.Entity);
-    if (!target || !enforces(state, target.mapping)) return answer;
+    const enforced = Boolean(target) && enforces(state, target.mapping);
+    const answer = await isValidStateTransition(api, c, { enforced });
+    if (!enforced) return answer;
     const logical = target.mapping.logicalName;
     const row = api.store.tableRows(logical).find((item) => sameId(item[target.mapping.idColumn], target.id));
     const from = numberOf(row?.statuscode);
