@@ -239,3 +239,43 @@ test('observed by-name navigation listing refuses a polymorphic target navigatio
   const created = await byColumn('/_api/x_cards', { method: 'POST', body });
   assert.equal(created.status, 204, JSON.stringify(created.json));
 });
+
+test('observed keyset paging links resume after the last row across a write and another $select', async (t) => {
+  const paged = { headers: { Prefer: 'odata.maxpagesize=1' } };
+  const route = "/_api/x_cards?$select=x_name&$filter=startswith(x_name,'Card')&$orderby=x_name";
+  const keyset = await startPortalSite(t, {
+    settings: SETTINGS,
+    initial: state(),
+    observed: { webApiPagingCursor: 'keyset', evidence: 'invented site' },
+    name: 'paging-keyset',
+  });
+  const first = await keyset(route, paged);
+  assert.deepEqual(
+    first.json.value.map((row) => row.x_name),
+    ['Card one'],
+  );
+  const next = new URL(first.json['@odata.nextLink']);
+  // A row created before the first page's last row neither invalidates nor shifts the link.
+  assert.equal((await keyset('/_api/x_cards', { method: 'POST', body: { x_name: 'Card a' } })).status, 204);
+  const second = await keyset(next.pathname + next.search, paged);
+  assert.equal(second.status, 200, JSON.stringify(second.json));
+  assert.deepEqual(
+    second.json.value.map((row) => row.x_name),
+    ['Card three'],
+  );
+  // The same token read with another $select answers the same next row.
+  const other = new URL(next);
+  other.searchParams.set('$select', 'x_name,x_rank');
+  const reused = await keyset(other.pathname + other.search, paged);
+  assert.equal(reused.status, 200, JSON.stringify(reused.json));
+  assert.deepEqual(
+    reused.json.value.map((row) => [row.x_name, row.x_rank]),
+    [['Card three', 3]],
+  );
+  // By default the link binds the data revision.
+  const signed = await startPortalSite(t, { settings: SETTINGS, initial: state(), name: 'paging-signed' });
+  const page = await signed(route, paged);
+  const link = new URL(page.json['@odata.nextLink']);
+  await signed('/_api/x_cards', { method: 'POST', body: { x_name: 'Card a' } });
+  assert.equal((await signed(link.pathname + link.search, paged)).status, 400);
+});

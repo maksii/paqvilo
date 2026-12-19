@@ -6251,6 +6251,7 @@ export class DataStore {
         ? {
             paging: {
               nextOffset: skip + values.length,
+              lastId: rows.at(-1)?.[m.idColumn] ?? null,
               moreRecords: skip + values.length < (options.portalRequest && paging.relatedTop ? count : totalLimit),
               totalCount: count,
               // The page's first and last order-column values (cursorText), which the paging cookie carries so the

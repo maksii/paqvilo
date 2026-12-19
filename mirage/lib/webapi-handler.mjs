@@ -2030,7 +2030,8 @@ function collectionBody(t, mapping, params, result, value, paging) {
   body['@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded'] = count !== undefined && total > WEBAPI_COUNT_LIMIT;
   body['@Microsoft.Dynamics.CRM.globalmetadataversion'] = globalMetadataVersion(t.store);
   body.value = value;
-  if (paging && result.paging?.moreRecords) body['@odata.nextLink'] = paging.nextLink(result.paging.nextOffset);
+  if (paging && result.paging?.moreRecords)
+    body['@odata.nextLink'] = paging.nextLink(result.paging.nextOffset, false, result.paging.lastId);
   return body;
 }
 
@@ -2229,6 +2230,7 @@ function collectionPage(t, url, predicate) {
       revision: t.store.dataRevision(),
       secret: pagingKey(t.store),
       pageWithoutTop: predicate !== null,
+      keyset: t.deps.portal?.observed?.webApiPagingCursor === 'keyset',
     });
   } catch (error) {
     const token = url.searchParams.get('$skiptoken') ?? '';

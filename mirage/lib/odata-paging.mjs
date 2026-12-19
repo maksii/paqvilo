@@ -2,6 +2,8 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 const failure = (message) => Object.assign(new Error(message), { status: 400, code: 'InvalidPagingToken' });
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// The parameters a keyset cursor binds: those that choose and order the rows, not the columns read.
+const KEYSET_BOUND = new Set(['$filter', '$orderby', '$top', '$apply', '$search', 'fetchXml']);
 
 function readPagingCursor(encoded, sign, query, context, preference, pageSize) {
   if (encoded.length > 2048) throw failure('Invalid paging token.');
@@ -35,7 +37,22 @@ function readPagingCursor(encoded, sign, query, context, preference, pageSize) {
  * `revision` is the store's data revision (DataStore#dataRevision), which advances with
  * every committed change, so a request doesn't digest the whole state.
  */
-export function prepareODataPage({ url, prefer = '', identity, revision, secret, pageWithoutTop = false }) {
+/**
+ * keyset (observed webApiPagingCursor keyset): the cursor names the previous page's last row and binds the read's
+ * path, $filter, $orderby and $top and the persona, not the data revision or the columns read; the next page resumes
+ * after that row (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536: paging-next-after-write page2
+ * answered the rows after the first page's last row though a row was created between the pages, and
+ * skiptoken-reused-with-other-query answered the same rows with another $select).
+ */
+export function prepareODataPage({
+  url,
+  prefer = '',
+  identity,
+  revision,
+  secret,
+  pageWithoutTop = false,
+  keyset = false,
+}) {
   if (revision == null) throw new TypeError('prepareODataPage requires the data revision');
   const params = new URLSearchParams(url.searchParams);
   if (params.has('$skip'))
@@ -55,31 +72,39 @@ export function prepareODataPage({ url, prefer = '', identity, revision, secret,
   if (!pageSize || !Number.isSafeInteger(pageSize)) throw failure('Invalid odata.maxpagesize preference.');
   const encoded = params.get('$skiptoken');
   params.delete('$skiptoken');
-  const query = digest({ path: url.pathname, params: [...params.entries()].sort((a, b) => a[0].localeCompare(b[0])) });
-  const context = digest({ identity, revision: String(revision) });
+  const bound = keyset ? KEYSET_BOUND : null;
+  const query = digest({
+    path: url.pathname,
+    params: [...params.entries()].filter(([key]) => !bound || bound.has(key)).sort((a, b) => a[0].localeCompare(b[0])),
+  });
+  const context = digest(keyset ? { identity } : { identity, revision: String(revision) });
   // Only a signed child continuation treats $top as a per-page bound instead of a limit on the whole set.
   let relatedTop = false,
     offset = 0,
+    after = null,
     size = pageSize;
   const sign = (data) => createHmac('sha256', secret).update(data).digest('base64url');
   if (encoded) {
     const cursor = readPagingCursor(encoded, sign, query, context, preference, pageSize);
     offset = cursor.offset;
+    if (keyset && typeof cursor.after === 'string') after = { id: cursor.after };
     relatedTop = cursor.relatedTop === true;
     size = cursor.pageSize;
   }
   return {
     params,
     offset,
+    ...(after ? { after } : {}),
     relatedTop,
     pageSize: size,
     preferenceApplied: preference ? `odata.maxpagesize=${size}` : null,
-    nextLink(nextOffset, childPage = false) {
+    nextLink(nextOffset, childPage = false, lastId = null) {
       const data = Buffer.from(
         JSON.stringify({
           query,
           context,
           offset: nextOffset,
+          ...(keyset && lastId != null ? { after: String(lastId) } : {}),
           pageSize: size,
           ...(childPage || relatedTop ? { relatedTop: true } : {}),
         }),
