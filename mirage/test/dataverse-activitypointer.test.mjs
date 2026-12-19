@@ -102,6 +102,8 @@ describe('activitypointer view', () => {
     assert.equal(rows.get(emailId).activitytypecode, 'email');
   });
 
+  // @test-kind observation: live cov-odata-query activity.pointer.paged and cov9-writes/1797673579065
+  // writes.r9-task-create-regarding-contact.pointers: each row of the view carries the @odata.type of its activity table
   it('filters on subject and on activitytypecode across the tables', async () => {
     const bySubject = await dv.admin(
       `activitypointers?${new URLSearchParams({ $filter: "subject eq 'Kickoff note'", $select: 'subject,activitytypecode' })}`,
@@ -112,8 +114,9 @@ describe('activitypointer view', () => {
     assert.equal(subjectBody.value[0].activitytypecode, 'email');
     assert.deepEqual(
       Object.keys(subjectBody.value[0]).sort(),
-      ['@odata.etag', 'activitytypecode', 'activityid', 'subject'].sort(),
+      ['@odata.etag', '@odata.type', 'activitytypecode', 'activityid', 'subject'].sort(),
     );
+    assert.equal(subjectBody.value[0]['@odata.type'], '#Microsoft.Dynamics.CRM.email');
 
     const byType = await dv.admin(
       `activitypointers?${new URLSearchParams({ $filter: "activitytypecode eq 'task'", $count: 'true' })}`,
@@ -275,6 +278,8 @@ describe('activitypointer union past one page', () => {
     }
   });
 
+  // @test-kind observation: live cov-odata-query activity.pointer.paged and cov9-writes/1797673579065
+  // writes.r9-task-create-regarding-contact.pointers (no Prefer): a view row carries its @odata.type, asked or not
   it('answers @odata.etag on every row as the table does, equal to the table row etag, and adds annotations only when asked', async () => {
     const dv = await start();
     try {
@@ -297,8 +302,9 @@ describe('activitypointer union past one page', () => {
         assert.equal(row['@odata.etag'], tableEtags.get(row.activityid.toLowerCase()));
         assert.deepEqual(
           Object.keys(row).filter((key) => key.includes('@') && key !== '@odata.etag'),
-          [],
+          ['@odata.type'],
         );
+        assert.equal(row['@odata.type'], '#Microsoft.Dynamics.CRM.task');
       }
       const headers = { prefer: 'odata.include-annotations="*"' };
       const view = await dv.admin(`activitypointers?${query}`, { headers });
@@ -312,7 +318,7 @@ describe('activitypointer union past one page', () => {
         Object.keys(row)
           .filter((key) => key.includes('@'))
           .sort();
-      assert.deepEqual(annotationsOf(viewRow), annotationsOf(tableRow));
+      assert.deepEqual(annotationsOf(viewRow), [...annotationsOf(tableRow), '@odata.type'].sort());
     } finally {
       await dv.close();
     }

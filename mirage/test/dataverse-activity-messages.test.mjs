@@ -205,7 +205,11 @@ describe('activity, email and queue messages', () => {
       Party: ref('accounts', accountId),
     });
     assert.equal(response.status, 204, response.text);
-    const party = rows('activityparty').find((r) => refIdOf(r.activityid) === emailId);
+    // The email has the Owner party its Web API create gave it as well (live cov9-writes/1797673579065
+    // writes.r9-email-draft-with-activity-parties.parties): the appended party is the account's.
+    const party = rows('activityparty').find(
+      (r) => refIdOf(r.activityid) === emailId && refIdOf(r.partyid) === accountId,
+    );
     assert.equal(party.participationtypemask, 13);
     assert.equal(refIdOf(party.partyid), accountId);
   });

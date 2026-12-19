@@ -43,6 +43,7 @@ import { assertElasticRecord, isElastic, samePartition, recordKey } from './data
 import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
 import {
   customerAddressColumns,
+  inheritedNavigation,
   relationshipsOf,
   standardCollectionOwner,
   standardFields,
@@ -69,12 +70,15 @@ import {
   untrackedEntries,
 } from './state-tracking.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
+import { stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { initializationFingerprint, initializationDelta, initializationEntries } from './state-initialization.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import {
   platformValues,
   validatePlatformOverrides,
   assertAttachmentPolicy,
+  stampActivityAttachment,
+  stampActivityCreate,
   stampAttachmentSize,
 } from './platform-settings.mjs';
 import { platformConfig, applyPlatformConfig } from './platform-config.mjs';
@@ -435,6 +439,10 @@ function blankTextColumns(store, mapping, input, options, operation) {
       fieldKind(store.fieldDefinition(mapping.logicalName, name, options.metadata)) === 'string',
   );
 }
+const ACTIVITY_VIEW = 'activitypointer';
+// A table derived from activitypointer, whose rows are activities.
+const platformActivity = (mapping) =>
+  mapping.logicalName !== ACTIVITY_VIEW && standardTableDef(mapping.logicalName)?.isActivity === true;
 const formattedAnnotation = '@OData.Community.Display.V1.FormattedValue';
 const lookupAnnotation = '@Microsoft.Dynamics.CRM.lookuplogicalname';
 
@@ -6352,7 +6360,7 @@ export class DataStore {
       if (key.endsWith('@odata.bind')) {
         const navigation = key.slice(0, -11),
           relationships = this.relationshipsFor(mapping, identity),
-          relationship = relationships[navigation],
+          relationship = relationships[navigation] ?? inheritedNavigation(this, mapping.logicalName, navigation),
           field = relationship?.from ?? navigation;
         // Navigation names are case-sensitive: a bind on a name no relationship declares (a column name, another casing) is
         // the OData undeclared-property error, as the Web API payload check answers it. The system lookups every table
@@ -6397,8 +6405,12 @@ export class DataStore {
         }
         const reference = parseEntityReference(value);
         if (!reference) throw new DataError(`Invalid lookup binding ${key}`);
-        const target = this.resolveMapping(reference.set);
-        if (relationship && relationship.entity !== target.logicalName)
+        let target = this.resolveMapping(reference.set);
+        // A link to activitypointers names the activity row of whichever activity table holds it (live cov9-writes/1797673579065
+        // writes.r9-attachment-create-with-body binds objectid_activitypointer to /activitypointers(<email>), read back as an email).
+        const activity = target.logicalName === ACTIVITY_VIEW ? this.activityOf(reference.id) : null;
+        if (activity) target = activity.mapping;
+        if (relationship && relationship.entity !== target.logicalName && !activity)
           throw new DataError(`Lookup binding target does not match navigation ${navigation}`, 400, 'InvalidLookup');
         const hit =
           isElastic(target) && !reference.id.includes('=')
@@ -6434,6 +6446,16 @@ export class DataStore {
       }
     }
     return row;
+  }
+  /** The activity row an activitypointer id names: { mapping, row } of the activity table that holds it, else null. */
+  activityOf(id) {
+    if (parseKeySegment(id)) return null;
+    for (const mapping of Object.values(this.state.mappings ?? {})) {
+      if (mapping.logicalName === ACTIVITY_VIEW || standardTableDef(mapping.logicalName)?.isActivity !== true) continue;
+      const row = this.findByKey(mapping, id);
+      if (row) return { mapping, row };
+    }
+    return null;
   }
   /**
    * Resolve a key segment: a primary key (GUID with or without braces) or an
@@ -7453,6 +7475,13 @@ export class DataStore {
       : customerAddressColumns(m.logicalName).filter(({ column }) => row[column] == null && !own(pluginTarget, column));
     for (const { column } of addresses) row[column] = this.ids.uuid();
     const effects = this.applyPlugins(m.logicalName, 'create', row, null, identity);
+    stampActivityAttachment(
+      m.logicalName,
+      row,
+      (ref) => this.activityOf(ref.id)?.row.subject,
+      () => this.ids.uuid(),
+    );
+    stampActivityCreate(m.logicalName, row, platformActivity(m));
     assertAttachmentPolicy(this.state, m.logicalName, row);
     stampAttachmentSize(m.logicalName, row);
     assertUniqueIdentity();
@@ -7599,6 +7628,19 @@ export class DataStore {
           options,
         );
       }
+    // A Web API activity create gets the platform's Owner and Regarding parties beside the caller's, and an email its addresses
+    // (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.parties: Owner 9 and Regarding 8;
+    // writes.r9-email-draft-with-activity-parties.expand: the three given parties and Owner). An email a platform process
+    // writes has only its own parties (power-pages-invitation-processes, hosted F4).
+    if (
+      options.dataverseHttpReader &&
+      !nativeContactAssociation?.party &&
+      !serviceParties.length &&
+      platformActivity(m) &&
+      this.state.mappings?.activityparty
+    )
+      this.insertServiceParties(m, row, []);
+    stampActivityAddresses(this, m.logicalName, row, m.idColumn);
     // Native asynchronous Create snapshots include materialized defaults and
     // main-operation fields, as they stood before PostOperation ran (never the row version or empty on-behalf/team
     // lookups).

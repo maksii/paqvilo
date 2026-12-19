@@ -506,7 +506,8 @@ function externalise(api, state, mapping, info) {
   if (!Object.hasOwn(data, column) || Object.hasOwn(data, '__blobkey')) return undefined;
   const value = data[column];
   const previous = existing ? blobKeyOf(logical, existing) : null;
-  if (value == null) {
+  // An empty body has no bytes to move: it stays on the row as written.
+  if (value == null || value === '') {
     if (previous) {
       data.__blobkey = null;
       released(api, state, [previous]);

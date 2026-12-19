@@ -16,7 +16,7 @@ import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
 import { grantTablePrivileges, privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
 import { customIntersectSetName, pluralizeEntitySetName } from './solution-standard.mjs';
-import { relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
+import { activityRelationshipTemplates, relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
 import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
@@ -649,6 +649,33 @@ function writeOneToMany(api, plan, field) {
     ...shared,
   };
   logMetadataChange(api, 'add', 'relationship', plan.referencingLogical, plan.schemaName);
+}
+
+/**
+ * The relationships a table created with HasActivities gets to each activity table the organization has: the activity's
+ * regarding lookup (its column stays, the table becomes one more target) and the table's collection of them
+ * (dataverse-standard.mjs activityRelationshipTemplates).
+ */
+export function addActivityRelationships(api, logical) {
+  const table = mappings(api)[logical];
+  const schema = table.dataverseMetadata?.schemaName ?? logical;
+  for (const t of activityRelationshipTemplates()) {
+    const activity = mappings(api)[t.activity];
+    if (!activity) continue;
+    const plan = {
+      schemaName: `${schema}_${t.suffix}`,
+      referencedLogical: logical,
+      referencingLogical: t.activity,
+      referencedAttribute: table.idColumn,
+      lookupName: t.attribute,
+      referencedNav: `${schema}_${t.suffix}`,
+      referencingNav: `${t.head}${logical}${t.tail}`,
+      cascade: { ...t.cascade },
+    };
+    writeOneToMany(api, plan, null);
+    const field = activity.fields?.[t.attribute];
+    if (Array.isArray(field?.targets) && !field.targets.includes(logical)) field.targets.push(logical);
+  }
 }
 
 // extend: an imported relationship of a polymorphic lookup adds its table to the column an earlier one created.

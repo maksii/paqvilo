@@ -125,3 +125,62 @@ export function assertAttachmentSize(state, base64Length) {
   if (base64Length > platformValues(state).MaxUploadFileSize)
     throw new DataError('Attachment file size is too big.', 400, 'AttachmentTooLarge', { innerCode: '0x80044a02' });
 }
+
+// What the platform gives an email attachment it creates (live cov9-writes/1797673579065 writes.r9-attachment-create-with-body
+// and its variants): a body without a MIME type is application/octet-stream whatever the file name (.no-mimetype, r9.pdf), a
+// row without a body keeps none (writes.r9-attachment-blocks-round-trip.no-body.create); an empty body is no body, of size 0
+// (.zero-bytes); the row is number 0 of its activity, carries the activity's subject and the overwrite time's minimum.
+const ATTACHMENT = 'activitymimeattachment';
+const NO_OVERWRITE = '1900-01-01T00:00:00Z';
+const ATTACHMENT_OBJECT = /^(?:objectid|objecttypecode)$|^objectid_\w+@odata\.bind$/;
+/**
+ * A Web API create of an attachment that names neither its activity nor its type is refused (live cov9-writes/1797673579065
+ * writes.r9-attachment-create-with-body.no-object).
+ */
+export function assertAttachmentObject(entity, body) {
+  if (entity !== ATTACHMENT || !body || typeof body !== 'object') return;
+  if (Object.keys(body).some((key) => ATTACHMENT_OBJECT.test(key) && body[key] != null)) return;
+  throw new DataError(
+    'The attachment cannot be saved. The ObjectTypeCode and ObjectID are missing.',
+    400,
+    'InvalidRequest',
+    {
+      innerCode: '0x80040203',
+    },
+  );
+}
+export function stampActivityAttachment(entity, row, subjectOf, newId) {
+  if (entity !== ATTACHMENT) return;
+  const bytes = row.body != null || row.__blobkey != null;
+  if (row.body === '') row.body = null;
+  if (row.body == null && row.__blobkey == null) row.filesize ??= 0;
+  if (bytes) row.mimetype ??= 'application/octet-stream';
+  // The file is a row of its own (attachment) that every attachment references, a body or none
+  // (.read and writes.r9-attachment-blocks-round-trip.no-body.read: _attachmentid_value set).
+  row.attachmentid ??= { id: newId(), logical_name: 'attachment' };
+  row.attachmentnumber ??= 0;
+  row.overwritetime ??= NO_OVERWRITE;
+  if (row.activitysubject == null && row.objectid?.id) row.activitysubject = subjectOf(row.objectid) ?? null;
+}
+
+// What the platform gives an activity it creates (live cov9-writes/1797673579065): an end without a start starts the
+// activity at its end, and a window without a duration lasts its minutes (writes.r9-task-create-regarding-contact:
+// scheduledend alone answers scheduledstart = scheduledend, scheduleddurationminutes 0); an email is safe, has no
+// attachments yet and keeps a plain-text description as the HTML document its safe copy is
+// (writes.r9-email-draft-with-activity-parties: isunsafe 0, attachmentcount 0, safedescription).
+const MINUTE = 60000;
+const EMAIL = 'email';
+const safeDocument = (text) =>
+  `<html>\r\n<head>\r\n<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\r\n</head>\r\n<body>\r\n${text}\r\n</body>\r\n</html>\r\n`;
+export function stampActivityCreate(entity, row, activity) {
+  if (!activity) return;
+  if (row.scheduledend != null && row.scheduledstart == null) row.scheduledstart = row.scheduledend;
+  if (row.scheduledend != null && row.scheduledstart != null && row.scheduleddurationminutes == null)
+    row.scheduleddurationminutes = Math.round((Date.parse(row.scheduledend) - Date.parse(row.scheduledstart)) / MINUTE);
+  if (entity !== EMAIL) return;
+  row.isunsafe ??= 0;
+  row.attachmentcount ??= 0;
+  // Markup is sanitized by the platform, which is not reproduced: only plain text gets its safe copy.
+  if (row.safedescription == null && typeof row.description === 'string' && !row.description.includes('<'))
+    row.safedescription = safeDocument(row.description);
+}

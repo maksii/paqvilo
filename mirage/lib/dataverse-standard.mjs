@@ -33,6 +33,14 @@ const NOT_CUSTOMIZABLE = new Set(
 let file = null;
 let schema = null;
 let fieldCache = null;
+const ACTIVITY_BASE = 'activitypointer';
+// Standard columns that are not OData properties of their table, even on input: the platform's internal duplicate check of an
+// email, and a task's regarding type (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.read: "Could not
+// find a property named 'regardingobjecttypecode' on type 'Microsoft.Dynamics.CRM.task'").
+const NOT_ODATA = new Map([
+  ['email', ['messageiddupcheck']],
+  ['task', ['regardingobjecttypecode']],
+]);
 let globalSets = null;
 
 const deepFreeze = (value) => {
@@ -52,6 +60,29 @@ const NO_READ_PROCESSOR = new Map([
 ]);
 /** Whether a standard table has no processor for a read message (Retrieve or RetrieveMultiple). */
 export const lacksReadProcessor = (logical, message) => NO_READ_PROCESSOR.get(logical)?.has(message) === true;
+
+// Standard tables whose DELETE of a row that is no longer there answers 204 (live cov9-writes/1797673579065 cleanup.attachment0
+// to .attachment8, after the email delete took the attachments and their reads answered 404). A note is not one: the runner's
+// own cleanup DELETEs of owned notes end on 404 (cov5-writes, gaps, operations-actions).
+const ABSENT_DELETE_SUCCEEDS = new Set(['activitymimeattachment']);
+/** Whether a DELETE of a row of this standard table that is not there succeeds. */
+export const deletesAbsentRow = (logical) => ABSENT_DELETE_SUCCEEDS.has(logical);
+/**
+ * The table a DELETE of a row that is not there names: an activity's delete is the activity service's, which names
+ * ActivityPointer (live cov9-writes/1797673579065 cleanup.email0 and cleanup.task0); any other table names itself.
+ */
+export const deleteNotFoundName = (logical) =>
+  logical !== ACTIVITY_BASE && standardTableDef(logical)?.isActivity === true ? 'ActivityPointer' : logical;
+
+// Lookups the platform answers without the referenced row's name: a note's or an attachment's regarding object (live
+// cov2-cross cross.std-annotation-row, cov2-odata-query r2.standard.annotationsByRegarding, cov9-writes/1797673579065
+// writes.r9-attachment-create-with-body.read: _objectid_value with its navigation and table, no FormattedValue).
+const UNNAMED_LOOKUPS = new Map([
+  ['annotation', ['objectid']],
+  ['activitymimeattachment', ['objectid']],
+]);
+/** Whether a read answers this lookup of a standard table without a FormattedValue. */
+export const unnamedLookup = (logical, attribute) => UNNAMED_LOOKUPS.get(logical)?.includes(attribute) === true;
 
 /** The default IsCustomizable value of a table. */
 export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);
@@ -129,13 +160,10 @@ export function standardFields(logical) {
   const name = String(logical ?? '').toLowerCase();
   if (!fieldCache.has(name)) {
     const fields = tableFields(standardSchema(), name);
-    // The platform's internal duplicate check isn't an OData property, even on input.
-    if (name === 'email' && fields.messageiddupcheck) {
-      const field = fields.messageiddupcheck;
-      fields.messageiddupcheck = {
-        ...field,
-        columnMetadata: { ...field.columnMetadata, isValidODataAttribute: false },
-      };
+    for (const column of NOT_ODATA.get(name) ?? []) {
+      const field = fields[column];
+      if (field)
+        fields[column] = { ...field, columnMetadata: { ...field.columnMetadata, isValidODataAttribute: false } };
     }
     fieldCache.set(name, Object.freeze(fields));
   }
@@ -291,6 +319,10 @@ function standardDefaults(table) {
     const active = valid.find((s) => s.value === 0);
     if (active) Object.assign(recordDefaults, { statecode: 0, statuscode: active.defaultStatus });
   }
+  // An activity names its own table and is a regular one (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact
+  // and writes.r9-email-draft-with-activity-parties: activitytypecode task and email, isregularactivity true).
+  if (table.primaryIdAttribute === 'activityid' && table.logicalName !== ACTIVITY_BASE)
+    Object.assign(recordDefaults, { activitytypecode: table.logicalName, isregularactivity: true });
   return { recordDefaults, stateStatusDefaults };
 }
 
@@ -404,6 +436,18 @@ export function standardNavigation(store, logical, segment, relationships) {
     store.state.mappings?.[logical],
   );
   return Object.hasOwn(navigations, segment) ? navigations[segment] : null;
+}
+
+/**
+ * The single-valued navigation of activitypointer an activity table has by inheritance (its entity type derives from
+ * activitypointer): live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.item-form binds
+ * regardingobjectid_<table> (the table's <Schema>_ActivityPointers relationship) on a task and answers 201. null otherwise.
+ */
+export function inheritedNavigation(store, logical, segment) {
+  if (logical === ACTIVITY_BASE || standardTableDef(logical)?.isActivity !== true) return null;
+  const base = store.state.mappings?.[ACTIVITY_BASE];
+  const rel = base ? standardNavigation(store, ACTIVITY_BASE, segment, base.relationships) : null;
+  return rel?.many === false && !rel.intersect ? rel : null;
 }
 
 // Solution and standard relationship definitions may give both self-N:N roles the same navigation.
@@ -623,6 +667,50 @@ export function webApiRelationships(logical, relationships, mapping = {}) {
     };
   }
   return projected;
+}
+
+let activityTemplates = null;
+const templateKey = (t) => JSON.stringify(t);
+// The shape one standard regarding relationship gives a table with activities: its schema and navigation names without the
+// table's own names, and its cascade. null when the schema name does not start with the table's schema name.
+function activityShape(rel, tables) {
+  const schema = tables[rel.referencedEntity]?.schemaName;
+  const at = rel.referencingNavigation.indexOf(`_${rel.referencedEntity}`);
+  if (!schema || !rel.schemaName.startsWith(`${schema}_`) || rel.referencedNavigation !== rel.schemaName || at < 0)
+    return null;
+  return {
+    activity: rel.referencingEntity,
+    attribute: rel.referencingAttribute,
+    suffix: rel.schemaName.slice(schema.length + 1),
+    head: rel.referencingNavigation.slice(0, at + 1),
+    tail: rel.referencingNavigation.slice(at + 1 + rel.referencedEntity.length),
+    cascade: rel.cascade,
+  };
+}
+
+/**
+ * The relationships a table created with HasActivities gets, one per activity table: the shape most of the standard tables
+ * with activities share (Contact_Tasks, regardingobjectid_contact_task; Contact_ActivityPointers, regardingobjectid_contact).
+ * Live cov9-writes/1797673579065 setup.relationship.task and .pointer name <Schema>_Tasks, regardingobjectid_<table>_task,
+ * <Schema>_Emails and <Schema>_ActivityPointers for a table the Web API created.
+ */
+export function activityRelationshipTemplates() {
+  if (activityTemplates) return activityTemplates;
+  const { tables, relationships } = loadStandard();
+  const votes = new Map();
+  for (const rel of Object.values(relationships)) {
+    if (rel.type !== 'one-to-many' || tables[rel.referencingEntity]?.primaryIdAttribute !== 'activityid') continue;
+    const shape = rel.referencingAttribute === 'regardingobjectid' ? activityShape(rel, tables) : null;
+    if (!shape) continue;
+    const forActivity = votes.get(shape.activity) ?? new Map();
+    votes.set(shape.activity, forActivity);
+    const key = templateKey(shape);
+    forActivity.set(key, { shape, count: (forActivity.get(key)?.count ?? 0) + 1 });
+  }
+  activityTemplates = deepFreeze(
+    [...votes.values()].map((shapes) => [...shapes.values()].sort((a, b) => b.count - a.count)[0].shape),
+  );
+  return activityTemplates;
 }
 
 // Standard navigations per store mappings object and table, rebuilt when the number of mappings changes (tables are only added).

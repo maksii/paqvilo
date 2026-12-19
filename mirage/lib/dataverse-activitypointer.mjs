@@ -71,9 +71,11 @@ const castSource = (store, name) => {
 };
 // A property of a derived type is not filtered on (live cov-odata-query activity.castFilter).
 
-// Keeps @odata.etag and each annotation on an activitypointer column; drops other columns, and names the source table.
+// Keeps @odata.etag and each annotation on an activitypointer column; drops other columns, and names the source table, also
+// as the row's type (live cov-odata-query activity.pointer.paged, cov9-writes/1797673579065
+// writes.r9-task-create-regarding-contact.pointers: "@odata.type": "#Microsoft.Dynamics.CRM.task").
 function projectRow(row, source) {
-  const out = {};
+  const out = { '@odata.type': `#${NAMESPACE}${source.logicalName}` };
   for (const [key, value] of Object.entries(row))
     if (key === '@odata.etag' || columns.has(baseName(annotatedName(key)))) out[key] = value;
   out.activitytypecode = source.logicalName;
@@ -118,7 +120,9 @@ const isSelected = (key, select) => {
 
 function pick(row, select) {
   if (select == null) return row;
-  return Object.fromEntries(Object.entries(row).filter(([key]) => key === '@odata.etag' || isSelected(key, select)));
+  return Object.fromEntries(
+    Object.entries(row).filter(([key]) => key === '@odata.etag' || key === '@odata.type' || isSelected(key, select)),
+  );
 }
 
 // The caller's Prefer annotations travel to the source reads, so each row carries what a table read would.
@@ -298,6 +302,9 @@ const idInKey = (pathname) => {
   return end < 0 ? undefined : pathname.slice(start + 1, end);
 };
 
+// The view cast to the activity table a row is of.
+const typedSet = (source) => SET + '/' + NAMESPACE + source.logicalName;
+
 // The activity row a key names, from whichever activity table holds it.
 async function getEntity(c, api) {
   const keyPart = c.url.pathname.slice(c.url.pathname.indexOf('('));
@@ -309,7 +316,8 @@ async function getEntity(c, api) {
       status: 200,
       headers: appliedHeaders(c.prefer),
       body: {
-        '@odata.context': contextUrl(c.origin, c.version, `${contextSuffix(c, SET)}/$entity`),
+        // The row's context names its type (live cov-odata-query activity.pointer.missingKey.existing).
+        '@odata.context': contextUrl(c.origin, c.version, `${contextSuffix(c, typedSet(source))}/$entity`),
         ...pick(projectRow(result.body, source), select),
       },
     };

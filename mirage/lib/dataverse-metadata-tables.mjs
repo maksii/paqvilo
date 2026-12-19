@@ -15,6 +15,7 @@ import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import {
+  addActivityRelationships,
   deleteRelationship,
   removeRelationshipsOf,
   optionFrom,
@@ -732,6 +733,7 @@ export function createTable(c, body) {
     mapping.alternateKeys = [builtInKey(mapping.idColumn)];
   } else addStateColumns(mapping); // an elastic table has no status or status reason
   mappings[logical] = mapping;
+  if (body.HasActivities) addActivityRelationships(api, logical); // its regarding relationships come with it
   api.store.state.tables ??= {};
   api.store.state.tables[logical] ??= [];
   grantTablePrivileges(api.store, api.settings.organizationId, logical); // Dataverse creates the table's privileges with it

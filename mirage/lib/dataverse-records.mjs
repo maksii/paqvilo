@@ -18,6 +18,8 @@ import {
 // properties, navigation, $ref and collection-bound actions. The Dataverse layer
 // authorizes each call here before the store runs under the bypass identity.
 import { DataError } from './data-error.mjs';
+import { assertAttachmentObject } from './platform-settings.mjs';
+import { callerParties, isPartyCollection, stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { assertPluginMessageAdmission } from './plugin-message-admission.mjs';
 import { refuseDeleteMultiple } from './plugin-platform-messages.mjs';
 import { isConnectorDataverseSpan } from './connector-definition.mjs';
@@ -157,6 +159,9 @@ import {
   managedPropertyName,
   standardCollectionOwner,
   standardNavigation,
+  inheritedNavigation,
+  deletesAbsentRow,
+  deleteNotFoundName,
   standardTableDef,
 } from './dataverse-standard.mjs';
 import {
@@ -211,6 +216,19 @@ const SYSTEM_OWNER = {
 // Columns every table carries (audit, version and state stamps) that Solution metadata may not list; a read with no $select answers them.
 const TABLE_COLUMNS = [...DATAVERSE_SYSTEM_COLUMNS];
 const BIND = '@odata.bind';
+const BINARY_TWIN = '_binary';
+// The document declares a binary twin of a text column (<column>_binary) that a row never answers (live cov9-writes/
+// 1797673579065 writes.r9-attachment-create-with-body: body without body_binary).
+const binaryTwin = (name, declared) => name.endsWith(BINARY_TWIN) && declared.has(name.slice(0, -BINARY_TWIN.length));
+// The stamps the store keeps on every row, which a table's metadata may not declare.
+const UNDECLARED_STAMPS = new Set([
+  ...Object.keys(SYSTEM_AUDIT),
+  'owningteam',
+  'createdon',
+  'modifiedon',
+  'statecode',
+  'statuscode',
+]);
 const parseExpand = (text) => parseODataExpand(text, 0, 'dataverse');
 const ALLOWED_QUERY = new Set([
   '$select',
@@ -382,6 +400,7 @@ function keyAsDeclared(mapping, text, kindOf) {
     ([, name, value]) => declared.has(name) && keyPartBinds(value.trim(), kindOf(name)),
   );
 }
+const ACTIVITY_VIEW = 'activitypointer';
 const notFoundRecord = (logical, id, innerCode = '0x80040217') =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode });
 // A request by an alternate key names the key, one by a named id the row (live open40 code.*, named.*).
@@ -909,7 +928,13 @@ export function shapeOwnerAnnotations(formatted) {
 function addColumnNames(name, definition, sourceDate, names, moneys, dateColumns) {
   const kind = fieldKind(definition);
   if (kind === 'virtual' || kind === 'partylist') return;
+  // A date the platform stamps itself (createdon, modifiedon: valid for neither create nor update) implies no time-zone rule
+  // (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.item-form: a task without dates answers null).
+  const stamped = [definition, sourceDate].some(
+    (item) => item?.validForCreate === false && item?.validForUpdate === false,
+  );
   if (
+    !stamped &&
     fieldKind(sourceDate) === 'datetime' &&
     ((dateTimeBehavior(sourceDate) || 'userlocal') === 'userlocal' || isDateOnlyField(sourceDate))
   )
@@ -2192,7 +2217,8 @@ export function createRecordHandlers({
 
   // A standard table's navigations come from the standard file where the mapping does not name them (read time only).
   const navigationOf = (mapping, segment) =>
-    standardNavigation(store, mapping.logicalName, segment, mapping.relationships);
+    standardNavigation(store, mapping.logicalName, segment, mapping.relationships) ??
+    inheritedNavigation(store, mapping.logicalName, segment);
   // Keep inferred lookups local to HTTP GET. Only $expand and navigation reads use them.
   // The same lookup protects both directions, including $ref and $count.
   function lookupReader(c) {
@@ -3277,7 +3303,7 @@ export function createRecordHandlers({
     const stored = rowOf(c, mapping, row[mapping.idColumn]) ?? {};
     const declared = new Set(columnNamesOf(mapping).names);
     for (const name of document) {
-      if (name in row || declared.has(name)) continue;
+      if (name in row || declared.has(name) || binaryTwin(name, declared)) continue;
       row[name] = stored[/^_(.+)_value$/.exec(name)?.[1] ?? name] ?? null;
     }
     for (const key of Object.keys(row)) {
@@ -3647,6 +3673,19 @@ export function createRecordHandlers({
     if (!all) return;
     for (const name of HIERARCHY_SETTING_COLUMNS) if (!Object.hasOwn(all, name)) delete formatted[name];
   }
+  // A platform table answers the columns its metadata declares: the audit and state stamps the store keeps on every row are
+  // none of a table that has none (live cov9-writes/1797673579065 writes.r9-attachment-create-with-body: an activitymimeattachment
+  // has no createdon, createdby, statecode or statuscode).
+  function removeUndeclaredStamps(mapping, formatted) {
+    if (!standardTableDef(mapping.logicalName)) return;
+    const all = declaredFields(mapping.logicalName, true);
+    if (!all) return;
+    for (const key of Object.keys(formatted)) {
+      const name = key.split('@')[0];
+      const column = /^_(.+)_value$/.exec(name)?.[1] ?? name;
+      if (UNDECLARED_STAMPS.has(column) && !Object.hasOwn(all, column)) delete formatted[key];
+    }
+  }
   function removeInvalidODataFields(mapping, formatted) {
     const all = declaredFields(mapping.logicalName, true);
     if (!all) return;
@@ -3682,6 +3721,7 @@ export function createRecordHandlers({
   ) {
     removeInvalidODataFields(mapping, formatted);
     removeSettingColumns(mapping, formatted);
+    removeUndeclaredStamps(mapping, formatted);
     removeUnreadableFields(mapping, formatted, allColumns);
     nullAdminOnlyFields(c, mapping, formatted);
     runHooks('project', c, mapping, formatted, { single, whole, lead, ordered });
@@ -5714,6 +5754,10 @@ export function createRecordHandlers({
         'NotFound',
         { innerCode: '0x80060891' },
       );
+    // A link to activitypointers is looked for in the table the row's type code names (live cov9-writes/1797673579065
+    // writes.r9-attachment-create-with-body.absent-parent: objecttypecode email names Entity 'email').
+    const typed = target.logicalName === ACTIVITY_VIEW && store.state.mappings[String(data.objecttypecode ?? '')];
+    if (typed && standardTableDef(typed.logicalName)?.isActivity) throw notFoundRecord(typed.logicalName, ref.id);
     throw notFoundRecord(target.logicalName, ref.id);
   }
   function authorizeOwnerBind(c, mapping, nav, existing) {
@@ -5742,11 +5786,14 @@ export function createRecordHandlers({
     const http = c.dataverseHttpReader && !c.portal;
     if (http && rel?.many === false && rel.entity) ref.set = store.resolveMapping(rel.entity).entitySet;
     const target = mappingForSet(ref.set);
+    // A link to activitypointers names the row of the activity table that holds it (store.activityOf).
+    const activity = target.logicalName === ACTIVITY_VIEW ? store.activityOf(ref.id) : null;
     const row =
+      activity?.row ??
       rowOf(c, target, ref.id, isElastic(target) ? data[`${rel?.from ?? nav}pid`] : null) ??
       pendingParent?.(target, ref.id, rel?.from ?? nav);
     if (!row) return bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier });
-    authorize(c, target.logicalName, 'appendto', target, row);
+    authorize(c, (activity?.mapping ?? target).logicalName, 'appendto', activity?.mapping ?? target, row);
     // A team owns only rows of a table its roles let it read.
     if (nav === 'ownerid' && target.logicalName === 'team' && c.dataverseHttpReader && !c.portal)
       assertTeamOwnerReads(c, mapping, existing, row);
@@ -6162,6 +6209,7 @@ export function createRecordHandlers({
   async function createEntity(c) {
     const { mapping } = c;
     const body = bodyOf(mapping.entitySet, c.body, c);
+    if (c.dataverseHttpReader && !c.portal) assertAttachmentObject(mapping.logicalName, body);
     const row = await runWrite(async () => {
       const data = await createData(c, mapping, body);
       const created = await withKeyViolation(mapping, data, () =>
@@ -6220,6 +6268,29 @@ export function createRecordHandlers({
     return relatedAnswer(c);
   }
 
+  // An activity PATCH may name its collection of parties: the list replaces the caller's parties, the platform's Owner and
+  // Regarding stay (live cov9-writes/1797673579065 writes.r9-email-draft-with-activity-parties.patch-parties answers 204;
+  // .parties-after holds Owner and the new To party, .patch-parties.read the new recipient and no sender).
+  function partyReplacement(mapping, body) {
+    if (!body || typeof body !== 'object' || standardTableDef(mapping.logicalName)?.isActivity !== true) return null;
+    const key = Object.keys(body).find(
+      (name) => Array.isArray(body[name]) && isPartyCollection(navigationOf(mapping, name)),
+    );
+    if (!key) return null;
+    const { [key]: parties, ...rest } = body;
+    return { body: rest, rel: navigationOf(mapping, key), parties };
+  }
+  async function replaceParties(c, mapping, id, { rel, parties }) {
+    const partyMapping = store.resolveMapping(rel.entity);
+    for (const party of callerParties(store, id))
+      await store.removeRecordAsync(rel.entity, party[partyMapping.idColumn], c.identity);
+    const activity = { id, logical_name: mapping.logicalName };
+    for (const party of parties)
+      await store.createRecordAsync(rel.entity, { ...party, [rel.to]: activity }, c.identity);
+    stampActivityAddresses(store, mapping.logicalName, store.findByKey(mapping, id), mapping.idColumn, {
+      replace: true,
+    });
+  }
   // A related row in the body of a PATCH.
   function assertNoDeepUpdate(mapping, body) {
     for (const [key, value] of Object.entries(body))
@@ -6230,10 +6301,12 @@ export function createRecordHandlers({
     const { mapping } = c;
     if (/^(?:W\/)?"[^"]+"$/.test(c.headers['if-none-match']))
       throw invalid("The specified If-None-Match condition isn't  supported for a PATCH request.", '0x80060888');
-    const body = bodyOf(mapping.entitySet, c.body, c);
+    const http = c.dataverseHttpReader && !c.portal;
+    const replacement = http ? partyReplacement(mapping, bodyOf(mapping.entitySet, c.body, c)) : null;
+    const body = replacement?.body ?? bodyOf(mapping.entitySet, c.body, c);
     // A PATCH takes no related rows, whether it updates or creates (live cov3-writes writes.deep-update-single-navigation and
     // writes.upsert-create-deep-insert).
-    if (c.dataverseHttpReader && !c.portal && body && typeof body === 'object') assertNoDeepUpdate(mapping, body);
+    if (http && body && typeof body === 'object') assertNoDeepUpdate(mapping, body);
     // The key row is read inside the write slot, so concurrent upserts of one new key create once and then update.
     let key;
     const outcome = await runWrite(() => {
@@ -6243,6 +6316,7 @@ export function createRecordHandlers({
         ifNoneMatch: c.headers['if-none-match'],
       });
     });
+    if (replacement) await runWrite(() => replaceParties(c, mapping, outcome.id, replacement));
     // The headers repeat the key of the request as it was sent, also when the row now holds another (live open38).
     const keyText = isElastic(mapping)
       ? recordKey(mapping, { [mapping.idColumn]: outcome.id, partitionid: c.partitionId })
@@ -6270,12 +6344,24 @@ export function createRecordHandlers({
     };
   }
 
+  // A DELETE of a row that is not there: some standard tables answer it as done, an activity names its base table.
+  function missingDelete(c, mapping, key) {
+    const http = c.dataverseHttpReader && !c.portal;
+    if (http && !key.alternate && deletesAbsentRow(mapping.logicalName)) return;
+    const named = deleteNotFoundName(mapping.logicalName);
+    if (http && !key.alternate && named !== mapping.logicalName)
+      throw new DataError(`Entity '${named}' With Id = ${key.text} Does Not Exist`, 404, 'NotFound', {
+        id: key.text,
+        innerCode: '0x80040217',
+      });
+    throw missingByKey(c, mapping, key);
+  }
   async function deleteEntity(c) {
     const { mapping } = c;
     // Resolved and authorized inside the write slot, against the row as earlier queued writes left it.
     await runDelete(mapping.logicalName, async () => {
       const key = lookupKey(c, mapping, c.route.key);
-      if (!key.row) throw missingByKey(c, mapping, key);
+      if (!key.row) return missingDelete(c, mapping, key);
       authorize(c, mapping.logicalName, 'delete', mapping, key.row);
       await beforeWrite(c, mapping, { operation: 'delete', existing: key.row });
       await store.removeRecordAsync(

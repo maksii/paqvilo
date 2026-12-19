@@ -610,7 +610,9 @@ function assertTargetTakesFile(store, target, logical) {
   }
   if (!Object.hasOwn(columnsOf(mapping), 'filesize')) throw notAFileColumn(mapping, 'filesize');
 }
-function targetOf(store, target) {
+// fresh: the table whose row a block upload creates, whose Target may leave the id out (the service gives one: live cov9-writes/
+// 1797673579065 writes.r9-attachment-blocks-round-trip, Learn's InitializeAttachmentBlocksUpload Target with no id).
+function targetOf(store, target, fresh = null) {
   const type = String(target?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
   if (!type && (typeof target === 'string' || typeof target?.['@odata.id'] === 'string')) {
     const path = (typeof target === 'string' ? target : target['@odata.id'])
@@ -624,7 +626,8 @@ function targetOf(store, target) {
   if (!type) throw invalid('Target must be an entity reference with @odata.type.');
   const mapping = store.resolveMapping(type);
   const id = target[mapping.idColumn];
-  if (guidKey(id) == null) throw invalid(`Target ${mapping.logicalName} must carry ${mapping.idColumn}.`);
+  if (guidKey(id) == null && !(fresh && mapping.logicalName === fresh && id == null))
+    throw invalid(`Target ${mapping.logicalName} must carry ${mapping.idColumn}.`);
   return { mapping, id };
 }
 
@@ -1702,11 +1705,11 @@ export function install(api) {
   // answers the Target's annotationid); a Target of another table is the row the new one regards (a guess).
   function initBlocksUpload(c, logical, name) {
     const input = bodyOf(c);
-    const { mapping, id } = targetOf(store, input.Target);
+    const { mapping, id } = targetOf(store, input.Target, logical);
     principals.authorize({ user: c.user, entity: logical, operation: 'create' });
     const own = mapping.logicalName === logical;
     const token = uuid(),
-      rowId = own ? id : uuid();
+      rowId = own ? (id ?? uuid()) : uuid();
     openSession(token, {
       mode: 'blocks',
       entity: mapping.logicalName,
@@ -1776,8 +1779,7 @@ export function install(api) {
     return reply(c, name, { ...answer, FileSizeInBytes: size });
   }
 
-  // Initialize*BlocksDownload takes Target (the annotation or activitymimeattachment row). The error wording for a row with
-  // no bytes is a guess.
+  // Initialize*BlocksDownload takes Target (the annotation or activitymimeattachment row).
   async function initBlocksDownload(c, logical, column, name) {
     const input = bodyOf(c);
     const { mapping: given, id } = targetOf(store, input.Target);
@@ -1789,9 +1791,9 @@ export function install(api) {
     authorize(c, mapping, 'read', row);
     const key = row[column] == null ? blobKeyOf(logical, row) : null;
     if (row[column] == null && !key) {
-      // A note without a document (live cov5-writes writes.r5-annotation-download-no-document); the attachment wording is a guess.
-      if (logical === 'annotation') throw invalid('Invalid file records found for requested annotation', '0x80072524');
-      throw missing(`No file found for ${logical} ${id}.`);
+      // A note without a document (live cov5-writes writes.r5-annotation-download-no-document), an attachment without a body
+      // (live cov9-writes/1797673579065 writes.r9-attachment-blocks-round-trip.no-body).
+      throw invalid(`Invalid file records found for requested ${logical}`, '0x80072524');
     }
     const size = key
       ? ((await providerOf(key).head(key))?.size ?? 0)

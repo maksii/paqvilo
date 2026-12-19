@@ -8,7 +8,7 @@ import { fiscalPeriodName } from './fiscal-calendar.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { standardFields, standardTableDef } from './dataverse-standard.mjs';
+import { standardFields, standardTableDef, unnamedLookup } from './dataverse-standard.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -59,6 +59,7 @@ export const multiChoiceText = (value) => value.join(',');
  */
 const CURRENCY_LOOKUP = '_transactioncurrencyid_value';
 const fieldTypeOf = (field) => String(field?.dataverseType ?? field?.type ?? '').toLowerCase();
+const tableNameColumn = (field) => String(field?.columnMetadata?.type ?? fieldTypeOf(field)) === 'entityname';
 export function createWebApiFormatter({ store, identity: _identity = {}, metadata, formatting = {}, navigationOf }) {
   formatting = { ...formatting, timeZoneOffsetAt: compileFormattedTimeZone(formatting.formattedValueTimeZone) };
   // A choice column created through the metadata API or a Solution import keeps its labels in its option set facts, or
@@ -94,6 +95,18 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       choiceDefinitions.set(key, options ? { ...field, options } : field);
     }
     return choiceDefinitions.get(key);
+  };
+  // A column that names a table formats as the table's display name (live cov2-cross cross.std-email-activityparties and
+  // cov9-writes/1797673579065 writes.r9-attachment-create-with-body.read: activitytypecode and objecttypecode "Email").
+  const tableLabel = (logical) => {
+    let mapping = null;
+    try {
+      mapping = mappingFor(logical);
+    } catch (error) {
+      if (error.status !== 404 && error.code !== 'UnknownEntity') throw error;
+    }
+    const labels = standardTableDef(logical)?.labels ?? mapping?.dataverseMetadata?.labels?.DisplayName;
+    return (labels ? pickLabel(labels) : null) ?? mapping?.label ?? undefined;
   };
   const storedRows = new Map();
   const storedRow = (mapping, id) => {
@@ -172,14 +185,26 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
         navigation: platform.entity === 'systemuser' || platform.entity === 'team' ? null : attribute,
         entity: platform.entity,
       };
+    return untiedLookup(mapping, attribute, value, logical);
+  };
+  // A lookup no relationship ties to its table: the table its definition or its value names.
+  const untiedLookup = (mapping, attribute, value, logical) => {
+    const targets =
+      definition(mapping.logicalName, attribute)?.targets ??
+      standardTableDef(mapping.logicalName)?.attributes?.[attribute]?.targets;
+    // A platform lookup to a table no store holds is navigated by its own name (live cov9-writes/1797673579065
+    // writes.r9-attachment-create-with-body.read: _attachmentid_value navigates attachmentid to attachment).
+    const single = Array.isArray(targets) && targets.length === 1 ? targets[0] : null;
+    if (single && (!logical || logical === single) && !holdsTable(single))
+      return { navigation: attribute, entity: single };
     if (logical) return { navigation: null, entity: logical };
-    const targets = definition(mapping.logicalName, attribute)?.targets;
-    if (Array.isArray(targets) && targets.length === 1) return { navigation: null, entity: targets[0] };
+    if (single) return { navigation: null, entity: single };
     // A lookup to several tables that no relationship declares names the one holding the row (live cov2-fetchxml
     // std.contact-customer-lookup: an owner).
     const holder = Array.isArray(targets) && value != null ? targets.find((entity) => holdsRow(entity, value)) : null;
     return holder ? { navigation: null, entity: holder } : null;
   };
+  const holdsTable = (logical) => Object.hasOwn(store.state.mappings ?? {}, logical);
   const holdsRow = (logical, id) => {
     try {
       return storedRow(mappingFor(logical), id) != null;
@@ -222,6 +247,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   };
   const formatted = (value, columnDefinition, key) => {
     if (value == null) return undefined;
+    if (typeof value === 'string' && tableNameColumn(columnDefinition)) return tableLabel(value);
     if (isExactNumeric(value)) return formattedValue(value, columnDefinition, formatting);
     if (isChoiceObject(value)) return value.label ?? formattedValue(value.value, columnDefinition, formatting);
     if (fieldKind(columnDefinition)) return formattedValue(value, columnDefinition, formatting);
@@ -240,7 +266,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const lookup = lookupOf(mapping, attribute, value);
     const id = scalar(value);
     let name;
-    if (lookup) {
+    if (lookup && !unnamedLookup(mapping.logicalName, attribute)) {
       const fallbackName = isLookupObject(value) ? value.name : undefined;
       // Only the target name is shared. Each referring row has its own saved fallback.
       name = targetName(lookup.entity, id) ?? fallbackName;

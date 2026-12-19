@@ -1041,8 +1041,12 @@ const QUERY_ERRORS = {
   '0x80097528': ['InsightsStoreDatabaseNotProvisioned'],
 };
 // Tables whose Retrieve and RetrieveMultiple a platform service plug-in answers instead of CustomBusinessEntityService
-// (hosted session F7, dv-reads documents-by-id: 404 0x80040217 raised by SharePointDocumentService).
-const TABLE_SERVICE_PLUGINS = { sharepointdocument: 'Microsoft.Crm.ObjectModel.SharePointDocumentService' };
+// (hosted session F7, dv-reads documents-by-id: 404 0x80040217 raised by SharePointDocumentService; live cov9-writes/
+// 1797673579065 writes.r9-attachment-create-with-body.blocked.read: ActivityMimeAttachmentService).
+const TABLE_SERVICE_PLUGINS = {
+  sharepointdocument: 'Microsoft.Crm.ObjectModel.SharePointDocumentService',
+  activitymimeattachment: 'Microsoft.Crm.ObjectModel.ActivityMimeAttachmentService',
+};
 const FILE_STORE_PLUGIN = 'Microsoft.Crm.ObjectModel.FileStoreService';
 const ERROR_NAMESPACE = '6ba7b811-9dad-11d1-80b4-00c04fd430c8';
 // Stable generated step ids, so no real organization's step ids are reproduced.
