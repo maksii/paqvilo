@@ -208,9 +208,10 @@ export function parseWebApiRoute(pathname, { trailingSlash = false } = {}) {
 function assertV4RouteKeys(key, navigationKey) {
   // The OData v2/v3 key literal guid'…' isn't OData v4 syntax: the platform rejects it
   // while parsing the URL, 400 9004010A, before any permission check. An integer literal is no key of a GUID-keyed
-  // table either (dec17-portal spare-more key-not-guid and innererror-on, runs a and b: 400 9004010A).
+  // table either (dec17-portal spare-more key-not-guid and innererror-on, runs a and b: 400 9004010A), nor a GUID in braces
+  // (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 key-with-braces: 400 9004010A).
   for (const literal of [key, navigationKey])
-    if (literal != null && (/^\s*guid'/i.test(literal) || /^\s*-?\d+\s*$/.test(literal)))
+    if (literal != null && (/^\s*guid'/i.test(literal) || /^\s*-?\d+\s*$/.test(literal) || /^\s*\{/.test(literal)))
       throw new DataError(
         `The key ${literal.trim()} uses OData v3 syntax; OData v4 GUID keys are bare.`,
         400,
@@ -966,6 +967,16 @@ function diagnosticEntitySet(pathname) {
       501,
       'NotImplemented',
     );
+  // Options the portal refuses before any route projects or discards them: 400 9004010B "The <option> query parameter
+  // is not supported" on every route shape (hosted session F1, API-02c and API-03b, two runs: $skip, $search, $compute,
+  // savedQuery with a real, a random and a malformed id, on a keyed read and on /$count, and userQuery). The first such
+  // option in the URL is named, also before a table the Web API does not enable (dec17-portal spare-more2-a-1797640261018
+  // and spare-more2-b-1797640448536 precedence-unsupported-option-vs-table-not-enabled: $skip on such a table answered it).
+  const unsupported = [...url.searchParams.keys()].find((key) => UNSUPPORTED_OPTIONS.has(key));
+  if (unsupported)
+    throw new DataError(`The ${unsupported} query parameter is not supported`, 400, 'WebApiQueryOptionNotSupported', {
+      option: unsupported,
+    });
   const t = requestContext(req, res, url, deps, target, method);
   const traces = deps.store.traces;
   const span = traces?.start({
@@ -1032,15 +1043,6 @@ function webApiOperation(method, target) {
 }
 
 async function routeTarget(t, method, target, url) {
-  // Options the portal refuses before any route projects or discards them: 400 9004010B "The <option> query parameter
-  // is not supported" on every route shape (hosted session F1, API-02c and API-03b, two runs: $skip, $search, $compute,
-  // savedQuery with a real, a random and a malformed id, on a keyed read and on /$count, and userQuery). The first such
-  // option in the URL is named.
-  const unsupported = [...url.searchParams.keys()].find((key) => UNSUPPORTED_OPTIONS.has(key));
-  if (unsupported)
-    throw new DataError(`The ${unsupported} query parameter is not supported`, 400, 'WebApiQueryOptionNotSupported', {
-      option: unsupported,
-    });
   // Reading a navigation's references (GET .../<navigation>/$ref) is malformed for the portal: 400 9004010A (hosted
   // session F1, API-02c, two runs). Associations through $ref stay POST and DELETE.
   if (method === 'GET' && target.kind === 'ref') throw queryPhase(unsupportedRoute('$ref'));
