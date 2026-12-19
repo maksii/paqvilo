@@ -188,8 +188,12 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       return false;
     }
   };
+  // A file or image column keeps its own name though a FileAttachment relationship carries it, empty too (dec17-portal
+  // r7b-spare-zero-ab-1797670149150 zero-byte-upload:column listed.a and listed.b: "pqpcf_file": null; probe-fields-more
+  // file-select-column: the column's id), as webapi-policy lookupColumn selects it.
   const isLookupColumn = (mapping, attribute, value) =>
     attribute !== mapping.idColumn &&
+    !['file', 'image'].includes(fieldTypeOf(definition(mapping.logicalName, attribute))) &&
     (isLookupObject(value) ||
       singleValued(mapping, attribute).length > 0 ||
       fieldKind(definition(mapping.logicalName, attribute)) === 'lookup');

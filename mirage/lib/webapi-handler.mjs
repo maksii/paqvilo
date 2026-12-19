@@ -3501,6 +3501,7 @@ async function fileColumnTransfer(t) {
   // (the code and wording for NUL are a guess).
   assertFileName(fileName);
   const content = download || method === 'DELETE' ? null : await rawBody(req);
+  assertFileContent(t, content);
   const answer = await observedRangeContent(t, () =>
     store.recordPipeline.fileContentInternal({
       principal,
@@ -3521,6 +3522,14 @@ async function fileColumnTransfer(t) {
   recordFileTransfer(t, download, answer, fileName);
   const thumbnail = download && fileKind(t) === 'image' && url.searchParams.get('size') !== 'full';
   return sendFileColumnResponse(t, answer, etag, { thumbnail });
+}
+
+// A file column upload without bytes is refused and stores nothing, with or without a name, by PUT and PATCH and through
+// $pages.webAPI.uploadFileToColumn (dec17-portal r7b-spare-zero-ab-1797670149150 zero-byte-upload:put, patch and pages,
+// listed.a and listed.b: 400 9004010D cdscode 0x80060888, then $value 404 cdscode 0x80040217).
+function assertFileContent(t, content) {
+  if (content?.length === 0 && fileKind(t) === 'file')
+    throw new DataError('The file content is empty.', 400, 'InvalidRequest', { innerCode: '0x80060888' });
 }
 
 // The download headers of hosted session F1 (files runs a and b): application/octet-stream, inline with the stored name

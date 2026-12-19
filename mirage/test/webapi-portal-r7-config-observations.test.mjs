@@ -51,6 +51,8 @@ async function site(t) {
           x_holder: { dataverseType: 'customer' },
         },
         relationships: {
+          // A file column's FileAttachment relationship of its own name, as a Solution export declares it.
+          x_note: { entity: 'fileattachment', from: 'x_note', to: 'fileattachmentid', many: false },
           transactioncurrencyid: {
             entity: 'transactioncurrency',
             from: 'transactioncurrencyid',
@@ -190,6 +192,28 @@ test('an upload over the column limit from the exported MaxValue is refused and 
   assert.deepEqual(Object.keys(body.error), ['code', 'message', 'cdscode']);
   assert.equal(body.error.message, 'Common Data Service error occurred.');
   assert.equal((await stored(call, 'x_note'))[0], 404);
+});
+
+// @test-kind observation: dec17-portal r7b-spare-zero-ab-1797670149150 zero-byte-upload:put and patch (listed.a and listed.b, paqvilo-developer webapi-contract-parity): an empty file upload answers 400 9004010D cdscode 0x80060888 and stores nothing; zero-byte-upload:column (listed.a and listed.b): the empty file column reads "<column>": null
+test('a zero-byte file upload is refused by PUT and PATCH, stores nothing and the empty column reads null', async (t) => {
+  const { call } = await site(t);
+  for (const method of ['PUT', 'PATCH']) {
+    const refused = await call(method, `x_cards(${CARD})/x_note`, Buffer.alloc(0), {
+      ...OCTET,
+      'x-ms-file-name': 'empty.txt',
+    });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), {
+      error: { code: '9004010D', message: 'Common Data Service error occurred.', cdscode: '0x80060888' },
+    });
+    const value = await call('GET', `x_cards(${CARD})/x_note/$value`);
+    assert.equal(value.status, 404);
+    assert.equal((await value.json()).error.cdscode, '0x80040217');
+  }
+  // zero-byte-upload:column: the empty column reads null under its own name.
+  const row = await (await call('GET', `x_cards(${CARD})?$select=x_title,x_note`)).json();
+  assert.equal(row.x_note, null);
+  assert.equal(Object.hasOwn(row, '_x_note_value'), false);
 });
 
 test('a money update needs no grant on the stamped currency and reads in the row currency with its lookup', async (t) => {
