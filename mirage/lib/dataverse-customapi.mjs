@@ -99,6 +99,8 @@ const INPUT_DEFAULTS = {
 // ponytail: the Dataverse plug-in timeout (2 minutes); install({ timeoutMs }) overrides it for tests.
 const TIMEOUT_MS = 120000;
 const executionConfigurations = new WeakMap();
+// A call's request, resolved and validated before it was queued as a background operation: its run uses this resolution.
+const preparedInvocations = new WeakMap();
 const SINGLE = new Set(['Entity', 'EntityCollection']); // a lone response property of these types is the response itself
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILE_KINDS = {
@@ -1157,14 +1159,10 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   const { store } = api;
   // The limit may be a function, read per call: the admin Environment settings change it while the simulator runs.
   const timeoutMs = typeof limit === 'function' ? limit() : limit;
-  const { row, inputs, properties, registration, original } = resolveApiInvocation(
-    api,
-    name,
-    c,
-    options,
-    handlers,
-    pluginTypes,
-  );
+  const prepared = preparedInvocations.get(c);
+  preparedInvocations.delete(c);
+  const { row, inputs, properties, registration, original } =
+    prepared ?? resolveApiInvocation(api, name, c, options, handlers, pluginTypes);
   span?.set({
     isFunction: row.isfunction === true,
     bindingType: Number(row.bindingtype ?? 0),
@@ -1922,6 +1920,15 @@ function operationOf(api, row, options) {
     // 1797639826792 r3-temp-custom-api-bound-function-on-probe.missing-row: 200, Reply null).
     acceptsTargetReference: row.bindingtype === 1,
     handle: (c) => invoke(api, name, c, options),
+    // Resolves and validates the request (name, method, privilege, parameters) before it is queued in the background, so
+    // a refused request is refused at once with no background operation (live cov11-cross 1797705353232
+    // cross.respond-async-invalid-parameters: each invalid body answers as its twin without Prefer: respond-async).
+    prepare: (c) => {
+      preparedInvocations.set(
+        c,
+        resolveApiInvocation(api, name, c, options, options.handlers, options.pluginTypes ?? new Map()),
+      );
+    },
     // A getter, so the CSDL follows response properties and parameters added after registration.
     get csdl() {
       return csdlOf(api.store, name);

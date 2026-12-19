@@ -1486,6 +1486,8 @@ export async function install(
       const mapping = store.resolveMapping('backgroundoperation');
       api.principals.authorize({ user: call.user, entity: 'backgroundoperation', operation: 'read', mapping });
       api.principals.authorize({ user: call.user, entity: 'backgroundoperation', operation: 'write', mapping });
+      // The request is validated before it is queued: a refusal answers now and creates no row.
+      op.prepare?.(call);
       const id = uuid();
       const owner = ownerColumns(store, { id: call.caller.systemuserid, logical_name: 'systemuser' });
       const location = monitorOf(call.origin, id);

@@ -1,4 +1,4 @@
-// @test-kind observation: the background-operation status monitor over loopback HTTP checked against the live cov9-cross (run 1797673239750) and cov10-cross (run 1797697671590) recordings, step ids per test; invented schema, not replay cases
+// @test-kind observation: the background-operation status monitor over loopback HTTP checked against the live cov9-cross (run 1797673239750), cov10-cross (run 1797697671590) and cov11-cross (run 1797705353232) recordings, step ids per test; invented schema, not replay cases
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyState } from '../lib/data.mjs';
@@ -218,4 +218,73 @@ test('a CORS preflight on the monitor answers as the Web API preflight does', as
     assert.equal(answer.headers.get('access-control-max-age'), '3600');
     assert.equal(answer.headers.get('odata-version'), null);
   }
+});
+
+const operationRows = async (send) => {
+  const read = await send('GET', '/api/data/v9.2/backgroundoperations?$select=backgroundoperationid');
+  assert.equal(read.status, 200, read.text);
+  return JSON.parse(read.text).value;
+};
+
+// Live cov11-cross 1797705353232 cross.respond-async-invalid-parameters (.odata-type and the other bodies): a request the
+// reader refuses is refused with Prefer: respond-async exactly as without it, and no background operation is created.
+test('a respond-async call with invalid input is refused at once, as without the preference, with no operation', async (t) => {
+  const { send } = await start(t);
+  for (const body of [{ Unknown: 1 }, { '@odata.type': '#Microsoft.Dynamics.CRM.x_thing', Text: 'r11' }]) {
+    const post = (prefer) =>
+      send('POST', '/api/data/v9.2/x_Mirror', {
+        headers: { 'content-type': 'application/json', ...prefer },
+        body: JSON.stringify(body),
+      });
+    const queued = await post({ prefer: 'respond-async' });
+    const plainAnswer = await post({});
+    assert.equal(queued.status, 400, queued.text);
+    assert.deepEqual([queued.status, queued.text], [plainAnswer.status, plainAnswer.text]);
+    assert.equal(queued.headers.get('location'), null);
+    assert.equal(queued.headers.get('preference-applied'), null);
+  }
+  assert.deepEqual(await operationRows(send), []);
+});
+
+const PART =
+  'POST /api/data/v9.2/x_Mirror HTTP/1.1\r\nContent-Type: application/json\r\nPrefer: respond-async\r\n\r\n{"Text":"r11"}\r\n';
+const HTTP_PART = `Content-Type: application/http\r\nContent-Transfer-Encoding: binary\r\nContent-ID: 1\r\n\r\n${PART}`;
+
+// Live cov11-cross 1797705353232 cross.respond-async-in-batch-part, .changeset and .json: a batch part's own
+// Prefer: respond-async is not applied; the part runs at once and answers 200 with its output.
+test('a batch part with Prefer: respond-async runs at once, in a change set and as a JSON batch item too', async (t) => {
+  const { send } = await start(t);
+  const plainBatch = `--b\r\n${HTTP_PART}--b--\r\n`;
+  const changeSet = `--b\r\nContent-Type: multipart/mixed; boundary=c\r\n\r\n--c\r\n${HTTP_PART}--c--\r\n--b--\r\n`;
+  const answers = [
+    await send('POST', '/api/data/v9.2/$batch', {
+      headers: { 'content-type': 'multipart/mixed; boundary=b' },
+      body: plainBatch,
+    }),
+    await send('POST', '/api/data/v9.2/$batch', {
+      headers: { 'content-type': 'multipart/mixed; boundary=b' },
+      body: changeSet,
+    }),
+    await send('POST', '/api/data/v9.2/$batch', {
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        requests: [
+          {
+            id: '1',
+            method: 'POST',
+            url: 'x_Mirror',
+            headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' },
+            body: { Text: 'r11' },
+          },
+        ],
+      }),
+    }),
+  ];
+  for (const answer of answers) {
+    assert.equal(answer.status, 200, answer.text);
+    assert.match(answer.text, /HTTP\/1\.1 200 OK/);
+    assert.match(answer.text, /"TextReply":"r11"/);
+    assert.doesNotMatch(answer.text, /202 Accepted|Preference-Applied|backgroundoperation/i);
+  }
+  assert.deepEqual(await operationRows(send), []);
 });

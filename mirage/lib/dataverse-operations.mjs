@@ -126,6 +126,8 @@ export function createOperationRegistry({ store } = {}) {
       ...(op.soapResult ? { soapResult: op.soapResult } : {}),
       ...(op.ownPipeline ? { ownPipeline: true } : {}),
       ...(op.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
+      // Validates a call before it is queued in the background (dataverse-customapi.mjs operationOf).
+      ...(op.prepare ? { prepare: op.prepare } : {}),
     };
   };
   const current = () => {

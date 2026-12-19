@@ -3101,7 +3101,9 @@ async function answerBatch(d, c, common) {
       user,
       caller: common.caller,
       identity,
-      prefer: parsePrefer(headers?.prefer),
+      // A part runs at once: its own Prefer: respond-async is not applied (live cov11-cross 1797705353232
+      // cross.respond-async-in-batch-part, .changeset and .json: 200 with the output, no operation row).
+      prefer: { ...parsePrefer(headers?.prefer), respondAsync: false },
       origin: c.origin,
       requestId: c.requestId,
       embedded: true,
