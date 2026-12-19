@@ -175,7 +175,6 @@
     return result;
   };
   const WEB_API_ACCEPT = { Accept: 'application/json, text/plain, */*' };
-  const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;
   const ajaxError = (message, status, body, requestId) =>
     Object.assign(new Error(message), { name: 'AjaxError', status, body, requestId });
   const canceled = (error, signal) =>
@@ -290,26 +289,31 @@
         '@odata.id': `${location.origin}/_api/${relatedEntitySetName}(${key(relatedId)})`,
       });
     },
-    async disassociateRecord(entitySetName, id, navigationProperty, _relatedEntitySetName, relatedId) {
-      await api('DELETE', `${entitySetName}(${key(id)})/${navigationProperty}(${key(relatedId)})/$ref`);
+    // The platform library names the related row in $id, for a collection-valued and a single-valued navigation alike
+    // (dec17-portal r7-spare-config-ab-1797662242300 pages-client-associate-disassociate listed.a and listed.b).
+    async disassociateRecord(entitySetName, id, navigationProperty, relatedEntitySetName, relatedId) {
+      await api(
+        'DELETE',
+        `${entitySetName}(${key(id)})/${navigationProperty}/$ref?$id=${location.origin}/_api/${relatedEntitySetName}(${key(relatedId)})`,
+      );
     },
     async getRecordCount(entitySetName) {
       return Number((await api('GET', `${entitySetName}/$count`)).data);
     },
     // File and image columns (Learn, client-api/dataverse) over the portal Web API's file-column routes
-    // (webapi-handler.mjs fileColumnRequest). The name goes in the x-ms-file-name query parameter, which carries
-    // names outside ASCII (Learn, file-column-data). ponytail: one request per file, no 4-MB chunks.
+    // (webapi-handler.mjs fileColumnRequest). ponytail: one request per file, no 4-MB chunks.
     // The platform library PUTs the bytes with the name in the x-ms-file-name header (dec17-portal
-    // r4-spare-config-ab-1797651643360 pages-client-file-columns:calls after.a and after.b); a name outside printable
-    // ASCII, which a header cannot carry as is, goes in the query parameter instead (unrecorded).
+    // r4-spare-config-ab-1797651643360 pages-client-file-columns:calls after.a and after.b), without the characters a header
+    // cannot carry (above U+00FF): pqgap-ä€.txt went as pqgap-ä.txt (r7-spare-config-ab-1797662242300
+    // pages-client-upload-sizes:non-ascii listed.a and listed.b).
     async uploadFileToColumn(entitySetName, id, columnName, file) {
       if (!(file instanceof Blob)) throw new TypeError('$pages.webAPI.uploadFileToColumn needs a File.');
-      const name = file.name || columnName;
-      const plain = PRINTABLE_ASCII.test(name);
-      const path = `${entitySetName}(${key(id)})/${columnName}`;
-      await binary('PUT', plain ? path : `${path}?x-ms-file-name=${encodeURIComponent(name)}`, {
+      const name = Array.from(file.name || columnName)
+        .filter((character) => character.codePointAt(0) <= 0xff)
+        .join('');
+      await binary('PUT', `${entitySetName}(${key(id)})/${columnName}`, {
         body: file,
-        headers: { 'Content-Type': 'application/octet-stream', ...(plain ? { 'x-ms-file-name': name } : {}) },
+        headers: { 'Content-Type': 'application/octet-stream', 'x-ms-file-name': name },
       });
     },
     async downloadFileFromColumn(entitySetName, id, columnName, options) {

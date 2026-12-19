@@ -410,7 +410,7 @@ test('languages.setActive switches the language like the language picker: /<code
   assert.throws(() => $pages.languages.setActive('../x'), TypeError);
 });
 
-// @test-kind observation: dec17-portal r4-spare-config-ab-1797651643360 pages-client-file-columns:calls (after.a and after.b, paqvilo-developer webapi-contract-parity): the platform library PUTs the bytes with x-ms-file-name and rejects with the answer's error object; the non-ASCII query fallback stays a local model
+// @test-kind observation: dec17-portal r4-spare-config-ab-1797651643360 pages-client-file-columns:calls (after.a and after.b, paqvilo-developer webapi-contract-parity): the platform library PUTs the bytes with x-ms-file-name and rejects with the answer's error object; r7-spare-config-ab-1797662242300 pages-client-upload-sizes:non-ascii (listed.a and listed.b): a name outside ASCII goes in the header too, without its characters above U+00FF
 test('webAPI file-column methods call the portal Web API file routes', async () => {
   const { window, requests } = browser();
   window.Blob = Blob;
@@ -430,10 +430,11 @@ test('webAPI file-column methods call the portal Web API file routes', async () 
     'x_items',
     SITE,
     'x_file',
-    new File(['hello'], 'résumé.txt', { type: 'text/plain' }),
+    new File(['hello'], 'résumé€.txt', { type: 'text/plain' }),
   );
   const upload = requests.find((request) => request.init.method === 'PUT');
-  assert.equal(upload.url, `/_api/x_items(${SITE})/x_file?x-ms-file-name=r%C3%A9sum%C3%A9.txt`);
+  assert.equal(upload.url, `/_api/x_items(${SITE})/x_file`);
+  assert.equal(upload.init.headers['x-ms-file-name'], 'résumé.txt');
   assert.equal(upload.init.headers.__RequestVerificationToken, 'tok');
   await $pages.webAPI.uploadFileToColumn('x_items', SITE, 'x_file', new File(['hello'], 'plain.txt'));
   const named = requests.findLast((request) => request.init.method === 'PUT');
@@ -550,6 +551,20 @@ test('lists, languages, user, ajax and webAPI work over the local services', asy
   await assert.rejects($pages.ajax.request({ url: '/_api/serverlogics/slow', signal: controller.signal }), {
     name: 'CanceledError',
   });
+});
+
+// @test-kind observation: dec17-portal r7-spare-config-ab-1797662242300 pages-client-associate-disassociate:disassociate-nn and disassociate-single (listed.a and listed.b, paqvilo-developer webapi-contract-parity): the platform library names the related row in $id for a collection-valued and a single-valued navigation alike
+test('webAPI disassociateRecord names the related row in $id', async () => {
+  const { window, requests } = browser();
+  const $pages = await window.Microsoft.PowerPages.onPagesClientApiReady();
+  await $pages.webAPI.disassociateRecord('x_items', SITE, 'x_children', 'x_others', SITE);
+  await $pages.webAPI.disassociateRecord('x_items', SITE, 'x_parent', 'x_others', SITE);
+  assert.deepEqual(
+    requests.filter((request) => request.init?.method === 'DELETE').map((request) => request.url),
+    ['x_children', 'x_parent'].map(
+      (nav) => `/_api/x_items(${SITE})/${nav}/$ref?$id=http://127.0.0.1:9/_api/x_others(${SITE})`,
+    ),
+  );
 });
 
 test('webAPI record methods call the local portal Web API', async () => {
