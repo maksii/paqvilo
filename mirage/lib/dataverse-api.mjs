@@ -876,6 +876,11 @@ function assertTypedConditionValues(query) {
           'InvalidRequest',
           { innerCode: '0x80060888' },
         );
+      else if (/^System\.String\[\]$/.test(condition?.Value?.Type ?? '') && typeof condition.Value.Value === 'string')
+        // A string array is no string (live cov3-operations 1797639396738 r3-metadata-changes-in-string-array).
+        throw new DataError(`Invalid string array '${condition.Value.Value}'.`, 400, 'InvalidRequest', {
+          innerCode: '0x80060888',
+        });
 }
 
 // The Query argument as the URL writes it: inline, or the value of its alias.

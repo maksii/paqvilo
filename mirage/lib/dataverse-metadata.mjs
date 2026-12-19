@@ -1852,6 +1852,10 @@ export function createMetadataService({
     return source(text);
   }
 
+  function tableSchemaName(src) {
+    return src.s?.schemaName ?? src.def?.schemaName ?? src.m?.dataverseMetadata?.schemaName ?? capitalize(src.logical);
+  }
+
   function entityOf(src) {
     const dm = src.m?.dataverseMetadata ?? {};
     // TableType: the mapping's (elastic tables come from a create body or the standard file); Standard otherwise.
@@ -1865,7 +1869,7 @@ export function createMetadataService({
       DataProviderId: null,
       MetadataId: importedIdOf(src.m, 'entity') ?? metadataIdOf('entity', src.logical),
       LogicalName: src.logical,
-      SchemaName: src.s?.schemaName ?? src.def?.schemaName ?? dm.schemaName ?? capitalize(src.logical),
+      SchemaName: tableSchemaName(src),
       EntitySetName: src.entitySet,
       LogicalCollectionName:
         src.s?.logicalCollectionName ?? src.def?.logicalCollectionName ?? src.m?.logicalCollectionName ?? src.entitySet,
@@ -3234,6 +3238,11 @@ export function createMetadataService({
 
   return {
     metadataId: metadataIdOf,
+    /** A table's SchemaName as EntityDefinitions writes it, or undefined for a table the metadata does not know. */
+    schemaName(logical) {
+      const src = source(logical);
+      return src ? tableSchemaName(src) : undefined;
+    },
     captureObservedVersion,
     httpSelfLookup,
     httpNavigationNames,

@@ -59,6 +59,16 @@ function cachedTableOf(api, name, miss) {
   throw metadataCacheMiss(api.store, logical, miss);
 }
 const LOGICAL_LOOKUP = { mapping: 'Logical', lazy: false };
+// A table the valid-entities functions name: one no mapping resolves is the cache's refusal by logical name (live
+// cov3-operations 1797639396738 r3-relationship-eligibility-intersect.unknown-referenced and .unknown-referencing).
+function eligibilityTableOf(api, name) {
+  try {
+    return tableOf(api, name);
+  } catch (error) {
+    if (error?.code !== 'UnknownEntity') throw error;
+    throw metadataCacheMiss(api.store, lower(name), LOGICAL_LOOKUP);
+  }
+}
 const PLATFORM_LOOKUP = { mapping: 'Platform', lazy: true };
 const writeState = (api, fn) => api.change(() => api.store.transact(fn));
 
@@ -479,7 +489,7 @@ function operations(api) {
       handle: async (c) => {
         // With no table named the answer lists every table that can be referenced.
         const name = argOf(c, 'ReferencingEntityName');
-        const referencing = name == null ? null : tableOf(api, name);
+        const referencing = name == null ? null : eligibilityTableOf(api, name);
         const listed = !referencing || canBeReferencing(referencing);
         return reply({ EntityNames: listed ? namesWhere(api, canBeReferenced) : [] }); // the empty answer is a guess
       },
@@ -494,7 +504,7 @@ function operations(api) {
       handle: async (c) => {
         // With no table named the answer lists every table that can reference another.
         const name = argOf(c, 'ReferencedEntityName');
-        const referenced = name == null ? null : tableOf(api, name);
+        const referenced = name == null ? null : eligibilityTableOf(api, name);
         const listed = !referenced || canBeReferenced(referenced);
         return reply({ EntityNames: listed ? namesWhere(api, canBeReferencing) : [] }); // the empty answer is a guess
       },

@@ -4253,7 +4253,9 @@ export function createRecordHandlers({
     if (result.paging?.moreRecords && tracked) {
       const token = encodeTrackedToken({
         pageNumber: offset / pageSize + 2,
-        table: mapping.logicalName,
+        // The cookie names the table by its SchemaName (live cov3-operations 1797639396738
+        // r3-track-changes-standard-table: Contact).
+        table: metadata?.schemaName?.(mapping.logicalName) ?? mapping.logicalName,
         max: Number.parseInt(delta, 10),
         last: rowOf(c, mapping, rows.at(-1)[mapping.idColumn])?.versionnumber ?? 0,
       });
