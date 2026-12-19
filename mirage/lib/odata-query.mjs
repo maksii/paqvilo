@@ -1121,7 +1121,7 @@ export function parseExpand(text, depth = 0, dialect) {
       validateExpandOption(key, match[2], dialect);
       options[key] = pair.slice(at + 1).trim();
     }
-    return {
+    const parsed = {
       navigation: match[1],
       select: options.$select,
       filter: options.$filter,
@@ -1133,6 +1133,9 @@ export function parseExpand(text, depth = 0, dialect) {
       ...(options.$search != null ? { search: options.$search } : {}),
       expand: options.$expand ? parseExpand(options.$expand, depth + 1, dialect) : [],
     };
+    // The options in the order the request wrote them (an expanded collection's nextLink repeats that order).
+    Object.defineProperty(parsed, 'optionOrder', { value: Object.keys(options).map((key) => key.slice(1)) });
+    return parsed;
   });
 }
 

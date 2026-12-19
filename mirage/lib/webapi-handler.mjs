@@ -504,6 +504,9 @@ function requestErrorResponse({ internal, error, details, respond }) {
     return respond(400, '9004010B', `The ${details.option} query parameter is not supported`, plain);
   if (internal === 'WebApiConfigurationTable')
     return respond(404, '9004010E', `Configuration table ${details.table} is not supported.`, plain);
+  // The platform's own message, its placeholder unformatted (portal-entity-definitions.mjs).
+  if (internal === 'PortalEntityDefinitionsRefused')
+    return respond(403, '9004010E', 'Configuration table {0} is not supported.', plain);
   if (['ResourceNotFound', 'WebApiTableNotEnabled', 'UnknownEntity'].includes(internal))
     return respond(
       404,
@@ -1888,17 +1891,34 @@ const sendText = (t, value) => {
   t.res.end(primitive ? '\uFEFF' + text : text);
 };
 
+// A single-valued expansion without $select is described by the related table's column list, in its order
+// (dec17-portal r10-spare-expand-ab-1797681411644 and r10-spare-expand-enabled-ab-1797681833660
+// expand-single-and-collection-top:contact-no-select, contact.a and contact.b: pqpcf_contact(fullname,contactid) for the
+// list fullname,contactid).
+function expandedListedColumns(t, target) {
+  if (!target) return [];
+  const settings = policyPortal(t.store, t.deps)?.settings ?? {};
+  return String(settings[`Webapi/${target.logicalName}/fields`] ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
 /** OData context URL: $metadata#set(select,nav(select)) as the platform publishes it. */
 function contextUrl(t, mapping, params, { entity = false } = {}) {
-  const describe = (select, expand) => {
+  const describe = (select, expand, owner) => {
     const parts = [...(select ?? [])];
-    for (const spec of expand ?? [])
-      parts.push(`${spec.navigation}(${describe(parseSelect(spec.select), spec.expand ?? []).join(',')})`);
+    for (const spec of expand ?? []) {
+      const rel = owner ? ownRelationship(owner, spec.navigation) : null;
+      const target = rel ? t.store.resolveMapping(rel.entity) : null;
+      const columns =
+        spec.select == null && rel?.many === false ? expandedListedColumns(t, target) : parseSelect(spec.select);
+      parts.push(`${spec.navigation}(${describe(columns, spec.expand ?? [], target).join(',')})`);
+    }
     return parts;
   };
   const select = mapping === t.mapping && params?.has('$select') ? (t.contextSelect ?? params.get('$select')) : null;
   const parts = params
-    ? describe(parseSelect(select ?? params.get('$select')), parseExpand(params.get('$expand')))
+    ? describe(parseSelect(select ?? params.get('$select')), parseExpand(params.get('$expand')), mapping)
     : [];
   const partsSuffix = parts.length ? `(${parts.join(',')})` : '';
   return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}${partsSuffix}${entity ? '/$entity' : ''}`;
@@ -2408,6 +2428,7 @@ function applyContextParams(policy, result) {
  * <navigation>@odata.nextLink to the navigation of that parent (hosted session F1, API-02b, two runs, with and without
  * nested options; a keyed read's expansion carries neither). The lookup is the platform's, outside the column list.
  */
+const NEXT_LINK_OPTIONS = ['select', 'filter', 'orderby', 'top'];
 function linkExpandedCollections(t, mapping, row, specs) {
   for (const spec of specs) {
     const rel = ownRelationship(mapping, spec.navigation);
@@ -2429,7 +2450,10 @@ function linkExpandedCollections(t, mapping, row, specs) {
       child[lookup] = parentId;
       children[index] = t.formatter.orderEntity(child, target);
     }
-    const options = ['select', 'filter', 'orderby', 'top']
+    // In the request's order (dec17-portal r10-spare-expand-ab-1797681411644 and r10-spare-expand-enabled-ab-1797681833660
+    // expand-single-and-collection-top:collection-top: ($select=…;$top=1;$orderby=…) linked ?$select=…&$top=1&$orderby=…).
+    const written = (spec.optionOrder ?? []).filter((key) => NEXT_LINK_OPTIONS.includes(key));
+    const options = [...written, ...NEXT_LINK_OPTIONS.filter((key) => !written.includes(key))]
       .filter((key) => spec[key] != null && spec[key] !== '')
       .map((key) => `$${key}=${encodeURIComponent(spec[key])}`);
     const query = options.length ? `?${options.join('&')}` : '';

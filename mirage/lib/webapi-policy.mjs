@@ -163,10 +163,18 @@ export const POWER_PAGES_TABLES = new Map(
   ].map((logical) => [logical === 'mspp_websiteaccess' ? 'mspp_websiteaccesses' : `${logical}s`, logical]),
 );
 
-/* NOSONAR */ function configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt) {
+/* NOSONAR */ function configuredWebApiFields(
+  portal,
+  mapping,
+  prefix,
+  settings,
+  columnType,
+  wildcardExempt,
+  expansion,
+) {
   if (
     WEBAPI_UNSUPPORTED_TABLES.has(mapping.logicalName) ||
-    String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() !== 'true'
+    (!expansion && String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() !== 'true')
   )
     denied(`Resource not found for the segment '${mapping.entitySet}'.`, 'WebApiTableNotEnabled', 404, {
       segment: mapping.entitySet,
@@ -322,7 +330,13 @@ const lookupValueWrite = () =>
     { innerCode: '0x80060888' },
   );
 
-export function webApiPolicy(portal, store, entity) {
+/**
+ * expansion: the policy of a table read through $expand from another table. Its column list governs whether it is
+ * enabled or not (dec17-portal r10-spare-expand-ab-1797681411644, phases contact.a and contact.b: with
+ * Webapi/contact/fields listing fullname,contactid and no Webapi/contact/enabled, $expand=pqpcf_contact($select=fullname)
+ * answered 200; scope-item-contact-parent: with no contact list the same expansion named fullname as not enabled).
+ */
+export function webApiPolicy(portal, store, entity, { expansion = false } = {}) {
   const mapping = store.resolveMapping(entity),
     prefix = `Webapi/${mapping.logicalName}/`,
     settings = portal.settings ?? {};
@@ -342,7 +356,7 @@ export function webApiPolicy(portal, store, entity) {
   const wildcardExempt =
     portal.observed?.webApiWildcard === 'exempt' &&
     (expiry === undefined || Date.parse(expiry) > Number(store.clock?.now() ?? Date.now()));
-  const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt);
+  const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt, expansion);
   // The configured list in its own order: a select-less read reads these columns (selectLessColumns).
   const listed = [...fields];
   // A custom activity's inherited columns (activityid, subject, description, ...) are checked against
@@ -438,9 +452,13 @@ export function webApiPolicy(portal, store, entity) {
   // A response always carries the primary key; a request that names a column needs it listed.
   const allowed = (name) =>
     !reserved(name) && (name === mapping.idColumn || columnListed(name)) && columnAllowed(name, 'read');
+  // Through an expansion into a table that is not enabled, the key is a column like any other: it needs listing
+  // (dec17-portal r10-spare-expand-ab-1797681411644 expand-single-and-collection-top:key, before, listed.a/b and restored:
+  // $expand=pqpcf_contact($select=contactid) answered 403 naming contactid, and 200 once the contact list named it).
+  const keyReadable = !expansion || String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() === 'true';
   const readable = (name) =>
     !reserved(name) &&
-    ((name === mapping.idColumn && !inheritedColumn(name)) || columnListed(name)) &&
+    ((name === mapping.idColumn && keyReadable && !inheritedColumn(name)) || columnListed(name)) &&
     columnAllowed(name, 'read');
   // Power Pages answers 400 InvalidAttribute (90040100) for a column the table
   // doesn't have and 403 AttributePermissionIsMissing (90040101) for a real but
@@ -720,7 +738,7 @@ export function webApiPolicy(portal, store, entity) {
   // $expand=<lookup to an unenabled table>($select=<column>) answered 403 "Attribute <column> in table <table> …").
   const expandedTablePolicy = (table, spec) => {
     try {
-      return webApiPolicy(portal, store, table);
+      return webApiPolicy(portal, store, table, { expansion: true });
     } catch (error) {
       const first = String(spec.select ?? '')
         .split(',')
@@ -770,6 +788,10 @@ export function webApiPolicy(portal, store, entity) {
     const nested = new URLSearchParams();
     for (const key of ['select', 'filter', 'orderby', 'top']) if (spec[key] != null) nested.set(`$${key}`, spec[key]);
     const target = expandedTablePolicy(rel.entity, spec);
+    // Without $select an expansion reads the related table's listed columns: with none listed it is refused as All
+    // Columns (dec17-portal r10-spare-expand-ab-1797681411644 expand-single-and-collection-top:contact-no-select, before,
+    // listed.a/b and restored).
+    if (spec.select == null && !target.fields.length) allColumnsDenied(target.mapping);
     target.assertQuery(nested, aliases);
     for (const child of spec.expand ?? []) target.assertExpand(child, aliases);
   };
@@ -929,7 +951,8 @@ export function webApiPolicy(portal, store, entity) {
   };
   const relatedPolicies = new Map();
   const relatedPolicy = (table) => {
-    if (!relatedPolicies.has(table)) relatedPolicies.set(table, webApiPolicy(portal, store, table));
+    if (!relatedPolicies.has(table))
+      relatedPolicies.set(table, webApiPolicy(portal, store, table, { expansion: true }));
     return relatedPolicies.get(table);
   };
   // The transaction currency of a row whose listed money column is read comes with it, under its wire name, while the

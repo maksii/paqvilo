@@ -32,7 +32,13 @@ const metadata = createMetadataService({
   },
 });
 // tst_row is in the exported Solution metadata; tst_local only in the local mappings. No Webapi site setting is needed.
-const PORTAL = { settings: {}, webApiEntities: { tst_row: { fields: {} } } };
+// The 2026-11-26 site answered the read: observed.webApiEntityDefinitions "answered" (the default refusal is in
+// portal-entity-definitions-refused.test.mjs).
+const PORTAL = {
+  settings: {},
+  observed: { webApiEntityDefinitions: 'answered' },
+  webApiEntities: { tst_row: { fields: {} } },
+};
 const contact = { id: 'c0000000-0000-4000-8000-000000000001', contactId: 'c0000000-0000-4000-8000-000000000001' };
 const administrator = { ...contact, roles: ['Administrators'] };
 const member = { ...contact, roles: ['Authenticated Users'] };
@@ -202,6 +208,10 @@ test('a running portal keeps RelationshipDefinitions, GlobalOptionSetDefinitions
       sourceDir: dir,
       stateFile: path.join(dir, 'state.json'),
       watch: false,
+      observed: {
+        webApiEntityDefinitions: 'answered',
+        evidence: 'pcf-parity metadata-raw-admin2-1795684424035 (2026-11-26)',
+      },
       initial: {
         version: 1,
         mappings: {

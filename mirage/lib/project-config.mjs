@@ -102,6 +102,8 @@ const OBSERVED_CHOICES = {
   // Stable reader exception/message wrappers differ by site; generated CLR stacks are not reproduced.
   webApiErrorDetails: ['diagnostic', 'odata-wrapper'],
   webApiCollectionUnlink: ['navigation', 'lookup'],
+  // The code component host's EntityDefinitions read: refused (every recording since 2026-12-17) or answered (2026-11-26).
+  webApiEntityDefinitions: ['refused', 'answered'],
   webApiWriteHeaders: ['local', 'ignored'],
   webApiWriteResponse: ['local', 'portal-classic', 'portal-empty-204'],
   webApiReadResponse: ['local', 'jsonnet-indented'],

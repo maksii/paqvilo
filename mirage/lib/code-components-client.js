@@ -2460,7 +2460,7 @@
     );
   }
   // utils.getEntityMetadata: the control's call sends exactly one request, no caching (captured URL encoding).
-  async function pcfEntityMetadata(name, attributes) {
+  async function pcfEntityMetadata(name, attributes, send) {
     const logical = String(name ?? '').toLowerCase();
     if (!/^[a-z_][a-z\d_]*$/.test(logical)) throw new Error('PCF utils.getEntityMetadata needs a table logical name');
     const requested = valuesOf(attributes).map((column) => String(column).toLowerCase());
@@ -2471,22 +2471,27 @@
     const query = filter
       ? '?$expand=Attributes($filter=' + filter.replaceAll(' ', '%20').replaceAll("'", '%27') + ')'
       : '';
-    const response = await fetch("/_api/EntityDefinitions(LogicalName='" + logical + "')" + query, {
-      credentials: 'same-origin',
-      // The host's request headers: the portal answers EntityDefinitions only with
-      // pcf-entity-logical-name; no anti-forgery token is sent.
-      headers: {
-        'pcf-entity-logical-name': logical,
-        'x-requested-with': 'XMLHttpRequest',
-        'content-type': 'application/json',
-        accept: '*/*',
-      },
-    });
-    if (!response.ok)
-      throw Object.assign(new Error('PCF utils.getEntityMetadata HTTP ' + response.status), {
-        status: response.status,
+    return send(async () => {
+      const response = await fetch("/_api/EntityDefinitions(LogicalName='" + logical + "')" + query, {
+        credentials: 'same-origin',
+        // The host's request headers: pcf-entity-logical-name, and the anti-forgery token since December 2026
+        // (dec17-portal r10-spare-defs-page a and b; the 2026-11-26 host sent none).
+        headers: {
+          'pcf-entity-logical-name': logical,
+          'x-requested-with': 'XMLHttpRequest',
+          'content-type': 'application/json',
+          accept: '*/*',
+          __RequestVerificationToken: await token(),
+        },
       });
-    const definition = await response.json();
+      if (!response.ok)
+        throw Object.assign(new Error('PCF utils.getEntityMetadata HTTP ' + response.status), {
+          status: response.status,
+        });
+      return entityMetadataValue(await response.json());
+    });
+  }
+  function entityMetadataValue(definition) {
     // The platform flattens the table labels to the user's label.
     const label = (value) => value?.UserLocalizedLabel?.Label ?? value?.LocalizedLabels?.[0]?.Label ?? null;
     const metadata = {};
@@ -2567,9 +2572,10 @@
     const columnLabel = ['multiselect', 'status'].includes(spec.nativeBinding?.control) && native?.label;
     const modeLabel = columnLabel || spec.schemaName || spec.constructor;
     const readOnly = spec.args?.disabled === true || spec.args?.disabled === 'true';
-    const webApiFailure = (operation, entityType, error) => {
+    // surface: the host member, webAPI or utils (utils.getEntityMetadata rejects as the webAPI calls do).
+    const webApiFailure = (operation, entityType, error, surface = 'webAPI') => {
       const detail = {
-        operation,
+        operation: surface === 'webAPI' ? operation : surface + '.' + operation,
         entityType: entityType ?? null,
         message: errorText(error),
         errorCode: error?.errorCode ?? null,
@@ -2579,18 +2585,20 @@
       debug.webApiErrors = [...(debug.webApiErrors ?? []), detail].slice(-20);
       host.trace('webAPI:rejected');
       console.warn(
-        'Paqvilo: PCF webAPI.' +
+        'Paqvilo: PCF ' +
+          surface +
+          '.' +
           operation +
           ' rejected; Power Pages rejects with undefined, the detail is in inspect().webApiErrors',
         detail,
       );
       return Promise.reject(undefined); // NOSONAR: the Power Pages host rejects every webAPI call with undefined (captured)
     };
-    const webApi = (operation, entityType, run) => {
+    const webApi = (operation, entityType, run, surface = 'webAPI') => {
       try {
-        return run().catch((error) => webApiFailure(operation, entityType, error));
+        return run().catch((error) => webApiFailure(operation, entityType, error, surface));
       } catch (error) {
-        return webApiFailure(operation, entityType, error);
+        return webApiFailure(operation, entityType, error, surface);
       }
     };
     const unsupportedWebApi = (operation) => () =>
@@ -2774,7 +2782,15 @@
         createPerformanceMarker: utilsStub('createPerformanceMarker', 1),
         createPerformanceStopwatch: utilsStub('createPerformanceStopwatch', 1),
         log: utilsStub('log', 3),
-        getEntityMetadata: [2, (name, attributes) => pcfEntityMetadata(name, attributes)],
+        // A refused metadata read rejects with undefined (dec17-portal r10-spare-defs-page a and b: the host's own call,
+        // 403 9004010E); an invalid argument stays Paqvilo's own error, sent before any request.
+        getEntityMetadata: [
+          2,
+          (name, attributes) =>
+            pcfEntityMetadata(name, attributes, (request) =>
+              webApi('getEntityMetadata', name ?? null, request, 'utils'),
+            ),
+        ],
         // Rejects with undefined.
         getEntitiesMetadata: [1, () => Promise.reject(undefined)], // NOSONAR: the Power Pages host rejects with undefined
         getParentControlName: utilsStub('getParentControlName', 0),

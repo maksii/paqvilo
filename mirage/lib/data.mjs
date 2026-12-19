@@ -5008,6 +5008,27 @@ export class DataStore {
       };
     return row;
   }
+  /**
+   * A portal $apply groupby by a lookup's wire name (_x_value) reaches Dataverse as an attribute of that name, which the
+   * table does not have: 400 9004010D with cdscode 0x80041103, with or without $select, once the column list allows the
+   * name (dec17-portal r10-spare-apply-ab-1797681037161 apply-groupby-lookup-value, phases both.a/b and wire.a/b; unlisted
+   * it is the 403 90040101 of the select-less read).
+   */
+  refuseLookupGroupby(m, steps, metadata) {
+    for (const step of steps)
+      for (const property of step.kind === 'groupby' ? (step.properties ?? []) : []) {
+        const name = property.length === 1 ? property[0] : null;
+        const type =
+          name && /^_.+_value$/.test(name) && this.fieldDefinition(m.logicalName, name, metadata)?.dataverseType;
+        if (['lookup', 'customer', 'owner'].includes(type))
+          throw new DataError(
+            `'${m.logicalName}' entity doesn't contain attribute with Name = '${name}' and NameMapping = 'Logical'.`,
+            400,
+            'InvalidFetchXml',
+            { innerCode: '0x80041103', entity: m.logicalName, attribute: name },
+          );
+      }
+  }
   /** Field metadata from explicit mappings or a caller-supplied solution metadata resolver. */
   fieldDefinition(logical, attribute, metadata) {
     if (!attribute) return undefined;
@@ -6215,6 +6236,8 @@ export class DataStore {
     return rows;
   }
   queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options }) {
+    if (options.portalRequest === true)
+      this.refuseLookupGroupby(m, parseApply(p.$apply, queryOptions), options.metadata);
     for (const key of options.nativeQuery === true ? [] : ['$select', '$expand', '$skip'])
       if (own(p, key)) throw new DataError(`OData $apply can't be combined with ${key}`, 400, 'UnsupportedQuery');
     let steps = parseApply(p.$apply, queryOptions);
