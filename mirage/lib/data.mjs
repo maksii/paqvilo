@@ -257,6 +257,13 @@ function filteredAggregate(steps) {
     rest.some((step) => step.kind === 'aggregate' || step.aggregates?.length)
   );
 }
+// observed.webApiApply rows-only: every $apply of groupby or aggregate steps, after an optional filter, answers one empty
+// object per matching row (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 apply-plain-groupby
+// filtered and unfiltered and apply-aggregate-without-filter; r2-probe-window-ab-1797640660728 filter then plain groupby).
+function rowsOnlyApply(steps) {
+  const rest = steps[0]?.kind === 'filter' ? steps.slice(1) : steps;
+  return rest.length > 0 && rest.every((step) => ['groupby', 'aggregate'].includes(step.kind));
+}
 /**
  * Whether $apply groups by the row key, filters by the primary name and reads no other column: the index of the name then
  * answers the query, by name and key (live open36 group.2, .3 and fetch.key).
@@ -6142,6 +6149,10 @@ export class DataStore {
     // apply-aggregate-sum, runs a and b: a column filter then groupby/$count or sum and max answered the same).
     if (options.portalRequest === true && filteredAggregate(steps))
       return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
+    if (options.portalRequest === true && this.observed?.webApiApply === 'rows-only' && rowsOnlyApply(steps)) {
+      const matched = steps[0].kind === 'filter' ? evaluateApply([steps[0]], rows, applyContext).rows : rows;
+      return { value: matched.map(() => ({})), rowsOnly: true };
+    }
     const applied = evaluateApply(steps, rows, applyContext);
     let values = applied.rows;
     if (order.length) values = this.sortAppliedQuery(values, order, steps, sortOptions, ctx, m);

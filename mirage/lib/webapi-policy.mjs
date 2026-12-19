@@ -552,6 +552,21 @@ export function webApiPolicy(portal, store, entity) {
       ['choice', 'multichoice', 'boolean'].includes(fieldKind(definition)) || /^(?:statecode|statuscode)$/i.test(base)
     );
   };
+  // observed.webApiFetchAggregateKey listed: an aggregated FetchXML attribute is checked against the list itself, so the
+  // primary key, readable otherwise, is refused when the list does not name it (dec17-portal spare-more3-a-1797646605273
+  // and spare-more3-b-1797646665599 fetchxml-aggregate-check-order only-aggregate-unlisted: aggregate="count" on the
+  // unlisted key answered 403 90040101). By default the key counts as a listed column does.
+  const aggregateKeyListed = store.observed?.webApiFetchAggregateKey === 'listed';
+  const assertAggregated = (name) => {
+    if (fetchLookup(name) || !aggregateKeyListed) return assertFetch(name);
+    if (reserved(name))
+      denied('Private simulator columns are not available through the public Web API.', 'WebApiPrivateField', 403, {
+        attribute: name,
+        table: mapping.logicalName,
+      });
+    assertExists(name);
+    if (!(columnListed(name) && columnAllowed(name, 'read'))) notEnabled(name, deniedTable(name));
+  };
   const assertFetch = (name) => {
     const generated = fetchLookup(name);
     if (!generated) return assert(name);
@@ -930,6 +945,7 @@ export function webApiPolicy(portal, store, entity) {
     readable,
     assert,
     assertFetch,
+    assertAggregated,
     assertSelectLess,
     selectLessColumns,
     singleValuedLookup,
@@ -1077,7 +1093,18 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   // not enable (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 fetchxml-all-attributes: 403
   // 90040101 "Attribute All Columns in table pqpcf_item is not enabled for Web Api."); by default the answer is projected.
   const allAttributesRefused = store.observed?.webApiFetchAllAttributes === 'refused';
+  // The aggregated attributes of an entity are checked before its other children, whatever their order (dec17-portal
+  // spare-more3-a-1797646605273 and spare-more3-b-1797646665599 fetchxml-aggregate-check-order groupby-first and
+  // aggregate-first: with the groupby column and the counted key both unlisted, each order named the counted key).
   function walkEntityChildren(node, policy) {
+    if (policy.assertAggregated)
+      for (const child of node.children)
+        if (
+          child.name === 'attribute' &&
+          child.attrs.aggregate &&
+          !(ignoredNames && policy.virtualName?.(child.attrs.name))
+        )
+          policy.assertAggregated(child.attrs.name);
     for (const child of node.children) {
       if (child.name === 'all-attributes' && allAttributesRefused && policy.fields && !policy.fields.includes('*'))
         allColumnsDenied(policy.mapping);

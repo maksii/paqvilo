@@ -474,6 +474,7 @@ const UNEXPECTED_FAILURES = new Set([
   'WebApiFileRangeReversed',
   'WebApiRoutePrefixCase',
   'WebApiScopeRelationshipMissing',
+  'WebApiParentScopeRelationshipMissing',
 ]);
 const unexpectedFailure = (internal, details) =>
   UNEXPECTED_FAILURES.has(internal) ||
@@ -2163,6 +2164,22 @@ function manyToManyChain(store, rule) {
   return false;
 }
 
+// A single-row read, update or delete the caller's grants cover through an observed unlinked Parent-scope permission
+// (permissions.mjs unlinkedParentReplay) fails: 500 9004010A without innererror (dec17-portal
+// r2-item-parent-ab-1797642739716 norel.a and norel.b: keyed reads of a child and of a parentless row and the lookup bind
+// PATCH). A delete was not recorded; it fails as the recorded single-row operations do rather than reading as Global.
+function assertUnlinkedParentGrant(t, mapping, operation) {
+  if (t.deps.identity?.admin) return;
+  if (!t.store.rules(mapping.logicalName, operation, t.deps.identity).some((rule) => rule.observedUnlinkedParent))
+    return;
+  throw new DataError(
+    'A Parent scope table permission without a relationship cannot check a single row.',
+    500,
+    'WebApiParentScopeRelationshipMissing',
+    { hideInner: true },
+  );
+}
+
 /** 403 90040120 when the caller holds no read grant on the table. */
 function assertTableReadable(t, mapping) {
   const { store, deps } = t;
@@ -2667,6 +2684,7 @@ function entityProjection(t) {
   // A keyed read granted only by a scope permission without a relationship fails as a collection does (dec17-portal
   // scope-self-and-account account.a and account.b: GET <set>(<id>) answered 500 9004010A).
   if (unresolvedScopeGrant(t.store, mapping.logicalName, t.deps.identity)) assertTableReadable(t, mapping);
+  assertUnlinkedParentGrant(t, mapping, 'read');
   readRecord(t, mapping, id, target.key);
   assertReadExpansion(t, mapping, params.get('$expand'), true);
   const portalPrimaryKeyProjection =
@@ -2992,6 +3010,7 @@ function portalCreate(t, mapping, data, extra) {
   return records.createInternal(portalContext(t), mapping.logicalName, data, internalOptions(t, extra));
 }
 function portalUpdate(t, mapping, id, data, extra) {
+  assertUnlinkedParentGrant(t, mapping, 'update');
   assertUpdatePermissionQueryAdmission(t, mapping);
   const records = t.store.recordPipeline;
   if (!records)
@@ -3214,6 +3233,7 @@ async function deleteEntity(t) {
   const { mapping, target } = t;
   const { id } = locate(t, mapping, target.key);
   if (id == null) throw readNotFound(t, mapping, target.key);
+  assertUnlinkedParentGrant(t, mapping, 'delete');
   try {
     await portalWrite(t, () => portalRemove(t, mapping, id));
   } catch (error) {

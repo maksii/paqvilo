@@ -118,6 +118,7 @@ const OBSERVED_CHOICES = {
   // Replay a recorded inactive-parent defect only for a site observed to have it.
   // Normal exported permission graphs keep incomplete parent chains closed.
   tablePermissionOrphans: ['closed', 'unrestricted'],
+  tablePermissionParentWithoutRelationship: ['unfiltered-collections'],
   tablePermissionQueryPipeline: ['row-filtered', 'native-classic'],
   portalFetchLookupDisplayProjection: ['omit-scalars'],
   portalFetchTextInequality: ['include-explicit-null'],
@@ -197,6 +198,8 @@ const OBSERVED_CHOICES = {
   webApiManyToManyParentChain: ['unexpected-error'],
   webApiNavigationListing: ['by-name'],
   webApiPagingCursor: ['keyset'],
+  webApiApply: ['rows-only'],
+  webApiFetchAggregateKey: ['listed'],
   // A write's Web API field listing matches names exactly before the bind navigation check (dataverse-parity.md).
   webApiFieldListCase: ['exact'],
   // A FetchXML <all-attributes/> on a table with a column list is refused as All Columns (dataverse-parity.md).
