@@ -1075,8 +1075,13 @@ export function install(api) {
     if (token) return chunk(c, { mapping, id, column, kind, def, token });
     const chunked = String(header(c, 'x-ms-transfer-mode') ?? '').toLowerCase() === 'chunked';
     // A direct single upload without a name stores Untitled.txt (live cov-writes writes.file-upload-no-name).
-    const name = !chunked && c.dataverseHttpReader && !c.portal ? namedFile(c) || UNNAMED : fileName(c);
+    const native = c.dataverseHttpReader && !c.portal;
+    // A chunked start may leave the name to its chunks (live cov7-writes writes.r7-chunked-start-without-name).
+    const name = native ? namedFile(c) || (chunked ? null : UNNAMED) : fileName(c);
     if (chunked) {
+      // A chunked start with a name the organization blocks opens no session (live cov7-writes
+      // writes.r7-chunked-blocked-extension.start, .header.start: the name in the query or the header).
+      if (kind === 'file' && name) assertExtensionAllowed(store.state, name);
       const continuation = uuid();
       const fileId = fileUuid();
       openSession(continuation, {
@@ -1182,6 +1187,11 @@ export function install(api) {
       session.fileId = fileUuid();
       session.key = fileKey(session.fileId);
     }
+    // A chunk that names the file renames it, unchecked (live cov7-writes writes.r7-chunked-blocked-extension.renamed stored
+    // an .exe name sent on the chunk of a .txt start).
+    const renamed = namedFile(c);
+    if (renamed) session.name = renamed;
+    if (last && !session.name) throw invalid('x-ms-file-name is required.');
     const block = `r${session.received}`;
     reserve(session, session.received + bytes.length);
     if (routed(session.key)) {
@@ -1913,7 +1923,9 @@ export function install(api) {
       const input = bodyOf(c);
       const { mapping, id } = targetOf(store, input.Target);
       const found = fileColumn(mapping, input.FileAttributeName);
-      if (!found) throw invalid(`${input.FileAttributeName} is not a file or image column of ${mapping.logicalName}.`);
+      // A column that is no file or image, or no column at all, is named as an invalid file attribute (live cov7-writes
+      // writes.r7-file-blocks-download-non-file-column, .absent).
+      if (!found) throw invalid(`Invalid File Attribute Name: [${input.FileAttributeName}].`, '0x80090007');
       const row = recordOf(store, mapping, id);
       authorize(c, mapping, 'read', row);
       authorizeColumn(c, mapping, found.column, 'read', id);

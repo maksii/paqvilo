@@ -27,6 +27,9 @@ const refusal = (message, status) =>
  */
 export function checkWriteHeaders(store, c) {
   const { route, method, headers } = c;
+  // An If-None-Match of a bare null, in any case, is no condition: the request runs as without it, on a row or a property
+  // (live cov7-writes writes.r7-if-none-match-null-*; a quoted "null" is an entity tag).
+  if (headers && /^null$/i.test(headerOf(headers, 'if-none-match') ?? '')) delete headers['if-none-match'];
   if (!headers || (route?.kind !== 'collection' && route?.kind !== 'entity')) return;
   const ifMatch = headerOf(headers, 'if-match');
   if (route.kind === 'collection' && method === 'POST') {
@@ -40,12 +43,24 @@ export function checkWriteHeaders(store, c) {
   }
   // A DELETE takes the same forms (live cov6-writes writes.r6-delete-if-match-malformed: a bare version number is ignored and
   // the row deleted, a list is 405, a version with If-None-Match is refused).
-  if (route.kind !== 'entity' || ifMatch === undefined || (method !== 'PATCH' && method !== 'DELETE')) return;
-  if (headerOf(headers, 'if-none-match') !== undefined && (ifMatch === '*' || ENTITY_TAG.test(ifMatch)))
-    throw refusal(
-      `The specified combination of If-Match having ${ifMatch === '*' ? '*' : 'a version number'} and If-None-Match having * or a version number isn't valid.`,
-      400,
-    );
+  if (route.kind !== 'entity' || (method !== 'PATCH' && method !== 'DELETE')) return;
+  const ifNoneMatch = headerOf(headers, 'if-none-match');
+  // A DELETE takes no If-None-Match of its own (live cov7-writes writes.r7-if-none-match-null-with-if-match.quoted.delete).
+  if (ifMatch === undefined) {
+    if (method === 'DELETE' && ifNoneMatch !== undefined)
+      throw refusal("The specified If-None-Match condition isn't supported for a DELETE request.", 400);
+    return;
+  }
+  // * on either side of a pair is refused; a version beside an entity tag leaves the If-None-Match aside (live cov7-writes
+  // writes.r7-if-none-match-null-with-if-match.quoted.patch.etag and .quoted.delete.etag answered 204).
+  if (ifNoneMatch !== undefined && (ifMatch === '*' || ENTITY_TAG.test(ifMatch))) {
+    if (ifMatch !== '*' && ifNoneMatch !== '*') delete headers['if-none-match'];
+    else
+      throw refusal(
+        `The specified combination of If-Match having ${ifMatch === '*' ? '*' : 'a version number'} and If-None-Match having * or a version number isn't valid.`,
+        400,
+      );
+  }
   if (ifMatch.split(',').length > 1)
     throw refusal(`Only one ETag is allowed in ${route.set}(${route.key}) action.`, 405);
   if (ifMatch !== '*' && !ENTITY_TAG.test(ifMatch)) delete headers['if-match'];

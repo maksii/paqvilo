@@ -165,3 +165,92 @@ test('a note block commit naming a block never uploaded fails unnamed; an attach
     message: 'The attachment cannot be saved. The ObjectTypeCode and ObjectID are missing.',
   });
 });
+
+// @test-kind observation: live cov7-writes/1797658346750 writes.r7-if-none-match-null-put-property and
+// writes.r7-if-none-match-null-with-if-match send If-None-Match as null, "null" and Null on properties and rows
+test('an If-None-Match of a bare null is no condition; a quoted null is an entity tag', async (t) => {
+  const host = await fixture(t);
+  const property = `/samples(${ITEM})/name`;
+  for (const value of ['null', 'Null']) {
+    assert.equal((await host.request('PUT', property, { value: `put ${value}` }, { 'if-none-match': value })).ok, true);
+    assert.equal((await host.request('GET', property, null, { 'if-none-match': value })).status, 200);
+    const star = await host.request(
+      'PATCH',
+      `/samples(${ITEM})`,
+      { name: value },
+      { 'if-match': '*', 'if-none-match': value },
+    );
+    assert.equal(star.status, 200);
+  }
+  assert.equal(host.store.state.tables.sample[0].name, 'Null');
+  const quoted = await host.request('PUT', property, { value: 'quoted' }, { 'if-none-match': '"null"' });
+  assert.equal((await errorOf(quoted, 405)).message, 'Versioning is not supported at property level.');
+  const etag = (await host.json(await host.request('GET', `/samples(${ITEM})?$select=name`), 200))['@odata.etag'];
+  const pair = await host.request(
+    'PATCH',
+    `/samples(${ITEM})`,
+    { name: 'pair' },
+    { 'if-match': etag, 'if-none-match': '"null"' },
+  );
+  assert.equal(pair.status, 200);
+  const starQuoted = await host.request('DELETE', `/samples(${ITEM})`, null, {
+    'if-match': '*',
+    'if-none-match': '"null"',
+  });
+  assert.equal(
+    (await errorOf(starQuoted, 400)).message,
+    "The specified combination of If-Match having * and If-None-Match having * or a version number isn't valid.",
+  );
+  const alone = await host.request('DELETE', `/samples(${ITEM})`, null, { 'if-none-match': '"null"' });
+  assert.deepEqual(await errorOf(alone, 400), {
+    code: '0x80060888',
+    message: "The specified If-None-Match condition isn't supported for a DELETE request.",
+  });
+  assert.equal(host.store.state.tables.sample.length, 1);
+  assert.equal(
+    (await host.request('DELETE', `/samples(${ITEM})`, null, { 'if-match': '*', 'if-none-match': 'null' })).status,
+    204,
+  );
+  assert.equal(host.store.state.tables.sample.length, 0);
+});
+
+// @test-kind observation: live cov7-writes/1797658346750 writes.r7-chunked-blocked-extension (.header, .renamed) and
+// writes.r7-chunked-start-without-name, writes.r7-file-blocks-download-non-file-column (.absent)
+test('a chunked start checks its name, may leave it to the chunk, and a chunk renames the file', async (t) => {
+  const host = await fixture(t);
+  const path = `/samples(${ITEM})/attachment`;
+  const start = (headers, query = '') =>
+    host.request('PATCH', `${path}${query}`, null, { 'x-ms-transfer-mode': 'chunked', ...headers });
+  assert.deepEqual(await errorOf(await start({}, '?x-ms-file-name=a.exe'), 400), BLOCKED);
+  assert.deepEqual(await errorOf(await start({ 'x-ms-file-name': 'a.exe' }), 400), BLOCKED);
+  const send = async (headers) => {
+    const opened = await start(headers);
+    assert.equal(opened.status, 200);
+    const location = new URL(opened.headers.get('location'));
+    return fetch(location, {
+      method: 'PATCH',
+      headers: {
+        authorization: host.bearer,
+        'content-type': 'application/octet-stream',
+        'x-ms-file-name': 'b.exe',
+        'content-range': 'bytes 0-4/5',
+      },
+      body: 'hello',
+    });
+  };
+  assert.equal((await send({})).status, 204);
+  assert.equal(host.store.state.tables.sample[0].attachment_name, 'b.exe');
+  assert.equal((await send({ 'x-ms-file-name': 'a.txt' })).status, 204);
+  assert.equal(host.store.state.tables.sample[0].attachment_name, 'b.exe');
+  for (const column of ['name', 'absent'])
+    assert.deepEqual(
+      await errorOf(
+        await host.request('POST', '/InitializeFileBlocksDownload', {
+          Target: { '@odata.type': 'Microsoft.Dynamics.CRM.sample', sampleid: ITEM },
+          FileAttributeName: column,
+        }),
+        400,
+      ),
+      { code: '0x80090007', message: `Invalid File Attribute Name: [${column}].` },
+    );
+});
