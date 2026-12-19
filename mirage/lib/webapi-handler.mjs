@@ -2506,15 +2506,14 @@ function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, sto
   }
   // The final page carries neither morerecords nor the paging cookie (fetchxml/page-results).
   if (!fetched.more_records) return;
-  // The portal object model's answer (observed portalFetchXmlAuthoring=portal-classic) carries the paging cookie of a page
-  // with more rows but no morerecords annotation (dec17-portal spare-more fetchxml-paging-cookie page1 and page2, runs a
-  // and b).
-  if (store.observed?.portalFetchXmlAuthoring !== 'portal-classic') body['@Microsoft.Dynamics.CRM.morerecords'] = true;
+  // A page with more rows carries the paging cookie, then morerecords (dec17-portal spare-more fetchxml-paging-cookie page1
+  // and page2, runs a and b; hosted session F1 webapi-page-1-of-2).
   if (fetched.paging_cookie)
     body['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie'] = webApiPagingCookie(
       fetched.paging_cookie,
       Number(info.page ?? 1),
     );
+  body['@Microsoft.Dynamics.CRM.morerecords'] = true;
 }
 
 function getCount(t) {

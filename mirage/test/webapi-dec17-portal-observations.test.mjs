@@ -221,8 +221,14 @@ test('portal FetchXML: link permissions first, unreadable queries, the authoring
   const paged = await fetch(
     '<fetch count="2" page="1"><entity name="x_widget"><attribute name="x_name"/><order attribute="x_name"/></entity></fetch>',
   );
+  // The cookie comes first, then morerecords (spare-more fetchxml-paging-cookie page1, runs a and b).
   assert.ok(paged.json['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie']);
-  assert.equal(Object.hasOwn(paged.json, '@Microsoft.Dynamics.CRM.morerecords'), false);
+  assert.equal(paged.json['@Microsoft.Dynamics.CRM.morerecords'], true);
+  const keys = Object.keys(paged.json);
+  assert.ok(
+    keys.indexOf('@Microsoft.Dynamics.CRM.fetchxmlpagingcookie') < keys.indexOf('@Microsoft.Dynamics.CRM.morerecords'),
+    keys.join(','),
+  );
   const grouped = await fetch(
     '<fetch aggregate="true"><entity name="x_widget"><attribute name="x_rank" alias="total" aggregate="sum"/><attribute name="x_rank" alias="rank" groupby="true"/></entity></fetch>',
   );
