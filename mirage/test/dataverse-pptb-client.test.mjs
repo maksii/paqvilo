@@ -222,6 +222,8 @@ describe('Power Platform ToolBox metadata writes', () => {
     );
     return result;
   };
+  const levelSet = async () =>
+    `/GlobalOptionSetDefinitions(${(await ok("GlobalOptionSetDefinitions(Name='tbx_level')?$select=MetadataId")).body.MetadataId})`;
   const entityIdOf = (headers) => /\(([0-9a-f-]{36})\)$/i.exec(headers.get('odata-entityid'))[1];
 
   before(async () => {
@@ -287,7 +289,8 @@ describe('Power Platform ToolBox metadata writes', () => {
         SchemaName: 'tbx_level',
         DisplayName: label('Level'),
         RequiredLevel: { Value: 'None' },
-        'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='tbx_level')",
+        // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+        'GlobalOptionSet@odata.bind': await levelSet(),
       },
     });
   });
@@ -394,7 +397,8 @@ describe('Power Platform ToolBox metadata writes', () => {
         SchemaName: 'tbx_priority',
         DisplayName: label('Priority'),
         RequiredLevel: { Value: 'None' },
-        'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='tbx_level')",
+        // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+        'GlobalOptionSet@odata.bind': await levelSet(),
       },
     });
     // The global set is a component of its own (type 9); without it the import misses a dependency.

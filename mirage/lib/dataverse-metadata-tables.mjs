@@ -99,6 +99,16 @@ const VERB = { POST: 'Create', PUT: 'Write', DELETE: 'Delete' };
 // The inner codes are native; refusal messages and statuses are guesses.
 // A member named by an alternate key that is not there (0x80060888, still 404).
 const keyNotFound = (message) => new DataError(message, 404, 'NotFound', { innerCode: '0x80060888', httpStatus: 404 });
+const unparsedGuid = () =>
+  new DataError(
+    'Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).',
+    500,
+    'InvalidRequest',
+    {
+      innerCode: '0x0',
+      httpStatus: 500,
+    },
+  );
 const fail = (message, status = 400, code = 'InvalidRequest', innerCode) =>
   new DataError(message, status, code, innerCode ? { innerCode } : undefined);
 export const schemaNameError = (name, type) =>
@@ -167,19 +177,32 @@ function nextObjectTypeCode(mappings) {
   return Math.max(9999, ...codes) + 1;
 }
 
-// The global set a bind names, by Name or by MetadataId. The set must exist in the store or the schema.
+function importedSetName(api, name) {
+  const choice = (api.metadata ?? ids(api)).globalOptionSet(name);
+  if (!choice) throw fail(`Global option set ${name} does not exist.`, 404, 'NotFound');
+  return choice.Name;
+}
+
+// The global set a bind names by MetadataId. The set must exist in the store or the schema.
 function globalNameOf(api, bind) {
   const m = GLOBAL_BIND.exec(String(bind));
   if (!m) throw fail('GlobalOptionSet@odata.bind must name a global option set by Name or MetadataId.');
-  const reference = m[1] ?? guidOf(m[2]);
+  // The service reads the bind's key as a MetadataId, so a Name key fails to parse, for a set that exists or not
+  // (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice and its .missing step).
+  if (m[1] != null) throw unparsedGuid();
+  const reference = guidOf(m[2]);
   const choice = (api.metadata ?? ids(api)).globalOptionSet(reference);
   if (!choice) throw fail(`Global option set ${reference} does not exist.`, 404, 'NotFound');
   if (choice.OptionSetType !== 'Picklist') throw fail(`Global option set ${choice.Name} is not a picklist.`);
   return choice.Name;
 }
 
+/** The global set a Solution import names for a column by its name (a stored body keeps it, so it is a string key). */
+export const IMPORTED_GLOBAL_SET = '@paqvilo.importedGlobalOptionSet';
+
 // Picklist facts: a global bind, or local options. Option values use the shared rule (null takes the next free value).
 function optionSetOf(api, attr) {
+  if (attr[IMPORTED_GLOBAL_SET]) return { isGlobal: true, name: importedSetName(api, attr[IMPORTED_GLOBAL_SET]) };
   const bind = attr['GlobalOptionSet@odata.bind'];
   if (bind) return { isGlobal: true, name: globalNameOf(api, bind) };
   const options = attr.OptionSet?.Options;

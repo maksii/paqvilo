@@ -26,7 +26,14 @@ import { whenJobSettled } from './dataverse-async.mjs';
 import { readSolutionZip, parseSchemaDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
-import { createTable, replaceColumn, createKey, updateTable, activateKey } from './dataverse-metadata-tables.mjs';
+import {
+  IMPORTED_GLOBAL_SET,
+  createTable,
+  replaceColumn,
+  createKey,
+  updateTable,
+  activateKey,
+} from './dataverse-metadata-tables.mjs';
 import {
   readSolutionAssetEntries,
   appendSolutionAssetLayer,
@@ -985,8 +992,7 @@ function attributeBody(a, primary) {
     body.DateTimeBehavior = { Value: a.dateTimeBehavior ?? BEHAVIOR_NAME[1] };
   }
   if (a.type === 'picklist' || a.type === 'multiselectpicklist') {
-    if (a.optionSetName && !a.optionSet)
-      body['GlobalOptionSet@odata.bind'] = `GlobalOptionSetDefinitions(Name='${a.optionSetName}')`;
+    if (a.optionSetName && !a.optionSet) body[IMPORTED_GLOBAL_SET] = a.optionSetName;
     else
       body.OptionSet = {
         Options: (a.optionSet?.options ?? []).map((o) => ({ Value: o.value, Label: blockOf(o.labels) })),

@@ -259,7 +259,8 @@ test('columns: each supported type lands in fields with the canonical choice sha
       },
     }),
     column('MultiSelectPicklist', 'new_tags', {
-      'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='new_tagset')",
+      // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+      'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${uuidV5(ORG, 'optionset:new_tagset')})`,
     }),
     column('File', 'new_contract', { MaxSizeInKB: 1024 }),
   ];
@@ -339,7 +340,7 @@ test('picklist option values: null takes the next free value, a duplicate explic
   );
 });
 
-test('global option set bind accepts Name= and the MetadataId form; an unknown MetadataId answers 404', async () => {
+test('global option set bind accepts the MetadataId form; an unknown MetadataId answers 404', async () => {
   const store = await fixtureStore();
   const api = fakeApi(store);
   await createGlobalSet(api, 'new_tagset');

@@ -110,7 +110,8 @@ async function setup() {
       },
     }),
     column('Picklist', 'sample_color', {
-      'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='sample_colors')",
+      // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+      'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${uuidV5(ORG, 'optionset:sample_colors')})`,
     }),
   ]);
   // Status and state columns are seeded on solution tables; this table gets the same shape by hand.

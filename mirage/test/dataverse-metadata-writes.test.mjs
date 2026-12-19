@@ -92,10 +92,18 @@ test('binds a published standard global choice by name or its returned MetadataI
   const byId = `/GlobalOptionSetDefinitions(${standard.json.MetadataId})`;
 
   const attributes = "/EntityDefinitions(LogicalName='x_widget')/Attributes";
-  for (const [suffix, reference] of [
-    ['name', byName],
-    ['id', byId],
-  ]) {
+  // A Name key fails to parse as the MetadataId the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+  const named = await call('POST', attributes, {
+    '@odata.type': 'Microsoft.Dynamics.CRM.PicklistAttributeMetadata',
+    SchemaName: 'new_shared_choice_name',
+    'GlobalOptionSet@odata.bind': byName,
+  });
+  assert.equal(named.status, 500, named.text);
+  assert.deepEqual(
+    [named.json.error.code, named.json.error.message],
+    ['0x0', 'Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).'],
+  );
+  for (const [suffix, reference] of [['id', byId]]) {
     const column = `new_shared_choice_${suffix}`;
     const created = await call('POST', attributes, {
       '@odata.type': 'Microsoft.Dynamics.CRM.PicklistAttributeMetadata',
@@ -493,11 +501,14 @@ test('choice columns the API created accept only their options, and Yes/No colum
     Options: [choice(5, 'Red')],
   });
   assert.equal(set.status, 204, set.text);
+  const colors = (await call('GET', "/GlobalOptionSetDefinitions(Name='xx_colors')?$select=MetadataId")).json
+    .MetadataId;
   const boolean = (schemaName, OptionSet) => column('Boolean', schemaName, { DefaultValue: false, OptionSet });
   await createItemTable(call, [
     column('Picklist', 'xx_Level', { OptionSet: { Options: [choice(1, 'Low')] } }),
     column('MultiSelectPicklist', 'xx_Tags', { OptionSet: { Options: [choice(1, 'One'), choice(2, 'Two')] } }),
-    column('Picklist', 'xx_Color', { 'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='xx_colors')" }),
+    // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+    column('Picklist', 'xx_Color', { 'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${colors})` }),
     boolean('xx_Open', { TrueOption: choice(1, 'Open'), FalseOption: choice(0, 'Closed') }),
     boolean('xx_Plain', {}),
   ]);

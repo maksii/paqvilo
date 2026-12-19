@@ -207,7 +207,8 @@ async function buildSourceSolution(source) {
     "/EntityDefinitions(LogicalName='new_widget')/Attributes",
     {
       ...column('Picklist', 'new_Tier'),
-      'GlobalOptionSet@odata.bind': "GlobalOptionSetDefinitions(Name='new_tier')",
+      // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+      'GlobalOptionSet@odata.bind': `GlobalOptionSetDefinitions(${(await request('GET', "/GlobalOptionSetDefinitions(Name='new_tier')?$select=MetadataId")).json.MetadataId})`,
     },
     SOLUTION_HEADER,
   );
