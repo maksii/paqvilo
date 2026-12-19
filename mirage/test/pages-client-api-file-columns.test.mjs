@@ -431,10 +431,16 @@ test('a file column keeps a backslash in the file name and refuses a dot name as
   }
   const download = await call('GET', `${file}/$value`);
   assert.equal(await download.text(), 'kept');
-  // The recording's Content-Disposition holds the backslash inside the quoted name; the local header keeps its
-  // RFC 6266 form (response-headers.mjs contentDisposition), whose filename* carries the exact name.
+  // The backslash stays inside the quoted name, as recorded.
   assert.equal(download.headers.get('x-ms-file-name'), name);
-  assert.match(download.headers.get('content-disposition'), /filename\*=UTF-8''\.\.%5Ckept\.txt$/);
+  assert.equal(download.headers.get('content-disposition'), `inline; filename="${name}"`);
+  // A name ending in a backslash would escape the closing quote: it keeps the safe RFC 6266 form.
+  const trailing = 'kept\\';
+  assert.equal((await call('PUT', file, 'kept', { ...octet, 'x-ms-file-name': trailing })).status, 204);
+  assert.equal(
+    (await call('GET', `${file}/$value`)).headers.get('content-disposition'),
+    `inline; filename="kept_"; filename*=UTF-8''kept%5C`,
+  );
 });
 
 // @test-kind contract: portal range reads expose a stable validator and cannot mix file versions

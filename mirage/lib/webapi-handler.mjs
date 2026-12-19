@@ -12,7 +12,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 // through, the Dataverse Web API.
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
-import { assertPortalFetchConvertible, portalFetchCookieFault } from './portal-fetch-conversion.mjs';
+import { assertPortalFetchConvertible, portalFetchQueryFault } from './portal-fetch-conversion.mjs';
 import { parseDataverseTop, topNumber } from './dataverse-top.mjs';
 import { DataError } from './data-error.mjs';
 import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
@@ -48,7 +48,7 @@ import {
   webApiPolicy,
 } from './webapi-policy.mjs';
 import { entitySetOwner, fieldKind, GUID_PATTERN, own } from './dataverse-values.mjs';
-import { contentDisposition, fileNameHeader, siteHeaders } from './response-headers.mjs';
+import { contentDisposition, fileColumnDisposition, fileNameHeader, siteHeaders } from './response-headers.mjs';
 import { ATTACHMENT_COLUMNS } from './dataverse-files.mjs';
 import {
   attachODataReaderDetails,
@@ -2517,8 +2517,8 @@ async function getFetch(t) {
   // fetchxml-link-entity-no-permission, runs a and b: a link to a table without settings or permission answered 403).
   if (!nativePolicy) admitReadableFetchTables(store, xml, deps);
   const project = prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy);
-  const cookieFault = portalFetchCookieFault(store, xml, deps.metadata);
-  if (cookieFault) throw cookieFault;
+  const queryFault = portalFetchQueryFault(store, xml, deps.metadata);
+  if (queryFault) throw queryFault;
   const counted = url.searchParams.get('$count') === 'true';
   const execute = () =>
     store.fetchXml(authoredXml, deps.identity, {
@@ -2556,7 +2556,8 @@ function unreadableFetch(cause) {
   // r6-spare-fetch-b-1797654899301 fetchxml-portal-unknown-column).
   const column = cause?.code === 'InvalidAttribute';
   if (!malformed && !alias && !column) return cause;
-  return new DataError(cause.message, 500, 'WebApiFetchXmlUnreadable');
+  // Without an inner error, also with Webapi/error/innererror on (r6-spare-fetch-config-ab-1797657358485 unknown-column).
+  return new DataError(cause.message, 500, 'WebApiFetchXmlUnreadable', { hideInner: true });
 }
 
 // The portal's authoring conversion reads the query first: an unreadable one fails there as it does later.
@@ -3533,7 +3534,7 @@ function sendFileColumnResponse(t, answer, etag, { thumbnail = false } = {}) {
     ...(thumbnail
       ? {}
       : {
-          'content-disposition': contentDisposition('inline', name, { tokenFilename: true }),
+          'content-disposition': portalFileDisposition(name),
           'x-ms-file-name': fileNameHeader(name),
         }),
     'x-content-type-options': 'nosniff',
@@ -3590,6 +3591,17 @@ function fileColumnRow(t, download, id) {
 function emptyFileColumn(t) {
   if (fileKind(t) === 'image') return sendNoContent(t);
   throw new DataError('No file attachment found.', 404, 'NotFound', { innerCode: '0x80040217' });
+}
+
+// A printable ASCII name with a backslash is quoted as stored (dec17-portal r4-spare-config-ab-1797651643360
+// file-name-backslash-and-dot-segments:*-value after.a and after.b: inline; filename="..\pqgap.txt"), as Dataverse writes it
+// (response-headers.mjs fileColumnDisposition). One with a quote or control character, or ending in a backslash, which
+// would escape the closing quote, keeps the safe RFC 6266 form, as every other name keeps its former one.
+function portalFileDisposition(name) {
+  const value = String(name ?? '');
+  if (value.includes('\\') && /^[\x20-\x7e]+$/.test(value) && !value.includes('"') && !value.endsWith('\\'))
+    return fileColumnDisposition('inline', value);
+  return contentDisposition('inline', name, { tokenFilename: true });
 }
 
 function assertFileName(fileName) {

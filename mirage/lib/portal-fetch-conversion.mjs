@@ -52,20 +52,28 @@ function nativeFault(store, fetch, metadata) {
   return null;
 }
 
+// The portal's own failure carries no inner error, also with Webapi/error/innererror on (r6-spare-fetch-config-ab-1797657358485
+// after.a and after.b, every conversion fault).
+const portalConversionFault = (message) => new DataError(message, 500, 'WebApiFetchXmlUnreadable', { hideInner: true });
+
 /** A conversion fault of the authored query fails the portal: 500 WebApiFetchXmlUnreadable. */
 export function assertPortalFetchConvertible(store, xml, metadata) {
   const fetch = readFetch(xml);
   if (!fetch) return;
   const operator = unknownOperator(fetch);
-  if (operator != null) throw new DataError(`Unknown Condition Operator: ${operator}`, 500, 'WebApiFetchXmlUnreadable');
+  if (operator != null) throw portalConversionFault(`Unknown Condition Operator: ${operator}`);
   const fault = nativeFault(store, fetch, metadata);
-  if (fault?.details?.unannotated) throw new DataError(fault.message, 500, 'WebApiFetchXmlUnreadable');
+  if (fault?.details?.unannotated) throw portalConversionFault(fault.message);
 }
 
-/** The paging cookie fault Dataverse answers for the query the portal sends on (400 9004010D with cdscode), or null. */
-export function portalFetchCookieFault(store, xml, metadata) {
+/**
+ * The fault Dataverse answers for the query the portal sends on (400 9004010D with cdscode and, with
+ * Webapi/error/innererror on, its own message: next-x-days 0 on a listed date column answered 0x80040203 "The condition
+ * value should be greater than zero.", r6-spare-fetch-config-ab-1797657358485 after.a and after.b), or null.
+ */
+export function portalFetchQueryFault(store, xml, metadata) {
   const fetch = readFetch(xml);
-  if (!fetch?.attrs['paging-cookie']?.trim()) return null;
+  if (!fetch) return null;
   const fault = nativeFault(store, fetch, metadata);
-  return fault && !fault.details?.unannotated && /Paging Cookie/i.test(fault.message) ? fault : null;
+  return fault && !fault.details?.unannotated ? fault : null;
 }

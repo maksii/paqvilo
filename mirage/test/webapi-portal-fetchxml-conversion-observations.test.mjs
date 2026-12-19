@@ -81,3 +81,40 @@ test('portal FetchXML paging cookie faults answer 400 9004010D with the Datavers
     assert.deepEqual(answer.json, { error: cds(code) });
   }
 });
+
+// @test-kind observation: dec17-portal r6-spare-fetch-config-ab-1797657358485 after.a and after.b (paqvilo-developer webapi-contract-parity), with a date column listed and Webapi/error/innererror on: the 500 conversion faults still carry no inner error, next-x-days 0 answers 400 cdscode 0x80040203 "The condition value should be greater than zero.", and the paging cookie faults carry their Dataverse message as the inner error
+test('with inner errors on, portal FetchXML conversion faults carry none and Dataverse faults carry their message', async (t) => {
+  const settings = { ...SETTINGS, 'Webapi/x_job/fields': 'x_title,x_size,x_due', 'Webapi/error/innererror': 'true' };
+  const call = await startPortalSite(t, { settings, initial: state(), name: 'fetch-inner' });
+  for (const body of [
+    title + where('<condition attribute="x_title" operator="bogus" value="x"/>'),
+    title + where('<condition attribute="x_due" operator="on" value="notadate"/>'),
+    title + '<attribute name="x_nosuch"/>' + where(),
+  ]) {
+    const answer = await call(query(body));
+    assert.equal(answer.status, 500, JSON.stringify(answer.json));
+    assert.deepEqual(answer.json, { error: UNEXPECTED });
+  }
+  const inner = (code, message) => ({ error: { ...cds(code), innererror: { code, message } } });
+  const zero = await call(query(title + where('<condition attribute="x_due" operator="next-x-days" value="0"/>')));
+  assert.equal(zero.status, 400, JSON.stringify(zero.json));
+  assert.deepEqual(zero.json, inner('0x80040203', 'The condition value should be greater than zero.'));
+  const ordered = title + '<order attribute="x_title"/>' + where();
+  const paged = (cookie) => `<fetch count="1" page="2" paging-cookie="${cookie}">`;
+  for (const [cookie, code, message] of [
+    [
+      '&lt;cookie page=&quot;1&quot;&gt;&lt;x_title last=&quot;x&quot;',
+      '0x80040201',
+      'Malformed XML in the Paging Cookie',
+    ],
+    [
+      '&lt;cookie page=&quot;1&quot;&gt;&lt;x_size last=&quot;1&quot; first=&quot;1&quot; /&gt;&lt;/cookie&gt;',
+      '0x80041129',
+      'Paging Cookie And Query Do Not Match. The counts are not equal.',
+    ],
+  ]) {
+    const answer = await call(query(ordered, paged(cookie)));
+    assert.equal(answer.status, 400, JSON.stringify(answer.json));
+    assert.deepEqual(answer.json, inner(code, message));
+  }
+});
