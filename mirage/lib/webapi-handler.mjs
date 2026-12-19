@@ -48,7 +48,13 @@ import {
   webApiPolicy,
 } from './webapi-policy.mjs';
 import { entitySetOwner, fieldKind, GUID_PATTERN, own } from './dataverse-values.mjs';
-import { contentDisposition, fileColumnDisposition, fileNameHeader, siteHeaders } from './response-headers.mjs';
+import {
+  contentDisposition,
+  fileColumnDisposition,
+  fileNameHeader,
+  frontEndAnswers,
+  siteHeaders,
+} from './response-headers.mjs';
 import { ATTACHMENT_COLUMNS } from './dataverse-files.mjs';
 import {
   attachODataReaderDetails,
@@ -132,10 +138,12 @@ const unsupportedRoute = (segment) =>
   new DataError(`The portal Web API does not serve GET ${segment}.`, 400, 'UnsupportedQuery', { segment });
 // The local /_api response contract omits
 // OData-Version or Preference-Applied header; cache-control no-cache with Pragma and
-// Expires (ASP.NET's no-cache pair); the site's HTTP/* headers as portal pages carry
-// them (siteHeaders: the site Content-Security-Policy, X-Frame-Options, ...); and
-// X-Content-Type-Options nosniff, which the Web API sends even when the site defines
-// no HTTP/X-Content-Type-Options setting (portal pages then send none).
+// Expires (ASP.NET's no-cache pair); and the site's HTTP/* headers as portal pages carry
+// them (siteHeaders: the site Content-Security-Policy, X-Frame-Options, ...), the platform
+// default policy with a fresh nonce on every answer (observed defaultContentSecurityPolicy).
+// No X-Content-Type-Options unless the site defines it: no answer of the three dec17-portal
+// sites carries one (74 runs, every route and status); a file download adds it
+// (sendFileColumnResponse).
 const CACHE_HEADERS = Object.freeze({
   'cache-control': 'no-cache',
   pragma: 'no-cache',
@@ -145,8 +153,7 @@ const CACHE_HEADERS = Object.freeze({
 // 400, 403, 404 and 500), also names it as the correlation id of its Server-Timing header; an answer to a write (POST,
 // PUT, PATCH, DELETE; 204 or error, the chunked-upload 500 included) carries the response code alone; a text or binary
 // answer has none (hosted session F1, runs a, b, a2 and b2: odata-shapes, predefined, refs, files, nav-followup).
-const correlationHeaders = (status, { json = true, method = 'GET' } = {}) => {
-  const id = randomUUID();
+export const correlationHeaders = (status, { json = true, method = 'GET', id = randomUUID() } = {}) => {
   if (!json) return { 'x-ms-request-id': id };
   const timing =
     method === 'GET' || method === 'HEAD'
@@ -155,8 +162,7 @@ const correlationHeaders = (status, { json = true, method = 'GET' } = {}) => {
   return { 'x-ms-request-id': id, 'server-timing': timing };
 };
 const apiHeaders = (portal) => ({
-  'x-content-type-options': 'nosniff',
-  ...siteHeaders(portal ?? {}),
+  ...siteHeaders(portal ?? {}, { freshNonce: true }),
   ...CACHE_HEADERS,
   ...portal?.observed?.headers?.webApi,
 });
@@ -850,17 +856,19 @@ export async function handleWebApi(req, res, url, deps) {
     deps.onError?.(cause, response);
     // An observed file download refusal is sent with its length, as hosted session F1 captured it (API-04g).
     const wireText = cause?.details?.exactLength ? stringifyExactJson(response.body) : undefined;
+    // A responseHeaders value of null drops that header from the answer.
+    const headers = Object.entries({
+      ...apiHeaders(deps.portal),
+      ...correlationHeaders(response.status, { method: req.method }),
+      ...response.headers,
+      ...cause?.responseHeaders,
+      ...(wireText === undefined ? {} : { 'content-length': String(Buffer.byteLength(wireText)) }),
+    }).filter(([, value]) => value !== null);
     deps.json(
       res,
       response.status,
       response.body,
-      {
-        ...apiHeaders(deps.portal),
-        ...correlationHeaders(response.status, { method: req.method }),
-        ...response.headers,
-        ...cause?.responseHeaders,
-        ...(wireText === undefined ? {} : { 'content-length': String(Buffer.byteLength(wireText)) }),
-      },
+      Object.fromEntries(headers),
       ...(wireText === undefined ? [] : [{ wireText }]),
     );
   }
@@ -971,7 +979,14 @@ function diagnosticEntitySet(pathname) {
   // (dec17-portal spare-more method-options, runs a and b).
   // A rich text image read reaches this handler from another path (server.mjs) and keeps its HEAD.
   if (jsonNet && ['HEAD', 'OPTIONS'].includes(req.method) && String(req.url).startsWith('/_api/')) {
-    res.writeHead(406, { ...apiHeaders(deps.portal), 'content-length': '0' });
+    // With the gateway's request id and the response code alone, as a write's answer (method-head-entity and spare-more
+    // method-options, runs a and b).
+    res.writeHead(406, {
+      ...apiHeaders(deps.portal),
+      'x-ms-request-id': randomUUID(),
+      'server-timing': 'response-code; desc=406',
+      'content-length': '0',
+    });
     return res.end();
   }
   const method = req.method === 'HEAD' ? 'GET' : req.method;
@@ -1152,6 +1167,7 @@ async function dispatchRead(t) {
   if (!response) throw new DataError('The read operation produced no response.', 500, 'InvalidReadResponse');
   for (const { row, column, load } of attachments) row[column] = await load();
   if (response.raw) {
+    if (frontEndAnswers.has(pending)) frontEndAnswers.add(t.res);
     t.res.writeHead(response.status, response.headers);
     return t.res.end(response.body);
   }
@@ -1859,13 +1875,9 @@ function responseWriter(req, target, deps, mapping) {
         return deps.json(out, status, payload, headers, { omitContentType: true });
       }
     }
-    if (
-      status === 204 &&
-      deps.portal?.observed?.webApiWriteResponse === 'portal-empty-204' &&
-      (target.kind === 'ref' ||
-        (req.method === 'DELETE' && target.kind === 'entity') ||
-        (['PUT', 'DELETE'].includes(req.method) && target.kind === 'member'))
-    )
+    // No 204 of the three dec17-portal sites carries Content-Type (974 answers over 74 runs: entity, $ref and property
+    // writes, a file upload PATCH, a POST through a collection navigation and the GET $value of an empty column).
+    if (status === 204 && deps.portal?.observed?.webApiWriteResponse === 'portal-empty-204')
       return deps.json(out, status, payload, headers, { omitContentType: true });
     return deps.json(out, status, payload, headers);
   };
@@ -1920,6 +1932,11 @@ const send = async (t, status, body, headers = {}) => {
   }
 }
 
+// A $value read answers with the methods of the value resource (dec17-portal, every $value 200 and 206 of the demo and the
+// spare: file, image, Boolean, whole number and note documentbody values, e.g. probe-fields-more-ab-1797630461873 and
+// r2-probe-window-ab-1797640660728); a property read without $value, a 204 and a refusal carry none.
+const VALUE_READ_HEADERS = Object.freeze({ allow: 'OPTIONS,GET,HEAD,POST' });
+
 const sendText = (t, value) => {
   const primitive = t.target.kind === 'value';
   let text = String(value);
@@ -1928,6 +1945,7 @@ const sendText = (t, value) => {
     'content-type': primitive ? 'text/plain' : 'text/plain; charset=utf-8',
     ...apiHeaders(t.deps.portal),
     ...(primitive ? t.deps.portal?.observed?.headers?.webApiValue : undefined),
+    ...(primitive ? VALUE_READ_HEADERS : undefined),
     ...correlationHeaders(200, { json: false }),
   });
   t.res.end(primitive ? '\uFEFF' + text : text);
@@ -3296,8 +3314,14 @@ async function createEntity(t) {
   );
   const headers = { 'OData-EntityId': entityLocation(t, mapping, id), entityid: String(id) };
   if (params) return send(t, 201, represented, headers);
-  return sendNoContent(t, headers);
+  return sendNoContent(t, { ...headers, location: portalLocation(t, mapping, id) });
 }
+
+// A 204 create and a 204 entity PATCH name the row under the portal's own route, by entity set, also when the request
+// named the table by its logical name: Location <portal origin>/_api/<set>(<id>) (dec17-portal, every such answer of the
+// three sites: 327 creates and 188 updates, e.g. r12-spare-query-forms-a-1797704164279 setup:plus and
+// column-permission-all-roles-ab-1797474152362 column-permission-read-denied:update). Other writes send none.
+const portalLocation = (t, mapping, id) => `${t.deps.origin}/_api/${mapping.entitySet}(${id})`;
 
 async function patchEntity(t) {
   const { mapping, policy, store, deps, target } = t;
@@ -3328,7 +3352,7 @@ async function patchEntity(t) {
     ...(usesPortalIdentifiers(t.deps) ? { entityid: String(id) } : {}),
   };
   if (params) return send(t, outcome.created ? 201 : 200, represented, headers);
-  return sendNoContent(t, headers);
+  return sendNoContent(t, { ...headers, location: portalLocation(t, mapping, id) });
 }
 
 // An upsert by primary key creates the row under that key, which must be a GUID (Edm.Guid). Alternate keys are not checked.
@@ -3466,6 +3490,7 @@ const FRONT_END_BAD_HEADER =
   '<hr><p>HTTP Error 400. The request has an invalid header name.</p>\r\n' +
   '</BODY></HTML>\r\n';
 function sendFrontEndBadRange(t) {
+  frontEndAnswers.add(t.res);
   t.res.writeHead(400, {
     'content-type': 'text/html; charset=us-ascii',
     'content-length': String(Buffer.byteLength(FRONT_END_BAD_HEADER)),
@@ -3522,7 +3547,10 @@ function recordFileTransfer(t, download, answer, fileName) {
 // On the indented JSON.NET gateway the refusal of a ranged file download passes the Dataverse cache header through as the
 // download does (dec17-portal r2-probe-window-ab-1797640660728 and probe-fields-more-ab-1797630461873, before and
 // restored: the 403 of an unlisted file column answered Cache-Control no-cache to a GET with Range, the gateway's own
-// no-cache, no-store, must-revalidate to a GET without one and to every upload).
+// no-cache, no-store, must-revalidate to a GET without one and to every upload). Such a refusal carries no
+// Server-Timing either, while the refusal of a GET without Range does (403, 404, 416 and 500 to a GET with Range in
+// probe-fields-more-ab-1797630461873, r2-probe-window-ab-1797640660728 and r7-spare-config-ab-1797662242300, runs a and
+// b; 48 refusals without Range, among them file-column-delete-ab-1797471273137, all with it).
 async function fileColumnRequest(t) {
   try {
     return await fileColumnTransfer(t);
@@ -3534,7 +3562,7 @@ async function fileColumnRequest(t) {
       t.req.headers.range !== undefined &&
       t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented'
     )
-      error.responseHeaders = { ...error.responseHeaders, 'cache-control': 'no-cache' };
+      error.responseHeaders = { ...error.responseHeaders, 'cache-control': 'no-cache', 'server-timing': null };
     throw error;
   }
 }
@@ -3620,6 +3648,20 @@ function assertFileContent(t, content) {
     throw new DataError('The file content is empty.', 400, 'InvalidRequest', { innerCode: '0x80060888' });
 }
 
+// The range headers of a 206 download. The indented JSON.NET gateway sends its own exposed header list (x-ms-user-trace,
+// not modelled) instead (dec17-portal r2-probe-window-ab-1797640660728 and probe-fields-more-ab-1797630461873, 206
+// answers of runs a and b) and no x-ms-chunk-size, and the hosted range shape no ETag (probe-fields-more-ab-1797630461873
+// file-range-partial:partial, after.a and after.b).
+function partialDownloadHeaders(answer, etag, { observed, gateway }) {
+  const expose = [...(gateway ? [] : ['x-ms-chunk-size', 'content-range']), ...(observed ? [] : ['etag'])];
+  return {
+    'content-range': answer.headers['Content-Range'],
+    ...(gateway ? {} : { 'x-ms-chunk-size': answer.headers['x-ms-chunk-size'] }),
+    ...(observed ? {} : { etag }),
+    ...(expose.length ? { 'access-control-expose-headers': expose.join(', ') } : {}),
+  };
+}
+
 // The download headers of hosted session F1 (files runs a and b): application/octet-stream, inline with the stored name
 // (`inline; filename=<name>`) and x-ms-file-name; an image thumbnail carries neither. Neither the stored type
 // (mimetype) nor x-ms-file-size is sent. Mirage adds x-content-type-options: nosniff, which hosted does not send, so a
@@ -3628,8 +3670,8 @@ function sendFileColumnResponse(t, answer, etag, { thumbnail = false } = {}) {
   if (answer.statusCode === 204) return sendNoContent(t);
   const { name } = answer.file;
   const body = Buffer.from(answer.body['$content'], 'base64');
-  const partial = answer.statusCode === 206;
   const observed = observedFileRange(t);
+  const portalRange = t.deps.portal?.observed?.webApiFileDownload === 'portal-range';
   const headers = apiHeaders(t.deps.portal);
   if (observed) {
     delete headers.etag;
@@ -3639,12 +3681,9 @@ function sendFileColumnResponse(t, answer, etag, { thumbnail = false } = {}) {
   // after.b, behind the indented JSON.NET gateway): no-cache only; an image download too (probe-fields-more-ab-1797630461873
   // image-thumbnail-size:full, after.a and after.b).
   if (t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented') headers['cache-control'] = 'no-cache';
-  const expose = [];
-  // The indented JSON.NET gateway sends its own exposed header list (x-ms-user-trace, not modelled) instead (dec17-portal
-  // r2-probe-window-ab-1797640660728 and probe-fields-more-ab-1797630461873, 206 answers of runs a and b).
   const gateway = observed && t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented';
-  if (partial && !gateway) expose.push('x-ms-chunk-size', 'content-range');
-  if (partial && !observed) expose.push('etag');
+  // Under the hosted range download no answer carries Accept-Ranges, an image's neither (probe-fields-more-ab-1797630461873
+  // image-thumbnail-size:full, after.a and after.b).
   t.res.writeHead(answer.statusCode, {
     ...headers,
     'content-type': 'application/octet-stream',
@@ -3655,15 +3694,11 @@ function sendFileColumnResponse(t, answer, etag, { thumbnail = false } = {}) {
           'x-ms-file-name': fileNameHeader(name),
         }),
     'x-content-type-options': 'nosniff',
-    ...(observed ? { 'content-length': String(body.byteLength) } : { 'accept-ranges': 'bytes' }),
-    ...(partial
-      ? {
-          'content-range': answer.headers['Content-Range'],
-          'x-ms-chunk-size': answer.headers['x-ms-chunk-size'],
-          ...(!observed ? { etag } : {}),
-        }
-      : {}),
-    ...(expose.length ? { 'access-control-expose-headers': expose.join(', ') } : {}),
+    ...VALUE_READ_HEADERS,
+    ...correlationHeaders(answer.statusCode, { json: false }),
+    ...(observed ? { 'content-length': String(body.byteLength) } : {}),
+    ...(observed || portalRange ? {} : { 'accept-ranges': 'bytes' }),
+    ...(answer.statusCode === 206 ? partialDownloadHeaders(answer, etag, { observed, gateway }) : {}),
   });
   return t.res.end(body);
 }

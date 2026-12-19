@@ -599,6 +599,13 @@ export function notModified(requestHeaders, headers) {
  * nonce and its literal 'inject-hashes'. An HTML document without a policy is one the runtime composed without deciding
  * its scripts' nonces: it keeps the omission that siteHeaders documents.
  */
+/**
+ * Answers of the HTTP front end in front of the site (a Range header it cannot parse): they get none of the headers above,
+ * as hosted sites send only Content-Type, Content-Length and Date there (probe-fields-more-ab-1797630461873
+ * file-range-partial:unparseable, after.a and after.b).
+ */
+export const frontEndAnswers = new WeakSet();
+
 export function everyResponseHeaders(portal, { status = 200, contentType = '', loopback = true } = {}) {
   const headers = corsSettingHeaders(portal);
   const hsts = portal.observed?.strictTransportSecurity;

@@ -399,7 +399,9 @@ test('collection reads return row versions, primary keys, lookup properties and 
   assert.equal(headers.get('odata-version'), null);
   assert.equal(headers.get('cache-control'), 'no-cache');
   assert.equal(headers.get('x-frame-options'), 'SAMEORIGIN');
-  assert.equal(headers.get('x-content-type-options'), 'nosniff');
+  // No X-Content-Type-Options without the site setting: no answer of the three dec17-portal sites carries one
+  // (paqvilo-developer webapi-contract-parity dec17-portal, 74 runs, e.g. r12-spare-query-forms-a-1797704164279).
+  assert.equal(headers.get('x-content-type-options'), null);
   assert.equal(headers.get('content-security-policy'), null, 'no site policy, no header');
   assert.equal(
     body['@odata.context'],
@@ -1481,7 +1483,7 @@ test('the table permission check precedes the select-less projection of a collec
   for (const row of selectLess.body.value) assert.equal(Object.hasOwn(row, 'secretnote'), false);
 });
 
-test("Web API responses carry the site's HTTP/* headers and X-Content-Type-Options nosniff", async (t) => {
+test("Web API responses carry the site's HTTP/* headers and no X-Content-Type-Options of their own", async (t) => {
   const policy = "default-src 'self'; object-src 'none'; connect-src 'self' https://*.example.org";
   const { call } = await start(t, {
     settings: {
@@ -1497,7 +1499,8 @@ test("Web API responses carry the site's HTTP/* headers and X-Content-Type-Optio
     const { headers } = await call(route);
     assert.equal(headers.get('content-security-policy'), policy, route);
     assert.equal(headers.get('x-frame-options'), 'DENY', route);
-    assert.equal(headers.get('x-content-type-options'), 'nosniff', route);
+    // None without HTTP/X-Content-Type-Options (dec17-portal, three sites, 74 runs).
+    assert.equal(headers.get('x-content-type-options'), null, route);
     assert.equal(headers.get('referrer-policy'), 'strict-origin-when-cross-origin', route);
     assert.equal(headers.get('cache-control'), 'no-cache', route);
   }

@@ -37,7 +37,7 @@ import { readRawBody } from './http-body.mjs';
 import { platformErrorDocument } from './page-error-presentation.mjs';
 import { siteSetting } from './redirects.mjs';
 import { contentDisposition, siteHeaders } from './response-headers.mjs';
-import { assertAntiForgeryToken, webApiErrorResponse } from './webapi-handler.mjs';
+import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
 
 const MB = 1024 * 1024;
 // Learn: "Chunk size is greater than 100 mb" (FU00013), "More than 128-mb file without chunking" (FU00017),
@@ -161,7 +161,7 @@ export async function handlePortalFileApi(req, res, url, deps) {
     if (!settingTrue(deps.portal, 'Site/FileManagement/EnableWebAPI')) {
       // While the API is off, InitializeUpload answers the platform's generic 500 error document (dec17-portal
       // azure-file-initialize-disabled, four demo runs); the block, download and delete routes answer FU0009.
-      if (route.kind === 'initialize') return disabledInitialize(res, deps);
+      if (route.kind === 'initialize') return disabledInitialize(req, res, deps);
       throw fu('FU0009');
     }
     // The read URL also answers HEAD, as Azure Get Blob Properties does.
@@ -173,7 +173,7 @@ export async function handlePortalFileApi(req, res, url, deps) {
         'MethodNotAllowed',
       );
     if (route.method !== 'GET') assertRequestToken(req, deps.csrf, deps.tokenRefusal);
-    if (!storageConfigured(deps.portal)) return await unconfiguredRoute(route, res, url, deps);
+    if (!storageConfigured(deps.portal)) return await unconfiguredRoute(route, req, res, url, deps);
     await answerRoute(route, req, res, url, deps, headRead);
   } catch (error) {
     if (res.headersSent) {
@@ -204,8 +204,8 @@ const storageConfigured = (portal) =>
 // InitializeUpload answers the platform's generic 500 error document as while the API is off, whatever its record, name or
 // size; an upload block with an unknown token and a download or delete of an unknown note answer 404 FU0002. A known
 // token or note keeps the documented FU00022 (not recorded).
-async function unconfiguredRoute(route, res, url, deps) {
-  if (route.kind === 'initialize') return disabledInitialize(res, deps);
+async function unconfiguredRoute(route, req, res, url, deps) {
+  if (route.kind === 'initialize') return disabledInitialize(req, res, deps);
   if (route.kind === 'upload') {
     const token = guid(url.searchParams.get('token'));
     if (!token || !uploadsOf(deps.store).has(token)) throw fu('FU0002');
@@ -216,9 +216,14 @@ async function unconfiguredRoute(route, res, url, deps) {
   throw fu('FU00022');
 }
 
-function disabledInitialize(res, deps) {
+// The error document and the refusals below carry the gateway's request id and Server-Timing, the response code alone
+// for a write and with the correlation id for a GET, as the portal Web API's own answers (dec17-portal
+// azure-file-initialize-disabled, demo runs a and b, and r9-spare-azure-ab-1797673826655 enabled.a and .b); the document
+// also the platform default policy with a fresh nonce.
+function disabledInitialize(req, res, deps) {
   res.writeHead(500, {
-    ...siteHeaders(deps.portal ?? {}),
+    ...siteHeaders(deps.portal ?? {}, { freshNonce: true }),
+    ...correlationHeaders(500, { method: req.method }),
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-cache, no-store, must-revalidate',
     pragma: 'no-cache',
@@ -249,6 +254,7 @@ function respondError(cause, req, url, res, deps) {
       { ErrorCode: cause.code, Message: cause.message },
       {
         ...siteHeaders(deps.portal ?? {}),
+        ...correlationHeaders(cause.status, { method: req.method }),
         'cache-control': 'no-cache, no-store, must-revalidate',
         pragma: 'no-cache',
         expires: '-1',

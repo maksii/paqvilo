@@ -112,7 +112,10 @@ const shared = start({ after });
 async function assertReadable(call, record, id, values, fragment, label) {
   const read = await call(`${record}?$select=title,content`);
   assert.equal(read.status, 200, label);
-  assert.equal(read.headers.get('x-content-type-options'), 'nosniff');
+  // A JSON answer, without X-Content-Type-Options: no answer of the three dec17-portal sites carries one
+  // (paqvilo-developer webapi-contract-parity dec17-portal, 74 runs, e.g. r12-spare-query-forms-a-1797704164279).
+  assert.match(read.headers.get('content-type'), /^application\/json/);
+  assert.equal(read.headers.get('x-content-type-options'), null);
   for (const [field, value] of Object.entries(values)) {
     assert.equal(read.json[field], value, `${label}: entity ${field}`);
     // /<column> is refused before any read (hosted session F1 summary-F1 API-02c, two runs); /$value reads it.

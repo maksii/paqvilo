@@ -411,6 +411,7 @@ import {
   PAGE_HEADERS,
   platformResourceHeaders,
   everyResponseHeaders,
+  frontEndAnswers,
   codeSiteFileHeaders,
 } from './lib/response-headers.mjs';
 import { solutionWatchFilter } from './lib/solution-roots.mjs';
@@ -492,6 +493,7 @@ import {
 } from './lib/permissions.mjs';
 import {
   assertAntiForgeryToken,
+  correlationHeaders,
   handleWebApi,
   webApiErrorOptions,
   webApiErrorResponse,
@@ -3138,11 +3140,23 @@ export async function createSimulator(options) {
       res.writeHead(status, { ...headers, 'x-sim-route': 'cloud-flow-local' });
       res.end(body);
     };
+    // The error document carries the site's headers, the platform default policy with a fresh nonce, and the gateway's
+    // request id and Server-Timing (dec17-portal spare-more cloudflow-unknown:post, runs a and b).
     const errorPage = (code, message) =>
-      write(500, { 'content-type': 'text/html; charset=utf-8', ...noStore }, platformErrorDocument(), {
-        code,
-        message,
-      });
+      write(
+        500,
+        {
+          ...siteHeaders(operationPortal(), { freshNonce: true }),
+          ...correlationHeaders(500, { method: req.method }),
+          'content-type': 'text/html; charset=utf-8',
+          ...noStore,
+        },
+        platformErrorDocument(),
+        {
+          code,
+          message,
+        },
+      );
     if (req.method !== 'POST') return write(404, noStore);
     if (!sameToken(req.headers.__requestverificationtoken, headerToken(req)))
       return errorPage(
@@ -6507,10 +6521,23 @@ export async function createSimulator(options) {
   const hostedServerLogic = () => (config().observed ?? portal.observed)?.serverLogicResponse === 'hosted';
   // The hosted envelope writes a quotation mark inside a string as \\u0022 (the captured data and error strings); the
   // other characters are written as JSON.stringify writes them (no capture had any other character to escape).
+  // A hosted envelope also carries the site's X-Frame-Options and the gateway's request id, the envelope's requestId, and
+  // Server-Timing, the response code alone for a write and with the correlation id for a GET (dec17-portal serverlogic-*,
+  // demo runs a and b).
   const hostedEnvelope = (res, status, body, headers) =>
-    json(res, status, body, headers, {
-      wireText: JSON.stringify(body).replaceAll(/\\(.)/g, (all, next) => (next === '"' ? String.raw`\u0022` : all)),
-    });
+    json(
+      res,
+      status,
+      body,
+      {
+        'x-frame-options': siteHeaders(operationPortal())['x-frame-options'],
+        ...correlationHeaders(status, { method: res.req?.method, id: body.requestId }),
+        ...headers,
+      },
+      {
+        wireText: JSON.stringify(body).replaceAll(/\\(.)/g, (all, next) => (next === '"' ? String.raw`\u0022` : all)),
+      },
+    );
   const hostedServerLogicCall = async (req, res, url, name) => {
     // Every hosted envelope was sent with these cache headers (dec17-portal serverlogic-*, demo runs a and b).
     const headers = {
@@ -7524,6 +7551,7 @@ export async function createSimulator(options) {
   const sendEveryResponseHeaders = (res) => {
     const writeHead = res.writeHead;
     res.writeHead = function writeHeadWithSiteHeaders(status, ...rest) {
+      if (frontEndAnswers.has(res)) return writeHead.call(this, status, ...rest);
       const given = rest.find((value) => value && typeof value === 'object' && !Array.isArray(value)) ?? {};
       const names = new Set(Object.keys(given).map((name) => name.toLowerCase()));
       const contentType = Object.entries(given).find(([name]) => name.toLowerCase() === 'content-type')?.[1];
@@ -7909,9 +7937,12 @@ export async function createSimulator(options) {
       const token = requestTokens.issue(req, res);
       const paired = pairedPortalRequest(req);
       if (paired && token) res.appendHeader('set-cookie', antiForgeryCookie(token));
+      // With the gateway's request id and Server-Timing of a GET (r4-spare-a-1797651277754 and r4-spare-b-1797651408711
+      // csrf-token-endpoint).
       const headers = {
         'content-type': 'text/html; charset=utf-8',
         ...tokenHtmlHeaders(portal, { confinement: confinementPolicy() }),
+        ...correlationHeaders(200),
         ...(paired ? {} : { 'set-cookie': antiForgeryCookie(token) }),
       };
       if (req.method === 'GET') appendApplicationSessionRenewal(req, res, headers);
@@ -8762,8 +8793,11 @@ export async function createSimulator(options) {
     // r7-spare-summary-ab-1797663031431, all phases: an empty, a matching, a keyed read, tables not enabled and an unlisted
     // column alike). The enabled feature is recorded only by hosted session F3.
     if (url.pathname.startsWith(PORTAL_DATA_SUMMARY) && config().mode !== 'live') {
+      // With the platform default policy under a fresh nonce and the gateway's request id and Server-Timing, as every
+      // answer of that run.
       res.writeHead(500, {
-        ...siteHeaders(portal),
+        ...siteHeaders(portal, { freshNonce: true }),
+        ...correlationHeaders(500, { method: req.method }),
         'content-type': 'text/html; charset=utf-8',
         'cache-control': PAGE_CACHE_CONTROL,
         pragma: 'no-cache',
