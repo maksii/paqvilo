@@ -16,7 +16,7 @@ function notesState(note) {
   return state;
 }
 
-/** Starts the API with the note `note`; `call(path, { method, headers, body, bearer })` answers { status, headers, text, json }. */
+/** Starts the API with the note `note`; `call(path, { method, headers, body, bearer })` answers { status, headers, text, json }; `token` is the signed-in bearer. */
 export async function fileNotesDataverse(t, { app, secret, note }) {
   const { api, token } = await signedInDataverse(t, { app, secret, state: notesState(note) });
   const call = async (path, { method = 'GET', headers = {}, body, bearer = `Bearer ${token}` } = {}) => {
@@ -28,5 +28,5 @@ export async function fileNotesDataverse(t, { app, secret, note }) {
     const text = await response.text();
     return { status: response.status, headers: response.headers, text, json: jsonOf(text) };
   };
-  return { api, call };
+  return { api, call, token };
 }

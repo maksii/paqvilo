@@ -19,6 +19,7 @@ const JSON_BATCH =
 const MAX_URL = 0xfff0;
 const URL_TOO_LONG = 'Invalid URI: The Uri string is too long.';
 const URL_CODE = '0x80060888';
+const READ_WITH_LENGTH = "An internal error 'ODataBatchReaderStreamBuffer_ReadWithLength' occurred.";
 const ROLLBACK = Symbol('rollback');
 // Matches "name@odata.bind": "$1" and "name@odata.id": "$1" values; group 2 is the Content-ID.
 const REFERENCE = /("[^"\n]*@odata\.(?:bind|id)"\s*:\s*)"\$([^"/\s]+)"/g;
@@ -147,6 +148,17 @@ function resolvedLength(url, base) {
   return (url.startsWith('/') ? new URL(base).origin.length : base.length) + url.length;
 }
 
+// A part's Content-Length bounds the body its reader takes: a shorter one cuts the body (the cut JSON is then refused as an
+// unreadable stream, live cov8-cross cross.batch-part-inner-content-length-mismatch), a longer one than the part holds fails the
+// whole batch (.longer; that length also ran past the end of the batch, so which of the two bounds applies is not separated).
+// An exact one, as Microsoft Learn's samples send it, reads the body as it is (cross.batch-documented-part-forms).
+function declaredBody(raw, declared) {
+  if (declared === undefined || !/^\d+$/.test(declared)) return raw;
+  const length = Number(declared);
+  if (length > raw.replace(/\r?\n$/, '').length) throw invalid(READ_WITH_LENGTH, URL_CODE);
+  return raw.slice(0, length);
+}
+
 function httpRequest(text, base) {
   const end = text.indexOf('\n');
   const start = utf8(end < 0 ? text : text.slice(0, end))
@@ -165,9 +177,10 @@ function httpRequest(text, base) {
       `The string '${match[1]}' cannot be converted into a supported HTTP method. The only supported HTTP methods are GET, DELETE, PUT, POST and PATCH.`,
       URL_CODE,
     );
-  const { headers, rest } = readHeaders(end < 0 ? '' : text.slice(end + 1));
+  const { headers, rest: raw } = readHeaders(end < 0 ? '' : text.slice(end + 1));
   const url = match[2].trimEnd().replaceAll(' ', '%20');
   if (resolvedLength(url, base) >= MAX_URL) throw invalid(URL_TOO_LONG, URL_CODE);
+  const rest = declaredBody(raw, headers['content-length']);
   const body = filePayload(method, url, headers)
     ? Buffer.from(rest, 'latin1')
     : utf8(withoutForeignParts(rest)) || undefined;

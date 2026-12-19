@@ -684,7 +684,7 @@ export function parsePrefer(header) {
       (value) => (returnSeen = value),
     );
   }
-  const malformed = preferMalformed(text);
+  const malformed = preferMalformed(text) ?? annotationPatternProblem(text, prefer.annotations);
   if (malformed) prefer.malformed = { ...malformed, raw: text };
   else if (preferParameterOutsideCallback(text)) prefer.invalid = true;
   return prefer;
@@ -706,6 +706,21 @@ function preferParameterOutsideCallback(text) {
     else if (ch === ';' && !/^\s*odata\.callback\s*$/i.test(text.slice(start, i))) return true;
   }
   return false;
+}
+
+// An include-annotations name whose * is neither the whole name nor a whole last segment ("ErrorDetails*", the form Microsoft
+// Learn documents) fails the service with the empty 500 page of a malformed Prefer, on reads and writes alike (live cov8-cross
+// cross.error-annotations-documented-prefer-forms, .create, .read and .errordetails-alone*); "ErrorDetails.*" is served.
+function annotationPatternProblem(text, annotations) {
+  const bad = [annotations]
+    .flat()
+    .find((name) => typeof name === 'string' && name.includes('*') && !/^-?(?:[^*]+\.)?\*$/.test(name));
+  if (bad === undefined) return null;
+  return {
+    preference: 'odata.include-annotations',
+    position: text.indexOf(bad),
+    detail: 'its pattern is not supported',
+  };
 }
 
 function applyPreference(prefer, name, value, getReturnSeen, setReturnSeen) {
@@ -795,6 +810,10 @@ const ECHOED_ANNOTATIONS = new Set([
   'Microsoft.Dynamics.CRM.lookuplogicalname',
   'OData.Community.Display.V1.*',
   'OData.Community.Display.V1.FormattedValue',
+  // Echoed on a read whether or not anything applied (live cov8-cross cross.error-annotations-documented-prefer-forms.helplink.read,
+  // .helplink-alone.read, .errordetails-dot.read); an unknown name of that namespace is not (.unknown.read).
+  'Microsoft.PowerApps.CDS.HelpLink',
+  'Microsoft.PowerApps.CDS.ErrorDetails.*',
 ]);
 
 /**
@@ -964,13 +983,12 @@ export function fetchXmlPagingCookie(state) {
   return encodeSkipToken(state);
 }
 
-/** Prefer annotation names as annotationMatcher reads them; a trailing * (ErrorDetails*) becomes a .* prefix. */
+/** Prefer annotation names as annotationMatcher reads them (a name like ErrorDetails* never gets here: annotationPatternProblem). */
 const annotationPatterns = (prefer) => {
   const names = Array.isArray(prefer?.annotations) ? prefer.annotations : String(prefer?.annotations ?? '').split(',');
   return names
     .map((name) => name.trim())
     .filter(Boolean)
-    .map((name) => (name.endsWith('*') && name !== '*' && !name.endsWith('.*') ? `${name.slice(0, -1)}.*` : name))
     .join(',');
 };
 

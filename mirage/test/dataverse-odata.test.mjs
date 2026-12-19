@@ -478,7 +478,7 @@ test('elastic bulk fault details are exposed only through the requested annotati
   const annotation = '@Microsoft.PowerApps.CDS.ErrorDetails.Plugin.BulkApiErrorDetails';
   assert.equal(dataverseError(error).body.error[annotation], undefined);
   const requested = dataverseError(error, {
-    prefer: parsePrefer('odata.include-annotations="Microsoft.PowerApps.CDS.ErrorDetails*"'),
+    prefer: parsePrefer('odata.include-annotations="Microsoft.PowerApps.CDS.ErrorDetails.*"'),
   }).body.error;
   assert.deepEqual(JSON.parse(requested[annotation]), entries);
 });
@@ -585,7 +585,7 @@ test('CDS error annotations come only on request, follow the error origin, match
         prefer: parsePrefer(`odata.include-annotations="${pattern}"`),
       }).body.error,
     ).filter((key) => key.startsWith('@'));
-  assert.deepEqual(names('Microsoft.PowerApps.CDS.ErrorDetails*'), api);
+  assert.deepEqual(names('Microsoft.PowerApps.CDS.ErrorDetails.*'), api);
   assert.deepEqual(names('Microsoft.PowerApps.CDS.HelpLink'), ['@Microsoft.PowerApps.CDS.HelpLink']);
   assert.deepEqual(names('Microsoft.PowerApps.CDS.InnerError.Message'), [
     '@Microsoft.PowerApps.CDS.InnerError.Message',
