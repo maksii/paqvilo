@@ -140,7 +140,8 @@ function filePayload(method, url, headers) {
 // Parses one embedded HTTP request: request line, headers, then the raw body.
 // The batch reader resolves a part URL against the service root (a path against the origin) before .NET Uri takes it, so the
 // limit counts the resolved URL (live cov6-cross cross.batch-part-url-uri-limit-edge: a relative URL of 65,519 characters is
-// refused).
+// refused), and refuses a resolved URL of 0xFFF0 characters itself (cov7-cross cross.batch-part-url-resolved-limit-edge.65468
+// and .path.65483, both 65,520 once resolved).
 function resolvedLength(url, base) {
   if (!base || /^[a-z][a-z0-9+.-]*:/i.test(url)) return url.length;
   return (url.startsWith('/') ? new URL(base).origin.length : base.length) + url.length;
@@ -166,7 +167,7 @@ function httpRequest(text, base) {
     );
   const { headers, rest } = readHeaders(end < 0 ? '' : text.slice(end + 1));
   const url = match[2].trimEnd().replaceAll(' ', '%20');
-  if (resolvedLength(url, base) > MAX_URL) throw invalid(URL_TOO_LONG, URL_CODE);
+  if (resolvedLength(url, base) >= MAX_URL) throw invalid(URL_TOO_LONG, URL_CODE);
   const body = filePayload(method, url, headers)
     ? Buffer.from(rest, 'latin1')
     : utf8(withoutForeignParts(rest)) || undefined;
@@ -632,9 +633,11 @@ function partHeaders(response, streaming, content) {
   // An image answers with its own media type, but a part of a batch names every file as a byte stream.
   if (binary && (!type || /^image\//i.test(type))) set('Content-Type', 'application/octet-stream');
   else if (content && (!type || type === PART_JSON_TYPE)) set('Content-Type', streaming ? JSON_TYPE : PART_JSON_TYPE);
-  // A kept table definition answers without the service's own headers (dataverse-definition-reads.mjs).
+  // A kept table definition answers without the service's own headers (dataverse-definition-reads.mjs), and so does a
+  // part the Web API front end answers itself (`frontEnd`, live cov7-cross cross.batch-part-soap-or-discovery-url).
   if (
     !response.kept &&
+    !response.frontEnd &&
     !headers.has('odata-version') &&
     !(binary && response.status === 200 && headers.has('x-ms-file-size'))
   )

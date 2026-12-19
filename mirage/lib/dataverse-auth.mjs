@@ -252,51 +252,71 @@ const handlerDate = (ms) => {
 };
 const PII = (type) => `'[PII of type '${type}' is hidden. For more details, see https://aka.ms/IdentityModel/PII.]'`;
 const JWT_PII = PII('System.IdentityModel.Tokens.Jwt.JwtSecurityToken');
-const signedWithKnownKey = (header, kid) => {
-  if (typeof kid !== 'function') return true;
-  try {
-    return fromB64json(String(header).trim().split(/\s+/)[1].split('.')[0]).kid === kid();
-  } catch {
-    return false;
-  }
+const AUDIENCE_REASON = 'IDX10214: Audience validation failed. See https://aka.ms/identitymodel/app-context-switches';
+// The handler's lifetime texts (live cov2-cross auth-expired-unsigned-jwt, cov7-cross
+// cross.auth-malformed-token-reasons.no-exp-invented-kid); undefined when the lifetime passes or for a token not yet valid,
+// whose text was not recorded.
+const lifetimeReason = (claims, nowMs) => {
+  const problem = lifetimeProblem(claims, nowMs);
+  if (problem === 'malformed')
+    return "IDX10225: Lifetime validation failed. The token is missing an Expiration Time. Tokentype: 'System.IdentityModel.Tokens.Jwt.JwtSecurityToken'.";
+  if (problem !== 'expired') return undefined;
+  return `IDX10223: Lifetime validation failed. The token is expired. ValidTo (UTC): '${handlerDate(numeric(claims.exp) * 1000)}', Current time (UTC): '${handlerDate(nowMs)}'.`;
 };
-// The token handler's refusal of a token whose algorithm takes no signature check (live cov6-cross
-// cross.auth-forged-signature-environment-audience.alg-none and .hs256): an unsigned token, and an HS256 one without a kid,
-// for which it lists the keys it tried, here the authority's one signing key (KeyId the hex SHA-1, InternalId its base64url).
-// Newlines are sent as %0a. Any other malformed token names no reason.
-function signatureFormatReason(token, kid) {
-  let head;
-  try {
-    head = fromB64json(token.split('.')[0]);
-  } catch {
-    return undefined;
-  }
-  if (head?.alg === 'none' && token.endsWith('.'))
-    return `IDX10504: Unable to validate signature, token does not have a signature: ${JWT_PII}.`;
-  if (head?.alg !== 'HS256' || head.kid !== undefined || typeof kid !== 'function') return undefined;
-  const internal = kid();
+// A token without kid is checked against every signing key; the handler lists the keys it tried (a key whose thumbprint
+// is the header's x5t, else all of them), each as KeyId the hex SHA-1 and InternalId its base64url, here the authority's
+// one key. Newlines are sent as %0a; the caught exception is a StringBuilder for HS256 and a String otherwise (live
+// cov6-cross cross.auth-forged-signature-environment-audience.hs256, cov7-cross cross.auth-known-kid-bad-signature.no-kid
+// and .x5t-only).
+const keysTriedReason = (head, internal) => {
   const keyId = Buffer.from(internal, 'base64url').toString('hex').toUpperCase();
-  return `IDX10517: Signature validation failed. The token's kid is missing. Keys tried: 'Microsoft.IdentityModel.Tokens.X509SecurityKey, KeyId: '${keyId}', InternalId: '${internal}'.'.%0aNumber of keys in TokenValidationParameters: '1'. %0aNumber of keys in Configuration: '0'.%0aExceptions caught:%0a ${PII('System.Text.StringBuilder')}.%0atoken: ${JWT_PII}. See https://aka.ms/IDX10503 for details.`;
+  const caught = head.alg === 'HS256' ? 'System.Text.StringBuilder' : 'System.String';
+  return `IDX10517: Signature validation failed. The token's kid is missing. Keys tried: 'Microsoft.IdentityModel.Tokens.X509SecurityKey, KeyId: '${keyId}', InternalId: '${internal}'.'.%0aNumber of keys in TokenValidationParameters: '1'. %0aNumber of keys in Configuration: '0'.%0aExceptions caught:%0a ${PII(caught)}.%0atoken: ${JWT_PII}. See https://aka.ms/IDX10503 for details.`;
+};
+// The token handler's reason, in its own order, for a token refused by the verdict (live cov6-cross and cov7-cross
+// auth tokens): an unsigned token names its missing signature; a token without kid is tried against every key; a token
+// whose x5t names the authority's key has its signature checked first (IDX10511 for a bad one, whatever its lifetime or
+// algorithm); a token whose key is unknown (a kid matches no key by itself: the handler's KeyId is the hex thumbprint) has
+// its lifetime checked and is then refused with the audience text, whatever its audience. undefined: the handler's own
+// checks pass, or a reason that was not recorded; null: the signature is the authority's, keep to the verdict.
+function keyReason({ token, head, claims }, nowMs, internal, signed) {
+  if (head.alg === 'none' && token.endsWith('.'))
+    return `IDX10504: Unable to validate signature, token does not have a signature: ${JWT_PII}.`;
+  const valid = typeof signed === 'function' && signed(token);
+  if (head.kid === undefined) return valid ? null : keysTriedReason(head, internal);
+  if (head.x5t === internal)
+    return valid ? null : 'IDX10511: Signature validation failed. Ensure valid token is passed.';
+  if (lifetimeProblem(claims, nowMs) === 'not-yet-valid') return undefined;
+  return lifetimeReason(claims, nowMs) ?? AUDIENCE_REASON;
 }
 /**
  * The 401_Error_Reason the service's front end names for a refused bearer, or undefined where none was recorded (live
  * cov2-cross auth-missing-*, auth-malformed-bearer, auth-wrong-scheme-basic, auth-empty-bearer, auth-bad-signature-jwt,
- * auth-expired-unsigned-jwt). Read from the header the verdict refused, so it never decides whether a token is taken.
+ * auth-expired-unsigned-jwt; cov6-cross and cov7-cross made-up tokens). Read from the header the verdict refused, so it
+ * never decides whether a token is taken: `kid` names the authority's key id and `signed` tells whether its key signed the
+ * token.
  */
-export function bearerRefusalReason(header, reason, nowMs, { kid } = {}) {
+export function bearerRefusalReason(header, reason, nowMs, { kid, signed } = {}) {
   if (reason === 'missing') return 'Authorization header is missing.';
   if (!/^Bearer\s+[^.\s]+\.[^.\s]*\.[^.\s]*$/i.test(String(header ?? '')))
     return 'Authorization header value format is incorrect (Expected Format:Bearer access_token).';
-  if (reason === 'malformed') return signatureFormatReason(String(header).trim().split(/\s+/)[1], kid);
-  // A token whose kid names none of the authority's keys is refused with the audience text even when its audience is this
-  // environment (live cov6-cross cross.auth-forged-signature-environment-audience and .trailing-slash-audience; cov2-cross
-  // auth-bad-signature-jwt and cov3-cross auth-forged-signature-right-audience answered it for other audiences too). The
-  // verdict, a refusal, is the same either way.
-  if (reason === 'audience' || (reason === 'signature' && !signedWithKnownKey(header, kid)))
-    return 'IDX10214: Audience validation failed. See https://aka.ms/identitymodel/app-context-switches';
-  if (reason !== 'expired') return undefined;
-  const exp = numeric(fromB64json(String(header).trim().split(/\s+/)[1].split('.')[1]).exp);
-  return `IDX10223: Lifetime validation failed. The token is expired. ValidTo (UTC): '${handlerDate(exp * 1000)}', Current time (UTC): '${handlerDate(nowMs)}'.`;
+  const token = String(header).trim().split(/\s+/)[1];
+  let head;
+  let claims;
+  try {
+    [head, claims] = token.split('.').slice(0, 2).map(fromB64json);
+  } catch {
+    head = null;
+  }
+  if (!head || typeof head !== 'object' || !claims || typeof claims !== 'object') {
+    // Live cov7-cross cross.auth-malformed-token-reasons.header-not-json ('abc.def.ghi').
+    return 'Unable to decode a part of the JWT token.';
+  }
+  if (typeof kid === 'function') {
+    const byKey = keyReason({ token, head, claims }, nowMs, kid(), signed);
+    if (byKey !== null) return byKey;
+  }
+  return lifetimeReason(claims, nowMs) ?? (reason === 'audience' ? AUDIENCE_REASON : undefined);
 }
 const hasToken = (value, token) =>
   String(value ?? '')
@@ -1321,6 +1341,11 @@ export function createAuthority({
   return {
     get kid() {
       return signingKeys().kid;
+    },
+    // Whether the authority's own key signed a compact token (RS256); used only to name a refusal's reason.
+    signs: (token) => {
+      const [head, body, signature] = String(token).split('.');
+      return signature !== undefined && verifies(`${head}.${body}`, signature, signingKeys().publicKey);
     },
     jwks: () => {
       const { kty, kid, n, e } = signingKeys();

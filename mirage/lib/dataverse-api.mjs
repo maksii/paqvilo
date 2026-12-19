@@ -2191,6 +2191,7 @@ function assertBearer(d, c) {
     throw unauthorized(verdict, {
       errorReason: bearerRefusalReason(c.req.headers.authorization, verdict.reason, d.clock(), {
         kid: () => d.authority.kid,
+        signed: (token) => d.authority.signs?.(token) === true,
       }),
     });
   return verdict;
@@ -2556,7 +2557,14 @@ function dispatchMetadataRoute(d, c, route, { method, origin, url, prefer }) {
   assertDocumentType(c.req.headers.accept, url.searchParams);
   const etag = d.metadata.etag();
   if (c.req.headers['if-none-match'] === etag) return metadataNotModified(etag);
-  const annotations = url.searchParams.get('annotations') === 'true' || prefer.annotations === '*';
+  // A v8 service root answers the annotated document, with the same ETag; v9.0 and v9.1 answer the v9.2 one (live cov7-cross
+  // cross.version-v90-metadata-document.v82, .v91 and the v9.0 step).
+  const annotations =
+    url.searchParams.get('annotations') === 'true' ||
+    prefer.annotations === '*' ||
+    String(route.version ?? '')
+      .toLowerCase()
+      .startsWith('v8.');
   const imported = currentMetadataDocument(d.metadataDocument, etag);
   return {
     status: 200,
@@ -2963,9 +2971,15 @@ async function answerBatch(d, c, common) {
     // A part that is itself a $batch is refused by name (live cov2-writes writes.batch-part-nested-batch).
     if (route.kind === 'batch')
       return envelope(400, '0x80060888', 'Nested batch requests are not supported.', c.requestId);
-    if (route.kind === 'discovery' || route.kind === 'soap') {
-      return envelope(400, '', `The request URI '${target.href}' is not supported inside a batch.`, c.requestId);
-    }
+    // The Web API front end has no route for the SOAP endpoint or Global Discovery inside a batch: its own 404, without
+    // REQ_ID or OData-Version (live cov7-cross cross.batch-part-soap-or-discovery-url and .discovery).
+    if (route.kind === 'discovery' || route.kind === 'soap')
+      return {
+        status: 404,
+        frontEnd: true,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: { Message: `No HTTP resource was found that matches the request URI '${target.href}'.` },
+      };
     // A JSON item with a method the service has no route for finds no resource (live cov6-cross
     // cross.json-batch-unsupported-method-item: MERGE), without REQ_ID as a route failure.
     if (!METHODS.has(method)) {

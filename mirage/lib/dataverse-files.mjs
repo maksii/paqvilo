@@ -995,12 +995,17 @@ export function install(api) {
     if (session?.mode !== mode) throw invalid('The file continuation token is not valid.');
     return session;
   };
+  // A name with a quote is refused, by the single and chunked upload (live cov5-cross
+  // cross.file-download-name-with-punctuation.upload) and by the block upload (cov7-cross
+  // cross.file-name-separators-without-quote.blocks-quote.init); parentheses, a comma, a semicolon, an apostrophe, a percent
+  // sign, '=' and '&' are stored on every route (cov7-cross cross.file-name-separators-without-quote.*).
+  const refuseQuotedName = (c, name) => {
+    if (c.dataverseHttpReader && !c.portal && name?.includes('"')) throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
+  };
   const namedFile = (c) => {
     const sent = header(c, 'x-ms-file-name');
     const name = sent != null ? sentHeaderName(c, sent) : c.url.searchParams.get('x-ms-file-name');
-    // A name with a quote is refused (live cov5-cross cross.file-download-name-with-punctuation.upload); that the quote,
-    // which a quoted Content-Disposition file name cannot hold, is the refused character is an inference.
-    if (c.dataverseHttpReader && !c.portal && name?.includes('"')) throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
+    refuseQuotedName(c, name);
     return name;
   };
   const fileName = (c) => {
@@ -1803,6 +1808,7 @@ export function install(api) {
       if (!found) throw notAFileColumn(mapping, input.FileAttributeName);
       const name = String(input.FileName ?? '');
       if (!name) throw invalid('FileName is required.');
+      refuseQuotedName(c, name);
       authorize(c, mapping, 'update', recordOf(store, mapping, id));
       authorizeColumn(c, mapping, found.column, 'update', id);
       // live cov6-writes writes.r6-file-column-blocked-extension.blocks.init refused an .exe before a session opened.

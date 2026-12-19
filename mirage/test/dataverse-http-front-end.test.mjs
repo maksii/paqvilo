@@ -52,7 +52,9 @@ async function start(t) {
 
 // An invented, unsigned token: nothing in it is a credential.
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-const inventedToken = (claims) => `Bearer ${b64({ alg: 'RS256', typ: 'JWT' })}.${b64(claims)}.invented`;
+// The header the live made-up tokens carried (cov2-cross auth-bad-signature-jwt, auth-expired-unsigned-jwt).
+const inventedToken = (claims) =>
+  `Bearer ${b64({ alg: 'RS256', typ: 'JWT', kid: 'invented-by-paqvilo-plan' })}.${b64(claims)}.invented`;
 
 // Live version-v82, version-uppercase-v, path-prefix-case, version-unknown-v93, version-missing, version-bare-v9,
 // version-api-data-root, version-api-data-root.noslash, auth-missing-unknown-version.

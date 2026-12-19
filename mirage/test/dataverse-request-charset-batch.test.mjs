@@ -66,14 +66,15 @@ const longUrl = (length) => {
 };
 
 // Live cov3-cross batch-part-url-over-64k, .control, batch-part-url-absolute-boundary, .path-only; cov6-cross
-// batch-part-url-uri-limit-edge.65519: the limit counts the part URL resolved against the service root.
-test('a part URL over 0xFFF0 characters refuses the whole batch before any part runs', async (t) => {
+// batch-part-url-uri-limit-edge.65519: the limit counts the part URL resolved against the service root; cov7-cross
+// cross.batch-part-url-resolved-limit-edge.65468: 0xFFF0 characters once resolved are refused.
+test('a part URL of 0xFFF0 characters or more refuses the whole batch before any part runs', async (t) => {
   const { api, call } = await start(t);
   const root = `${api.origin}/api/data/v9.2/`.length;
-  const served = await batch(call, `GET ${longUrl(0xfff0 - root)} HTTP/1.1\r\nAccept: application/json`);
+  const served = await batch(call, `GET ${longUrl(0xfff0 - 1 - root)} HTTP/1.1\r\nAccept: application/json`);
   assert.equal(served.status, 200);
   assert.match(served.text, /HTTP\/1\.1 200 OK/);
-  const refused = await batch(call, `GET ${longUrl(0xfff1 - root)} HTTP/1.1\r\nAccept: application/json`);
+  const refused = await batch(call, `GET ${longUrl(0xfff0 - root)} HTTP/1.1\r\nAccept: application/json`);
   assert.equal(refused.status, 400);
   assert.equal(refused.headers.get('content-type'), 'application/json; odata.metadata=minimal; odata.streaming=true');
   assert.deepEqual(refused.json, {
@@ -123,7 +124,7 @@ test('a token whose audience is the Dataverse application id is refused for its 
   const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const claims = { aud: '00000007-0000-0000-c000-000000000000', exp: Math.floor(Date.now() / 1000) + 3600 };
   const answer = await call('WhoAmI', {
-    bearer: `Bearer ${b64({ alg: 'RS256', typ: 'JWT' })}.${b64(claims)}.invented`,
+    bearer: `Bearer ${b64({ alg: 'RS256', typ: 'JWT', kid: 'invented-by-paqvilo-plan-r3' })}.${b64(claims)}.invented`,
   });
   assert.equal(answer.status, 401);
   assert.equal(

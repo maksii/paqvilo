@@ -87,7 +87,8 @@ test('a GET or DELETE of $batch without a media type is refused for the missing 
   }
 });
 
-// Live cov6-cross cross.batch-part-url-uri-limit-edge.65519, .65520 and .65521: relative part URLs refused once resolved.
+// Live cov6-cross cross.batch-part-url-uri-limit-edge.65519, .65520 and .65521: relative part URLs refused once resolved;
+// cov7-cross cross.batch-part-url-resolved-limit-edge.65468: a URL of 0xFFF0 characters once resolved is refused too.
 test('the part URL limit counts the URL resolved against the service root', async (t) => {
   const { api, call } = await start(t);
   const root = `${api.origin}/api/data/v9.2/`;
@@ -95,10 +96,10 @@ test('the part URL limit counts the URL resolved against the service root', asyn
     `--u\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\nGET ${url} HTTP/1.1\r\nAccept: application/json\r\n\r\n\r\n--u--\r\n`;
   const relative = (length) =>
     `z_notes?$filter=z_label%20ne%20'${'v'.repeat(length - "z_notes?$filter=z_label%20ne%20''".length)}'`;
-  const at = relative(0xfff0 - root.length);
-  assert.equal((root + at).length, 0xfff0);
-  assert.equal((await multipart(call, 'u', part(at))).status, 200);
-  const over = await multipart(call, 'u', part(relative(0xfff0 - root.length + 1)));
+  const below = relative(0xfff0 - root.length - 1);
+  assert.equal((root + below).length, 0xfff0 - 1);
+  assert.equal((await multipart(call, 'u', part(below))).status, 200);
+  const over = await multipart(call, 'u', part(relative(0xfff0 - root.length)));
   assert.equal(over.status, 400);
   assert.deepEqual(over.json, { error: { code: '0x80060888', message: 'Invalid URI: The Uri string is too long.' } });
 });

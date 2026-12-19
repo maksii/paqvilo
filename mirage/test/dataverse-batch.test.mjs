@@ -310,13 +310,13 @@ test('parts for an unmatched boundary are skipped and the batch answers 200 with
   assert.equal(calls.length, 0);
 });
 
-// @test-kind observation: live cov3-cross 1797639350802 batch-part-url-over-64k, .control, batch-part-url-absolute-boundary and .path-only refuse the whole batch for part URLs of 65,530 characters and more; 52,825 is served
-test('an inner URL over 0xFFF0 characters refuses the whole batch with 400 0x80060888 and runs nothing', async () => {
+// @test-kind observation: live cov3-cross 1797639350802 batch-part-url-over-64k, .control, batch-part-url-absolute-boundary and .path-only refuse the whole batch for part URLs of 65,530 characters and more; 52,825 is served; cov7-cross 1797658470274 cross.batch-part-url-resolved-limit-edge.path.65483 refuses one of 65,520 once resolved
+test('an inner URL of 0xFFF0 characters or more refuses the whole batch with 400 0x80060888 and runs nothing', async () => {
   const { dispatch, calls } = fakeDispatch();
   const prefix = '/api/data/v9.2/widgets?$filter=';
-  const exact = prefix + 'a'.repeat(0xfff0 - prefix.length);
-  const tooLong = prefix + 'a'.repeat(0xfff1 - prefix.length);
-  assert.equal(exact.length, 65520);
+  const exact = prefix + 'a'.repeat(0xfff0 - 1 - prefix.length);
+  const tooLong = prefix + 'a'.repeat(0xfff0 - prefix.length);
+  assert.equal(tooLong.length, 65520);
   assert.throws(() => parseBatch(ct, batchOf([part(B, undefined, httpReq('GET', tooLong))])), {
     status: 400,
     message: 'Invalid URI: The Uri string is too long.',
