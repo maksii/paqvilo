@@ -170,6 +170,19 @@ import {
   statusReasonError,
   optionMetadataLabel,
 } from './dataverse-values.mjs';
+
+// The {RANDSTRING:n} segment of an autonumber value: n characters, upper-case letters and digits in turn (live cov8-operations
+// 1797663719365 r8-autonumber-column rows: R-V9F7, F6T8Z0, H3Q7D1). The service's values are random; this stand-in is derived
+// from the column, the sequence number and the place, so a replay is repeatable. A length over six is stored without a check
+// (.invalid.row: 201) and generates that many characters (assumed).
+function randomSegment(seed, length) {
+  const digest = createHash('sha256').update(seed).digest();
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  return Array.from({ length: Math.max(0, length) }, (_unused, index) => {
+    const byte = digest[index % digest.length];
+    return index % 2 === 0 ? letters[byte % letters.length] : String(byte % 10);
+  }).join('');
+}
 // The store's query error type lives in data-error.mjs; this re-export keeps imports working.
 export { DataError };
 
@@ -7109,23 +7122,17 @@ export class DataStore {
       if (!format || (row[name] != null && row[name] !== '')) continue;
       const counters = (this.state.settings.autoNumberSequences ??= {});
       const key = `${mapping.logicalName}.${name}`;
-      const value = Number(counters[key] ?? definition.autoNumberSeed ?? 1000);
+      const value = Number(
+        counters[key] ?? this.state.settings.autoNumberSeeds?.[key] ?? definition.autoNumberSeed ?? 1000,
+      );
       if (!Number.isSafeInteger(value)) throw new DataError('Autonumber sequence is invalid', 400, 'InvalidAutoNumber');
       counters[key] = value + 1;
       let random = 0;
       row[name] = format
         .replace(/\{SEQNUM:(\d+)\}/g, (_all, width) => String(value).padStart(Number(width), '0'))
-        .replace(/\{RANDSTRING:(\d+)\}/g, (_all, width) => {
-          const length = Number(width);
-          if (length < 1 || length > 6)
-            throw new DataError('Invalid Argument', 400, 'InvalidAutoNumber', {
-              innerCode: '0x80040203',
-            });
-          // Deterministic stand-in for Dataverse's random segment.
-          const digest = createHash('sha256').update(`${key}\u0000${value}\u0000${random++}`).digest();
-          const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-          return Array.from(digest.subarray(0, length), (byte) => alphabet[byte % alphabet.length]).join('');
-        })
+        .replace(/\{RANDSTRING:(\d+)\}/g, (_all, width) =>
+          randomSegment(`${key}\u0000${value}\u0000${random++}`, Number(width)),
+        )
         .replace(/\{DATETIMEUTC:([^}]+)\}/g, (_all, pattern) => formatDotNetDate(this.clock.now(), pattern, 0));
     }
   }

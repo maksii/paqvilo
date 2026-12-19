@@ -89,7 +89,10 @@ const namesWhere = (api, test) =>
     .sort(/* NOSONAR: preserve default string coercion */);
 
 // ---- Autonumber (default seed 1000)
-// The counter is the next value, kept in settings.autoNumberSequences exactly where the record writer advances it.
+// The counter is the next value, kept in settings.autoNumberSequences exactly where the record writer advances it. The seed
+// stays what it was set to while rows advance the counter, and the next value of a column that has generated none is the seed
+// plus one (live cov8-operations 1797663719365 r8-autonumber-column: seed.before 1000, next.before 1001 although the first row
+// gets 1000; after two generated rows the seed is still 1000 and the next 1002; a row with its own value does not advance it).
 function autoNumberOf(api, c) {
   const mapping = cachedTableOf(api, argOf(c, 'EntityName'), PLATFORM_LOOKUP);
   const attribute = lower(required(argOf(c, 'AttributeName'), 'AttributeName'));
@@ -103,11 +106,8 @@ function autoNumberOf(api, c) {
     );
   const key = `${mapping.logicalName}.${attribute}`;
   const counter = api.store.state.settings?.autoNumberSequences?.[key];
-  return {
-    key,
-    seed: Number(definition.autoNumberSeed ?? 1000),
-    next: Number(counter ?? definition.autoNumberSeed ?? 1000),
-  };
+  const seed = Number(api.store.state.settings?.autoNumberSeeds?.[key] ?? definition.autoNumberSeed ?? 1000);
+  return { key, seed, next: Number(counter ?? seed + 1) };
 }
 
 // ---- Languages
@@ -578,7 +578,7 @@ function operations(api) {
         ],
         response: [['AutoNumberSeedValue', 'Edm.Int64']],
       },
-      handle: (c) => reply({ AutoNumberSeedValue: autoNumberOf(api, c).next }),
+      handle: (c) => reply({ AutoNumberSeedValue: autoNumberOf(api, c).seed }),
     },
     {
       name: 'GetNextAutoNumberValue',
@@ -608,10 +608,14 @@ function operations(api) {
         if (!Number.isSafeInteger(value) || value < 0) throw fail('Value must be a non-negative whole number.');
         const { key: counterKey } = autoNumberOf(api, c);
         privilege(c, 'prvWriteAttribute', 'attribute');
+        // Not recorded (the parity runner does not send it): the new seed is read back as the seed and is the next value
+        // a row gets, as a column that has generated none starts at its seed.
         await writeState(api, () => {
           const settings = (api.store.state.settings ??= {});
           settings.autoNumberSequences ??= {};
           settings.autoNumberSequences[counterKey] = value;
+          settings.autoNumberSeeds ??= {};
+          settings.autoNumberSeeds[counterKey] = value;
         });
         return noContent();
       },

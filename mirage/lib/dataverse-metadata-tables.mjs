@@ -276,6 +276,9 @@ const DEFAULT_PUBLISHER_PREFIX = 'new';
 // named <prefix>_<table>_<column>, introduced in 1.0, labelled like the column, its options with no parents and not hidden.
 function applyCreatedDefaults(facts, attr, table) {
   if (facts.type === 'float') facts.imeMode ??= 'disabled';
+  // A created column is valid for Advanced Find unless the definition says otherwise (live cov8-operations 1797663719365
+  // r8-column-put-managed-flags-and-default.create.read).
+  facts.isValidForAdvancedFind ??= true;
   if (facts.type === 'money' && Number.isInteger(attr.PrecisionSource)) facts.precisionSource = attr.PrecisionSource;
   const set = facts.optionSet;
   if (!set || set.isGlobal) return;
@@ -284,6 +287,38 @@ function applyCreatedDefaults(facts, attr, table) {
   set.displayLabels = { ...facts.labels };
   if (facts.type === 'bit') return;
   for (const option of set.options ?? []) Object.assign(option, { parentValues: [], isHidden: false });
+}
+
+// The managed flags a column definition may set (live cov8-operations 1797663719365
+// r8-column-put-managed-flags-and-default.after reads each one back as the PUT sent it).
+const MANAGED_COLUMN_FLAGS = [
+  ['IsValidForAdvancedFind', 'isValidForAdvancedFind'],
+  ['IsSortableEnabled', 'isSortableEnabled'],
+  ['IsGlobalFilterEnabled', 'isGlobalFilterEnabled'],
+];
+function applyManagedColumnFlags(attr, facts) {
+  for (const [property, fact] of MANAGED_COLUMN_FLAGS) {
+    const value = attr[property]?.Value ?? attr[property];
+    if (typeof value === 'boolean') facts[fact] = value;
+  }
+}
+
+// AutoNumberFormat on a text column: the read reports the text as sent, an empty one included, and only a non-empty format
+// generates values (live cov8-operations 1797663719365 r8-autonumber-column .read, .put.plain.add, .put.plain.remove: the
+// removed format reads "" and the next row gets no value). The service does not check the placeholders when it stores it
+// (.invalid: X-{RANDSTRING:7} is kept).
+function setAutoNumberFormat(field, facts, format) {
+  if (typeof format !== 'string') return;
+  facts.autoNumberFormat = format;
+  if (format) field.autoNumberFormat = format;
+  else delete field.autoNumberFormat;
+}
+
+// A Yes/No column's default reaches the rows created without it (live cov8-operations 1797663719365
+// r8-column-put-managed-flags-and-default.row: true after the PUT set DefaultValue true).
+function syncBooleanDefault(mapping, name, field) {
+  if (field.dataverseType !== 'bit') return;
+  mapping.recordDefaults = { ...mapping.recordDefaults, [name]: field.columnMetadata?.appDefaultValue === '1' };
 }
 
 function columnField(api, attr, dataverseType, schemaName, primary) {
@@ -302,6 +337,7 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
       ? {}
       : { isAuditEnabled: auditEnabledOf(attr.IsAuditEnabled) }),
   };
+  applyManagedColumnFlags(attr, facts);
   const field = { dataverseType };
   const range = { minValue: attr.MinValue ?? null, maxValue: attr.MaxValue ?? null };
   if (attr.SourceType != null) facts.sourceType = Number(attr.SourceType?.Value ?? attr.SourceType);
@@ -316,9 +352,13 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
         maxLength: checkMaxLength(schemaName, dataverseType, attr.MaxLength),
         format: String(attr.FormatName?.Value ?? attr.FormatName ?? 'Text').toLowerCase(),
       });
+      setAutoNumberFormat(field, facts, attr.AutoNumberFormat);
       break;
     case 'memo':
       facts.maxLength = checkMaxLength(schemaName, dataverseType, attr.MaxLength);
+      // A memo column keeps the Format it is created with (live cov8-operations 1797663719365
+      // r8-column-put-datetime-behavior-and-format.memo.read: Format Text).
+      if (typeof attr.Format === 'string') facts.format = attr.Format.toLowerCase();
       break;
     case 'int':
     case 'bigint':
@@ -435,6 +475,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
+  if (!system && !imported) syncBooleanDefault(mapping, name, field);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
       dataverseType: 'nvarchar',
@@ -594,6 +635,25 @@ function entitySetNameOf(body, logical) {
   return value.toLowerCase();
 }
 
+// The optional table settings a create may name, read back as sent (live cov8-operations 1797663719365
+// r8-table-create-optional-flags.read). IsQuickCreateEnabled is a plain boolean, the others managed properties.
+const TABLE_FLAGS = [
+  ['IsDuplicateDetectionEnabled', 'canmodifyduplicatedetectionsettings'],
+  ['IsConnectionsEnabled', 'canmodifyconnectionsettings'],
+  ['IsValidForQueue', 'canmodifyqueuesettings'],
+  ['IsMailMergeEnabled', 'canmodifymailmergesettings'],
+];
+function optionalTableFlags(body) {
+  const flags = {};
+  for (const [property, logicalName] of TABLE_FLAGS) {
+    const value = body[property]?.Value ?? body[property];
+    if (typeof value === 'boolean')
+      flags[property] = { Value: value, CanBeChanged: true, ManagedPropertyLogicalName: logicalName };
+  }
+  if (typeof body.IsQuickCreateEnabled === 'boolean') flags.IsQuickCreateEnabled = body.IsQuickCreateEnabled;
+  return flags;
+}
+
 export function createTable(c, body) {
   const { api } = c;
   const schemaName = requireText(body.SchemaName, 'SchemaName');
@@ -646,6 +706,7 @@ export function createTable(c, body) {
       HasActivities: body.HasActivities,
       HasNotes: body.HasNotes,
       ChangeTrackingEnabled: body.ChangeTrackingEnabled === true,
+      ...optionalTableFlags(body),
       createdByMetadataApi: true,
     },
   };
@@ -765,6 +826,7 @@ function updateColumn(c, key, attributeId, body) {
   const merge = mergeHeader(c.headers);
   updateColumnFacts(body, name, field, facts, merge);
   mapping.fields[name] = structuredClone(field);
+  syncBooleanDefault(mapping, name, field);
   logMetadataChange(c.api, 'change', 'attribute', logical, name);
   return { status: 204 };
 }
@@ -787,6 +849,10 @@ function updateColumnFacts(body, name, field, facts, merge) {
   updateColumnLabels(body, facts, merge);
   updateColumnLimits(body, name, field, facts);
   updateColumnFormat(body, name, field, facts);
+  applyManagedColumnFlags(body, facts);
+  if (field.dataverseType === 'bit' && typeof body.DefaultValue === 'boolean')
+    facts.appDefaultValue = body.DefaultValue ? '1' : '0';
+  if (field.dataverseType === 'nvarchar') setAutoNumberFormat(field, facts, body.AutoNumberFormat);
   if (body.IsSecured !== undefined) facts.isSecured = securedOf(body.IsSecured);
   const audit = auditEnabledOf(body.IsAuditEnabled);
   if (audit !== undefined) facts.isAuditEnabled = audit;
@@ -834,11 +900,18 @@ function updateColumnLimits(body, name, field, facts) {
   if (body.Precision !== undefined && PRECISE.has(field.dataverseType)) facts.precision = body.Precision;
 }
 
+// A PUT changes the Format of a date and an integer column and a date column's behaviour, in either direction (live
+// cov8-operations 1797663719365 r8-column-put-datetime-behavior-and-format: DateOnly, back to UserLocal, TimeZoneIndependent,
+// integer Duration); a memo column keeps its Format (.memo.after).
 function updateColumnFormat(body, name, field, facts) {
   if (body.FormatName !== undefined) {
     if (field.dataverseType !== 'nvarchar') throw fail(`FormatName applies to text columns, not ${name}.`);
     facts.format = String(body.FormatName?.Value ?? body.FormatName).toLowerCase();
   }
+  if (['datetime', 'int'].includes(field.dataverseType) && typeof body.Format === 'string')
+    facts.format = body.Format.toLowerCase();
+  const behavior = body.DateTimeBehavior?.Value ?? body.DateTimeBehavior;
+  if (field.dataverseType === 'datetime' && typeof behavior === 'string') field.dateTimeBehavior = behavior;
 }
 
 function deleteColumn(c, key, attributeId) {
@@ -874,6 +947,10 @@ export function dropColumn(api, logical, name) {
   const bucket = customBucket(api.store.state, logical);
   const removed = [name, ...(facts.type === 'file' ? [`${name}_name`] : [])];
   if (mapping.alternateKeys) mapping.alternateKeys = mapping.alternateKeys.filter((k) => !k.attributes.includes(name));
+  if (mapping.recordDefaults && Object.hasOwn(mapping.recordDefaults, name)) {
+    mapping.recordDefaults = { ...mapping.recordDefaults };
+    delete mapping.recordDefaults[name];
+  }
   for (const column of removed) {
     delete mapping.fields[column];
     delete bucket[column];

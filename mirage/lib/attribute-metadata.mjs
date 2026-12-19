@@ -378,7 +378,7 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
     IsCustomizable: managed(facts.isCustomizable ?? true, !system, 'iscustomizable'),
     IsRenameable: managed(facts.isRenameable ?? true, !system, 'isrenameable'),
     IsValidForAdvancedFind: managed(
-      flag(mask, 'ValidForAdvancedFind'),
+      facts.isValidForAdvancedFind ?? flag(mask, 'ValidForAdvancedFind'),
       facts.canModifySearchSettings ?? true,
       'canmodifysearchsettings',
     ),

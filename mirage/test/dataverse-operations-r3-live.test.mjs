@@ -969,3 +969,265 @@ test('a create repeating the schema name of a table is refused as not unique', a
     'Failed to create entity with logical name new_bin and object type code -1. Exception: Microsoft.Crm.CrmException: The schema name new_bin for type Entity is not unique. An new_bin with same name already exists.',
   );
 });
+
+const textColumn = (schema, extra = {}) =>
+  column('String', schema, { MaxLength: 100, FormatName: { Value: 'Text' }, ...extra });
+const seedArgs = (attribute) => ({ EntityName: 'new_bin', AttributeName: attribute });
+const autoFormat = async (send, table, name) =>
+  (
+    await send(
+      'GET',
+      `${table}/Attributes(LogicalName='${name}')/Microsoft.Dynamics.CRM.StringAttributeMetadata?$select=AutoNumberFormat`,
+    )
+  ).json.AutoNumberFormat;
+const binRow = async (send, body, select) =>
+  (await send('POST', `new_bins?$select=${select}`, body, { Prefer: 'return=representation' })).json;
+
+// @test-kind observation: live cov8-operations 1797663719365 r8-autonumber-column (.read, .variant.*, .seed.before, .next.before, .row.*, .next.after-rows, .set-seed.seed): an AutoNumberFormat column generates its value from SEQNUM (padded, from seed 1000, per column), RANDSTRING (letters and digits in turn) and DATETIMEUTC; a row's own value is kept and does not advance the counter; the seed stays 1000 and the next value is the seed plus one before any value
+test('autonumber columns generate values from their format and report their seed and next value', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  for (const [name, format] of [
+    ['new_serial', 'WID-{SEQNUM:5}-{RANDSTRING:6}-{DATETIMEUTC:yyyyMMddhhmmss}'],
+    ['new_seq', 'S-{SEQNUM:4}'],
+    ['new_fixed', 'FIXED-{DATETIMEUTC:yyyy}'],
+  ])
+    created(await send('POST', `${table}/Attributes`, textColumn(name, { AutoNumberFormat: format })));
+  assert.equal(
+    await autoFormat(send, table, 'new_serial'),
+    'WID-{SEQNUM:5}-{RANDSTRING:6}-{DATETIMEUTC:yyyyMMddhhmmss}',
+  );
+  const seed = async () => (await send('POST', 'GetAutoNumberSeed', seedArgs('new_serial'))).json.AutoNumberSeedValue;
+  const next = async () =>
+    (await send('POST', 'GetNextAutoNumberValue', seedArgs('new_serial'))).json.NextAutoNumberValue;
+  assert.deepEqual([await seed(), await next()], [1000, 1001]);
+  const select = 'new_serial,new_seq,new_fixed';
+  const first = await binRow(send, { new_name: 'a' }, select);
+  const second = await binRow(send, { new_name: 'b' }, select);
+  assert.match(first.new_serial, /^WID-01000-[A-Z]\d[A-Z]\d[A-Z]\d-\d{14}$/);
+  assert.match(second.new_serial, /^WID-01001-/);
+  assert.deepEqual([first.new_seq, second.new_seq], ['S-1000', 'S-1001']);
+  assert.match(first.new_fixed, /^FIXED-\d{4}$/);
+  const own = await binRow(send, { new_name: 'c', new_serial: 'given', new_seq: 'mine' }, select);
+  assert.deepEqual([own.new_serial, own.new_seq], ['given', 'mine']);
+  assert.deepEqual([await seed(), await next()], [1000, 1002]);
+  assert.equal((await binRow(send, { new_name: 'd' }, select)).new_seq, 'S-1002');
+});
+
+// @test-kind observation: live cov8-operations 1797663719365 r8-autonumber-column (.put.plain.add, .put.plain.remove, .invalid, .primary): a PUT gives an existing text column a format and an empty one takes it away (read back as ""), a format over the RANDSTRING length is stored, and the primary name column can be an autonumber column
+test('autonumber formats change by PUT, are stored unchecked and apply to the primary name column', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send, 'new_Bin', 'Bin', {});
+  created(await send('POST', `${table}/Attributes`, textColumn('new_plain')));
+  const { MetadataId } = (await send('GET', `${table}/Attributes(LogicalName='new_plain')?$select=MetadataId`)).json;
+  const put = (format) =>
+    send(
+      'PUT',
+      `${table}/Attributes(LogicalName='new_plain')`,
+      textColumn('new_plain', { MetadataId, AutoNumberFormat: format }),
+      {
+        'MSCRM.MergeLabels': 'true',
+      },
+    );
+  assert.equal((await put('PL-{SEQNUM:3}')).status, 204);
+  assert.equal((await binRow(send, { new_name: 'a' }, 'new_plain')).new_plain, 'PL-1000');
+  assert.equal((await put('')).status, 204);
+  assert.equal(await autoFormat(send, table, 'new_plain'), '');
+  assert.equal((await binRow(send, { new_name: 'b' }, 'new_plain')).new_plain, null);
+  refusal(
+    await send('POST', 'GetNextAutoNumberValue', seedArgs('new_plain')),
+    400,
+    '0x80060884',
+    'Attribute new_plain of entity new_bin is not an Auto Number attribute. Please confirm the inputs for Attribute and Entity correctly map to an Auto Number attribute.',
+  );
+  created(await send('POST', `${table}/Attributes`, textColumn('new_bad', { AutoNumberFormat: 'X-{RANDSTRING:7}' })));
+  assert.equal(await autoFormat(send, table, 'new_bad'), 'X-{RANDSTRING:7}');
+  assert.equal((await send('POST', 'new_bins', { new_name: 'c' })).status, 204);
+  const box = "EntityDefinitions(LogicalName='new_box')";
+  created(
+    await send('POST', 'EntityDefinitions', {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+      SchemaName: 'new_Box',
+      DisplayName: label('Box'),
+      DisplayCollectionName: label('Boxes'),
+      OwnershipType: 'UserOwned',
+      HasNotes: false,
+      HasActivities: false,
+      IsActivity: false,
+      Attributes: [textColumn('new_name', { IsPrimaryName: true, AutoNumberFormat: 'P-{SEQNUM:4}' })],
+    }),
+  );
+  const boxes = (await setOf(send, box)).EntitySetName;
+  assert.equal(
+    (await send('POST', `${boxes}?$select=new_name`, {}, { Prefer: 'return=representation' })).json.new_name,
+    'P-1000',
+  );
+  assert.equal(
+    (await send('POST', `${boxes}?$select=new_name`, { new_name: 'named' }, { Prefer: 'return=representation' })).json
+      .new_name,
+    'named',
+  );
+});
+
+// @test-kind unproven: SetAutoNumberSeed is not recorded (the parity runner excludes it); the new seed is read back as the seed and is the value the next row gets, consistent with the recorded seed reads (cov8-operations 1797663719365 r8-autonumber-column.seed.before)
+test('SetAutoNumberSeed sets the seed the next row starts from', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  created(await send('POST', `${table}/Attributes`, textColumn('new_seq', { AutoNumberFormat: 'S-{SEQNUM:4}' })));
+  assert.equal((await send('POST', 'SetAutoNumberSeed', { ...seedArgs('new_seq'), Value: 5000 })).status, 204);
+  assert.equal((await send('POST', 'GetAutoNumberSeed', seedArgs('new_seq'))).json.AutoNumberSeedValue, 5000);
+  assert.equal((await send('POST', 'GetNextAutoNumberValue', seedArgs('new_seq'))).json.NextAutoNumberValue, 5000);
+  assert.equal((await binRow(send, { new_name: 'a' }, 'new_seq')).new_seq, 'S-5000');
+});
+
+const typed = (table, name, cast, select) =>
+  `${table}/Attributes(LogicalName='${name}')/Microsoft.Dynamics.CRM.${cast}AttributeMetadata?$select=${select}`;
+
+// @test-kind observation: live cov8-operations 1797663719365 r8-column-put-datetime-behavior-and-format: a PUT changes a date column's Format and behaviour in both directions and an integer column's Format, a DateOnly column refuses an instant, a TimeZoneIndependent one keeps it as sent, and a memo column keeps the Format it was created with
+test('column PUTs change date behaviour and format and integer format; a memo keeps its format', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  const date = (name, extra = {}) => column('DateTime', name, { Format: 'DateAndTime', ...extra });
+  for (const name of ['new_when', 'new_tzi']) created(await send('POST', `${table}/Attributes`, date(name)));
+  created(
+    await send(
+      'POST',
+      `${table}/Attributes`,
+      column('Integer', 'new_mins', { Format: 'None', MinValue: 0, MaxValue: 100000 }),
+    ),
+  );
+  created(await send('POST', `${table}/Attributes`, column('Memo', 'new_note', { Format: 'Text', MaxLength: 2000 })));
+  const idOf = async (name) =>
+    (await send('GET', `${table}/Attributes(LogicalName='${name}')?$select=MetadataId`)).json.MetadataId;
+  const put = async (name, body) =>
+    assert.equal(
+      (
+        await send(
+          'PUT',
+          `${table}/Attributes(LogicalName='${name}')`,
+          { ...body, MetadataId: await idOf(name) },
+          { 'MSCRM.MergeLabels': 'true' },
+        )
+      ).status,
+      204,
+    );
+  const behaviour = async (name) => {
+    const read = (await send('GET', typed(table, name, 'DateTime', 'Format,DateTimeBehavior'))).json;
+    return [read.Format, read.DateTimeBehavior.Value];
+  };
+  await put('new_when', date('new_when', { Format: 'DateOnly', DateTimeBehavior: { Value: 'DateOnly' } }));
+  assert.deepEqual(await behaviour('new_when'), ['DateOnly', 'DateOnly']);
+  const instant = await send('POST', 'new_bins', { new_name: 'a', new_when: '2026-01-02T15:00:00Z' });
+  assert.equal(instant.status, 400, instant.text);
+  assert.equal(instant.json.error.code, '0x80048d19');
+  await put('new_when', date('new_when', { DateTimeBehavior: { Value: 'UserLocal' } }));
+  assert.deepEqual(await behaviour('new_when'), ['DateAndTime', 'UserLocal']);
+  await put('new_tzi', date('new_tzi', { DateTimeBehavior: { Value: 'TimeZoneIndependent' } }));
+  assert.deepEqual(await behaviour('new_tzi'), ['DateAndTime', 'TimeZoneIndependent']);
+  assert.equal(
+    (await binRow(send, { new_name: 'b', new_tzi: '2026-01-02T15:00:00Z' }, 'new_tzi')).new_tzi,
+    '2026-01-02T15:00:00Z',
+  );
+  await put('new_mins', column('Integer', 'new_mins', { Format: 'Duration', MinValue: 0, MaxValue: 100000 }));
+  assert.equal((await send('GET', typed(table, 'new_mins', 'Integer', 'Format'))).json.Format, 'Duration');
+  assert.equal((await send('GET', typed(table, 'new_note', 'Memo', 'Format'))).json.Format, 'Text');
+  await put('new_note', column('Memo', 'new_note', { Format: 'Email', MaxLength: 2000 }));
+  assert.equal((await send('GET', typed(table, 'new_note', 'Memo', 'Format'))).json.Format, 'Text');
+});
+
+// @test-kind observation: live cov8-operations 1797663719365 r8-column-put-managed-flags-and-default: a created Yes/No column is valid for Advanced Find; a PUT changes its default, requirement level and managed flags, and the new default reaches rows created without the column
+test('a Yes/No column PUT changes its default and managed flags, and new rows take the default', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  const flag = (extra = {}) =>
+    column('Boolean', 'new_flag', {
+      OptionSet: {
+        TrueOption: { Value: 1, Label: label('True') },
+        FalseOption: { Value: 0, Label: label('False') },
+        OptionSetType: 'Boolean',
+      },
+      DefaultValue: false,
+      ...extra,
+    });
+  created(await send('POST', `${table}/Attributes`, flag()));
+  const read = async () => {
+    const value = (
+      await send(
+        'GET',
+        typed(
+          table,
+          'new_flag',
+          'Boolean',
+          'MetadataId,DefaultValue,RequiredLevel,IsValidForAdvancedFind,IsSortableEnabled,IsGlobalFilterEnabled',
+        ),
+      )
+    ).json;
+    return value;
+  };
+  const before = await read();
+  assert.deepEqual(
+    [
+      before.DefaultValue,
+      before.IsValidForAdvancedFind.Value,
+      before.IsSortableEnabled.Value,
+      before.IsGlobalFilterEnabled.Value,
+    ],
+    [false, true, false, false],
+  );
+  assert.equal((await binRow(send, { new_name: 'a' }, 'new_flag')).new_flag, false);
+  const put = await send(
+    'PUT',
+    `${table}/Attributes(LogicalName='new_flag')`,
+    flag({
+      MetadataId: before.MetadataId,
+      RequiredLevel: { Value: 'ApplicationRequired' },
+      DefaultValue: true,
+      IsValidForAdvancedFind: { Value: false, CanBeChanged: true },
+      IsSortableEnabled: { Value: true, CanBeChanged: true },
+      IsGlobalFilterEnabled: { Value: true, CanBeChanged: true },
+    }),
+    { 'MSCRM.MergeLabels': 'true' },
+  );
+  assert.equal(put.status, 204, put.text);
+  const after = await read();
+  assert.deepEqual(
+    [
+      after.DefaultValue,
+      after.RequiredLevel.Value,
+      after.IsValidForAdvancedFind.Value,
+      after.IsSortableEnabled.Value,
+      after.IsGlobalFilterEnabled.Value,
+    ],
+    [true, 'ApplicationRequired', false, true, true],
+  );
+  assert.equal((await binRow(send, { new_name: 'b' }, 'new_flag')).new_flag, true);
+});
+
+// @test-kind observation: live cov8-operations 1797663719365 r8-table-create-optional-flags.read: a table create keeps the optional flags it names
+test('a table create keeps its duplicate detection, quick create, connections, queue and mail merge flags', async (t) => {
+  const { send } = await start(t);
+  const managedFlag = (Value) => ({ Value, CanBeChanged: true });
+  const table = await definedTable(send, 'new_Bin', 'Bin', {
+    IsDuplicateDetectionEnabled: managedFlag(true),
+    IsQuickCreateEnabled: true,
+    IsConnectionsEnabled: managedFlag(true),
+    IsValidForQueue: managedFlag(true),
+    IsMailMergeEnabled: managedFlag(false),
+  });
+  const read = (
+    await send(
+      'GET',
+      `${table}?$select=IsDuplicateDetectionEnabled,IsQuickCreateEnabled,IsConnectionsEnabled,IsValidForQueue,IsMailMergeEnabled`,
+    )
+  ).json;
+  assert.equal(read.IsQuickCreateEnabled, true);
+  assert.deepEqual(read.IsValidForQueue, {
+    Value: true,
+    CanBeChanged: true,
+    ManagedPropertyLogicalName: 'canmodifyqueuesettings',
+  });
+  assert.deepEqual(
+    [read.IsDuplicateDetectionEnabled.Value, read.IsConnectionsEnabled.Value, read.IsMailMergeEnabled.Value],
+    [true, true, false],
+  );
+});
