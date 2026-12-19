@@ -53,6 +53,15 @@ export function payloadFault(detail, { set = '', position, reason, ...headers })
 const plainFault = (message, innerCode, status = 400) =>
   new DataError(message, status, 'InvalidRequest', { innerCode, ...(status === 400 ? {} : { httpStatus: status }) });
 
+// The service reads a body as UTF-8 first and, under a declared ISO-8859-1, reads the UTF-8 of that text again as Latin-1:
+// a Latin-1 "é" becomes U+FFFD and then "ï¿½" (live cov3-cross request-body-latin1-charset.after; without a charset it stays
+// U+FFFD, request-body-latin1-no-charset.after). Other names are read as UTF-8.
+const LATIN1 = /charset\s*=\s*"?iso-8859-1"?\s*(?:;|$)/i;
+const declaredText = (bytes, contentType) => {
+  const text = bytes.toString('utf8');
+  return LATIN1.test(contentType ?? '') ? Buffer.from(text, 'utf8').toString('latin1') : text;
+};
+
 /** The body as the OData reader receives it: { root, trailing }. `area` names the kind of route in a fault's position. */
 export function readDataverseBody(bytes, contentType, { set, area }) {
   const fault = (detail, reason) => payloadFault(detail, { set, position: area, reason });
@@ -60,7 +69,7 @@ export function readDataverseBody(bytes, contentType, { set, area }) {
   if (/charset\s*=\s*"?utf-16/i.test(contentType ?? ''))
     throw fault(`${ODATA}Invalid JSON. A token was not recognized in the JSON content.`, 'json-token');
   try {
-    return readODataJson(rewriteDataverseBody(bytes.toString('utf8')));
+    return readODataJson(rewriteDataverseBody(declaredText(bytes, contentType)));
   } catch (error) {
     if (error instanceof UnreadableBody)
       throw fault('System.ArgumentException: Stream was not readable.', 'unreadable');

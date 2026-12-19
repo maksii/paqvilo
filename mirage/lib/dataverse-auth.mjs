@@ -1232,12 +1232,12 @@ export function createAuthority({
     }
     if (jwtHeader.alg !== 'RS256') return { ok: false, reason: 'malformed' };
     // Every check runs before a token is taken; the first that fails names the refusal, in the service's order: the lifetime
-    // and the audience before the signature (live cov2-cross auth-expired-unsigned-jwt, auth-bad-signature-jwt).
+    // and the audience before the signature (live cov2-cross auth-expired-unsigned-jwt, auth-bad-signature-jwt). The audience
+    // is the environment URL; the Dataverse application id is refused as another audience (live cov3-cross
+    // auth-forged-signature-right-audience, IDX10214).
     const problem = lifetimeProblem(claims, clock());
     if (problem) return { ok: false, reason: problem };
-    const audienceOk = [claims.aud]
-      .flat()
-      .some((item) => item === origin || item === `${origin}/` || String(item).toLowerCase() === DATAVERSE_APP_ID);
+    const audienceOk = [claims.aud].flat().some((item) => item === origin || item === `${origin}/`);
     if (!audienceOk) return { ok: false, reason: 'audience' };
     if (!verifies(`${parts[0]}.${parts[1]}`, parts[2], signingKeys().publicKey))
       return { ok: false, reason: 'signature' };
