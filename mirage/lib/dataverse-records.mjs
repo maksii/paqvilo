@@ -7697,12 +7697,15 @@ export function createRecordHandlers({
       if (status !== undefined) data.statuscode = derived.statuscode = status;
     }
     derivedCreateColumns.set(data, derived);
-    yield* writeHooks('beforeWrite', c, mapping, { operation: 'create', data, existing: null, sync });
+    const hookInfo = { operation: 'create', data, existing: null, sync };
+    yield* writeHooks('beforeWrite', c, mapping, hookInfo);
     const write = sync ? store.createRecord : store.createRecordAsync;
+    const options = createOptions(actorOf(c), extra, data);
+    if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;
     const row = yield {
       name: 'store',
       value: withKeyViolation(mapping, data, () =>
-        write.call(store, mapping.logicalName, data, c.identity ?? {}, createOptions(actorOf(c), extra, data)),
+        write.call(store, mapping.logicalName, data, c.identity ?? {}, options),
       ),
     };
     if (postWriteEffects)

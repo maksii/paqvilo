@@ -195,6 +195,7 @@ const OBSERVED_CHOICES = {
   // relationship: "unexpected-error" answers 400 0x80040216 (lib/webapi-handler.mjs assertChainQueryable); by default
   // the chain is evaluated.
   webApiManyToManyParentChain: ['unexpected-error'],
+  webApiNavigationListing: ['by-name'],
   // A write's Web API field listing matches names exactly before the bind navigation check (dataverse-parity.md).
   webApiFieldListCase: ['exact'],
   // A FetchXML <all-attributes/> on a table with a column list is refused as All Columns (dataverse-parity.md).

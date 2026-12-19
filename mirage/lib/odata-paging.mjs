@@ -47,7 +47,10 @@ export function prepareODataPage({ url, prefer = '', identity, revision, secret,
   // it without $top for an explicit $filter (2026-12-15) and for a permission predicate (hosted F1 API-02c).
   // $top still bounds the whole result across pages.
   const paged = pageWithoutTop || params.has('$top') || Boolean(params.get('$filter')?.trim());
-  const preference = paged ? /(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(prefer) : null;
+  // A maxpagesize of 0 is no page size: the read answers as without the preference (dec17-portal spare-more2-a-1797640261018
+  // and spare-more2-b-1797640448536 maxpagesize-invalid: odata.maxpagesize=0 with an explicit $filter answered 200).
+  const matched = paged ? /(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(prefer) : null;
+  const preference = matched && Number(matched[1]) === 0 ? null : matched;
   const pageSize = preference ? Math.min(Number(preference[1]), 5000) : 5000;
   if (!pageSize || !Number.isSafeInteger(pageSize)) throw failure('Invalid odata.maxpagesize preference.');
   const encoded = params.get('$skiptoken');

@@ -122,7 +122,8 @@ function moneyColumnsOf(api, logical) {
 }
 
 // Stamps the currency, its exchange rate and each money column's base amount onto the payload (data).
-function stamp(api, state, mapping, { operation: _operation, data, existing }) {
+function stamp(api, state, mapping, info) {
+  const { data, existing } = info;
   const money = moneyColumnsOf(api, mapping.logicalName);
   if (!money.length) return;
   const explicit = currencyOfPayload(data);
@@ -154,6 +155,10 @@ function stamp(api, state, mapping, { operation: _operation, data, existing }) {
   // consume its binding before emitting the plain lookup value.
   for (const binding of currencyBindings(data)) delete data[binding];
   data.transactioncurrencyid = row.transactioncurrencyid;
+  // A currency the platform chose is no association the caller made: the portal checks no Append for it
+  // (dec17-portal r2-probe-window-ab-1797640660728 types and expand phases, runs a and b: a money value without a currency on
+  // a table whose permissions grant no Append on transactioncurrency answered 204).
+  if (explicit === null) info.platformLookups = [...(info.platformLookups ?? []), 'transactioncurrencyid'];
 }
 
 // Digits of a <money>_base amount, by the column's PrecisionSource (see the header, item 3).

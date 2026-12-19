@@ -1,5 +1,5 @@
 // Starts a local portal on an invented site: website.yml, the given site settings and initial state, and answers GET
-// requests (GET unless a method and JSON body are given) with their status and parsed JSON body; call.rows(table) reads the stored rows.
+// requests (GET unless a method and JSON body are given, with any extra request headers) with their status and parsed JSON body; call.rows(table) reads the stored rows.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,9 +24,10 @@ export async function startPortalSite(t, { settings, initial, observed = null, n
   await fs.writeFile(path.join(directory, 'sitesetting.yml'), yaml);
   const app = await createSimulator({ sourceDir: directory, initial, watch: false, observed });
   ownedFixture(t).add(() => app.close());
-  const call = async (route, { method = 'GET', body } = {}) => {
+  const call = async (route, { method = 'GET', body, headers: extra = {} } = {}) => {
     const headers = {
       Accept: 'application/json',
+      ...extra,
       ...(method === 'GET' ? {} : { __RequestVerificationToken: app.csrf }),
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     };

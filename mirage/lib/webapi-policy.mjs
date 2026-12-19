@@ -36,6 +36,27 @@ const monthFirstWriteValue = (value, twoDigitYearMax) => {
 };
 // Power Pages Web API error text (web-api-http-requests-handle-errors):
 // 90040101 AttributePermissionIsMissing and 9004010C ResourceDoesNotExists.
+function assertFilterAliasTexts(filter, aliases, columnListed, mapping) {
+  for (const [name, value] of Object.entries(aliases)) {
+    const text = /^'(.*)'$/s.exec(String(value).trim())?.[1];
+    // Only an alias that is a function argument (startswith(<column>,@p1)); a comparison operand reads as its value
+    // (hosted session F1 nav-followup lookup-filter: <navigation>/<column> eq @title reached the provider-join refusal).
+    if (text == null || !new RegExp(String.raw`\(\s*[^()]*,\s*${name.replace(/[^\w@]/g, '')}\s*\)`).test(filter))
+      continue;
+    if (!columnListed(text.replaceAll("''", "'"))) notEnabled(text.replaceAll("''", "'"), mapping.logicalName);
+  }
+}
+function webApiTableEnabled(portal, store, table) {
+  try {
+    webApiPolicy(portal, store, table);
+    return true;
+  } catch (error) {
+    // A table the store cannot resolve is not enabled either.
+    if (error?.code === 'WebApiTableNotEnabled' || (error?.status >= 400 && error?.status < 500)) return false;
+    throw error;
+  }
+}
+
 const notEnabled = (column, table, code = 'WebApiFieldNotEnabled') =>
   denied(`Attribute ${column} in table ${table} is not enabled for Web Api.`, code, 403, {
     attribute: column,
@@ -370,11 +391,22 @@ export function webApiPolicy(portal, store, entity) {
   };
   // A single-valued navigation is enabled by its lookup column. A collection-valued or many-to-many navigation must be
   // listed by name: its `from` is the table's own key, and native refuses the $ref with 90040101 although the key is
-  // listed (captured 2026-11-23).
+  // listed (captured 2026-11-23). observed.webApiNavigationListing by-name: a navigation named otherwise than its column
+  // (one target's navigation of a polymorphic lookup) must be listed by name too (dec17-portal
+  // r2-probe-window-ab-1797640660728 types and expand phases, runs a and b: <customer>_contact@odata.bind answered 403
+  // "Attribute <customer>_contact in table <table> is not enabled for Web Api." with <customer> listed).
+  const navigationByName = portal.observed?.webApiNavigationListing === 'by-name';
   const enabled = (name, configured) => {
     const rel = mapping.relationships?.[name];
     return (
-      configured.has('*') || configured.has(name) || Boolean(rel?.from && rel.many !== true && configured.has(rel.from))
+      configured.has('*') ||
+      configured.has(name) ||
+      Boolean(
+        rel?.from &&
+        rel.many !== true &&
+        configured.has(rel.from) &&
+        (!navigationByName || rel.from.toLowerCase() === name.toLowerCase()),
+      )
     );
   };
   const reserved = (name) => {
@@ -543,7 +575,7 @@ export function webApiPolicy(portal, store, entity) {
         table: mapping.logicalName,
       });
   };
-  const path = (name, { lambda = false } = {}) => {
+  const path = (name, { lambda = false, unlistedNavigation = false } = {}) => {
     const [first, ...rest] = Array.isArray(name) ? name : String(name).split('/');
     const rel = relation(first);
     const lambdaCollection = lambda && rel && rel.many !== false;
@@ -552,7 +584,9 @@ export function webApiPolicy(portal, store, entity) {
       // A $filter path through a single-valued navigation needs no listing of its lookup either; the related column is
       // checked on its own table (dec17-portal spare-more filter-navigation-path, item-probe-lookup before, runs a and b:
       // <lookup>/<column> eq '…' answered 200 while the item list did not name the lookup).
-      if (lambda) assertNotReserved(first);
+      // An $orderby path neither (spare-more2-a-1797640261018 and spare-more2-b-1797640448536
+      // expand-non-navigation:orderby-path: $orderby=<lookup navigation>/<column> answered 200 with the lookup unlisted).
+      if (lambda || unlistedNavigation) assertNotReserved(first);
       else assert(first);
       return webApiPolicy(portal, store, rel.entity).assertPath(rest, { lambda });
     }
@@ -619,10 +653,30 @@ export function webApiPolicy(portal, store, entity) {
       .filter(Boolean);
     for (const field of selection) selectedField(field);
     assertActivityColumns(selection, mapping, portal, inherited);
-    for (const spec of parseOrderBy(params.get('$orderby'), { dialect: 'dataverse' })) path(spec.path);
+    for (const spec of parseOrderBy(params.get('$orderby'), { dialect: 'dataverse', relatedOrder: true })) {
+      // An order into a provider-backed (virtual) table stays refused before any provider read.
+      if (spec.path.length > 1 && virtualTarget(spec.path[0]))
+        throw new DataError(
+          `Ordering by related table columns (${spec.path.join('/')}) isn't supported by the Dataverse Web API.`,
+          400,
+          'UnsupportedQuery',
+        );
+      path(spec.path, { unlistedNavigation: true });
+    }
     const filter = params.get('$filter');
-    const filterPaths = filter ? expressionPaths(parseODataExpression(filter, { dialect: 'dataverse', aliases })) : [];
+    // An extended function (tolower, length, ...) is the service's own refusal: 501 9004010D, cdscode 0x8006088a
+    // (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 filter-unknown-function: tolower).
+    const filterPaths = filter
+      ? expressionPaths(
+          parseODataExpression(filter, { dialect: 'dataverse', aliases, extendedFunctionsNotImplemented: true }),
+        )
+      : [];
     for (const segments of filterPaths) filteredPath(segments);
+    // The portal's column check reads the text of a parameter alias used in $filter as a column name: a string value
+    // that names no enabled column is refused by that text (dec17-portal spare-more2-a-1797640261018 and
+    // spare-more2-b-1797640448536 filter-parameter-alias: startswith(pqpcf_name,@p1) with @p1='PQGap-…' answered 403
+    // "Attribute PQGap-… in table pqpcf_item is not enabled for Web Api.").
+    if (!inheritedAliases && filter) assertFilterAliasTexts(filter, aliases, columnListed, mapping);
     const apply = params.get('$apply');
     if (apply) for (const segments of applyPaths(parseApply(apply, { dialect: 'dataverse', aliases }))) path(segments);
     for (const spec of parseExpand(params.get('$expand'))) expand(spec, aliases);
@@ -643,8 +697,30 @@ export function webApiPolicy(portal, store, entity) {
       throw error;
     }
   };
+  // A lookup column the table maps no navigation for is expanded into its target table: a target that is not enabled
+  // for the Web API is a table the user may not read (dec17-portal spare-more2-a-1797640261018 and
+  // spare-more2-b-1797640448536 expand-unlisted-lookup-into-unreadable-table: $expand=createdby($select=fullname)
+  // answered 403 90040120 "You don't have permission to read the systemuser table.").
+  const unmappedLookupTarget = (name) => {
+    const definition = definitionOf(name);
+    if (fieldKind(definition) !== 'lookup') return;
+    const targets = [].concat(definition.targets ?? definition.lookupTargets ?? [], definition.target ?? []);
+    for (const target of new Set(targets))
+      if (!webApiTableEnabled(portal, store, target))
+        throw new DataError(`You don't have permission to read the ${target} table.`, 403, 'PermissionDenied', {
+          operation: 'read',
+          table: target,
+        });
+  };
+  const virtualTarget = (navigation) => {
+    const rel = relation(navigation);
+    if (!rel) return false;
+    const logical = store.resolveMapping(rel.entity)?.logicalName ?? rel.entity;
+    return Boolean(store.recordPipeline?.virtualProviders?.status(logical)?.virtual);
+  };
   const expand = (spec, aliases) => {
     const rel = relation(spec.navigation);
+    if (!rel) unmappedLookupTarget(spec.navigation);
     if (!rel) throw notNavigation(spec.navigation);
     // Neither a single-valued nor a collection-valued navigation needs a listing on this table: the related table's
     // settings govern the expansion (dec17-portal spare-more expand-single-valued-unlisted and item-probe-lookup before,

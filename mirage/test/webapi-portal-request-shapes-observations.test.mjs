@@ -1,0 +1,241 @@
+// @test-kind observation: dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 (paqvilo-developer webapi-contract-parity), main phase of both runs: pcf-header-other-table 400 9004010A, maxpagesize-invalid 200, filter-parameter-alias 403 90040101 naming the alias text, filter-unknown-function 501 9004010D cdscode 0x8006088a, expand-unlisted-lookup-into-unreadable-table 403 90040120, expand-non-navigation:orderby-path 200, ref-post-* and method-matrix-405 answers, post-to-navigation-collection 204; r2-probe-window-ab-1797640660728 ref-post-relative-odata-id 500 9004010A; wildcard-fields-ab-1797643383611 after.a and after.b writes 204 under fields=*; invented schema and data, not a replay case
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { startPortalSite } from './portal-webapi-site-fixture.mjs';
+
+const G = (n) => `0dec1902-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const SETTINGS = {
+  'Webapi/x_card/enabled': 'true',
+  'Webapi/x_card/fields': 'x_name,x_rank',
+  'Webapi/x_board/enabled': 'true',
+  'Webapi/x_board/fields': 'x_name',
+};
+const text = { dataverseType: 'nvarchar', maxLength: 100 };
+const state = () => ({
+  mappings: {
+    x_board: {
+      entitySet: 'x_boards',
+      idColumn: 'x_boardid',
+      nameColumn: 'x_name',
+      fields: { x_name: text },
+      relationships: { x_board_cards: { entity: 'x_card', from: 'x_boardid', to: 'x_board', many: true } },
+    },
+    x_card: {
+      entitySet: 'x_cards',
+      idColumn: 'x_cardid',
+      nameColumn: 'x_name',
+      fields: {
+        x_name: text,
+        x_rank: { dataverseType: 'int' },
+        x_board: { dataverseType: 'lookup', targets: ['x_board'] },
+        x_author: { dataverseType: 'lookup', targets: ['x_writer'] },
+      },
+      relationships: { x_board: { entity: 'x_board', from: 'x_board', to: 'x_boardid', many: false } },
+    },
+    x_writer: { entitySet: 'x_writers', idColumn: 'x_writerid', nameColumn: 'x_name', fields: { x_name: text } },
+  },
+  tables: {
+    x_board: [
+      { x_boardid: G(11), x_name: 'Alpha board' },
+      { x_boardid: G(12), x_name: 'Beta board' },
+    ],
+    x_card: [
+      { x_cardid: G(1), x_name: 'Card one', x_rank: 1, x_board: G(12) },
+      { x_cardid: G(2), x_name: 'Card two', x_rank: 2, x_board: G(11) },
+      { x_cardid: G(3), x_name: 'Card three', x_rank: 3 },
+    ],
+    x_writer: [{ x_writerid: G(21), x_name: 'Writer' }],
+  },
+  permissions: ['x_card', 'x_board'].map((entity) => ({
+    id: entity,
+    entity,
+    scope: 'global',
+    roles: ['Member'],
+    operations: ['read', 'create', 'update', 'delete', 'append', 'appendTo'],
+  })),
+  settings: { permissionMode: 'enforce' },
+  simulator: {
+    mode: 'local',
+    pageMode: 'local',
+    identityScope: 'configured',
+    identity: { id: G(99), contactId: G(99), roles: ['Member'] },
+    live: {},
+    endpoints: [],
+  },
+});
+const start = (t, settings = SETTINGS) => startPortalSite(t, { settings, initial: state(), name: 'request-shapes' });
+const error = (answer) => answer.json?.error ?? {};
+
+test('a logical segment whose PCF header names another table is no entity set', async (t) => {
+  const call = await start(t);
+  const other = await call('/_api/x_card?$select=x_name', { headers: { 'pcf-entity-logical-name': 'x_board' } });
+  assert.equal(other.status, 400, JSON.stringify(other.json));
+  assert.equal(error(other).code, '9004010A');
+  const same = await call('/_api/x_card?$select=x_name', { headers: { 'pcf-entity-logical-name': 'x_card' } });
+  assert.equal(same.status, 200, JSON.stringify(same.json));
+});
+
+test('odata.maxpagesize=0 reads as no page size', async (t) => {
+  const call = await start(t);
+  const read = await call("/_api/x_cards?$select=x_name&$filter=startswith(x_name,'Card')", {
+    headers: { Prefer: 'odata.maxpagesize=0' },
+  });
+  assert.equal(read.status, 200, JSON.stringify(read.json));
+  assert.equal(read.json.value.length, 3);
+  assert.equal(read.json['@odata.nextLink'], undefined);
+});
+
+test('a $filter parameter alias text is checked as a column name', async (t) => {
+  const call = await start(t);
+  const aliased = await call("/_api/x_cards?$select=x_name&$filter=startswith(x_name,@p1)&@p1='Card'");
+  assert.equal(aliased.status, 403, JSON.stringify(aliased.json));
+  assert.equal(error(aliased).code, '90040101');
+  assert.equal(error(aliased).message, 'Attribute Card in table x_card is not enabled for Web Api.');
+  // An alias whose text names a listed column reads.
+  const listed = await call("/_api/x_cards?$select=x_name&$filter=x_name ne @p1&@p1='x_name'");
+  assert.equal(listed.status, 200, JSON.stringify(listed.json));
+});
+
+test('an extended $filter function is the service refusal 501 0x8006088a', async (t) => {
+  const call = await start(t);
+  const refused = await call("/_api/x_cards?$select=x_name&$filter=tolower(x_name) eq 'card one'");
+  assert.equal(refused.status, 501, JSON.stringify(refused.json));
+  assert.equal(error(refused).code, '9004010D');
+  assert.equal(error(refused).cdscode, '0x8006088a');
+});
+
+test('expanding an unmapped lookup into a table the Web API does not enable is a read refusal of that table', async (t) => {
+  const call = await start(t);
+  const refused = await call(`/_api/x_cards(${G(1)})?$select=x_name&$expand=x_author($select=x_name)`);
+  assert.equal(refused.status, 403, JSON.stringify(refused.json));
+  assert.equal(error(refused).code, '90040120');
+  assert.equal(error(refused).message, "You don't have permission to read the x_writer table.");
+});
+
+test('$orderby reads a column through a single-valued navigation the list does not name', async (t) => {
+  const call = await start(t);
+  const ordered = await call('/_api/x_cards?$select=x_name&$filter=x_rank lt 3&$orderby=x_board/x_name desc');
+  assert.equal(ordered.status, 200, JSON.stringify(ordered.json));
+  assert.deepEqual(
+    ordered.json.value.map((row) => row.x_name),
+    ['Card one', 'Card two'],
+  );
+});
+
+test('a $ref write reads its body before the target table: relative id, other members, navigation check', async (t) => {
+  const call = await start(t);
+  const ref = `/_api/x_boards(${G(11)})/x_board_cards/$ref`;
+  const relative = await call(ref, { method: 'POST', body: { '@odata.id': `x_cards(${G(3)})` } });
+  assert.equal(relative.status, 500, JSON.stringify(relative.json));
+  assert.equal(error(relative).code, '9004010A');
+  const member = await call(ref, { method: 'POST', body: { id: G(3) } });
+  assert.equal(member.status, 403, JSON.stringify(member.json));
+  assert.equal(error(member).message, 'Attribute id in table x_board is not enabled for Web Api.');
+  const otherTable = await call(ref, { method: 'POST', body: { '@odata.id': `/_api/x_boards(${G(12)})` } });
+  assert.equal(otherTable.status, 403, JSON.stringify(otherTable.json));
+  assert.equal(error(otherTable).message, 'Attribute x_board_cards in table x_board is not enabled for Web Api.');
+  const patched = await call(`/_api/x_cards(${G(1)})/x_board/$ref`, {
+    method: 'PATCH',
+    body: { '@odata.id': `/_api/x_boards(${G(11)})` },
+  });
+  assert.equal(patched.status, 403, JSON.stringify(patched.json));
+  assert.equal(error(patched).message, 'Attribute x_board in table x_card is not enabled for Web Api.');
+});
+
+test('removing a single-valued reference accepts a $id', async (t) => {
+  const call = await start(t);
+  const removed = await call(
+    `/_api/x_cards(${G(3)})/x_board/$ref?$id=${encodeURIComponent(`/_api/x_boards(${G(11)})`)}`,
+    { method: 'DELETE' },
+  );
+  assert.equal(removed.status, 204, JSON.stringify(removed.json));
+});
+
+test('a POST to a collection-valued navigation creates the related row', async (t) => {
+  const call = await start(t);
+  const created = await call(`/_api/x_boards(${G(11)})/x_board_cards`, {
+    method: 'POST',
+    body: { x_name: 'Card four' },
+  });
+  assert.equal(created.status, 204, JSON.stringify(created.json));
+  const row = call.rows('x_card').find((item) => item.x_name === 'Card four');
+  assert.ok(row);
+  assert.equal(row.x_board?.id ?? row.x_board, G(11));
+});
+
+test('property and $count/$value method refusals', async (t) => {
+  const call = await start(t);
+  const property = await call(`/_api/x_cards(${G(1)})/x_name`, { method: 'PATCH', body: { value: 'Renamed' } });
+  assert.equal(property.status, 403, JSON.stringify(property.json));
+  assert.equal(error(property).message, 'Attribute value in table x_card is not enabled for Web Api.');
+  for (const route of ['/_api/x_cards/$count', `/_api/x_cards(${G(1)})/x_name/$value`]) {
+    const posted = await call(route, { method: 'POST', body: {} });
+    assert.equal(posted.status, 405, route + ' ' + JSON.stringify(posted.json));
+    assert.equal(error(posted).code, '9004010D');
+    assert.equal(error(posted).cdscode, '0x80060888');
+  }
+});
+
+test('the deprecated wildcard list refuses reads but not row writes', async (t) => {
+  const call = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': '*' });
+  const read = await call('/_api/x_cards?$select=x_name');
+  assert.equal(read.status, 403);
+  assert.equal(error(read).code, '90040122');
+  const created = await call('/_api/x_cards', { method: 'POST', body: { x_name: 'Card four' } });
+  assert.equal(created.status, 204, JSON.stringify(created.json));
+  const updated = await call(`/_api/x_cards(${G(1)})`, { method: 'PATCH', body: { x_rank: 5 } });
+  assert.equal(updated.status, 204, JSON.stringify(updated.json));
+  const deleted = await call(`/_api/x_cards(${G(2)})`, { method: 'DELETE' });
+  assert.equal(deleted.status, 204, JSON.stringify(deleted.json));
+  assert.equal(call.rows('x_card').find((row) => row.x_cardid === G(1)).x_rank, 5);
+});
+
+test('a money value without a currency needs no Append on the currency the platform stamps', async (t) => {
+  const initial = state();
+  initial.mappings.x_card.fields.x_price = { dataverseType: 'money' };
+  initial.mappings.x_card.relationships.transactioncurrencyid = {
+    entity: 'transactioncurrency',
+    from: 'transactioncurrencyid',
+    to: 'transactioncurrencyid',
+    many: false,
+  };
+  initial.settings.associationPermissions = 'enforce';
+  const call = await startPortalSite(t, {
+    settings: { ...SETTINGS, 'Webapi/x_card/fields': 'x_name,x_rank,x_price' },
+    initial,
+    name: 'money-stamp',
+  });
+  const created = await call('/_api/x_cards', { method: 'POST', body: { x_name: 'Priced', x_price: 12.5 } });
+  assert.equal(created.status, 204, JSON.stringify(created.json));
+  const row = call.rows('x_card').find((item) => item.x_name === 'Priced');
+  assert.ok(row?.transactioncurrencyid, 'the platform stamped a currency');
+});
+
+test('observed by-name navigation listing refuses a polymorphic target navigation enabled only by its column', async (t) => {
+  const initial = () => {
+    const value = state();
+    value.mappings.x_card.fields.x_holder = { dataverseType: 'customer', targets: ['x_board'] };
+    value.mappings.x_card.relationships.x_holder_x_board = {
+      entity: 'x_board',
+      from: 'x_holder',
+      to: 'x_boardid',
+      many: false,
+    };
+    return value;
+  };
+  const settings = { ...SETTINGS, 'Webapi/x_card/fields': 'x_name,x_holder' };
+  const body = { x_name: 'Held', 'x_holder_x_board@odata.bind': `/x_boards(${G(11)})` };
+  const byName = await startPortalSite(t, {
+    settings,
+    initial: initial(),
+    observed: { webApiNavigationListing: 'by-name', evidence: 'invented site' },
+    name: 'navigation-by-name',
+  });
+  const refused = await byName('/_api/x_cards', { method: 'POST', body });
+  assert.equal(refused.status, 403, JSON.stringify(refused.json));
+  assert.equal(error(refused).message, 'Attribute x_holder_x_board in table x_card is not enabled for Web Api.');
+  // By default the lookup column enables the navigation.
+  const byColumn = await startPortalSite(t, { settings, initial: initial(), name: 'navigation-by-column' });
+  const created = await byColumn('/_api/x_cards', { method: 'POST', body });
+  assert.equal(created.status, 204, JSON.stringify(created.json));
+});

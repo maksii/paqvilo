@@ -698,6 +698,9 @@ function standardErrorResponse(options) {
     return respond(413, String(details.innerCode ?? internal ?? 'PayloadTooLarge'), error.message, plain);
   if (status === 409 && internal === 'StateConflict') return respond(409, internal, error.message, plain);
   // A local capability gap (501) keeps its status and reason; any other server failure is the portal's generic 9004010A.
+  // A service refusal with its inner code (UnsupportedQueryFunction 0x8006088a) keeps the CDS envelope at 501.
+  if (status === 501 && internal === 'UnsupportedQueryFunction' && details.innerCode)
+    return dataverseErrorResponse(options);
   if (status === 501) return respond(501, 'NotImplemented', error.message, plain);
   if (status >= 500)
     return respond(status, '9004010A', 'An unexpected error occurred while processing the request.', plain);
@@ -805,6 +808,7 @@ export async function handleWebApi(req, res, url, deps) {
         ...apiHeaders(deps.portal),
         ...correlationHeaders(response.status, { method: req.method }),
         ...response.headers,
+        ...cause?.responseHeaders,
         ...(wireText === undefined ? {} : { 'content-length': String(Buffer.byteLength(wireText)) }),
       },
       ...(wireText === undefined ? [] : [{ wireText }]),
@@ -1467,9 +1471,26 @@ function dispatchCollection(t, url, method) {
   throw methodNotAllowed(method, 'an entity set', platformMethodRefusal(t, method, 'collection'));
 }
 
+// A POST to /$count or to a property's /$value is refused by the service: 405 9004010D, cdscode 0x80060888 (dec17-portal
+// spare-more2-a-1797640261018 and spare-more2-b-1797640448536 method-matrix-405 post-count and post-value).
+const serviceMethodRefusal = (method, target) =>
+  new DataError(`The HTTP method '${method}' is not allowed for ${target}.`, 405, 'WebApiServiceMethodRefused', {
+    innerCode: '0x80060888',
+  });
+
 function dispatchCount(t, method) {
   if (method === 'GET') return getCount(t);
+  if (method === 'POST') throw serviceMethodRefusal(method, '$count');
   throw methodNotAllowed(method, '$count');
+}
+
+// A PATCH of a property reads its body as the row's columns: a name that is not enabled is refused by name before the
+// method (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 method-matrix-405:patch-property:
+// PATCH <set>(<id>)/<column> with {"value": …} answered 403 "Attribute value in table <table> is not enabled for Web Api.").
+async function assertPropertyPatchBody(t) {
+  const body = await readBody(t);
+  if (body && typeof body === 'object' && !Array.isArray(body))
+    for (const name of Object.keys(body)) t.policy.assertWrite({ [name]: null }, 'update');
 }
 
 function dispatchEntity(t, method) {
@@ -1494,16 +1515,22 @@ function dispatchMember(t, method, target) {
   if (fileKind(t) && ['PUT', 'PATCH', 'DELETE'].includes(method)) return fileColumnRequest(t);
   if (t.mapping.relationships?.[target.segment]) {
     if (method === 'GET') return getNavigation(t);
+    if (method === 'POST' && t.mapping.relationships[target.segment].many !== false) return createInNavigation(t);
     throw methodNotAllowed(method, 'a navigation property; use $ref or @odata.bind');
   }
   if (method === 'GET') return getProperty(t, false);
   if (method === 'PUT') return putProperty(t);
   if (method === 'DELETE') return deleteProperty(t);
+  if (method === 'PATCH')
+    return assertPropertyPatchBody(t).then(() => {
+      throw methodNotAllowed(method, 'a property');
+    });
   throw methodNotAllowed(method, 'a property');
 }
 
 function dispatchValue(t, method) {
   if (method === 'GET') return fileKind(t) ? fileColumnRequest(t) : getProperty(t, true);
+  if (method === 'POST' && !fileKind(t)) throw serviceMethodRefusal(method, '$value');
   throw methodNotAllowed(method, '$value');
 }
 
@@ -1516,7 +1543,7 @@ function dispatchValue(t, method) {
  * Power Pages tables every environment has (POWER_PAGES_TABLES).
  */
 function resolveSet(store, set, pcfLogicalName) {
-  if (pcfLogicalName !== undefined) return resolveLogicalSegment(store, set);
+  if (pcfLogicalName !== undefined) return resolveLogicalSegment(store, set, pcfLogicalName);
   // The entity set name wins over a table whose logical name happens to equal it (a
   // table named x_products doesn't shadow the x_products set of x_product).
   const owner = Object.entries(store.state?.mappings ?? {}).find(([, value]) => value?.entitySet === set);
@@ -1541,10 +1568,12 @@ function resolveSet(store, set, pcfLogicalName) {
  * A segment of a request carrying pcf-entity-logical-name (the code component host's webAPI calls) is read as a table
  * logical name only (captured, paqvilo-developer pcf-parity summary-A3 and summary-F section 1, runs fa and fb): the
  * logical name of a known table resolves, an entity set name or an unknown name answers 400 9004010A. Without the
- * header resolveSet reads entity set names only (a logical name answers 400 9004010A). The header's value is not
- * compared with the segment (the host sends the same name in both; other combinations are not captured).
+ * header resolveSet reads entity set names only (a logical name answers 400 9004010A). A header naming another table than
+ * the segment answers 400 9004010A as well (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536
+ * pcf-header-other-table: /_api/pqpcf_item with pcf-entity-logical-name pqpcf_probe).
  */
-function resolveLogicalSegment(store, set) {
+function resolveLogicalSegment(store, set, named) {
+  if (typeof named === 'string' && named !== set) throw unknownSet(set);
   let mapping = null;
   try {
     mapping = store.resolveMapping(set);
@@ -1653,6 +1682,25 @@ function authoredSelect(url, read, method) {
     .join(',');
 }
 
+// A row write is not refused by the deprecated wildcard list: the portal reads Webapi/<table>/fields = * as every column
+// for a create, an update and a delete while it refuses each read with 90040122 (dec17-portal
+// wildcard-fields-ab-1797643383611 after.a and after.b: POST, DELETE and PATCH answered 204, list and select-less 403).
+function requestPolicy(store, deps, mapping, target, method) {
+  const portal = policyPortal(store, deps);
+  try {
+    return webApiPolicy(portal, store, mapping.logicalName);
+  } catch (error) {
+    const writesRow =
+      (target.kind === 'collection' && method === 'POST') ||
+      (target.kind === 'entity' && ['PATCH', 'PUT', 'DELETE'].includes(method));
+    const wildcard = String(portal.settings?.[`Webapi/${mapping.logicalName}/fields`] ?? '').trim() === '*';
+    if (error?.code !== 'WebApiWildcardDeprecated' || !writesRow || !wildcard) throw error;
+    const observed = { ...portal.observed, webApiWildcard: 'exempt' };
+    delete observed.webApiWildcardExpiresAt;
+    return webApiPolicy({ ...portal, observed }, store, mapping.logicalName);
+  }
+}
+
 function requestContext(req, res, url, deps, target, method) {
   const { store } = deps;
   const configuration = configurationTable(store, target.set);
@@ -1661,7 +1709,7 @@ function requestContext(req, res, url, deps, target, method) {
       table: configuration,
     });
   const mapping = resolveSet(store, target.set, req.headers['pcf-entity-logical-name']);
-  const policy = webApiPolicy(policyPortal(store, deps), store, mapping.logicalName);
+  const policy = requestPolicy(store, deps, mapping, target, method);
   const prefer = parsePrefer(req.headers.prefer);
   const include = prefer.annotations == null ? null : annotationMatcher(prefer.annotations);
   const settings = store.state.settings ?? {};
@@ -2802,7 +2850,13 @@ function decodePortalClassicBody(t, body) {
 
 const tooLarge = () =>
   new DataError('Request message length is too large.', 413, 'PayloadTooLarge', { innerCode: '0x8004418a' });
-async function readBody(t, { arrayRoot = false } = {}) {
+// The request stream is read once; a later reader of the same request gets the same body.
+async function readBody(t, options) {
+  t.bodyRead ??= readRequestBody(t, options);
+  return t.bodyRead;
+}
+
+async function readRequestBody(t, { arrayRoot = false } = {}) {
   const observed = t.deps.portal?.observed?.webApiErrorDetails === 'odata-wrapper';
   let body;
   try {
@@ -3054,6 +3108,33 @@ function writeAndRepresent(t, mapping, params, write) {
   );
 }
 
+// A POST to a collection-valued navigation creates the related row and associates it with the addressed one
+// (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 post-to-navigation-collection: POST
+// <set>(<id>)/<one-to-many navigation> with the child's columns answered 204, as Dataverse creates the related row, without
+// the OData-EntityId and entityid headers of a create).
+async function createInNavigation(t) {
+  const { mapping, store, target } = t;
+  const navigation = target.segment;
+  const rel = mapping.relationships[navigation];
+  const { id } = locate(t, mapping, target.key);
+  readRecord(t, mapping, id, target.key);
+  const childMapping = store.resolveMapping(rel.entity);
+  const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName);
+  const body = await readBody(t);
+  assertBindOrigins(t, body);
+  const prepared = childPolicy.prepareWrite(body, 'create');
+  await writeAndRepresent(t, childMapping, null, async () => {
+    const created = await portalCreate(t, childMapping, prepared);
+    const row = created.row ?? created;
+    store.authorizedAssociation(mapping.logicalName, id, navigation, row[childMapping.idColumn], t.deps.identity, {
+      portalRequest: true,
+    });
+    await portalAssociation(t, mapping, id, navigation, row[childMapping.idColumn], true);
+    return created;
+  });
+  return sendNoContent(t);
+}
+
 async function createEntity(t) {
   const { mapping, policy } = t;
   // An empty object creates a row with the table's defaults (dec17-portal spare-more create-empty-body, runs a and b: 204
@@ -3267,10 +3348,12 @@ function assertImageSizeSupported(t, download) {
 
 // The entity tag of a ranged download: the stored file id's hash, as a replacement uses a new file id even when it keeps
 // the filename and byte count. An If-Match naming another tag refuses the download. Null without a range.
+// The hosted range download (observed webApiFileDownload portal-range) reads no If-Match (dec17-portal
+// r2-probe-window-ab-1797640660728 types and expand phases, runs a and b: Range bytes=0-3 with If-Match "0000" answered 206).
 function fileDownloadEtag(row, column, range, ifMatch) {
   if (range === null) return null;
   const etag = `"${createHash('sha256').update(String(row[column])).digest('hex')}"`;
-  const match = ifMatch();
+  const match = ifMatch?.();
   if (match && match !== '*' && !match.split(',').some((value) => value.trim() === etag))
     throw new DataError('The file changed during the download.', 412, 'PreconditionFailed');
   return etag;
@@ -3287,7 +3370,27 @@ function recordFileTransfer(t, download, answer, fileName) {
   });
 }
 
+// On the indented JSON.NET gateway the refusal of a ranged file download passes the Dataverse cache header through as the
+// download does (dec17-portal r2-probe-window-ab-1797640660728 and probe-fields-more-ab-1797630461873, before and
+// restored: the 403 of an unlisted file column answered Cache-Control no-cache to a GET with Range, the gateway's own
+// no-cache, no-store, must-revalidate to a GET without one and to every upload).
 async function fileColumnRequest(t) {
+  try {
+    return await fileColumnTransfer(t);
+  } catch (error) {
+    if (
+      error instanceof DataError &&
+      observedFileRange(t) &&
+      t.method === 'GET' &&
+      t.req.headers.range !== undefined &&
+      t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented'
+    )
+      error.responseHeaders = { ...error.responseHeaders, 'cache-control': 'no-cache' };
+    throw error;
+  }
+}
+
+async function fileColumnTransfer(t) {
   const { mapping, policy, target, method, store, deps, url, req } = t;
   const download = method === 'GET';
   const header = (name) => (typeof req.headers?.[name] === 'string' ? req.headers[name] : null);
@@ -3324,7 +3427,7 @@ async function fileColumnRequest(t) {
     if (error?.code === 'FrontEndBadRange') return sendFrontEndBadRange(t);
     throw error;
   }
-  const etag = fileDownloadEtag(row, target.segment, range, () => header('if-match'));
+  const etag = fileDownloadEtag(row, target.segment, range, observedFileRange(t) ? null : () => header('if-match'));
   const fileName = header('x-ms-file-name') ?? url.searchParams.get('x-ms-file-name');
   // A file name is a name, never a path: separators, NUL and "."/".." are refused before anything is read or stored.
   // The platform's code and wording for such a name are a guess.
@@ -3366,12 +3469,16 @@ function sendFileColumnResponse(t, answer, etag, { thumbnail = false } = {}) {
   if (observed) {
     delete headers.etag;
     delete headers['accept-ranges'];
-    // The hosted download passes the Dataverse cache header through (dec17-portal file-column-delete:value after.a and
-    // after.b, behind the indented JSON.NET gateway): no-cache only.
-    if (t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented') headers['cache-control'] = 'no-cache';
   }
+  // The hosted download passes the Dataverse cache header through (dec17-portal file-column-delete:value after.a and
+  // after.b, behind the indented JSON.NET gateway): no-cache only; an image download too (probe-fields-more-ab-1797630461873
+  // image-thumbnail-size:full, after.a and after.b).
+  if (t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented') headers['cache-control'] = 'no-cache';
   const expose = [];
-  if (partial) expose.push('x-ms-chunk-size', 'content-range');
+  // The indented JSON.NET gateway sends its own exposed header list (x-ms-user-trace, not modelled) instead (dec17-portal
+  // r2-probe-window-ab-1797640660728 and probe-fields-more-ab-1797630461873, 206 answers of runs a and b).
+  const gateway = observed && t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented';
+  if (partial && !gateway) expose.push('x-ms-chunk-size', 'content-range');
   if (partial && !observed) expose.push('etag');
   t.res.writeHead(answer.statusCode, {
     ...headers,
@@ -3535,12 +3642,32 @@ function assertReferenceWrite(t, rel) {
   t.policy.assertWrite({ [`${t.target.segment}@odata.bind`]: null }, 'update');
 }
 
+// The body of a $ref write, read as the portal reads it (dec17-portal spare-more2 and r2-probe-window, runs a and b): an
+// @odata.id that is neither absolute nor rooted fails the portal itself, 500 9004010A, before any other check
+// (ref-post-relative-odata-id, before and every changed phase); another member of the body is checked as a column of the
+// row (ref-post-missing-odata-id: {"id": …} answered 403 "Attribute id in table <table> is not enabled for Web Api.").
+async function assertReferenceBody(t) {
+  const body = await readBody(t);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return;
+  const value = body['@odata.id'];
+  if (typeof value === 'string' && !/^(?:[a-z][a-z\d+.-]*:\/\/|\/)/i.test(value.trim()))
+    throw new DataError('A relative @odata.id is not read by the portal.', 500, 'WebApiInvalidReference', {
+      hideInner: true,
+    });
+  for (const name of Object.keys(body))
+    if (name !== '@odata.id' && !name.startsWith('@')) t.policy.assertWrite({ [name]: null }, 'update');
+}
+
 /** $ref: POST/DELETE on collection-valued, PUT/DELETE on single-valued navigation properties. */
 async function reference(t) {
   const { mapping, policy, store, target, method } = t;
   const navigation = target.segment;
-  if (!['POST', 'PUT', 'DELETE'].includes(method)) throw methodNotAllowed(method, '$ref');
   const rel = mapping.relationships?.[navigation];
+  // A PATCH of a navigation's $ref is checked as a write of that navigation first (dec17-portal spare-more2 a and b
+  // method-matrix-405:patch-ref: 403 90040101 naming the unlisted navigation).
+  if (method === 'PATCH' && rel) policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
+  if (!['POST', 'PUT', 'DELETE'].includes(method)) throw methodNotAllowed(method, '$ref');
+  if (method !== 'DELETE') await assertReferenceBody(t);
   const options = assertReferenceWrite(t, rel);
   if (!rel)
     throw new DataError(
@@ -3561,8 +3688,12 @@ async function reference(t) {
     } catch {
       throw badRequest(`Relationship target ${ref.set} is not a mapped entity set.`, 'InvalidLookup');
     }
-    if (referencedMapping.logicalName !== targetMapping.logicalName)
+    if (referencedMapping.logicalName !== targetMapping.logicalName) {
+      // The navigation's field check comes before the target's table (dec17-portal spare-more2 a and b
+      // ref-post-wrong-target-table: 403 90040101 naming the unlisted navigation).
+      policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update');
       throw badRequest('Relationship target entity does not match its mapping.', 'InvalidLookup');
+    }
     return { set: ref.set, id: locate(t, targetMapping, ref.id).id };
   };
   // A POST to a single-valued navigation's $ref sets it as PUT does (dec17-portal item-probe-lookup-ab-1797637184112
@@ -3589,8 +3720,10 @@ async function reference(t) {
     return sendNoContent(t);
   }
   if (single) {
-    if (target.targetKey != null || t.url.searchParams.has('$id'))
-      throw badRequest('A single-valued navigation reference is removed without $id.', 'InvalidLookup', '0x0');
+    // A $id naming the referenced row is accepted and the lookup cleared (dec17-portal spare-more2-a-1797640261018 and
+    // spare-more2-b-1797640448536 method-matrix-405:delete-single-ref-with-id: DELETE <lookup>/$ref?$id=<row URL> 204).
+    if (target.targetKey != null)
+      throw badRequest('A single-valued navigation reference is removed without a key.', 'InvalidLookup', '0x0');
     if (unsetLookup(t, rel)) return sendNoContent(t);
     const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update');
     await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));

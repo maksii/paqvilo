@@ -168,6 +168,7 @@ export function checkOperandTypes(node, columnDefinition) {
  * strictEdm (Dataverse Web API records only; default off, so portal and flow readers are unchanged): the
  * simulator's extended functions answer 501 "isn't supported", and comparisons between operand types that can
  * never match fail statically (0x80060888) before any row is read. columnDefinition(name) gives column metadata.
+ * extendedFunctionsNotImplemented: the extended functions answer that 501 without strictEdm's operand typing (portal).
  */
 export function parseODataExpression(
   source,
@@ -176,6 +177,7 @@ export function parseODataExpression(
     aliases = {},
     rejectNotOnQueryFunctions = false,
     strictEdm = false,
+    extendedFunctionsNotImplemented = false,
     columnDefinition = () => null,
     nativeSyntax = false,
     boundTree = false,
@@ -347,8 +349,8 @@ export function parseODataExpression(
       return { type: 'string', name: lower, args };
     }
     if (dialect === 'extended' && ODATA_EXTENDED_FUNCTIONS.has(lower)) return { type: 'call', name: lower, args };
-    if (strictEdm && ODATA_EXTENDED_FUNCTIONS.has(lower))
-      fail(`The "${name}" function isn't supported.`, 501, 'UnsupportedQueryFunction');
+    if ((strictEdm || extendedFunctionsNotImplemented) && ODATA_EXTENDED_FUNCTIONS.has(lower))
+      fail(`The "${name}" function isn't supported.`, 501, 'UnsupportedQueryFunction', { innerCode: '0x8006088a' });
     unsupported(`Unsupported OData function ${name}`);
   };
   const functionCall = (name) => {
@@ -1057,7 +1059,13 @@ function refuseOrderSpec(spec, text, offset, nativeSyntax) {
 }
 
 /** $orderby: comma-separated property [asc|desc]. */
-export function parseOrderBy(text, { dialect = 'dataverse', nativeSyntax = false, aliases = {} } = {}) {
+// relatedOrder: an order through a single-valued navigation is read (the portal Web API, dec17-portal
+// spare-more2-a-1797640261018 and spare-more2-b-1797640448536 expand-non-navigation:orderby-path:
+// $orderby=<lookup navigation>/<column> answered 200).
+export function parseOrderBy(
+  text,
+  { dialect = 'dataverse', nativeSyntax = false, aliases = {}, relatedOrder = false } = {},
+) {
   if (text == null || text === '') return [];
   let cursor = 0;
   return splitTopLevel(String(text)).map((spec) => {
@@ -1072,7 +1080,7 @@ export function parseOrderBy(text, { dialect = 'dataverse', nativeSyntax = false
         : /^([a-z_]\w*(?:\/[a-z_]\w*)*)(?:\s+(asc|desc))?$/i
     ).exec(spec.trim());
     if (!match) refuseOrderSpec(spec, text, offset, nativeSyntax);
-    if (dialect === 'dataverse' && !nativeSyntax && match[1].includes('/'))
+    if (dialect === 'dataverse' && !nativeSyntax && !relatedOrder && match[1].includes('/'))
       unsupported(`Ordering by related table columns (${match[1]}) isn't supported by the Dataverse Web API.`);
     return { path: match[1].split('/'), descending: match[2]?.toLowerCase() === 'desc' };
   });

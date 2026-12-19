@@ -576,3 +576,55 @@ test('closing the runtime drains an accepted blob release before its state direc
     await remove(dir, { recursive: true, force: true });
   }
 });
+
+// @test-kind observation: dec17-portal r2-probe-window-ab-1797640660728 (paqvilo-developer webapi-contract-parity) types and expand phases of runs a and b: GET <file>/$value with Range bytes=0-3 and If-Match "0000" answered 206 with the bytes
+test('observed portal file range reads no If-Match', async (t) => {
+  const { call } = await simulator(t, {
+    observed: { webApiFileDownload: 'portal-range', evidence: 'invented site' },
+  });
+  const file = `x_items(${ITEM})/x_doc`;
+  const upload = await call('PATCH', file, 'invented bytes', {
+    'content-type': 'application/octet-stream',
+    'x-ms-file-name': 'invented.txt',
+  });
+  assert.equal(upload.status, 204);
+  const ranged = await call('GET', `${file}/$value`, undefined, { Range: 'bytes=0-3', 'If-Match': '"0000"' });
+  assert.equal(ranged.status, 206);
+  assert.equal(await ranged.text(), 'inve');
+});
+
+// @test-kind observation: dec17-portal r2-probe-window-ab-1797640660728 and probe-fields-more-ab-1797630461873 (paqvilo-developer webapi-contract-parity), runs a and b behind the indented JSON.NET gateway: a 206 file range exposed only the gateway's own x-ms-user-trace, and the refusal of a ranged download answered Cache-Control no-cache (an unranged one and uploads no-cache, no-store, must-revalidate)
+test('observed portal file range behind the JSON.NET gateway passes its cache and exposed headers through', async (t) => {
+  const { call } = await simulator(t, {
+    observed: {
+      webApiFileDownload: 'portal-range',
+      webApiReadResponse: 'jsonnet-indented',
+      headers: { webApi: { 'cache-control': 'no-cache, no-store, must-revalidate' } },
+      evidence: 'invented site',
+    },
+  });
+  const file = `x_items(${ITEM})/x_doc`;
+  const upload = await call('PATCH', file, 'invented bytes', {
+    'content-type': 'application/octet-stream',
+    'x-ms-file-name': 'invented.txt',
+  });
+  assert.equal(upload.status, 204);
+  const ranged = await call('GET', `${file}/$value`, undefined, { Range: 'bytes=0-3' });
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get('access-control-expose-headers'), null);
+  assert.equal(ranged.headers.get('cache-control'), 'no-cache');
+  const missing = `x_items(00000000-0000-4000-8000-0000000000ff)/x_doc/$value`;
+  const ranged404 = await call('GET', missing, undefined, { Range: 'bytes=0-3' });
+  assert.ok(ranged404.status >= 400, String(ranged404.status));
+  assert.equal(ranged404.headers.get('cache-control'), 'no-cache');
+  // An upload refusal and an unranged download refusal keep the gateway's header.
+  const plain404 = await call('GET', missing);
+  assert.equal(plain404.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+  const chunked = await call('PATCH', file, 'invented bytes', {
+    'content-type': 'application/octet-stream',
+    'x-ms-file-name': 'invented.txt',
+    'x-ms-transfer-mode': 'chunked',
+  });
+  assert.ok(chunked.status >= 400, String(chunked.status));
+  assert.equal(chunked.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+});

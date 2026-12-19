@@ -6026,6 +6026,7 @@ export class DataStore {
       childOrderColumn: options.childOrderColumn,
       pickedParents: options.pickedParents,
       nativeSyntax: options.nativeQuery === true,
+      relatedOrder: options.portalRequest === true,
     };
     const ctx = this.queryContext(identity, { ...options, dialect });
     const rows = this.queryRows(m, p, queryOptions, ctx, options);
@@ -7482,6 +7483,8 @@ export class DataStore {
     for (const [name, value] of Object.entries(systemColumns ?? {}))
       if (!own(input, name) && isDeepStrictEqual(bindingInput[name], value) && isDeepStrictEqual(row[name], value))
         delete bindingInput[name];
+    // A lookup a platform step stamped (the default transaction currency) is no portal visitor's association either.
+    if (!identity?.dataverse) for (const name of options.platformLookups ?? []) delete bindingInput[name];
     // The lookup a single-valued deep insert set is an association like a bound one.
     for (const { rel } of nested) if (rel.many === false) bindingInput[rel.from] = row[rel.from];
     const outerRowBindingChecks = this.deferredRowBindingChecks;
