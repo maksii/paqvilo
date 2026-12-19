@@ -366,13 +366,15 @@ const unknownSet = (set) =>
     innerCode: '0x80060888',
     route: true,
   });
-// A key whose alternate-key names the entity does not declare: the native key rule, a 400 0x80060888.
-const keyNotDeclared = (mapping) =>
+// A key whose alternate-key names the entity does not declare: the native key rule, a 400 0x80060888. Refused inside a
+// payload's link it is answered as a payload error, with REQ_ID and nosniff (live cov11-odata-query
+// key.lookupAlternateKeyRead.bind.attributeName).
+const keyNotDeclared = (mapping, { route = true } = {}) =>
   new DataError(
     `The key in the request URI is not valid for resource 'Microsoft.Dynamics.CRM.${mapping.logicalName}'. Ensure that the names and number of key properties match the declared or alternate key properties for the resource 'Microsoft.Dynamics.CRM.${mapping.logicalName}'.`,
     400,
     'InvalidKey',
-    { httpStatus: 400, innerCode: '0x80060888', route: true },
+    { httpStatus: 400, innerCode: '0x80060888', route },
   );
 // The service binds a named key as written: each name is a declared key column in its own case, a text column takes a
 // quoted value and a number column an unquoted one, and no part is null (live cov-odata-query altkey.case,
@@ -380,8 +382,9 @@ const keyNotDeclared = (mapping) =>
 // a column's value kind.
 const KEY_PART = /([A-Za-z_]\w*)\s*=\s*('(?:[^']|'')*'|[^,]*)/g; // NOSONAR: scans one URL key segment; a lookbehind that kept the leftmost-match names (a digit may precede one) costs as much
 const NUMBER_KINDS = new Set(['integer', 'number', 'decimal', 'money', 'double', 'choice']);
+// A lookup part takes its GUID unquoted (live cov11-odata-query key.lookupAlternateKeyRead.quotedGuid, .null).
 const keyPartBinds = (value, kind) =>
-  value.startsWith("'") ? !NUMBER_KINDS.has(kind) : value !== 'null' && kind !== 'string';
+  value.startsWith("'") ? !NUMBER_KINDS.has(kind) && kind !== 'lookup' : value !== 'null' && kind !== 'string';
 // A named key repeats a name: the URI parser refuses it before any key is matched (live cov8-odata-query
 // key.multiPartAlternateKeyRead.repeatedPart).
 const repeatsKeyName = (text) => {
@@ -399,6 +402,29 @@ const keyNamesRepeated = () =>
       route: true,
     },
   );
+// A lookup column of an alternate key is named in a URL key by its value property, _<column>_value, never by its column or
+// navigation name (live cov11-odata-query key.lookupAlternateKeyRead, .attributeName, .navigationName, .bind.attributeName).
+// The key text with the columns the store finds rows by; null when a part names a lookup key column by its column name.
+function keyColumns(mapping, text, kindOf) {
+  const columns = new Set((mapping.alternateKeys ?? []).flatMap((key) => key.attributes ?? key.keyAttributes ?? []));
+  const isLookup = (name) => columns.has(name) && kindOf(name) === 'lookup';
+  let bare = false;
+  const named = String(text).replace(KEY_PART, (part, name, value) => {
+    const column = LOOKUP_VALUE.test(name) ? name.slice(1, -'_value'.length) : null;
+    if (column && isLookup(column)) return `${column}=${value}`;
+    if (isLookup(name)) bare = true;
+    return part;
+  });
+  return bare ? null : named;
+}
+// The key of a link (@odata.bind) as the store finds its row: a lookup part named by its column is the native key rule's
+// refusal.
+function linkKeyColumns(mapping, key, { native, kindOf }) {
+  if (!native || !key.includes('=')) return key;
+  const named = keyColumns(mapping, key, kindOf);
+  if (named == null) throw keyNotDeclared(mapping, { route: false });
+  return named;
+}
 function keyAsDeclared(mapping, text, kindOf) {
   const declared = new Set([
     mapping.idColumn,
@@ -3862,17 +3888,19 @@ export function createRecordHandlers({
         row: rowOf(c, mapping, parsed.id, isElastic(mapping) ? c.partitionId : null),
         alternate: null,
       };
-    if (readsNatively(c) && !keyAsDeclared(mapping, text, (name) => fieldKind(readDefinition(mapping, name))))
-      throw keyNotDeclared(mapping);
+    const kindOf = (name) => fieldKind(readDefinition(mapping, name));
+    const named = keyColumns(mapping, text, kindOf);
+    if (readsNatively(c) && (named == null || !keyAsDeclared(mapping, named, kindOf))) throw keyNotDeclared(mapping);
+    const columns = named ?? text;
     let row;
     try {
-      row = store.findByKey(mapping, text) ?? null;
+      row = store.findByKey(mapping, columns) ?? null;
     } catch (error) {
       // The store refuses an alternate-key name the entity does not declare; native words that as the key rule (400 0x80060888).
       if (error?.code === 'InvalidKey' && error.details?.innerCode === '0x80040203') throw keyNotDeclared(mapping);
       throw error;
     }
-    return { id: row ? row[mapping.idColumn] : null, text, row, alternate: parsed.alternate };
+    return { id: row ? row[mapping.idColumn] : null, text, row, alternate: parseKey(columns).alternate };
   }
 
   function parentRow(c, mapping, operation) {
@@ -5835,6 +5863,10 @@ export function createRecordHandlers({
     const http = c.dataverseHttpReader && !c.portal;
     if (http && rel?.many === false && rel.entity) ref.set = store.resolveMapping(rel.entity).entitySet;
     const target = mappingForSet(ref.set);
+    ref.id = linkKeyColumns(target, ref.id, {
+      native: http,
+      kindOf: (name) => fieldKind(readDefinition(target, name)),
+    });
     // A link to activitypointers names the row of the activity table that holds it (store.activityOf).
     const activity = target.logicalName === ACTIVITY_VIEW ? store.activityOf(ref.id) : null;
     const row =
