@@ -651,13 +651,14 @@ function convertCondition(state, node, owner, logical) {
       attributeId: state.schema.attributeId?.(target, attribute),
       primaryKey: state.schema.primaryKey?.(target),
       now: state.schema.now?.(),
+      empty: true,
     }),
   );
   if (HIERARCHY_OPERATORS.has(operator) && state.schema.hierarchical?.(target, attribute, values[0]) === false)
     state.deferred ??= notHierarchicalError(target);
   // A comparison converts its one literal to the column's type (live q17 condition.8: eq integer '1.5').
   if (SINGLE_VALUE_OPERATORS.has(operator) && !CHECKED_OPERATORS.has(operator) && !isCrmFunction(operator))
-    assertLiteral({ value: values[0], definition, attribute, table: target, emptyDate: true });
+    assertLiteral({ value: values[0], definition, attribute, table: target, empty: true });
   recordParameters(state, node, definition, values);
 }
 

@@ -72,7 +72,10 @@ const VALUE_OPERATORS = new Set([
   'on-or-after',
 ]);
 const MASK_OPERATORS = new Set(['mask', 'not-mask', 'masks-select']);
-const EMPTY_DATE_OPERATORS = new Set(['eq', 'ne', 'gt', 'ge', 'lt', 'le']);
+const EMPTY_VALUE_OPERATORS = new Set(['eq', 'ne', 'gt', 'ge', 'lt', 'le']);
+// The kinds whose empty FetchXML value converts to a null parameter; a GUID's converts to Guid.Empty.
+const NULL_PARAMETER_KINDS = new Set(['integer', 'choice', 'decimal', 'money', 'double', 'boolean', 'datetime']);
+const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
 const LIST_OPERATORS = new Set(['in', 'not-in', 'contain-values', 'not-contain-values']);
 const PAIR_OPERATORS = new Set(['between', 'not-between']);
 const NO_VALUE_OPERATORS = new Set(['null', 'not-null', 'eq-userid', 'ne-userid', 'eq-userlanguage']);
@@ -370,6 +373,19 @@ function compileChoicesPredicate(op, values, collation) {
 export const choicesEqual = (value, literal) => compileChoicesPredicate('eq', [literal])(value);
 
 /**
+ * The values left once an empty one is a null parameter, which no comparison matches (a not-equal still takes the null
+ * rows, fetchxml-engine compileCondition) and no item of a list equals; null when nothing can match (live cov7-fetchxml
+ * date-value-forms.*.eq.empty, cov9-fetchxml empty-value-typed-columns.*).
+ */
+function withoutNullParameters(op, kind, values) {
+  if (!NULL_PARAMETER_KINDS.has(kind) || !values.includes('')) return values;
+  if (EMPTY_VALUE_OPERATORS.has(op) && values[0] === '') return null;
+  if (op !== 'in') return values;
+  const left = values.filter((value) => value !== '');
+  return left.length ? left : null;
+}
+
+/**
  * Compile one operator into a predicate over the stored column value.
  * `values` are the literal operands (value attribute or <value> children).
  */
@@ -389,13 +405,13 @@ export function compileOperator(
   const collation = settings.collation ?? 'CI_AI';
   const timeZoneOffsetMinutes = conditionTimeZone(settings, definition);
   const options = { kind, collation, timeZoneOffsetMinutes };
-  if (kind === 'datetime') {
-    // An empty date is a null parameter, which no comparison matches (live cov7-fetchxml date-value-forms.*.eq.empty).
-    if (EMPTY_DATE_OPERATORS.has(op) && values[0] === '') return () => false;
-    values = values.map((value) => conditionDateLiteral(value, definition, now));
-  }
-  // A GUID is compared in the form the platform reads it into (live cov8-fetchxml guid-other-forms.*).
-  if (kind === 'guid' || kind === 'lookup') values = values.map((value) => conditionGuid(value) ?? value);
+  values = withoutNullParameters(op, kind, values);
+  if (!values) return () => false;
+  if (kind === 'datetime') values = values.map((value) => conditionDateLiteral(value, definition, now));
+  // A GUID is compared in the form the platform reads it into, an empty one as Guid.Empty (live cov8-fetchxml
+  // guid-other-forms.*, cov9-fetchxml empty-value-typed-columns.key.*, owner.*).
+  if (kind === 'guid' || kind === 'lookup')
+    values = values.map((value) => (value === '' ? EMPTY_GUID : (conditionGuid(value) ?? value)));
   if (typeof timeZoneOffsetMinutes === 'function' && kind === 'datetime')
     values = values.map((value) => zonedLiteral(value, timeZoneOffsetMinutes));
   const first = values[0];

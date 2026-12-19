@@ -18,7 +18,12 @@ import { assertNativeFetchXml, nativeFetchSchema, nativeNodeXml } from './fetchx
 import { globalMetadataVersion } from './metadata-version.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 import { conditionGuid, dateTimeBehavior, fieldKind, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
-import { assertConditionValue, platformOperatorName } from './dataverse-condition-checks.mjs';
+import {
+  assertConditionValue,
+  conditionClrType,
+  platformOperatorName,
+  QUERY_FAULTS,
+} from './dataverse-condition-checks.mjs';
 import { readConditionDate } from './condition-dates.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
@@ -130,6 +135,7 @@ const wallText = (ms) => {
 function typedValue(text, column) {
   const definition = column?.();
   if (!definition) return { Type: 'System.String', Value: String(text) };
+  if (text === '') return emptyTypedValue(definition);
   assertConditionValue({ value: text, definition, attribute: column.attribute, table: column.table });
   const value = String(text).trim();
   switch (fieldKind(definition)) {
@@ -165,6 +171,20 @@ function typedValue(text, column) {
     default:
       return { Type: 'System.String', Value: String(text) };
   }
+}
+
+// An empty value converts to Guid.Empty for a GUID and to a null parameter for another converted type, which the response
+// cannot write (live cov9-fetchxml empty-value-typed-columns.to-query-expression.key, .integer).
+function emptyTypedValue(definition) {
+  const kind = fieldKind(definition);
+  if (kind === 'guid' || kind === 'lookup') return { Type: 'System.Guid', Value: ZERO_GUID };
+  if (!conditionClrType(definition) && kind !== 'datetime') return { Type: 'System.String', Value: '' };
+  throw new DataError(
+    "An ODataPrimitiveValue was instantiated with a value of type 'System.DBNull'. ODataPrimitiveValue can only wrap values which can be represented as primitive EDM types.",
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888' },
+  );
 }
 
 function conditionJson(node, kindOf) {
@@ -560,8 +580,26 @@ function primaryIdOf(api, logical) {
   }
 }
 
+// A value the column's type cannot hold is refused by the query service, with its annotations, where a FetchXML read
+// refuses it without them (live cov9-fetchxml boolean-literal-case.to-query-expression.yes, eq.yes).
+function convertedForQuery(xml, api) {
+  try {
+    return parsedFetch(xml, api, { convert: true });
+  } catch (error) {
+    if (error instanceof DataError && error.details?.operand)
+      error.details = {
+        ...error.details,
+        unannotated: false,
+        platformName: QUERY_FAULTS[error.details.innerCode],
+        service: 'Microsoft.Crm.ObjectModel.QueryService',
+        serviceMessage: 'FetchXmlToQueryExpression',
+      };
+    throw error;
+  }
+}
+
 function fetchXmlToQueryExpression(api, ctx) {
-  const query = queryJson(parsedFetch(ctx.params?.FetchXml, api, { convert: true }), columnKindOf(api));
+  const query = queryJson(convertedForQuery(ctx.params?.FetchXml, api), columnKindOf(api));
   return {
     status: 200,
     body: {

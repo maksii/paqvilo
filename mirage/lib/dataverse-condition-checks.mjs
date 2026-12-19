@@ -144,7 +144,10 @@ const CLR_RANGES = {
   'System.Double': ['a Double', (text) => NON_FINITE.has(text) || Number.isFinite(Number(text))],
 };
 const FORMAT_MESSAGE = 'Input string was not in a correct format.';
-const GUID_MESSAGE = 'Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).';
+const GUID_LENGTH = 'Guid should contain 32 digits with 4 dashes (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).';
+// .NET Framework's Guid(string) trims the text and names an empty one apart (live cov9-fetchxml
+// empty-value-typed-columns.key.eq.spaces).
+const GUID_MESSAGE = (text) => (text === '' ? 'Unrecognized Guid format.' : GUID_LENGTH);
 const CONVERSIONS = {
   integer: ['System.Int32', (text) => INTEGER_TEXT.test(text), FORMAT_MESSAGE],
   choice: ['System.Int32', (text) => INTEGER_TEXT.test(text), FORMAT_MESSAGE],
@@ -163,9 +166,8 @@ const CONVERSIONS = {
 /** The .NET type a condition on the column takes, when the platform converts its value; else null. */
 export const conditionClrType = (definition) => CONVERSIONS[fieldKind(definition)]?.[0] ?? null;
 
-// A date condition's value: a year from 1753 to 9999, or an empty value where that is a null parameter.
-function assertConditionDateValue(value, text, emptyDate) {
-  if (emptyDate && value === '') return;
+// A date condition's value: a year from 1753 to 9999.
+function assertConditionDateValue(value, text) {
   const year = value == null ? 0 : (readConditionDate(text)?.year ?? 0);
   if (year < 1753 || year > 9999) {
     const shown = value == null ? '' : ` for ${text}`;
@@ -173,14 +175,16 @@ function assertConditionDateValue(value, text, emptyDate) {
   }
 }
 /**
- * Refuse a condition value the column's type cannot hold, as the platform converts it. `emptyDate`: an empty date is a
- * null parameter (a FetchXML comparison, live cov7-fetchxml date-value-forms.*.eq.empty).
+ * Refuse a condition value the column's type cannot hold, as the platform converts it. `empty`: an empty value converts,
+ * to a null parameter or to Guid.Empty for a GUID (FetchXML: live cov7-fetchxml date-value-forms.*.eq.empty, cov9-fetchxml
+ * empty-value-typed-columns.*); a value of spaces is still refused.
  */
-export function assertConditionValue({ value, definition, attribute, table, emptyDate = false }) {
+export function assertConditionValue({ value, definition, attribute, table, empty = false }) {
+  if (empty && value === '') return;
   const kind = fieldKind(definition),
     text = String(value ?? '').trim();
   if (kind === 'datetime') {
-    assertConditionDateValue(value, text, emptyDate);
+    assertConditionDateValue(value, text);
     return;
   }
   const conversion = CONVERSIONS[kind];
@@ -342,7 +346,8 @@ function assertLanguageCondition(definition) {
 
 /**
  * Refuse a condition the platform refuses before it reads a row. `operator` is the FetchXML operator name, `values` its
- * literal operands, `attributeId` the column's metadata id (the platform prints it for an empty value list).
+ * literal operands, `attributeId` the column's metadata id (the platform prints it for an empty value list). `empty`: an
+ * empty item of an `in` list converts (assertConditionValue).
  */
 export function assertPlatformCondition({
   operator,
@@ -353,6 +358,7 @@ export function assertPlatformCondition({
   attributeId,
   primaryKey,
   now = Date.now(),
+  empty = false,
 }) {
   const name = platformOperatorName(operator),
     kind = fieldKind(definition);
@@ -371,12 +377,16 @@ export function assertPlatformCondition({
   assertOperandCount({ operator, name, kind, values, definition, attribute, attributeId });
   if (DATE_OPERATORS.has(operator)) return assertDateCondition(operator, name, values, definition, now);
   if (LIST_OPERATORS.has(operator) || RANGE_OPERATORS.has(operator) || CALENDAR_OPERATORS.has(operator))
-    for (const value of values.filter((item) => item !== null || !LIST_OPERATORS.has(operator))) {
-      // An empty day is refused when the query runs (live cov7-fetchxml date-value-forms.*.on.empty).
-      if (CALENDAR_OPERATORS.has(operator) && kind === 'datetime' && value === '')
-        refuse('The date-time format is invalid, or value is outside the supported range.', '0x80040239');
-      assertConditionValue({ value, definition, attribute, table });
-    }
+    assertOperandValues({ operator, kind, values, definition, attribute, table, empty });
+}
+// The values of a list, range or calendar operator, each converted to the column's type.
+function assertOperandValues({ operator, kind, values, definition, attribute, table, empty }) {
+  for (const value of values.filter((item) => item !== null || !LIST_OPERATORS.has(operator))) {
+    // An empty day is refused when the query runs (live cov7-fetchxml date-value-forms.*.on.empty).
+    if (CALENDAR_OPERATORS.has(operator) && kind === 'datetime' && value === '')
+      refuse('The date-time format is invalid, or value is outside the supported range.', '0x80040239');
+    assertConditionValue({ value, definition, attribute, table, empty: empty && operator === 'in' });
+  }
 }
 // The operands an operator takes: their number, and the kind of column it compares.
 function assertOperandCount({ operator, name, kind, values, definition, attribute, attributeId }) {
