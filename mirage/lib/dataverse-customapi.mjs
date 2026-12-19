@@ -518,6 +518,16 @@ const LITERAL_TARGETS = {
   'Edm.Boolean': new Set(['Edm.Boolean']),
   'Edm.Int32': new Set(['Edm.Int32']),
 };
+const ENTITY_TYPES = new Set(['Entity', 'EntityReference']);
+// A string where an action body expects an entity is read as an entity URL; one that names no resource fails to parse
+// (live cov2-operations-defs temp-custom-api-wrong-reference-shapes: "Ref":"not-an-object").
+const unparsedEntityUrl = (value) =>
+  new DataError(
+    `URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment '${value.split(/[/(?]/)[0]}' provided in the URL.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888', route: true },
+  );
 // The inline literals of a function call, in the order the URL names them, refused when their type does not convert.
 function assertInlineLiterals(params, paramsText) {
   for (const piece of splitTopLevel(String(paramsText ?? ''))) {
@@ -559,6 +569,8 @@ function checkParameters(store, row, c) {
       continue;
     }
     const converted = typedValue(type, value);
+    if (converted === undefined && c.method === 'POST' && typeof value === 'string' && ENTITY_TYPES.has(type))
+      throw unparsedEntityUrl(value);
     if (converted === undefined) {
       if (row.isfunction && typeof value === 'string' && EDM[type] === 'Edm.Int32')
         throw new DataError(
@@ -585,7 +597,8 @@ function responseBody(c, row, properties, outputs = {}) {
     const body = { '@odata.context': contextUrl(c.origin, c.version, edmOf(single)) };
     const value = outputs[single.uniquename];
     if (typeOf(single.type) === 'EntityCollection') return { ...body, value: Array.isArray(value) ? value : [] };
-    return isObject(value) ? { ...body, ...value } : body;
+    // A lone Entity left without a value answers no body (live cov2-operations-defs temp-custom-api-lone-entity-response).
+    return isObject(value) ? { ...body, ...value } : null;
   }
   return {
     '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${row.uniquename}Response`),
@@ -1111,9 +1124,8 @@ function finalizeCustomApiResponse({
     });
   span?.output(() => ({ inputs: ctx.inputs, outputs }));
   // Assumed: an action with no response properties returns 204.
-  const response = properties.length
-    ? { status: 200, body: responseBody(c, row, properties, outputs) }
-    : { status: 204 };
+  const body = properties.length ? responseBody(c, row, properties, outputs) : null;
+  const response = body ? { status: 200, body } : { status: 204 };
   Object.defineProperty(response, 'sdkOutputs', { value: sdkOutputs });
   return response;
 }
@@ -2214,7 +2226,11 @@ export function install(api, options = {}) {
         const candidate = { ...info.existing, ...info.data };
         checkExportKeys(mapping, creating, info, candidate);
         checkDuplicateNames(store, mapping, creating, info, candidate);
-        if (mapping.logicalName === 'customapirequestparameter') {
+        // A response property is checked the same way (live cov2-operations-defs setup.api.pqwp_tmpapicolf0d2ff.out.Rows).
+        if (
+          mapping.logicalName === 'customapirequestparameter' ||
+          mapping.logicalName === 'customapiresponseproperty'
+        ) {
           if (
             (creating ||
               Object.hasOwn(info.data ?? {}, 'logicalentityname') ||

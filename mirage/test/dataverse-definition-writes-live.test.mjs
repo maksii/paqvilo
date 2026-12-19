@@ -191,3 +191,31 @@ test('a relationship or global choice named by its key that is not there is not 
       'Could not find an option set with specified name: new_gonechoice',
     );
 });
+
+// Live setup.api.pqwp_tmpapicolf0d2ff.out.Rows, temp-custom-api-lone-entity-response and
+// temp-custom-api-wrong-reference-shapes ("Ref":"not-an-object").
+test('custom APIs: an entity name on a collection output, a lone entity output left empty, and a string entity input', async (t) => {
+  const { send } = await start(t);
+  refusal(
+    await send('POST', 'customapiresponseproperties', {
+      uniquename: 'Rows',
+      name: 'Rows',
+      displayname: 'Rows',
+      type: 4,
+      logicalentityname: 'new_crate',
+      'CustomAPIId@odata.bind': `/customapis(${ENTITY_API})`,
+    }),
+    400,
+    '0x80040265',
+    'EntityLogicalName is valid only for Entity or EntityReference types',
+  );
+  const lone = await send('POST', 'x_LoneRow', {});
+  assert.equal(lone.status, 204, lone.text);
+  assert.equal(lone.text, '');
+  refusal(
+    await send('POST', 'x_TakesRef', { Ref: 'not-an-object' }),
+    400,
+    '0x80060888',
+    "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'not-an-object' provided in the URL.",
+  );
+});
