@@ -391,6 +391,9 @@ function prepared({
     size,
     createdOn: new Date(now).toISOString(),
     ticks: imageTicks(now),
+    // An image stored while its column keeps full images keeps its full image after the column stops (live cov9-operations
+    // 1797672111399 r9-image-column-put-primary-full-and-size.full-off.full answered the upload).
+    ...(kind === 'image' && def?.canStoreFullImage === true ? { full: true } : {}),
   };
 }
 // The moment of an image in .NET ticks: 100 ns steps, below the millisecond too (live q17w-s7 s.mediaapply.apply.7).
@@ -1322,7 +1325,9 @@ export function install(api) {
       return { status: 204 };
     }
     // canStoreFullImage defaults to false, as the metadata does, so size=full answers 204 unless the column stores full images.
-    if (kind === 'image' && fullImageAsked(c) && def?.canStoreFullImage !== true) return { status: 204 };
+    if (kind === 'image' && fullImageAsked(c) && def?.canStoreFullImage !== true && entry.full !== true)
+      return { status: 204 };
+
     // The bare portal image route, the record projection and the organization $value route use the same thumbnail bytes
     // (hosted session F2 thumbs runs a and b: the Dataverse $value read answered the portal's thumbnail); the internal
     // file seam reads the stored bytes unless it asks for the portal image.

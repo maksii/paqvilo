@@ -488,6 +488,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
   if (!system && !imported) syncBooleanDefault(mapping, name, field);
+  if (field.columnMetadata?.isPrimaryImage === true) claimPrimaryImage(api.store.state, table, mapping, name);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
       dataverseType: 'nvarchar',
@@ -835,6 +836,8 @@ function updateColumn(c, key, attributeId, body) {
       '0x80041a06',
     );
   assertSameColumnType(body, name, field);
+  updateColumnSize(c.api, logical, body, field);
+  updateImagePrimary(c.api, { logical, mapping, name }, body, field);
   const merge = mergeHeader(c.headers);
   updateColumnFacts(body, name, field, facts, merge);
   mapping.fields[name] = structuredClone(field);
@@ -843,7 +846,86 @@ function updateColumn(c, key, attributeId, body) {
   return { status: 204 };
 }
 
+// The MaxSizeInKB range of a file and an image column and the refusal of a size outside it (live cov9-operations
+// 1797672111399 r9-file-column-put-max-size: 0 and 10485760 are kept, 10485761 and -1 refused;
+// r9-image-column-put-primary-full-and-size: 30720 is kept, 30721 refused, the stored size unchanged).
+const COLUMN_SIZE_RANGES = {
+  file: {
+    min: 0,
+    max: 10485760,
+    refusal: () =>
+      fail(
+        'Invalid size for file type attribute. Valid size should be between [0-10485760] KB',
+        400,
+        'InvalidArgument',
+        '0x80090009',
+      ),
+  },
+  image: {
+    min: 1,
+    max: 30720,
+    // The service leaves the column name out of the text and names the table by its MetadataId.
+    refusal: (tableId) =>
+      fail(
+        `Invalid MaxSizeInKB for image attribute  of entity ${tableId}. Valid size should be between [1 - 30720] KB`,
+        400,
+        'InvalidArgument',
+        '0x8009000e',
+      ),
+  },
+};
+
+// MaxSizeInKB of a PUT. A column of another type does not define it (live cov9-operations 1797672111399
+// r9-file-column-put-max-size.text-column: the reader's invalid-property fault).
+function updateColumnSize(api, logical, body, field) {
+  if (body.MaxSizeInKB === undefined) return;
+  const range = COLUMN_SIZE_RANGES[field.dataverseType];
+  if (!range) throw unknownColumnProperty(body, 'MaxSizeInKB');
+  const size = body.MaxSizeInKB;
+  if (!Number.isInteger(size) || size < range.min || size > range.max)
+    throw range.refusal(ids(api).metadataId('entity', logical));
+  field.columnMetadata.maxSizeInKB = size;
+}
+
+// The table's primary image: the column marked so, or its only image column.
+const isPrimaryImageColumn = (mapping, name, facts) =>
+  facts.isPrimaryImage === true ||
+  (facts.isPrimaryImage == null &&
+    Object.values(mapping.fields ?? {}).filter((def) => def?.dataverseType === 'image').length === 1);
+
+// A column made the primary image takes the mark from the table's other image columns (live cov9-operations 1797672111399
+// r9-image-column-put-primary-full-and-size.create.read.*: pqwp_img2 created with IsPrimaryImage true over pqwp_img1).
+function claimPrimaryImage(state, logical, mapping, name) {
+  const bucket = customBucket(state, logical);
+  for (const [other, def] of Object.entries(mapping.fields ?? {})) {
+    if (other === name || def?.dataverseType !== 'image') continue;
+    for (const copy of [def, bucket[other]].filter((item) => item?.columnMetadata))
+      copy.columnMetadata = { ...copy.columnMetadata, isPrimaryImage: false };
+  }
+}
+
+// IsPrimaryImage of a PUT: true takes the mark, false on the primary image is refused until another column takes it (live
+// cov9-operations 1797672111399 r9-image-column-put-primary-full-and-size and .primary-false).
+function updateImagePrimary(api, { logical, mapping, name }, body, field) {
+  if (typeof body.IsPrimaryImage !== 'boolean' || field.dataverseType !== 'image') return;
+  const facts = field.columnMetadata;
+  if (body.IsPrimaryImage) {
+    facts.isPrimaryImage = true;
+    claimPrimaryImage(api.store.state, logical, mapping, name);
+    return;
+  }
+  if (isPrimaryImageColumn(mapping, name, facts))
+    throw fail(
+      `Cannot set IsPrimaryImage to false for Primary Image attribute '${name}' of entity '${logical}'. Please first select another Primary Image`,
+      400,
+      'InvalidRequest',
+      '0x80040216',
+    );
+  facts.isPrimaryImage = false;
+}
+
 // A PUT names the column's own type: another one is refused with both (live cov-operations-defs def-put-column-type-change).
+
 function assertSameColumnType(body, name, field) {
   const given = typeOf(body);
   const existing = ATTRIBUTE_TYPE_NAMES[field.dataverseType]?.[0];
@@ -868,13 +950,6 @@ function updateColumnFacts(body, name, field, facts, merge) {
   if (body.IsSecured !== undefined) facts.isSecured = securedOf(body.IsSecured);
   const audit = auditEnabledOf(body.IsAuditEnabled);
   if (audit !== undefined) facts.isAuditEnabled = audit;
-  if (body.MaxSizeInKB !== undefined) {
-    if (!['file', 'image'].includes(field.dataverseType))
-      throw fail(`MaxSizeInKB applies to file and image columns, not ${name}.`);
-    if (!Number.isInteger(body.MaxSizeInKB) || body.MaxSizeInKB < 1)
-      throw fail('MaxSizeInKB must be a positive integer.');
-    facts.maxSizeInKB = body.MaxSizeInKB;
-  }
   if (body.CanStoreFullImage !== undefined) {
     if (field.dataverseType !== 'image') throw fail(`CanStoreFullImage applies to image columns, not ${name}.`);
     field.canStoreFullImage = facts.canStoreFullImage = fullImageOf(body.CanStoreFullImage);
