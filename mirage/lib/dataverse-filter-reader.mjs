@@ -93,18 +93,22 @@ export function optionLexer(text, { semicolons = true } = {}) {
       at++;
     }
   };
+  // A quoted text is passed over whole; inside brackets (a JSON list) so is a double-quoted one with its escapes, whose
+  // apostrophes quote nothing (live cov8-odata-query function.doubleQuotedStringList, .inline). The position of its
+  // closing quote, -1 for none, or null where no quoted text starts.
+  const quotedEnd = (at, square) => {
+    if (text[at] === "'") return text.indexOf("'", at + 1);
+    if (text[at] === '"' && square > 0) return jsonStringEnd(text, at);
+    return null;
+  };
   const balanced = (from, open, close) => {
     let depth = 0;
     let square = 0;
     let at = from;
     while (at < text.length) {
-      // A quoted text is passed over whole; inside brackets (a JSON list) so is a double-quoted one with its escapes, whose
-      // apostrophes quote nothing (live cov8-odata-query function.doubleQuotedStringList, .inline).
-      if (text[at] === "'") {
-        at = text.indexOf("'", at + 1);
-        if (at < 0) break;
-      } else if (text[at] === '"' && square > 0) {
-        at = jsonStringEnd(text, at);
+      const quoted = quotedEnd(at, square);
+      if (quoted != null) {
+        at = quoted;
         if (at < 0) break;
       } else {
         square += SQUARE[text[at]] ?? 0;
