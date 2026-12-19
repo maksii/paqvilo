@@ -31,8 +31,9 @@ export function loopbackFetch(url, options) {
  * contractModuleFixture(t, { mappings, tables, extension, options, providers }):
  *   mappings/tables seed the state; extension is the module's EXTENSION; options is the second install argument
  *   (the pack export and the diagnostic sink); providers, when given, are the organization's host providers (api.providers).
- *   Returns { api, server, store, request(method, path, body, headers), json(response, status) }:
- *   api is the organization's internal api object the module installed into; server is the HTTP handle (origin, close).
+ *   Returns { api, server, store, request(method, path, body, headers), json(response, status), bearer }:
+ *   api is the organization's internal api object the module installed into; server is the HTTP handle (origin, close);
+ *   bearer is the Authorization value request sends, for a request whose body is not JSON.
  */
 export async function contractModuleFixture(
   t,
@@ -105,5 +106,5 @@ export async function contractModuleFixture(
     if (response.status !== status) throw new Error(`Expected ${status}, got ${response.status}: ${text}`);
     return text ? JSON.parse(text) : null;
   };
-  return { api: internal, server, store, request, json };
+  return { api: internal, server, store, request, json, bearer: `Bearer ${token.access_token}` };
 }

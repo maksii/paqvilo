@@ -833,8 +833,8 @@ test('a chunked upload session is still open after sixteen idle minutes', async 
   assert.equal(await (await request(file + '/$value')).text(), 'hello');
 });
 
-// @test-kind observation: live cov2-writes/1797636111104 writes.blocks-download-zero-length.fraction (DownloadBlock Offset 1.5 read from byte 2) and writes.image-json-over-max-size (a record write stored one byte over the limit in the primary image)
-test('an Int64 operation parameter takes a fraction, and a record write of the primary image is not held to its size', async (t) => {
+// @test-kind observation: live cov2-writes/1797636111104 writes.blocks-download-zero-length.fraction (DownloadBlock Offset 1.5 read from byte 2) and writes.image-json-over-max-size (a record write stored one byte over the limit in an image column that keeps no full image)
+test('an Int64 operation parameter takes a fraction, and a record write of an image that keeps no full image is not held to its size', async (t) => {
   const { call, request, widget } = await fixture(t);
   const id = await widget();
   await request(`widgets(${id})/attachment`, {
@@ -867,4 +867,48 @@ test('an Int64 operation parameter takes a fraction, and a record write of the p
   });
   assert.equal(write.status, 204);
   assert.ok((await call(`widgets(${id})?$select=pictureid`)).body.pictureid);
+});
+
+// @test-kind observation: live cov4-writes-defs/1797644934427 writes.r4-image-json-over-size-primary-vs-full-image.* and writes.r4-image-json-primary-far-over-limit.* (10 KB columns: the full-image primary refused, the thumbnail-only one stored; the full image of an uncreated row answered 204)
+test('a record write is held to the image size only by a column that keeps the full image', async (t) => {
+  const { call } = await fixture(t);
+  for (const [name, primary, full] of [
+    ['new_full', true, true],
+    ['new_thumb', false, false],
+  ]) {
+    const created = await call(`EntityDefinitions(LogicalName='gadget')/Attributes`, {
+      method: 'POST',
+      body: {
+        '@odata.type': 'Microsoft.Dynamics.CRM.ImageAttributeMetadata',
+        SchemaName: name,
+        DisplayName: { LocalizedLabels: [{ Label: name, LanguageCode: 1033 }] },
+        RequiredLevel: { Value: 'None' },
+        IsPrimaryImage: primary,
+        CanStoreFullImage: full,
+        MaxSizeInKB: 10,
+      },
+    });
+    assert.ok(created.status < 300, JSON.stringify(created.body));
+  }
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const over = Buffer.concat([png, Buffer.alloc(10 * 1024 + 1 - png.length)]).toString('base64');
+  const refused = randomUUID();
+  const create = await call('gadgets', { method: 'POST', body: { gadgetid: refused, name: 'G', new_full: over } });
+  assert.equal(create.status, 400);
+  assert.deepEqual(create.body.error, {
+    code: '0x80072553',
+    message:
+      'Error occured when processing image. Reason: File size is too big. MaxSize: 0 MB, Uploaded filesize: 0 MB.',
+  });
+  // The row was not created, and its full image reads as empty.
+  assert.equal((await call(`gadgets(${refused})/new_full/$value?size=full`)).status, 204);
+  assert.equal((await call(`gadgets(${refused})`)).status, 404);
+  // A non-primary image is written by an update.
+  const stored = randomUUID();
+  assert.equal((await call('gadgets', { method: 'POST', body: { gadgetid: stored, name: 'G' } })).status, 204);
+  assert.equal((await call(`gadgets(${stored})`, { method: 'PATCH', body: { new_thumb: over } })).status, 204);
+  assert.ok((await call(`gadgets(${stored})?$select=new_thumbid`)).body.new_thumbid);
 });

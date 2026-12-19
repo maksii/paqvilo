@@ -275,6 +275,8 @@ const MIME_BY_EXTENSION = {
   mp3: 'audio/mpeg',
   mp4: 'video/mp4',
 };
+// An image read that asks for the full-size image rather than the thumbnail.
+const fullImageAsked = (c) => c.url.searchParams.get('size') === 'full';
 /** The MIME type the built-in map gives a file name's extension, or null (file columns and the Azure file Web API). */
 export const mimeOfName = (name) => {
   const text = String(name ?? '');
@@ -1203,6 +1205,10 @@ export function install(api) {
     try {
       row = recordOf(store, mapping, id);
     } catch (error) {
+      // The full image of a row that does not exist is empty (live cov4-writes-defs
+      // writes.r4-image-json-over-size-primary-vs-full-image.create.full, r4-image-json-primary-far-over-limit.create.full).
+      if (error instanceof DataError && error.status === 404 && kind === 'image' && fullImageAsked(c))
+        return { status: 204 };
       throw error instanceof DataError && error.status === 404 ? plain(error) : error;
     }
     authorize(c, mapping, 'read', row);
@@ -1214,8 +1220,7 @@ export function install(api) {
       return { status: 204 };
     }
     // canStoreFullImage defaults to false, as the metadata does, so size=full answers 204 unless the column stores full images.
-    if (kind === 'image' && c.url.searchParams.get('size') === 'full' && def?.canStoreFullImage !== true)
-      return { status: 204 };
+    if (kind === 'image' && fullImageAsked(c) && def?.canStoreFullImage !== true) return { status: 204 };
     // The bare portal image route, the record projection and the organization $value route use the same thumbnail bytes
     // (hosted session F2 thumbs runs a and b: the Dataverse $value read answered the portal's thumbnail); the internal
     // file seam reads the stored bytes unless it asks for the portal image.
@@ -1422,9 +1427,9 @@ export function install(api) {
     }
     const bytes = Buffer.from(value, 'base64');
     const fileId = fileUuid();
-    // A record write of the primary image is not held to MaxSizeInKB; another image column is (live cov2-writes
-    // writes.image-json-over-max-size stored one byte over 1 MB in the primary image, cov2-writes-defs
-    // writes.image-upload-over-max-size.small-limit.json refused one byte over 10 KB in a non-primary one).
+    // A record write is held to MaxSizeInKB only by a column that stores the full image (CanStoreFullImage), primary or
+    // not (live cov4-writes-defs writes.r4-image-json-over-size-primary-vs-full-image.*, r4-image-json-primary-far-over-
+    // limit.*; cov2-writes writes.image-json-over-max-size; cov2-writes-defs writes.image-upload-over-max-size.small-limit.json).
     const entry = (files[fileId] = prepared({
       logical: mapping.logicalName,
       id,
@@ -1435,7 +1440,7 @@ export function install(api) {
       size: bytes.length,
       head: bytes,
       now: clock(),
-      sized: !isPrimary(mapping, column, def),
+      sized: def?.canStoreFullImage === true,
     }));
     if (routed(fileKey(fileId))) {
       storage().holdWrite?.(fileKey(fileId));

@@ -111,6 +111,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { pathProblem, pathSegments, refusedPath, servicePath } from './dataverse-request-path.mjs';
+import { organizationRecord } from './organization-context.mjs';
 import { apiVersionAnswer, apiVersionProblem, unavailableVersionBody } from './dataverse-api-version.mjs';
 import {
   acceptedType,
@@ -2118,20 +2119,46 @@ function impersonatedUser(d, caller, headers, requestId, { part = false } = {}) 
   const callerId = namedCaller(headers.mscrmcallerid);
   if (callerObjectId === undefined && callerId === undefined) return { user: null };
   if (!d.principals.canImpersonate(caller)) throw privilegeDenied(d, caller, 'prvActOnBehalfOfAnotherUser');
+  const target = impersonationTarget(d, caller, callerObjectId, callerId, requestId);
+  // In a $batch part a caller id that names no user, cannot be read or names the organization's system user leaves the
+  // batch's principal acting (live cov2-writes writes.batch-part-impersonate-absent-in-changeset; cov4-writes
+  // writes.r4-batch-part-impersonate-absent-plain-part.*, r4-batch-part-impersonation-other-refusals.*,
+  // r4-impersonate-disabled-user.system.part); at top level each is refused.
+  if (target.refused && part && target.ignoredInPart) return { user: null };
+  return target;
+}
+
+// The user a caller id names, or the refusal of it ({ refused, ignoredInPart }).
+function impersonationTarget(d, caller, callerObjectId, callerId, requestId) {
   const byObjectId = callerObjectId !== undefined;
   // An MSCRMCallerID in braces names the same user (live cov2-writes writes.impersonate-callerid-braces).
   const value = byObjectId ? String(callerObjectId) : String(callerId).replace(/^\{(.*)\}$/s, '$1');
-  if (!GUID_TEXT.test(value)) return { refused: noCaller() };
+  if (!GUID_TEXT.test(value)) return { refused: noCaller(), ignoredInPart: true };
   const target = byObjectId ? d.principals.byObjectId(value) : d.principals.byId(value);
-  // In a $batch part an MSCRMCallerID that names no user leaves the batch's principal acting (live cov2-writes
-  // writes.batch-part-impersonate-absent-in-changeset created the row); at top level it is not found.
-  if (!target && part && !byObjectId) return { user: null };
-  if (!target)
-    return {
-      refused: byObjectId ? noCaller() : unknownCaller(value, requestId),
-    };
+  if (!target) return { refused: byObjectId ? noCaller() : unknownCaller(value, requestId), ignoredInPart: true };
+  const organization = organizationRecord(d.store) ?? {};
+  // The organization's system user is never impersonated, disabled as it is (live cov4-writes
+  // writes.r4-impersonate-disabled-user.system, .system.read).
+  if (sameId(target.systemuserid, organization.systemuserid))
+    return { refused: systemUserRefusal(caller, target, requestId), ignoredInPart: true };
+  // Naming the organization's integration user (disabled) leaves the caller acting as itself (live cov4-writes
+  // writes.r4-impersonate-disabled-user, .read, .part).
+  if (sameId(target.systemuserid, organization.integrationuserid)) return { user: null };
   if (target.isdisabled === true) return { refused: disabledEnvelope(target, requestId) };
   return { user: d.principals.effectivePrincipal(caller, target) };
+}
+
+const sameId = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
+// The refusal comes from the platform with nosniff and REQ_ID twice (live cov4-writes writes.r4-impersonate-disabled-user.system).
+function systemUserRefusal(caller, target, requestId) {
+  const refused = envelope(
+    403,
+    '0x8004a110',
+    `contextUserId=${caller.systemuserid} has correct privileges but allowImpersonationOfOrganizationSystemUser == false. Parameter'user'=${target.systemuserid}, callerId=${target.systemuserid}.`,
+    requestId,
+  );
+  Object.assign(refused.headers, { REQ_ID: [requestId, requestId], 'X-Content-Type-Options': 'nosniff' });
+  return refused;
 }
 
 // The bearer check alone, for an answer that comes after it but before the caller is resolved.
