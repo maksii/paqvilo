@@ -930,7 +930,11 @@ export function createGlobalSet(api, body, { imported = false } = {}) {
   if (body.OptionSetType !== undefined && lower(body.OptionSetType) !== 'picklist') {
     throw bad('Only Picklist global option sets are supported.');
   }
-  const options = optionsFrom(body.Options ?? []);
+  // The options of a set the Web API creates have an empty external value (live cov3-operations-defs 1797639826792
+  // r3-def-put-global-choice-existing.read); a Solution's keep what their source gives.
+  const options = optionsFrom(body.Options ?? []).map((option) =>
+    imported ? option : { ...option, externalValue: '' },
+  );
   const replaces = deletedChoices(api).includes(lower(name)); // a deleted choice its source still declares
   globalSets(api)[name] = {
     name,

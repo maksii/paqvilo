@@ -6,6 +6,7 @@
 // table; they are kept in state.dataverse.customColumns and reapplied onto the mapping (reapplyCustomColumns) so a Solution
 // refresh keeps them. Choice storage follows the canonical shape in dataverse-metadata-relationships.mjs.
 import { DataError } from './data-error.mjs';
+import { payloadFault } from './dataverse-payload-reader.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { randomUUID } from 'node:crypto';
 import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
@@ -668,8 +669,14 @@ function updateColumn(c, key, attributeId, body) {
   assertCustomizable(c.api, 'attribute', logical, name, `${logical}.${name}`);
   const field = customColumnOf(c.api, logical, mapping, name);
   const facts = field.columnMetadata;
+  // Live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.schema-name.
   if (body.SchemaName !== undefined && String(body.SchemaName).toLowerCase() !== name)
-    throw fail(`The schema name of ${name} cannot change.`);
+    throw fail(
+      `AttributeInfo.Name(${body.SchemaName}) != AttributeMetadata.PhysicalName(${facts.schemaName ?? name})`,
+      400,
+      'InvalidRequest',
+      '0x80041a06',
+    );
   assertSameColumnType(body, name, field);
   const merge = mergeHeader(c.headers);
   updateColumnFacts(body, name, field, facts, merge);
@@ -718,10 +725,21 @@ function updateColumnLabels(body, facts, merge) {
     facts.descriptionLabels = mergeLabels(facts.descriptionLabels, labelMap(body.Description), merge);
 }
 
+const PRECISE = new Set(['decimal', 'float', 'money']);
+// The reader refuses a property the column's type does not define (live cov3-operations-defs 1797639826792
+// r3-def-put-numeric-column-limits.maxlength-on-integer: MaxLength on an integer column).
+function unknownColumnProperty(body, property) {
+  const type = String(body['@odata.type'] ?? '').replace(/^#/, '');
+  return payloadFault(
+    `Microsoft.Crm.CrmException: Invalid property '${property}' was found in entity '${type}'. ---> Microsoft.OData.ODataException: The property '${property}' does not exist on type '${type}'. Make sure to only use property names that are defined by the type.`,
+    { position: 'definition', reason: 'unknown-property' },
+  );
+}
+
 function updateColumnLimits(body, name, field, facts) {
   if (body.RequiredLevel !== undefined) facts.requiredLevel = requiredLevelOf(body.RequiredLevel);
   if (body.MaxLength !== undefined) {
-    if (!TEXT.has(field.dataverseType)) throw fail(`MaxLength applies to text columns, not ${name}.`);
+    if (!TEXT.has(field.dataverseType)) throw unknownColumnProperty(body, 'MaxLength');
     facts.maxLength = checkMaxLength(name, field.dataverseType, body.MaxLength);
   }
   if (body.MinValue !== undefined || body.MaxValue !== undefined) {
@@ -729,6 +747,8 @@ function updateColumnLimits(body, name, field, facts) {
     if (body.MinValue !== undefined) facts.minValue = body.MinValue;
     if (body.MaxValue !== undefined) facts.maxValue = body.MaxValue;
   }
+  // A PUT sets the Precision it names (live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.decimal.read).
+  if (body.Precision !== undefined && PRECISE.has(field.dataverseType)) facts.precision = body.Precision;
 }
 
 function updateColumnFormat(body, name, field, facts) {
@@ -1093,8 +1113,36 @@ export async function handleMetadataWrite(c) {
       httpStatus: 405,
       allow: 'POST,OPTIONS,GET,HEAD,POST',
     });
+  assertKeyVerbs(method, key, segment, segmentKey);
   const segmentPath = segment ? '/' + segment : '';
   throw fail(`${method} is not supported for ${route.set}${segmentPath}.`, 405, 'MethodNotAllowed'); // other verbs are a guess
+}
+
+// Verbs the service routes nowhere: a key PUT, a POST on a table and a DELETE of the key list (live cov3-operations-defs
+// 1797639826792 r3-def-other-verbs and its .post-table and .delete-keys steps).
+function assertKeyVerbs(method, key, segment, segmentKey) {
+  if (method === 'PUT' && key && segment === 'Keys' && segmentKey)
+    throw new DataError('Request not supported UpdateEntityKey#api/data', 405, 'MethodNotAllowed', {
+      innerCode: '0x80040315',
+      httpStatus: 405,
+    });
+  if (method === 'POST' && key && !segment)
+    throw new DataError(
+      'Unmapped Request found, PathTemplate:~/entityset/key, HttpVerb:POST',
+      405,
+      'MethodNotAllowed',
+      {
+        innerCode: '0x80060888',
+        httpStatus: 405,
+        allow: 'GET,PUT,PATCH,DELETE,OPTIONS,GET,HEAD,POST',
+      },
+    );
+  if (method === 'DELETE' && key && segment === 'Keys' && !segmentKey)
+    throw new DataError("The requested resource does not support http method 'DELETE'.", 405, 'MethodNotAllowed', {
+      innerCode: '',
+      httpStatus: 405,
+      allow: 'POST,OPTIONS,GET,HEAD,POST',
+    });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

@@ -90,3 +90,108 @@ test('a tracked page cookie names the table by its SchemaName', async (t) => {
   assert.equal(page.status, 200, page.text);
   assert.match(page.json['@odata.nextLink'], /pagingcookie=%22%253ccookie%253e%253cx_Item%2520minTimestamp/);
 });
+
+const created = (answer) => assert.equal(answer.status, 204, answer.text);
+const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
+const column = (type, schema, extra = {}) => ({
+  '@odata.type': `Microsoft.Dynamics.CRM.${type}AttributeMetadata`,
+  SchemaName: schema,
+  DisplayName: label(schema),
+  RequiredLevel: { Value: 'None' },
+  ...extra,
+});
+async function definedTable(send) {
+  created(
+    await send('POST', 'EntityDefinitions', {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+      SchemaName: 'new_Bin',
+      DisplayName: label('Bin'),
+      DisplayCollectionName: label('Bins'),
+      OwnershipType: 'UserOwned',
+      HasNotes: false,
+      HasActivities: false,
+      IsActivity: false,
+      Attributes: [column('String', 'new_name', { MaxLength: 50, FormatName: { Value: 'Text' }, IsPrimaryName: true })],
+    }),
+  );
+  return "EntityDefinitions(LogicalName='new_bin')";
+}
+
+// Live r3-def-put-numeric-column-limits (.decimal.read, .maxlength-on-integer, .schema-name) and r3-def-other-verbs
+// (.post-table, .delete-keys).
+test('column PUTs and the verbs the definitions do not route', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  created(await send('POST', `${table}/Attributes`, column('Integer', 'new_qty', { MinValue: 0, MaxValue: 10 })));
+  created(await send('POST', `${table}/Attributes`, column('Decimal', 'new_amt', { Precision: 2 })));
+  created(
+    await send('PUT', `${table}/Attributes(LogicalName='new_amt')`, column('Decimal', 'new_amt', { Precision: 4 })),
+  );
+  const decimal = await send(
+    'GET',
+    `${table}/Attributes(LogicalName='new_amt')/Microsoft.Dynamics.CRM.DecimalAttributeMetadata?$select=Precision`,
+  );
+  assert.equal(decimal.json.Precision, 4);
+  const integer = `${table}/Attributes(LogicalName='new_qty')`;
+  const typed = 'Microsoft.Dynamics.CRM.IntegerAttributeMetadata';
+  const maxLength = await send('PUT', integer, column('Integer', 'new_qty', { MaxLength: 10 }));
+  assert.equal(maxLength.status, 400, maxLength.text);
+  assert.equal(maxLength.json.error.code, '0x80048d19');
+  assert.ok(
+    maxLength.json.error.message.endsWith(
+      `InnerException : Microsoft.Crm.CrmException: Invalid property 'MaxLength' was found in entity '${typed}'. ---> Microsoft.OData.ODataException: The property 'MaxLength' does not exist on type '${typed}'. Make sure to only use property names that are defined by the type.`,
+    ),
+    maxLength.text,
+  );
+  refusal(
+    await send('PUT', integer, column('Integer', 'new_qtyrenamed')),
+    400,
+    '0x80041a06',
+    'AttributeInfo.Name(new_qtyrenamed) != AttributeMetadata.PhysicalName(new_qty)',
+  );
+  created(
+    await send('POST', `${table}/Keys`, {
+      '@odata.type': 'Microsoft.Dynamics.CRM.EntityKeyMetadata',
+      SchemaName: 'new_namekey',
+      KeyAttributes: ['new_name'],
+    }),
+  );
+  refusal(
+    await send('PUT', `${table}/Keys(LogicalName='new_namekey')`, { SchemaName: 'new_namekey' }),
+    405,
+    '0x80040315',
+    'Request not supported UpdateEntityKey#api/data',
+  );
+  refusal(
+    await send('POST', table, {}),
+    405,
+    '0x80060888',
+    'Unmapped Request found, PathTemplate:~/entityset/key, HttpVerb:POST',
+  );
+  refusal(
+    await send('DELETE', `${table}/Keys`),
+    405,
+    '',
+    "The requested resource does not support http method 'DELETE'.",
+  );
+});
+
+// Live r3-def-put-global-choice-existing.read.
+test('the options of a global choice the Web API creates have an empty external value', async (t) => {
+  const { send } = await start(t);
+  created(
+    await send('POST', 'GlobalOptionSetDefinitions', {
+      '@odata.type': 'Microsoft.Dynamics.CRM.OptionSetMetadata',
+      Name: 'new_sizes',
+      DisplayName: label('Sizes'),
+      OptionSetType: 'Picklist',
+      Options: [{ Value: 1, Label: label('One') }],
+    }),
+  );
+  const read = await send(
+    'GET',
+    "GlobalOptionSetDefinitions(Name='new_sizes')/Microsoft.Dynamics.CRM.OptionSetMetadata?$select=Options",
+  );
+  assert.equal(read.status, 200, read.text);
+  assert.equal(read.json.Options[0].ExternalValue, '');
+});
