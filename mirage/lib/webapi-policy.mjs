@@ -1,5 +1,6 @@
 import { assertRelatedRecords, parseFetchXml, DataError } from './data.mjs';
 import { portalField } from './importer.mjs';
+import { siteSetting } from './redirects.mjs';
 import { planFetch, SEMI_JOIN_TYPES } from './fetchxml-engine.mjs';
 import {
   fieldKind,
@@ -172,10 +173,7 @@ export const POWER_PAGES_TABLES = new Map(
   wildcardExempt,
   expansion,
 ) {
-  if (
-    WEBAPI_UNSUPPORTED_TABLES.has(mapping.logicalName) ||
-    (!expansion && String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() !== 'true')
-  )
+  if (WEBAPI_UNSUPPORTED_TABLES.has(mapping.logicalName) || (!expansion && !settingOn(settings[prefix + 'enabled'])))
     denied(`Resource not found for the segment '${mapping.entitySet}'.`, 'WebApiTableNotEnabled', 404, {
       segment: mapping.entitySet,
       table: mapping.logicalName,
@@ -186,7 +184,7 @@ export const POWER_PAGES_TABLES = new Map(
       .map((field) => field.trim())
       .filter(Boolean),
   );
-  if (String(settings[prefix + 'UseFieldsFromView'] ?? 'false').toLowerCase() === 'true') {
+  if (settingOn(settings[prefix + 'UseFieldsFromView'])) {
     const views = (portal.webApiViews ?? []).filter(
       (view) => view.entity === mapping.logicalName && view.name === 'Power Pages Web API Columns',
     );
@@ -330,6 +328,21 @@ const lookupValueWrite = () =>
     { innerCode: '0x80060888' },
   );
 
+// The table's Web API settings by name in any case, and the activity pointer's list (dec17-portal
+// r11-spare-setting-name-case-ab-1797696113335: WebApi/pqpcf_denied/enabled, webapi/..., WEBAPI/PQPCF_DENIED/ENABLED and
+// Webapi/Pqpcf_Denied/enabled each enabled the table, 403 90040120 instead of 404 9004010C).
+function webApiSettings(portal, prefix) {
+  const names = [prefix + 'enabled', prefix + 'fields', prefix + 'UseFieldsFromView', 'Webapi/activitypointer/fields'];
+  return Object.fromEntries(names.map((name) => [name, siteSetting(portal, name)]));
+}
+// A Web API switch is on for the value true in any case with surrounding spaces, and for no other value
+// (r11-spare-setting-value-case-ab-1797696793838: True, TRUE and " true " enabled the table; 1 and yes did not within 10
+// minutes, stages one and yes).
+const settingOn = (value) =>
+  String(value ?? 'false')
+    .trim()
+    .toLowerCase() === 'true';
+
 /**
  * expansion: the policy of a table read through $expand from another table. Its column list governs whether it is
  * enabled or not (dec17-portal r10-spare-expand-ab-1797681411644, phases contact.a and contact.b: with
@@ -339,7 +352,7 @@ const lookupValueWrite = () =>
 export function webApiPolicy(portal, store, entity, { expansion = false } = {}) {
   const mapping = store.resolveMapping(entity),
     prefix = `Webapi/${mapping.logicalName}/`,
-    settings = portal.settings ?? {};
+    settings = webApiSettings(portal, prefix);
   // Column type from Solution metadata; tables the Dataverse API seeds (standard or dataverseOnly) have none, so their
   // own field types answer. A user-configured mapping keeps the Solution-only rule.
   const seeded = mapping.standardTable || mapping.dataverseOnly;
@@ -365,7 +378,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   // enabled for Web Api." although the table's own list named subject).
   const inherited = customActivityColumns(portal, mapping, wildcardExempt);
   const pointerFields = inherited ? new Set(listedNames(settings['Webapi/activitypointer/fields'])) : null;
-  const fromView = String(settings[prefix + 'UseFieldsFromView'] ?? 'false').toLowerCase() === 'true';
+  const fromView = settingOn(settings[prefix + 'UseFieldsFromView']);
   assertActivityList(listed, mapping, portal, inherited, { fromView });
   const writeFields = new Set(fields);
   // Some sites require the wire property to be explicitly enabled.
@@ -455,7 +468,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   // Through an expansion into a table that is not enabled, the key is a column like any other: it needs listing
   // (dec17-portal r10-spare-expand-ab-1797681411644 expand-single-and-collection-top:key, before, listed.a/b and restored:
   // $expand=pqpcf_contact($select=contactid) answered 403 naming contactid, and 200 once the contact list named it).
-  const keyReadable = !expansion || String(settings[prefix + 'enabled'] ?? 'false').toLowerCase() === 'true';
+  const keyReadable = !expansion || settingOn(settings[prefix + 'enabled']);
   const readable = (name) =>
     !reserved(name) &&
     ((name === mapping.idColumn && keyReadable && !inheritedColumn(name)) || columnListed(name)) &&
@@ -472,12 +485,19 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   ].filter((value) => value && typeof value === 'object');
   const fetchLookup = (name) =>
     store.fetchLookupDisplayField(mapping, name, (logical) => portal.webApiEntities?.[logical]?.fields);
-  const hasField = (name) =>
-    metadataFields.some(
-      (definitions) =>
-        Object.hasOwn(definitions, name) ||
-        Object.keys(definitions).some((key) => key.toLowerCase() === name.toLowerCase()),
-    );
+  // A column name is exact: $select=PQPCF_NAME is no column of a table with pqpcf_name, listed or not (dec17-portal
+  // r11-spare-fields-spelling-ab-1797694779138 fields-setting-spelling:upper-select, every phase: 400 9004010A, also
+  // with Webapi/<table>/fields naming PQPCF_NAME).
+  const hasField = (name) => metadataFields.some((definitions) => Object.hasOwn(definitions, name));
+  // The metadata name a name in another case stands for, else undefined.
+  const fieldInAnyCase = (name) => {
+    const lower = String(name).toLowerCase();
+    for (const definitions of metadataFields) {
+      const key = Object.keys(definitions).find((candidate) => candidate.toLowerCase() === lower);
+      if (key) return key;
+    }
+    return undefined;
+  };
   let dataColumns = null;
   const storedColumn = (name) => {
     if (!dataColumns) {
@@ -496,7 +516,10 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
       hasField(physical) ||
       Boolean(relation(column)) ||
       Object.values(mapping.relationships ?? {}).some((item) => item.from === physical);
-    if (!known && mapping.schemaComplete !== true && !(write && fetchLookup(physical))) {
+    // A read naming a column metadata knows in another case names no column, also when the list names it (fieldInAnyCase);
+    // a write in another case is not recorded and keeps the list fallback.
+    const otherCase = !write && fieldInAnyCase(column) !== undefined;
+    if (!known && mapping.schemaComplete !== true && !(write && fetchLookup(physical)) && !otherCase) {
       // A wildcard allow-list can't prove that a written column is absent:
       // the first row written to an empty table introduces its columns.
       if (write && fields.has('*')) return;
@@ -530,10 +553,24 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   // order, each lookup as its wire property, and is refused at the first one the list does not enable (hosted session
   // F1, two runs: "Attribute _pqf1_contact_value in table pqf1_item" for a list naming the lookup pqf1_contact; a custom
   // activity's list served its columns once activitypointer enabled the inherited ones).
+  // A listed name is read as the column it names in any case, and a name that is no column is left out (dec17-portal
+  // r11-spare-fields-spelling-ab-1797694779138 fields-setting-spelling select-less and keyed-select-less: stage unknown
+  // answered pqpcf_nosuchcolumn neither in the context nor in the row; stage upper, PQPCF_NAME listed, answered 403
+  // 90040101 naming pqpcf_name). Without field metadata every listed name stays.
+  const columnOfListedName = (name) => {
+    if (!metadataFields.length || name === mapping.idColumn || hasField(name) || relation(name)) return name;
+    // A lookup's wire name stands for its lookup column (r10-spare-apply-ab-1797681037161 stage wire: the list
+    // pqpcf_name,pqpcf_rank,_pqpcf_probe_value answered the context pqpcf_items(pqpcf_name,pqpcf_rank,_pqpcf_probe_value)).
+    const logical = /^_(.+)_value$/.exec(name)?.[1];
+    if (logical && (hasField(logical) || relation(logical))) return name;
+    return fieldInAnyCase(name) ?? (storedColumn(name) ? name : undefined);
+  };
   const selectLessColumns = () => {
     const columns = [];
-    for (const name of listed) {
-      if (name === '*') continue;
+    for (const entry of listed) {
+      if (entry === '*') continue;
+      const name = columnOfListedName(entry);
+      if (name === undefined) continue;
       const rel = relation(name);
       // A navigation name is no column, unless it names its own lookup column.
       if (rel && !(rel.many === false && rel.from === name)) continue;
@@ -570,7 +607,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   const virtualName = (name) => {
     if (fetchLookup(name)) return true;
     const base = /^(.+)name$/i.exec(String(name ?? ''))?.[1];
-    if (!base || hasField(name)) return false;
+    if (!base || fieldInAnyCase(name)) return false;
     const definition = store.fieldDefinition?.(
       mapping.logicalName,
       base,
@@ -811,7 +848,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
           item.many === false && (key.toLowerCase() === lower || String(item.from ?? '').toLowerCase() === lower),
       )
       .map(([key]) => key);
-    if (!candidates.length && !hasField(navigation)) return;
+    if (!candidates.length && !fieldInAnyCase(navigation)) return;
     const hint = candidates.length ? ` (did you mean ${candidates.join(' or ')}?)` : '';
     throw new DataError(
       `${navigation}@odata.bind doesn't name a navigation property of ${mapping.logicalName}; navigation property names are case-sensitive${hint}.`,
@@ -854,6 +891,16 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
           : null,
       );
   };
+  // A listed column the table does not have fails in the Dataverse payload reader: 400 9004010D, cdscode 0x80048d19
+  // (dec17-portal r11-spare-fields-spelling-ab-1797694779138 fields-setting-spelling:post-unknown, stage unknown a and b).
+  const assertWrittenColumnExists = (column) => {
+    try {
+      assertExists(column, { write: true });
+    } catch (error) {
+      if (error?.code !== 'InvalidAttribute') throw error;
+      throw new DataError(error.message, 400, 'InvalidValue', { innerCode: '0x80048d19' });
+    }
+  };
   const listedInAnyCase = (name) => {
     const lower = name.toLowerCase();
     return writeFields.has('*') || [...writeFields].some((field) => field.toLowerCase() === lower);
@@ -872,7 +919,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
       notEnabled(column, mapping.logicalName);
     if (name.endsWith('@odata.bind')) assertBindNavigation(column);
     if (!enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
-    assertExists(column, { write: true });
+    assertWrittenColumnExists(column);
     if (!columnAllowed(column, operation))
       denied(
         `Column permission denies ${operation} on ${mapping.logicalName}.${column}.`,

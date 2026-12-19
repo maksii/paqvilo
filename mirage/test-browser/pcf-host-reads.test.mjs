@@ -19,6 +19,12 @@ async function hostPage(t) {
     }
     if (request.url.startsWith('/_api/') || request.url === '/grid') {
       requests.push({ method: request.method, url: request.url, headers: request.headers });
+      // A write answers 204 with the row id in entityid, as the portal does.
+      if (request.method !== 'GET' && request.url !== '/grid') {
+        response.statusCode = 204;
+        response.setHeader('entityid', ROW);
+        return response.end();
+      }
       response.setHeader('Content-Type', 'application/json');
       if (request.url === '/grid')
         return response.end(
@@ -122,6 +128,45 @@ test('retrieveRecord resolves { data, entityType, values: undefined } and a read
   );
   assert.equal(read.headers['pcf-entity-logical-name'], 'tst_row');
   assert.equal(read.headers.prefer, undefined);
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind observation: the host's own createRecord, updateRecord and deleteRecord requests and results, live capture dec17-portal r11-spare-wire-a-1797696028867 and r11-spare-wire-b-1797696080643 pcf-host-write-wire:host-writes (LiquidProbe on paqvilo3, 2026-12-19): /_api/<logical name>[(<id>)], accept */*, content-type application/json, x-requested-with, the token, the JSON body; 204 answers resolving { id, entityType } and a delete { id: null, entityType }
+test('webAPI writes send accept */* and x-requested-with and resolve as the host does', async (t) => {
+  const { page, errors, requests } = await hostPage(t);
+  const result = await page.evaluate(async (row) => {
+    await window.mountReader('writer', { host: 'liquid' });
+    const api = window.contexts.writer.webAPI;
+    return [
+      await api.createRecord('tst_row', { tst_title: 'Invented', tst_rank: 1 }),
+      await api.updateRecord('tst_row', row, { tst_rank: 2 }),
+      await api.deleteRecord('tst_row', row),
+    ];
+  }, ROW);
+  assert.deepEqual(result, [
+    { id: ROW, entityType: 'tst_row' },
+    { id: ROW, entityType: 'tst_row' },
+    { id: null, entityType: 'tst_row' },
+  ]);
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url]),
+    [
+      ['POST', '/_api/tst_row'],
+      ['PATCH', `/_api/tst_row(${ROW})`],
+      ['DELETE', `/_api/tst_row(${ROW})`],
+    ],
+  );
+  for (const request of requests)
+    assert.deepEqual(
+      [
+        request.headers.accept,
+        request.headers['content-type'],
+        request.headers['x-requested-with'],
+        request.headers['pcf-entity-logical-name'],
+        request.headers.__requestverificationtoken,
+      ],
+      ['*/*', 'application/json', 'XMLHttpRequest', 'tst_row', 'fixture-token'],
+    );
   assert.deepEqual(errors, []);
 });
 

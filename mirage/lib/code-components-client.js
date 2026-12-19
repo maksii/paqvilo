@@ -1662,10 +1662,12 @@
   }
   async function pcfApi(spec, name, suffix, method, body, extraHeaders = {}) {
     const headers = {
-      // A read sends accept */* with content-type application/json and the anti-forgery token (captured,
-      // paqvilo-developer pcf-parity summary-F section 1); the headers of a write are not captured.
-      Accept: method === 'GET' ? '*/*' : 'application/json',
+      // Every call, read or write, sends accept */*, content-type application/json, x-requested-with and the anti-forgery
+      // token (captured, paqvilo-developer pcf-parity summary-F section 1 for reads; dec17-portal r11-spare-wire a and b,
+      // pcf-host-write-wire:host-writes, for createRecord, updateRecord and deleteRecord).
+      Accept: '*/*',
       'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
       __RequestVerificationToken: await token(),
       ...extraHeaders,
     };

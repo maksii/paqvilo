@@ -1715,7 +1715,7 @@ function requestPolicy(store, deps, mapping, target, method) {
     const writesRow =
       (target.kind === 'collection' && method === 'POST') ||
       (target.kind === 'entity' && ['PATCH', 'PUT', 'DELETE'].includes(method));
-    const wildcard = String(portal.settings?.[`Webapi/${mapping.logicalName}/fields`] ?? '').trim() === '*';
+    const wildcard = String(siteSetting(portal.settings, `Webapi/${mapping.logicalName}/fields`) ?? '').trim() === '*';
     if (error?.code !== 'WebApiWildcardDeprecated' || !writesRow || !wildcard) throw error;
     const observed = { ...portal.observed, webApiWildcard: 'exempt' };
     delete observed.webApiWildcardExpiresAt;
@@ -1898,7 +1898,7 @@ const sendText = (t, value) => {
 function expandedListedColumns(t, target) {
   if (!target) return [];
   const settings = policyPortal(t.store, t.deps)?.settings ?? {};
-  return String(settings[`Webapi/${target.logicalName}/fields`] ?? '')
+  return String(siteSetting(settings, `Webapi/${target.logicalName}/fields`) ?? '')
     .split(',')
     .map((name) => name.trim())
     .filter(Boolean);
@@ -2989,6 +2989,7 @@ function invalidJsonPayload(error) {
 }
 
 /** @odata.bind and @odata.id references must stay on this portal (or its live origin). */
+const PORTAL_RELATIVE_REFERENCE = /^\/(?!_api\/)[A-Za-z_]\w*\((?![{'])[^()]+\)$/;
 function checkReferenceOrigin(t, value, name) {
   const observed = t.deps.portal?.observed?.webApiReferenceErrors === 'unexpected';
   const failure = (message) =>
@@ -2999,6 +3000,12 @@ function checkReferenceOrigin(t, value, name) {
   const reference = parseEntityReference(value);
   if (!reference) throw failure(`Invalid entity reference in ${name}.`);
   if (observed && !GUID_PATTERN.test(reference.id) && !parseKeySegment(reference.id))
+    throw failure(`Invalid entity reference in ${name}.`);
+  // A relative reference is read only as /<entity set>(<key>): without the leading slash, with the /_api/ prefix, or with
+  // the key in braces or quotes it fails as an unreadable reference, also for a lookup the list does not name (dec17-portal
+  // r11-spare-bind-forms-ab-1797695717915 bind-value-forms no-leading-slash, api-prefix, braces and quoted: 500 9004010A in
+  // the before, listed.a, listed.b and restored phases).
+  if (observed && !reference.origin && !PORTAL_RELATIVE_REFERENCE.test(String(value).trim()))
     throw failure(`Invalid entity reference in ${name}.`);
   if (reference.origin && !t.deps.origins.includes(reference.origin)) {
     // Dataverse reads the payload and refuses an absolute URL outside its service root: 400 with the CDS envelope, inner
