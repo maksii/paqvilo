@@ -346,11 +346,34 @@ test('the supported type and MIME type settings are mandatory and checked separa
 });
 
 test('the Azure storage settings and the storage route are required', async (t) => {
-  await t.test('FU00022 without an account or container name', async (sub) => {
-    const { 'Site/FileManagement/BlobStorageAccountName': _account, ...settings } = SETTINGS; // NOSONAR: binding is excluded from the rest object
-    const sim = await fileApiFixture(sub, { settings });
-    await expectError(await browser(sim, OWNER).initialize(), 'FU00022');
-  });
+  // @test-kind observation: paqvilo-developer dec17-portal r9-spare-azure-ab-1797673826655 enabled.a and enabled.b: with Site/FileManagement/EnableWebAPI true and no storage account or container setting, InitializeUpload answered the platform's generic 500 text/html error page (with or without a name, a size or the record) and an unknown upload token or note answered 404 {"ErrorCode":"FU0002","Message":"Record is not found"}
+  await t.test(
+    'without the account and container names InitializeUpload fails and unknown records answer FU0002',
+    async (sub) => {
+      const {
+        'Site/FileManagement/BlobStorageAccountName': _account, // NOSONAR: binding is excluded from the rest object
+        'Site/FileManagement/BlobStorageContainerName': _container, // NOSONAR: binding is excluded from the rest object
+        ...settings
+      } = SETTINGS;
+      const sim = await fileApiFixture(sub, { settings });
+      const owner = browser(sim, OWNER);
+      for (const options of [{}, { name: null }, { size: null }, { size: 0 }, { id: guid(99) }]) {
+        const response = await owner.initialize(options);
+        assert.equal(response.status, 500, JSON.stringify(options));
+        assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+      }
+      for (const response of [
+        await owner.block(guid(40), 0, '012345'),
+        await owner.download(guid(42)),
+        await owner.remove(guid(42)),
+      ]) {
+        assert.equal(response.status, 404);
+        assert.equal(await response.text(), '{"ErrorCode":"FU0002","Message":"Record is not found"}');
+        assert.equal(response.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+      }
+      assert.equal(sim.store.tableRows('annotation').length, 1);
+    },
+  );
   // @test-kind unproven: an invalid container name or a missing provider route stands for Azure's incorrect configuration; Learn does not say which configuration answers FU00007
   await t.test('FU00007 for an invalid container name or no portalCloudAttachments provider', async (sub) => {
     const invalid = await fileApiFixture(sub, {

@@ -281,6 +281,7 @@ function filteredAggregate(steps) {
 // apply-aggregate-sum, runs a and b: a column filter then groupby/$count or sum and max answered the same). Null for
 // any other $apply.
 function portalApplyAnswer(steps, rows, applyContext, options, observed) {
+  if (options.portalRequest === true && navigationGroupby(steps)) return navigationGroups(steps, rows, applyContext);
   if (options.portalRequest === true && filteredAggregate(steps))
     return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
   if (options.portalRequest === true && observed?.webApiApply === 'rows-only' && rowsOnlyApply(steps)) {
@@ -288,6 +289,46 @@ function portalApplyAnswer(steps, rows, applyContext, options, observed) {
     return { value: matched.map(() => ({})), rowsOnly: true };
   }
   return null;
+}
+// A filter then a groupby whose every property is a path through a navigation (dec17-portal
+// r9-spare-listed-ab-1797673201428 apply-groupby-navigation-path before and restored).
+function navigationGroupby(steps) {
+  const [filter, group, ...rest] = steps;
+  return (
+    filter?.kind === 'filter' &&
+    group?.kind === 'groupby' &&
+    rest.length === 0 &&
+    group.properties?.length > 0 &&
+    group.properties.every((path) => path.length > 1)
+  );
+}
+// The portal answers it with the groups of the filtered rows that have the related row, each named
+// <related table>_<column> with its AttributeName annotation, and no aggregate value: before, no filtered item was linked
+// and the answer was []; restored, two of three were linked to one probe and the answer was one group without $count.
+function navigationGroups([filter, group], rows, applyContext) {
+  const linked = evaluateApply([filter], rows, applyContext).rows.filter((row) =>
+    group.properties.every((path) => applyContext.joins(row, path)),
+  );
+  const keys = group.properties.map((path) => [
+    path,
+    `${applyContext.targetLogicalName(path.slice(0, -1))}_${path.at(-1)}`,
+  ]);
+  const groups = new Map();
+  for (const row of linked) {
+    const values = keys.map(([path]) => scalar(applyContext.pathValue(row, path)) ?? null);
+    const id = JSON.stringify(values);
+    if (!groups.has(id))
+      groups.set(
+        id,
+        Object.fromEntries(
+          keys.flatMap(([path, key], index) => [
+            [`${key}@OData.Community.Display.V1.AttributeName`, path.at(-1)],
+            [key, values[index]],
+          ]),
+        ),
+      );
+  }
+  return { value: [...groups.values()], rowsOnly: true };
 }
 // observed.webApiApply rows-only: every $apply of groupby or aggregate steps, after an optional filter, answers one empty
 // object per matching row (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 apply-plain-groupby

@@ -706,7 +706,12 @@ export function webApiPolicy(portal, store, entity) {
     // "Attribute PQGap-… in table pqpcf_item is not enabled for Web Api.").
     if (!inheritedAliases && filter) assertFilterAliasTexts(filter, aliases, columnListed, mapping);
     const apply = params.get('$apply');
-    if (apply) for (const segments of applyPaths(parseApply(apply, { dialect: 'dataverse', aliases }))) path(segments);
+    // A groupby path through a single-valued navigation needs no listing of its lookup, as a $filter path does
+    // (dec17-portal r9-spare-listed-ab-1797673201428 apply-groupby-navigation-path before and restored: 200 with the lookup
+    // not listed); the related column is checked on its own table.
+    if (apply)
+      for (const segments of applyPaths(parseApply(apply, { dialect: 'dataverse', aliases })))
+        path(segments, { unlistedNavigation: true });
     for (const spec of parseExpand(params.get('$expand'))) expand(spec, aliases);
     return filterPaths;
   };

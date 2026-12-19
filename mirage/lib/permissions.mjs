@@ -349,6 +349,10 @@ export function buildPermissionModel(
           delete merged.disabledCode;
           delete merged.disabledReasons;
           delete merged.ownRoleIds;
+          // The scope comes from the export: a stored unlinked-parent replay marker would turn a permission the source
+          // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
+          // restored Global permission read as Parent scope after a restart on the state of the Parent-scope phase).
+          delete merged.observedUnlinkedParent;
           return merged;
         });
   if (source === 'combined')

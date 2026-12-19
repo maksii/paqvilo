@@ -216,6 +216,19 @@ test('a zero-byte file upload is refused by PUT and PATCH, stores nothing and th
   assert.equal(Object.hasOwn(row, '_x_note_value'), false);
 });
 
+// @test-kind observation: dec17-portal r9-spare-listed-ab-1797673201428 file-name-nul-query:put and value (listed.a and listed.b, paqvilo-developer webapi-contract-parity): a file name with a NUL in the x-ms-file-name query answers 400 9004010D cdscode 0x80040216 and stores nothing (404 cdscode 0x80040217)
+test('a file name with a NUL in the query is refused with cdscode 0x80040216 and stores nothing', async (t) => {
+  const { call } = await site(t);
+  const refused = await call('PUT', `x_cards(${CARD})/x_note?x-ms-file-name=pqgap%00.txt`, Buffer.from('nul'), OCTET);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), {
+    error: { code: '9004010D', message: 'Common Data Service error occurred.', cdscode: '0x80040216' },
+  });
+  const value = await call('GET', `x_cards(${CARD})/x_note/$value`);
+  assert.equal(value.status, 404);
+  assert.equal((await value.json()).error.cdscode, '0x80040217');
+});
+
 test('a money update needs no grant on the stamped currency and reads in the row currency with its lookup', async (t) => {
   // negative-money-formatted-value:post, read, patch and read-patched.
   const { call } = await site(t);

@@ -2360,7 +2360,7 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
   const specs = apply ? [] : parseExpand(url.searchParams.get('$expand'));
   const nested = nestedCollections(t, mapping, specs);
   const value = apply
-    ? result.value.map((row) => t.formatter.formatEntity(row, mapping, { etag: false }))
+    ? result.value.map((row) => withApplyAnnotations(t.formatter.formatEntity(row, mapping, { etag: false }), row))
     : result.value.map((row) => {
         const shaped = shapeEntity(t, policy, mapping, row, { expand: specs });
         return nested
@@ -2379,6 +2379,18 @@ function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = 
     value,
     apply ? null : paging,
   );
+}
+
+// The annotations an $apply answer writes itself (data.mjs navigationGroups: AttributeName) stay before their property.
+function withApplyAnnotations(formatted, row) {
+  const annotations = Object.keys(row).filter((key) => key.includes('@'));
+  if (!annotations.length) return formatted;
+  const out = {};
+  for (const [key, value] of Object.entries(formatted)) {
+    for (const annotation of annotations) if (annotation.startsWith(key + '@')) out[annotation] = row[annotation];
+    out[key] = value;
+  }
+  return out;
 }
 
 // The rows of a filtered aggregate answer (data.mjs filteredAggregate) are named by the select-less columns, as a read
@@ -3652,9 +3664,11 @@ function assertFileName(fileName) {
       '0x80043e09',
     );
   // A slash is accepted too (dec17-portal probe-fields-more-ab-1797630461873 file-name-with-path:put after.a and after.b:
-  // dir/pqgap.txt answered 204); the name is stored as sent, never used as a storage path. NUL stays refused.
+  // dir/pqgap.txt answered 204); the name is stored as sent, never used as a storage path. A NUL is refused with
+  // 400 9004010D cdscode 0x80040216 (dec17-portal r9-spare-listed-ab-1797673201428 file-name-nul-query:put listed.a and
+  // listed.b: ?x-ms-file-name=pqgap%00.txt).
   if (fileName.includes('\0'))
-    throw badRequest('The file name must not contain a path.', 'InvalidRequest', '0x80040203');
+    throw badRequest('The file name must not contain a NUL character.', 'InvalidRequest', '0x80040216');
 }
 
 // Clearing a property with DELETE needs the table's Delete permission: without Write and Delete the portal names the
@@ -3715,9 +3729,46 @@ function fieldCheckDeferred(t, rel) {
   // A DELETE $ref of an N:N link that does not exist answers 204 before the navigation's field check (dec17-portal
   // ref-nn-associate-disassociate before phase, three runs, navigation not listed); an existing link is still checked.
   if (method === 'DELETE')
-    return membershipIntersect(store, rel) || Boolean(rel.intersect?.entity) || unsetLookup(t, rel);
+    return (
+      membershipIntersect(store, rel) ||
+      Boolean(rel.intersect?.entity) ||
+      unsetLookup(t, rel) ||
+      absentChildLink(t, rel)
+    );
   return rel.many !== false && target.targetKey == null && method === 'POST';
 }
+
+// A one-to-many DELETE $ref whose child row does not point to the request's row answers 204 before the navigation's field
+// check, as an absent N:N link does (dec17-portal r9-spare-listed-ab-1797673201428 ref-1n-collection-listed before:
+// DELETE <navigation>/$ref?$id=<child URL> and DELETE <navigation>(<child>)/$ref answered 204, navigation not listed and
+// the child not linked; the site's default navigation unlink). Both rows must be ones the caller may update and read,
+// so the answer reveals no link.
+function absentChildLink(t, rel) {
+  const { store, mapping, target, url, deps } = t;
+  if (rel.many === false || rel.intersect || !rel.to || rel.from !== mapping.idColumn) return false;
+  // observed.webApiCollectionUnlink lookup keeps its own recorded unlink of an absent link (assertReferenceWrite).
+  if (deps.portal?.observed?.webApiCollectionUnlink === 'lookup') return false;
+  const childMapping = store.resolveMapping(rel.entity);
+  const childKey = String(
+    target.targetKey ?? CHILD_KEY.exec(url.searchParams.get('$id') ?? '')?.[1] ?? '',
+  ).toLowerCase();
+  const sameKey = (column, key) => (item) => String(item[column]).toLowerCase() === key;
+  const parent = store
+    .tableRows(mapping.logicalName)
+    .find(sameKey(mapping.idColumn, String(target.key ?? '').toLowerCase()));
+  const child = childKey && store.tableRows(childMapping.logicalName).find(sameKey(childMapping.idColumn, childKey));
+  if (!parent || !child) return false;
+  const linked = child[rel.to]?.id ?? child[rel.to];
+  if (linked != null && String(linked).toLowerCase() === String(parent[mapping.idColumn]).toLowerCase()) return false;
+  try {
+    store.assertAllowed(mapping.logicalName, 'update', parent, deps.identity);
+    store.assertAllowed(childMapping.logicalName, 'read', child, deps.identity);
+    return true;
+  } catch {
+    return false;
+  }
+}
+const CHILD_KEY = /\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)\s*$/i;
 
 // A single-valued DELETE $ref whose lookup is already empty answers 204 before the navigation's field check, as an absent
 // N:N link does (dec17-portal item-probe-lookup ref-single-valued-delete, all six phases of runs a and b, lookup unset and
