@@ -12,6 +12,7 @@ import { globalMetadataVersion } from './metadata-version.mjs';
 // through, the Dataverse Web API.
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
+import { assertPortalFetchConvertible, portalFetchCookieFault } from './portal-fetch-conversion.mjs';
 import { parseDataverseTop, topNumber } from './dataverse-top.mjs';
 import { DataError } from './data-error.mjs';
 import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
@@ -2508,6 +2509,7 @@ async function getFetch(t) {
   const { url, store, deps, mapping } = t;
   const authoredXml = url.searchParams.get('fetchXml');
   assertPortalFetchPaging(authoredXml, url.searchParams.get('$count') === 'true');
+  assertPortalFetchConvertible(store, authoredXml, deps.metadata);
   const xml = deps.identity?.admin ? authoredXml : authorPortalFetch(store, authoredXml);
   const nativePolicy = !deps.identity?.admin && store.observed?.tablePermissionQueryPipeline === 'native-classic';
   // Return 403 90040120 when any table the query reads (root or link-entity) has no read permission for the caller,
@@ -2515,6 +2517,8 @@ async function getFetch(t) {
   // fetchxml-link-entity-no-permission, runs a and b: a link to a table without settings or permission answered 403).
   if (!nativePolicy) admitReadableFetchTables(store, xml, deps);
   const project = prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy);
+  const cookieFault = portalFetchCookieFault(store, xml, deps.metadata);
+  if (cookieFault) throw cookieFault;
   const counted = url.searchParams.get('$count') === 'true';
   const execute = () =>
     store.fetchXml(authoredXml, deps.identity, {
@@ -2548,7 +2552,10 @@ async function getFetch(t) {
 function unreadableFetch(cause) {
   const malformed = cause?.code === 'InvalidRequest' && /^(?:Malformed|Unterminated) FetchXML/.test(cause.message);
   const alias = cause?.code === 'InvalidFetchXml' && cause.details?.innerCode === '0x8004110a';
-  if (!malformed && !alias) return cause;
+  // A column the table does not have, as an attribute or in a condition (dec17-portal r6-spare-fetch-a-1797654827444 and
+  // r6-spare-fetch-b-1797654899301 fetchxml-portal-unknown-column).
+  const column = cause?.code === 'InvalidAttribute';
+  if (!malformed && !alias && !column) return cause;
   return new DataError(cause.message, 500, 'WebApiFetchXmlUnreadable');
 }
 
