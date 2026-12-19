@@ -142,6 +142,17 @@ const ACTUAL_CORS = {
   'Access-Control-Expose-Headers':
     'Preference-Applied,OData-EntityId,Location,ETag,OData-Version,Content-Encoding,Transfer-Encoding,Content-Length,Retry-After,REQ_ID',
 };
+// An answer to a request that joins a trace (X-Trace-Id or X-Sim-Parent-Trace) also names Paqvilo's own trace headers
+// (setTraceHeaders), so a cross-origin client can follow its trace (docs/design/tracing.md); every other answer names the
+// service's list alone.
+const TRACED_CORS = {
+  ...ACTUAL_CORS,
+  'Access-Control-Expose-Headers': `${ACTUAL_CORS['Access-Control-Expose-Headers']}, X-Trace-Id, X-Sim-Span-Id`,
+};
+const traced = (res) =>
+  (res.hasHeader?.('x-trace-id') || res.hasHeader?.('x-sim-span-id')) &&
+  (res.req?.headers?.['x-trace-id'] !== undefined || res.req?.headers?.['x-sim-parent-trace'] !== undefined);
+const actualCors = (res) => (traced(res) ? TRACED_CORS : ACTUAL_CORS);
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   // Explicit names first: the Fetch spec does not let "*" cover Authorization.
@@ -471,7 +482,7 @@ const LARGEST_BUFFERED = 8_000_000;
 // A header whose value is null is not sent, also when every other answer carries it.
 function send(res, result, requestId, { cors = false, coding = null, charset = null } = {}) {
   let corsHeaders = {};
-  if (cors) corsHeaders = res.req?.method === 'OPTIONS' ? CORS : ACTUAL_CORS;
+  if (cors) corsHeaders = res.req?.method === 'OPTIONS' ? CORS : actualCors(res);
   const merged = {
     ...corsHeaders,
     ...(result.bare ? {} : baseHeaders(requestId)),

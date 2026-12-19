@@ -533,6 +533,12 @@ const ordersOwnOptions = (c) =>
     c.route.kind === 'collection' &&
     OTHER_QUERIES.some((name) => c.url.searchParams.has(name) && !(name === '$deltatoken' && startsTracking(c)))
   );
+// The query options other than the UnMaskedData optional parameter (case-sensitive, as on every read).
+const withoutUnmasked = (params) => {
+  const rest = new URLSearchParams(params);
+  rest.delete('UnMaskedData');
+  return rest;
+};
 // A $deltatoken without a text starts the tracking of a table (live open21 option.*).
 const startsTracking = (c) => readsNatively(c) && c.url.searchParams.get('$deltatoken')?.trim() === '';
 const HIERARCHY_SETTING_COLUMNS = ['hierarchysecurityenabled', 'hierarchysecuritydepth'];
@@ -8238,8 +8244,9 @@ export function createRecordHandlers({
     switch (route.kind) {
       case 'collection':
         if (reading && !ordersOwnOptions(c)) {
-          // A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip).
-          if (readsNatively(c)) assertBesideStoredQuery(params, {});
+          // A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip,
+          // .apply); the UnMaskedData optional parameter is read as on any collection read (masking-rules.test.mjs).
+          if (readsNatively(c)) assertBesideStoredQuery(withoutUnmasked(params), {});
           checkQuery(url, { nativeSyntax: true, reading: true });
         }
         return;
