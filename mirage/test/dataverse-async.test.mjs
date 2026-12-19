@@ -167,8 +167,12 @@ async function setup({ pageSize, state, retained = false } = {}) {
     const path = `/api/backgroundoperation/${id}`;
     const route = routes.find((r) => r.match(path, method));
     const answer = await route.handler({ method, url: new URL(`${ORIGIN}${path}`), caller: user, requestId: 'test' });
-    // The monitor answers indented JSON text; the tests read its members.
-    return { ...answer, body: JSON.parse(answer.body) };
+    // The monitor answers indented JSON text; the tests read its members. Its own refusals (404, 409) are answers, not
+    // exceptions; the helper raises them so a test reads every refusal, its own or the privilege check's, the same way.
+    const body = JSON.parse(answer.body);
+    if (answer.status >= 400)
+      throw Object.assign(new Error(body.message ?? body.Message), { status: answer.status, body });
+    return { ...answer, body };
   };
   return {
     store,

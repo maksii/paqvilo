@@ -12,6 +12,7 @@
 // scheduler inherited, under a `job` span parented by the remembered span (staged-by link; the staging span gets a triggered
 // link), else a new root. Callbacks are http-out spans (tracedFetch). A bulk delete's per-row deletes run under one `bulk`
 // span and end in one `rows` event, never one span per row.
+import { METHODS } from 'node:http';
 import { DataError } from './data-error.mjs';
 import { fromBulkDeleteJson, toFetchXml } from './dataverse-soap-query.mjs';
 import { dataverseIdentity, ownerColumns } from './dataverse-security.mjs';
@@ -125,9 +126,14 @@ const monitorAnswer = (status, body, headers = {}) => ({
   headers: { ...MONITOR_HEADERS, ...headers },
   body,
 });
-// A refusal is thrown with its own answer, so it ends the request as any other error does.
-const monitorRefusal = (status, message, body, headers) =>
-  new DataError(message, status, 'MonitorRefused', { answer: monitorAnswer(status, body, headers) });
+// The monitor's refusals are its own answers, returned, never an exception's text: each is built from fixed recorded text.
+const monitorMessage = (status, message) => monitorAnswer(status, monitorText({ message }));
+// The verb named in a 405 is Node's own spelling of it: the HTTP parser accepts only the methods it lists.
+const methodNotAllowed = (verb) => {
+  const known = METHODS.find((method) => method === verb) ?? 'UNKNOWN';
+  const message = `The requested resource does not support http method '${known}'.`;
+  return monitorAnswer(405, JSON.stringify({ Message: message }), { Allow: MONITOR_ALLOW });
+};
 // Parameters are stored as a JSON array of { Key, Value } (backgroundoperation inputparameters and outputparameters).
 const keyValues = (obj) => JSON.stringify(Object.entries(obj).map(([Key, Value]) => ({ Key, Value })));
 // The errorcode columns hold the Dataverse error number as a signed int; 0 when the error carries no Dataverse code.
@@ -1509,22 +1515,18 @@ export async function install(
     if (!c.caller) throw new DataError('Authentication is required.', 401, 'Unauthorized');
     // The verb as sent: HEAD reaches the extension routes as GET (live cov9-cross cross.background-status-monitor-get.head).
     const verb = c.req?.method ?? c.method;
-    if (verb !== 'GET' && verb !== 'DELETE') {
-      const message = `The requested resource does not support http method '${verb}'.`;
-      throw monitorRefusal(405, message, JSON.stringify({ Message: message }), { Allow: MONITOR_ALLOW });
-    }
+    if (verb !== 'GET' && verb !== 'DELETE') return methodNotAllowed(verb);
     const id = MONITOR.exec(c.url.pathname)[1];
-    if (!GUID.test(id)) throw monitorRefusal(400, INVALID, JSON.stringify({ Message: INVALID }));
+    if (!GUID.test(id)) return monitorAnswer(400, JSON.stringify({ Message: INVALID }));
     const mapping = store.resolveMapping('backgroundoperation');
     const operation = c.method === 'DELETE' ? 'write' : 'read';
     api.principals.authorize({ user: c.caller, entity: 'backgroundoperation', operation, mapping });
     const row = rowOf(store, 'backgroundoperation', id);
-    if (!row) throw monitorRefusal(404, NO_OPERATION, monitorText({ message: NO_OPERATION }));
+    if (!row) return monitorMessage(404, NO_OPERATION);
     // The operation's own row decides, as a record read or write of the row does (owner or sufficient access level).
     api.principals.authorize({ user: c.caller, entity: 'backgroundoperation', operation, mapping, row });
     if (c.method === 'DELETE') {
-      if (row.backgroundoperationstatecode === STATE.Completed)
-        throw monitorRefusal(409, TERMINAL_CANCEL, monitorText({ message: TERMINAL_CANCEL }));
+      if (row.backgroundoperationstatecode === STATE.Completed) return monitorMessage(409, TERMINAL_CANCEL);
       await setRow('backgroundoperation', id, CANCEL_PATCH);
       return monitorAnswer(
         200,

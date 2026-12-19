@@ -59,9 +59,10 @@ export function guidKey(value) {
 const isGuid = (value) => guidKey(value) != null;
 
 const DIGITS_GUID = /^\s*([\da-f]{32})\s*$/i;
-const HEX_GROUP = String.raw`\s*0x([\da-f]{1,%})\s*`;
+// One 0x hex group of at most `width` digits, with the spaces around it.
+const hexGroup = (width) => String.raw`\s*0x([\da-f]{1,${width}})\s*`;
 const HEX_GUID = new RegExp(
-  String.raw`^\s*\{${HEX_GROUP.replace('%', '8')},${HEX_GROUP.replace('%', '4')},${HEX_GROUP.replace('%', '4')},\s*\{${Array.from({ length: 8 }, () => HEX_GROUP.replace('%', '2')).join(',')}\}\s*\}\s*$`,
+  String.raw`^\s*\{${hexGroup(8)},${hexGroup(4)},${hexGroup(4)},\s*\{${Array.from({ length: 8 }, () => hexGroup(2)).join(',')}\}\s*\}\s*$`,
   'i',
 );
 /**
