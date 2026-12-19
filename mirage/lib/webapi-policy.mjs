@@ -312,6 +312,16 @@ function webApiPermissionProfiles(portal, store, mapping) {
 }
 
 /** Site settings apply only to the public Web API, independently of table grants. */
+// A lookup's _x_value property with a record id is passed on to Dataverse, which refuses it: 400 9004010D, cdscode and
+// inner code 0x80060888 (dec17-portal r4-demo-a-1797651533296 and r4-demo-b-1797651598687 write-lookup-value-alias:patch).
+const lookupValueWrite = () =>
+  new DataError(
+    'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888' },
+  );
+
 export function webApiPolicy(portal, store, entity) {
   const mapping = store.resolveMapping(entity),
     prefix = `Webapi/${mapping.logicalName}/`,
@@ -871,6 +881,7 @@ export function webApiPolicy(portal, store, entity) {
     const definition =
       definitions[physical] ??
       definitions[Object.keys(definitions).find((key) => key.toLowerCase() === physical.toLowerCase())];
+    if (!rel && column !== physical && typeof value === 'string' && GUID_PATTERN.test(value)) throw lookupValueWrite();
     if (
       rel?.many !== true &&
       ((operation === 'create' ? definition?.validForCreate : definition?.validForUpdate) === false ||

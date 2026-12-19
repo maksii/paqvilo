@@ -377,14 +377,17 @@ test("a file column round-trips through the portal Web API with the visitor's ta
   assert.equal((await call('PATCH', `x_items(${ITEM})/x_doc`, 'third', octet)).status, 204);
   const kept = await call('GET', `x_items(${ITEM})/x_doc/$value`);
   assert.deepEqual([await kept.text(), kept.headers.get('x-ms-file-name')], ['third', 'b.txt']);
-  // A file name is never a path: refused before anything is stored.
-  for (const name of ['..%2F..%2Fevil.txt', 'a%5Cb.txt', '..'])
+  // A slash path or a dot name is refused before anything is stored; a backslash is part of the stored name
+  // (dec17-portal r4-spare-config-ab-1797651643360 file-name-backslash-and-dot-segments after.a and after.b).
+  for (const name of ['..%2F..%2Fevil.txt', '..'])
     assert.equal(
       (await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=${name}`, 'evil', octet)).status,
       400,
       name,
     );
   assert.equal(await (await call('GET', `x_items(${ITEM})/x_doc/$value`)).text(), 'third');
+  assert.equal((await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=a%5Cb.txt`, 'kept', octet)).status, 204);
+  assert.equal((await call('GET', `x_items(${ITEM})/x_doc/$value`)).headers.get('x-ms-file-name'), 'a\\b.txt');
   // An uploaded page never comes back as HTML on the portal origin.
   assert.equal(
     (await call('PATCH', `x_items(${ITEM})/x_doc?x-ms-file-name=a.html`, '<script>1</script>', octet)).status,
@@ -410,6 +413,28 @@ test("a file column round-trips through the portal Web API with the visitor's ta
     204,
   );
   assert.equal(await (await call('GET', `x_items(${ITEM})/x_name/$value`)).text(), 'Renamed');
+});
+
+// @test-kind observation: dec17-portal r4-spare-config-ab-1797651643360 file-name-backslash-and-dot-segments, after.a and after.b (paqvilo-developer webapi-contract-parity): a backslash name is stored and served as sent; "." and ".." answer 400 9004010D cdscode 0x80043e09 and keep the stored file
+test('a file column keeps a backslash in the file name and refuses a dot name as a blocked attachment', async (t) => {
+  const { call } = await simulator(t);
+  const octet = { 'content-type': 'application/octet-stream' };
+  const file = `x_items(${ITEM})/x_doc`;
+  const name = String.raw`..\kept.txt`;
+  assert.equal((await call('PUT', file, 'kept', { ...octet, 'x-ms-file-name': name })).status, 204);
+  for (const dots of ['..', '.']) {
+    const refused = await call('PUT', file, 'dots', { ...octet, 'x-ms-file-name': dots });
+    assert.equal(refused.status, 400, dots);
+    assert.deepEqual(await refused.json(), {
+      error: { code: '9004010D', message: 'Common Data Service error occurred.', cdscode: '0x80043e09' },
+    });
+  }
+  const download = await call('GET', `${file}/$value`);
+  assert.equal(await download.text(), 'kept');
+  // The recording's Content-Disposition holds the backslash inside the quoted name; the local header keeps its
+  // RFC 6266 form (response-headers.mjs contentDisposition), whose filename* carries the exact name.
+  assert.equal(download.headers.get('x-ms-file-name'), name);
+  assert.match(download.headers.get('content-disposition'), /filename\*=UTF-8''\.\.%5Ckept\.txt$/);
 });
 
 // @test-kind contract: portal range reads expose a stable validator and cannot mix file versions

@@ -6419,7 +6419,7 @@ export class DataStore {
         `The key attribute(s) ${names.join(', ')} don't match an alternate key declared for ${mapping.logicalName}.`,
         400,
         'InvalidKey',
-        { innerCode: '0x80040203' },
+        { innerCode: '0x80040203', undeclaredKey: true },
       );
     const collation = this.querySettings().collation;
     const kinds = Object.fromEntries(

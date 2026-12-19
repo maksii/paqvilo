@@ -17,6 +17,7 @@ import { DataError } from './data-error.mjs';
 import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
 import { EXPAND_PAGING_MESSAGE, serializeExpand } from './dataverse-expand.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
+import { parsePrefer as parseDataversePrefer, preferMalformedResponse } from './dataverse-odata.mjs';
 import { parseEntityReference, parseFetchXml, parseKeySegment } from './data.mjs';
 import {
   parseXmlDocument,
@@ -484,6 +485,9 @@ const unexpectedFailure = (internal, details) =>
 function unexpectedRequestStatus(internal, details) {
   if (internal === 'PortalQueryAdmissionFailure' && details.phase === 'native-api-admission') return 500;
   if (details.phase === 'query' && QUERY_CODES.has(internal)) return 400;
+  // A key segment that names no declared alternate key (dec17-portal r4-spare-a-1797651277754 and
+  // r4-spare-b-1797651408711 key-segment-undeclared-alternate-key:alternate: 400 9004010A without a trailing period).
+  if (internal === 'InvalidKey' && details.undeclaredKey) return 400;
   // A write payload the OData reader can't map (an @odata.bind name that isn't a navigation property).
   if (details.phase === 'payload' && internal === 'UndeclaredNavigationProperty') return 400;
   if (unexpectedFailure(internal, details)) return 500;
@@ -703,6 +707,7 @@ function standardErrorResponse(options) {
   if (status === 501 && internal === 'UnsupportedQueryFunction' && details.functionRefusal)
     return dataverseErrorResponse({ ...options, details: { ...details, innerCode: '0x8006088a' } });
   if (status === 501) return respond(501, 'NotImplemented', error.message, plain);
+  if (status >= 500 && details.dataverseFailure) return dataverseErrorResponse(options);
   if (status >= 500)
     return respond(status, '9004010A', 'An unexpected error occurred while processing the request.', plain);
   return dataverseErrorResponse(options);
@@ -1702,6 +1707,18 @@ function requestPolicy(store, deps, mapping, target, method) {
   }
 }
 
+// A Prefer header the service cannot parse fails it (preferMalformedResponse answers 500 for a direct request); the portal
+// answers 500 9004010D "Common Data Service error occurred." without cdscode (dec17-portal r4-spare-a-1797651277754 and
+// r4-spare-b-1797651408711 prefer-malformed:get, an unterminated quoted-string).
+function assertPreferWellFormed(header) {
+  const { malformed } = parseDataversePrefer(header);
+  if (malformed && preferMalformedResponse(malformed).status === 500)
+    throw new DataError('Common Data Service error occurred.', 500, 'WebApiPreferMalformed', {
+      hideInner: true,
+      dataverseFailure: true,
+    });
+}
+
 function requestContext(req, res, url, deps, target, method) {
   const { store } = deps;
   const configuration = configurationTable(store, target.set);
@@ -1712,6 +1729,7 @@ function requestContext(req, res, url, deps, target, method) {
   const mapping = resolveSet(store, target.set, req.headers['pcf-entity-logical-name']);
   const policy = requestPolicy(store, deps, mapping, target, method);
   const prefer = parsePrefer(req.headers.prefer);
+  assertPreferWellFormed(req.headers.prefer);
   const include = prefer.annotations == null ? null : annotationMatcher(prefer.annotations);
   const settings = store.state.settings ?? {};
   const formatter = createWebApiFormatter({
@@ -3451,8 +3469,8 @@ async function fileColumnTransfer(t) {
   }
   const etag = fileDownloadEtag(row, target.segment, range, observedFileRange(t) ? null : () => header('if-match'));
   const fileName = header('x-ms-file-name') ?? url.searchParams.get('x-ms-file-name');
-  // A file name is a name, never a path: separators, NUL and "."/".." are refused before anything is read or stored.
-  // The platform's code and wording for such a name are a guess.
+  // A slash, NUL, "." or ".." is refused before anything is read or stored; assertFileName cites the recorded answers
+  // (the code and wording for a slash or NUL are a guess).
   assertFileName(fileName);
   const content = download || method === 'DELETE' ? null : await rawBody(req);
   const answer = await observedRangeContent(t, () =>
@@ -3568,7 +3586,16 @@ function emptyFileColumn(t) {
 }
 
 function assertFileName(fileName) {
-  if (fileName != null && (/[\\/\0]/.test(fileName) || /^\.{1,2}$/.test(fileName.trim())))
+  if (fileName == null) return;
+  // "." and ".." are refused as AttachmentBlocked, 400 9004010D cdscode 0x80043e09; a backslash is part of the stored name
+  // (dec17-portal r4-spare-config-ab-1797651643360 file-name-backslash-and-dot-segments after.a and after.b).
+  if (/^\.{1,2}$/.test(fileName.trim()))
+    throw badRequest(
+      'The attachment is either not a valid type or is too large. It cannot be uploaded or downloaded.',
+      'InvalidRequest',
+      '0x80043e09',
+    );
+  if (/[/\0]/.test(fileName))
     throw badRequest('The file name must not contain a path.', 'InvalidRequest', '0x80040203');
 }
 
