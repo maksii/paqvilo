@@ -51,6 +51,7 @@ import { implicitAttributes } from './dataverse-implicit-attributes.mjs';
 import { completeMetadataItem, inPlatformOrder } from './dataverse-metadata-shape.mjs';
 import { managedPropertyDefinitions } from './dataverse-managed-properties.mjs';
 import {
+  createdThroughWebApi,
   implicitLookupRelationships,
   implicitRelationships,
   platformNavigations,
@@ -384,10 +385,19 @@ const ORGANIZATION_LOOKUP = {
 function implicitOrganizationLookup(src) {
   if (src.def || src.isVirtual || src.fields.organizationid || src.m?.metadataAttributes === 'declared') return false;
   if (src.logical === 'importjob') return src.m?.dataverseOnly === true;
-  if (!src.s || !PREFIX.test(src.logical) || src.s.isCustomEntity === false) return false;
-  const type = src.s.tableType ?? src.m?.tableType ?? src.m?.dataverseMetadata?.TableType;
-  if (type === 'Elastic' || src.s.isIntersect || src.m?.intersect || src.s.isActivity) return false;
-  const ownership = src.s.ownership ?? src.m?.ownership;
+  // A table created through the metadata Web API gets it as a Solution's does (assumed from the platform lookups the
+  // service gives a created user-owned table, live cov6-operations 1797653526063 r6-second-parental-relationship-conflict).
+  if ((!src.s && !createdThroughWebApi(src)) || !PREFIX.test(src.logical) || src.s?.isCustomEntity === false)
+    return false;
+  const type = src.s?.tableType ?? src.m?.tableType ?? src.m?.dataverseMetadata?.TableType;
+  if (
+    type === 'Elastic' ||
+    src.s?.isIntersect ||
+    src.m?.intersect ||
+    (src.s?.isActivity ?? src.m?.dataverseMetadata?.IsActivity)
+  )
+    return false;
+  const ownership = src.s?.ownership ?? src.m?.ownership;
   return src.ownership === 'org' && (ownership === 8 || /^org(?:ani[sz]ation)?owned$/i.test(ownership));
 }
 

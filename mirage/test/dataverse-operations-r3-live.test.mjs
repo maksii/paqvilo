@@ -783,3 +783,35 @@ test('a delta read pages its changes by odata.maxpagesize and ends with a fresh 
   const after = await send('GET', relative(third.json['@odata.deltaLink']), undefined, paged);
   assert.deepEqual(after.json.value, []);
 });
+
+// @test-kind observation: live cov6-operations 1797653526063 r6-second-parental-relationship-conflict.children: a table created through the Web API has the platform lookups of its system columns, first and in this order
+test('a created user-owned table has the platform many-to-one relationships, and they go with the table', async (t) => {
+  const { send } = await start(t);
+  const table = await definedTable(send);
+  const list = await send('GET', `${table}/ManyToOneRelationships?$select=SchemaName`);
+  assert.equal(list.status, 200, list.text);
+  assert.deepEqual(
+    list.json.value.map((r) => r.SchemaName),
+    [
+      'lk_new_bin_createdby',
+      'lk_new_bin_createdonbehalfby',
+      'lk_new_bin_modifiedby',
+      'lk_new_bin_modifiedonbehalfby',
+      'user_new_bin',
+      'team_new_bin',
+      'owner_new_bin',
+      'business_unit_new_bin',
+    ],
+  );
+  const unit = list.json.value.find((r) => r.SchemaName === 'business_unit_new_bin');
+  const cascade = await send('GET', `${table}/ManyToOneRelationships(${unit.MetadataId})?$select=CascadeConfiguration`);
+  assert.deepEqual(
+    [cascade.json.CascadeConfiguration.Delete, cascade.json.CascadeConfiguration.Assign],
+    ['Restrict', 'NoCascade'],
+  );
+  created(await send('DELETE', table));
+  assert.equal(
+    (await send('GET', "RelationshipDefinitions(SchemaName='lk_new_bin_createdby')?$select=SchemaName")).status,
+    404,
+  );
+});

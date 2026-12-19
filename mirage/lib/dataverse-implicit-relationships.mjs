@@ -36,8 +36,13 @@ export const platformTable = (logical) =>
 const typeOf = (field) =>
   String(field?.columnMetadata?.type ?? field?.dataverseType ?? field?.type ?? '').toLowerCase();
 
-// An ordinary custom table of a Solution export, whatever its ownership (user- and organization-owned tables both carry
-// the platform relationships).
+// A table the metadata Web API created in this simulation (dataverse-metadata-tables.mjs createTable).
+export const createdThroughWebApi = (source) =>
+  source.m?.dataverseOnly === true && source.m?.dataverseMetadata?.createdByMetadataApi === true;
+
+// An ordinary custom table of a Solution export, or one created through the metadata Web API, whatever its ownership (user-
+// and organization-owned tables both carry the platform relationships; live cov6-operations 1797653526063
+// r6-second-parental-relationship-conflict.children lists them for a created user-owned table).
 function ordinaryCustom(source) {
   const tableType =
     source.s?.tableType ??
@@ -46,16 +51,16 @@ function ordinaryCustom(source) {
     source.def?.tableType ??
     'Standard';
   return Boolean(
-    source.s &&
+    (source.s || createdThroughWebApi(source)) &&
     !source.def &&
     /^[a-z0-9]+_/.test(source.logical) &&
-    source.s.isCustomEntity !== false &&
+    source.s?.isCustomEntity !== false &&
     !source.isVirtual &&
     !(source.isVirtual == null && tableType === 'Virtual') &&
     tableType !== 'Elastic' &&
-    !source.s.isIntersect &&
+    !source.s?.isIntersect &&
     !source.m?.intersect &&
-    !source.s.isActivity,
+    !(source.s?.isActivity ?? source.m?.dataverseMetadata?.IsActivity),
   );
 }
 
