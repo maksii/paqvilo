@@ -219,3 +219,55 @@ test('custom APIs: an entity name on a collection output, a lone entity output l
     "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'not-an-object' provided in the URL.",
   );
 });
+
+// Live def-create-double-column.read, def-create-local-picklist-column.read and
+// def-create-boolean-datetime-money-memo-columns(.money).read.
+test('columns the Web API creates: Double ImeMode, Money PrecisionSource and the local choice name, version and labels', async (t) => {
+  const { send } = await start(t);
+  created(await send('POST', 'EntityDefinitions', tableBody('new_Shelf')));
+  const table = "EntityDefinitions(LogicalName='new_shelf')";
+  const add = async (type, schema, extra) =>
+    created(
+      await send('POST', `${table}/Attributes`, {
+        '@odata.type': `Microsoft.Dynamics.CRM.${type}AttributeMetadata`,
+        SchemaName: schema,
+        DisplayName: label(schema),
+        RequiredLevel: { Value: 'None' },
+        ...extra,
+      }),
+    );
+  await add('Double', 'new_dbl', { MinValue: -1000, MaxValue: 1000, Precision: 2 });
+  await add('Money', 'new_price', { Precision: 2, PrecisionSource: 2 });
+  await add('Picklist', 'new_pick', {
+    OptionSet: { IsGlobal: false, OptionSetType: 'Picklist', Options: [{ Value: 100000000, Label: label('A') }] },
+  });
+  await add('Boolean', 'new_flag', {
+    DefaultValue: false,
+    OptionSet: { TrueOption: { Value: 1, Label: label('Yes') }, FalseOption: { Value: 0, Label: label('No') } },
+  });
+  const read = async (path) => {
+    const answer = await send('GET', `${table}/Attributes(LogicalName='${path}`);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  assert.equal(
+    (await read("new_dbl')/Microsoft.Dynamics.CRM.DoubleAttributeMetadata?$select=ImeMode")).ImeMode,
+    'Disabled',
+  );
+  assert.equal(
+    (await read("new_price')/Microsoft.Dynamics.CRM.MoneyAttributeMetadata?$select=PrecisionSource")).PrecisionSource,
+    2,
+  );
+  const pick = (
+    await read("new_pick')/Microsoft.Dynamics.CRM.PicklistAttributeMetadata?$select=LogicalName&$expand=OptionSet")
+  ).OptionSet;
+  assert.deepEqual(
+    [pick.Name, pick.IntroducedVersion, pick.DisplayName.UserLocalizedLabel.Label],
+    ['new_new_shelf_new_pick', '1.0', 'new_pick'],
+  );
+  assert.deepEqual([pick.Options[0].ParentValues, pick.Options[0].IsHidden], [[], false]);
+  const flag = (
+    await read("new_flag')/Microsoft.Dynamics.CRM.BooleanAttributeMetadata?$select=LogicalName&$expand=OptionSet")
+  ).OptionSet;
+  assert.deepEqual([flag.Name, flag.IntroducedVersion], ['new_new_shelf_new_flag', '1.0']);
+});

@@ -249,6 +249,25 @@ function fullImageOf(value = false) {
 }
 
 // Column definition as the read side expects it: dataverseType plus columnMetadata facts (attribute-metadata.mjs).
+// The default publisher's customization prefix; a column created without a solution header gets its local choice named with
+// it (live cov2-operations-defs 1797636574826 def-create-local-picklist-column.read: new_<table>_<column>).
+const DEFAULT_PUBLISHER_PREFIX = 'new';
+
+// What the service sets on a column the Web API creates (live cov2-operations-defs 1797636574826, the def-create-*.read
+// steps): a Double column has ImeMode Disabled, a Money column keeps the PrecisionSource sent, and a local choice is
+// named <prefix>_<table>_<column>, introduced in 1.0, labelled like the column, its options with no parents and not hidden.
+function applyCreatedDefaults(facts, attr, table) {
+  if (facts.type === 'float') facts.imeMode ??= 'disabled';
+  if (facts.type === 'money' && Number.isInteger(attr.PrecisionSource)) facts.precisionSource = attr.PrecisionSource;
+  const set = facts.optionSet;
+  if (!set || set.isGlobal) return;
+  set.name = `${DEFAULT_PUBLISHER_PREFIX}_${table}_${facts.schemaName.toLowerCase()}`;
+  set.introducedVersion = '1.0';
+  set.displayLabels = { ...facts.labels };
+  if (facts.type === 'bit') return;
+  for (const option of set.options ?? []) Object.assign(option, { parentValues: [], isHidden: false });
+}
+
 function columnField(api, attr, dataverseType, schemaName, primary) {
   const facts = {
     type: dataverseType,
@@ -383,6 +402,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
     throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
   const field = columnField(api, attr, dataverseType, schemaName, primary);
+  if (!system && !imported) applyCreatedDefaults(field.columnMetadata, attr, table);
   if (system)
     field.columnMetadata = { ...field.columnMetadata, isCustomField: false, isManaged: true, isCustomizable: false };
   // A column made again starts from its new definition, not from the options changed on the one before.
