@@ -91,17 +91,21 @@ const actionsFirst = (a, b) => {
   return a.kind === 'action' ? -1 : 1;
 };
 
+// A trusted static registration fails loudly when it is incomplete.
+function assertRegistration(op) {
+  if (!NAME.test(op?.name ?? '')) throw new Error(`Operation name must be a Dataverse identifier: ${op?.name}`);
+  if (!KINDS.has(op.kind)) throw new Error(`Operation ${op.name} kind must be function or action.`);
+  if (!BINDINGS.has(op.binding)) throw new Error(`Operation ${op.name} binding must be unbound, entity or collection.`);
+  if (op.binding !== 'unbound' && typeof op.entity !== 'string')
+    throw new Error(`Operation ${op.name} needs an entity logical name or '*'.`);
+  if (typeof op.handle !== 'function') throw new Error(`Operation ${op.name} needs a handle(ctx) function.`);
+}
+
 export function createOperationRegistry({ store } = {}) {
   const operations = [];
   const providers = new Map();
   const normalize = (op) => {
-    if (!NAME.test(op?.name ?? '')) throw new Error(`Operation name must be a Dataverse identifier: ${op?.name}`);
-    if (!KINDS.has(op.kind)) throw new Error(`Operation ${op.name} kind must be function or action.`);
-    if (!BINDINGS.has(op.binding))
-      throw new Error(`Operation ${op.name} binding must be unbound, entity or collection.`);
-    if (op.binding !== 'unbound' && typeof op.entity !== 'string')
-      throw new Error(`Operation ${op.name} needs an entity logical name or '*'.`);
-    if (typeof op.handle !== 'function') throw new Error(`Operation ${op.name} needs a handle(ctx) function.`);
+    assertRegistration(op);
     const entity = op.binding === 'unbound' ? undefined : op.entity;
     const csdl = platformOperationCsdl(
       op.csdl == null ? declarationOf({ ...op, entity, binding: op.binding }) : op.csdl,
