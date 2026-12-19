@@ -2187,6 +2187,22 @@ function platformRefusal(status, code, message, requestId) {
   return refused;
 }
 
+// A part addressed to another http(s) origin runs here and names that origin in its @odata.context, as text only; the same
+// host in another case or with its default port written out is this origin again (live cov8-cross
+// cross.batch-part-absolute-other-host, .upper-host, .explicit-port). Nothing else in the part is known to carry it.
+function partOwnContext(result, url, origin) {
+  let own;
+  try {
+    own = new URL(url);
+  } catch {
+    return result;
+  }
+  const context = result.body?.['@odata.context'];
+  if (!/^https?:$/.test(own.protocol) || own.origin === origin || typeof context !== 'string') return result;
+  if (!context.startsWith(`${origin}/`)) return result;
+  return { ...result, body: { ...result.body, '@odata.context': own.origin + context.slice(origin.length) } };
+}
+
 // The bearer check alone, for an answer that comes after it but before the caller is resolved.
 function assertBearer(d, c) {
   const verdict = d.authority.verifyBearer(c.req.headers.authorization, { origin: c.origin, tenantId: d.tenantId });
@@ -3092,6 +3108,7 @@ async function answerBatch(d, c, common) {
       // A part's engine error carries its request id once: the part serialiser expects a string, not the top-level pair.
       else if (Array.isArray(result.headers?.REQ_ID)) result.headers.REQ_ID = c.requestId;
     }
+    result = partOwnContext(result, part.url, c.origin);
     const collection = Array.isArray(result.body?.value);
     // A part that accepts OData 4.01 is still answered in 4.0 (live cov5-cross cross.batch-part-accept-metadata-and-maxversion).
     result = dataverseJsonResponse(
