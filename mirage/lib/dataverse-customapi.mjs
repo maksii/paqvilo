@@ -610,7 +610,9 @@ function responseBody(c, row, properties, outputs = {}) {
     // Assumed: @odata.context and body of a lone Entity or EntityCollection response.
     const body = { '@odata.context': contextUrl(c.origin, c.version, edmOf(single)) };
     const value = outputs[single.uniquename];
-    if (typeOf(single.type) === 'EntityCollection') return { ...body, value: Array.isArray(value) ? value : [] };
+    // A lone EntityCollection left without a value answers no body too (live cov5-operations 1797647698206
+    // r5-custom-api-csdl-accept-xml.call.lone-collection: 204).
+    if (typeOf(single.type) === 'EntityCollection') return Array.isArray(value) ? { ...body, value } : null;
     // A lone Entity left without a value answers no body (live cov2-operations-defs temp-custom-api-lone-entity-response).
     return isObject(value) ? { ...body, ...value } : null;
   }
@@ -1411,9 +1413,34 @@ const EXPORT_KEY = /^[a-z][a-z0-9_.{}!]*$/i;
 const hasExportKeys = (row, logical = null) =>
   EXPORT_KEY.test(row.uniquename ?? '') && (logical === null || !row[logical] || EXPORT_KEY.test(row[logical]));
 
-// CSDL for one API; '' when it is left out (private, or a function with no response, which is invalid CSDL).
-// Assumed: private APIs are left out of CSDL. A stored row whose names are not export keys (imported state) is left out, and so
-// is each parameter or property like that. Every name written is XML-escaped.
+// The facets the service writes on a parameter or return type: Nullable="false" when it must have a value, Unicode on
+// strings and Scale on decimals, in that order (live cov5-operations 1797647698206 r5-custom-api-csdl-accept-xml).
+function typeFacets(edm, { required = false } = {}) {
+  let facets = required ? ' Nullable="false"' : '';
+  if (edm === 'Edm.String' || edm === 'Collection(Edm.String)') facets += ' Unicode="false"';
+  else if (edm === 'Edm.Decimal') facets += ' Scale="Variable"';
+  return `Type="${xmlEscapeAttribute(edm)}"${facets}`;
+}
+const OPTIONAL_PARAMETER = '<Annotation Term="Org.OData.Core.V1.OptionalParameter" />';
+// A function's optional parameter carries the OptionalParameter annotation; an action's does not.
+function parameterCsdl(row, p) {
+  const head = `<Parameter Name="${xmlEscapeAttribute(p.uniquename)}" ${typeFacets(edmOf(p), { required: !p.isoptional })}`;
+  return row.isfunction && p.isoptional ? `${head}>${OPTIONAL_PARAMETER}</Parameter>` : `${head} />`;
+}
+// Entity and EntityReference properties are navigation properties that always have a value; an EntityCollection is one too.
+function responsePropertyCsdl(p) {
+  const type = typeOf(p.type);
+  const name = xmlEscapeAttribute(p.uniquename);
+  const edm = xmlEscapeAttribute(edmOf(p));
+  if (type === 'EntityCollection') return `<NavigationProperty Name="${name}" Type="${edm}" />`;
+  if (ENTITY_TYPES.has(type)) return `<NavigationProperty Name="${name}" Type="${edm}" Nullable="false" />`;
+  return `<Property Name="${name}" Type="${edm}" />`;
+}
+
+// CSDL for one API and its container import; '' when it is left out (private, or a function with no response, which is
+// invalid CSDL). Private APIs are left out (live cov5-operations 1797647698206: neither private API is in the document). A
+// stored row whose names are not export keys (imported state) is left out, and so is each parameter or property like that.
+// Every name written is XML-escaped.
 function csdlOf(store, name) {
   const row = apiNamed(store, name);
   if (!row || row.isprivate || !hasExportKeys(row, 'boundentitylogicalname')) return '';
@@ -1426,23 +1453,25 @@ function csdlOf(store, name) {
   else if (complex) returns = `mscrm.${row.uniquename}Response`;
   const L = xmlEscapeAttribute(row.boundentitylogicalname);
   let bound = '';
-  if (row.bindingtype === 1) bound = `<Parameter Name="entity" Type="mscrm.${L}" />`;
-  else if (row.bindingtype === 2) bound = `<Parameter Name="entityset" Type="Collection(mscrm.${L})" />`;
+  if (row.bindingtype === 1) bound = `<Parameter Name="entity" Type="mscrm.${L}" Nullable="false" />`;
+  else if (row.bindingtype === 2)
+    bound = `<Parameter Name="entityset" Type="Collection(mscrm.${L})" Nullable="false" />`;
   const params = parametersOf(store, row)
     .filter((p) => hasExportKeys(p, 'logicalentityname'))
-    .map((p) => `<Parameter Name="${xmlEscapeAttribute(p.uniquename)}" Type="${xmlEscapeAttribute(edmOf(p))}" />`)
+    .map((p) => parameterCsdl(row, p))
     .join('');
-  let complexType = '';
-  if (complex) {
-    const propertyElements = properties
-      .map((p) => `<Property Name="${xmlEscapeAttribute(p.uniquename)}" Type="${xmlEscapeAttribute(edmOf(p))}" />`)
-      .join('');
-    complexType = `<ComplexType Name="${xmlEscapeAttribute(row.uniquename)}Response">${propertyElements}</ComplexType>`;
-  }
+  const complexType = complex
+    ? `<ComplexType Name="${xmlEscapeAttribute(row.uniquename)}Response">${properties.map(responsePropertyCsdl).join('')}</ComplexType>`
+    : '';
   const element = row.isfunction ? 'Function' : 'Action';
+  const unique = xmlEscapeAttribute(row.uniquename);
   const attr = row.bindingtype ? ' IsBound="true"' : '';
-  const returnType = returns ? `<ReturnType Type="${xmlEscapeAttribute(returns)}" />` : '';
-  return `${complexType}<${element} Name="${xmlEscapeAttribute(row.uniquename)}"${attr}>${bound}${params}${returnType}</${element}>`;
+  const returnType = returns ? `<ReturnType ${typeFacets(returns, { required: true })} />` : '';
+  // An unbound API is imported under the full namespace, a function without IncludeInServiceDocument.
+  const imported = row.bindingtype
+    ? ''
+    : `<${element}Import Name="${unique}" ${element}="Microsoft.Dynamics.CRM.${unique}" />`;
+  return `${complexType}<${element} Name="${unique}"${attr}>${bound}${params}${returnType}</${element}>${imported}`;
 }
 
 // The fxexpression row a custom API names (customapi.fxexpressionid), or null.

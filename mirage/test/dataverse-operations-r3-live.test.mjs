@@ -482,3 +482,65 @@ test('a created 1:N relationship has the service defaults, a PUT sets its menu, 
     'Could not find an Entity Relationship with specified schema name: new_item_binx',
   );
 });
+
+function csdlApiState() {
+  const state = fixtureState();
+  const every = '56000000-0000-4000-8000-0000000000c1';
+  const fn = '56000000-0000-4000-8000-0000000000c2';
+  const coll = '56000000-0000-4000-8000-0000000000c3';
+  state.tables.customapi = [
+    customApiRow(every, 'x_All'),
+    customApiRow(fn, 'x_RowFn', { isfunction: true, bindingtype: 1, boundentitylogicalname: 'x_item' }),
+    customApiRow(coll, 'x_Rows'),
+    customApiRow('56000000-0000-4000-8000-0000000000c4', 'x_Hidden', { isprivate: true }),
+  ];
+  const parameter = (id, api, name, code, required, extra = {}) => ({
+    ...requiredParameter(id, name, code),
+    customapiid: api,
+    isoptional: !required,
+    ...extra,
+  });
+  state.tables.customapirequestparameter = [
+    parameter('57000000-0000-4000-8000-0000000000c1', every, 'Name', 10, true),
+    parameter('57000000-0000-4000-8000-0000000000c2', every, 'Amount', 2, true),
+    parameter('57000000-0000-4000-8000-0000000000c3', every, 'RowAny', 3, false),
+    parameter('57000000-0000-4000-8000-0000000000c4', fn, 'Count', 7, true),
+    parameter('57000000-0000-4000-8000-0000000000c5', fn, 'Text', 10, false),
+  ];
+  state.tables.customapiresponseproperty = [
+    responseProperty('58000000-0000-4000-8000-0000000000c1', every, 'OutPrice', 8),
+    responseProperty('58000000-0000-4000-8000-0000000000c2', every, 'OutRow', 3, { logicalentityname: 'x_item' }),
+    responseProperty('58000000-0000-4000-8000-0000000000c3', every, 'OutRows', 4),
+    responseProperty('58000000-0000-4000-8000-0000000000c4', every, 'OutRef', 5, { logicalentityname: 'x_item' }),
+    responseProperty('58000000-0000-4000-8000-0000000000c5', every, 'OutNames', 11),
+    responseProperty('58000000-0000-4000-8000-0000000000c6', fn, 'Amount', 2),
+    responseProperty('58000000-0000-4000-8000-0000000000c7', coll, 'Rows', 4),
+  ];
+  return state;
+}
+const fixtureElements = (xml) =>
+  [
+    ...xml
+      .replace(/>\s+</g, '><')
+      .matchAll(
+        /<(Action|Function|ComplexType|ActionImport|FunctionImport) Name="x_[^"]*"[^>]*?(?:\/>|>[\s\S]*?<\/\1>)/g,
+      ),
+  ].map(([text]) => text);
+
+// @test-kind observation: live cov5-operations 1797647698206 r5-custom-api-csdl-accept-xml (the custom API elements of the $metadata answer, read with Accept: application/xml) and its .call.lone-collection step (204)
+test('$metadata writes custom APIs as the service does: facets, navigation response properties, imports; private APIs left out', async (t) => {
+  const { send } = await start(t, csdlApiState());
+  const document = await send('GET', '$metadata', undefined, { accept: 'application/xml' });
+  assert.equal(document.status, 200, document.text);
+  assert.deepEqual(fixtureElements(document.text).sort(), [
+    '<Action Name="x_All"><Parameter Name="Name" Type="Edm.String" Nullable="false" Unicode="false" /><Parameter Name="Amount" Type="Edm.Decimal" Nullable="false" Scale="Variable" /><Parameter Name="RowAny" Type="mscrm.crmbaseentity" /><ReturnType Type="mscrm.x_AllResponse" Nullable="false" /></Action>',
+    '<Action Name="x_Rows"><ReturnType Type="Collection(mscrm.crmbaseentity)" Nullable="false" /></Action>',
+    '<ActionImport Name="x_All" Action="Microsoft.Dynamics.CRM.x_All" />',
+    '<ActionImport Name="x_Rows" Action="Microsoft.Dynamics.CRM.x_Rows" />',
+    '<ComplexType Name="x_AllResponse"><Property Name="OutPrice" Type="Edm.Decimal" Scale="Variable" /><NavigationProperty Name="OutRow" Type="mscrm.x_item" Nullable="false" /><NavigationProperty Name="OutRows" Type="Collection(mscrm.crmbaseentity)" /><NavigationProperty Name="OutRef" Type="mscrm.x_item" Nullable="false" /><Property Name="OutNames" Type="Collection(Edm.String)" Unicode="false" /></ComplexType>',
+    '<ComplexType Name="x_RowFnResponse"><Property Name="Amount" Type="Edm.Decimal" Scale="Variable" /></ComplexType>',
+    '<Function Name="x_RowFn" IsBound="true"><Parameter Name="entity" Type="mscrm.x_item" Nullable="false" /><Parameter Name="Count" Type="Edm.Int32" Nullable="false" /><Parameter Name="Text" Type="Edm.String" Unicode="false"><Annotation Term="Org.OData.Core.V1.OptionalParameter" /></Parameter><ReturnType Type="mscrm.x_RowFnResponse" Nullable="false" /></Function>',
+  ]);
+  const lone = await send('POST', 'x_Rows', {});
+  assert.equal(lone.status, 204, lone.text);
+});

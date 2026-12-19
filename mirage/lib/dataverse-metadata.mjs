@@ -443,6 +443,7 @@ function xmlElement(tag, attrs, ...children) {
 }
 // Operation and structured type declarations use the compact form below. Add the Web API
 // facets to bare response properties only, keeping explicitly declared facets intact.
+const OWN_IMPORT = /<(?:Action|Function)Import\b[^>]*\/>/g;
 function httpPropertyFacets(text) {
   return text.replace(
     /(<Property Name="\w+" Type="(Edm\.String|Collection\(Edm\.String\)|Edm\.Decimal)") \/>/g,
@@ -2906,15 +2907,23 @@ export function createMetadataService({
       ),
     );
     // Registry fragments (operation CSDL of extension and built-in operations) join the schema after the built-in operations.
-    const extraText = String(read(extraCsdl) ?? '');
-    // Each unbound extension function or action (its declaration has no IsBound) gets an import in the container, where the
-    // service lists it: FunctionImport for a Function, ActionImport for an Action.
-    const extraImports = [...extraText.matchAll(/<(Function|Action) Name="(\w+)"(?![^>]*IsBound)/g)].map(
-      ([, tag, name]) =>
-        tag === 'Action'
-          ? `<ActionImport Name="${name}" Action="mscrm.${name}" />`
-          : `<FunctionImport Name="${name}" Function="mscrm.${name}" IncludeInServiceDocument="false" />`,
-    );
+    // A fragment may carry its own container imports (custom APIs do): they go to the container, not the schema.
+    const fragments = String(read(extraCsdl) ?? '');
+    const ownImports = [...fragments.matchAll(OWN_IMPORT)].map(([text]) => text);
+    const imported = new Set(ownImports.map((text) => /\bName="([^"]+)"/.exec(text)[1]));
+    const extraText = fragments.replace(OWN_IMPORT, '');
+    // Each other unbound extension function or action (its declaration has no IsBound) gets an import in the container, where
+    // the service lists it: FunctionImport for a Function, ActionImport for an Action.
+    const extraImports = [
+      ...[...extraText.matchAll(/<(Function|Action) Name="(\w+)"(?![^>]*IsBound)/g)]
+        .filter(([, , name]) => !imported.has(name))
+        .map(([, tag, name]) =>
+          tag === 'Action'
+            ? `<ActionImport Name="${name}" Action="mscrm.${name}" />`
+            : `<FunctionImport Name="${name}" Function="mscrm.${name}" IncludeInServiceDocument="false" />`,
+        ),
+      ...ownImports,
+    ];
     const platformFragments = platformCsdl(
       [
         CSDL_TYPES,
