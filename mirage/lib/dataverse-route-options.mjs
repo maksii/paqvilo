@@ -47,9 +47,9 @@ const storedQueryAlone = (details = {}) =>
  * has no nosniff; a count and a collection have it (live open26 twoValue.*, open25 access.029-.031 against count.029-.031,
  * cov-odata-query views.savedQuery.skip).
  */
-export function assertBesideStoredQuery(params, details = { nosniff: false }) {
+export function assertBesideStoredQuery(params, details) {
   if (namesStoredQuery(params) && [...params.keys()].some((name) => !BESIDE_STORED.has(name)))
-    throw storedQueryAlone(details);
+    throw storedQueryAlone(details === undefined ? { nosniff: false } : details);
 }
 
 /**

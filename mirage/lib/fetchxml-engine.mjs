@@ -1041,6 +1041,11 @@ function validatePortalDateOnlyIn(operator, definition, values) {
 const webApiExtreme = (plan, column, value) =>
   plan.dataverseWebApi ? extremeAggregate(value, column.definition) : value;
 
+// The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
+function addTieGroups(specs, groups) {
+  for (const column of groups)
+    if (!specs.some((spec) => spec.column === column)) specs.push({ column, descending: false });
+}
 // SQL Server's result scale and order of addition (dataverse-aggregates.mjs), a double as .NET writes it.
 function clusteredSumOrAverage(column, values) {
   const kind = fieldKind(column.definition);
@@ -2410,11 +2415,6 @@ function clusteredSumOrAverage(column, values) {
     return groups;
   }
 
-  // The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
-  function addTieGroups(specs, groups) {
-    for (const column of groups)
-      if (!specs.some((spec) => spec.column === column)) specs.push({ column, descending: false });
-  }
   function sortAggregateRows(out, groups) {
     const specs = orderSpecs.map(({ order, alias: table }) => {
       const alias = order.attrs.alias;

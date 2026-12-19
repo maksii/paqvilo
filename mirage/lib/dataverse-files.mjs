@@ -825,6 +825,28 @@ function fillBlocksRow(row, logical, session, target, body) {
   }
 }
 
+// A range chunk goes to the session its start opened for the same row and column.
+function assertRangeSession(session, mapping, column, id) {
+  if (
+    session.mode !== 'range' ||
+    session.entity !== mapping.logicalName ||
+    session.column !== column ||
+    !sameGuid(session.id, id)
+  ) {
+    throw invalid('The file upload session is not valid.');
+  }
+}
+// Every chunk but the last one has the announced size. A refused chunk is not stored and leaves the upload open; the
+// last one completes the file with the chunks stored until then, wherever it starts.
+function assertChunkRange(match, bytes, { start, end, last }) {
+  if (!match || bytes.length !== end - start + 1 || (!last && bytes.length !== CHUNK_SIZE))
+    throw new DataError(
+      `Content range is either not valid or size of the payload [${bytes.length}] doesn't match with the chunk size provided.`,
+      416,
+      'InvalidRequest',
+      { httpStatus: 416, innerCode: '0x80090005', repeatRequestId: true },
+    );
+}
 export function install(api) {
   const { store, change, principals, recordHooks, registry } = api;
   // Upload and download sessions keyed by continuation token.
@@ -1196,28 +1218,6 @@ export function install(api) {
     return { status: 204 };
   }
 
-  // A range chunk goes to the session its start opened for the same row and column.
-  function assertRangeSession(session, mapping, column, id) {
-    if (
-      session.mode !== 'range' ||
-      session.entity !== mapping.logicalName ||
-      session.column !== column ||
-      !sameGuid(session.id, id)
-    ) {
-      throw invalid('The file upload session is not valid.');
-    }
-  }
-  // Every chunk but the last one has the announced size. A refused chunk is not stored and leaves the upload open; the
-  // last one completes the file with the chunks stored until then, wherever it starts.
-  function assertChunkRange(match, bytes, { start, end, last }) {
-    if (!match || bytes.length !== end - start + 1 || (!last && bytes.length !== CHUNK_SIZE))
-      throw new DataError(
-        `Content range is either not valid or size of the payload [${bytes.length}] doesn't match with the chunk size provided.`,
-        416,
-        'InvalidRequest',
-        { httpStatus: 416, innerCode: '0x80090005', repeatRequestId: true },
-      );
-  }
   async function chunk(c, { mapping, id, column, kind, def, token }) {
     const session = liveSession(token);
     // A token the service never issued does not decrypt (live cov-writes writes.chunk-bad-session-token).

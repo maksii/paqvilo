@@ -2796,7 +2796,7 @@ export async function operationCall(d, route, common) {
   if ((route.kind === 'property' || route.kind === 'member') && ops.has(route.segment)) {
     // A read of an action's name finds no resource either (live cov2-operations bound-custom-action-unqualified-get).
     const entity = entitySetMapping(d.store.state.mappings, route.set)?.logicalName;
-    const readsFunction = ops.find({ name: route.segment, kind: 'function', binding: 'entity', entity });
+    const readsFunction = ops.find({ name: route.segment, kind: 'function', binding: 'entity', entity }); // NOSONAR: custom registry lookup, not Array#find
     if (common.method === 'POST' || !readsFunction)
       return envelope(404, '0x80060888', `Resource not found for the segment '${route.segment}'`, common.requestId);
     return envelope(400, '', 'Request message has unresolved parameters', common.requestId);

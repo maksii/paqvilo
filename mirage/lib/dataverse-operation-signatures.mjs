@@ -355,7 +355,7 @@ const rowParameter =
   (signature) =>
   ({ name, type }) =>
     !ROW_DATA[signature.name]?.has(name) &&
-    /^mscrm\./.test(type) &&
+    String(type).startsWith('mscrm.') &&
     Boolean(structureOf(type.replace(/^mscrm\./, '')).structure?.table);
 // The messages that take a row as a reference: a row that names no key is no reference.
 const REFERENCE_MESSAGES = new Set(['GrantAccess', 'ModifyAccess', 'RevokeAccess']);

@@ -1744,6 +1744,39 @@ function storedQueryWithinTop(c) {
   return !(Number(params.get('$top')) > c.prefer?.maxPageSize); // NOSONAR: <= differs when $top is not a number or no page size is preferred (NaN, undefined)
 }
 
+// The document of a FetchXML query; malformed XML is an invalid request.
+function parsedFetchXml(xml) {
+  try {
+    return parseXmlDocument(xml);
+  } catch (cause) {
+    if (cause.code === 'InvalidRequest') throw invalid('Invalid XML.', '0x80040201');
+    throw cause;
+  }
+}
+// A page Prefer odata.maxpagesize sizes carries the paging annotations its include list names (live cov4-fetchxml
+// prefer.maxpagesize-with-annotations*); $top beside the query answers rows without them (combo.top-with-paging-annotations).
+function addProjectedPagingAnnotations(c, body, fetched, info, { paged, besideFetch }) {
+  const topped = besideFetch && c.url.searchParams.has('$top');
+  if ((!paged || c.include) && !topped) addFetchPagingAnnotations(c, body, fetched, info);
+}
+// A DELETE of a row that is not there: some standard tables answer it as done, an activity names its base table.
+function missingDelete(c, mapping, key) {
+  const http = c.dataverseHttpReader && !c.portal;
+  if (http && !key.alternate && deletesAbsentRow(mapping.logicalName)) return;
+  const named = deleteNotFoundName(mapping.logicalName);
+  if (http && !key.alternate && named !== mapping.logicalName)
+    throw new DataError(`Entity '${named}' With Id = ${key.text} Does Not Exist`, 404, 'NotFound', {
+      id: key.text,
+      innerCode: '0x80040217',
+    });
+  throw missingByKey(c, mapping, key);
+}
+// A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip,
+// .apply); the UnMaskedData optional parameter is read as on any collection read (masking-rules.test.mjs).
+function assertCollectionReadOptions(c, url, params) {
+  if (readsNatively(c)) assertBesideStoredQuery(withoutUnmasked(params), {});
+  checkQuery(url, { nativeSyntax: true, reading: true });
+}
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
 // and an undefined flag keeps tracking allowed.
 // fieldSecurity is a getter for api.fieldSecurity (dataverse-fls): the extension installs after the handlers exist. Absent or
@@ -4915,15 +4948,6 @@ export function createRecordHandlers({
       },
     });
   }
-  // The document of a FetchXML query; malformed XML is an invalid request.
-  function parsedFetchXml(xml) {
-    try {
-      return parseXmlDocument(xml);
-    } catch (cause) {
-      if (cause.code === 'InvalidRequest') throw invalid('Invalid XML.', '0x80040201');
-      throw cause;
-    }
-  }
   function validateFetchXmlRequest(c, mapping, xml) {
     if (isElastic(mapping) && /<link-entity\b/i.test(xml))
       throw invalid('Link entities are not supported', '0x80048d0b');
@@ -5108,12 +5132,6 @@ export function createRecordHandlers({
       allowAggregateNameOrder: (name) => allowAggregateNameOrder(c, mapping, name),
       ...rowsOptionsOf(c),
     };
-  }
-  // A page Prefer odata.maxpagesize sizes carries the paging annotations its include list names (live cov4-fetchxml
-  // prefer.maxpagesize-with-annotations*); $top beside the query answers rows without them (combo.top-with-paging-annotations).
-  function addProjectedPagingAnnotations(c, body, fetched, info, { paged, besideFetch }) {
-    const topped = besideFetch && c.url.searchParams.has('$top');
-    if ((!paged || c.include) && !topped) addFetchPagingAnnotations(c, body, fetched, info);
   }
   // The body of a FetchXML page with its context, which lists the page's columns.
   function fetchContextBody(c, mapping, { besideFetch, info, ordered, service, nativeColumns }) {
@@ -6344,18 +6362,6 @@ export function createRecordHandlers({
     };
   }
 
-  // A DELETE of a row that is not there: some standard tables answer it as done, an activity names its base table.
-  function missingDelete(c, mapping, key) {
-    const http = c.dataverseHttpReader && !c.portal;
-    if (http && !key.alternate && deletesAbsentRow(mapping.logicalName)) return;
-    const named = deleteNotFoundName(mapping.logicalName);
-    if (http && !key.alternate && named !== mapping.logicalName)
-      throw new DataError(`Entity '${named}' With Id = ${key.text} Does Not Exist`, 404, 'NotFound', {
-        id: key.text,
-        innerCode: '0x80040217',
-      });
-    throw missingByKey(c, mapping, key);
-  }
   async function deleteEntity(c) {
     const { mapping } = c;
     // Resolved and authorized inside the write slot, against the row as earlier queued writes left it.
@@ -8504,12 +8510,6 @@ export function createRecordHandlers({
     return row;
   }
 
-  // A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip,
-  // .apply); the UnMaskedData optional parameter is read as on any collection read (masking-rules.test.mjs).
-  function assertCollectionReadOptions(c, url, params) {
-    if (readsNatively(c)) assertBesideStoredQuery(withoutUnmasked(params), {});
-    checkQuery(url, { nativeSyntax: true, reading: true });
-  }
   // The options of a direct request whose route reads no rows of its own (dataverse-route-options.mjs).
   function assertRouteOptions(c, mapping) {
     const { method, route, url } = c;
