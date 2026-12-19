@@ -761,3 +761,74 @@ test('an image column created as the primary image takes a create, and its size 
     'Error occured when processing image. Reason: File size is too big. MaxSize: 0 MB, Uploaded filesize: 0 MB.',
   );
 });
+
+// @test-kind observation: live cov3-writes/1797638260214 writes.deep-update-single-navigation (and .no-id) and writes.upsert-create-deep-insert answered 400 0x80060888 and wrote nothing
+test('a PATCH that carries a related row is refused, whether it updates or creates', async (t) => {
+  const { request, call, widget, error } = await fixture(t);
+  const row = await widget();
+  const part = randomUUID();
+  assert.equal((await call('parts', { method: 'POST', body: { partid: part, name: 'P' } })).status, 204);
+  const patch = (path, body) => request(path, { method: 'PATCH', headers: json, body: JSON.stringify(body) });
+  const refusal = { code: '0x80060888', message: 'Deep update of navigation properties is not allowed.' };
+  const single = await patch(`parts(${part})`, { name: 'changed', widgetref: { widgetid: randomUUID(), name: 'new' } });
+  assert.equal(single.status, 400);
+  assert.deepEqual(await error(single), refusal);
+  assert.equal((await call(`parts(${part})?$select=name`)).body.name, 'P');
+  const created = randomUUID();
+  const upsert = await patch(`widgets(${created})`, { name: 'W', widget_parts: [{ partid: randomUUID(), name: 'C' }] });
+  assert.equal(upsert.status, 400);
+  assert.deepEqual(await error(upsert), refusal);
+  assert.equal((await call(`widgets(${created})`)).status, 404);
+  assert.equal((await patch(`widgets(${row})`, { note: 'plain' })).status, 204);
+});
+
+// @test-kind observation: live cov3-writes/1797638260214 writes.blocks-upload-over-4mb (0x80090008) and writes.blocks-upload-exactly-4mb (the block taken; its commit refusal is tested in dataverse-files.test.mjs)
+test('a block over 4 MB is refused by its size and a block of 4 MB is taken', async (t) => {
+  const { call, widget } = await fixture(t);
+  const id = await widget();
+  const init = async () =>
+    (
+      await call('InitializeFileBlocksUpload', {
+        method: 'POST',
+        body: {
+          Target: { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: id },
+          FileAttributeName: 'attachment',
+          FileName: 'four.bin',
+        },
+      })
+    ).body.FileContinuationToken;
+  const block = (token, size) =>
+    call('UploadBlock', {
+      method: 'POST',
+      body: { BlockId: 'YmxvY2s=', BlockData: Buffer.alloc(size, 97).toString('base64'), FileContinuationToken: token },
+    });
+  const over = await block(await init(), 4 * 1024 * 1024 + 1);
+  assert.equal(over.status, 400);
+  assert.deepEqual(over.body.error, {
+    code: '0x80090008',
+    message: 'Invalid file chunk size: 4 MB. Maximum chunk size supported: 4 MB.',
+  });
+  const token = await init();
+  assert.equal((await block(token, 4 * 1024 * 1024)).status, 204);
+});
+
+// @test-kind observation: live cov3-writes-idle/1797638321198 writes.chunk-session-idle-expiry: a chunked upload continued after 16 idle minutes
+test('a chunked upload session is still open after sixteen idle minutes', async (t) => {
+  const { request, widget } = await fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const file = `widgets(${await widget()})/attachment`;
+  const start = await request(file + '?x-ms-file-name=idle.txt', {
+    method: 'PATCH',
+    headers: { 'x-ms-transfer-mode': 'chunked' },
+  });
+  const { search } = new URL(start.headers.get('location'));
+  now += 16 * 60 * 1000;
+  const last = await request(file + search, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'content-range': 'bytes 0-4/5' },
+    body: 'hello',
+  });
+  assert.equal(last.status, 204);
+  assert.equal(await (await request(file + '/$value')).text(), 'hello');
+});

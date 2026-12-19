@@ -43,7 +43,7 @@ const valueWriteError = () =>
     nosniff: false,
     repeatRequestId: false,
   });
-const BLOCK_LIMIT = 4194304; // The docs say a block is under 4 MB; the exact native bound is a guess.
+const BLOCK_LIMIT = 4194304; // A block of 4 MB is taken, one byte more is not (live cov3-writes writes.blocks-upload-*-4mb).
 const BLOCK_ID_LIMIT = 64;
 const DEFAULT_MAX_KB = { file: 32768, image: 10240 };
 const CRM = 'Microsoft.Dynamics.CRM.';
@@ -782,7 +782,10 @@ export function install(api) {
   sessionsByApi.set(api, sessions);
   const purge = () => {
     const cutoff = clock() - SESSION_TTL_MS;
-    for (const [token, session] of sessions) if (session.touchedAt < cutoff) sessions.delete(token);
+    // A chunked (range) upload session outlasts the idle time of the block sessions (live cov3-writes-idle
+    // writes.chunk-session-idle-expiry continued after 16 idle minutes); the session cap bounds those.
+    for (const [token, session] of sessions)
+      if (session.mode !== 'range' && session.touchedAt < cutoff) sessions.delete(token);
     for (const [key, entry] of sasInline) if (entry.expiresAt <= clock()) sasInline.delete(key);
   };
   // Memory bounds (simulator settings maxUploadSessions and maxUploadBytes): open upload sessions, and bytes held in memory by
@@ -802,8 +805,20 @@ export function install(api) {
     return total;
   };
   // Refuses growing one session (or a new SAS copy, session null) to `size` bytes past the byte budget.
+  // The least recently used range session other than the one in use gives way to a new upload: range sessions have no idle
+  // expiry, so the simulator's bounds release them. Answers whether one was released.
+  const releaseRange = (keep) => {
+    const stale = [...sessions.entries()]
+      .filter(([, s]) => s.mode === 'range' && s !== keep)
+      .sort(([, a], [, b]) => a.touchedAt - b.touchedAt)[0];
+    if (stale) sessions.delete(stale[0]);
+    return Boolean(stale);
+  };
   const reserve = (session, size) => {
-    if (buffered() - (session ? heldBy(session) : 0) + size > maxBuffered()) {
+    const over = () => buffered() - (session ? heldBy(session) : 0) + size > maxBuffered();
+    let released = true;
+    while (released && over()) released = releaseRange(session);
+    if (over()) {
       throw invalid(
         `The simulator buffers at most ${maxBuffered()} bytes of in-flight uploads (dataverse.maxUploadBytes).`,
       );
@@ -811,10 +826,9 @@ export function install(api) {
   };
   const openSession = (token, session) => {
     purge();
-    if (
-      session.mode !== 'download' &&
-      [...sessions.values()].filter((s) => s.mode !== 'download').length >= maxSessions()
-    ) {
+    const uploads = () => [...sessions.values()].filter((s) => s.mode !== 'download').length;
+    if (session.mode !== 'download' && uploads() >= maxSessions()) releaseRange(null);
+    if (session.mode !== 'download' && uploads() >= maxSessions()) {
       throw invalid(
         `The simulator allows at most ${maxSessions()} open upload sessions (dataverse.maxUploadSessions).`,
       );
@@ -1754,10 +1768,17 @@ export function install(api) {
       ) {
         throw invalid('BlockId must be base64 of up to 64 bytes, the same length for every block of a file.');
       }
-      if (block.length > BLOCK_LIMIT) throw invalid('BlockData is larger than one block.');
-      // Blocks count against MaxSizeInKB as they arrive; a re-sent BlockId replaces its earlier bytes.
+      // A block over 4 MB is refused by its size (live cov3-writes writes.blocks-upload-over-4mb).
+      if (block.length > BLOCK_LIMIT)
+        throw invalid(
+          `Invalid file chunk size: ${mb(block.length)} MB. Maximum chunk size supported: ${mb(BLOCK_LIMIT)} MB.`,
+          '0x80090008',
+        );
+      // Note and attachment blocks count against the attachment rule as they arrive; a file or image column's limit is
+      // checked when the blocks are committed (live cov3-writes writes.blocks-upload-exactly-4mb took a 4 MB block for a
+      // 1 MB column and refused the commit). A re-sent BlockId replaces its earlier bytes.
       const replaced = sizeOf(session.blocks.get(String(input.BlockId)));
-      assertSessionSize(session, session.bytes - replaced + block.length);
+      if (session.role) assertSessionSize(session, session.bytes - replaced + block.length);
       reserve(session, session.bytes - replaced + block.length);
       await stageBlock(session, String(input.BlockId), block);
       session.bytes += block.length - replaced;

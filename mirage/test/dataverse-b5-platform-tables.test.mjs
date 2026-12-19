@@ -229,3 +229,16 @@ test('a portal next link writes the separators of a column list as they are and 
     query,
   );
 });
+
+// @test-kind observation: live cov3-writes/1797638260214 writes.owner-access-team answered the same text with 0x80048340 for an access team (teamType=1)
+test('an access team without the read privilege refused as owner answers the access team code', async (t) => {
+  const { send, store } = await start(t);
+  const team = store.tableRows('team').find((row) => row.isdefault === true);
+  await store.transact(() => {
+    team.teamtype = 1;
+  });
+  const update = await send('PATCH', `x_tickets(${TICKET})`, { 'ownerid@odata.bind': `/teams(${team.teamid})` });
+  assert.equal(update.status, 400);
+  assert.equal(update.json.error.code, '0x80048340');
+  assert.ok(message(update).startsWith(`Principal team (Id=${team.teamid}, type=9, teamType=1, `));
+});

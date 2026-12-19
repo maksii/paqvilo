@@ -658,7 +658,8 @@ test('an image set on create is deletable once afterWrite gives the record its i
   assert.equal(h.store.state.tables.document.find((r) => r.documentid === NEW_ID).entityimage, null);
 });
 
-test('UploadBlock refuses the block that pushes one upload past MaxSizeInKB', async () => {
+// Live cov3-writes/1797638260214 writes.blocks-upload-exactly-4mb: the blocks are taken and the commit is refused.
+test('CommitFileBlocksUpload refuses blocks that together pass MaxSizeInKB', async () => {
   const h = harness();
   const token = (
     await h.handle('InitializeFileBlocksUpload')(
@@ -669,13 +670,17 @@ test('UploadBlock refuses the block that pushes one upload past MaxSizeInKB', as
   const upload = (blockId) =>
     h.handle('UploadBlock')(action({ BlockId: b64(blockId), BlockData: data, FileContinuationToken: token }));
   assert.equal((await upload('block-0001')).status, 204);
+  assert.equal((await upload('block-0002')).status, 204);
   await assert.rejects(
-    upload('block-0002'),
+    h.handle('CommitFileBlocksUpload')(
+      action({ FileName: 'big.bin', BlockList: [b64('block-0001'), b64('block-0002')], FileContinuationToken: token }),
+    ),
     (error) =>
       error.status === 400 &&
       error.details.innerCode === '0x80044a02' &&
       error.message === 'Attachment file size is too big.',
   );
+  assert.equal(h.row().attachment, undefined);
 });
 
 test('upload sessions expire fifteen minutes after they start', async (t) => {

@@ -128,7 +128,8 @@ test('a file or image column created or updated through the metadata API enforce
   assert.equal(image.status, 400, 'a 3,008-byte image exceeds MaxSizeInKB 1');
   assert.match(image.json.error.message, /^Error occured when processing image\. Reason: File size is too big\./);
   assert.equal((await upload('fx_file', Buffer.alloc(1000, 1))).status, 204, 'within the limit');
-  // A chunked upload counts its blocks against the same limit.
+  // A block upload is held to the same limit when it is committed (live cov3-writes/1797638260214
+  // writes.blocks-upload-exactly-4mb took the block and refused the commit).
   const session = await request('POST', 'InitializeFileBlocksUpload', {
     Target: { '@odata.type': `${CRM}fx_doc`, fx_docid: id },
     FileAttributeName: 'fx_file',
@@ -140,8 +141,15 @@ test('a file or image column created or updated through the metadata API enforce
     BlockData: Buffer.alloc(3000, 1).toString('base64'),
     FileContinuationToken: session.json.FileContinuationToken,
   });
-  assert.equal(block.status, 400);
-  assert.equal(block.json.error.message, 'Attachment file size is too big.');
+  assert.equal(block.status, 204);
+  const commit = await request('POST', 'CommitFileBlocksUpload', {
+    FileName: 'big.bin',
+    MimeType: 'application/octet-stream',
+    BlockList: [Buffer.from('block-1').toString('base64')],
+    FileContinuationToken: session.json.FileContinuationToken,
+  });
+  assert.equal(commit.status, 400);
+  assert.equal(commit.json.error.message, 'Attachment file size is too big.');
   // A PUT raises the limit, and the same upload is accepted.
   const fileId = (await request('GET', `${attributes}(LogicalName='fx_file')?$select=MetadataId`)).json.MetadataId;
   assert.equal(

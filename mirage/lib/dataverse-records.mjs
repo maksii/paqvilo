@@ -6032,6 +6032,12 @@ export function createRecordHandlers({
     if (/^(?:W\/)?"[^"]+"$/.test(c.headers['if-none-match']))
       throw invalid("The specified If-None-Match condition isn't  supported for a PATCH request.", '0x80060888');
     const body = bodyOf(mapping.entitySet, c.body, c);
+    // A PATCH takes no related rows, whether it updates or creates (live cov3-writes writes.deep-update-single-navigation and
+    // writes.upsert-create-deep-insert).
+    if (c.dataverseHttpReader && !c.portal && body && typeof body === 'object')
+      for (const [key, value] of Object.entries(body))
+        if (value !== null && typeof value === 'object' && !key.includes('@') && navigationOf(mapping, key))
+          throw invalid('Deep update of navigation properties is not allowed.', '0x80060888');
     // The key row is read inside the write slot, so concurrent upserts of one new key create once and then update.
     let key;
     const outcome = await runWrite(() => {

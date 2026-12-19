@@ -2585,7 +2585,7 @@ export function createPrincipals(store, settings = {}) {
       return flags.length ? flags.join(', ') : 'None';
     },
 
-    /** Refuse a team as the owner of a row of a table none of its roles reads (0x80042f0a). */
+    /** Refuse a team as the owner of a row of a table none of its roles reads (0x80042f0a; 0x80048340 for an access team). */
     assertTeamReads({ team, mapping, caller, create = false, objectTypeCode = DEFAULT_OTC, displayName }) {
       const index = idx(),
         logical = mapping.logicalName,
@@ -2600,8 +2600,10 @@ export function createPrincipals(store, settings = {}) {
         `privilegeCount=${grants.size}, MetadataCachePrivilegesCount=${index.privNames.size - index.localPrivileges.size}, businessUnitId=${unitId}), is missing ${name} privilege (Id=${privilegeId(refId(caller.organizationid), name, store)}) ` +
         `on OTC=${objectTypeCode} for entity '${logical}' (LocalizedName='${label}')${create ? inBusinessUnit(unit, unitId) : ''}. ` +
         `context.Caller=${key(caller.systemuserid)}. Consider adding missed privilege to one of the principal (user/team) roles.`;
+      // An access team is refused with its own code, an owner team with the owner one (live cov3-writes
+      // writes.owner-access-team, gaps crud.owner-bind).
       throw new DataError(message, 400, 'PrivilegeDenied', {
-        innerCode: '0x80042f0a',
+        innerCode: teamTypeOf(store, team.teamid) === ACCESS_TEAM ? '0x80048340' : '0x80042f0a',
         httpStatus: 400,
         privilege: name,
         entity: logical,
