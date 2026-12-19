@@ -66,6 +66,8 @@ const SINGLE_VALUE_OPERATORS = new Set([
   'ends-with',
   'not-end-with',
   'not-on',
+  'mask',
+  'not-mask',
   ...Object.values(CRM_FUNCTIONS)
     .filter((spec) => spec.values === 'one' && spec.operator)
     .map((spec) => spec.operator),
@@ -593,6 +595,9 @@ function convertCondition(state, node, owner, logical) {
   const definition = state.schema.definition(target, attribute);
   // A value takes the place of a compared column (live cov-fetchxml schema.value-and-valueof).
   if (valueof != null && node.attrs.value == null) return convertColumnComparison(state, node, target, definition);
+  // The schema's masks-select is no operator the platform reads, whatever the column and its values (live cov6-fetchxml
+  // mask-operators.*.masks-select.*).
+  if (operator === 'masks-select') throw conversion(`Unknown Condition Operator: ${operator}`, '0x80041120');
   // FetchXML has no not-on, which only a QueryExpression names (live cov-fetchxml op.not-on).
   if (operator === 'not-on') {
     deferQueryRefusal(state, () => {

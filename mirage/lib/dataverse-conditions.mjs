@@ -288,7 +288,7 @@ function compileUserPredicate(op, identity, settings, equal) {
 
 function compileMaskPredicate(op, first, attribute, operator) {
   const mask = Number(scalar(first));
-  if (!Number.isSafeInteger(mask) || mask < 0)
+  if (!Number.isSafeInteger(mask))
     throw new DataError(
       `Condition for attribute '${attribute}': operator ${operator} requires an integer bit mask.`,
       400,
@@ -301,7 +301,8 @@ function compileMaskPredicate(op, first, attribute, operator) {
     if (!Number.isSafeInteger(value)) return false;
     const both = BigInt(value) & bits;
     if (op === 'mask') return both === bits;
-    if (op === 'not-mask') return both !== bits;
+    // The statement reads (column & mask) = 0 (live cov6-fetchxml mask-operators.integer.not-mask.single: 1 is no match of 3).
+    if (op === 'not-mask') return both === 0n;
     return both !== 0n;
   };
 }

@@ -49,6 +49,8 @@ const OPERATOR_NAMES = new Map([
   ['ends-with', 'EndsWith'],
   ['not-end-with', 'DoesNotEndWith'],
   ['not-on', 'NotOn'],
+  ['mask', 'Mask'],
+  ['not-mask', 'NotMask'],
   ['null', 'Null'],
   ['not-null', 'NotNull'],
 ]);
@@ -161,12 +163,23 @@ const CONVERSIONS = {
 /** The .NET type a condition on the column takes, when the platform converts its value; else null. */
 export const conditionClrType = (definition) => CONVERSIONS[fieldKind(definition)]?.[0] ?? null;
 
+// .NET reads a month and a day as that day of the current year (live cov6-fetchxml mask-operators.date.*.fraction: 1.5
+// converts, and the statement fails as with a full date).
+const MONTH_AND_DAY = /^(\d{1,2})\.(\d{1,2})$/;
+function monthAndDay(text) {
+  const [, month, day] = MONTH_AND_DAY.exec(text) ?? [];
+  if (!month || month < 1 || month > 12 || day < 1) return null;
+  const year = new Date().getUTCFullYear();
+  const ms = Date.UTC(year, month - 1, day);
+  return new Date(ms).getUTCDate() === Number(day) ? { ms } : null;
+}
+
 /** Refuse a condition value the column's type cannot hold, as the platform converts it. */
 export function assertConditionValue({ value, definition, attribute, table }) {
   const kind = fieldKind(definition),
     text = String(value ?? '').trim();
   if (kind === 'datetime') {
-    const parsed = parseDateValue(text),
+    const parsed = parseDateValue(text) ?? monthAndDay(text),
       year = parsed ? new Date(parsed.ms).getUTCFullYear() : 0;
     if (!parsed || year < 1753 || year > 9999) {
       const shown = value == null ? '' : ` for ${text}`;
@@ -294,6 +307,20 @@ function assertPrincipalCondition(operator, name, definition) {
   if (type) refuse(`Condition Operator ${name} does not work with attribute type ${type}`, '0x8004034b');
 }
 
+// The database's & takes no text (402: the types are incompatible) and no date (8117: the operand type is invalid) (live
+// cov6-fetchxml mask-operators.{text,date}.*).
+const MASK_OPERATORS = new Set(['mask', 'not-mask']);
+const MASK_SQL_NUMBERS = { string: 402, datetime: 8117 };
+function assertMaskCondition(definition) {
+  const number = MASK_SQL_NUMBERS[fieldKind(definition)];
+  if (number)
+    refuse(
+      ` Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: ${number}`,
+      '0x80044150',
+      500,
+    );
+}
+
 function assertHierarchyCondition(attribute, primaryKey) {
   if (attribute !== primaryKey)
     refuse(
@@ -344,6 +371,7 @@ export function assertPlatformCondition({
   if (PRINCIPAL_OPERATORS.has(operator) || operator === 'eq-useroruserhierarchy')
     return assertPrincipalCondition(operator, name, definition);
   if (operator === 'eq-userlanguage') return assertLanguageCondition(definition);
+  if (MASK_OPERATORS.has(operator)) return assertMaskCondition(definition);
   assertOperandCount({ operator, name, kind, values, definition, attribute, attributeId });
   if (DATE_OPERATORS.has(operator)) return assertDateCondition(operator, name, values, definition, now);
   if (LIST_OPERATORS.has(operator) || RANGE_OPERATORS.has(operator) || CALENDAR_OPERATORS.has(operator))
