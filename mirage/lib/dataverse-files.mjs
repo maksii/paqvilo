@@ -337,8 +337,20 @@ function sniffImage(bytes) {
 }
 
 // Validates one column's file (its size and first bytes) and returns the entry without its bytes; the caller stores them.
-function prepared({ logical, id = null, column, kind, def, name, size, head, mimeType, now = Date.now() }) {
-  assertSize(kind, maxBytes(kind, def), size);
+function prepared({
+  logical,
+  id = null,
+  column,
+  kind,
+  def,
+  name,
+  size,
+  head,
+  mimeType,
+  now = Date.now(),
+  sized = true,
+}) {
+  if (sized) assertSize(kind, maxBytes(kind, def), size);
   const detected = kind === 'image' ? sniffImage(head) : null;
   if (kind === 'image' && !detected) throw imageFailure(logical, id, column);
   return {
@@ -1410,6 +1422,9 @@ export function install(api) {
     }
     const bytes = Buffer.from(value, 'base64');
     const fileId = fileUuid();
+    // A record write of the primary image is not held to MaxSizeInKB; another image column is (live cov2-writes
+    // writes.image-json-over-max-size stored one byte over 1 MB in the primary image, cov2-writes-defs
+    // writes.image-upload-over-max-size.small-limit.json refused one byte over 10 KB in a non-primary one).
     const entry = (files[fileId] = prepared({
       logical: mapping.logicalName,
       id,
@@ -1420,6 +1435,7 @@ export function install(api) {
       size: bytes.length,
       head: bytes,
       now: clock(),
+      sized: !isPrimary(mapping, column, def),
     }));
     if (routed(fileKey(fileId))) {
       storage().holdWrite?.(fileKey(fileId));

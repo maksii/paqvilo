@@ -832,3 +832,39 @@ test('a chunked upload session is still open after sixteen idle minutes', async 
   assert.equal(last.status, 204);
   assert.equal(await (await request(file + '/$value')).text(), 'hello');
 });
+
+// @test-kind observation: live cov2-writes/1797636111104 writes.blocks-download-zero-length.fraction (DownloadBlock Offset 1.5 read from byte 2) and writes.image-json-over-max-size (a record write stored one byte over the limit in the primary image)
+test('an Int64 operation parameter takes a fraction, and a record write of the primary image is not held to its size', async (t) => {
+  const { call, request, widget } = await fixture(t);
+  const id = await widget();
+  await request(`widgets(${id})/attachment`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'ten.txt' },
+    body: '0123456789',
+  });
+  const target = { '@odata.type': 'Microsoft.Dynamics.CRM.widget', widgetid: id };
+  const token = (
+    await call('InitializeFileBlocksDownload', {
+      method: 'POST',
+      body: { Target: target, FileAttributeName: 'attachment' },
+    })
+  ).body.FileContinuationToken;
+  const block = await call('DownloadBlock', {
+    method: 'POST',
+    body: { Offset: 1.5, BlockLength: 4, FileContinuationToken: token },
+  });
+  assert.equal(block.status, 200, JSON.stringify(block.body));
+  assert.equal(Buffer.from(block.body.Data, 'base64').toString(), '2345');
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const big = Buffer.concat([png, Buffer.alloc(10 * 1024 * 1024 + 1 - png.length)]).toString('base64');
+  const write = await request(`widgets(${id})`, {
+    method: 'PATCH',
+    headers: json,
+    body: JSON.stringify({ picture: big }),
+  });
+  assert.equal(write.status, 204);
+  assert.ok((await call(`widgets(${id})?$select=pictureid`)).body.pictureid);
+});

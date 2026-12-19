@@ -581,6 +581,10 @@ class PayloadReader {
   parameter(name, node, spec) {
     if (spec?.structure && !spec.collection) return this.structure(node, spec);
     if (!spec?.type) return nodeValue(node);
+    // An Int64 operation parameter takes a number with a fraction; the operation converts it (live cov2-writes
+    // writes.blocks-download-zero-length.fraction read DownloadBlock Offset 1.5 as 2).
+    if (!spec.collection && spec.type === 'Int64' && node.type === 'number' && /^-?\d+\.\d+$/.test(node.text))
+      return Number(node.text);
     if (!spec.collection) return this.scalar(node, spec.type, name, 'parameter');
     if (node.type === 'object')
       throw this.fail(
