@@ -19,7 +19,13 @@ import {
 // authorizes each call here before the store runs under the bypass identity.
 import { DataError } from './data-error.mjs';
 import { assertAttachmentObject } from './platform-settings.mjs';
-import { callerParties, isPartyCollection, stampActivityAddresses } from './dataverse-activity-parties.mjs';
+import {
+  callerParties,
+  createdParties,
+  isPartyCollection,
+  replacedParties,
+  stampActivityAddresses,
+} from './dataverse-activity-parties.mjs';
 import { assertPluginMessageAdmission } from './plugin-message-admission.mjs';
 import { refuseDeleteMultiple } from './plugin-platform-messages.mjs';
 import { isConnectorDataverseSpan } from './connector-definition.mjs';
@@ -168,6 +174,7 @@ import {
   standardNavigation,
   inheritedNavigation,
   deletesAbsentRow,
+  selectedWith,
   deleteNotFoundName,
   ownerNavigation,
   standardTableDef,
@@ -436,6 +443,8 @@ function keyAsDeclared(mapping, text, kindOf) {
   );
 }
 const ACTIVITY_VIEW = 'activitypointer';
+// A party's bind to the row it names (partyid_<table>@odata.bind).
+const PARTY_BIND = /^partyid_\w+@odata\.bind$/;
 const notFoundRecord = (logical, id, innerCode = '0x80040217') =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode });
 // A request by an alternate key names the key, one by a named id the row (live open40 code.*, named.*).
@@ -3966,6 +3975,10 @@ export function createRecordHandlers({
     const names = parseSelect(text) ?? [];
     if (!names.length) return null;
     const columns = names.filter((name) => !readNavigation(c, mapping, name));
+    const brought = columns
+      .map((name) => selectedWith(mapping.logicalName, name))
+      .filter((name) => name && !columns.includes(name));
+    if (brought.length) return [...columns, ...brought].join(',');
     return columns.length === names.length ? text : columns.join(',') || mapping.idColumn;
   }
 
@@ -6289,8 +6302,15 @@ export function createRecordHandlers({
 
   async function createEntity(c) {
     const { mapping } = c;
-    const body = bodyOf(mapping.entitySet, c.body, c);
-    if (c.dataverseHttpReader && !c.portal) assertAttachmentObject(mapping.logicalName, body);
+    let body = bodyOf(mapping.entitySet, c.body, c);
+    if (c.dataverseHttpReader && !c.portal) {
+      assertAttachmentObject(mapping.logicalName, body);
+      const key = partyCollectionKey(mapping, body);
+      if (key) {
+        assertPartyRows(body[key]);
+        body = { ...body, [key]: createdParties(body[key], partyRules(mapping)) };
+      }
+    }
     const row = await runWrite(async () => {
       const data = await createData(c, mapping, body);
       const created = await withKeyViolation(mapping, data, () =>
@@ -6352,14 +6372,54 @@ export function createRecordHandlers({
   // An activity PATCH may name its collection of parties: the list replaces the caller's parties, the platform's Owner and
   // Regarding stay (live cov9-writes/1797673579065 writes.r9-email-draft-with-activity-parties.patch-parties answers 204;
   // .parties-after holds Owner and the new To party, .patch-parties.read the new recipient and no sender).
-  function partyReplacement(mapping, body) {
+  // The name of an activity's collection of parties in a write body, if the body holds one.
+  function partyCollectionKey(mapping, body) {
     if (!body || typeof body !== 'object' || standardTableDef(mapping.logicalName)?.isActivity !== true) return null;
-    const key = Object.keys(body).find(
-      (name) => Array.isArray(body[name]) && isPartyCollection(navigationOf(mapping, name)),
+    return (
+      Object.keys(body).find((name) => Array.isArray(body[name]) && isPartyCollection(navigationOf(mapping, name))) ??
+      null
     );
+  }
+  // Whether an activity reads its parties into party-list columns (an email's from, to, cc, bcc; a task has none), and the
+  // participation types the party table's option set accepts.
+  function partyRules(mapping) {
+    const fields = declaredFields(mapping.logicalName, true) ?? {};
+    const partyLists = Object.keys(fields).some((name) => fieldKind(readDefinition(mapping, name)) === 'partylist');
+    const type = readDefinition(store.resolveMapping('activityparty'), 'participationtypemask');
+    const accepted = (Array.isArray(type?.options) ? type.options : []).map((option) => Number(option?.value));
+    return { partyLists, accepted };
+  }
+  // A party bound to a row that is not there is refused before the activity is written, by the table's schema name (live
+  // cov12-writes/1797712228306 writes.r12-activity-upsert-create-with-parties.invalid-absent-user: an upsert-create PATCH
+  // answers 404 Entity 'SystemUser' With Id = … Does Not Exist and creates no email; its .post twin the same).
+  // The table a party's bind names, or null when Mirage has none (the bind's own checks then answer).
+  function partyTable(set) {
+    try {
+      return store.resolveMapping(set);
+    } catch {
+      return null;
+    }
+  }
+  function assertPartyRows(parties) {
+    for (const party of parties)
+      for (const [key, value] of Object.entries(party && typeof party === 'object' ? party : {})) {
+        if (!PARTY_BIND.test(key) || typeof value !== 'string') continue;
+        const reference = refOf(value);
+        const target = partyTable(reference.set);
+        if (!target || reference.id.includes('=') || store.findByKey(target, reference.id)) continue;
+        const named = standardTableDef(target.logicalName)?.schemaName ?? target.schemaName ?? target.logicalName;
+        throw new DataError(`Entity '${named}' With Id = ${reference.id} Does Not Exist`, 404, 'NotFound', {
+          innerCode: '0x80040217',
+        });
+      }
+  }
+  function partyReplacement(mapping, body) {
+    const key = partyCollectionKey(mapping, body);
     if (!key) return null;
-    const { [key]: parties, ...rest } = body;
-    return { body: rest, rel: navigationOf(mapping, key), parties };
+    assertPartyRows(body[key]);
+    const { [key]: written, ...rest } = body;
+    const parties = replacedParties(written, partyRules(mapping));
+    return parties && { body: rest, rel: navigationOf(mapping, key), parties };
   }
   async function replaceParties(c, mapping, id, { rel, parties }) {
     const partyMapping = store.resolveMapping(rel.entity);

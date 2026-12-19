@@ -1751,6 +1751,10 @@ export function install(api) {
     if (parts.some((part) => part === undefined) /* NOSONAR: retain sparse-array behavior */)
       throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
     assertTargetTakesFile(store, input.Target, logical);
+    // An attachment's commit creates its row, so a Target without its activity is refused as a create is, also when it
+    // names an attachment that exists (live cov12-writes/1797712228306 writes.r12-note-blocks-update-existing.attachment,
+    // .no-file and .columns; cov6-writes writes.r6-annotation-commit-unknown-block.other-role).
+    if (session.own) assertAttachmentObject(logical, input.Target);
     principals.authorize({ user: c.user, entity: logical, operation: 'create' });
     const target = input.Target && typeof input.Target === 'object' ? input.Target : {};
     const filename = input.FileName ?? target.filename ?? null;
@@ -1775,8 +1779,14 @@ export function install(api) {
     }
     const id = session.rowId;
     sessions.delete(token);
-    const answer = logical === 'annotation' ? { AnnotationId: id } : { ActivityMimeAttachmentId: id };
-    return reply(c, name, { ...answer, FileSizeInBytes: size });
+    // A note's answer names the row first, an attachment's its size first (live cov12-writes/1797712228306
+    // writes.r12-note-blocks-update-existing.fresh and .attachment.fresh; cov9-writes/1797673579065
+    // writes.r9-attachment-blocks-round-trip.commit).
+    const answer =
+      logical === 'annotation'
+        ? { AnnotationId: id, FileSizeInBytes: size }
+        : { FileSizeInBytes: size, ActivityMimeAttachmentId: id };
+    return reply(c, name, answer);
   }
 
   // Initialize*BlocksDownload takes Target (the annotation or activitymimeattachment row).

@@ -62,9 +62,10 @@ const NO_READ_PROCESSOR = new Map([
 export const lacksReadProcessor = (logical, message) => NO_READ_PROCESSOR.get(logical)?.has(message) === true;
 
 // Standard tables whose DELETE of a row that is no longer there answers 204 (live cov9-writes/1797673579065 cleanup.attachment0
-// to .attachment8, after the email delete took the attachments and their reads answered 404). A note is not one: the runner's
-// own cleanup DELETEs of owned notes end on 404 (cov5-writes, gaps, operations-actions).
-const ABSENT_DELETE_SUCCEEDS = new Set(['activitymimeattachment']);
+// to .attachment8, after the email delete took the attachments and their reads answered 404). A note is one too: live
+// cov12-writes/1797712228306 cleanup.note4 answers 204 for the note cleanup.freshNote had deleted (its .gone read 404), and
+// cov10-writes/1797692952815 cleanup.note0 for a note that never existed; no recorded note DELETE answers 404.
+const ABSENT_DELETE_SUCCEEDS = new Set(['activitymimeattachment', 'annotation']);
 /** Whether a DELETE of a row of this standard table that is not there succeeds. */
 export const deletesAbsentRow = (logical) => ABSENT_DELETE_SUCCEEDS.has(logical);
 /**
@@ -73,6 +74,14 @@ export const deletesAbsentRow = (logical) => ABSENT_DELETE_SUCCEEDS.has(logical)
  */
 export const deleteNotFoundName = (logical) =>
   logical !== ACTIVITY_BASE && standardTableDef(logical)?.isActivity === true ? 'ActivityPointer' : logical;
+
+// Columns a $select of a standard table's column brings along: a note read that names _objectid_value also answers
+// objecttypecode (live cov12-writes/1797712228306, every note read of writes.r12-note-blocks-update-existing and
+// writes.r12-note-attachment-removed-by-patch). An activity's _regardingobjectid_value brings no regardingobjecttypecode
+// (live cov10-writes/1797692952815 task reads), so this is a fact of the note table, not of a lookup's type column.
+const SELECTED_WITH = new Map([['annotation', new Map([['_objectid_value', 'objecttypecode']])]]);
+/** The column a $select of this standard table's column also answers, or null. */
+export const selectedWith = (logical, name) => SELECTED_WITH.get(logical)?.get(name) ?? null;
 
 // Lookups the platform answers without the referenced row's name: a note's or an attachment's regarding object (live
 // cov2-cross cross.std-annotation-row, cov2-odata-query r2.standard.annotationsByRegarding, cov9-writes/1797673579065

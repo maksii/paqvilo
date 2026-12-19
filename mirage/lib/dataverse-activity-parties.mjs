@@ -3,6 +3,8 @@
 // Live cov9-writes/1797673579065 writes.r9-email-draft-with-activity-parties (create, .parties, .patch-parties,
 // .parties-after, .patch-parties.read).
 
+import { DataError } from './data-error.mjs';
+
 const PARTY_TABLE = 'activityparty';
 const OWNER = 9;
 const REGARDING = 8;
@@ -67,3 +69,49 @@ export const callerParties = (store, id) => partiesOf(store, id).filter((party) 
 
 /** Whether a navigation of an activity is its collection of parties (<activity>_activity_parties). */
 export const isPartyCollection = (rel) => rel?.many === true && !rel.intersect && rel.entity === PARTY_TABLE;
+
+// A party of a type the option set holds (any type when Mirage has no option set for it).
+const acceptedType = (party, accepted) => !accepted.length || accepted.includes(Number(party?.participationtypemask));
+// A party names its row by a partyid bind (partyid_<table>@odata.bind) or a stored partyid lookup.
+const PARTY_BIND = /^partyid(?:_\w+)?@odata\.bind$/;
+const namesPartyRow = (party) => party.partyid != null || Object.keys(party).some((key) => PARTY_BIND.test(key));
+
+/**
+ * The parties a Web API create takes from an activity's collection of them. An activity with party-list columns (an
+ * email's from, to, cc and bcc) reads the collection into them, and a party of no accepted participation type is dropped
+ * (live cov12-writes/1797712228306 writes.r12-activity-upsert-create-with-parties.invalid-mask and .invalid-no-mask, with
+ * their .post twins: the email keeps its Owner party alone). Any other activity (a task) creates each party as a row: a type
+ * outside the option set is refused (.task.invalid-mask.post), then a party that names no row, whose partyobjecttypecode
+ * stays empty (.task.party.post). `accepted` holds the participation types of the option set.
+ */
+export function createdParties(parties, { partyLists, accepted }) {
+  const known = (party) => acceptedType(party, accepted);
+  if (partyLists) return parties.filter(known);
+  for (const party of parties) {
+    if (party?.participationtypemask != null && !known(party))
+      throw new DataError(
+        `A validation error occurred. The value ${party.participationtypemask} of 'participationtypemask' on record of type '${PARTY_TABLE}' is outside the valid range. Accepted Values: ${accepted.join(',')}`,
+        400,
+        'PicklistValueOutOfRange',
+        { innerCode: '0x8004431a' },
+      );
+  }
+  if (parties.some((party) => party && typeof party === 'object' && !namesPartyRow(party)))
+    throw new DataError(
+      "Attribute 'partyobjecttypecode' cannot be NULL. Source: RequiredFieldValidator.ValidateForCreate, Context: Field is null during Create operation",
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80040200' },
+    );
+  return parties;
+}
+
+/**
+ * The parties a PATCH (an update or an upsert-create) keeps from an activity's collection of them: an activity with
+ * party-list columns replaces its caller's parties with those of an accepted type (live cov12-writes/1797712228306
+ * writes.r12-activity-upsert-create-with-parties and .invalid-mask, upsert-creates answering 204); for any other activity
+ * the collection is a related row the PATCH refuses (.task.party and .task.invalid-mask: Deep update of navigation
+ * properties is not allowed), null here.
+ */
+export const replacedParties = (parties, { partyLists, accepted }) =>
+  partyLists ? parties.filter((party) => acceptedType(party, accepted)) : null;

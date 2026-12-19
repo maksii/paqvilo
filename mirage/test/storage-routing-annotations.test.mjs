@@ -11,6 +11,7 @@ import { localOrganizationService } from '../lib/local-organization-service.mjs'
 const NOTE = '77777777-7777-4777-8777-7777777777c1';
 const BLOCK_NOTE = '77777777-7777-4777-8777-7777777777c2';
 const BLOCK_ATTACHMENT = '77777777-7777-4777-8777-7777777777c3';
+const BLOCK_EMAIL = '77777777-7777-4777-8777-7777777777c4';
 const BODY = b64('invented note body '.repeat(40));
 const note = (id = NOTE, documentbody = BODY) => ({
   annotationid: id,
@@ -101,12 +102,13 @@ for (const mode of MODES) {
   // commit declares no FileName parameter ($metadata document.012), so the attachment is sent the same way.
   test(`block-committed notes and attachments store their bytes once and download unchanged ${mode.label}`, async (t) => {
     const h = await routingApi(t, { storage: mode.storage });
-    const blocks = async (logical, kind, chunks, id, filename) => {
+    const blocks = async (logical, kind, chunks, id, filename, object = {}) => {
       const Target = {
         '@odata.type': `Microsoft.Dynamics.CRM.${logical}`,
         [`${logical}id`]: id,
         filename,
         mimetype: 'text/plain',
+        ...object,
       };
       const init = await h.call('POST', `Initialize${kind}BlocksUpload`, { Target });
       const token = init.json.FileContinuationToken,
@@ -117,12 +119,19 @@ for (const mode of MODES) {
     };
     const committedNote = await blocks('annotation', 'Annotation', ['hello ', 'notes'], BLOCK_NOTE, 'notes.txt');
     assert.equal(committedNote.status, 200, JSON.stringify(committedNote.json));
+    // An attachment's Target names its activity, without which the commit is refused (live cov12-writes/1797712228306
+    // writes.r12-note-blocks-update-existing.attachment): a draft email of the fixture.
+    assert.equal((await h.call('POST', 'emails', { activityid: BLOCK_EMAIL, subject: 'carrier' })).status, 204);
     const attachment = await blocks(
       'activitymimeattachment',
       'Attachment',
       ['attached ', 'bytes'],
       BLOCK_ATTACHMENT,
       'attached.txt',
+      {
+        'objectid_activitypointer@odata.bind': `/activitypointers(${BLOCK_EMAIL})`,
+        objecttypecode: 'email',
+      },
     );
     assert.equal(attachment.status, 200, JSON.stringify(attachment.json));
     const noteId = committedNote.json.AnnotationId,

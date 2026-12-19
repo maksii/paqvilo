@@ -493,11 +493,17 @@ const lookupAnnotation = '@Microsoft.Dynamics.CRM.lookuplogicalname';
 // writes.r5-annotation-download-no-document.setup.read).
 // The note names its object's table, and a body written by an update without a type is application/octet-stream (live
 // cov6-writes writes.r6-note-update-and-nav-create: a note created through the navigation, then given a body by PATCH).
+// An update that empties the body (null or '') leaves no document of size 0, its file name and type kept (live
+// cov12-writes/1797712228306 writes.r12-note-attachment-removed-by-patch, .documentbody and .empty-body).
 const markDocument = (row, written, created = false) => {
   if (written.documentbody || written.__blobkey) {
     row.isdocument = true;
     if (!created) row.mimetype ??= 'application/octet-stream';
   } else if (created) row.filesize ??= 0;
+  else if (Object.hasOwn(written, 'documentbody') && row.__blobkey == null) {
+    row.isdocument = false;
+    row.filesize = 0;
+  }
   const object = row.objectid?.logical_name;
   if (typeof object === 'string' && object) row.objecttypecode = object;
 };
