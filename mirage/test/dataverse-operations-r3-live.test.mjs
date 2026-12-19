@@ -195,3 +195,84 @@ test('the options of a global choice the Web API creates have an empty external 
   assert.equal(read.status, 200, read.text);
   assert.equal(read.json.Options[0].ExternalValue, '');
 });
+
+const customApiRow = (id, uniquename, extra) => ({
+  customapiid: id,
+  uniquename,
+  name: uniquename,
+  bindingtype: 0,
+  boundentitylogicalname: null,
+  isfunction: false,
+  isprivate: false,
+  allowedcustomprocessingsteptype: 0,
+  executeprivilegename: null,
+  workflowsdkstepenabled: false,
+  ...extra,
+});
+const requiredParameter = (id, uniquename, type) => ({
+  customapirequestparameterid: id,
+  customapiid: '56000000-0000-4000-8000-0000000000f1',
+  uniquename,
+  name: uniquename,
+  type,
+  isoptional: false,
+});
+const missingParameters = (names) =>
+  `InnerException : Microsoft.OData.ODataException: One or more parameters of the operation 'x_Needs' are missing from the request payload. The missing parameters are: ${names}.`;
+
+function customApiState() {
+  const state = fixtureState();
+  state.tables.customapi = [
+    customApiRow('56000000-0000-4000-8000-0000000000f1', 'x_Needs'),
+    customApiRow('56000000-0000-4000-8000-0000000000f2', 'x_RowFn', {
+      bindingtype: 1,
+      boundentitylogicalname: 'x_item',
+      isfunction: true,
+    }),
+  ];
+  state.tables.customapirequestparameter = [
+    requiredParameter('57000000-0000-4000-8000-0000000000f1', 'Name', 10),
+    requiredParameter('57000000-0000-4000-8000-0000000000f2', 'Count', 7),
+  ];
+  state.tables.customapiresponseproperty = [
+    {
+      customapiresponsepropertyid: '58000000-0000-4000-8000-0000000000f1',
+      customapiid: '56000000-0000-4000-8000-0000000000f2',
+      uniquename: 'Reply',
+      name: 'Reply',
+      type: 10,
+    },
+  ];
+  return state;
+}
+
+// Live r3-temp-custom-api-required-parameters (.no-body, .string-only, .string-null) and
+// r3-temp-custom-api-bound-function-on-probe.missing-row.
+test('custom API calls: every missing required parameter is listed, a body-less call misses the field, a bound function runs on a missing row', async (t) => {
+  const { send } = await start(t, customApiState());
+  for (const [body, names] of [
+    [{}, 'Name,Count'],
+    [{ Name: 'x' }, 'Count'],
+    [{ Count: 1 }, 'Name'],
+  ]) {
+    const answer = await send('POST', 'x_Needs', body);
+    assert.equal(answer.status, 400, answer.text);
+    assert.ok(answer.json.error.message.includes(missingParameters(names)), answer.text);
+  }
+  const nulled = await send('POST', 'x_Needs', { Name: null, Count: 1 });
+  assert.ok(
+    nulled.json.error.message.endsWith(
+      "A null value was found for the property named 'Name', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.",
+    ),
+    nulled.text,
+  );
+  refusal(
+    await send('POST', 'x_Needs'),
+    400,
+    '0x80040203',
+    "Required field 'Name' is missing for RequestName='x_Needs'",
+  );
+  const absent = await send('GET', 'x_items(20000000-0000-4000-8000-0000000000ff)/Microsoft.Dynamics.CRM.x_RowFn()');
+  assert.equal(absent.status, 200, absent.text);
+  assert.equal(absent.json.Reply, null);
+});

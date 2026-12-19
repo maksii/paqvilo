@@ -409,12 +409,12 @@ function seed(store) {
 }
 
 // Only a collection-bound action names its entity set in the reader error.
-const payloadError = (detail, context) =>
+const payloadError = (detail, context, reader) =>
   new DataError(
     `Error identified in Payload provided by the user for Entity :'${context.target?.id ? '' : (context.target?.mapping?.entitySet ?? '')}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: ${detail}`,
     400,
     'InvalidRequest',
-    { innerCode: '0x80048d19', dataverseReaderTarget: 'operation' },
+    { innerCode: '0x80048d19', dataverseReaderTarget: 'operation', ...(reader ? { dataverseReader: reader } : {}) },
   );
 const literal = (value) => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value));
 
@@ -440,28 +440,29 @@ function conversionFailure(type, value, context, property) {
   return `Cannot convert the literal '${literal(shown)}' to the expected type '${expected}'.`;
 }
 
-function assignMissingParameter(typed, parameter, type, row, context, value) {
+function assignMissingParameter(typed, parameter, type, row, context, value, absent) {
   // A required function parameter given as null reaches the message, which lacks the field (live cov-operations
   // custom-function-null-literal); one the URL does not name finds no resource.
   if (!parameter.isoptional && row.isfunction && value === null)
     throw requiredField(parameter.uniquename, row.uniquename);
   if (!parameter.isoptional && row.isfunction) throw notFound(row.uniquename);
-  if (
-    !parameter.isoptional &&
-    type === 'String' &&
-    context.method === 'POST' &&
-    context.dataverseHttpReader?.hasJsonBody === true
-  )
+  // An action body names every required parameter: the reader lists all it misses, whatever their types; a null
+  // required string is refused as it is read; with no body the message finds the field missing (live cov3-operations-defs
+  // 1797639826792 r3-temp-custom-api-required-parameters and its .no-body, .string-only and .string-null steps).
+  const json = context.method === 'POST' && context.dataverseHttpReader?.hasJsonBody === true;
+  if (!parameter.isoptional && json && value === undefined)
     throw payloadError(
-      value === undefined
-        ? `One or more parameters of the operation '${row.uniquename}' are missing from the request payload. The missing parameters are: ${parameter.uniquename}.`
-        : `A null value was found for property named '${parameter.uniquename}', expected type 'Edm.String[Nullable=False]' does not allow null values.`,
+      `One or more parameters of the operation '${row.uniquename}' are missing from the request payload. The missing parameters are: ${absent.join(',')}.`,
       context,
+      { position: 'operation', reason: 'missing-parameter' },
     );
-  if (!parameter.isoptional)
-    throw new DataError(`Required parameter '${parameter.uniquename}' is missing.`, 400, 'InvalidRequest', {
-      innerCode: '0x80040203',
-    });
+  if (!parameter.isoptional && json && type === 'String')
+    throw payloadError(
+      `A null value was found for the property named '${parameter.uniquename}', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.`,
+      context,
+      { position: 'operation', reason: 'null-value' },
+    );
+  if (!parameter.isoptional) throw requiredField(parameter.uniquename, row.uniquename);
   typed[parameter.uniquename] = INPUT_DEFAULTS[type] ?? null;
 }
 
@@ -557,6 +558,7 @@ function checkParameters(store, row, c) {
   const input = c.method === 'POST' ? actionInput(row, params, c, stampMs(store, store.clock)) : (c.params ?? {});
   checkParameterNames(input, params, row, c);
   const typed = {};
+  const absent = params.filter((p) => !p.isoptional && input[p.uniquename] === undefined).map((p) => p.uniquename);
   for (const p of params) {
     const type = typeOf(p.type),
       value = input[p.uniquename];
@@ -565,7 +567,7 @@ function checkParameters(store, row, c) {
       // Optional arguments are always present. Native value types receive
       // their CLR default; reference-based SDK types receive null. Input
       // DateTime.MinValue has Unspecified Kind, independent of response defaults.
-      assignMissingParameter(typed, p, type, row, c, value);
+      assignMissingParameter(typed, p, type, row, c, value, absent);
       continue;
     }
     const converted = typedValue(type, value);
@@ -1869,7 +1871,9 @@ function operationOf(api, row, options) {
     kind: row.isfunction ? 'function' : 'action',
     binding: BINDINGS[row.bindingtype],
     entity: row.bindingtype ? row.boundentitylogicalname : undefined,
-    acceptsTargetReference: row.bindingtype === 1 && !row.isfunction,
+    // A bound function, like a bound action, runs with the reference of a row that does not exist (live cov3-operations-defs
+    // 1797639826792 r3-temp-custom-api-bound-function-on-probe.missing-row: 200, Reply null).
+    acceptsTargetReference: row.bindingtype === 1,
     handle: (c) => invoke(api, name, c, options),
     // A getter, so the CSDL follows response properties and parameters added after registration.
     get csdl() {
