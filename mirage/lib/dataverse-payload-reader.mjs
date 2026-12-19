@@ -914,6 +914,15 @@ const PROPERTY_VALUES = {
     if (Math.abs(value) < 7.922816251426434e28) return convertScalar(node, 'Decimal');
     throw plainFault('Value was either too large or too small for a Decimal.', '0x0', 500);
   },
+  // A BigInt column takes no string and no Double; IEEE754Compatible does not apply to the untyped value (live cov8-writes
+  // writes.r8-ieee754-decimal-on-row.big.*.put.*).
+  Int64(node, found, { name, entity }) {
+    if (found === 'System.Int32') return Number(node.text);
+    throw plainFault(
+      `Type Mismatch: Type of Attribute: ${entity}.${name} is: System.Int64. However, Type of passed-in value is: ${found}`,
+      '0x80040203',
+    );
+  },
   Boolean(node, found, { name, entity }) {
     if (node.type === 'boolean') return node.value;
     throw new DataError(

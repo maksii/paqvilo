@@ -6682,7 +6682,13 @@ export function createRecordHandlers({
       // A PUT without a body clears the property.
       if (c.emptyBody) return writeProperty(c, c.route.segment, null);
       assertPayloadMediaType(c.method, c.headers['content-type'], { set: '', area: 'property' });
-      if (c.payload) return writeProperty(c, c.route.segment, undefined, readerOf(c).property(c.payload));
+      if (c.payload) {
+        const node = readerOf(c).property(c.payload);
+        // The value is untyped: a Decimal or Money number is written under IEEE754Compatible as well (live cov8-writes
+        // writes.r8-ieee754-decimal-on-row.decimal.ct.put.number, .money.both.put.number).
+        c.dataverseHttpReader.decimalsRead = true;
+        return writeProperty(c, c.route.segment, undefined, node);
+      }
     }
     const body = bodyOf(c.mapping.entitySet, c.body, c);
     assertPropertyBody(body);

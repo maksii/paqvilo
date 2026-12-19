@@ -68,8 +68,21 @@ const EXPOSE = 'x-ms-file-size, x-ms-file-name, mimetype';
 const EXPOSE_RANGE = 'x-ms-file-size, x-ms-file-name, x-ms-chunk-size, mimetype';
 // A completed range session takes a new upload of the same column from its first chunk, into a file of its own (its id is
 // drawn when that upload sends a chunk).
+// A last chunk commits only a file whose announced total its blocks can hold: fewer blocks than that total takes chunks
+// is a missing chunk (live cov8-writes writes.r8-chunked-upload-multi-chunk-206.out-of-order.0 and .reused.last; .gap and
+// .overlap committed the blocks they held). The column limit counts the bytes held at the commit, never a chunk before it
+// (live cov8-writes writes.r8-chunked-upload-over-column-limit: 206 for a 4 MB chunk on a 1 MB column, its last chunk refused;
+// cov2-writes writes.chunk-final-over-max stored a last chunk that announced one byte over the limit).
+function assertCommittable(kind, def, blocks, total, received) {
+  if (blocks < Math.ceil(total / CHUNK_SIZE))
+    throw invalid(
+      'Commit file operation failed. Either the specified block list is invalid or some chunk(s) are missing to upload.',
+      '0x80090006',
+    );
+  assertSize(kind, maxBytes(kind, def), received);
+}
 function restartSession(session) {
-  Object.assign(session, { received: 0, chunks: [], head: undefined, fileId: undefined, key: undefined });
+  Object.assign(session, { received: 0, chunks: new Map(), fileId: undefined, key: undefined });
 }
 // CSDL for the six actions, so $metadata lists their parameters and response types.
 const CSDL = {
@@ -1098,7 +1111,7 @@ export function install(api) {
         def,
         name,
         received: 0,
-        chunks: [],
+        chunks: new Map(),
         fileId,
         key: fileKey(fileId),
       });
@@ -1185,9 +1198,11 @@ export function install(api) {
         'InvalidRequest',
         { httpStatus: 416, innerCode: '0x80090005', repeatRequestId: true },
       );
-    // The limit counts the bytes received, not the total a range announces (live cov2-writes writes.chunk-final-over-max
-    // stored a last chunk that announced one byte over the limit).
-    assertSize(kind, maxBytes(kind, def), session.received + bytes.length);
+    // A chunk is a block named by where it starts: one sent again replaces it (live cov8-writes
+    // writes.r8-chunked-upload-multi-chunk-206.repeated read back the second one's bytes).
+    const held = session.chunks.get(start);
+    const received = session.received - (held?.length ?? 0) + bytes.length;
+    if (last) assertCommittable(kind, def, session.chunks.size + (held ? 0 : 1), total, received);
     if (!session.fileId) {
       session.fileId = fileUuid();
       session.key = fileKey(session.fileId);
@@ -1197,20 +1212,26 @@ export function install(api) {
     const renamed = namedFile(c);
     if (renamed) session.name = renamed;
     if (last && !session.name) throw invalid('x-ms-file-name is required.');
-    const block = `r${session.received}`;
-    reserve(session, session.received + bytes.length);
-    if (routed(session.key)) {
+    const block = `r${start}`;
+    reserve(session, received);
+    if (routed(session.key))
       await awaitStored(
         () => storage().files.put(session.key, bytes, { blockId: block }),
         () => failedWrite(mapping.logicalName, id, session.key),
       );
-      session.chunks.push(block);
-    } else session.chunks.push(bytes);
-    if (session.received === 0) session.head = bytes.subarray(0, 16);
-    session.received += bytes.length;
-    if (!last) return { status: 206, headers: { 'OData-Version': '4.0' } };
-    // The session stays open: a last chunk sent again replaces the file (live cov-writes writes.chunk-after-complete).
-    const data = routed(session.key) ? null : Buffer.concat(session.chunks);
+    session.chunks.set(start, {
+      part: routed(session.key) ? block : bytes,
+      length: bytes.length,
+      head: bytes.subarray(0, 16),
+    });
+    session.received = received;
+    // A chunk short of the last one answers 206 with no body, typed as the 204 that completes the file is (live cov8-writes
+    // writes.r8-chunked-upload-multi-chunk-206).
+    if (!last) return { status: 206, headers: { 'OData-Version': '4.0', 'Content-Type': 'text/html; charset=utf-8' } };
+    // The last chunk commits the blocks held, in the order they start. The session stays open with none: a last chunk sent
+    // again alone completes a file that one chunk holds (live cov-writes writes.chunk-after-complete).
+    const parts = [...session.chunks].sort(([a], [b]) => a - b).map(([, part]) => part);
+    const data = routed(session.key) ? null : Buffer.concat(parts.map(({ part }) => part));
     const entry = prepared({
       logical: mapping.logicalName,
       id,
@@ -1219,7 +1240,7 @@ export function install(api) {
       def,
       name: session.name,
       size: session.received,
-      head: session.head ?? Buffer.alloc(0),
+      head: parts[0]?.head ?? Buffer.alloc(0),
       mimeType: mimeOf(c),
       now: clock(),
     });
@@ -1229,7 +1250,12 @@ export function install(api) {
       else {
         entry.key = session.key;
         await awaitStored(
-          () => storage().files.commit(session.key, session.chunks, { contentType: entry.mimeType }),
+          () =>
+            storage().files.commit(
+              session.key,
+              parts.map(({ part }) => part),
+              { contentType: entry.mimeType },
+            ),
           () => failedWrite(mapping.logicalName, id, session.key),
         );
       }
@@ -1981,18 +2007,19 @@ export function install(api) {
       // writes.blocks-download-zero-length.fraction read from 2 for 1.5).
       const offset = toInt64(input.Offset ?? 0);
       const length = toInt64(input.BlockLength ?? 0);
-      if (!Number.isInteger(offset) || !Number.isInteger(length) || length < 0) {
+      if (!Number.isInteger(offset) || !Number.isInteger(length)) {
         throw invalid('Offset must be a whole number and BlockLength one or more.');
       }
-      // Native answers a negative Offset with the whole file and ignores BlockLength; a BlockLength of 0 reads to the end
-      // (live writes.blocks-download-zero-length), an Offset past the end fails unnamed (its .past-end step).
+      // Native answers a negative Offset or a negative BlockLength with the whole file, whatever the other is (live cov8-writes
+      // writes.r8-downloadblock-negative-offset and its .negative-length-mid step); a BlockLength of 0 reads to the end (live
+      // writes.blocks-download-zero-length), an Offset past the end fails unnamed (its .past-end step).
       const size = storedSize(entry);
       if (offset >= size && size > 0) throw invalid(UNEXPECTED, UNDECRYPTED_INNER);
       let block;
       if (offset >= size) block = Buffer.alloc(0);
       else {
         const end = length === 0 ? size : Math.min(offset + length, size);
-        const range = offset < 0 ? undefined : { start: offset, end: end - 1 };
+        const range = offset < 0 || length < 0 ? undefined : { start: offset, end: end - 1 };
         block = await readStoredBytes(api, entry, range);
       }
       return reply(c, 'DownloadBlock', { Data: block.toString('base64') });

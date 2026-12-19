@@ -416,6 +416,8 @@ const STRINGS = {
   Binary: binary,
 };
 
+// The types whose JSON spelling IEEE754Compatible decides: a string with it, a number without it.
+const IEEE754_TYPES = new Set(['Decimal', 'Int64']);
 /**
  * Converts a scalar node to the named EDM type (without the Edm. prefix) and returns the JavaScript value the store takes.
  * Throws ConversionFault. `now` dates a time that names no day.
@@ -425,7 +427,7 @@ export function convertScalar(node, type, { ieee754Compatible = false, now = Dat
   if (node.type === 'string') return convertString(node.value, type, ieee754Compatible, now);
   const source = scalarType(node);
   if (source === type) {
-    if (type === 'Decimal' && ieee754Compatible) throw conflict(type);
+    if (IEEE754_TYPES.has(type) && ieee754Compatible) throw conflict(type);
     return node.type === 'boolean' ? node.value : numberValue(node.text);
   }
   const converted = node.type === 'number' && otherNumber(node.text, type, source, ieee754Compatible);
@@ -452,7 +454,8 @@ function narrowedNumber(text, type) {
 }
 function convertString(value, type, ieee754Compatible, now) {
   if (type === 'String') return value;
-  if (type === 'Decimal' && !ieee754Compatible) throw conflict(type);
+  // An Int64 follows IEEE754Compatible as a Decimal does (live cov8-writes writes.r8-ieee754-decimal-on-row.big.*).
+  if (IEEE754_TYPES.has(type) && !ieee754Compatible) throw conflict(type);
   return STRINGS[type](value, now);
 }
 // A number read as a wider type (Decimal, Double or Int64) as { value }, or null when its value does not fit the type.
