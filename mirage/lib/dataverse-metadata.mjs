@@ -2480,7 +2480,21 @@ export function createMetadataService({
     );
   }
 
+  // The platform lookups of every custom table (lk_<table>_createdby and the others), which only its many-to-one list
+  // writes: RelationshipDefinitions names them too, by SchemaName and by id (live cov11b-operations 1797708784469
+  // r11-key-value-case-global-choice-and-relationship.probe-owner.definitions.native and
+  // r11-key-name-case-and-foreign-key-names.probe-owner.definitions.id: 200).
+  function platformLookupRelationships() {
+    const all = relationshipRecords();
+    const known = new Set(all.map((r) => r.schemaName));
+    return logicalNames()
+      .filter((logical) => customTable(source(logical)))
+      .flatMap((logical) => httpManyToOneRecords(logical, all))
+      .filter((r) => !known.has(r.schemaName));
+  }
+
   // A table's many-to-one relationships over HTTP: the platform lookups of a custom table first, then the others by the
+
   // column number of their lookup column (unknown numbers last, in registration order).
   // all: the relationship records of the request, when it has read them already.
   function httpManyToOneRecords(logical, all = relationshipRecords()) {
@@ -3486,12 +3500,12 @@ export function createMetadataService({
       const named = keyName(text);
       const byId = !named && GUID.test(text);
       const wanted = (named ?? text).toLowerCase();
-      const records = relationshipRecords();
       // A relationship is named by its SchemaName as the service spells it (live cov11-operations 1797705449828
       // r11-key-value-case-global-choice-and-relationship.contact-annotation.definitions.lower: 'contact_annotation' 404).
-      const hit = byId
-        ? records.find((r) => metadataIdOf('relationship', r.schemaName).toLowerCase() === wanted)
-        : records.find((r) => (named ? r.schemaName === named : r.schemaName.toLowerCase() === wanted));
+      const lookup = { byId, named, wanted, idOf: (schemaName) => metadataIdOf('relationship', schemaName) };
+      const matches = (r) => relationshipKeyMatches(r, lookup);
+      const hit = relationshipRecords().find(matches) ?? platformLookupRelationships().find(matches);
+
       if (!hit) return null;
       const shape = relationshipShape(hit);
       if (cast) return shape['@odata.type'] === `#Microsoft.Dynamics.CRM.${castName(cast)}` ? shape : null;
@@ -3591,6 +3605,13 @@ export function createMetadataService({
 }
 
 // A relationship's SchemaName when the mapping gives none: N:N takes its intersect table, 1:N is "<table>_<nav>". Writers share this default.
+// A relationship record a key names: by id in any case, a named SchemaName exactly, a bare name in any case.
+function relationshipKeyMatches(record, { byId, named, wanted, idOf }) {
+  if (byId) return idOf(record.schemaName).toLowerCase() === wanted;
+
+  return named ? record.schemaName === named : record.schemaName.toLowerCase() === wanted;
+}
+
 export function relationshipSchemaName(logical, nav, rel) {
   return rel.schemaName ?? (rel.intersect ? rel.intersect.entity : `${logical}_${nav}`);
 }

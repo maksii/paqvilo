@@ -1571,7 +1571,12 @@ function relationshipSegment(
   const projected = (item) => metadata.selectMetadata(item, select);
   const list = items ?? missing(segment);
   if (segmentKey == null) return collection(filterItems(metadata, list, filter).map(projected), path, type);
-  const found = keyedItem(list, segmentKey);
+  // A keyed many-to-one member is never found, by SchemaName or by id in either case (live cov11b-operations 1797708784469
+  // r11-key-value-case-global-choice-and-relationship.*.ManyToOneRelationships.native and
+  // r11-key-name-case-and-foreign-key-names.*.ManyToOneRelationships.id/.id-upper: 404 for contact_customer_accounts
+  // and lk_pqwp_probe_createdby, both in the listing).
+  const found = segment === 'ManyToOneRelationships' ? null : keyedItem(list, segmentKey);
+
   if (!found) throw missingMember(segment, segmentKey, key);
   return single(projected(found), `${path}/$entity`, type, false);
 }

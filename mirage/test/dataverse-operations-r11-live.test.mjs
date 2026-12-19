@@ -162,3 +162,26 @@ test('metadata key names are spelled exactly and belong to their set', async (t)
   );
   assert.equal((await send('GET', `${table}/OneToManyRelationships(${relationshipId})`)).status, 200);
 });
+
+// @test-kind observation: live cov11b-operations 1797708784469 r11-key-value-case-global-choice-and-relationship (contact-account and probe-owner .ManyToOneRelationships.native, probe-owner .definitions.native) and r11-key-name-case-and-foreign-key-names (.ManyToOneRelationships.id/.id-upper, probe-owner .definitions.id/.id-upper): a keyed many-to-one member is never found, though the listing has it, while RelationshipDefinitions names it, a custom table's platform lookup too, by SchemaName and by its id in either case
+test('a keyed many-to-one member is not found; RelationshipDefinitions names it, platform lookups included', async (t) => {
+  const send = await start(t);
+  const book = "EntityDefinitions(LogicalName='new_book')";
+  const listed = (await send('GET', `${book}/ManyToOneRelationships?$select=SchemaName,MetadataId`)).json.value;
+  const names = listed.map((item) => item.SchemaName);
+  assert.ok(names.includes('new_shelf_books') && names.includes('lk_new_book_createdby'), names.join());
+  for (const { SchemaName, MetadataId } of listed.filter((item) =>
+    /^(?:new_shelf_books|lk_new_book_createdby)$/.test(item.SchemaName),
+  )) {
+    for (const key of [`SchemaName='${SchemaName}'`, MetadataId, MetadataId.toUpperCase()]) {
+      const reply = await send('GET', `${book}/ManyToOneRelationships(${key})?$select=SchemaName`);
+      assert.deepEqual(answer(reply), [
+        404,
+        '0x80060888',
+        `Navigation property ManyToOneRelationships With Id = ${key} does not exist on Metadata Entity with ID = LogicalName='new_book'`,
+      ]);
+      const named = await send('GET', `RelationshipDefinitions(${key})?$select=SchemaName`);
+      assert.deepEqual([named.status, named.json.SchemaName], [200, SchemaName]);
+    }
+  }
+});
