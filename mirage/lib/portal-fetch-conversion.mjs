@@ -66,14 +66,20 @@ export function assertPortalFetchConvertible(store, xml, metadata) {
   if (fault?.details?.unannotated) throw portalConversionFault(fault.message);
 }
 
+// The recorded Dataverse faults of the query the portal sends on: a paging cookie fault (r6-spare-fetch a and b) and a
+// condition value fault, 0x80040203 (r6-spare-fetch-config-ab-1797657358485 after.a and after.b: next-x-days 0 on a
+// listed date column, "The condition value should be greater than zero."). Other faults of the native validator keep
+// the portal's own answers.
+const RECORDED_QUERY_FAULT = (fault) =>
+  /Paging Cookie/i.test(fault.message) || fault.details?.innerCode === '0x80040203';
+
 /**
  * The fault Dataverse answers for the query the portal sends on (400 9004010D with cdscode and, with
- * Webapi/error/innererror on, its own message: next-x-days 0 on a listed date column answered 0x80040203 "The condition
- * value should be greater than zero.", r6-spare-fetch-config-ab-1797657358485 after.a and after.b), or null.
+ * Webapi/error/innererror on, its own message), or null.
  */
 export function portalFetchQueryFault(store, xml, metadata) {
   const fetch = readFetch(xml);
   if (!fetch) return null;
   const fault = nativeFault(store, fetch, metadata);
-  return fault && !fault.details?.unannotated ? fault : null;
+  return fault && !fault.details?.unannotated && RECORDED_QUERY_FAULT(fault) ? fault : null;
 }
