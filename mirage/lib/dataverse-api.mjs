@@ -508,7 +508,10 @@ function send(res, result, requestId, { cors = false, coding = null, charset = n
   // streamed without a length.
   if (res.req?.method === 'HEAD')
     res.setHeader('content-length', payload === undefined ? 0 : Buffer.byteLength(payload));
-  else if (status === 200 && (headers['content-type'] === 'application/xml' || size > LARGEST_BUFFERED))
+  else if (
+    status === 200 &&
+    (result.streamed || headers['content-type'] === 'application/xml' || size > LARGEST_BUFFERED)
+  )
     res.setHeader('transfer-encoding', 'chunked');
   res.statusCode = status;
   res.end(payload);

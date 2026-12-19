@@ -32,6 +32,9 @@ import { bmpThumbnail, gifThumbnail } from './portal-image-formats.mjs';
 import { unmatchedMediaMessage } from './dataverse-payload-reader.mjs';
 
 const CHUNK_SIZE = 4194304;
+// The size from which a whole file download is streamed without a Content-Length: live cov8b-writes/1797669594674
+// writes.r8b-download-size.65536.value had one, .1048576.value and the larger ones none (sizes between were not recorded).
+const STREAMED_FROM = 1048576;
 const UNNAMED = 'Untitled.txt';
 const UNDECRYPTED_INNER = '0x80040216';
 // A file's $value takes no write: the reader finds no media type for its byte stream (live cov-writes
@@ -1323,10 +1326,12 @@ export function install(api) {
       'Content-Disposition': fileColumnDisposition('inline', entry.name),
       'Access-Control-Expose-Headers': EXPOSE,
     };
-    // An image without size=full answers the thumbnail with no file headers at all.
+    // An image without size=full answers the thumbnail with no file headers at all. A whole file of STREAMED_FROM bytes or more is
+    // sent without its length.
     if (range === undefined)
       return {
         status: 200,
+        ...(kind === 'file' && size >= STREAMED_FROM ? { streamed: true } : {}),
         headers: { ...(thumbnail ? {} : base), ...(kind === 'file' ? { 'OData-Version': undefined } : {}) },
         body: whole ?? (await readStoredBytes(api, entry)),
         contentType: servedType,
@@ -1350,7 +1355,9 @@ export function install(api) {
       );
     if (!match || start >= size) throw unsatisfiable();
     const end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1);
-    if (end < start) throw unsatisfiable();
+    // A range reads at most one chunk (live cov8b-writes/1797669594674 writes.r8b-download-size.4194305.range.whole: 416 for
+    // bytes 0-4194304, 206 for the 4194304 bytes of .4194304.range.whole).
+    if (end < start || end - start + 1 > CHUNK_SIZE) throw unsatisfiable();
     return {
       status: 206,
       headers: {
