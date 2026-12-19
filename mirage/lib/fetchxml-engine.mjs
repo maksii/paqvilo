@@ -336,10 +336,13 @@ function appendXmlToken(token, stack, maxDepth) {
   stack.push(node);
 }
 
-/** The column a paging cookie names for an order: a lookup's or a choice's label column, else the column itself. */
+/**
+ * The column a paging cookie names for an order: a lookup's, a choice's or a yes/no column's label column, else the column
+ * itself (live cov4-fetchxml cookie.boolean-order.page1: a yes/no order is named <column>name with its label).
+ */
 export function cookieColumnName(name, definition) {
   if (name === 'owninguser') return name;
-  return ['lookup', 'choice'].includes(fieldKind(definition)) ? `${name}name` : name;
+  return ['lookup', 'choice', 'boolean'].includes(fieldKind(definition)) ? `${name}name` : name;
 }
 
 /** Small non-resolving XML parser. Declarations and external entities are rejected. */
@@ -883,6 +886,16 @@ const cookieValue = (value) => {
   if (typeof raw === 'boolean') return raw ? '1' : '0';
   return String(raw);
 };
+// The Web API writes a date and time bound in UTC with its offset, and a date-only bound at midnight without one (live
+// cov4-fetchxml cookie.datetime-order.page1 and desc-page1, cookie.dateonly-order.page1 and page2-no-cookie).
+function webApiCookieValue(value, definition) {
+  const raw = scalar(value);
+  if (fieldKind(definition) !== 'datetime' || typeof raw !== 'string') return cookieValue(value);
+  const date = /^\d{4}-\d{2}-\d{2}/.exec(raw)?.[0];
+  if (date && isDateOnlyField(definition)) return `${date}T00:00:00`;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? new Date(ms).toISOString().replace(/(?:\.\d+)?Z$/, '+00:00') : cookieValue(value);
+}
 // A cookie value is text: its sort key takes the column's type, so it orders against the rows' keys as the row values do.
 // A column without metadata takes a number when the page's rows hold numbers.
 function cursorSortKey(text, definition, sample, timeZoneOffsetMinutes) {
@@ -2557,8 +2570,9 @@ function clusteredSumOrAverage(column, values) {
     const kind = column === spec.attribute ? null : fieldKind(spec.definition);
     const text = (value) => {
       if (kind === 'lookup') return lookupName(value) ?? '';
-      if (kind === 'choice') return formattedValue(scalar(value), spec.definition, settings) ?? cookieValue(value);
-      return cookieValue(value);
+      if (kind === 'choice' || kind === 'boolean')
+        return formattedValue(scalar(value), spec.definition, settings) ?? cookieValue(value);
+      return webApiCookieValue(value, spec.definition);
     };
     const bound = (name, value) =>
       isEmpty(value) ? ` ${name}null="1"` : ` ${name}="${xmlEscapeAttribute(text(value))}"`;

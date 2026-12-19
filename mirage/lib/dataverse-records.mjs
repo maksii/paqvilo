@@ -454,6 +454,14 @@ function linkFilter(text) {
   if (!text?.trim()) return '';
   const conditions = [];
   for (const part of text.split(/\s+and\s+/i)) {
+    const starts = STARTS_WITH.exec(part);
+    if (starts) {
+      const value = starts[2].replaceAll("''", "'");
+      conditions.push(
+        `<condition attribute="${starts[1]}" operator="begins-with" value="${xmlAttributeText(value)}" />`,
+      );
+      continue;
+    }
     const match = ODATA_COMPARISON.exec(part);
     if (!match) return null;
     const [, property, operator, literal] = match;
@@ -472,9 +480,21 @@ function linkFilter(text) {
   return `<filter>${conditions.join('')}</filter>`;
 }
 const BOOLEAN_TEXT = { true: '1', false: '0' };
+// startswith(column,'text') filters the link by the text's start (live cov4-fetchxml combo.expand-filter-function).
+const STARTS_WITH = /^\s*startswith\(\s*([A-Za-z_]\w*)\s*,\s*'((?:[^']|'')*)'\s*\)\s*$/i;
 // The alias of a link that a $expand beside FetchXML joins (live cov2-fetchxml combo.expand-single-valued).
 const EXPAND_ALIAS = '_LinkEntityAliasPrefix';
 const FETCH_OPEN = /^(\s*<fetch\b)([^>]*)/i;
+const countBesideTop = () =>
+  new DataError(
+    "The top attribute can't be specified with paging attribute returntotalrecordcount",
+    400,
+    'InvalidFetchXml',
+    {
+      innerCode: '0x80040203',
+      platformName: 'InvalidArgument',
+    },
+  );
 const countsRows = (c) => /^\s*true\s*$/.test(c.url.searchParams.get('$count') ?? '');
 // $top beside FetchXML keeps that many of its rows (live cov2-fetchxml combo.top-beside-fetch).
 function toppedRows(c, rows, besideFetch) {
@@ -4797,11 +4817,12 @@ export function createRecordHandlers({
   // HTTP FetchXML includes requested totals even without returntotalrecordcount. An uncounted result reports -1.
   function addFetchCountAnnotations(c, body, xml, fetched, service, { odataCount = false } = {}) {
     // returntotalrecordcount="true" answers the count (capped like $count) and, when included, the total and its limit flag.
+    // $count beside the query counts as the attribute does, the total annotations too (live cov2-fetchxml
+    // combo.count-beside-fetch, cov4-fetchxml combo.count-beside-top.aggregate).
     const counted =
-      /<fetch\b[^>]*?\breturntotalrecordcount\s*=\s*["'](?:true|1)["']/i.test(xml) && fetched.total_record_count >= 0;
-    // $count beside the query answers the count alone (live cov2-fetchxml combo.count-beside-fetch).
-    if (counted || (odataCount && fetched.total_record_count >= 0))
-      body['@odata.count'] = Math.min(fetched.total_record_count, PAGE_CAP);
+      (odataCount || /<fetch\b[^>]*?\breturntotalrecordcount\s*=\s*["'](?:true|1)["']/i.test(xml)) &&
+      fetched.total_record_count >= 0;
+    if (counted) body['@odata.count'] = Math.min(fetched.total_record_count, PAGE_CAP);
     const includeTotals = counted || service || (c.dataverseHttpReader && !c.portal);
     if (includeTotals && c.include?.(RECORD_COUNT))
       body[`@${RECORD_COUNT}`] = counted ? fetched.total_record_count : -1;
@@ -4898,8 +4919,12 @@ export function createRecordHandlers({
   function withFetchOptions(c, mapping, xml) {
     const params = c.url.searchParams;
     xml = withOrderBy(xml, params.get('$orderby'));
-    if (countsRows(c) && !/<fetch\b[^>]*?\s(?:top|aggregate|returntotalrecordcount)\s*=/i.test(xml))
+    // An aggregate counts its rows; beside a top the query refuses the count it adds (live cov4-fetchxml
+    // combo.count-beside-top and .aggregate).
+    if (countsRows(c) && !/<fetch\b[^>]*?\sreturntotalrecordcount\s*=/i.test(xml)) {
+      if (/<fetch\b[^>]*?\stop\s*=/i.test(xml)) throw countBesideTop();
       xml = xml.replace(FETCH_OPEN, (whole, open, attributes) => `${open} returntotalrecordcount="true"${attributes}`);
+    }
     const links = fetchExpansions(c, mapping)
       .filter(({ relationship }) => relationship.many === false && relationship.from)
       .map(({ item, relationship }) => expandedLink(item, relationship));
@@ -4970,7 +4995,10 @@ export function createRecordHandlers({
     if (nativeColumns) httpCollectionActions(c, mapping, body);
     addFetchCountAnnotations(c, body, authored, fetched, service, { odataCount: besideFetch && countsRows(c) });
     body.value = rows;
-    if (!paged) addFetchPagingAnnotations(c, body, fetched, info);
+    // A page Prefer odata.maxpagesize sizes carries the paging annotations its include list names (live cov4-fetchxml
+    // prefer.maxpagesize-with-annotations*); $top beside the query answers rows without them (combo.top-with-paging-annotations).
+    const topped = besideFetch && c.url.searchParams.has('$top');
+    if ((!paged || c.include) && !topped) addFetchPagingAnnotations(c, body, fetched, info);
     addFetchLinkAnnotations(c, body, info);
     const headers = fetchHeaders(c, rows, xml, webApi);
     return {
@@ -5080,6 +5108,14 @@ export function createRecordHandlers({
       .filter((name, index, names) => !(names.includes(`${name}_url`) && names.includes(`${name}id`)))
       .sort(); // NOSONAR: ordinal order is the platform's
   const isMoneyRead = (mapping, columns) => columns.some((name) => isMoney(mapping, name));
+  // The currency a money column brings, moved from the end to just after the first money column the query reads.
+  function withCurrencyAfterMoney(mapping, own, columns) {
+    const currency = 'transactioncurrencyid';
+    const money = own.findIndex((name) => isMoney(mapping, name));
+    if (money < 0 || columns.includes(currency) || !own.includes(currency)) return own;
+    const rest = own.filter((name) => name !== currency);
+    return [...rest.slice(0, money + 1), currency, ...rest.slice(money + 1)];
+  }
   const holdsColumn = (row, name) => row[name] != null || Object.hasOwn(row, `_${name}_value`);
   const projectedNavigations = (names) => names.filter((name) => name.endsWith('()')).map((name) => name.slice(0, -2));
   // The columns of a row that joins tables, in the order its column bag keeps them; null for a row without linked columns.
@@ -5166,9 +5202,14 @@ export function createRecordHandlers({
       (read ?? []).filter((col) => col.companion && col.alias == null).map((col) => col.attribute),
     );
     const isLookup = (name) => fieldKind(readDefinition(mapping, name)) === 'lookup';
-    // A money column is read with its currency.
+    // A money column is read with its currency, which the bag takes right after it (live cov4-fetchxml
+    // cookie.money-decimal-order.money.page1).
     const extra = [...added, ...(isMoneyRead(mapping, columns) ? ['transactioncurrencyid'] : [])];
-    const own = [...columns.filter(present), ...extra.filter((name) => !columns.includes(name) && present(name))];
+    const own = withCurrencyAfterMoney(
+      mapping,
+      [...columns.filter(present), ...extra.filter((name) => !columns.includes(name) && present(name))],
+      columns,
+    );
     // The image, its moment and its address are added after the other columns (live open31 fetch.*, q17w linkdown.root.2).
     const ranked = [
       ...own.filter((name) => !isImagePart(mapping, name)),
