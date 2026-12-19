@@ -578,9 +578,9 @@ test('more than 1000 operations across change sets are refused with the reader t
     });
 });
 
-// @test-kind observation: live cov5-writes/1797648510646 writes.r5-json-batch-method-not-string (.url-object, .group-id-newline)
-// reads a method or URL that is no string as the JSON reader does, and keeps a line feed in a change set member id
-test('a JSON batch item method or url that is no string is refused by the reader, a line feed in an id is kept', () => {
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-json-batch-method-not-string (.url-object) reads a method or
+// URL that is no string as the JSON reader does
+test('a JSON batch item method or url that is no string is refused by the reader', () => {
   const item = (fields) => ({ id: '1', headers: jsonHeaders, method: 'GET', url: 'widgets', ...fields });
   assert.throws(() => parseBatch('application/json', jsonBatch([item({ method: 1 })])), {
     status: 400,
@@ -593,8 +593,13 @@ test('a JSON batch item method or url that is no string is refused by the reader
     message:
       "An unexpected 'StartObject' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.",
   });
-  const parsed = parseBatch('application/json', jsonBatch([item({ id: '1\n2', method: 'POST', atomicityGroup: 'g' })]));
-  assert.equal(parsed.parts[0].requests[0].refId, '1\n2');
+});
+
+// @test-kind security: a bare line feed in a change set member id would be written into the answer's Content-ID header; live
+// cov5-writes/1797648510646 writes.r5-json-batch-method-not-string.group-id-newline echoes it, Mirage refuses it on purpose
+test('a line feed in a JSON change set member id is refused although the live service echoes it', () => {
+  const item = { id: '1\n2', headers: jsonHeaders, method: 'POST', url: 'widgets', atomicityGroup: 'g' };
+  assert.throws(() => parseBatch('application/json', jsonBatch([item])), { status: 400 });
 });
 
 test('single POST response uses batchresponse framing with 204, OData-EntityId and Location', async () => {

@@ -304,9 +304,9 @@ function appendGroupMember(changeset, item, request) {
   if (item.headers == null)
     throw Object.assign(invalid('Object reference not set to an instance of an object.', '0x0'), { status: 500 });
   if (request.refId !== undefined) {
-    // A line feed is echoed as it is (live cov5-writes writes.r5-json-batch-method-not-string.group-id-newline); a carriage
-    // return would end the Content-ID header.
-    if (request.refId.includes('\r')) throw invalid(JSON_BATCH);
+    // A line break would be written into the Content-ID header of the answer: refused on purpose, though the live service
+    // echoes a bare line feed (deliberate difference: cov5-writes writes.r5-json-batch-method-not-string.group-id-newline).
+    if (/[\r\n]/.test(request.refId)) throw invalid(JSON_BATCH);
     request.contentId = request.refId;
   }
   changeset.requests.push(request);
