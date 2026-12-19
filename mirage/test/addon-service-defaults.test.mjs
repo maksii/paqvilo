@@ -98,24 +98,24 @@ describe('add-on services answer their unconfigured state', () => {
   });
 
   it('flow messages reject malformed input before the service', async () => {
-    const machines = await call('POST', `${CRM}BatchGetFlowMachineStatus`, { machineIds: 'not-a-list', version: '1' });
+    const machines = await call('POST', `BatchGetFlowMachineStatus`, { machineIds: 'not-a-list', version: '1' });
     assert.equal(machines.status, 400);
     assert.equal(machines.body.error.code, '0x80048d0b');
     const parsed = JSON.parse(machines.body.error.message);
     assert.equal(parsed.errorCode, 'InvalidArgument');
     assert.equal(parsed.message, "Invalid 'machineIds' input parameter. String list expected.");
-    const listed = await call('POST', `${CRM}BatchGetFlowMachineStatus`, { machineIds: '["m1"]', version: '1' });
+    const listed = await call('POST', `BatchGetFlowMachineStatus`, { machineIds: '["m1"]', version: '1' });
     assert.equal(listed.body.error.code, '0x80061113');
-    const updates = await call('POST', `${CRM}RetrieveFlowUpdates`, { ObjectId: 'invented' });
+    const updates = await call('POST', `RetrieveFlowUpdates`, { ObjectId: 'invented' });
     assert.equal(updates.body.error.code, '0x80040265');
     assert.equal(updates.body.error.message, 'Invalid objectId: invented');
-    const actions = await call('POST', `${CRM}RetrieveConnectorActions`, {
+    const actions = await call('POST', `RetrieveConnectorActions`, {
       ConnectionReference: { '@odata.type': `${CRM}account`, accountid: ACCOUNT },
     });
     assert.equal(actions.body.error.code, '0x80040224');
     assert.equal(actions.body.error.message, 'Unexpected entity of type account provided.');
     // The Power Apps connection messages need a user token, which an application user has not.
-    const connections = await call('POST', `${CRM}RetrievePowerAppsConnections`, {});
+    const connections = await call('POST', `RetrievePowerAppsConnections`, {});
     assert.equal(connections.body.error.code, '0x80040216');
     assert.match(connections.body.error.message, /^AccessToken not found\./);
   });
@@ -127,13 +127,13 @@ describe('add-on services answer their unconfigured state', () => {
   });
 
   it('AI messages reject malformed input, and a task status of an absent service fails', async () => {
-    const job = await call('POST', `${CRM}GetJobStatus`, { istrain: false });
+    const job = await call('POST', `GetJobStatus`, { istrain: false });
     assert.equal(job.body.error.code, '0x80040265');
     assert.deepEqual(JSON.parse(job.body.error.message), {
       operationStatus: 'Invalid',
       error: { type: 'Error', code: 'InvalidArgument', message: 'Failed to parse GUID: ' },
     });
-    const analytics = await call('POST', `${CRM}QuestionAnalytics`, {
+    const analytics = await call('POST', `QuestionAnalytics`, {
       startDateTime: 'a',
       endDateTime: 'b',
       state: 'c',
@@ -141,22 +141,22 @@ describe('add-on services answer their unconfigured state', () => {
     });
     assert.equal(analytics.body.error.code, '0x80048d0b');
     assert.equal(analytics.body.error.message, '`botId` input is empty or an invalid Guid.');
-    const task = await call('POST', `${CRM}GetWorkIQTaskStatus`, { sessionId: 'a', workspaceId: 'b' });
+    const task = await call('POST', `GetWorkIQTaskStatus`, { sessionId: 'a', workspaceId: 'b' });
     assert.equal(task.body.error.code, '0x80040265');
     assert.equal(task.body.error.message, 'GetWorkIQTaskStatus failed');
-    const pm = await call('POST', `${CRM}IsPmEnabled`, {});
+    const pm = await call('POST', `IsPmEnabled`, {});
     assert.equal(pm.body.response, null);
   });
 
   it('Copilot Studio reads its feature flags from the solution-form settings and the row version counter', async () => {
-    const set = await call('POST', `${CRM}PvaGetFeatureControlSet`, {});
+    const set = await call('POST', `PvaGetFeatureControlSet`, {});
     assert.equal(set.status, 200);
     assert.deepEqual(JSON.parse(set.body.FeatureControlSet), [
       { FeatureName: 'EnableFeature_InventedOne', IsEnabled: true },
       { FeatureName: 'EnableFeature_InventedTwo', IsEnabled: false },
       { FeatureName: 'JobsMessageDispatcher_Invented', IsEnabled: true },
     ]);
-    const limit = await call('POST', `${CRM}RetrieveFeatureControlSetting`, {
+    const limit = await call('POST', `RetrieveFeatureControlSetting`, {
       NamespaceValue: 'PowerVA.Features',
       FeatureControlName: 'Plugins_InventedSeconds',
     });
@@ -166,25 +166,25 @@ describe('add-on services answer their unconfigured state', () => {
       Name: 'Plugins_InventedSeconds',
       NamespaceValue: 'PowerVA.Features',
     });
-    const scoped = await call('POST', `${CRM}RetrieveBoolFeatureControlSetting`, {
+    const scoped = await call('POST', `RetrieveBoolFeatureControlSetting`, {
       NamespaceValue: 'PowerVA.Features',
       FeatureControlName: 'Scoped',
     });
     assert.equal(scoped.body.error.code, '0x80040216');
-    const version = await call('POST', `${CRM}PvaGetMaxDatabaseVersion`, {});
+    const version = await call('POST', `PvaGetMaxDatabaseVersion`, {});
     assert.equal(version.body.VersionInfo, String(store.state.rowVersion ?? 0));
   });
 
   it('Teams chat linking has no chats, and fails for a row that does not exist', async () => {
-    const config = await call('POST', `${CRM}GetEntityLinkChatConfig`, { RegardingEntityName: 'account' });
+    const config = await call('POST', `GetEntityLinkChatConfig`, { RegardingEntityName: 'account' });
     assert.equal(config.status, 204);
-    const linked = await call('POST', `${CRM}GetLinkedChats`, {
+    const linked = await call('POST', `GetLinkedChats`, {
       RegardingEntity: { '@odata.type': `${CRM}account`, accountid: ACCOUNT },
     });
     assert.equal(linked.status, 200);
     assert.deepEqual(linked.body.LinkedChatList, []);
     assert.equal(linked.body.LinkedChatDetails, null);
-    const missing = await call('POST', `${CRM}GetLinkedChats`, {
+    const missing = await call('POST', `GetLinkedChats`, {
       RegardingEntity: { '@odata.type': `${CRM}account`, accountid: ABSENT },
     });
     assert.equal(missing.status, 400);
