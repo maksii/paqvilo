@@ -774,6 +774,10 @@ function refOf(value, { urlKey = false } = {}) {
 
 // The caller's query without paging tokens, followed by one token parameter.
 // A nextLink preserves the list separators in $select and $orderby. A deltaLink keeps the caller's $select raw.
+const applyLinkText = (text, native) => {
+  const kept = text.replaceAll('%2C', ',').replaceAll('%2F', '/');
+  return native ? kept.replaceAll('%3A', ':') : kept;
+};
 function linkOf(c, base, name, token, { raw = false } = {}) {
   const query = new URLSearchParams((c.written ?? c.url).searchParams);
   // The first delta link of a table does not repeat its expansions (live open21 option.*).
@@ -791,7 +795,8 @@ function linkOf(c, base, name, token, { raw = false } = {}) {
       }
       const text = (raw ? value : encodeURIComponent(value)).replaceAll('%24', '$');
       if (key.startsWith('@') && c.dataverseHttpReader && !c.portal) return `${key}=${text.replaceAll('%2C', ',')}`;
-      if (key === '$apply') return `${key}=${text.replaceAll('%2C', ',').replaceAll('%2F', '/')}`;
+      // A direct read's $apply keeps its colons as well (live cov13-odata-query apply.same.page1).
+      if (key === '$apply') return `${key}=${applyLinkText(text, native)}`;
       if (key === '$expand' && native)
         return `${key}=${text.replaceAll('%2C', ',').replaceAll('%3D', '=').replaceAll('%3B', ';')}`;
       if (key === '$orderby' && native) return `${key}=${text.replaceAll('%2C', ',').replaceAll('%2F', '/')}`;
@@ -1627,13 +1632,25 @@ function assertCookieIdColumn(cookie, mapping) {
 }
 
 // The row a page resumes after: a tracked mark's last version, or a cookie's last row in its order.
+// Whether a continuation's $top limits the new page alone rather than the combined result:
+// - a parent-scoped expansion cookie resumes the related set after the last child, and a $top within the page size limits
+//   the new page (live open8 related.children.top; not written as <=: a missing or unreadable $top, null or NaN, is within
+//   the page size);
+// - a direct continuation read without a page size takes its $top for this page (live cov13-odata-query
+//   collection.appended.topNoPrefer: three rows after the cookie's row, where a page size of 2 left one of the three).
+function pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct }) {
+  if (direct && after != null && authoredTop != null && c.prefer.maxPageSize == null) return true;
+  const related = c.navigation && !c.navigation.links && cookie?.parentId;
+  const topBeyondPage = authoredTop > pageSize;
+  return Boolean(related && !topBeyondPage && sameId(c.navigation.parent.id, cookie.parentId));
+}
 function resumeAfter(mark, cookie, joined) {
   if (mark)
     return mark.last
       ? { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', values: { versionnumber: String(mark.last) } }
       : null;
   return cookie?.lastId && (cookie.countOfRecords === undefined || joined)
-    ? { id: cookie.lastId, values: cookie.orderValues ?? {} }
+    ? { id: cookie.lastId, values: { ...cookie.orderValues, [cookie.idColumn]: cookie.lastId } }
     : null;
 }
 
@@ -4616,16 +4633,7 @@ export function createRecordHandlers({
     // A tracked cookie resumes after the last row's version; rows without one (seeded rows, version 0) cannot be told
     // apart by it, so such a page keeps the offset.
     const after = resumeAfter(mark, cookie, joined);
-    // A parent-scoped expansion cookie resumes the related set after the last child.
-    // A $top within the page size limits the new page, not the combined result (live open8 related.children.top).
-    // (Not written as <=: a missing or unreadable $top, null or NaN, is within the page size.)
-    const topBeyondPage = authoredTop > pageSize;
-    const relatedTop =
-      c.navigation &&
-      !c.navigation.links &&
-      !topBeyondPage &&
-      cookie?.parentId &&
-      sameId(c.navigation.parent.id, cookie.parentId);
+    const relatedTop = pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct });
     const paging = {
       params,
       offset,
