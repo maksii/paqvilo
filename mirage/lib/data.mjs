@@ -6371,10 +6371,10 @@ export class DataStore {
     let totalLimit = count;
     if (paging && p.$top != null) {
       const requested = boundedInt(p.$top, '$top');
-      const limit =
-        options.dataverseWebApi && paging.after && !paging.relatedTop
-          ? skip + remainingPageTop(requested, paging.pageSize, paging.offset)
-          : requested + (paging.relatedTop ? skip : 0);
+      let limit = requested;
+      if (paging.relatedTop) limit += skip;
+      else if (options.dataverseWebApi && paging.after)
+        limit = skip + remainingPageTop(requested, paging.pageSize, paging.offset);
       totalLimit = Math.min(count, limit);
     }
     let top;
