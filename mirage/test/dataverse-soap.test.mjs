@@ -11,6 +11,7 @@ import { createChangeLog } from '../lib/dataverse-changes.mjs';
 import { handleSoap, SOAP_MESSAGES } from '../lib/dataverse-soap.mjs';
 import { metadataRequests } from '../lib/dataverse-soap-metadata.mjs';
 import { readFileSync } from 'node:fs';
+import { DECL, envelope, valueEl, pair, str, int, refValue, entityValue, execute } from './support/soap-requests.mjs';
 import { NS } from '../lib/dataverse-soap-xml.mjs';
 import { runAtomic } from '../lib/dataverse-api.mjs';
 import { createOperationRegistry } from '../lib/dataverse-operations.mjs';
@@ -164,29 +165,9 @@ async function setup() {
 }
 
 // ---- Request builders (SOAP 1.1 Execute and body operations) ----
-const DECL = Object.entries(NS)
-  .map(([p, uri]) => `xmlns:${p}="${uri}"`)
-  .join(' ');
-const envelope = (body) => `<s:Envelope ${DECL}><s:Body>${body}</s:Body></s:Envelope>`;
-const valueEl = (type, inner) => `<b:value i:type="${type}">${inner}</b:value>`;
-const pair = (key, valueXml) =>
-  `<a:KeyValuePairOfstringanyType><b:key>${key}</b:key>${valueXml}</a:KeyValuePairOfstringanyType>`;
-const str = (value) => valueEl('c:string', value);
-const int = (value) => valueEl('c:int', value);
 const bool = (value) => valueEl('c:boolean', value);
 const guidValue = (id) => valueEl('e:guid', id);
-const refValue = (logical, id) =>
-  valueEl('a:EntityReference', `<a:Id>${id}</a:Id><a:LogicalName>${logical}</a:LogicalName><a:Name i:nil="true"/>`);
-const entityValue = (logical, attributes, keys = '') =>
-  valueEl(
-    'a:Entity',
-    `<a:Attributes>${attributes.join('')}</a:Attributes>${keys}<a:LogicalName>${logical}</a:LogicalName>`,
-  );
 const keyAttributes = (pairs) => `<a:KeyAttributes>${pairs.join('')}</a:KeyAttributes>`;
-const execute = (type, name, pairs = []) =>
-  envelope(
-    `<Execute xmlns="${NS.svc}"><request i:type="a:${type}"><a:Parameters>${pairs.join('')}</a:Parameters><a:RequestName>${name}</a:RequestName></request></Execute>`,
-  );
 const execOne = (type, name, pairs) => execute(type, name, pairs);
 const orgRequest = (type, pairs) =>
   `<a:OrganizationRequest i:type="a:${type}"><a:Parameters>${pairs.join('')}</a:Parameters></a:OrganizationRequest>`;

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import YAML from 'yaml';
+import { auditedProjects } from '../scripts/audit-dependencies.mjs';
 
 const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const version = manifest.packageManager.replace(/^npm@/, '');
@@ -130,4 +131,13 @@ test('fixing bootstrap order cannot remove caches or their original lockfile sel
   const projectCwd = fixture();
   projectCwd[1]['working-directory'] = '${{ github.workspace }}';
   assert.throws(() => validateBootstrap(projectCwd, 'project-cwd', ['package-lock.json']), /outside devEngines/);
+});
+
+test('Dependabot covers every audited npm project and the lockless example exactly once', () => {
+  const config = YAML.parse(fs.readFileSync(new URL('../.github/dependabot.yml', import.meta.url), 'utf8'));
+  const paths = config.updates
+    .filter((entry) => entry['package-ecosystem'] === 'npm')
+    .flatMap((entry) => entry.directories ?? [entry.directory]);
+  const expected = [...auditedProjects, 'examples/project'].map((project) => (project === '.' ? '/' : '/' + project));
+  assert.deepEqual(paths.toSorted(), expected.toSorted());
 });

@@ -308,12 +308,11 @@ export async function observedPage(origin, own) {
 }
 
 /**
- * The permissions, settings and simulator of an invented account-list site: the Member contact reads accounts, which the
- * list shows by name. A caller spreads it into its initial state beside its own mappings and tables.
+ * The Member contact can read accounts by default. A list can override the granted operations and displayed fields.
  */
-export function accountListAccess(contact) {
+export function accountListAccess(contact, { operations = ['read'], fields = [{ name: 'name', label: 'Name' }] } = {}) {
   return {
-    permissions: [{ id: 'account', entity: 'account', scope: 'global', roles: ['Member'], operations: ['read'] }],
+    permissions: [{ id: 'account', entity: 'account', scope: 'global', roles: ['Member'], operations }],
     settings: { permissionMode: 'enforce' },
     simulator: {
       mode: 'local',
@@ -322,7 +321,7 @@ export function accountListAccess(contact) {
       live: { origin: null },
       endpoints: [],
       componentSchemas: {
-        Accounts: { entity: 'account', fields: [{ name: 'name', label: 'Name' }] },
+        Accounts: { entity: 'account', fields },
       },
     },
   };
@@ -332,7 +331,7 @@ export function accountListAccess(contact) {
  * A simulator over `initial`, whose state file lives in `dir`, and a page in a fresh context signed in as the Member
  * `contact`. The simulator and the context close with the test; `errors` collects the page's errors.
  */
-export async function signedInSimulatorPage(t, browser, { dir, initial, contact, identityProvider }) {
+export async function signedInSimulatorPage(t, browser, { dir, initial, contact, identityProvider, contextOptions }) {
   const app = await createSimulator({
     sourceDir: dir,
     stateFile: path.join(dir, 'state.json'),
@@ -343,7 +342,7 @@ export async function signedInSimulatorPage(t, browser, { dir, initial, contact,
   let context;
   ownedFixture(t).add(() => context?.close());
   ownedFixture(t).add(() => app.close());
-  context = await browser.newContext();
+  context = await browser.newContext(contextOptions);
   if (contact) await signInContext(context, app, contact, { roles: ['Member'] });
   const page = await context.newPage();
   const errors = [];

@@ -9,6 +9,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { createManagedIdentityEndpoints, seedManagedIdentityRows } from '../lib/dataverse-managed-identity.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
+import { simulatorAdmin } from './support/simulator-admin.mjs';
 import { createSimulator } from '../server.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { ownedFixture, makeTemporaryDirectorySync } from '../testing/owned-fixture.mjs';
@@ -314,15 +315,7 @@ test('an identity added through the runtime route gets a managedidentity row and
   const app = await createSimulator({ sourceDir: directory, watch: false, dataverse: { enabled: true } });
   ownedFixture(t).add(() => app.close());
   const origin = app.dataverse.origin;
-  const admin = async (route, { method = 'GET', body } = {}) => {
-    const response = await fetch(`${app.url}/_sim/api${route}`, {
-      method,
-      headers: { 'x-sim-csrf': app.csrf, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const text = await response.text();
-    return { status: response.status, body: text ? JSON.parse(text) : null };
-  };
+  const admin = simulatorAdmin(app);
   // The identity header is shown by the first admin status read after start.
   const header = (await admin('/dataverse')).body.managedIdentity.header;
   const clientId = '77777777-7777-4777-8777-777777777777';

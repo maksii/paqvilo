@@ -1,5 +1,6 @@
 // Shared protocol plumbing only. Each message keeps its own validation, privileges and transaction boundary.
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
+import { privilegeName } from './dataverse-security.mjs';
 
 const GUID = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/;
 
@@ -15,6 +16,20 @@ export function idOf(value) {
 const bodyOf = (context) =>
   typeof context.body === 'string' ? JSON.parse(context.body || '{}') : (context.body ?? {});
 export const argsOf = (context) => ({ ...bodyOf(context), ...context.params });
+
+// A lookup may be its raw id or an entity reference. Keep absent lookups distinct from an empty id.
+export const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
+export const ref = (logical, id) => (id == null ? null : { id, logical_name: logical, name: '' });
+
+// The message chooses the table and right for each call. Check the caller's current grants, including team grants.
+export function tablePrivilegeCheck(api) {
+  return (c, logical, right) => {
+    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
+    // A missing privilege reads undefined: only a positive depth grants it.
+    const granted = api.principals.privileges(c.user).get(privilege) > 0;
+    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
+  };
+}
 
 export function rowOf(store, logical, primaryKey, id) {
   if (id == null) return null;

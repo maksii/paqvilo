@@ -8,7 +8,7 @@ import {
 // The Windows loopback fix is now an upstream default. Keep a reviewed test
 // snapshot so a future Playwright upgrade still requires an explicit review.
 export { windowsLaunchOptions as backportLaunchOptions } from '../mirage/lib/browser-launch.mjs';
-export const PLAYWRIGHT_VERSION = '1.65.1';
+export const PLAYWRIGHT_VERSION = '1.66.1';
 export { DISABLED_FEATURES, DEFAULT_DISABLED_FEATURES };
 
 function requirePinnedVersion(directory, reviewed) {

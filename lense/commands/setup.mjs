@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { parseOptions } from '../cli-options.mjs';
+import { parseSetupOptions } from '../cli-options.mjs';
 import { startSetupServer } from '../setup/server.mjs';
 
 function openSetupUrl(url) {
@@ -15,7 +15,7 @@ function openSetupUrl(url) {
   child.on('error', (error) => console.error(`Open ${url} in your browser (${error.message}).`));
 }
 
-export const SETUP_HELP = `Usage: paqvilo setup [--config FILE | --project FILE] [--port N] [--open] [--json]
+const SETUP_HELP = `Usage: paqvilo setup [--config FILE | --project FILE] [--port N] [--open] [--json]
 
 Serve the local /_setup/ configuration workspace, including incomplete projects.
   --config   Shared catalogue (default: ./paqvilo.config.yml; no bundled fallback)
@@ -25,20 +25,6 @@ Serve the local /_setup/ configuration workspace, including incomplete projects.
   --json     Print the setup URL and project scope as JSON
 Ctrl+C stops only this setup server. Saves apply on the next preview start.
 `;
-
-export function parseSetupOptions(args) {
-  return parseOptions({
-    args,
-    options: {
-      config: { type: 'string' },
-      project: { type: 'string' },
-      port: { type: 'string' },
-      open: { type: 'boolean' },
-      json: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-    },
-  });
-}
 
 export async function runSetup(args) {
   const { values } = parseSetupOptions(args);

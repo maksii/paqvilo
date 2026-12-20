@@ -426,6 +426,47 @@ export const MODEL_DRIVEN_INSPECT_OPTIONS = new Set([
   'include-event-parameters',
 ]);
 
+export function parseInitOptions(args) {
+  return parseOptions({
+    args,
+    allowPositionals: true,
+    options: {
+      name: { type: 'string' },
+      site: { type: 'string', multiple: true },
+      pack: { type: 'string', multiple: true },
+      'no-pack': { type: 'boolean' },
+      'default-env': { type: 'string' },
+      'source-root': { type: 'string' },
+      browser: { type: 'string' },
+      toolkit: { type: 'string' },
+      'no-vscode': { type: 'boolean' },
+      'into-existing': { type: 'boolean' },
+      interactive: { type: 'boolean' },
+      check: { type: 'boolean' },
+      ready: { type: 'boolean' },
+      'refresh-editor': { type: 'boolean' },
+      'workspace-only': { type: 'boolean' },
+      config: { type: 'string' },
+      json: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+}
+
+export function parseSetupOptions(args) {
+  return parseOptions({
+    args,
+    options: {
+      config: { type: 'string' },
+      project: { type: 'string' },
+      port: { type: 'string' },
+      open: { type: 'boolean' },
+      json: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+}
+
 export const SETUP_DOCTOR_OPTIONS = {
   setup: { type: 'boolean' },
   json: { type: 'boolean' },

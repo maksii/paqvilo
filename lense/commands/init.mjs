@@ -1,6 +1,6 @@
 import { isEntryPoint } from '../entry-point.mjs';
 import path from 'node:path';
-import { parseOptions } from '../cli-options.mjs';
+import { parseInitOptions } from '../cli-options.mjs';
 import { choose } from '../prompt.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 
@@ -10,7 +10,7 @@ const scaffold = () => import('../project-scaffold.mjs');
 const check = () => import('../project-check.mjs');
 const editor = () => import('../project-editor.mjs');
 
-export const INIT_HELP = `Usage: paqvilo init [dir] [options]
+const INIT_HELP = `Usage: paqvilo init [dir] [options]
 
 Create an empty consumer project. Pure file generation: no install, browser or network.
 Unlike mirage init, this creates the catalogue, project scripts, packs and tests.
@@ -172,33 +172,6 @@ async function generateInitProject(directory, values) {
       error.message += '; supply --name with a valid slug when the directory name is unsuitable';
     throw error;
   }
-}
-
-export function parseInitOptions(args) {
-  return parseOptions({
-    args,
-    allowPositionals: true,
-    options: {
-      name: { type: 'string' },
-      site: { type: 'string', multiple: true },
-      pack: { type: 'string', multiple: true },
-      'no-pack': { type: 'boolean' },
-      'default-env': { type: 'string' },
-      'source-root': { type: 'string' },
-      browser: { type: 'string' },
-      toolkit: { type: 'string' },
-      'no-vscode': { type: 'boolean' },
-      'into-existing': { type: 'boolean' },
-      interactive: { type: 'boolean' },
-      check: { type: 'boolean' },
-      ready: { type: 'boolean' },
-      'refresh-editor': { type: 'boolean' },
-      'workspace-only': { type: 'boolean' },
-      config: { type: 'string' },
-      json: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-    },
-  });
 }
 
 export async function runInit(args = process.argv.slice(2)) {

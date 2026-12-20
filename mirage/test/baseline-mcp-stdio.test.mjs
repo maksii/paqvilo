@@ -199,7 +199,7 @@ test('close waits for the child exit however long it takes below the hang guard'
   assert.deepEqual(child.kills, [], 'an exit before the hang guard expires leaves the child unkilled');
 });
 
-test('a bridge that has not exited when the hang guard expires is asked to end, and close still waits for its exit', async (t) => {
+function closeThroughFirstHangGuard(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const child = fakeChild();
   const client = startMcpServer({ command: 'unused', spawnProcess: () => child });
@@ -208,6 +208,11 @@ test('a bridge that has not exited when the hang guard expires is asked to end, 
     order.push('closed');
   });
   t.mock.timers.tick(60_000);
+  return { child, order, closing };
+}
+
+test('a bridge that has not exited when the hang guard expires is asked to end, and close still waits for its exit', async (t) => {
+  const { child, order, closing } = closeThroughFirstHangGuard(t);
   assert.deepEqual(child.kills, [undefined], 'the hang guard asks the hung child to end with the default signal');
   // only an event this test controls can settle it: one turn lets a version that does not wait run past its wait
   await new Promise((resolve) => setImmediate(resolve));
@@ -221,14 +226,7 @@ test('a bridge that has not exited when the hang guard expires is asked to end, 
 });
 
 test('a bridge that ignores the request to end is killed after the hang guard expires a second time', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const child = fakeChild();
-  const client = startMcpServer({ command: 'unused', spawnProcess: () => child });
-  const order = [];
-  const closing = client.close().then(() => {
-    order.push('closed');
-  });
-  t.mock.timers.tick(60_000);
+  const { child, order, closing } = closeThroughFirstHangGuard(t);
   assert.deepEqual(child.kills, [undefined], 'the first hang guard period asks the child to end');
   t.mock.timers.tick(59_999);
   assert.deepEqual(child.kills, [undefined], 'the child is not killed before the second period expires');

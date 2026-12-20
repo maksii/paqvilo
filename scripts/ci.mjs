@@ -140,8 +140,8 @@ const ECOSYSTEM_TEST = 'test/short-key-fixtures.test.mjs';
 const ECOSYSTEM = [
   [
     'microsoft/power-pages-samples',
-    'da7f1bc128c11ff11c23fc814be4a2b10cfd82ef',
-    '4dcb914b21b89dc8a543b217564c6a2347eea9c1e399685f1aafc4642f1ff172',
+    '93d9f54b658b399ed962da8b2db7c35fb4026722',
+    '53cea414c9b34a8e902a12cdd74e2abde3a6edb469d8da7423f71cc3013af124',
     ['samples', 'templates'],
   ],
   [

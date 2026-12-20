@@ -1,8 +1,10 @@
+// @test-kind unproven: local page navigation and ribbon models use invented app metadata without native recordings.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSiteMap, parseRibbonCommands } from '../lib/model-driven/solution.mjs';
 import { appCatalogue, MODEL_DRIVEN_CAPABILITY_RECORDS } from '../lib/model-driven/catalogue.mjs';
 import { createFormClientRuntime, pageRequest } from '../lib/model-driven/client-runtime.mjs';
+import { createItemFormClient } from './support/item-form-client.mjs';
 
 const siteMap = `<SiteMap><Area Id="main"><Group Id="pages">
   <SubArea Id="table" Entity="x_item"/>
@@ -210,27 +212,9 @@ test("a custom page resolves only against the app's own canvas app components an
 });
 
 test('navigateTo validates page input; custom pages pass name, entityName and recordId to the shell; offline APIs fail explicitly', async () => {
-  const table = {
-    entity: 'x_item',
-    idColumn: 'x_itemid',
-    nameColumn: 'x_name',
-    entitySet: 'x_items',
-    fields: { x_name: { name: 'x_name', type: 'text' } },
-  };
   const opened = [];
-  const { Xrm } = createFormClientRuntime({
-    table,
-    tables: { x_item: table },
-    form: { clientEvents: [], attributes: ['x_name'] },
-    record: {},
-    read: () => null,
-    write() {},
-    isDirty: () => false,
-    controlNames: (name) => (name ? [name] : ['x_name']),
-    controlField: (name) => name,
-    controlState() {},
-    notification() {},
-    request: async () => ({}),
+  const { Xrm } = createItemFormClient({
+    entitySet: 'x_items',
     openPage: async (input, options) => {
       opened.push([input, options]);
       return { closed: true };

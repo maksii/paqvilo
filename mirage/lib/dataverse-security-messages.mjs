@@ -1,4 +1,4 @@
-import { messageCollection } from './dataverse-message-context.mjs';
+import { messageCollection, refId, ref } from './dataverse-message-context.mjs';
 import { organizationRecord } from './organization-context.mjs';
 // Simulated Dataverse security messages: role privileges, team membership, privilege and share lookups, parent users, the
 // business unit hierarchy, access-team templates and the Microsoft Entra ID user lookups, through the registered operations.
@@ -59,8 +59,6 @@ const RECORD_TEAM_PARAMS = [
 
 const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
-const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
-const ref = (logical, id) => (id == null ? null : { id, logical_name: logical, name: '' });
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 const listOf = (value) => {
   if (value === undefined || value === null) return [];

@@ -9,7 +9,7 @@ export function browserChannel({ platform = process.platform, env = process.env 
 // Hang guard for a browser launch or CDP attach: stops only a start that never answers.
 export const BROWSER_HANG_GUARD_MS = 120_000;
 
-// Reviewed Playwright 1.65.1 defaults. Anonymous capture extends this one switch;
+// Reviewed Playwright 1.66.1 defaults. Anonymous capture extends this one switch;
 // the pinned-default regression compares the complete list with Playwright itself.
 export const CHROMIUM_DISABLED_FEATURES = Object.freeze([
   'AvoidUnnecessaryBeforeUnloadCheckSync',
@@ -19,6 +19,7 @@ export const CHROMIUM_DISABLED_FEATURES = Object.freeze([
   'LensOverlay',
   'MediaRouter',
   'PaintHolding',
+  'SuppressFullscreenFromUnfocusedView',
   'ThirdPartyStoragePartitioning',
   'AvoidCorsURLLoaderRestartOnRedirect',
   'TcpPortRandomizationWin',
@@ -49,7 +50,7 @@ export function captureLaunchOptions(channel, port, platform = process.platform)
   return options;
 }
 
-// Playwright 1.65.1 includes the Windows TCP port randomization fix upstream.
+// Playwright 1.66.1 includes the Windows TCP port randomization fix upstream.
 // Forward caller options unchanged; overriding its entire default feature list would
 // discard new upstream defaults on future supported releases.
 export function windowsLaunchOptions(options = {}) {

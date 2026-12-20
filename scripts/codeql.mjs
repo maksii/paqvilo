@@ -14,12 +14,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // The bundle github/codeql-action@<action> installs (its src/defaults.json), with the release asset digests.
 export const CODEQL_BUNDLE = {
-  action: '1bd86f2fdb4b86187fa4059f16f31a3202acc9ea',
-  version: '2.27.5',
+  action: '536ab0cf61cdc964bbc218ac93b5274e7c297b2c',
+  version: '2.27.7',
   assets: {
-    win32: ['codeql-bundle-win64.tar.gz', '6d0befdb4a1d60906b05610e16ac9d00b3d083ab885bb005d934a3a43fae69b4'],
-    linux: ['codeql-bundle-linux64.tar.gz', 'a5f205466b976ea9b345957fc133eeea9021e71aeffc99243ec7b9e99b1d6ed5'],
-    darwin: ['codeql-bundle-osx64.tar.gz', 'e38052be1724adc048e28462b9792584278442c628fe0b94614e91daf705251c'],
+    win32: ['codeql-bundle-win64.tar.gz', '567208220678647fa65691b3b697beea6d942c3c751bb3719575a36222929c56'],
+    linux: ['codeql-bundle-linux64.tar.gz', '3305b7323394d5a0e31b1804bdb6869ecb79417d14b8a7d1ae66e5fdc347ff60'],
+    darwin: ['codeql-bundle-osx64.tar.gz', '28d9d65c3f477c859927e6c1cc6b52ae9c8939b310876ab130e862634cdff4ad'],
   },
 };
 

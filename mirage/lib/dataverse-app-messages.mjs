@@ -1,10 +1,10 @@
-import { idOf, argsOf, rowOf } from './dataverse-message-context.mjs';
+import { idOf, argsOf, rowOf, tablePrivilegeCheck } from './dataverse-message-context.mjs';
 // Simulated Dataverse model-driven app and report messages: RetrieveAppComponents, ValidateApp, RemoveAppComponents,
 // DownloadReportDefinition, GetReportHistoryLimit and SetReportRelated. Report rendering is not simulated:
 // DownloadReportDefinition returns the stored definition text, and nothing runs a report.
 import { DataError } from './data-error.mjs';
 import { componentsOf } from './dataverse-solution-messages.mjs';
-import { privilegeName, uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './dataverse-security.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -27,12 +27,7 @@ const integers = (value, name) => {
 function operations(api) {
   const { store } = api;
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
-  const need = (c, logical, right) => {
-    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
-    // A missing privilege reads undefined: only a positive depth grants it.
-    const granted = api.principals.privileges(c.user).get(privilege) > 0;
-    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
-  };
+  const need = tablePrivilegeCheck(api);
   const respond = (c, name, payload) => ({
     status: 200,
     body: { '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${name}Response`), ...payload },

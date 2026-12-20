@@ -999,8 +999,8 @@ test('verification receipts require an identical tree, toolchain, browser, fixtu
   const { matchingVerification } = await import('../scripts/ci.mjs');
   const identity = {
     tree: 'abc',
-    node: 'v26.13.1',
-    npm: '12.2.2',
+    node: 'v26.15.1',
+    npm: '12.2.3',
     platform: 'win32',
     arch: 'x64',
     chromium: 'fixture:100:200',
@@ -1610,16 +1610,16 @@ test('workflow tools pin every supported platform and an unsupported platform na
       'darwin-arm64': 'actionlint_1.7.12_darwin_arm64.tar.gz',
     },
     shellcheck: {
-      'win32-x64': 'shellcheck-v0.11.0.zip',
-      'linux-x64': 'shellcheck-v0.11.0.linux.x86_64.tar.gz',
-      'linux-arm64': 'shellcheck-v0.11.0.linux.aarch64.tar.gz',
-      'darwin-x64': 'shellcheck-v0.11.0.darwin.x86_64.tar.gz',
-      'darwin-arm64': 'shellcheck-v0.11.0.darwin.aarch64.tar.gz',
+      'win32-x64': 'shellcheck-v0.12.0.zip',
+      'linux-x64': 'shellcheck-v0.12.0.linux.x86_64.tar.gz',
+      'linux-arm64': 'shellcheck-v0.12.0.linux.aarch64.tar.gz',
+      'darwin-x64': 'shellcheck-v0.12.0.darwin.x86_64.tar.gz',
+      'darwin-arm64': 'shellcheck-v0.12.0.darwin.aarch64.tar.gz',
     },
   };
   const platforms = Object.keys(expectedNames.actionlint);
   assert.deepEqual(Object.keys(assets).sort(), [...platforms].sort());
-  const versions = { actionlint: '1.7.12', shellcheck: '0.11.0' };
+  const versions = { actionlint: '1.7.12', shellcheck: '0.12.0' };
   for (const platform of platforms) {
     const [os, arch] = platform.split('-');
     assert.equal(workflowTools(os, arch), assets[platform], platform);
@@ -2059,7 +2059,7 @@ test('every third-party workflow action is allowed by the repository admin polic
   ].filter((file) => /\.ya?ml$/.test(file));
   for (const file of definitions) collectUses(YAML.parse(fs.readFileSync(file, 'utf8')));
   const thirdParty = uses.filter((reference) => !/^(\.\/|actions\/|github\/)/.test(reference));
-  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16'));
+  assert.ok(thirdParty.includes('SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079'));
   assert.deepEqual(
     thirdParty.filter((reference) => !allowed.some((pattern) => matches(pattern, reference))),
     [],

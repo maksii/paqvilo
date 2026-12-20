@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
 import { createStaffSessions, staffContext } from '../lib/staff-session.mjs';
-import { createFormClientRuntime } from '../lib/model-driven/client-runtime.mjs';
+import { createItemFormClient } from './support/item-form-client.mjs';
 import { pcfUserSettings, staffFormatting, ANONYMOUS_STAFF_CONTEXT } from '../lib/model-driven/pcf-runtime.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
@@ -96,27 +96,7 @@ test('PCF userSettings, PCF formatting and Xrm userSettings read the same staff 
   assert.equal(pcf.getTimeZoneOffsetMinutes(summer), 120);
   assert.match(formatting.formatCurrency(1234.5), /^1\.234,50\s?€$/);
   assert.equal(formatting.formatDecimal(1234.5, 1), '1.234,5');
-  const table = {
-    entity: 'x_item',
-    idColumn: 'x_itemid',
-    nameColumn: 'x_name',
-    fields: { x_name: { name: 'x_name', type: 'text' } },
-  };
-  const { Xrm } = createFormClientRuntime({
-    table,
-    tables: { x_item: table },
-    form: { clientEvents: [], attributes: ['x_name'] },
-    record: {},
-    read: () => null,
-    write() {},
-    isDirty: () => false,
-    controlNames: (name) => (name ? [name] : ['x_name']),
-    controlField: (name) => name,
-    controlState() {},
-    notification() {},
-    request: async () => ({}),
-    staffContext: context,
-  });
+  const { Xrm } = createItemFormClient({ staffContext: context });
   const settings = Xrm.Utility.getGlobalContext().userSettings;
   assert.deepEqual(settings.securityRoles, pcf.securityRoles);
   assert.equal(settings.languageId, pcf.languageId);
