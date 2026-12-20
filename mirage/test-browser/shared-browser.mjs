@@ -423,7 +423,8 @@ export function devToolsActivePort(profile) {
 
 /**
  * A second debugging client of the browser at `cdpUrl` that resumes every target the moment it is attached, as the
- * toolkit's own client does. Its page sessions run ahead of any guard the caller attaches later. `close()` ends the socket.
+ * toolkit's own client does. On browsers with a shared pause, this can resume pages before the caller's guard.
+ * `close()` ends the socket.
  */
 export async function openResumingClient(cdpUrl) {
   const { webSocketDebuggerUrl } = await (await fetch(new URL('/json/version', cdpUrl))).json();

@@ -58,9 +58,9 @@ async function launchAttachedBrowser(profile) {
 
 /**
  * The debugging endpoint the run connects through (its Playwright client and its write net). It holds each
- * `Fetch.enable` sent on a popup's session, which is the run's page guard for that popup and, with it, Playwright's own
- * resume of the popup, until `released` settles; the popup is then resumed only by the other debugging client and the
- * page guard is late for every popup write. A browser-session `Fetch.failRequest`, the net's answer, resolves the fate of
+ * `Fetch.enable` sent on a popup's session until `released` settles. Both clients can send their resume commands while
+ * the page guard is held, so the page guard is late for every popup write.
+ * A browser-session `Fetch.failRequest`, the net's answer, resolves the fate of
  * the write it names as blocked by the net. `paused` collects the path of every request paused for any client.
  */
 async function holdingEndpoint(browserSocketUrl, released, fates) {

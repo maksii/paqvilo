@@ -2669,8 +2669,8 @@ async function attachBrowserTarget(params, { send, owned, tabs, popupRoutes }) {
 }
 
 /**
- * An owned popup's frames and workers start paused, as a tab's do, so that each meets the same decision. The popup
- * runs only when it and its auto-attach are in place; otherwise it stays paused and is closed.
+ * An owned popup's frames and workers start paused, as a tab's do, so that each meets the same decision.
+ * This client resumes the popup only after interception and auto-attach succeed. Otherwise it closes the popup.
  */
 async function interceptPopup(child, { send, popupRoutes, state }) {
   // Registered before Fetch.enable is sent: a paused event of the popup can be read before the enable response.

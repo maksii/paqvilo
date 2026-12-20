@@ -679,48 +679,67 @@ window.open('/popup', 'popup');
  * paused request has reached the driver. The driver then reads that request before the response that registers its
  * handler, the order a late Fetch.enable response produces. No timer releases the response.
  */
-class PopupEnableAckAfterPause extends EarlyPopupSocket {
-  #popupSessions = new Set();
-  #enableCommands = new Map();
-  #held = new Map();
-  #handler = null;
-  set onmessage(handler) {
-    this.#handler = handler;
-    super.onmessage = (event) => this.#incoming(event.data);
-  }
-  get onmessage() {
-    return this.#handler;
-  }
-  send(data) {
-    const { id, method, sessionId } = JSON.parse(data);
-    if (method === 'Fetch.enable' && this.#popupSessions.has(sessionId)) this.#enableCommands.set(id, sessionId);
-    super.send(data);
-  }
-  #incoming(data) {
-    const { id, method, params, sessionId } = JSON.parse(data);
-    if (method === 'Target.attachedToTarget' && !sessionId && params.waitingForDebugger && params.targetInfo.openerId)
-      this.#popupSessions.add(params.sessionId);
-    if (this.#enableCommands.has(id)) {
-      this.#held.set(this.#enableCommands.get(id), data);
-      return;
+function popupEnableAckAfterPause(gate) {
+  return class PopupEnableAckAfterPause extends EarlyPopupSocket {
+    #popupSessions = new Set();
+    #enableCommands = new Map();
+    #pending = new Set();
+    #held = new Map();
+    #handler = null;
+    set onmessage(handler) {
+      this.#handler = handler;
+      super.onmessage = (event) => this.#incoming(event.data);
     }
-    this.#deliver(data);
-    if (method === 'Fetch.requestPaused' && this.#held.has(sessionId)) {
-      this.#deliver(this.#held.get(sessionId));
-      this.#held.delete(sessionId);
+    get onmessage() {
+      return this.#handler;
     }
-  }
-  #deliver(data) {
-    this.#handler?.({ data });
-  }
+    send(data) {
+      const { id, method, sessionId } = JSON.parse(data);
+      if (method === 'Fetch.enable' && this.#popupSessions.has(sessionId)) {
+        this.#enableCommands.set(id, sessionId);
+        this.#pending.add(sessionId);
+      }
+      super.send(data);
+    }
+    #incoming(data) {
+      const { id, method, params, sessionId } = JSON.parse(data);
+      if (method === 'Target.attachedToTarget' && !sessionId && params.waitingForDebugger && params.targetInfo.openerId)
+        this.#popupSessions.add(params.sessionId);
+      if (this.#enableCommands.has(id)) {
+        gate.enabled.resolve();
+        const child = this.#enableCommands.get(id);
+        if (this.#pending.has(child)) {
+          this.#held.set(child, data);
+          return;
+        }
+      }
+      this.#deliver(data);
+      if (method === 'Fetch.requestPaused' && this.#pending.delete(sessionId)) {
+        gate.pausedBeforeAck = true;
+        if (this.#held.has(sessionId)) {
+          this.#deliver(this.#held.get(sessionId));
+          this.#held.delete(sessionId);
+        }
+      }
+    }
+    #deliver(data) {
+      this.#handler?.({ data });
+    }
+  };
 }
 
 // @test-kind security: a popup request paused before its interception is acknowledged is still refused, and the popup loads
 test('a popup request that is paused before its interception is acknowledged is still handled', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-mirage-paused-early-'));
   const posts = [];
+  const gate = { enabled: Promise.withResolvers(), pausedBeforeAck: false };
   const reference = await listen(
-    recordingHandler(posts, (url) => (url === '/popup' ? coClientPopupPage : popupOpenerPage)),
+    fateHandler({ writes: posts, fates: new Map(), reports: new Map() }, async (url) => {
+      if (url !== '/popup') return popupOpenerPage;
+      // If the document arrived before interception, its script still exercises the held acknowledgement.
+      await gate.enabled.promise;
+      return coClientPopupPage;
+    }),
   );
   const { context, cdpUrl } = await launchOwnedBrowser(path.join(directory, 'profile'));
   const resuming = await openResumingClient(cdpUrl);
@@ -736,7 +755,7 @@ test('a popup request that is paused before its interception is acknowledged is 
     cdpUrl,
     origin: `http://127.0.0.1:${reference.address().port}`,
     allowLoopbackReference: true,
-    WebSocketImpl: PopupEnableAckAfterPause,
+    WebSocketImpl: popupEnableAckAfterPause(gate),
   });
   const observation = await driver.page('/', {
     roots: ['main'],
@@ -745,6 +764,7 @@ test('a popup request that is paused before its interception is acknowledged is 
     probeExpression: 'window.popupDone.then(() => "done")',
   });
   assert.equal(observation.probeValue, 'done', 'the popup reported after its write attempt settled');
+  assert.ok(gate.pausedBeforeAck, 'the popup session delivered a paused request before the driver received its ack');
   assert.deepEqual(posts, [], 'no popup write reached the reference');
   assert.ok(
     observation.blockedWrites.some((item) => /popup-save/.test(item.url)),
