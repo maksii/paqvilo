@@ -176,6 +176,7 @@ import {
   deletesAbsentRow,
   selectedWith,
   deleteNotFoundName,
+  partyListMasks,
   ownerNavigation,
   standardTableDef,
 } from './dataverse-standard.mjs';
@@ -6386,10 +6387,10 @@ export function createRecordHandlers({
   // participation types the party table's option set accepts.
   function partyRules(mapping) {
     const fields = declaredFields(mapping.logicalName, true) ?? {};
-    const partyLists = Object.keys(fields).some((name) => fieldKind(readDefinition(mapping, name)) === 'partylist');
+    const lists = Object.keys(fields).filter((name) => fieldKind(readDefinition(mapping, name)) === 'partylist');
     const type = readDefinition(store.resolveMapping('activityparty'), 'participationtypemask');
     const accepted = (Array.isArray(type?.options) ? type.options : []).map((option) => Number(option?.value));
-    return { partyLists, accepted };
+    return { partyLists: lists.length > 0, accepted, listed: partyListMasks(lists) };
   }
   // A party bound to a row that is not there is refused before the activity is written, by the table's schema name (live
   // cov12-writes/1797712228306 writes.r12-activity-upsert-create-with-parties.invalid-absent-user: an upsert-create PATCH

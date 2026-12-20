@@ -68,12 +68,54 @@ export const lacksReadProcessor = (logical, message) => NO_READ_PROCESSOR.get(lo
 const ABSENT_DELETE_SUCCEEDS = new Set(['activitymimeattachment', 'annotation']);
 /** Whether a DELETE of a row of this standard table that is not there succeeds. */
 export const deletesAbsentRow = (logical) => ABSENT_DELETE_SUCCEEDS.has(logical);
+// The scheduled window of a calendar activity (an appointment) is application-required: its service refuses a create without
+// it and records the actual minutes on close (see platform-settings stampActivityCreate and stampActivityClose).
+const WINDOW = ['scheduledstart', 'scheduledend'];
+const REQUIRED_LEVELS = new Set(['applicationrequired', 'systemrequired']);
+/** Whether a standard activity table requires its scheduled window (start and end). */
+export const requiresWindow = (logical) =>
+  WINDOW.every((name) => REQUIRED_LEVELS.has(standardTableDef(logical)?.attributes?.[name]?.requiredLevel));
 /**
  * The table a DELETE of a row that is not there names: an activity's delete is the activity service's, which names
- * ActivityPointer (live cov9-writes/1797673579065 cleanup.email0 and cleanup.task0); any other table names itself.
+ * ActivityPointer (live cov9-writes/1797673579065 cleanup.email0 and cleanup.task0); a calendar activity's is its own
+ * service's, which names the table (live cov13-writes/1797727726543 cleanup.appointments2: Entity 'appointment'); any
+ * other table names itself.
  */
 export const deleteNotFoundName = (logical) =>
-  logical !== ACTIVITY_BASE && standardTableDef(logical)?.isActivity === true ? 'ActivityPointer' : logical;
+  logical !== ACTIVITY_BASE && standardTableDef(logical)?.isActivity === true && !requiresWindow(logical)
+    ? 'ActivityPointer'
+    : logical;
+
+// The participation type each party-list column of an activity reads its parties from (the activityparty
+// participationtypemask options: 1 Sender, 2 To, 3 CC, 4 BCC, 5 Required attendee, 6 Optional attendee, 7 Organizer,
+// 10 Resource, 11 Customer, 13 Related).
+const PARTY_LIST_MASKS = new Map([
+  ['from', 1],
+  ['to', 2],
+  ['cc', 3],
+  ['bcc', 4],
+  ['requiredattendees', 5],
+  ['optionalattendees', 6],
+  ['organizer', 7],
+  ['resources', 10],
+  ['customers', 11],
+  ['related', 13],
+]);
+/**
+ * The participation types an activity's party-list columns hold, or null when one of them has no known type. An activity
+ * keeps a party of one of these types only (live cov13-writes/1797727726543: an appointment drops a To party,
+ * writes.r13-appointment-create-derived-columns.to-party.parties and .patch.to-party.parties; a phone call drops a Required
+ * attendee, writes.r13-phonecall-create-parties-and-defaults.attendee-party.parties).
+ */
+export function partyListMasks(columns) {
+  const masks = columns.map((name) => PARTY_LIST_MASKS.get(name));
+  return masks.includes(undefined) ? null : new Set(masks);
+}
+/** The party-list columns of a standard table. */
+export const standardPartyLists = (logical) =>
+  Object.entries(standardTableDef(logical)?.attributes ?? {})
+    .filter(([, attribute]) => attribute?.type === 'partylist')
+    .map(([name]) => name);
 
 // Columns a $select of a standard table's column brings along: a note read that names _objectid_value also answers
 // objecttypecode (live cov12-writes/1797712228306, every note read of writes.r12-note-blocks-update-existing and

@@ -1,5 +1,6 @@
 import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
+import { requiresWindow } from './dataverse-standard.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { PLATFORM_SETTINGS, validatePlatformOverrides } from './platform-setting-definitions.mjs';
 
@@ -178,15 +179,55 @@ const safeDocument = (text) =>
  * at the PATCH's time, and .patch-closed.after keeps it).
  */
 const isOpenState = (value) => Number(value?.value ?? value ?? 0) === 0;
-export function stampActivityClose(row, previous, activity) {
-  if (!activity || row.actualend != null) return;
-  if (isOpenState(previous.statecode) && !isOpenState(row.statecode)) row.actualend = row.modifiedon;
+/**
+ * A calendar activity (one whose scheduled window is required: an appointment) that closes records its scheduled minutes as
+ * the actual ones (live cov13-writes/1797727726543 writes.r13-appointment-create-derived-columns.patch.completed.read:
+ * actualdurationminutes 180 = scheduleddurationminutes; a phone call keeps none,
+ * writes.r13-phonecall-create-parties-and-defaults.patch.completed.read).
+ */
+export function stampActivityClose(row, previous, activity, entity) {
+  if (!activity || !isOpenState(previous.statecode) || isOpenState(row.statecode)) return;
+  row.actualend ??= row.modifiedon;
+  if (requiresWindow(entity)) row.actualdurationminutes ??= row.scheduleddurationminutes ?? null;
 }
+// The minutes of an activity's scheduled window, which the platform keeps whatever the caller writes (live
+// cov13-writes/1797727726543: writes.r13-appointment-create-derived-columns.patch.end answers 120 after the end moved, and
+// .patch.duration keeps 90 for a written 20; writes.r13-phonecall-create-parties-and-defaults.patch.times answers 20 and
+// .patch.duration keeps it for a written 5).
+function windowMinutes(row) {
+  if (row.scheduledstart == null || row.scheduledend == null) return;
+  row.scheduleddurationminutes = Math.round((Date.parse(row.scheduledend) - Date.parse(row.scheduledstart)) / MINUTE);
+}
+/** An activity update keeps its scheduled minutes those of its window. */
+export function stampActivityUpdate(row, activity) {
+  if (activity) windowMinutes(row);
+}
+// A calendar activity is created with its window, and no end before its start (live cov13-writes/1797727726543
+// writes.r13-appointment-create-derived-columns.no-times and .end-before-start, each with its .upsert twin; no row is
+// written).
+function assertCalendarWindow(entity, row) {
+  if (!requiresWindow(entity)) return;
+  if (row.scheduledstart == null || row.scheduledend == null)
+    throw new DataError('An appointment must have scheduled start and scheduled end set.', 400, 'InvalidArgument', {
+      innerCode: '0x80040275',
+    });
+  if (Date.parse(row.scheduledend) < Date.parse(row.scheduledstart))
+    throw new DataError('scheduled start must be less than or equal to scheduled end', 400, 'InvalidArgument', {
+      innerCode: '0x80040203',
+    });
+}
+/**
+ * The window of an activity a create writes: an end without a start starts at the end, a start without an end ends at the
+ * start (live cov13-writes/1797727726543 writes.r13-appointment-create-derived-columns.duration and
+ * writes.r13-phonecall-create-parties-and-defaults.no-parties: the written minutes give way to scheduledend = scheduledstart
+ * and 0 minutes), and the minutes are the window's.
+ */
 export function stampActivityCreate(entity, row, activity) {
   if (!activity) return;
   if (row.scheduledend != null && row.scheduledstart == null) row.scheduledstart = row.scheduledend;
-  if (row.scheduledend != null && row.scheduledstart != null && row.scheduleddurationminutes == null)
-    row.scheduleddurationminutes = Math.round((Date.parse(row.scheduledend) - Date.parse(row.scheduledstart)) / MINUTE);
+  if (row.scheduledstart != null && row.scheduledend == null) row.scheduledend = row.scheduledstart;
+  assertCalendarWindow(entity, row);
+  windowMinutes(row);
   if (entity !== EMAIL) return;
   row.isunsafe ??= 0;
   row.attachmentcount ??= 0;

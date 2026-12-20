@@ -1055,10 +1055,12 @@ const QUERY_ERRORS = {
 };
 // Tables whose Retrieve and RetrieveMultiple a platform service plug-in answers instead of CustomBusinessEntityService
 // (hosted session F7, dv-reads documents-by-id: 404 0x80040217 raised by SharePointDocumentService; live cov9-writes/
-// 1797673579065 writes.r9-attachment-create-with-body.blocked.read: ActivityMimeAttachmentService).
+// 1797673579065 writes.r9-attachment-create-with-body.blocked.read: ActivityMimeAttachmentService; live cov13-writes/
+// 1797727726543 writes.r13-appointment-create-derived-columns.no-times.read: AppointmentService).
 const TABLE_SERVICE_PLUGINS = {
   sharepointdocument: 'Microsoft.Crm.ObjectModel.SharePointDocumentService',
   activitymimeattachment: 'Microsoft.Crm.ObjectModel.ActivityMimeAttachmentService',
+  appointment: 'Microsoft.Crm.Common.ObjectModel.AppointmentService',
 };
 const FILE_STORE_PLUGIN = 'Microsoft.Crm.ObjectModel.FileStoreService';
 const ERROR_NAMESPACE = '6ba7b811-9dad-11d1-80b4-00c04fd430c8';

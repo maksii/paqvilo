@@ -79,6 +79,7 @@ import {
   assertAttachmentPolicy,
   stampActivityAttachment,
   stampActivityClose,
+  stampActivityUpdate,
   stampActivityCreate,
   stampAttachmentSize,
 } from './platform-settings.mjs';
@@ -7842,7 +7843,8 @@ export class DataStore {
       const status = m.stateStatusDefaults?.[scalar(row.statecode)];
       if (status !== undefined) row.statuscode = clone(status);
     }
-    stampActivityClose(row, rows[index], platformActivity(m));
+    stampActivityUpdate(row, platformActivity(m));
+    stampActivityClose(row, rows[index], platformActivity(m), m.logicalName);
     if (options.coerce) this.assertStateStatus(m, row, options);
     this.assertAllowed(m.logicalName, 'update', row, identity);
     this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);
